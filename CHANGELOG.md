@@ -13,7 +13,9 @@
   users could not sign in after a migration.
 - **ASP.NET Identity V3 PRF 2 is HMAC-SHA512, not SHA-384.** The V3 verifier mapped PRF 2 to SHA-384 and 3 to
   SHA-512, but Microsoft's `KeyDerivationPrf` is `0` = HMAC-SHA1, `1` = HMAC-SHA256, `2` = HMAC-SHA512. Every hash made
-  by `PasswordHasher<T>` with default options (PRF 2) failed to verify. PRF 3 and above are now rejected.
+  by `PasswordHasher<T>` with default options (PRF 2) failed to verify. V3 hashes with PRF 2 are now verified as
+  HMAC-SHA512, so any hash that had been built as PRF 2 = SHA-384 to match the old mapping no longer verifies. PRF 3
+  remains accepted as SHA-512 (a legacy alias; Microsoft never writes it), and any other PRF value fails.
 
 ## [0.32.0], 2026-11-01
 

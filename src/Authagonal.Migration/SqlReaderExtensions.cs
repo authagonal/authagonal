@@ -17,15 +17,22 @@ internal static class SqlReaderExtensions
     }
 
     /// <summary>
-    /// Columns of <paramref name="table"/>, keyed case-insensitively to the name as the database spells
-    /// it, scoped the same way <see cref="TableExistsAsync"/> scopes its table lookup (by name, via
-    /// INFORMATION_SCHEMA).
+    /// Columns of the base table <paramref name="table"/> in the connection's default schema, keyed
+    /// case-insensitively to the name as the database spells it. Base tables only, like
+    /// <see cref="TableExistsAsync"/>; and the default schema (<c>SCHEMA_NAME()</c>) because that is where an
+    /// unqualified <c>FROM AspNetUsers</c> resolves, so a same-named table in another schema (or a view) cannot
+    /// make the caller select columns the table it will actually read lacks.
     /// </summary>
     public static async Task<Dictionary<string, string>> GetColumnNamesAsync(this SqlConnection conn, string table, CancellationToken ct)
     {
         var columns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @t";
+        cmd.CommandText = """
+            SELECT c.COLUMN_NAME
+            FROM INFORMATION_SCHEMA.COLUMNS c
+            JOIN INFORMATION_SCHEMA.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME
+            WHERE t.TABLE_TYPE = 'BASE TABLE' AND c.TABLE_NAME = @t AND c.TABLE_SCHEMA = SCHEMA_NAME()
+            """;
         cmd.Parameters.AddWithValue("@t", table);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

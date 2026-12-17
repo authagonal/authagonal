@@ -134,7 +134,7 @@ public sealed class PasswordHasher
     /// <list type="bullet">
     /// <item>PBKDF2v1$ — Authagonal native format (PBKDF2-SHA256, 100k iterations)</item>
     /// <item>ASP.NET Identity V2 — base64 blob starting with 0x00 (PBKDF2-SHA1, 1000 iterations, 49 bytes)</item>
-    /// <item>ASP.NET Identity V3 — base64 blob starting with 0x01 (PBKDF2-SHA1/SHA256/SHA512, variable iterations)</item>
+    /// <item>ASP.NET Identity V3 — base64 blob starting with 0x01 (PBKDF2-SHA1/SHA256/SHA512, variable iterations; PRF 3 accepted as a legacy SHA512 alias)</item>
     /// <item>BCrypt — hashes starting with $2a$, $2b$, $2x$, $2y$</item>
     /// <item>Scrypt.NET — hashes starting with $s2$ (see <see cref="Authagonal.Core.Services.Scrypt"/>)</item>
     /// </list>
@@ -426,6 +426,8 @@ public sealed class PasswordHasher
     /// V3 PRF values are Microsoft's KeyDerivationPrf (dotnet/aspnetcore
     /// src/DataProtection/Cryptography.KeyDerivation/src/KeyDerivationPrf.cs): 0=HMACSHA1,
     /// 1=HMACSHA256, 2=HMACSHA512. Microsoft's default V3 hash is PRF 2 (HMAC-SHA512), 100000 iterations.
+    /// PRF 3 is additionally accepted as HMAC-SHA512 (a legacy alias: v0.1.5 through v0.32.0 mapped it that
+    /// way and Microsoft never writes 3); every other value fails.
     /// </summary>
     private static PasswordVerifyResult VerifyAspNetIdentity(string password, string hash)
     {
@@ -486,6 +488,9 @@ public sealed class PasswordHasher
             0 => HashAlgorithmName.SHA1,
             1 => HashAlgorithmName.SHA256,
             2 => HashAlgorithmName.SHA512,
+            // Legacy alias, not a KeyDerivationPrf value: v0.1.5 through v0.32.0 accepted 3 as HMAC-SHA512, so
+            // hashes imported under that mapping keep verifying. Microsoft never writes 3, so it is unambiguous.
+            3 => HashAlgorithmName.SHA512,
             _ => default
         };
 

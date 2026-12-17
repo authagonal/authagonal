@@ -146,22 +146,35 @@ public class PasswordHasherTests
         Assert.Equal(PasswordVerifyResult.SuccessRehashNeeded, result);
     }
 
-    [Fact]
-    public void VerifyPassword_AspNetIdentityV3_Prf3_Fails()
+    private static string BuildV3BlobWithRawPrf(string password, uint prf, HashAlgorithmName derivedWith)
     {
-        // 3 is not a KeyDerivationPrf value (it was previously mis-mapped to SHA-512). Build the blob
-        // by hand with a valid SHA-512 subkey so only the PRF number can be the reason it fails.
         var salt = RandomNumberGenerator.GetBytes(16);
-        var subkey = Rfc2898DeriveBytes.Pbkdf2("Test1234!", salt, 1_000, HashAlgorithmName.SHA512, 32);
+        var subkey = Rfc2898DeriveBytes.Pbkdf2(password, salt, 1_000, derivedWith, 32);
         var blob = new byte[13 + salt.Length + subkey.Length];
         blob[0] = 0x01;
-        BinaryPrimitives.WriteUInt32BigEndian(blob.AsSpan(1), 3);
+        BinaryPrimitives.WriteUInt32BigEndian(blob.AsSpan(1), prf);
         BinaryPrimitives.WriteUInt32BigEndian(blob.AsSpan(5), 1_000);
         BinaryPrimitives.WriteUInt32BigEndian(blob.AsSpan(9), (uint)salt.Length);
         salt.CopyTo(blob.AsSpan(13));
         subkey.CopyTo(blob.AsSpan(13 + salt.Length));
+        return Convert.ToBase64String(blob);
+    }
 
-        Assert.Equal(PasswordVerifyResult.Failed, _hasher.VerifyPassword("Test1234!", Convert.ToBase64String(blob)));
+    [Fact]
+    public void VerifyPassword_AspNetIdentityV3_LegacyPrf3Alias_VerifiesAsSha512()
+    {
+        // PRF 3 is not a Microsoft KeyDerivationPrf value, but v0.1.5 through v0.32.0 accepted it as
+        // HMAC-SHA512, so it stays accepted as a backward-compatible alias.
+        var hash = BuildV3BlobWithRawPrf("Test1234!", prf: 3, HashAlgorithmName.SHA512);
+        Assert.Equal(PasswordVerifyResult.SuccessRehashNeeded, _hasher.VerifyPassword("Test1234!", hash));
+        Assert.Equal(PasswordVerifyResult.Failed, _hasher.VerifyPassword("WrongPassword!", hash));
+    }
+
+    [Fact]
+    public void VerifyPassword_AspNetIdentityV3_Prf4_Fails()
+    {
+        var hash = BuildV3BlobWithRawPrf("Test1234!", prf: 4, HashAlgorithmName.SHA512);
+        Assert.Equal(PasswordVerifyResult.Failed, _hasher.VerifyPassword("Test1234!", hash));
     }
 
     [Fact]

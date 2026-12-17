@@ -303,6 +303,66 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         GC.KeepAlive(tableClients);
     }
 
+    /// <summary>
+    /// The optional-column probe must look at the table the users SELECT will read: the unqualified
+    /// <c>FROM AspNetUsers</c> resolves against the connection's default schema, so an AspNetUsers in
+    /// ANOTHER schema that has the optional columns must not make the migration select columns dbo's
+    /// table lacks.
+    /// </summary>
+    [Fact]
+    public async Task Optional_column_probe_ignores_a_same_named_table_in_another_schema()
+    {
+        var csb = new SqlConnectionStringBuilder(fixture.Sql.GetConnectionString()) { InitialCatalog = "SchemaShadow" };
+        await using (var admin = new SqlConnection(fixture.Sql.GetConnectionString()))
+        {
+            await admin.OpenAsync();
+            await Exec(admin, "IF DB_ID(N'SchemaShadow') IS NULL CREATE DATABASE SchemaShadow;");
+        }
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, "CREATE SCHEMA other;");
+            await Exec(conn, """
+                CREATE TABLE dbo.AspNetUsers (
+                    Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+                    NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+                    SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+                    LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int);
+                CREATE TABLE other.AspNetUsers (
+                    Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+                    NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+                    SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+                    LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int,
+                    DateCreated datetimeoffset NULL, FirstName nvarchar(max) NULL, LastName nvarchar(max) NULL,
+                    IsBlocked bit NOT NULL DEFAULT 1, IsDeleted bit NOT NULL DEFAULT 1);
+                """);
+            await AddUser(conn, "shadow-user", "shadow@test.com", null, twoFactor: false);
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var engine = new DuendeMigrationEngine(
+            stores, new RecordingSecretProvider(), CheapHasher.RecoveryCodes(),
+            NullLogger<DuendeMigrationEngine>.Instance);
+
+        var before = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var report = await engine.RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        var user = await stores.Users.GetAsync("shadow-user");
+        Assert.NotNull(user);
+        Assert.True(user!.IsActive); // other.AspNetUsers' IsBlocked/IsDeleted columns were not consulted
+        Assert.InRange(user.CreatedAt, before, DateTimeOffset.UtcNow.AddMinutes(1));
+
+        GC.KeepAlive(tableClients);
+    }
+
     // ---------------------------------------------------------------------------
     // Store wiring (mirrors the CLI StoreFactory / AzureProvider table names).
     // ---------------------------------------------------------------------------
