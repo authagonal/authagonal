@@ -636,7 +636,7 @@ public sealed class DuendeMigrationEngine(
                 if (userRoles.TryGetValue(id, out var roles)) user.Roles = roles;
                 if (userClaims.TryGetValue(id, out var claims)) DuendeMappings.ApplyClaims(user, claims, overwrite: true);
 
-                ApplyOptionalUserColumns(user, reader, optionalOrdinals);
+                ApplyOptionalUserColumns(user, reader, optionalOrdinals, report);
                 toWrite.Add(user);
             }
         }
@@ -676,6 +676,8 @@ public sealed class DuendeMigrationEngine(
         report.UsersSkipped += skipped;
     }
 
+    private static readonly DateTime TableStorageMinDate = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     // Optional AspNetUsers columns carried when present (the Drawboard / IdentityExpress-style schema).
     private static readonly string[] OptionalUserColumns = ["FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated"];
 
@@ -686,7 +688,7 @@ public sealed class DuendeMigrationEngine(
     /// inactive, and DateCreated becomes CreatedAt. A missing column or a NULL value changes nothing.
     /// </summary>
     private static void ApplyOptionalUserColumns(
-        AuthUser user, SqlDataReader reader, IReadOnlyDictionary<string, int> ordinals)
+        AuthUser user, SqlDataReader reader, IReadOnlyDictionary<string, int> ordinals, DuendeMigrationReport report)
     {
         string? ReadString(string column) =>
             ordinals.TryGetValue(column, out var o) && !reader.IsDBNull(o) ? reader.GetString(o) : null;
@@ -705,9 +707,17 @@ public sealed class DuendeMigrationEngine(
         if (ordinals.TryGetValue("DateCreated", out var created) && !reader.IsDBNull(created))
         {
             // The source column is datetimeoffset; tolerate a datetime/datetime2 column as UTC.
-            user.CreatedAt = reader.GetFieldType(created) == typeof(DateTimeOffset)
+            var dateCreated = reader.GetFieldType(created) == typeof(DateTimeOffset)
                 ? reader.GetFieldValue<DateTimeOffset>(created)
                 : new DateTimeOffset(DateTime.SpecifyKind(reader.GetDateTime(created), DateTimeKind.Utc));
+
+            // Azure Table Storage's Edm.DateTime range begins 1601-01-01 UTC ("Understanding the Table
+            // service data model", learn.microsoft.com/rest/api/storageservices/understanding-the-table-service-data-model),
+            // so an earlier value could not be stored. Keep the run time and say so.
+            if (dateCreated.UtcDateTime < TableStorageMinDate)
+                report.Warnings.Add($"User '{user.Id}': DateCreated {dateCreated:O} is before 1601-01-01 UTC, which Table Storage cannot store — CreatedAt left at the migration time.");
+            else
+                user.CreatedAt = dateCreated;
         }
     }
 
