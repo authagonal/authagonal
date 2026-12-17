@@ -49,6 +49,31 @@ public sealed class AuthEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Login_MicrosoftIdentityV2Hash_Succeeds_AndRehashesToNativeFormat()
+    {
+        // A hash made by Microsoft's PasswordHasher<T> in IdentityV2 compatibility mode (what an
+        // un-upgraded ASP.NET Identity database holds) must sign the user in and be replaced by the
+        // native format.
+        var seeded = await _factory.SeedTestUserAsync(email: "v2@example.com");
+        var msHasher = new Microsoft.AspNetCore.Identity.PasswordHasher<object>(
+            Microsoft.Extensions.Options.Options.Create(new Microsoft.AspNetCore.Identity.PasswordHasherOptions
+            {
+                CompatibilityMode = Microsoft.AspNetCore.Identity.PasswordHasherCompatibilityMode.IdentityV2
+            }));
+        var v2Hash = msHasher.HashPassword(new object(), "Test1234!");
+        seeded.PasswordHash = v2Hash;
+        await _factory.UserStore.UpdateAsync(seeded);
+
+        var response = await _client.PostAsJsonAsync("/api/auth/login", new { email = "v2@example.com", password = "Test1234!" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var after = await _factory.UserStore.GetAsync(seeded.Id);
+        Assert.NotNull(after);
+        Assert.NotEqual(v2Hash, after!.PasswordHash);
+        Assert.StartsWith("PBKDF2v2$", after.PasswordHash);
+    }
+
+    [Fact]
     public async Task Login_InvalidPassword_Returns401()
     {
         await _factory.SeedTestUserAsync();

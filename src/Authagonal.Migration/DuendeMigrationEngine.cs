@@ -585,14 +585,23 @@ public sealed class DuendeMigrationEngine(
         // Read + fold every user sequentially (single forward-only reader) into a work list; validation
         // and empty-email skips happen here on the reader thread. The writes then fan out below.
         var toWrite = new List<AuthUser>();
+
+        // Optional AspNetUsers columns (IdentityExpress-style user state). Appended to the SELECT only
+        // when the source has them; a vanilla Duende schema reads exactly the 12 columns it always did.
+        var userColumns = await sql.GetColumnNamesAsync("AspNetUsers", ct);
+        var optionalColumns = OptionalUserColumns.Where(userColumns.ContainsKey).ToList();
+
         await using (var cmd = sql.CreateCommand())
         {
             cmd.CommandText = """
                 SELECT Id, UserName, Email, NormalizedEmail, EmailConfirmed, PasswordHash,
                        SecurityStamp, PhoneNumber, TwoFactorEnabled, LockoutEnd, LockoutEnabled, AccessFailedCount
-                FROM AspNetUsers
-                """;
+                """
+                + string.Concat(optionalColumns.Select(c => $", [{userColumns[c]}]"))
+                + "\nFROM AspNetUsers";
             await using var reader = await cmd.ExecuteReaderAsync(ct);
+            // Optional columns are looked up by name, never by a guessed ordinal.
+            var optionalOrdinals = optionalColumns.ToDictionary(c => c, c => reader.GetOrdinal(userColumns[c]), StringComparer.OrdinalIgnoreCase);
             while (await reader.ReadAsync(ct))
             {
                 var id = reader.GetString(0);
@@ -626,6 +635,8 @@ public sealed class DuendeMigrationEngine(
 
                 if (userRoles.TryGetValue(id, out var roles)) user.Roles = roles;
                 if (userClaims.TryGetValue(id, out var claims)) DuendeMappings.ApplyClaims(user, claims, overwrite: true);
+
+                ApplyOptionalUserColumns(user, reader, optionalOrdinals);
                 toWrite.Add(user);
             }
         }
@@ -663,6 +674,41 @@ public sealed class DuendeMigrationEngine(
         report.UsersCreated += created;
         report.UsersUpdated += updated;
         report.UsersSkipped += skipped;
+    }
+
+    // Optional AspNetUsers columns carried when present (the Drawboard / IdentityExpress-style schema).
+    private static readonly string[] OptionalUserColumns = ["FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated"];
+
+    /// <summary>
+    /// Folds the optional user-state columns into <paramref name="user"/>, after the claims have been
+    /// applied: a non-blank FirstName/LastName column overrides the claim-derived value (the source
+    /// identity server emits given_name/family_name from these columns), a blocked or deleted user is
+    /// inactive, and DateCreated becomes CreatedAt. A missing column or a NULL value changes nothing.
+    /// </summary>
+    private static void ApplyOptionalUserColumns(
+        AuthUser user, SqlDataReader reader, IReadOnlyDictionary<string, int> ordinals)
+    {
+        string? ReadString(string column) =>
+            ordinals.TryGetValue(column, out var o) && !reader.IsDBNull(o) ? reader.GetString(o) : null;
+
+        bool ReadFlag(string column) =>
+            ordinals.TryGetValue(column, out var o) && !reader.IsDBNull(o) && reader.GetBoolean(o);
+
+        var firstName = ReadString("FirstName");
+        if (!string.IsNullOrWhiteSpace(firstName)) user.FirstName = firstName;
+
+        var lastName = ReadString("LastName");
+        if (!string.IsNullOrWhiteSpace(lastName)) user.LastName = lastName;
+
+        user.IsActive = !(ReadFlag("IsBlocked") || ReadFlag("IsDeleted"));
+
+        if (ordinals.TryGetValue("DateCreated", out var created) && !reader.IsDBNull(created))
+        {
+            // The source column is datetimeoffset; tolerate a datetime/datetime2 column as UTC.
+            user.CreatedAt = reader.GetFieldType(created) == typeof(DateTimeOffset)
+                ? reader.GetFieldValue<DateTimeOffset>(created)
+                : new DateTimeOffset(DateTime.SpecifyKind(reader.GetDateTime(created), DateTimeKind.Utc));
+        }
     }
 
     // ---------------------------------------------------------------------------

@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Authagonal.Server.Services;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Options;
 
 namespace Authagonal.Tests;
 
@@ -121,7 +123,8 @@ public class PasswordHasherTests
     [Fact]
     public void VerifyPassword_AspNetIdentityV3_Sha512_ReturnsRehashNeeded()
     {
-        var hash = CreateAspNetIdentityV3Hash("Test1234!", prf: 3, iterations: 100_000);
+        // Microsoft's KeyDerivationPrf numbering: HMACSHA1 = 0, HMACSHA256 = 1, HMACSHA512 = 2.
+        var hash = CreateAspNetIdentityV3Hash("Test1234!", prf: 2, iterations: 100_000);
         var result = _hasher.VerifyPassword("Test1234!", hash);
         Assert.Equal(PasswordVerifyResult.SuccessRehashNeeded, result);
     }
@@ -143,6 +146,86 @@ public class PasswordHasherTests
         Assert.Equal(PasswordVerifyResult.SuccessRehashNeeded, result);
     }
 
+    [Fact]
+    public void VerifyPassword_AspNetIdentityV3_Prf3_Fails()
+    {
+        // 3 is not a KeyDerivationPrf value (it was previously mis-mapped to SHA-512). Build the blob
+        // by hand with a valid SHA-512 subkey so only the PRF number can be the reason it fails.
+        var salt = RandomNumberGenerator.GetBytes(16);
+        var subkey = Rfc2898DeriveBytes.Pbkdf2("Test1234!", salt, 1_000, HashAlgorithmName.SHA512, 32);
+        var blob = new byte[13 + salt.Length + subkey.Length];
+        blob[0] = 0x01;
+        BinaryPrimitives.WriteUInt32BigEndian(blob.AsSpan(1), 3);
+        BinaryPrimitives.WriteUInt32BigEndian(blob.AsSpan(5), 1_000);
+        BinaryPrimitives.WriteUInt32BigEndian(blob.AsSpan(9), (uint)salt.Length);
+        salt.CopyTo(blob.AsSpan(13));
+        subkey.CopyTo(blob.AsSpan(13 + salt.Length));
+
+        Assert.Equal(PasswordVerifyResult.Failed, _hasher.VerifyPassword("Test1234!", Convert.ToBase64String(blob)));
+    }
+
+    [Fact]
+    public void VerifyPassword_AspNetIdentityV3_FromMicrosoftHasherWithDefaultOptions_Verifies()
+    {
+        // Microsoft's own PasswordHasher<T> with default options: marker 0x01, KeyDerivationPrf 2
+        // (HMAC-SHA512 — not SHA-384), 100000 iterations (the default per
+        // dotnet/aspnetcore PasswordHasher.cs:30). Generated at test time so nothing here is hand-assumed.
+        var msHasher = new Microsoft.AspNetCore.Identity.PasswordHasher<object>();
+        var hash = msHasher.HashPassword(new object(), "Test1234!");
+
+        Assert.Equal(0x01, Convert.FromBase64String(hash)[0]);
+        Assert.Equal(PasswordVerifyResult.SuccessRehashNeeded, _hasher.VerifyPassword("Test1234!", hash));
+        Assert.Equal(PasswordVerifyResult.Failed, _hasher.VerifyPassword("WrongPassword!", hash));
+    }
+
+    // -----------------------------------------------------------------------
+    // ASP.NET Identity V2 hash compatibility (marker 0x00, PBKDF2-HMAC-SHA1, 1000 iterations)
+    // -----------------------------------------------------------------------
+
+    private static string MicrosoftV2Hash(string password)
+    {
+        var msHasher = new Microsoft.AspNetCore.Identity.PasswordHasher<object>(
+            Options.Create(new PasswordHasherOptions { CompatibilityMode = PasswordHasherCompatibilityMode.IdentityV2 }));
+        return msHasher.HashPassword(new object(), password);
+    }
+
+    [Fact]
+    public void VerifyPassword_AspNetIdentityV2_FromMicrosoftHasher_ReturnsRehashNeeded()
+    {
+        var hash = MicrosoftV2Hash("Test1234!");
+
+        var blob = Convert.FromBase64String(hash);
+        Assert.Equal(0x00, blob[0]);
+        Assert.Equal(49, blob.Length);
+
+        Assert.Equal(PasswordVerifyResult.SuccessRehashNeeded, _hasher.VerifyPassword("Test1234!", hash));
+    }
+
+    [Fact]
+    public void VerifyPassword_AspNetIdentityV2_WrongPassword_Fails()
+    {
+        var hash = MicrosoftV2Hash("Test1234!");
+        Assert.Equal(PasswordVerifyResult.Failed, _hasher.VerifyPassword("WrongPassword!", hash));
+    }
+
+    [Fact]
+    public void VerifyPassword_AspNetIdentityV2_AlteredSubkey_Fails()
+    {
+        var blob = Convert.FromBase64String(MicrosoftV2Hash("Test1234!"));
+        Assert.Equal(49, blob.Length);
+        blob[^1] ^= 0xFF; // flip the last subkey byte
+        Assert.Equal(PasswordVerifyResult.Failed, _hasher.VerifyPassword("Test1234!", Convert.ToBase64String(blob)));
+    }
+
+    [Fact]
+    public void VerifyPassword_AspNetIdentityV2_WrongLength_Fails()
+    {
+        // A V2 blob must be exactly 1 + 16 + 32 bytes; a longer one is not a V2 hash.
+        var blob = Convert.FromBase64String(MicrosoftV2Hash("Test1234!")).Concat(new byte[] { 0x00 }).ToArray();
+        Assert.Equal(50, blob.Length);
+        Assert.Equal(PasswordVerifyResult.Failed, _hasher.VerifyPassword("Test1234!", Convert.ToBase64String(blob)));
+    }
+
     /// <summary>
     /// Builds an ASP.NET Identity V3 hash blob.
     /// Format: marker(1) + prf(4 BE) + iterCount(4 BE) + saltLen(4 BE) + salt + subkey(32)
@@ -153,8 +236,7 @@ public class PasswordHasherTests
         {
             0 => HashAlgorithmName.SHA1,
             1 => HashAlgorithmName.SHA256,
-            2 => HashAlgorithmName.SHA384,
-            3 => HashAlgorithmName.SHA512,
+            2 => HashAlgorithmName.SHA512,
             _ => throw new ArgumentOutOfRangeException(nameof(prf))
         };
 
