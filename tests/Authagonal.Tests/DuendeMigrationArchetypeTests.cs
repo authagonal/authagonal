@@ -81,6 +81,8 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         Assert.Empty(report.Errors);
         Assert.Equal(6, report.UsersCreated);
         Assert.Empty(report.InvalidUserIds);
+        // A vanilla Duende AspNetUsers has none of the optional user-state columns.
+        Assert.Empty(report.OptionalUserColumnsFound);
 
         var hasher = CheapHasher.Password();
 
@@ -247,13 +249,18 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
             stores, new RecordingSecretProvider(), CheapHasher.RecoveryCodes(),
             NullLogger<DuendeMigrationEngine>.Instance);
 
-        async Task RunAsync(UsersMode mode) => Assert.Empty((await engine.RunAsync(new DuendeMigrationOptions
+        async Task<DuendeMigrationReport> RunAsync(UsersMode mode)
         {
-            Enabled = true,
-            DryRun = false,
-            UsersMode = mode,
-            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
-        })).Errors);
+            var run = await engine.RunAsync(new DuendeMigrationOptions
+            {
+                Enabled = true,
+                DryRun = false,
+                UsersMode = mode,
+                Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+            });
+            Assert.Empty(run.Errors);
+            return run;
+        }
 
         async Task AssertStateAsync(DateTimeOffset notBefore)
         {
@@ -293,7 +300,9 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         }
 
         var before = DateTimeOffset.UtcNow.AddMinutes(-1);
-        await RunAsync(UsersMode.CreateOnly);
+        var createRun = await RunAsync(UsersMode.CreateOnly);
+        // The report names every optional column the probe found, in the engine's canonical order.
+        Assert.Equal(["FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated"], createRun.OptionalUserColumnsFound);
         await AssertStateAsync(before);
 
         // Upsert rewrites the freshly mapped user, so it must carry the same state.

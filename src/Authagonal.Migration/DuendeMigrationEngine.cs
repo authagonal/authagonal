@@ -590,6 +590,7 @@ public sealed class DuendeMigrationEngine(
         // when the source has them; a vanilla Duende schema reads exactly the 12 columns it always did.
         var userColumns = await sql.GetColumnNamesAsync("AspNetUsers", ct);
         var optionalColumns = OptionalUserColumns.Where(userColumns.ContainsKey).ToList();
+        report.OptionalUserColumnsFound.AddRange(optionalColumns);
 
         await using (var cmd = sql.CreateCommand())
         {

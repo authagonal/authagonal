@@ -59,6 +59,9 @@ public sealed class DuendeMigrationReport
 
     // Validation findings
     public List<string> TablesFound { get; set; } = [];
+
+    /// <summary>Which of the optional AspNetUsers user-state columns (FirstName, LastName, IsBlocked, IsDeleted, DateCreated) the probe found; empty when none.</summary>
+    public List<string> OptionalUserColumnsFound { get; set; } = [];
     public List<string> InvalidUserIds { get; set; } = [];
     public List<string> Warnings { get; set; } = [];
     public List<string> Errors { get; set; } = [];
