@@ -67,35 +67,50 @@ public sealed class DuendeMigrationEngine(
         await RunPass(report, "Roles", () => MigrateRolesAsync(sql, options, roleIdToName, report, now, ct));
 
         // 6. Users.
-        await RunPass(report, "Users", () => MigrateUsersAsync(sql, options, roleIdToName, report, now, ct));
+        var usersCompleted = await RunPass(report, "Users", () => MigrateUsersAsync(sql, options, roleIdToName, report, now, ct));
 
-        // 7. External logins.
-        await RunPass(report, "ExternalLogins", () => MigrateExternalLoginsAsync(sql, options, report, ct));
+        // 7. External logins. Keyed on user id: written for users this run never created if Users failed.
+        if (usersCompleted)
+            await RunPass(report, "ExternalLogins", () => MigrateExternalLoginsAsync(sql, options, report, ct));
+        else
+            report.Warnings.Add("ExternalLogins: skipped because the Users pass failed.");
 
-        // 8. MFA (TOTP + recovery codes).
-        await RunPass(report, "Mfa", () => MigrateMfaAsync(sql, options, report, now, ct));
+        // 8. MFA (TOTP + recovery codes). Keyed on user id, as above.
+        if (usersCompleted)
+            await RunPass(report, "Mfa", () => MigrateMfaAsync(sql, options, report, now, ct));
+        else
+            report.Warnings.Add("Mfa: skipped because the Users pass failed.");
 
         // 9. SAML/OIDC providers + SSO domains.
         await RunPass(report, "Providers", () => MigrateProvidersAsync(sql, options, report, ct));
 
-        // 10. Refresh tokens (opt-in, default off).
+        // 10. Refresh tokens (opt-in, default off). Each grant is indexed by its SubjectId, so it is skipped
+        // with the user-keyed passes when Users failed.
         if (options.MigrateRefreshTokens)
-            await RunPass(report, "RefreshTokens", () => MigrateRefreshTokensAsync(sql, options, report, ct));
+        {
+            if (usersCompleted)
+                await RunPass(report, "RefreshTokens", () => MigrateRefreshTokensAsync(sql, options, report, ct));
+            else
+                report.Warnings.Add("RefreshTokens: skipped because the Users pass failed.");
+        }
 
         return report;
     }
 
-    private async Task RunPass(DuendeMigrationReport report, string name, Func<Task> body)
+    /// <summary>Runs one pass; true when the body completed, false when it threw and the error was recorded.</summary>
+    private async Task<bool> RunPass(DuendeMigrationReport report, string name, Func<Task> body)
     {
         try
         {
             _logger.LogInformation("Duende migration pass '{Pass}' starting", name);
             await body();
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Duende migration pass '{Pass}' failed", name);
             report.Errors.Add($"{name}: {ex.Message}");
+            return false;
         }
     }
 

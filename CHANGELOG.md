@@ -10,6 +10,8 @@
   the `given_name`/`family_name` claims, and `DateCreated` becomes `CreatedAt` instead of the migration time (a date
   before 1601-01-01 UTC, which Table Storage cannot hold, is left at the migration time with a warning naming the
   user). The run report lists which of those columns it found in `optionalUserColumnsFound`, empty when none.
+  If the users pass fails, the external-logins, MFA and refresh-token passes (which write by user id) are skipped
+  with one warning each, instead of writing rows for users that were never created.
 - **ASP.NET Identity V2 password hashes verify.** A base64 blob with marker `0x00` (PBKDF2-HMAC-SHA1, 1000 iterations,
   exactly 49 bytes) now verifies and is upgraded to the native format on the next login; it used to fail, so those
   users could not sign in after a migration.

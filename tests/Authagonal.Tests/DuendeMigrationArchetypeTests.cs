@@ -602,6 +602,69 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         GC.KeepAlive(tableClients);
     }
 
+    /// <summary>
+    /// When the Users pass fails, the passes keyed on user id (external logins, MFA credentials, refresh
+    /// tokens) must not run: they would write rows for users this run never created. Each skip is
+    /// reported as a warning; the Users error stays in Errors.
+    /// </summary>
+    [Fact]
+    public async Task Failed_users_pass_skips_the_passes_keyed_on_user_id()
+    {
+        var csb = await CreateDatabaseAsync("UsersFailedSkips");
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("varchar(10)", "bit"));
+            await Exec(conn, """
+                CREATE TABLE AspNetUserLogins (LoginProvider nvarchar(128), ProviderKey nvarchar(256), ProviderDisplayName nvarchar(256), UserId nvarchar(256));
+                CREATE TABLE AspNetUserTokens (UserId nvarchar(256), LoginProvider nvarchar(128), Name nvarchar(128), Value nvarchar(max));
+                CREATE TABLE PersistedGrants (
+                    [Key] nvarchar(200) PRIMARY KEY, [Type] nvarchar(50), SubjectId nvarchar(200),
+                    ClientId nvarchar(200), [Data] nvarchar(max), CreationTime datetime2,
+                    Expiration datetime2 NULL, ConsumedTime datetime2 NULL);
+                """);
+            await AddUser(conn, "orphan-user", "orphan@test.com", null, twoFactor: true);
+            await Exec(conn, "UPDATE dbo.AspNetUsers SET IsBlocked = 'yes' WHERE Id = 'orphan-user';");
+            await Exec(conn, "INSERT INTO AspNetUserLogins (LoginProvider, ProviderKey, ProviderDisplayName, UserId) VALUES ('Google','google-orphan','Google','orphan-user');");
+            await Exec(conn, """
+                INSERT INTO AspNetUserTokens (UserId, LoginProvider, Name, Value) VALUES
+                  ('orphan-user','[AspNetUserStore]','AuthenticatorKey', 'JBSWY3DPEHPK3PXP'),
+                  ('orphan-user','[AspNetUserStore]','RecoveryCodes', 'ABCD-2345;WXYZ-6789');
+                INSERT INTO PersistedGrants ([Key], [Type], SubjectId, ClientId, [Data], CreationTime, Expiration)
+                VALUES ('orphan-grant', 'refresh_token', 'orphan-user', 'some-client', '{}',
+                        GETUTCDATE(), DATEADD(day, 30, GETUTCDATE()));
+                """);
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            MigrateRefreshTokens = true,
+            SourceGrantKeysAreUnhashed = true,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Contains(report.Errors, e => e.StartsWith("Users:", StringComparison.Ordinal) && e.Contains("IsBlocked", StringComparison.Ordinal));
+        Assert.Contains("ExternalLogins: skipped because the Users pass failed.", report.Warnings);
+        Assert.Contains("Mfa: skipped because the Users pass failed.", report.Warnings);
+        Assert.Contains("RefreshTokens: skipped because the Users pass failed.", report.Warnings);
+
+        Assert.Null(await stores.Users.GetAsync("orphan-user"));
+        Assert.Empty(await stores.Users.GetLoginsAsync("orphan-user"));
+        Assert.Null(await stores.Users.FindLoginAsync("Google", "google-orphan"));
+        Assert.Empty(await stores.Mfa.GetCredentialsAsync("orphan-user"));
+        Assert.Null(await stores.Grants.GetAsync("orphan-grant"));
+        Assert.Equal(0, report.LoginsCreated);
+        Assert.Equal(0, report.MfaCredentialsCreated);
+        Assert.Equal(0, report.RefreshTokensCreated);
+
+        GC.KeepAlive(tableClients);
+    }
+
     /// <summary>A DateCreated that is not a date type is ignored with ONE warning for the run, not one per user.</summary>
     [Fact]
     public async Task Non_date_DateCreated_column_is_ignored_with_a_single_warning()
