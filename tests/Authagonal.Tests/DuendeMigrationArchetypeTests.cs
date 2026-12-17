@@ -490,6 +490,147 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         GC.KeepAlive(tableClients);
     }
 
+    private static string UsersDdlWithFlagTypes(string blockedType, string deletedType) => $"""
+        CREATE TABLE dbo.AspNetUsers (
+            Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+            NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+            SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+            LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int,
+            DateCreated datetimeoffset NULL,
+            FirstName nvarchar(max) NULL,
+            LastName nvarchar(max) NULL,
+            IsBlocked {blockedType} NOT NULL DEFAULT 0,
+            IsDeleted {deletedType} NOT NULL DEFAULT 0);
+        """;
+
+    /// <summary>
+    /// The flag columns are not always <c>bit</c>: an <c>int</c> or <c>tinyint</c> IsBlocked/IsDeleted must
+    /// be read as non-zero = set. Reading them with GetBoolean threw InvalidCastException out of the read
+    /// loop, which failed the whole users pass and wrote nothing.
+    /// </summary>
+    [Fact]
+    public async Task Integer_typed_flag_columns_are_read_as_nonzero()
+    {
+        var csb = await CreateDatabaseAsync("IntFlags");
+        var sourceCreated = new DateTimeOffset(2017, 5, 6, 7, 8, 9, TimeSpan.Zero);
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("int", "tinyint"));
+            await AddUser(conn, "int-blocked", "int-blocked@test.com", null, twoFactor: false);
+            await AddUser(conn, "int-deleted", "int-deleted@test.com", null, twoFactor: false);
+            await AddUser(conn, "int-active", "int-active@test.com", null, twoFactor: false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE dbo.AspNetUsers SET IsBlocked = 1 WHERE Id = 'int-blocked';
+                UPDATE dbo.AspNetUsers SET IsDeleted = 1 WHERE Id = 'int-deleted';
+                UPDATE dbo.AspNetUsers SET FirstName = 'Flag', LastName = 'Reader', DateCreated = @created;
+                """;
+            cmd.Parameters.AddWithValue("@created", sourceCreated);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(3, report.UsersCreated);
+
+        var blocked = await stores.Users.GetAsync("int-blocked");
+        var deleted = await stores.Users.GetAsync("int-deleted");
+        var active = await stores.Users.GetAsync("int-active");
+        Assert.NotNull(blocked); Assert.NotNull(deleted); Assert.NotNull(active);
+        Assert.False(blocked!.IsActive);
+        Assert.False(deleted!.IsActive);
+        Assert.True(active!.IsActive);
+        foreach (var u in new[] { blocked, deleted, active })
+        {
+            Assert.Equal("Flag", u.FirstName);
+            Assert.Equal("Reader", u.LastName);
+            Assert.Equal(sourceCreated, u.CreatedAt);
+        }
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>
+    /// A flag column of a type that cannot be read as a flag must fail the pass loudly, naming the column,
+    /// and write nothing — never let a user whose blocked state is unreadable come across active.
+    /// </summary>
+    [Fact]
+    public async Task Unreadable_flag_column_type_fails_the_users_pass_and_writes_no_user()
+    {
+        var csb = await CreateDatabaseAsync("TextFlags");
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("varchar(10)", "bit"));
+            await AddUser(conn, "text-flag", "text-flag@test.com", null, twoFactor: false);
+            await Exec(conn, "UPDATE dbo.AspNetUsers SET IsBlocked = 'yes' WHERE Id = 'text-flag';");
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Contains(report.Errors, e => e.Contains("IsBlocked", StringComparison.Ordinal));
+        Assert.Equal(0, report.UsersCreated);
+        Assert.Null(await stores.Users.GetAsync("text-flag"));
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>A DateCreated that is not a date type is ignored with ONE warning for the run, not one per user.</summary>
+    [Fact]
+    public async Task Non_date_DateCreated_column_is_ignored_with_a_single_warning()
+    {
+        var csb = await CreateDatabaseAsync("IntDateCreated");
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("bit", "bit").Replace("DateCreated datetimeoffset NULL", "DateCreated int NULL", StringComparison.Ordinal));
+            await AddUser(conn, "nd-1", "nd-1@test.com", null, twoFactor: false);
+            await AddUser(conn, "nd-2", "nd-2@test.com", null, twoFactor: false);
+            await Exec(conn, "UPDATE dbo.AspNetUsers SET DateCreated = 20200101, FirstName = 'Still', LastName = 'Read';");
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var before = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(2, report.UsersCreated);
+        Assert.Single(report.Warnings, w => w.Contains("DateCreated", StringComparison.Ordinal));
+        foreach (var id in new[] { "nd-1", "nd-2" })
+        {
+            var user = await stores.Users.GetAsync(id);
+            Assert.InRange(user!.CreatedAt, before, DateTimeOffset.UtcNow.AddMinutes(1));
+            Assert.Equal("Still", user.FirstName);
+        }
+
+        GC.KeepAlive(tableClients);
+    }
+
     // ---------------------------------------------------------------------------
     // Store wiring (mirrors the CLI StoreFactory / AzureProvider table names).
     // ---------------------------------------------------------------------------

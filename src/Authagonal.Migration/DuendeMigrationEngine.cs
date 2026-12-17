@@ -602,6 +602,8 @@ public sealed class DuendeMigrationEngine(
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             // Optional columns are looked up by name, never by a guessed ordinal.
             var optionalOrdinals = optionalColumns.ToDictionary(c => c, c => reader.GetOrdinal(userColumns[c]), StringComparer.OrdinalIgnoreCase);
+            // Check the column types once, before the first row, rather than failing on whichever row is read first.
+            ValidateOptionalColumnTypes(reader, optionalOrdinals, report);
             while (await reader.ReadAsync(ct))
             {
                 var id = reader.GetString(0);
@@ -682,6 +684,42 @@ public sealed class DuendeMigrationEngine(
     private static readonly string[] OptionalUserColumns = ["FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated"];
 
     /// <summary>
+    /// Checks the optional columns' types once, before any row is read. A flag column (IsBlocked/IsDeleted)
+    /// must be bit or an integral/decimal number; anything else throws, naming the column and its CLR type,
+    /// because a blocked/deleted flag that cannot be read must fail the pass rather than let the user come
+    /// across active. A DateCreated that is not a date type is dropped from <paramref name="ordinals"/> with
+    /// one warning for the run, leaving every CreatedAt at the migration time.
+    /// </summary>
+    private static void ValidateOptionalColumnTypes(
+        SqlDataReader reader, Dictionary<string, int> ordinals, DuendeMigrationReport report)
+    {
+        foreach (var flag in new[] { "IsBlocked", "IsDeleted" })
+        {
+            if (!ordinals.TryGetValue(flag, out var o)) continue;
+            var type = reader.GetFieldType(o);
+            if (!IsFlagType(type))
+                throw new InvalidOperationException(
+                    $"AspNetUsers.{flag} has type {type.Name}, which cannot be read as a blocked/deleted flag " +
+                    "(expected bit or an integer type). Refusing to migrate users with an unreadable flag as active.");
+        }
+
+        if (ordinals.TryGetValue("DateCreated", out var created))
+        {
+            var type = reader.GetFieldType(created);
+            if (type != typeof(DateTimeOffset) && type != typeof(DateTime))
+            {
+                report.Warnings.Add(
+                    $"AspNetUsers.DateCreated has type {type.Name}, not a date — ignored; CreatedAt left at the migration time for every user.");
+                ordinals.Remove("DateCreated");
+            }
+        }
+    }
+
+    private static bool IsFlagType(Type type) =>
+        type == typeof(bool) || type == typeof(byte) || type == typeof(sbyte) || type == typeof(short)
+        || type == typeof(int) || type == typeof(long) || type == typeof(decimal);
+
+    /// <summary>
     /// Folds the optional user-state columns into <paramref name="user"/>, after the claims have been
     /// applied: a non-blank FirstName/LastName column overrides the claim-derived value (the source
     /// identity server emits given_name/family_name from these columns), a blocked or deleted user is
@@ -691,10 +729,27 @@ public sealed class DuendeMigrationEngine(
         AuthUser user, SqlDataReader reader, IReadOnlyDictionary<string, int> ordinals, DuendeMigrationReport report)
     {
         string? ReadString(string column) =>
-            ordinals.TryGetValue(column, out var o) && !reader.IsDBNull(o) ? reader.GetString(o) : null;
+            ordinals.TryGetValue(column, out var o) && !reader.IsDBNull(o)
+                ? Convert.ToString(reader.GetValue(o), System.Globalization.CultureInfo.InvariantCulture)
+                : null;
 
-        bool ReadFlag(string column) =>
-            ordinals.TryGetValue(column, out var o) && !reader.IsDBNull(o) && reader.GetBoolean(o);
+        // Types were checked by ValidateOptionalColumnTypes; bit is a bool, the numeric types are set when non-zero.
+        bool ReadFlag(string column)
+        {
+            if (!ordinals.TryGetValue(column, out var o) || reader.IsDBNull(o)) return false;
+            return reader.GetValue(o) switch
+            {
+                bool b => b,
+                byte v => v != 0,
+                sbyte v => v != 0,
+                short v => v != 0,
+                int v => v != 0,
+                long v => v != 0,
+                decimal v => v != 0,
+                var other => throw new InvalidOperationException(
+                    $"AspNetUsers.{column} has type {other.GetType().Name}, which cannot be read as a flag."),
+            };
+        }
 
         var firstName = ReadString("FirstName");
         if (!string.IsNullOrWhiteSpace(firstName)) user.FirstName = firstName;
