@@ -305,8 +305,12 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         Assert.Equal(["FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated"], createRun.OptionalUserColumnsFound);
         await AssertStateAsync(before);
 
-        // Upsert rewrites the freshly mapped user, so it must carry the same state.
-        await RunAsync(UsersMode.Upsert);
+        // Upsert rewrites the freshly mapped user, so it must carry the same state. It must also have
+        // updated every one of the six users the CreateOnly run created, and created none.
+        var upsertRun = await RunAsync(UsersMode.Upsert);
+        Assert.Equal(createRun.UsersCreated, upsertRun.UsersUpdated);
+        Assert.Equal(6, upsertRun.UsersUpdated);
+        Assert.Equal(0, upsertRun.UsersCreated);
         await AssertStateAsync(before);
 
         GC.KeepAlive(tableClients);
