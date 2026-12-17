@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Duende migration carries blocked and deleted users, names and creation dates.** When the source `AspNetUsers`
+  has the IdentityExpress-style columns `IsBlocked`, `IsDeleted`, `FirstName`, `LastName` and `DateCreated`, the users
+  pass now reads them (by name, only when present; a plain Duende schema is read exactly as before). A blocked or
+  deleted user is migrated with `IsActive = false` instead of being able to sign in, a non-empty name column wins over
+  the `given_name`/`family_name` claims, and `DateCreated` becomes `CreatedAt` instead of the migration time (a date
+  before 1601-01-01 UTC, which Table Storage cannot hold, is left at the migration time with a warning naming the
+  user).
+- **ASP.NET Identity V2 password hashes verify.** A base64 blob with marker `0x00` (PBKDF2-HMAC-SHA1, 1000 iterations,
+  exactly 49 bytes) now verifies and is upgraded to the native format on the next login; it used to fail, so those
+  users could not sign in after a migration.
+- **ASP.NET Identity V3 PRF 2 is HMAC-SHA512, not SHA-384.** The V3 verifier mapped PRF 2 to SHA-384 and 3 to
+  SHA-512, but Microsoft's `KeyDerivationPrf` is `0` = HMAC-SHA1, `1` = HMAC-SHA256, `2` = HMAC-SHA512. Every hash made
+  by `PasswordHasher<T>` with default options (PRF 2) failed to verify. V3 hashes with PRF 2 are now verified as
+  HMAC-SHA512, so any hash that had been built as PRF 2 = SHA-384 to match the old mapping no longer verifies. PRF 3
+  remains accepted as SHA-512 (a legacy alias; Microsoft never writes it), and any other PRF value fails.
+
 ## [0.32.0], 2026-11-01
 
 ### Added

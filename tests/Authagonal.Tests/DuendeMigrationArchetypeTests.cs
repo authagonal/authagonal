@@ -9,7 +9,9 @@ using Authagonal.Server.Services; // PasswordHasher, TotpService, RecoveryCodeSe
 using Authagonal.Tests.Infrastructure;
 using Authagonal.Protocol.Services; // IClientSecretVerifier
 using Azure.Data.Tables;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging.Abstractions;
 using Testcontainers.Azurite;
 using Testcontainers.MsSql;
@@ -165,6 +167,466 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         });
         Assert.Equal(0, second.UsersCreated);
         Assert.Equal(6, second.UsersSkipped);
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>
+    /// A Duende/IdentityExpress-style AspNetUsers that carries extra user-state columns (the shape of
+    /// the Drawboard identity server's database): DateCreated, FirstName, LastName, IsBlocked, IsDeleted.
+    /// The migration used to ignore all five, so blocked and deleted users signed in, names came back
+    /// empty, and CreatedAt was the migration time. Runs in its own database in the same container so
+    /// the vanilla archetype test above (which proves a DB WITHOUT these columns still migrates) is
+    /// untouched.
+    /// </summary>
+    [Fact]
+    public async Task Migrates_user_state_columns_when_present()
+    {
+        const string v2Password = "Pw-v2-9!";
+        const string v3Password = "Pw-v3-default-9!";
+        var sourceCreated = new DateTimeOffset(2019, 3, 4, 5, 6, 7, TimeSpan.FromHours(10));
+
+        var csb = new SqlConnectionStringBuilder(fixture.Sql.GetConnectionString()) { InitialCatalog = "PdfShaped" };
+        await using (var admin = new SqlConnection(fixture.Sql.GetConnectionString()))
+        {
+            await admin.OpenAsync();
+            await Exec(admin, "IF DB_ID(N'PdfShaped') IS NULL CREATE DATABASE PdfShaped;");
+        }
+
+        var msV2 = new PasswordHasher<object>(Options.Create(
+            new PasswordHasherOptions { CompatibilityMode = PasswordHasherCompatibilityMode.IdentityV2 }));
+        var v2Hash = msV2.HashPassword(new object(), v2Password);
+        var v3Hash = new PasswordHasher<object>().HashPassword(new object(), v3Password); // default options
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, """
+                CREATE TABLE AspNetUsers (
+                    Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+                    NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+                    SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+                    LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int,
+                    DateCreated datetimeoffset NULL,
+                    FirstName nvarchar(max) NULL,
+                    LastName nvarchar(max) NULL,
+                    IsBlocked bit NOT NULL DEFAULT 0,
+                    IsDeleted bit NOT NULL DEFAULT 0);
+                CREATE TABLE AspNetUserClaims (Id int IDENTITY PRIMARY KEY, UserId nvarchar(256), ClaimType nvarchar(256), ClaimValue nvarchar(max));
+                """);
+
+            await AddUser(conn, "pdf-blocked", "pdf-blocked@test.com", null, twoFactor: false);
+            await AddUser(conn, "pdf-deleted", "pdf-deleted@test.com", null, twoFactor: false);
+            await AddUser(conn, "pdf-named", "pdf-named@test.com", null, twoFactor: false);
+            await AddUser(conn, "pdf-nodate", "pdf-nodate@test.com", null, twoFactor: false);
+            await AddUser(conn, "pdf-v2", "pdf-v2@test.com", v2Hash, twoFactor: false);
+            await AddUser(conn, "pdf-v3", "pdf-v3@test.com", v3Hash, twoFactor: false);
+
+            await Exec(conn, "UPDATE AspNetUsers SET IsBlocked = 1 WHERE Id = 'pdf-blocked'; UPDATE AspNetUsers SET IsDeleted = 1 WHERE Id = 'pdf-deleted';");
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "UPDATE AspNetUsers SET FirstName = 'Grace', LastName = 'Hopper', DateCreated = @created WHERE Id = 'pdf-named';";
+                cmd.Parameters.AddWithValue("@created", sourceCreated);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            // pdf-named: claims conflict with the columns (the columns win). pdf-nodate: NULL name
+            // columns, so the claim-derived name is kept; DateCreated stays NULL.
+            await Exec(conn, """
+                INSERT INTO AspNetUserClaims (UserId, ClaimType, ClaimValue) VALUES
+                  ('pdf-named','given_name','ClaimFirst'),
+                  ('pdf-named','family_name','ClaimLast'),
+                  ('pdf-nodate','given_name','Claimy'),
+                  ('pdf-nodate','family_name','McClaim');
+                """);
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var engine = new DuendeMigrationEngine(
+            stores, new RecordingSecretProvider(), CheapHasher.RecoveryCodes(),
+            NullLogger<DuendeMigrationEngine>.Instance);
+
+        async Task RunAsync(UsersMode mode) => Assert.Empty((await engine.RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = mode,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        })).Errors);
+
+        async Task AssertStateAsync(DateTimeOffset notBefore)
+        {
+            var hasher = CheapHasher.Password();
+
+            var blocked = await stores.Users.GetAsync("pdf-blocked");
+            var deleted = await stores.Users.GetAsync("pdf-deleted");
+            var named = await stores.Users.GetAsync("pdf-named");
+            var nodate = await stores.Users.GetAsync("pdf-nodate");
+            var v2 = await stores.Users.GetAsync("pdf-v2");
+            var v3 = await stores.Users.GetAsync("pdf-v3");
+            Assert.NotNull(blocked); Assert.NotNull(deleted); Assert.NotNull(named);
+            Assert.NotNull(nodate); Assert.NotNull(v2); Assert.NotNull(v3);
+
+            Assert.False(blocked!.IsActive);
+            Assert.False(deleted!.IsActive);
+            Assert.True(named!.IsActive);
+            Assert.True(nodate!.IsActive);
+            Assert.True(v2!.IsActive);
+            Assert.True(v3!.IsActive);
+
+            // Columns win over the conflicting name claims; NULL columns keep the claim-derived value.
+            Assert.Equal("Grace", named.FirstName);
+            Assert.Equal("Hopper", named.LastName);
+            Assert.Equal("Claimy", nodate.FirstName);
+            Assert.Equal("McClaim", nodate.LastName);
+
+            // DateCreated -> CreatedAt (same instant); NULL falls back to about the run time.
+            Assert.Equal(sourceCreated, named.CreatedAt);
+            Assert.InRange(nodate.CreatedAt, notBefore, DateTimeOffset.UtcNow.AddMinutes(1));
+
+            // Microsoft's own V2 and default-V3 hashes verify, and upgrade on next login.
+            Assert.Equal(PasswordVerifyResult.SuccessRehashNeeded, hasher.VerifyPassword(v2Password, v2.PasswordHash!));
+            Assert.Equal(PasswordVerifyResult.Failed, hasher.VerifyPassword("wrong", v2.PasswordHash!));
+            Assert.Equal(PasswordVerifyResult.SuccessRehashNeeded, hasher.VerifyPassword(v3Password, v3.PasswordHash!));
+            Assert.Equal(PasswordVerifyResult.Failed, hasher.VerifyPassword("wrong", v3.PasswordHash!));
+        }
+
+        var before = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await RunAsync(UsersMode.CreateOnly);
+        await AssertStateAsync(before);
+
+        // Upsert rewrites the freshly mapped user, so it must carry the same state.
+        await RunAsync(UsersMode.Upsert);
+        await AssertStateAsync(before);
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>
+    /// The optional-column probe must look at the table the users SELECT will read: the unqualified
+    /// <c>FROM AspNetUsers</c> resolves against the connection's default schema, so an AspNetUsers in
+    /// ANOTHER schema that has the optional columns must not make the migration select columns dbo's
+    /// table lacks.
+    /// </summary>
+    [Fact]
+    public async Task Optional_column_probe_ignores_a_same_named_table_in_another_schema()
+    {
+        var csb = new SqlConnectionStringBuilder(fixture.Sql.GetConnectionString()) { InitialCatalog = "SchemaShadow" };
+        await using (var admin = new SqlConnection(fixture.Sql.GetConnectionString()))
+        {
+            await admin.OpenAsync();
+            await Exec(admin, "IF DB_ID(N'SchemaShadow') IS NULL CREATE DATABASE SchemaShadow;");
+        }
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, "CREATE SCHEMA other;");
+            await Exec(conn, """
+                CREATE TABLE dbo.AspNetUsers (
+                    Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+                    NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+                    SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+                    LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int);
+                CREATE TABLE other.AspNetUsers (
+                    Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+                    NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+                    SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+                    LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int,
+                    DateCreated datetimeoffset NULL, FirstName nvarchar(max) NULL, LastName nvarchar(max) NULL,
+                    IsBlocked bit NOT NULL DEFAULT 1, IsDeleted bit NOT NULL DEFAULT 1);
+                """);
+            await AddUser(conn, "shadow-user", "shadow@test.com", null, twoFactor: false);
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var engine = new DuendeMigrationEngine(
+            stores, new RecordingSecretProvider(), CheapHasher.RecoveryCodes(),
+            NullLogger<DuendeMigrationEngine>.Instance);
+
+        var before = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var report = await engine.RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        var user = await stores.Users.GetAsync("shadow-user");
+        Assert.NotNull(user);
+        Assert.True(user!.IsActive); // other.AspNetUsers' IsBlocked/IsDeleted columns were not consulted
+        Assert.InRange(user.CreatedAt, before, DateTimeOffset.UtcNow.AddMinutes(1));
+
+        GC.KeepAlive(tableClients);
+    }
+
+    private const string PdfShapedUsersDdl = """
+        CREATE TABLE dbo.AspNetUsers (
+            Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+            NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+            SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+            LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int,
+            DateCreated datetimeoffset NULL,
+            FirstName nvarchar(max) NULL,
+            LastName nvarchar(max) NULL,
+            IsBlocked bit NOT NULL DEFAULT 0,
+            IsDeleted bit NOT NULL DEFAULT 0);
+        """;
+
+    private async Task<SqlConnectionStringBuilder> CreateDatabaseAsync(string name)
+    {
+        await using var admin = new SqlConnection(fixture.Sql.GetConnectionString());
+        await admin.OpenAsync();
+        await Exec(admin, $"IF DB_ID(N'{name}') IS NULL CREATE DATABASE [{name}];");
+        return new SqlConnectionStringBuilder(fixture.Sql.GetConnectionString()) { InitialCatalog = name };
+    }
+
+    private DuendeMigrationEngine NewEngine(DuendeMigrationStores stores) => new(
+        stores, new RecordingSecretProvider(), CheapHasher.RecoveryCodes(),
+        NullLogger<DuendeMigrationEngine>.Instance);
+
+    /// <summary>
+    /// An unqualified <c>FROM AspNetUsers</c> resolves against the caller's default schema and then dbo.
+    /// A source login whose DEFAULT_SCHEMA is not dbo (and which has no AspNetUsers of its own) therefore
+    /// reads dbo.AspNetUsers, so the optional-column probe has to resolve the name the same way — a probe
+    /// pinned to the default schema found no columns and silently migrated everyone active, nameless and
+    /// created-now.
+    /// </summary>
+    [Fact]
+    public async Task Optional_columns_are_read_when_the_login_default_schema_is_not_dbo()
+    {
+        var sa = await CreateDatabaseAsync("DefaultSchemaApp");
+        var sourceCreated = new DateTimeOffset(2018, 7, 8, 9, 10, 11, TimeSpan.Zero);
+
+        await using (var conn = new SqlConnection(sa.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, PdfShapedUsersDdl);
+            await Exec(conn, "CREATE SCHEMA app;"); // empty: no app.AspNetUsers
+            await Exec(conn, """
+                IF SUSER_ID(N'r983_app_login') IS NULL CREATE LOGIN r983_app_login WITH PASSWORD = N'Pw-App-9!xYz-1234', CHECK_POLICY = OFF;
+                CREATE USER r983_app_user FOR LOGIN r983_app_login WITH DEFAULT_SCHEMA = app;
+                GRANT SELECT ON SCHEMA::dbo TO r983_app_user;
+                """);
+            await AddUser(conn, "app-blocked", "app-blocked@test.com", null, twoFactor: false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE dbo.AspNetUsers SET IsBlocked = 1, FirstName = 'Alan', LastName = 'Turing', DateCreated = @created WHERE Id = 'app-blocked';";
+            cmd.Parameters.AddWithValue("@created", sourceCreated);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var asApp = new SqlConnectionStringBuilder(sa.ConnectionString)
+        {
+            UserID = "r983_app_login",
+            Password = "Pw-App-9!xYz-1234",
+        };
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = asApp.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        var user = await stores.Users.GetAsync("app-blocked");
+        Assert.NotNull(user);
+        Assert.False(user!.IsActive);
+        Assert.Equal("Alan", user.FirstName);
+        Assert.Equal("Turing", user.LastName);
+        Assert.Equal(sourceCreated, user.CreatedAt);
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>
+    /// Azure Table Storage's DateTime range begins 1601-01-01 UTC (Microsoft Learn, "Understanding the
+    /// Table service data model", Edm.DateTime), so an earlier DateCreated cannot be stored as CreatedAt.
+    /// The user must still migrate: the run time is kept and a warning names the user.
+    /// </summary>
+    [Fact]
+    public async Task DateCreated_before_the_table_storage_minimum_keeps_the_run_time_and_warns()
+    {
+        var csb = await CreateDatabaseAsync("AncientDates");
+        var ancient = new DateTimeOffset(1500, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, PdfShapedUsersDdl);
+            await AddUser(conn, "pdf-ancient", "pdf-ancient@test.com", null, twoFactor: false);
+            await AddUser(conn, "pdf-modern", "pdf-modern@test.com", null, twoFactor: false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE dbo.AspNetUsers SET DateCreated = @d WHERE Id = 'pdf-ancient'; UPDATE dbo.AspNetUsers SET DateCreated = '2020-02-03T04:05:06+00:00' WHERE Id = 'pdf-modern';";
+            cmd.Parameters.AddWithValue("@d", ancient);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var before = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(2, report.UsersCreated);
+        var user = await stores.Users.GetAsync("pdf-ancient");
+        Assert.NotNull(user);
+        Assert.InRange(user!.CreatedAt, before, DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.Contains(report.Warnings, w => w.Contains("pdf-ancient", StringComparison.Ordinal));
+        Assert.DoesNotContain(report.Warnings, w => w.Contains("pdf-modern", StringComparison.Ordinal));
+        var modern = await stores.Users.GetAsync("pdf-modern");
+        Assert.Equal(new DateTimeOffset(2020, 2, 3, 4, 5, 6, TimeSpan.Zero), modern!.CreatedAt);
+
+        GC.KeepAlive(tableClients);
+    }
+
+    private static string UsersDdlWithFlagTypes(string blockedType, string deletedType) => $"""
+        CREATE TABLE dbo.AspNetUsers (
+            Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+            NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+            SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+            LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int,
+            DateCreated datetimeoffset NULL,
+            FirstName nvarchar(max) NULL,
+            LastName nvarchar(max) NULL,
+            IsBlocked {blockedType} NOT NULL DEFAULT 0,
+            IsDeleted {deletedType} NOT NULL DEFAULT 0);
+        """;
+
+    /// <summary>
+    /// The flag columns are not always <c>bit</c>: an <c>int</c> or <c>tinyint</c> IsBlocked/IsDeleted must
+    /// be read as non-zero = set. Reading them with GetBoolean threw InvalidCastException out of the read
+    /// loop, which failed the whole users pass and wrote nothing.
+    /// </summary>
+    [Fact]
+    public async Task Integer_typed_flag_columns_are_read_as_nonzero()
+    {
+        var csb = await CreateDatabaseAsync("IntFlags");
+        var sourceCreated = new DateTimeOffset(2017, 5, 6, 7, 8, 9, TimeSpan.Zero);
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("int", "tinyint"));
+            await AddUser(conn, "int-blocked", "int-blocked@test.com", null, twoFactor: false);
+            await AddUser(conn, "int-deleted", "int-deleted@test.com", null, twoFactor: false);
+            await AddUser(conn, "int-active", "int-active@test.com", null, twoFactor: false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE dbo.AspNetUsers SET IsBlocked = 1 WHERE Id = 'int-blocked';
+                UPDATE dbo.AspNetUsers SET IsDeleted = 1 WHERE Id = 'int-deleted';
+                UPDATE dbo.AspNetUsers SET FirstName = 'Flag', LastName = 'Reader', DateCreated = @created;
+                """;
+            cmd.Parameters.AddWithValue("@created", sourceCreated);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(3, report.UsersCreated);
+
+        var blocked = await stores.Users.GetAsync("int-blocked");
+        var deleted = await stores.Users.GetAsync("int-deleted");
+        var active = await stores.Users.GetAsync("int-active");
+        Assert.NotNull(blocked); Assert.NotNull(deleted); Assert.NotNull(active);
+        Assert.False(blocked!.IsActive);
+        Assert.False(deleted!.IsActive);
+        Assert.True(active!.IsActive);
+        foreach (var u in new[] { blocked, deleted, active })
+        {
+            Assert.Equal("Flag", u.FirstName);
+            Assert.Equal("Reader", u.LastName);
+            Assert.Equal(sourceCreated, u.CreatedAt);
+        }
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>
+    /// A flag column of a type that cannot be read as a flag must fail the pass loudly, naming the column,
+    /// and write nothing — never let a user whose blocked state is unreadable come across active.
+    /// </summary>
+    [Fact]
+    public async Task Unreadable_flag_column_type_fails_the_users_pass_and_writes_no_user()
+    {
+        var csb = await CreateDatabaseAsync("TextFlags");
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("varchar(10)", "bit"));
+            await AddUser(conn, "text-flag", "text-flag@test.com", null, twoFactor: false);
+            await Exec(conn, "UPDATE dbo.AspNetUsers SET IsBlocked = 'yes' WHERE Id = 'text-flag';");
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Contains(report.Errors, e => e.Contains("IsBlocked", StringComparison.Ordinal));
+        Assert.Equal(0, report.UsersCreated);
+        Assert.Null(await stores.Users.GetAsync("text-flag"));
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>A DateCreated that is not a date type is ignored with ONE warning for the run, not one per user.</summary>
+    [Fact]
+    public async Task Non_date_DateCreated_column_is_ignored_with_a_single_warning()
+    {
+        var csb = await CreateDatabaseAsync("IntDateCreated");
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("bit", "bit").Replace("DateCreated datetimeoffset NULL", "DateCreated int NULL", StringComparison.Ordinal));
+            await AddUser(conn, "nd-1", "nd-1@test.com", null, twoFactor: false);
+            await AddUser(conn, "nd-2", "nd-2@test.com", null, twoFactor: false);
+            await Exec(conn, "UPDATE dbo.AspNetUsers SET DateCreated = 20200101, FirstName = 'Still', LastName = 'Read';");
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var before = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(2, report.UsersCreated);
+        Assert.Single(report.Warnings, w => w.Contains("DateCreated", StringComparison.Ordinal));
+        foreach (var id in new[] { "nd-1", "nd-2" })
+        {
+            var user = await stores.Users.GetAsync(id);
+            Assert.InRange(user!.CreatedAt, before, DateTimeOffset.UtcNow.AddMinutes(1));
+            Assert.Equal("Still", user.FirstName);
+        }
 
         GC.KeepAlive(tableClients);
     }

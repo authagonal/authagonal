@@ -585,14 +585,25 @@ public sealed class DuendeMigrationEngine(
         // Read + fold every user sequentially (single forward-only reader) into a work list; validation
         // and empty-email skips happen here on the reader thread. The writes then fan out below.
         var toWrite = new List<AuthUser>();
+
+        // Optional AspNetUsers columns (IdentityExpress-style user state). Appended to the SELECT only
+        // when the source has them; a vanilla Duende schema reads exactly the 12 columns it always did.
+        var userColumns = await sql.GetColumnNamesAsync("AspNetUsers", ct);
+        var optionalColumns = OptionalUserColumns.Where(userColumns.ContainsKey).ToList();
+
         await using (var cmd = sql.CreateCommand())
         {
             cmd.CommandText = """
                 SELECT Id, UserName, Email, NormalizedEmail, EmailConfirmed, PasswordHash,
                        SecurityStamp, PhoneNumber, TwoFactorEnabled, LockoutEnd, LockoutEnabled, AccessFailedCount
-                FROM AspNetUsers
-                """;
+                """
+                + string.Concat(optionalColumns.Select(c => $", [{userColumns[c]}]"))
+                + "\nFROM AspNetUsers";
             await using var reader = await cmd.ExecuteReaderAsync(ct);
+            // Optional columns are looked up by name, never by a guessed ordinal.
+            var optionalOrdinals = optionalColumns.ToDictionary(c => c, c => reader.GetOrdinal(userColumns[c]), StringComparer.OrdinalIgnoreCase);
+            // Check the column types once, before the first row, rather than failing on whichever row is read first.
+            ValidateOptionalColumnTypes(reader, optionalOrdinals, report);
             while (await reader.ReadAsync(ct))
             {
                 var id = reader.GetString(0);
@@ -626,6 +637,8 @@ public sealed class DuendeMigrationEngine(
 
                 if (userRoles.TryGetValue(id, out var roles)) user.Roles = roles;
                 if (userClaims.TryGetValue(id, out var claims)) DuendeMappings.ApplyClaims(user, claims, overwrite: true);
+
+                ApplyOptionalUserColumns(user, reader, optionalOrdinals, report);
                 toWrite.Add(user);
             }
         }
@@ -663,6 +676,104 @@ public sealed class DuendeMigrationEngine(
         report.UsersCreated += created;
         report.UsersUpdated += updated;
         report.UsersSkipped += skipped;
+    }
+
+    private static readonly DateTime TableStorageMinDate = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    // Optional AspNetUsers columns carried when present (the Drawboard / IdentityExpress-style schema).
+    private static readonly string[] OptionalUserColumns = ["FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated"];
+
+    /// <summary>
+    /// Checks the optional columns' types once, before any row is read. A flag column (IsBlocked/IsDeleted)
+    /// must be bit or an integral/decimal number; anything else throws, naming the column and its CLR type,
+    /// because a blocked/deleted flag that cannot be read must fail the pass rather than let the user come
+    /// across active. A DateCreated that is not a date type is dropped from <paramref name="ordinals"/> with
+    /// one warning for the run, leaving every CreatedAt at the migration time.
+    /// </summary>
+    private static void ValidateOptionalColumnTypes(
+        SqlDataReader reader, Dictionary<string, int> ordinals, DuendeMigrationReport report)
+    {
+        foreach (var flag in new[] { "IsBlocked", "IsDeleted" })
+        {
+            if (!ordinals.TryGetValue(flag, out var o)) continue;
+            var type = reader.GetFieldType(o);
+            if (!IsFlagType(type))
+                throw new InvalidOperationException(
+                    $"AspNetUsers.{flag} has type {type.Name}, which cannot be read as a blocked/deleted flag " +
+                    "(expected bit or an integer type). Refusing to migrate users with an unreadable flag as active.");
+        }
+
+        if (ordinals.TryGetValue("DateCreated", out var created))
+        {
+            var type = reader.GetFieldType(created);
+            if (type != typeof(DateTimeOffset) && type != typeof(DateTime))
+            {
+                report.Warnings.Add(
+                    $"AspNetUsers.DateCreated has type {type.Name}, not a date — ignored; CreatedAt left at the migration time for every user.");
+                ordinals.Remove("DateCreated");
+            }
+        }
+    }
+
+    private static bool IsFlagType(Type type) =>
+        type == typeof(bool) || type == typeof(byte) || type == typeof(sbyte) || type == typeof(short)
+        || type == typeof(int) || type == typeof(long) || type == typeof(decimal);
+
+    /// <summary>
+    /// Folds the optional user-state columns into <paramref name="user"/>, after the claims have been
+    /// applied: a non-blank FirstName/LastName column overrides the claim-derived value (the source
+    /// identity server emits given_name/family_name from these columns), a blocked or deleted user is
+    /// inactive, and DateCreated becomes CreatedAt. A missing column or a NULL value changes nothing.
+    /// </summary>
+    private static void ApplyOptionalUserColumns(
+        AuthUser user, SqlDataReader reader, IReadOnlyDictionary<string, int> ordinals, DuendeMigrationReport report)
+    {
+        string? ReadString(string column) =>
+            ordinals.TryGetValue(column, out var o) && !reader.IsDBNull(o)
+                ? Convert.ToString(reader.GetValue(o), System.Globalization.CultureInfo.InvariantCulture)
+                : null;
+
+        // Types were checked by ValidateOptionalColumnTypes; bit is a bool, the numeric types are set when non-zero.
+        bool ReadFlag(string column)
+        {
+            if (!ordinals.TryGetValue(column, out var o) || reader.IsDBNull(o)) return false;
+            return reader.GetValue(o) switch
+            {
+                bool b => b,
+                byte v => v != 0,
+                sbyte v => v != 0,
+                short v => v != 0,
+                int v => v != 0,
+                long v => v != 0,
+                decimal v => v != 0,
+                var other => throw new InvalidOperationException(
+                    $"AspNetUsers.{column} has type {other.GetType().Name}, which cannot be read as a flag."),
+            };
+        }
+
+        var firstName = ReadString("FirstName");
+        if (!string.IsNullOrWhiteSpace(firstName)) user.FirstName = firstName;
+
+        var lastName = ReadString("LastName");
+        if (!string.IsNullOrWhiteSpace(lastName)) user.LastName = lastName;
+
+        user.IsActive = !(ReadFlag("IsBlocked") || ReadFlag("IsDeleted"));
+
+        if (ordinals.TryGetValue("DateCreated", out var created) && !reader.IsDBNull(created))
+        {
+            // The source column is datetimeoffset; tolerate a datetime/datetime2 column as UTC.
+            var dateCreated = reader.GetFieldType(created) == typeof(DateTimeOffset)
+                ? reader.GetFieldValue<DateTimeOffset>(created)
+                : new DateTimeOffset(DateTime.SpecifyKind(reader.GetDateTime(created), DateTimeKind.Utc));
+
+            // Azure Table Storage's Edm.DateTime range begins 1601-01-01 UTC ("Understanding the Table
+            // service data model", learn.microsoft.com/rest/api/storageservices/understanding-the-table-service-data-model),
+            // so an earlier value could not be stored. Keep the run time and say so.
+            if (dateCreated.UtcDateTime < TableStorageMinDate)
+                report.Warnings.Add($"User '{user.Id}': DateCreated {dateCreated:O} is before 1601-01-01 UTC, which Table Storage cannot store — CreatedAt left at the migration time.");
+            else
+                user.CreatedAt = dateCreated;
+        }
     }
 
     // ---------------------------------------------------------------------------
