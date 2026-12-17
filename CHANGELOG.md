@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Fixed
+- **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
+  logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when
+  the users pass failed (for example an `IsBlocked` column of a type that cannot be read as a flag) the run still wrote
+  logins, TOTP secrets, recovery codes and grants for users it had not migrated. They are now skipped when the users
+  pass fails, and each one adds `<Pass>: skipped because the Users pass failed, ...` to the report's errors so the run
+  still reads as failed and is retried. The report also gains `UserStateColumns`, the optional `AspNetUsers` columns
+  (`FirstName`, `LastName`, `IsBlocked`, `IsDeleted`, `DateCreated`) the run found, in the database's own spelling, so
+  an operator can see whether the user-state columns were read at all (empty for a plain Duende schema).
 - **Duende migration carries blocked and deleted users, names and creation dates.** When the source `AspNetUsers`
   has the IdentityExpress-style columns `IsBlocked`, `IsDeleted`, `FirstName`, `LastName` and `DateCreated`, the users
   pass now reads them (by name, only when present; a plain Duende schema is read exactly as before). A blocked or

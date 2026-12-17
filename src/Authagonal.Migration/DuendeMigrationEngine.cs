@@ -67,36 +67,57 @@ public sealed class DuendeMigrationEngine(
         await RunPass(report, "Roles", () => MigrateRolesAsync(sql, options, roleIdToName, report, now, ct));
 
         // 6. Users.
-        await RunPass(report, "Users", () => MigrateUsersAsync(sql, options, roleIdToName, report, now, ct));
+        var usersOk = await RunPass(report, "Users", () => MigrateUsersAsync(sql, options, roleIdToName, report, now, ct));
 
-        // 7. External logins.
-        await RunPass(report, "ExternalLogins", () => MigrateExternalLoginsAsync(sql, options, report, ct));
+        // 7. External logins. Keyed on user id and never checks the user exists, so after a failed Users pass
+        // it would write logins for users this run did not create. Same for MFA and refresh tokens below.
+        if (usersOk)
+            await RunPass(report, "ExternalLogins", () => MigrateExternalLoginsAsync(sql, options, report, ct));
+        else
+            SkipPassAfterUsersFailure(report, "ExternalLogins");
 
         // 8. MFA (TOTP + recovery codes).
-        await RunPass(report, "Mfa", () => MigrateMfaAsync(sql, options, report, now, ct));
+        if (usersOk)
+            await RunPass(report, "Mfa", () => MigrateMfaAsync(sql, options, report, now, ct));
+        else
+            SkipPassAfterUsersFailure(report, "Mfa");
 
         // 9. SAML/OIDC providers + SSO domains.
         await RunPass(report, "Providers", () => MigrateProvidersAsync(sql, options, report, ct));
 
         // 10. Refresh tokens (opt-in, default off).
         if (options.MigrateRefreshTokens)
-            await RunPass(report, "RefreshTokens", () => MigrateRefreshTokensAsync(sql, options, report, ct));
+        {
+            if (usersOk)
+                await RunPass(report, "RefreshTokens", () => MigrateRefreshTokensAsync(sql, options, report, ct));
+            else
+                SkipPassAfterUsersFailure(report, "RefreshTokens");
+        }
 
         return report;
     }
 
-    private async Task RunPass(DuendeMigrationReport report, string name, Func<Task> body)
+    /// <returns>True when the pass ran to the end, false when it threw and the error was recorded.</returns>
+    private async Task<bool> RunPass(DuendeMigrationReport report, string name, Func<Task> body)
     {
         try
         {
             _logger.LogInformation("Duende migration pass '{Pass}' starting", name);
             await body();
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Duende migration pass '{Pass}' failed", name);
             report.Errors.Add($"{name}: {ex.Message}");
+            return false;
         }
+    }
+
+    private void SkipPassAfterUsersFailure(DuendeMigrationReport report, string name)
+    {
+        _logger.LogWarning("Duende migration pass '{Pass}' skipped because the Users pass failed", name);
+        report.Errors.Add($"{name}: skipped because the Users pass failed, so nothing was written for it; fix the Users error and rerun.");
     }
 
     /// <summary>
@@ -590,6 +611,7 @@ public sealed class DuendeMigrationEngine(
         // when the source has them; a vanilla Duende schema reads exactly the 12 columns it always did.
         var userColumns = await sql.GetColumnNamesAsync("AspNetUsers", ct);
         var optionalColumns = OptionalUserColumns.Where(userColumns.ContainsKey).ToList();
+        report.UserStateColumns.AddRange(optionalColumns.Select(c => userColumns[c]));
 
         await using (var cmd = sql.CreateCommand())
         {

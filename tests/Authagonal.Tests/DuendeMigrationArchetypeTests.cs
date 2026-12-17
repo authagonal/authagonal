@@ -81,6 +81,8 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         Assert.Empty(report.Errors);
         Assert.Equal(6, report.UsersCreated);
         Assert.Empty(report.InvalidUserIds);
+        // A vanilla Duende schema has none of the optional user-state columns; nothing to report, no warning.
+        Assert.Empty(report.UserStateColumns);
 
         var hasher = CheapHasher.Password();
 
@@ -247,13 +249,20 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
             stores, new RecordingSecretProvider(), CheapHasher.RecoveryCodes(),
             NullLogger<DuendeMigrationEngine>.Instance);
 
-        async Task RunAsync(UsersMode mode) => Assert.Empty((await engine.RunAsync(new DuendeMigrationOptions
+        async Task<DuendeMigrationReport> RunAsync(UsersMode mode)
         {
-            Enabled = true,
-            DryRun = false,
-            UsersMode = mode,
-            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
-        })).Errors);
+            var report = await engine.RunAsync(new DuendeMigrationOptions
+            {
+                Enabled = true,
+                DryRun = false,
+                UsersMode = mode,
+                Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+            });
+            Assert.Empty(report.Errors);
+            // The probe found all five optional columns, in the database's own spelling.
+            Assert.Equal(new[] { "FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated" }, report.UserStateColumns);
+            return report;
+        }
 
         async Task AssertStateAsync(DateTimeOffset notBefore)
         {
@@ -293,11 +302,16 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         }
 
         var before = DateTimeOffset.UtcNow.AddMinutes(-1);
-        await RunAsync(UsersMode.CreateOnly);
+        var created = await RunAsync(UsersMode.CreateOnly);
+        Assert.Equal(6, created.UsersCreated);
         await AssertStateAsync(before);
 
-        // Upsert rewrites the freshly mapped user, so it must carry the same state.
-        await RunAsync(UsersMode.Upsert);
+        // Upsert rewrites the freshly mapped user, so it must carry the same state. Without checking the
+        // counts, an Upsert that silently skipped every user would pass on the state left by the first run.
+        var upserted = await RunAsync(UsersMode.Upsert);
+        Assert.Equal(6, upserted.UsersUpdated);
+        Assert.Equal(0, upserted.UsersCreated);
+        Assert.Equal(0, upserted.UsersSkipped);
         await AssertStateAsync(before);
 
         GC.KeepAlive(tableClients);
@@ -434,6 +448,7 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         });
 
         Assert.Empty(report.Errors);
+        Assert.Equal(new[] { "FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated" }, report.UserStateColumns);
         var user = await stores.Users.GetAsync("app-blocked");
         Assert.NotNull(user);
         Assert.False(user!.IsActive);
@@ -591,6 +606,92 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         Assert.Null(await stores.Users.GetAsync("text-flag"));
 
         GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>
+    /// ExternalLogins, Mfa and RefreshTokens are keyed on user id and never check that the user exists, so
+    /// when the Users pass fails they must not run: they would write logins, TOTP seeds, recovery codes and
+    /// grants for users this run never created. Each skipped pass says so in Errors, so the run still reads
+    /// as failed and is retried.
+    /// </summary>
+    [Fact]
+    public async Task A_failed_users_pass_skips_the_passes_keyed_on_user_id()
+    {
+        var csb = await CreateDatabaseAsync("UsersFailSkip");
+        var authenticatorKey = TotpService.Base32Encode(RandomNumberGenerator.GetBytes(20));
+        var ids = new[] { "skip-1", "skip-2" };
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            // IsBlocked is nvarchar: ValidateOptionalColumnTypes refuses it, so the Users pass throws.
+            await Exec(conn, UsersDdlWithFlagTypes("nvarchar(5)", "bit"));
+            await Exec(conn, """
+                CREATE TABLE dbo.AspNetUserLogins (LoginProvider nvarchar(128), ProviderKey nvarchar(256), ProviderDisplayName nvarchar(256), UserId nvarchar(256));
+                CREATE TABLE dbo.AspNetUserTokens (UserId nvarchar(256), LoginProvider nvarchar(128), Name nvarchar(128), Value nvarchar(max));
+                CREATE TABLE dbo.PersistedGrants (
+                    [Key] nvarchar(200) PRIMARY KEY, [Type] nvarchar(50), SubjectId nvarchar(200),
+                    ClientId nvarchar(200), [Data] nvarchar(max), CreationTime datetime2,
+                    Expiration datetime2 NULL, ConsumedTime datetime2 NULL);
+                """);
+            foreach (var id in ids)
+            {
+                await AddUser(conn, id, $"{id}@test.com", null, twoFactor: true);
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    INSERT INTO dbo.AspNetUserLogins (LoginProvider, ProviderKey, ProviderDisplayName, UserId)
+                        VALUES ('Google', @pk, 'Google', @id);
+                    INSERT INTO dbo.AspNetUserTokens (UserId, LoginProvider, Name, Value) VALUES
+                        (@id, '[AspNetUserStore]', 'AuthenticatorKey', @key),
+                        (@id, '[AspNetUserStore]', 'RecoveryCodes', 'AAAA-1111;BBBB-2222');
+                    INSERT INTO dbo.PersistedGrants ([Key], [Type], SubjectId, ClientId, [Data], CreationTime, Expiration)
+                        VALUES (@grant, 'refresh_token', @id, 'some-client', '{}', GETUTCDATE(), DATEADD(day, 30, GETUTCDATE()));
+                    """;
+                cmd.Parameters.AddWithValue("@id", id);
+                cmd.Parameters.AddWithValue("@pk", $"google-key-{id}");
+                cmd.Parameters.AddWithValue("@grant", $"grant-{id}");
+                cmd.Parameters.AddWithValue("@key", authenticatorKey);
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            // Asked for, and the source asserts handles are stored verbatim, so this pass would write grants.
+            MigrateRefreshTokens = true,
+            SourceGrantKeysAreUnhashed = true,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        // The Users failure, then one error per pass that was not run.
+        Assert.Contains(report.Errors, e => e.StartsWith("Users: ", StringComparison.Ordinal) && e.Contains("IsBlocked", StringComparison.Ordinal));
+        foreach (var pass in new[] { "ExternalLogins", "Mfa", "RefreshTokens" })
+            Assert.Contains(
+                $"{pass}: skipped because the Users pass failed, so nothing was written for it; fix the Users error and rerun.",
+                report.Errors);
+        Assert.Equal(4, report.Errors.Count);
+
+        Assert.Equal(0, report.UsersCreated);
+        Assert.Equal(0, report.LoginsCreated);
+        Assert.Equal(0, report.MfaCredentialsCreated);
+        Assert.Equal(0, report.RefreshTokensCreated);
+
+        // And the destination agrees with the report, read through the stores and as raw rows.
+        var tables = (List<TableClient>)tableClients;
+        foreach (var id in ids)
+        {
+            Assert.Null(await stores.Users.GetAsync(id));
+            Assert.Empty(await stores.Users.GetLoginsAsync(id));
+            Assert.Empty(await stores.Mfa.GetCredentialsAsync(id));
+            Assert.Null(await stores.Grants.GetAsync($"grant-{id}"));
+
+            Assert.Empty(tables.Single(t => t.Name == "UserLogins").Query<TableEntity>($"UserId eq '{id}'"));
+            Assert.Empty(tables.Single(t => t.Name == "MfaCredentials").Query<TableEntity>($"PartitionKey eq '{id}'"));
+        }
     }
 
     /// <summary>A DateCreated that is not a date type is ignored with ONE warning for the run, not one per user.</summary>
