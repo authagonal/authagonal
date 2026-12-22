@@ -4466,7 +4466,7 @@ this a minor bump.
 
 - **Account enumeration**: disabled or unconfirmed accounts are now reported only after a correct password, and an unknown email now costs a password hash, as a wrong password does. `OnLoginFailedAsync` now fires for unknown emails too, with reason `user_not_found`; a locked account still answers `423` first.
 - **Registering a taken email**: `/register` returns the same `201` as a new account instead of `409`, and the owner is emailed through the new `IEmailService.SendAccountExistsEmailAsync`. The built-in `EmailService` sends it, but the default `NullEmailService` and custom implementations that do not add it send nothing.
-- **Password-reset and lockout limits**: reset emails are capped per address (3 per 60 minutes by default), and the Azure user store counts failed logins atomically (`IUserStore.RecordFailedLoginAsync`), so parallel guesses cannot slip past lockout.
+- **Password-reset and lockout limits**: reset emails are capped per address (3 per 60 minutes by default), and the Azure user store counts failed logins atomically (`IUserStore.RecordFailedLoginAsync`), so parallel guesses no longer overwrite each other's count.
 - **Token audience**: when `Audience` or `Audiences` is configured, the server's bearer authentication rejects tokens for any other audience. Unconfigured, any audience is still accepted.
 
 ## [0.3.18] – [0.3.19], 2026-06-17
