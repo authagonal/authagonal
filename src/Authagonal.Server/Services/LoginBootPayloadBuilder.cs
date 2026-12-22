@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Endpoints;
 using Microsoft.Extensions.Logging;
@@ -8,7 +10,7 @@ namespace Authagonal.Server.Services;
 
 /// <summary>
 /// What a login document carries inline so the login app can paint without its own round trips: the
-/// branding for the organisation the request is for, the provider list, and that organisation.
+/// branding for the client and the organisation the request is for, the provider list, and that organisation.
 /// </summary>
 /// <remarks>
 /// Serialised with <see cref="JsonSerializerDefaults.Web"/> it is
@@ -17,7 +19,10 @@ namespace Authagonal.Server.Services;
 /// (<c>login-app/src/branding.ts</c>, <c>getBoot</c>). <see cref="LoginBootPayloadBuilder.InjectIntoShell"/>
 /// does that serialisation.
 /// </remarks>
-/// <param name="Branding">The tenant's branding with the organisation's merged over it, or the tenant's alone.</param>
+/// <param name="Branding">
+/// The tenant's branding with the client's branding set merged over it and the organisation's over that, or
+/// the tenant's alone.
+/// </param>
 /// <param name="Providers">The <c>/api/auth/providers</c> payload for the same organisation.</param>
 /// <param name="Organization">The organisation the login page is for, or null when it is for none.</param>
 public sealed record LoginBootPayload(
@@ -44,19 +49,33 @@ public sealed record LoginBootOrganization(string Id, string Slug, string Name);
 /// serves all three members, so the branding, the provider list with its <c>autoChallenge</c>, and the
 /// organisation block always agree on which organisation the page is for.
 /// </para>
+/// <para>
+/// The client's branding set needs <paramref name="clients"/> and <paramref name="brandingSets"/>. A host
+/// with no store for sets has none, and its pages are the tenant's and the organisation's.
+/// </para>
 /// </remarks>
 public sealed class LoginBootPayloadBuilder(
     PreAuthOrganizationResolver organizations,
     IOidcProviderStore oidcStore,
     ISamlProviderStore samlStore,
-    ILogger<LoginBootPayloadBuilder> logger)
+    ILogger<LoginBootPayloadBuilder> logger,
+    IClientStore? clients = null,
+    IBrandingSetStore? brandingSets = null)
 {
     /// <summary>The id of the element <see cref="InjectIntoShell"/> inserts, which the login app reads.</summary>
     public const string ElementId = "authagonal-boot";
 
     /// <summary>
+    /// The longest a page waits for its client's set, the client read and the set read together. The set's
+    /// own, and well inside what the caller allows the whole payload: a store that hangs here must cost the
+    /// page its set and nothing else.
+    /// </summary>
+    private static readonly TimeSpan BrandingSetTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// Makes the payload for <paramref name="request"/>: one login-page resolution, then the branding,
-    /// the provider list and the organisation block from it.
+    /// the provider list and the organisation block from it, with the branding set of the client the page
+    /// names merged between the tenant's branding and the organisation's.
     /// </summary>
     /// <param name="request">The request for the login document.</param>
     /// <param name="tenantBranding">
@@ -67,19 +86,27 @@ public sealed class LoginBootPayloadBuilder(
     /// <remarks>
     /// The resolver never throws: a store that cannot answer resolves to no organisation. The provider
     /// list reads the stores directly, so a store that is down throws from here; the caller serves the
-    /// plain document.
+    /// plain document. Looking up the set never throws and never takes over two seconds: a page whose set
+    /// cannot be had is served without one.
     /// </remarks>
     public async Task<LoginBootPayload> BuildAsync(
         HttpRequest request, JsonObject tenantBranding, string? turnstileSiteKey, CancellationToken cancellationToken)
     {
-        var organization = await organizations.ResolveForLoginPageAsync(request, cancellationToken);
+        // Overlapped with the reads the page has always made, not added to them: this sits on the login
+        // page's first-paint path, and a set that takes its whole two seconds must not push the rest past
+        // the time the caller allows.
+        var findingSet = FindBrandingSetAsync(ClientOf(request), cancellationToken);
 
-        var branding = organization is null
-            ? tenantBranding
-            : OrganizationBranding.Merge(tenantBranding, organization, logger);
+        var organization = await organizations.ResolveForLoginPageAsync(request, cancellationToken);
 
         var providers = await AuthEndpoints.BuildProvidersResponseAsync(
             oidcStore, samlStore, turnstileSiteKey, cancellationToken, organization?.Id);
+
+        var branding = tenantBranding;
+        if (await findingSet is { } set)
+            branding = OrganizationBranding.Merge(branding, set, logger);
+        if (organization is not null)
+            branding = OrganizationBranding.Merge(branding, organization, logger);
 
         return new LoginBootPayload(
             branding,
@@ -87,6 +114,75 @@ public sealed class LoginBootPayloadBuilder(
             organization is null
                 ? null
                 : new LoginBootOrganization(organization.Id, organization.Slug, organization.DisplayName));
+    }
+
+    /// <summary>
+    /// The client that sent the person to this page: the one its returnUrl's authorize request names, else
+    /// the page's own <c>client_id</c> (a device's sign-in), else its <c>continue_client</c> (a link from an
+    /// email). The first that is there decides, whether or not that client has a set, so a page never wears
+    /// the set of a client other than the one the sign-in goes on to.
+    /// </summary>
+    private static string? ClientOf(HttpRequest request)
+    {
+        string?[] named =
+        [
+            AuthEndpoints.ExtractClientIdFromReturnUrl(request.Query["returnUrl"].FirstOrDefault()),
+            request.Query["client_id"].FirstOrDefault(),
+            request.Query["continue_client"].FirstOrDefault(),
+        ];
+        return named.FirstOrDefault(id => !string.IsNullOrWhiteSpace(id));
+    }
+
+    /// <summary>
+    /// The set <paramref name="clientId"/> names, or null for every reason there may be none. Never throws.
+    /// </summary>
+    private async Task<BrandingSet?> FindBrandingSetAsync(string? clientId, CancellationToken cancellationToken)
+    {
+        if (clientId is null || clients is null || brandingSets is null)
+            return null;
+
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bound.CancelAfter(BrandingSetTimeout);
+        try
+        {
+            // On another thread, and waited for rather than trusted to stop: a store may block before its
+            // first await (SQLite's driver answers synchronously) or ignore its token.
+            return await Task.Run(() => ReadBrandingSetAsync(clients, brandingSets, clientId, bound.Token), bound.Token)
+                .WaitAsync(bound.Token);
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            return null; // The caller gave up on the whole page, which is not the set's fault.
+        }
+        catch (OperationCanceledException) when (bound.IsCancellationRequested)
+        {
+            logger.LogWarning(
+                "The branding set of client {ClientId} was not found within {Seconds} seconds; serving the login page without it",
+                LogSafe.Text(clientId), BrandingSetTimeout.TotalSeconds);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex,
+                "The branding set of client {ClientId} could not be read; serving the login page without it",
+                LogSafe.Text(clientId));
+            return null;
+        }
+    }
+
+    private async Task<BrandingSet?> ReadBrandingSetAsync(
+        IClientStore clientStore, IBrandingSetStore setStore, string clientId, CancellationToken ct)
+    {
+        if (await clientStore.GetAsync(clientId, ct) is not { Enabled: true } client
+            || string.IsNullOrWhiteSpace(client.BrandingSet))
+            return null;
+
+        var set = await setStore.GetAsync(client.BrandingSet, ct);
+        if (set is null)
+            logger.LogWarning(
+                "Client {ClientId} names the branding set {BrandingSet}, which does not exist; serving the login page without it",
+                LogSafe.Text(clientId), LogSafe.Text(client.BrandingSet));
+        return set;
     }
 
     /// <summary>

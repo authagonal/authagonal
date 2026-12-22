@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Tests;
@@ -19,7 +20,9 @@ namespace Authagonal.Tests;
 /// <summary>
 /// The login page renders the branding of the organisation the request is for, merged over the
 /// tenant's: <see cref="PreAuthOrganizationResolver.ResolveForLoginPageAsync"/> says which organisation,
-/// <see cref="OrganizationBranding.Merge"/> says what its branding does to the tenant's.
+/// <see cref="OrganizationBranding.Merge(JsonObject, Organization, Microsoft.Extensions.Logging.ILogger)"/>
+/// says what its branding does to the tenant's. Between the two comes the branding set of the client that sent
+/// the person to the page.
 /// </summary>
 /// <remarks>
 /// Ported from the multi-tenant host's <c>OrganizationBrandingTests</c>, each method under its own
@@ -1060,7 +1063,8 @@ public class OrganizationBrandingTests
     private static async Task<JsonElement> BootPayloadAsync(
         string host, string pathAndQuery, IOrganizationStore organizations, string? pinnedOrganizationId = null,
         StubOidcProviderStore? oidc = null, StubSamlProviderStore? saml = null,
-        IGrantStore? grants = null, IClientStore? clients = null)
+        IGrantStore? grants = null, IClientStore? clients = null, IBrandingSetStore? sets = null,
+        JsonObject? tenantBranding = null, ILogger<LoginBootPayloadBuilder>? logger = null)
     {
         var context = new DefaultHttpContext();
         context.Request.Host = new HostString(host);
@@ -1081,9 +1085,12 @@ public class OrganizationBrandingTests
                 organizations, tenant, NullLogger<PreAuthOrganizationResolver>.Instance, grants, clients),
             oidc ?? new StubOidcProviderStore(),
             saml ?? new StubSamlProviderStore(),
-            NullLogger<LoginBootPayloadBuilder>.Instance);
+            logger ?? NullLogger<LoginBootPayloadBuilder>.Instance,
+            clients,
+            sets);
 
-        var payload = await builder.BuildAsync(context.Request, TenantBranding(), turnstileSiteKey: null, CancellationToken.None);
+        var payload = await builder.BuildAsync(
+            context.Request, tenantBranding ?? TenantBranding(), turnstileSiteKey: null, CancellationToken.None);
         var html = LoginBootPayloadBuilder.InjectIntoShell(Shell, payload);
         Assert.NotNull(html);
 
@@ -1354,6 +1361,390 @@ public class OrganizationBrandingTests
         using var scope = provider.CreateScope();
 
         Assert.NotNull(scope.ServiceProvider.GetService<LoginBootPayloadBuilder>());
+    }
+
+    // ── A client's branding set ────────────────────────────────────────────────────────────────────
+
+    private sealed class StubBrandingSetStore(Func<string, CancellationToken, Task<BrandingSet?>> get) : IBrandingSetStore
+    {
+        public StubBrandingSetStore(params BrandingSet[] sets)
+            : this((name, _) => Task.FromResult(sets.FirstOrDefault(s => s.Name == name)))
+        {
+        }
+
+        public Task<BrandingSet?> GetAsync(string name, CancellationToken ct = default) => get(name, ct);
+        public Task<IReadOnlyList<BrandingSet>> ListAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task CreateAsync(BrandingSet set, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task UpdateAsync(BrandingSet set, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task DeleteAsync(string name, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    /// <summary>A client store whose read is the test's own, for one that fails or is slow.</summary>
+    private sealed class FaultyClientStore(Func<CancellationToken, Task<OAuthClient?>> get) : IClientStore
+    {
+        public Task<OAuthClient?> GetAsync(string clientId, CancellationToken ct = default) => get(ct);
+        public Task<IReadOnlyList<OAuthClient>> GetAllAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task UpsertAsync(OAuthClient client, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task DeleteAsync(string clientId, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class WarningLogger : ILogger<LoginBootPayloadBuilder>
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Warnings { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (level >= LogLevel.Warning) Warnings.Enqueue(formatter(state, exception));
+        }
+    }
+
+    private static OAuthClient ClientWithSet(string clientId, string? brandingSet, bool enabled = true) =>
+        new() { ClientId = clientId, ClientName = clientId, Enabled = enabled, BrandingSet = brandingSet };
+
+    private static BrandingSet SetOf(string name, string brandingJson) => new() { Name = name, BrandingJson = brandingJson };
+
+    /// <summary>Two apps with a set each, one without, and one that is switched off.</summary>
+    private static StubClientStore AppClients() => new StubClientStore()
+        .Add(ClientWithSet("reader", "reader-set"))
+        .Add(ClientWithSet("planner", "planner-set"))
+        .Add(ClientWithSet("plain", null))
+        .Add(ClientWithSet("retired", "reader-set", enabled: false));
+
+    private static StubBrandingSetStore AppSets() => new(
+        SetOf("reader-set", """{"appName":"Reader","showRegistration":false}"""),
+        SetOf("planner-set", """{"appName":"Planner"}"""));
+
+    /// <summary>Every field a set may hold: each one of <c>BrandingConfig</c> in <c>login-app/src/branding.ts</c>.</summary>
+    private static readonly string[] SetFields =
+    [
+        "appName", "logoUrl", "primaryColor", "supportEmail", "showForgotPassword", "showRegistration", "customCssUrl",
+        "welcomeTitle", "welcomeSubtitle", "languages", "poweredBy", "darkMode", "lightBg", "lightCardBg", "darkBg",
+        "darkCardBg", "darkPrimaryColor", "lightLogoBg", "darkLogoBg",
+    ];
+
+    public static TheoryData<string> BrandingSetFields() => new(SetFields);
+
+    /// <summary>
+    /// The order, one field at a time: the tenant's, then the set's, then the organisation's, each layer over
+    /// the one beneath only where it says something. <c>showRegistration</c> is the one an organisation has no
+    /// say in, so the set's stands.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(BrandingSetFields))]
+    public async Task BootPayload_EachFieldOfASet_IsOverTheTenantsAndUnderTheOrganizations(string field)
+    {
+        JsonNode From(string layer) => OrganizationBranding.BrandingSetKeys[field].Kind switch
+        {
+            // Two layers next to each other always differ.
+            OrganizationBranding.Kind.Boolean => layer != "set",
+            OrganizationBranding.Kind.Languages => new JsonArray(new JsonObject { ["code"] = "en", ["label"] = layer }),
+            OrganizationBranding.Kind.Localized => new JsonObject { ["en"] = layer, ["fr"] = $"{layer}, en français" },
+            _ => layer,
+        };
+
+        async Task<string> ShownAsync(JsonObject set, JsonObject organization)
+        {
+            var boot = await BootPayloadAsync(
+                "acme.authagonal.test", AuthorizeReturn("client_id=reader&organization=acme-eu"),
+                new StubOrganizationStore().Add(SeededOrganization(organization.ToJsonString())),
+                clients: AppClients(), sets: new StubBrandingSetStore(SetOf("reader-set", set.ToJsonString())),
+                tenantBranding: new JsonObject { [field] = From("tenant"), ["operatorsOwn"] = "kept" });
+            Assert.Equal("kept", boot.GetProperty("branding").GetProperty("operatorsOwn").GetString());
+            return boot.GetProperty("branding").GetProperty(field).GetRawText();
+        }
+
+        async Task AssertShowsAsync(string layer, JsonObject set, JsonObject organization) =>
+            Assert.True(
+                JsonNode.DeepEquals(From(layer), JsonNode.Parse(await ShownAsync(set, organization))),
+                $"{field}: expected the {layer}'s with the set {set.ToJsonString()} and the organisation {organization.ToJsonString()}");
+
+        await AssertShowsAsync("tenant", new(), new());
+        await AssertShowsAsync("tenant", new() { [field] = null }, new());
+        await AssertShowsAsync("set", new() { [field] = From("set") }, new());
+        await AssertShowsAsync("set", new() { [field] = From("set") }, new() { [field] = null });
+        await AssertShowsAsync(
+            field == "showRegistration" ? "set" : "organization",
+            new() { [field] = From("set") }, new() { [field] = From("organization") });
+    }
+
+    [Fact]
+    public void BrandingSetFields_AreAllASetMaySet() =>
+        Assert.Equal(
+            SetFields.Order(StringComparer.Ordinal),
+            OrganizationBranding.BrandingSetKeys.Values.Select(k => k.Name).Order(StringComparer.Ordinal));
+
+    /// <summary>
+    /// The emails keep the tenant's branding, so a set has no email colours; and a key nobody defined is kept in
+    /// the set for whoever wrote it and shown to nobody.
+    /// </summary>
+    [Fact]
+    public async Task BootPayload_EmailColoursAndUnknownKeysOfASet_AreNotShown()
+    {
+        var tenant = TenantBranding();
+        tenant["emailBg"] = "#eeeeee";
+        var set = SetOf("reader-set",
+            """{"appName":"Reader","emailBg":"#000001","emailHeaderColor":"#000002","emailCardBg":"#000003","emailFooterColor":"#000004","emailLogoBg":"#000005","tagline":"hi"}""");
+
+        var branding = (await BootPayloadAsync(
+            "acme.authagonal.test", AuthorizeReturn("client_id=reader"), new StubOrganizationStore(),
+            clients: AppClients(), sets: new StubBrandingSetStore(set), tenantBranding: tenant)).GetProperty("branding");
+
+        tenant["appName"] = "Reader";
+        Assert.True(JsonNode.DeepEquals(tenant, JsonNode.Parse(branding.GetRawText())));
+    }
+
+    /// <summary>What a set holds is checked when it is written, but nothing stops a row written another way.</summary>
+    [Theory]
+    [InlineData("""{"appName": """)]
+    [InlineData("""["appName"]""")]
+    [InlineData("null")]
+    [InlineData("""{"appName":5,"primaryColor":true}""")]
+    [InlineData("""{"appName":"\ud800"}""")]
+    public async Task BootPayload_WithASetThatCannotBeUsed_KeepsTheBrandingBeneath_AndLogsWhichSet(string brandingJson)
+    {
+        var logger = new WarningLogger();
+
+        var boot = await BootPayloadAsync(
+            "acme.authagonal.test", AuthorizeReturn("client_id=reader&organization=acme-eu"),
+            new StubOrganizationStore().Add(SeededOrganization("""{"supportEmail":"eu@acme.com"}""")),
+            clients: AppClients(), sets: new StubBrandingSetStore(SetOf("reader-set", brandingJson)), logger: logger);
+
+        var branding = boot.GetProperty("branding");
+        Assert.Equal("Acme", branding.GetProperty("appName").GetString());
+        Assert.Equal("#111111", branding.GetProperty("primaryColor").GetString());
+        Assert.Equal("eu@acme.com", branding.GetProperty("supportEmail").GetString());
+        Assert.NotEmpty(logger.Warnings);
+        Assert.All(logger.Warnings, w => Assert.Contains("Branding set reader-set", w));
+    }
+
+    /// <summary>One value of the wrong kind costs the page that field and no other.</summary>
+    [Fact]
+    public async Task BootPayload_WithOneUnusableFieldInASet_StillShowsTheOthers()
+    {
+        var set = SetOf("reader-set", """{"APPNAME":"Reader","darkMode":5}""");
+
+        var branding = (await BootPayloadAsync(
+            "acme.authagonal.test", AuthorizeReturn("client_id=reader"), new StubOrganizationStore(),
+            clients: AppClients(), sets: new StubBrandingSetStore(set))).GetProperty("branding");
+
+        Assert.Equal("Reader", branding.GetProperty("appName").GetString());
+        Assert.False(branding.TryGetProperty("APPNAME", out _));
+        Assert.Equal("auto", branding.GetProperty("darkMode").GetString());
+    }
+
+    /// <summary>
+    /// Each way a page names its client, and which one decides when there are several: the returnUrl's, then
+    /// <c>client_id</c>, then <c>continue_client</c>. One that is there decides even when its client has no set,
+    /// so the page never wears the set of an app the sign-in is not for.
+    /// </summary>
+    [Theory]
+    [InlineData("Reader", "/login?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dreader%26scope%3Dopenid")]
+    [InlineData("Reader", "/login?returnUrl=https%3A%2F%2Facme.authagonal.test%2Fconnect%2Fauthorize%3Fscope%3Dopenid%26client_id%3Dreader")]
+    [InlineData("Reader", "/login/register?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dreader")]
+    [InlineData("Reader", "/login/device?user_code=ABCD-EFGH&client_id=reader")]
+    [InlineData("Reader", "/login/reset-password?p=token&continue_client=reader")]
+    [InlineData("Reader", "/login?email_confirmed=1&continue_client=reader")]
+    [InlineData("Reader", "/login?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dreader&client_id=planner&continue_client=planner")]
+    [InlineData("Planner", "/login?continue_client=reader&client_id=planner")]
+    [InlineData("Acme", "/login?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dplain&client_id=reader")]
+    [InlineData("Acme", "/login?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dnobody&continue_client=reader")]
+    [InlineData("Acme", "/login?client_id=retired&continue_client=reader")]
+    [InlineData("Reader", "/login?returnUrl=%2Fprofile%3Ftab%3D1&client_id=reader")]
+    [InlineData("Reader", "/login?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3D&client_id=&continue_client=reader")]
+    [InlineData("Acme", "/login?returnUrl=&client_id=%20")]
+    [InlineData("Acme", "/login")]
+    public async Task BootPayload_CarriesTheSetOfTheClientThePageNames(string expected, string pathAndQuery)
+    {
+        var boot = await BootPayloadAsync(
+            "acme.authagonal.test", pathAndQuery, new StubOrganizationStore(), clients: AppClients(), sets: AppSets());
+
+        Assert.Equal(expected, boot.GetProperty("branding").GetProperty("appName").GetString());
+        // A set's say over the registration link, which an organisation does not have.
+        Assert.Equal(expected != "Reader", boot.GetProperty("branding").GetProperty("showRegistration").GetBoolean());
+    }
+
+    /// <summary>
+    /// A pushed request's returnUrl carries <c>client_id</c> beside <c>request_uri</c>, and that is the client;
+    /// the organisation still comes out of the pushed record.
+    /// </summary>
+    [Fact]
+    public async Task BootPayload_WithAPushedRequest_CarriesTheSetOfTheClientBesideIt()
+    {
+        var organizations = new StubOrganizationStore().Add(SeededOrganization("""{"supportEmail":"eu@acme.com"}"""));
+        var grants = new StubGrantStore().Add(PushedAuthorizationGrant(
+            PushedRequestUri, "reader", new Dictionary<string, string[]> { ["organization"] = ["acme-eu"] }));
+
+        var boot = await BootPayloadAsync(
+            "acme.authagonal.test", AuthorizeReturn($"client_id=reader&request_uri={Uri.EscapeDataString(PushedRequestUri)}"),
+            organizations, grants: grants, clients: AppClients(), sets: AppSets());
+
+        Assert.Equal("Reader", boot.GetProperty("branding").GetProperty("appName").GetString());
+        Assert.Equal("eu@acme.com", boot.GetProperty("branding").GetProperty("supportEmail").GetString());
+        Assert.Equal("acme-eu", boot.GetProperty("organization").GetProperty("slug").GetString());
+    }
+
+    /// <summary>
+    /// With no set in play the payload is the one a host without the feature serves, to the byte, for a page
+    /// with an organisation and for one without.
+    /// </summary>
+    [Theory]
+    [InlineData("/login")]
+    [InlineData("/login?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dplain")]
+    [InlineData("/login?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dplain%26organization%3Dacme-eu")]
+    public async Task BootPayload_WithNoSet_IsWhatAHostWithoutSetsServes(string pathAndQuery)
+    {
+        var organizations = new StubOrganizationStore().Add(SeededOrganization("""{"appName":"Acme Europe"}"""));
+
+        var with = await BootPayloadAsync(
+            "acme.authagonal.test", pathAndQuery, organizations, clients: AppClients(), sets: AppSets());
+        var without = await BootPayloadAsync("acme.authagonal.test", pathAndQuery, organizations);
+
+        Assert.Equal(without.GetRawText(), with.GetRawText());
+    }
+
+    /// <summary>
+    /// The page is served without the set, with everything else on it: whatever the fault, a sign-in must not
+    /// stop because its branding could not be had.
+    /// </summary>
+    private static async Task<IReadOnlyCollection<string>> AssertServedWithoutTheSetAsync(
+        IClientStore? clients, IBrandingSetStore? sets, string clientId = "reader")
+    {
+        var logger = new WarningLogger();
+        var organizations = new StubOrganizationStore().Add(SeededOrganization("""{"supportEmail":"eu@acme.com"}"""));
+        // The client is named the way a device's page names it, which the organisation's own look-up does not
+        // read, so the read that fails here is the set's alone.
+        const string page = "/login/device?client_id=";
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var served = await BootPayloadAsync(
+            "acme.authagonal.test", page + clientId, organizations, pinnedOrganizationId: "Org_7fA2",
+            clients: clients, sets: sets, logger: logger);
+        clock.Stop();
+        var plain = await BootPayloadAsync(
+            "acme.authagonal.test", page + clientId, organizations, pinnedOrganizationId: "Org_7fA2");
+
+        Assert.Equal(plain.GetRawText(), served.GetRawText());
+        Assert.Equal("eu@acme.com", served.GetProperty("branding").GetProperty("supportEmail").GetString());
+        // Two seconds are the set's; the rest is a busy machine's.
+        Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(6));
+        return logger.Warnings;
+    }
+
+    [Fact]
+    public async Task BootPayload_WhenTheSetIsMissing_IsServedWithoutIt_AndTheWarningNamesIt()
+    {
+        var warnings = await AssertServedWithoutTheSetAsync(AppClients(), new StubBrandingSetStore());
+
+        var warning = Assert.Single(warnings);
+        Assert.Contains("reader-set", warning);
+        Assert.Contains("Client reader ", warning);
+    }
+
+    /// <summary>Anyone can put any client id in the address, so these are no fault and nothing is logged.</summary>
+    [Theory]
+    [InlineData("nobody")]
+    [InlineData("retired")]
+    [InlineData("plain")]
+    public async Task BootPayload_ForAnUnknownADisabledOrAnUnbrandedClient_IsServedWithoutASet_Quietly(string clientId) =>
+        Assert.Empty(await AssertServedWithoutTheSetAsync(AppClients(), AppSets(), clientId));
+
+    [Fact]
+    public async Task BootPayload_WhenAStoreFails_IsServedWithoutTheSet()
+    {
+        var down = new InvalidOperationException("store down");
+
+        Assert.Single(await AssertServedWithoutTheSetAsync(AppClients(), new StubBrandingSetStore((_, _) => throw down)));
+        Assert.Single(await AssertServedWithoutTheSetAsync(
+            AppClients(), new StubBrandingSetStore((_, _) => Task.FromException<BrandingSet?>(down))));
+        Assert.Single(await AssertServedWithoutTheSetAsync(new FaultyClientStore(_ => throw down), AppSets()));
+        // A store's own cancellation is its failure, not the page's.
+        Assert.Single(await AssertServedWithoutTheSetAsync(
+            AppClients(), new StubBrandingSetStore((_, _) => throw new TaskCanceledException("the driver gave up"))));
+    }
+
+    [Fact]
+    public async Task BootPayload_WithNoStoreRegistered_IsServedWithoutASet_Quietly()
+    {
+        Assert.Empty(await AssertServedWithoutTheSetAsync(AppClients(), sets: null));
+        Assert.Empty(await AssertServedWithoutTheSetAsync(clients: null, AppSets()));
+    }
+
+    /// <summary>A store that never answers costs the page its set and two seconds, whether or not it stops when told to.</summary>
+    [Theory]
+    [InlineData("heeds its token")]
+    [InlineData("ignores its token")]
+    [InlineData("blocks its caller")]
+    [InlineData("never says who the client is")]
+    public async Task BootPayload_WhenAStoreNeverAnswers_IsServedWithoutTheSet(string store)
+    {
+        using var released = new ManualResetEventSlim();
+        IClientStore clients = AppClients();
+        IBrandingSetStore sets = AppSets();
+        switch (store)
+        {
+            case "heeds its token":
+                sets = new StubBrandingSetStore(async (_, ct) => { await Task.Delay(Timeout.Infinite, ct); return null; });
+                break;
+            case "ignores its token":
+                sets = new StubBrandingSetStore((_, _) => new TaskCompletionSource<BrandingSet?>().Task);
+                break;
+            case "blocks its caller":
+                sets = new StubBrandingSetStore((_, _) => { released.Wait(TimeSpan.FromSeconds(30)); return Task.FromResult<BrandingSet?>(null); });
+                break;
+            default:
+                clients = new FaultyClientStore(_ => new TaskCompletionSource<OAuthClient?>().Task);
+                break;
+        }
+
+        try
+        {
+            Assert.Contains("within 2 seconds", Assert.Single(await AssertServedWithoutTheSetAsync(clients, sets)));
+        }
+        finally
+        {
+            released.Set();
+        }
+    }
+
+    /// <summary>The two seconds are for both reads: two slow ones that would each fit are still too slow.</summary>
+    [Fact]
+    public async Task BootPayload_WhenTheTwoReadsTakeTooLongTogether_IsServedWithoutTheSet()
+    {
+        var slow = TimeSpan.FromSeconds(1.5);
+        var clients = new FaultyClientStore(async _ => { await Task.Delay(slow, CancellationToken.None); return ClientWithSet("reader", "reader-set"); });
+        var sets = new StubBrandingSetStore(async (_, _) => { await Task.Delay(slow, CancellationToken.None); return SetOf("reader-set", """{"appName":"Reader"}"""); });
+
+        Assert.Contains("within 2 seconds", Assert.Single(await AssertServedWithoutTheSetAsync(clients, sets)));
+    }
+
+    /// <summary>
+    /// A host that registers the stores gets sets from the builder it already resolves, with nothing of its own
+    /// to change; the document it hands in is the one a set goes over, and is left as it was.
+    /// </summary>
+    [Fact]
+    public async Task ABuilderFromDependencyInjection_CarriesTheClientsSet()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Issuer"] = "https://auth.acme.com" })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddAuthagonalCore(configuration);
+        services.AddSingleton<IOidcProviderStore>(new StubOidcProviderStore());
+        services.AddSingleton<ISamlProviderStore>(new StubSamlProviderStore());
+        services.AddSingleton<IClientStore>(AppClients());
+        services.AddSingleton<IBrandingSetStore>(AppSets());
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var tenant = TenantBranding();
+
+        var payload = await scope.ServiceProvider.GetRequiredService<LoginBootPayloadBuilder>().BuildAsync(
+            LoginRequest("/connect/authorize?client_id=reader"), tenant, turnstileSiteKey: null, CancellationToken.None);
+
+        Assert.Equal("Reader", Text(payload.Branding, "appName"));
+        Assert.True(JsonNode.DeepEquals(TenantBranding(), tenant));
     }
 
     /// <summary>A branding string cannot close the element it is inlined in, and the document is
