@@ -160,6 +160,34 @@ public sealed class SignInRuleServiceTests
     }
 
     [Fact]
+    public async Task ADomainsHolder_IsTheLongestVerifiedClaim_WithOrWithoutARule_EnabledOrNot()
+    {
+        await SeedAsync("org-parent", Rule(["password"]), ["acme.test"], unverified: ["globex.test"]);
+        await SeedAsync("org-child", rule: null, ["eng.acme.test"], enabled: false);
+
+        var service = Service();
+        Assert.Equal("org-parent", await service.DomainHolderAsync("P@Sales.Acme.Test", Ct));
+        Assert.Equal("org-child", await service.DomainHolderAsync("p@x.eng.acme.test", Ct));
+        Assert.Null(await service.DomainHolderAsync("p@notacme.test", Ct));
+        Assert.Null(await service.DomainHolderAsync("p@globex.test", Ct));
+        Assert.Null(await service.DomainHolderAsync("no-domain", Ct));
+
+        // Sign-in is unmoved: with no rule of its own, the longer claim still follows its parent's.
+        Assert.Equal("org-parent", (await FindAsync("p@eng.acme.test"))?.OrganizationId);
+    }
+
+    [Fact]
+    public async Task ADomainVerifiedOnThisProcess_IsHeldAtOnce_WithNoRuleAnywhere()
+    {
+        await SeedAsync("org-acme", rule: null, verified: [], unverified: ["acme.test"]);
+        Assert.Null(await Service().DomainHolderAsync("p@acme.test", Ct));
+
+        Assert.True((await OrgOps().AddDomainAsync("org-acme", "acme.test", Actor, Ct, verified: true)).Succeeded);
+
+        Assert.Equal("org-acme", await Service().DomainHolderAsync("p@acme.test", Ct));
+    }
+
+    [Fact]
     public async Task TwoOrganisationsHoldingOneVerifiedDomain_TheOrdinallyLowerIdKeepsIt()
     {
         // The stores refuse this; a legacy row may still hold it. The answer must at least be stable.

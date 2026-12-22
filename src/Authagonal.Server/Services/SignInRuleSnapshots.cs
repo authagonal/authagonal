@@ -7,7 +7,7 @@ using Microsoft.Extensions.Options;
 namespace Authagonal.Server.Services;
 
 /// <summary>
-/// This process's in-memory copies of which verified domains carry an organisation's
+/// This process's in-memory copies of which organisation holds each verified domain and which of them carry its
 /// <see cref="OrganizationSignInRules"/>, one per tenant and env, each built from
 /// <see cref="IOrganizationStore.ListAsync"/>. Read by <see cref="SignInRuleService"/>; a singleton.
 /// </summary>
@@ -123,33 +123,40 @@ public sealed class SignInRuleSnapshots
 }
 
 /// <summary>
-/// One immutable copy of every verified domain of every organisation that has a rule, and that rule.
+/// One immutable copy of every organisation's verified domains: which organisation holds each, and the rule of
+/// those whose organisation has one.
 /// </summary>
 internal sealed class SignInRuleSnapshot
 {
-    public static SignInRuleSnapshot Empty { get; } = new(new Dictionary<string, SignInRuleMatch>(StringComparer.Ordinal));
+    public static SignInRuleSnapshot Empty { get; } = new(
+        new Dictionary<string, SignInRuleMatch>(StringComparer.Ordinal),
+        new Dictionary<string, string>(StringComparer.Ordinal));
 
     private readonly Dictionary<string, SignInRuleMatch> _byDomain;
+    private readonly Dictionary<string, string> _holders;
 
-    private SignInRuleSnapshot(Dictionary<string, SignInRuleMatch> byDomain) => _byDomain = byDomain;
+    private SignInRuleSnapshot(Dictionary<string, SignInRuleMatch> byDomain, Dictionary<string, string> holders)
+    {
+        _byDomain = byDomain;
+        _holders = holders;
+    }
 
     /// <summary>True when no organisation has a rule on a verified domain: every sign-in is allowed.</summary>
     public bool IsEmpty => _byDomain.Count == 0;
 
     /// <summary>
-    /// The snapshot of <paramref name="organizations"/>: each organisation with a rule contributes its verified
-    /// domains; an organisation with no rule, and a domain not verified, contribute nothing. Whether the
+    /// The snapshot of <paramref name="organizations"/>: each organisation contributes its verified domains, and
+    /// one with a rule contributes the rule for them; a domain not verified contributes nothing. Whether the
     /// organisation is enabled does not matter. Two organisations cannot hold one domain (the stores refuse
-    /// it); should a store hold such a pair anyway, the organisation with the ordinally lower id keeps it.
+    /// it); should a store hold such a pair anyway, the organisation with the ordinally lower id keeps the
+    /// domain, and the one with the lower id among those with a rule keeps the rule.
     /// </summary>
     public static SignInRuleSnapshot From(IEnumerable<Organization> organizations)
     {
         var byDomain = new Dictionary<string, SignInRuleMatch>(StringComparer.Ordinal);
+        var holders = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var organization in organizations.OrderBy(o => o.Id, StringComparer.Ordinal))
         {
-            if (organization.SignInRules is not { } rule)
-                continue;
-
             var verified = organization.Domains
                 .Where(d => d.VerifiedAt is not null)
                 .Select(d => OrganizationDomain.Normalize(d.Domain))
@@ -158,12 +165,18 @@ internal sealed class SignInRuleSnapshot
             if (verified.Count == 0)
                 continue;
 
+            foreach (var domain in verified)
+                holders.TryAdd(domain, organization.Id);
+
+            if (organization.SignInRules is not { } rule)
+                continue;
+
             var match = SignInRuleMatch.From(organization.Id, rule, verified);
             foreach (var domain in verified)
                 byDomain.TryAdd(domain, match);
         }
 
-        return byDomain.Count == 0 ? Empty : new SignInRuleSnapshot(byDomain);
+        return holders.Count == 0 ? Empty : new SignInRuleSnapshot(byDomain, holders);
     }
 
     /// <summary>
@@ -175,6 +188,20 @@ internal sealed class SignInRuleSnapshot
         foreach (var candidate in SignInRuleService.DomainAndParents(domain))
             if (_byDomain.TryGetValue(candidate, out var match))
                 return match;
+        return null;
+    }
+
+    /// <summary>
+    /// The organisation holding the longest verified domain that is <paramref name="domain"/> or one of its
+    /// parents, or null when nobody holds one. Unlike <see cref="Find"/>, an organisation needs no rule to hold
+    /// a domain here, so the two may name different organisations: one that verified <c>eng.acme.com</c> and set
+    /// no rule holds it, although sign-in there still follows the rule of <c>acme.com</c>.
+    /// </summary>
+    public string? HolderOf(string domain)
+    {
+        foreach (var candidate in SignInRuleService.DomainAndParents(domain))
+            if (_holders.TryGetValue(candidate, out var organizationId))
+                return organizationId;
         return null;
     }
 }

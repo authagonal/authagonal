@@ -67,6 +67,17 @@ public sealed class SignInRuleService(
     }
 
     /// <summary>
+    /// The id of the organisation whose verified domain is the longest match for <paramref name="email"/>'s
+    /// domain, whether or not it has a rule or is enabled; null when nobody has verified that domain or a parent
+    /// of it, or the address has no domain. From the same snapshot as the rules, so a domain verified on this
+    /// process counts at once and one verified on another within the snapshot's age.
+    /// </summary>
+    public async Task<string?> DomainHolderAsync(string? email, CancellationToken ct = default) =>
+        DomainOf(email) is { } domain
+            ? (await snapshots.GetAsync(organizations, tenant, ct).ConfigureAwait(false)).HolderOf(domain)
+            : null;
+
+    /// <summary>
     /// Whether the person at <paramref name="email"/> may sign in by <paramref name="method"/>, and when not,
     /// why, in words.
     /// </summary>
