@@ -1,3 +1,6 @@
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 
 namespace Authagonal.Server.Endpoints.Admin;
@@ -25,6 +28,8 @@ public static class OrganizationEndpoints
         group.MapPost("/{id}/members", AddMember);
         group.MapPut("/{id}/members/{userId}", UpdateMember);
         group.MapDelete("/{id}/members/{userId}", RemoveMember);
+
+        group.MapGet("/{id}/events", ListEvents);
 
         group.MapPost("/{id}/domains", AddDomain);
         group.MapPost("/{id}/domains/{domain}/verify", VerifyDomain);
@@ -105,6 +110,39 @@ public static class OrganizationEndpoints
         return result.Succeeded
             ? TypedResults.Json(result.Value!, AuthagonalJsonContext.Default.ResultPageMembershipDto)
             : OperationResultHttp.Error(result);
+    }
+
+    /// <summary>
+    /// The organisation's recorded events, newest first (the reverse of the commit sequence the dispatcher
+    /// delivers in), paged as the members listing is. The route exists only while events are turned on,
+    /// which is whether <see cref="OrganizationEventOptions"/> is registered (D-9); an unknown organisation
+    /// and a malformed cursor are answered as the members listing answers them.
+    /// </summary>
+    private static async Task<IResult> ListEvents(
+        string id, string? cursor, int? limit, IServiceProvider services, CancellationToken ct)
+    {
+        if (services.GetService<OrganizationEventOptions>() is null)
+            return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.NotFound(
+                "organization_events_not_enabled", "Organisation events are not turned on."));
+
+        if (await services.GetRequiredService<IOrganizationStore>().GetAsync(id, ct) is null)
+            return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.NotFound("organization_not_found"));
+
+        OrganizationEventPage page;
+        try
+        {
+            page = await services.GetRequiredService<IOrganizationEventStore>().ListByOrganizationAsync(
+                id, string.IsNullOrEmpty(cursor) ? null : cursor, limit ?? OrganizationOperations.DefaultPageSize, ct);
+        }
+        catch (ArgumentException)
+        {
+            return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.Invalid(
+                "invalid_cursor", OrganizationOperations.InvalidCursorMessage));
+        }
+
+        return TypedResults.Json(
+            new ResultPage<OrganizationEvent> { Items = [.. page.Items], NextCursor = page.NextCursor },
+            AuthagonalJsonContext.Default.ResultPageOrganizationEvent);
     }
 
     private static async Task<IResult> AddMember(

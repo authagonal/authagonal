@@ -30,7 +30,7 @@ public sealed partial class OrganizationOperations(
     /// <summary>Page size when the caller names none.</summary>
     public const int DefaultPageSize = 50;
 
-    private const string InvalidCursorMessage =
+    internal const string InvalidCursorMessage =
         "The cursor is not one this listing issued. Start again without a cursor, then pass each page's nextCursor unchanged.";
 
     /// <summary>

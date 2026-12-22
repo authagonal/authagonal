@@ -111,6 +111,8 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(ResultPage<OrganizationDto>))]
 [JsonSerializable(typeof(MembershipDto))]
 [JsonSerializable(typeof(ResultPage<MembershipDto>))]
+[JsonSerializable(typeof(OrganizationEvent))]
+[JsonSerializable(typeof(ResultPage<OrganizationEvent>))]
 [JsonSerializable(typeof(Authagonal.Server.Endpoints.Admin.OrganizationEndpoints.UserOrganizationListResponse))]
 [JsonSerializable(typeof(OrganizationDomainDto))]
 [JsonSerializable(typeof(BackfillResultDto))]
