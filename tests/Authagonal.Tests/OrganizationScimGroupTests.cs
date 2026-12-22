@@ -368,9 +368,9 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
         Members("ada", "bob");
 
-        // The group is kept, the roles are not reached, and the directory hears that it is not done.
+        // The group is kept and answered as made, and the roles are not reached.
         _groups.FailNextList = true;
-        await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.ServiceUnavailable, null);
+        await AnswerAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Created);
         Assert.Empty(await GivenAsync("ada"));
         await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Conflict, "uniqueness");
         Assert.Equal(["Reviewer"], await GivenAsync("ada"));
@@ -391,6 +391,22 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Equal(["Reviewer"], await GivenAsync("ada"));
         await AnswerAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NotFound);
         Assert.Empty(await GivenAsync("ada"));
+    }
+
+    [Fact]
+    public async Task ANewGroupThatWasKept_IsNotAnsweredAsFailedForItsRoles_SoIsNotMadeTwice()
+    {
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada");
+
+        // As a directory does it: the same POST again, with nothing to tell the two apart, for as long as it hears 503.
+        _groups.FailNextList = true;
+        var answer = await acme.PostAsJsonAsync(Groups, Body("Reviewers", null, "ada"));
+        if (answer.StatusCode == HttpStatusCode.ServiceUnavailable)
+            answer = await acme.PostAsJsonAsync(Groups, Body("Reviewers", null, "ada"));
+
+        Assert.Equal(HttpStatusCode.Created, answer.StatusCode);
+        Assert.Single((await _factory.ScimGroupStore.ListAsync($"organization:{Acme}", 1, 10)).Groups);
     }
 
     [Theory]

@@ -23,7 +23,8 @@ namespace Authagonal.Server.Services.Scim;
 /// </para>
 /// <para>
 /// A request answered 503 can be sent again as it is. Either nothing of it was kept, and it starts afresh; or
-/// everything was except the roles, and sent again it changes nothing and works them out.
+/// everything was except the roles, and sent again it changes nothing and works them out. A new group that was kept
+/// is not answered 503 for its roles.
 /// </para>
 /// </remarks>
 internal sealed class OrganizationScimGroupWriter(
@@ -162,7 +163,15 @@ internal sealed class OrganizationScimGroupWriter(
                     action, change.Group.Id, organization.Id, change.Added.Count, change.Removed.Count);
             }
             // Where nothing changed, the request before this one may have, under another name even.
-            await (change.IsEmpty ? RefreshRolesAsync(organization) : RefreshRolesAsync(organization, change));
+            try
+            {
+                await (change.IsEmpty ? RefreshRolesAsync(organization) : RefreshRolesAsync(organization, change));
+            }
+            catch (ScimRefusal) when (change is { Before: null, IsEmpty: false })
+            {
+                // A new group that was kept is answered as made. The directory never got its id, so sent again it
+                // is another group wherever there is no externalId to tell it by. The next refresh works them out.
+            }
 
             return refused.Count == 0 ? change : throw Refusal(refused);
         }
