@@ -54,7 +54,7 @@ public sealed class OrganizationInviteActivationHook(
         }
     }
 
-    private static async Task ActivateAsync(IServiceProvider services, string userId, CancellationToken ct)
+    private async Task ActivateAsync(IServiceProvider services, string userId, CancellationToken ct)
     {
         var memberships = services.GetService<IOrganizationMembershipStore>();
         if (memberships is null) return;
@@ -69,9 +69,26 @@ public sealed class OrganizationInviteActivationHook(
             membership.JoinedAt ??= now;
             membership.UpdatedAt = now;
             await memberships.UpsertAsync(membership, ct);
+            await RefreshGroupRolesAsync(services, membership.OrganizationId, userId);
             if (audit is not null)
                 await audit.LogAsync(new AuditEntry(userId, "organization.member.joined", "organization", membership.OrganizationId,
                     $"user={userId}", OrganizationId: membership.OrganizationId), ct);
+        }
+    }
+
+    // The row just saved was read before it, with whatever group roles it held then. A failure is this
+    // membership's alone: the others still move.
+    private async Task RefreshGroupRolesAsync(IServiceProvider services, string organizationId, string userId)
+    {
+        try
+        {
+            if (services.GetService<OrganizationGroupRoles>() is { } groupRoles)
+                await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the group roles of {UserId} in organization {OrganizationId}",
+                userId, organizationId);
         }
     }
 

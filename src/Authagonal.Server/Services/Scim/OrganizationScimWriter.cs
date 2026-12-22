@@ -102,11 +102,14 @@ internal sealed class OrganizationScimWriter(
     ILogger<OrganizationScimWriter> logger,
     IRevokedTokenStore? revokedTokens = null,
     IUserProvisionStore? provisions = null,
-    IScimGroupStore? groups = null)
+    IScimGroupStore? groups = null,
+    OrganizationGroupRoles? groupRoles = null)
 {
     // A stale write is refused by the store and decided again on the row as it then is. Three is two more than
     // a directory's own traffic needs.
     private const int MaxAttempts = 3;
+
+    private const int RetryAfterSeconds = 30;
 
     /// <summary>
     /// Whether <paramref name="organization"/> holds <paramref name="email"/>'s domain: its verified domain is
@@ -184,6 +187,38 @@ internal sealed class OrganizationScimWriter(
             logger.LogError(ex, "SCIM user {UserId} could not be let into organization {OrganizationId}",
                 write.Account.Id, write.Organization.Id);
             throw ScimRefusal.Unavailable();
+        }
+    }
+
+    /// <summary>
+    /// Follows a write that saved a membership it had read: a group may have given or taken a role in between. To
+    /// be called once the write is done and recorded, and also when there was nothing to change, so that the same
+    /// request sent again gets here.
+    /// </summary>
+    internal Task RefreshGroupRolesAsync(OrganizationScimWrite write) =>
+        // A row this write made was not read before it, and a POST for it sent again is answered by the other method.
+        write.MadeMembership
+            ? Task.CompletedTask
+            : RefreshGroupRolesAsync(write.Organization.Id, write.Account.Id);
+
+    /// <summary>The same for a member by id.</summary>
+    /// <exception cref="ScimRefusal">
+    /// The roles could not be worked out. What was written stays, admission and all: only the request is to be sent
+    /// again.
+    /// </exception>
+    internal async Task RefreshGroupRolesAsync(string organizationId, string userId)
+    {
+        if (groupRoles is null)
+            return;
+        try
+        {
+            await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the group roles of {UserId} in organization {OrganizationId} after a SCIM write",
+                userId, organizationId);
+            throw ScimRefusal.Unavailable(RetryAfterSeconds);
         }
     }
 
@@ -342,6 +377,19 @@ internal sealed class OrganizationScimWriter(
         {
             logger.LogError(ex, "Could not put back the membership of {UserId} in organization {OrganizationId} after a failed SCIM write",
                 write.Account.Id, write.Organization.Id);
+        }
+
+        // What was put back was read before the write, so a group may have changed it since. Its failure is
+        // logged there, and the first failure stays the one reported.
+        if (before is not null)
+        {
+            try
+            {
+                await RefreshGroupRolesAsync(write.Organization.Id, write.Account.Id);
+            }
+            catch (ScimRefusal)
+            {
+            }
         }
 
         try

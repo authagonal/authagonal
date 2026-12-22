@@ -711,7 +711,8 @@ public static class OidcEndpoints
         if (!string.IsNullOrWhiteSpace(config.OrganizationId))
         {
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
-                memberships, config.OrganizationId, user.Id, stateData.ConnectionId, logger, ct));
+                memberships, config.OrganizationId, user.Id, stateData.ConnectionId, logger,
+                httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
         }
 
         if (config.RevalidateOnRefresh && !string.IsNullOrEmpty(upstreamRefreshToken))

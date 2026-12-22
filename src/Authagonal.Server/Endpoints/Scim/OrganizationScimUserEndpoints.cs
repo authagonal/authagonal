@@ -130,7 +130,12 @@ internal static class OrganizationScimUserEndpoints
             // it neither holds the address of nor was made for.
             if (row?.Scim is not null
                 || (account is not null && row is null && !holdsEmail && account.OrganizationId != organization.Id))
+            {
+                // The request before this one may have linked them and got no further than their group roles.
+                if (row?.Scim is not null)
+                    await writer.RefreshGroupRolesAsync(organization.Id, row.UserId);
                 throw ScimRefusal.Taken($"User with userName '{userName}' already exists");
+            }
             await directory.RefuseTakenAsync(userName, request.ExternalId.Value, account?.Id, ct);
 
             var makes = account is null;
@@ -165,6 +170,7 @@ internal static class OrganizationScimUserEndpoints
             Logger(http).LogInformation(
                 "SCIM {Outcome} user {UserId} in organization {OrganizationId}",
                 makes ? "created" : row is null ? "added" : "linked", write.Account.Id, organization.Id);
+            await writer.RefreshGroupRolesAsync(write);
 
             var resource = directory.Resource(write.Membership!, write.Account);
             return ScimResults.Created(resource, resource.Meta.Location);
@@ -200,7 +206,8 @@ internal static class OrganizationScimUserEndpoints
                 Account = account,
                 Membership = row,
             };
-            await http.RequestServices.GetRequiredService<OrganizationScimWriter>().SaveAsync(write, ct);
+            var writer = http.RequestServices.GetRequiredService<OrganizationScimWriter>();
+            await writer.SaveAsync(write, ct);
             // It is done whether or not the one who asked is still there, so it is told and recorded all the same.
             ct = CancellationToken.None;
 
@@ -212,6 +219,7 @@ internal static class OrganizationScimUserEndpoints
             await http.RequestServices.GetRequiredService<IAuditLogger>().LogAsync(new AuditEntry(
                 ScimActor.Of(http), action, "user", write.Account.Id, resource.Active ? "active" : "deactivated",
                 OrganizationId: organization.Id), ct);
+            await writer.RefreshGroupRolesAsync(write);
             return ScimResults.Success(resource);
         });
 
@@ -355,7 +363,8 @@ internal static class OrganizationScimUserEndpoints
         }
         catch (ScimRefusal refusal)
         {
-            return ScimResults.Error(refusal.Status, refusal.ScimType, refusal.Message);
+            var error = ScimResults.Error(refusal.Status, refusal.ScimType, refusal.Message);
+            return refusal.RetryAfterSeconds is { } seconds ? ScimResults.WithRetryAfter(error, seconds) : error;
         }
     }
 

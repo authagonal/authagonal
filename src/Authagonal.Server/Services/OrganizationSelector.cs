@@ -2,6 +2,7 @@ using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol;
+using Authagonal.Server.Services.OrganizationEvents;
 using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Server.Services;
@@ -51,7 +52,8 @@ namespace Authagonal.Server.Services;
 public sealed class OrganizationSelector(
     IOrganizationStore organizations,
     IOrganizationMembershipStore memberships,
-    ILogger<OrganizationSelector> logger)
+    ILogger<OrganizationSelector> logger,
+    OrganizationGroupRoles? groupRoles = null)
 {
     /// <summary>
     /// Resolve and authorise the organisation for this request.
@@ -519,7 +521,28 @@ public sealed class OrganizationSelector(
             "Auto-joined {SubjectId} to organization {OrganizationId} through a verified email domain ({PriorStatus})",
             user.Id, organization.Id, existing is null ? "no prior membership" : "invitation accepted");
 
-        return joined;
+        // A new row carries no group roles. An invitation was read before it was saved back.
+        if (existing is null || groupRoles is null)
+            return joined;
+
+        IReadOnlyList<string>? given;
+        try
+        {
+            given = await groupRoles.RefreshMemberAsync(organization.Id, user.Id, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the group roles of {SubjectId} in organization {OrganizationId}; signing in without them",
+                user.Id, organization.Id);
+            given = [];
+        }
+
+        if (given is null)
+            return joined;
+        // A copy: a store may still hold the instance it was handed.
+        var checkedRow = OrganizationEventDiff.Clone(joined)!;
+        checkedRow.GroupRoles = [.. given];
+        return checkedRow;
     }
 
     private static void RequireClientPermits(

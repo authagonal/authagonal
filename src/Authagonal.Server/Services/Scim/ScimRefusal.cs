@@ -10,6 +10,9 @@ internal sealed class ScimRefusal(int status, string? scimType, string detail) :
 
     internal string? ScimType { get; } = scimType;
 
+    /// <summary>The seconds to name in <c>Retry-After</c>, or null to send none.</summary>
+    internal int? RetryAfterSeconds { get; private init; }
+
     internal static ScimRefusal Invalid(string detail) => new(400, "invalidValue", detail);
 
     internal static ScimRefusal Taken(string detail) => new(409, "uniqueness", detail);
@@ -20,6 +23,6 @@ internal sealed class ScimRefusal(int status, string? scimType, string detail) :
     /// Not done, for a reason that may have passed by the next time: a directory keeps a 503 and sends the request
     /// again, where it reports a 400. One wording for every cause, because the causes are the host's.
     /// </summary>
-    internal static ScimRefusal Unavailable() =>
-        new(503, null, "The request could not be completed. Send it again later.");
+    internal static ScimRefusal Unavailable(int? retryAfterSeconds = null) =>
+        new(503, null, "The request could not be completed. Send it again later.") { RetryAfterSeconds = retryAfterSeconds };
 }

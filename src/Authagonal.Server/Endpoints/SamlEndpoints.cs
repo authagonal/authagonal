@@ -764,7 +764,8 @@ public static class SamlEndpoints
         if (!string.IsNullOrWhiteSpace(config.OrganizationId))
         {
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
-                memberships, config.OrganizationId, user.Id, connectionId, logger, ct));
+                memberships, config.OrganizationId, user.Id, connectionId, logger,
+                httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
         }
         // The IdP's own session bound, carried onto the cookie as session_max_exp — the claim the subject
         // resolver reads, which clamps every access, id and refresh token issued from this session.

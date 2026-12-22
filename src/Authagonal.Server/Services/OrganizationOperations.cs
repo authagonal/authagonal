@@ -30,7 +30,8 @@ public sealed partial class OrganizationOperations(
     ITenantContext? tenantContext = null,
     IScimGroupStore? groupStore = null,
     IScimTokenStore? tokenStore = null,
-    IClientStore? clientStore = null)
+    IClientStore? clientStore = null,
+    OrganizationGroupRoles? groupRoles = null)
 {
     /// <summary>
     /// Discards this tenant's snapshot of the organisations' sign-in rules on this process
@@ -370,6 +371,11 @@ public sealed partial class OrganizationOperations(
         membership.UpdatedAt = DateTimeOffset.UtcNow;
         await membershipStore.UpsertAsync(membership, ct);
         await audit.LogAsync(new AuditEntry(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
+        // The row was read before it was saved, so the group roles saved with it may be ones a group has since
+        // taken away. It is saved whether or not the one who asked is still there, and so is this.
+        if (groupRoles is not null
+            && await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None) is { } given)
+            membership.GroupRoles = [.. given];
 
         return OperationResult<MembershipDto>.Ok(
             MembershipDto.From(membership, await userStore.GetAsync(userId, ct)));

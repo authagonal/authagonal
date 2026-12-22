@@ -7,7 +7,8 @@ namespace Authagonal.Server.Services;
 /// <summary>
 /// Works out the roles an organisation's groups give its members and writes them to
 /// <see cref="OrganizationMembership.GroupRoles"/>. Called whenever the answer may have changed: a group was made,
-/// renamed or deleted, its members changed, or the settings that say which group gives which role did.
+/// renamed or deleted, its members changed, or the settings that say which group gives which role did; and after a
+/// membership read earlier was saved back, with what it held then.
 /// </summary>
 /// <remarks>
 /// The answer is always worked out whole, from the settings and the groups as they are, and never from what one
@@ -18,7 +19,7 @@ namespace Authagonal.Server.Services;
 public sealed class OrganizationGroupRoles(
     IOrganizationStore organizations,
     IOrganizationMembershipStore memberships,
-    IScimGroupStore groups,
+    IScimGroupStore? groups = null,
     TimeProvider? timeProvider = null)
 {
     // One pass writes and the next finds nothing left to write. More are needed only while others are changing
@@ -40,8 +41,65 @@ public sealed class OrganizationGroupRoles(
         string organizationId, IReadOnlyCollection<string> displayNames, CancellationToken ct) =>
         RunAsync(organizationId, map => displayNames.Count == 0 ? map.Count > 0 : displayNames.Any(map.ContainsKey), ct);
 
+    /// <summary>
+    /// The same for one member, after their membership was saved back from an earlier read: a group may have given
+    /// them a role or taken one since, and what was saved does not know it. An organisation that maps no group is
+    /// read once and nothing more.
+    /// </summary>
+    /// <returns>
+    /// The group roles the member holds, as just worked out; or null where the organisation maps no group, or there
+    /// is no store of groups, so that nothing was looked at and the row's own stand.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">The organisation's groups kept changing while this read them.</exception>
+    public async Task<IReadOnlyList<string>?> RefreshMemberAsync(
+        string organizationId, string userId, CancellationToken ct = default)
+    {
+        if (groups is null)
+            return null;
+
+        IReadOnlyList<string>? held = null;
+        await RunAsync(
+            organizationId,
+            map => map.Count > 0,
+            async map =>
+            {
+                var ownerKey = ScimClaims.OwnerKeyOf(organizationId);
+                var given = Given(
+                    map.Count == 0
+                        ? []
+                        : (await groups.GetGroupsByUserIdAsync(userId, ct)).Where(group => group.OrganizationId == ownerKey),
+                    map);
+                held = given.TryGetValue(userId, out var some) ? [.. some] : [];
+                return given;
+            },
+            async () => await memberships.GetAsync(organizationId, userId, ct) is { } row ? [row] : [],
+            ct);
+        return held;
+    }
+
+    private Task RunAsync(
+        string organizationId, Func<IReadOnlyDictionary<string, List<string>>, bool> concerned, CancellationToken ct) =>
+        groups is null
+            // With no store of groups there are none to give anything, and no roles to take back either.
+            ? Task.CompletedTask
+            : RunAsync(
+                organizationId,
+                concerned,
+                async map => Given(
+                    map.Count == 0
+                        ? []
+                        : (await groups.ListAsync(ScimClaims.OwnerKeyOf(organizationId), 1, int.MaxValue, ct)).Groups,
+                    map),
+                () => memberships.ListByOrganizationAsync(organizationId, ct),
+                ct);
+
+    /// <summary>Writes what the groups give to each of <paramref name="rows"/> that holds something else.</summary>
     private async Task RunAsync(
-        string organizationId, Func<IReadOnlyDictionary<string, List<string>>, bool> concerned, CancellationToken ct)
+        string organizationId,
+        Func<IReadOnlyDictionary<string, List<string>>, bool> concerned,
+        Func<IReadOnlyDictionary<string, List<string>>, Task<Dictionary<string, SortedSet<string>>>> givenBy,
+        Func<Task<IReadOnlyList<OrganizationMembership>>> rows,
+        CancellationToken ct)
     {
         for (var pass = 1; pass <= MaxPasses; pass++)
         {
@@ -51,9 +109,9 @@ public sealed class OrganizationGroupRoles(
             if (pass == 1 && !concerned(map))
                 return;
 
-            var given = await GivenAsync(organizationId, map, ct);
+            var given = await givenBy(map);
             var wrote = false;
-            foreach (var row in await memberships.ListByOrganizationAsync(organizationId, ct))
+            foreach (var row in await rows())
             {
                 IReadOnlyCollection<string> roles = given.TryGetValue(row.UserId, out var some) ? some : [];
                 if (roles.Count == row.GroupRoles.Count && roles.All(row.GroupRoles.Contains))
@@ -70,14 +128,11 @@ public sealed class OrganizationGroupRoles(
         throw new InvalidOperationException($"The groups of organization {organizationId} kept changing while their roles were worked out.");
     }
 
-    private async Task<Dictionary<string, SortedSet<string>>> GivenAsync(
-        string organizationId, IReadOnlyDictionary<string, List<string>> map, CancellationToken ct)
+    /// <summary>The roles these groups give, by member. The caller passes one organisation's groups and no other's.</summary>
+    private static Dictionary<string, SortedSet<string>> Given(
+        IEnumerable<ScimGroup> owned, IReadOnlyDictionary<string, List<string>> map)
     {
         var given = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-        if (map.Count == 0)
-            return given;
-
-        var (owned, _) = await groups.ListAsync(ScimClaims.OwnerKeyOf(organizationId), 1, int.MaxValue, ct);
         foreach (var group in owned)
         {
             if (!map.TryGetValue(group.DisplayName, out var roles) || roles.Count == 0)

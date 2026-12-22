@@ -45,12 +45,23 @@ public static class FederatedOrganizationBinding
     /// which is the one thing suspension has to prevent.
     /// </para>
     /// </remarks>
+    public static Task<Claim> BindAsync(
+        IOrganizationMembershipStore memberships,
+        string organizationId,
+        string userId,
+        string connectionId,
+        ILogger logger,
+        CancellationToken ct = default) =>
+        BindAsync(memberships, organizationId, userId, connectionId, logger, null, ct);
+
+    /// <inheritdoc cref="BindAsync(IOrganizationMembershipStore, string, string, string, ILogger, CancellationToken)"/>
     public static async Task<Claim> BindAsync(
         IOrganizationMembershipStore memberships,
         string organizationId,
         string userId,
         string connectionId,
         ILogger logger,
+        OrganizationGroupRoles? groupRoles,
         CancellationToken ct = default)
     {
         var existing = await memberships.GetAsync(organizationId, userId, ct);
@@ -93,6 +104,20 @@ public static class FederatedOrganizationBinding
                 "Accepted {UserId}'s invitation to organization {OrganizationId}: they signed in through "
                 + "organization-scoped connection {ConnectionId}",
                 userId, organizationId, connectionId);
+
+            // The invitation was read before it was saved back, with whatever group roles it held then.
+            if (groupRoles is not null)
+            {
+                try
+                {
+                    await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Could not check the group roles of {UserId} in organization {OrganizationId}",
+                        userId, organizationId);
+                }
+            }
         }
         else if (!string.Equals(existing.Status, MembershipStatus.Active, StringComparison.Ordinal))
         {
