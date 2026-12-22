@@ -213,4 +213,18 @@ public sealed class AuditEntryOrganizationAdminRowsTests : IAsyncLifetime
         Assert.Single(rows, r => r.OrganizationId is null);
         Assert.All(rows, r => { Assert.Equal("scim_token", r.EntityType); Assert.Equal("scim-aud", r.Detail); });
     }
+
+    [Fact]
+    public async Task ScimTokenRevoke_RowCarriesTheTokensOrganisation_AndAnUnboundTokenCarriesNull()
+    {
+        await _factory.ClientStore.UpsertAsync(new OAuthClient { ClientId = "scim-rev", ClientName = "S" });
+        var bound = await SendAsync(HttpMethod.Post, "/api/v1/scim/tokens", new { clientId = "scim-rev", organizationId = "org-acme" });
+        var unbound = await SendAsync(HttpMethod.Post, "/api/v1/scim/tokens", new { clientId = "scim-rev" });
+        await SendAsync(HttpMethod.Delete, $"/api/v1/scim/tokens/{bound.GetProperty("tokenId").GetString()}?clientId=scim-rev");
+        await SendAsync(HttpMethod.Delete, $"/api/v1/scim/tokens/{unbound.GetProperty("tokenId").GetString()}?clientId=scim-rev");
+        var rows = _factory.AuditLog.EntryRows.Where(e => e.Action == "scim_token.revoked").ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.Single(rows, r => r.OrganizationId == "org-acme");
+        Assert.Single(rows, r => r.OrganizationId is null);
+    }
 }

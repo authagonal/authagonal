@@ -180,11 +180,15 @@ public static class ScimTokenEndpoints
         if (string.IsNullOrWhiteSpace(clientId))
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = "clientId query parameter is required" }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
+        // Read before revoking, so the audit row can carry the organisation the token is bound to.
+        var token = (await scimTokenStore.GetByClientAsync(clientId, ct)).FirstOrDefault(t => t.TokenId == tokenId);
+
         await scimTokenStore.RevokeAsync(tokenId, clientId, ct);
 
         // Revocation is the other half: cutting a connector's access is exactly the change an operator
         // later has to prove was deliberate rather than an attacker disabling provisioning.
-        await audit.LogAsync(AdminActor.Of(http), "scim_token.revoked", "scim_token", tokenId, clientId, ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "scim_token.revoked", "scim_token", tokenId, clientId,
+            OrganizationId: token?.OrganizationId), ct);
 
         logger.LogInformation("SCIM token revoked: {TokenId} for client {ClientId}", tokenId, clientId);
 
