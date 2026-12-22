@@ -35,6 +35,14 @@ public sealed class ProviderSeedService(
                 continue;
             }
 
+            if (SignInRuleService.IsReservedMethodId(seed.ConnectionId))
+            {
+                logger.LogError(
+                    "Skipping SAML provider seed entry '{ConnectionId}': that id is a sign-in method name a rule's method list already means (password, passkey or the admin-token marker)",
+                    seed.ConnectionId);
+                continue;
+            }
+
             // Read, then merge — do NOT rebuild from the seed.
             //
             // This constructed a brand-new SamlProviderConfig and upserted it, and SamlProviderSeed has no
@@ -109,6 +117,14 @@ public sealed class ProviderSeedService(
             if (string.IsNullOrWhiteSpace(seed.ConnectionId))
             {
                 logger.LogWarning("Skipping OIDC provider seed entry with missing ConnectionId");
+                continue;
+            }
+
+            if (SignInRuleService.IsReservedMethodId(seed.ConnectionId))
+            {
+                logger.LogError(
+                    "Skipping OIDC provider seed entry '{ConnectionId}': that id is a sign-in method name a rule's method list already means (password, passkey or the admin-token marker)",
+                    seed.ConnectionId);
                 continue;
             }
 

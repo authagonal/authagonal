@@ -218,7 +218,21 @@ public sealed class SignInRuleSessionResolverTests
 
         var result = await resolver.ResolveRefreshAsync(Subject(SignInRuleService.AdminSignInMethod), Context, Ct);
 
-        Assert.Equal("admin", AssertAllowed(result).SignInMethod);
+        Assert.Equal(SignInRuleService.AdminSignInMethod, AssertAllowed(result).SignInMethod);
+    }
+
+    [Fact]
+    public async Task R4_ResolveRefresh_AConnectionNamedAdmin_IsJudgedAsAConnection_NotExemptedAsAnAdminToken()
+    {
+        // The admin marker is not a string a connection id can be: a session that signed in through a connection
+        // whose id is "admin" is checked like any other, and refused once the rule no longer lists it.
+        Assert.NotEqual("admin", SignInRuleService.AdminSignInMethod);
+        Assert.True(SignInRuleService.IsReservedMethodId("admin")); // the word itself stays off-limits too
+        Assert.True(SignInRuleService.IsReservedMethodId(SignInRuleService.AdminSignInMethod));
+
+        var (resolver, _) = await BuildAsync(Rule([Conn]));
+
+        AssertRejected(await resolver.ResolveRefreshAsync(Subject("admin"), Context, Ct), OidcRejection.AccessDenied);
     }
 
     // ===== R5: the tid pin at refresh ==========================================================================

@@ -331,10 +331,10 @@ public sealed class SignInRuleRecheckTests : IAsyncLifetime
             $"/api/v1/token?clientId={AuthagonalTestFactory.TestClientId}&userId={user.Id}&scopes={Uri.EscapeDataString("openid offline_access")}");
         Assert.True(mint.StatusCode == HttpStatusCode.OK, $"admin mint -> {(int)mint.StatusCode}: {await mint.Content.ReadAsStringAsync()}");
         var refreshToken = RefreshOf(await JsonAsync(mint));
-        Assert.Contains("\"SignInMethod\":\"admin\"", await GrantDataAsync(refreshToken));
+        Assert.Contains($"\"SignInMethod\":\"{Authagonal.Server.Services.SignInRuleService.AdminSignInMethod}\"", await GrantDataAsync(refreshToken));
 
         var first = await AssertRefreshedAsync(await RefreshAsync(refreshToken), "refresh of an admin-minted token under a rule without password");
-        Assert.Contains("\"SignInMethod\":\"admin\"", await GrantDataAsync(RefreshOf(first)));
+        Assert.Contains($"\"SignInMethod\":\"{Authagonal.Server.Services.SignInRuleService.AdminSignInMethod}\"", await GrantDataAsync(RefreshOf(first)));
 
         // And again, off the rotated token.
         await AssertRefreshedAsync(await RefreshAsync(RefreshOf(first)), "the rotated token's refresh");

@@ -237,9 +237,24 @@ public sealed class SignInRuleService(
     /// <summary>
     /// The <see cref="OidcSubject.SignInMethod"/> of a token an administrator minted for a user
     /// (<c>POST /api/v1/token</c>). Such a token's refreshes are not checked against the rule (D-5, D-6); the
-    /// exemption is made where a refresh is resolved, not here. Never set on a cookie.
+    /// exemption is made where a refresh is resolved, not here. Never set on a cookie. A value no connection is
+    /// seeded under (<see cref="IsReservedMethodId"/>), because a connection id is a session's sign-in method too.
     /// </summary>
-    public const string AdminSignInMethod = "admin";
+    public const string AdminSignInMethod = "urn:authagonal:admin-token";
+
+    /// <summary>
+    /// Whether <paramref name="id"/> is a name a rule's method list already means: <c>password</c>,
+    /// <c>passkey</c>, the admin marker or the word <c>admin</c>. A connection is never called by one, or a
+    /// session through it would be judged as that method.
+    /// </summary>
+    public static bool IsReservedMethodId(string? id) =>
+        string.Equals(id, OrganizationSignInRules.Password, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(id, OrganizationSignInRules.Passkey, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(id, AdminSignInMethod, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(id, LegacyAdminWord, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The word an administrator's token was marked with before <see cref="AdminSignInMethod"/>; still not a connection's name.</summary>
+    private const string LegacyAdminWord = "admin";
 
     /// <summary>
     /// Whether any organisation of this tenant has a rule, from the snapshot: false means every address

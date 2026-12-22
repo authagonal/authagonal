@@ -211,6 +211,40 @@ public sealed class SeedAndBudgetPreservationTests : IAsyncLifetime
         Assert.Equal(["acme.test"], after.RegistrationDomains);
     }
 
+    private Authagonal.Server.Services.ProviderSeedService SeederFor(Dictionary<string, string?> settings) => new(
+        _factory.SamlProviderStore,
+        _factory.OidcProviderStore,
+        _factory.SsoDomainStore,
+        _factory.Services.GetRequiredService<Authagonal.Core.Services.ISecretProvider>(),
+        new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<Authagonal.Server.Services.ProviderSeedService>.Instance);
+
+    /// <summary>
+    /// A connection id is the sign-in method a session through it carries, in a rule's one list beside the
+    /// built-in names, so a seeded connection may not be called by one of them.
+    /// </summary>
+    [Theory]
+    [InlineData("admin")]
+    [InlineData("password")]
+    [InlineData("passkey")]
+    [InlineData("PassKey")]
+    public async Task AConnectionSeededWithAReservedMethodNameIsNotSeeded(string reserved)
+    {
+        await SeederFor(new()
+        {
+            ["OidcProviders:0:ConnectionId"] = reserved,
+            ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+            ["OidcProviders:0:ClientId"] = "client",
+            ["OidcProviders:0:ClientSecret"] = "secret",
+            ["SamlProviders:0:ConnectionId"] = reserved,
+            ["SamlProviders:0:EntityId"] = "https://idp.test/entity",
+            ["SamlProviders:0:MetadataLocation"] = "https://idp.test/metadata",
+        }).StartAsync(CancellationToken.None);
+
+        Assert.Null(await _factory.OidcProviderStore.GetAsync(reserved));
+        Assert.Null(await _factory.SamlProviderStore.GetAsync(reserved));
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private async Task<HttpResponseMessage> DeviceAuthorizeAsync(string from)
