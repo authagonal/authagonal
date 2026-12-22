@@ -145,7 +145,7 @@ O cliente do início de sessão acompanha-o em:
 - as páginas de desafio e de configuração de MFA, e a página de consentimento;
 - a ligação de reposição da palavra-passe enviada por e-mail. A página de reposição mantém o início de sessão nas suas ligações para iniciar sessão e para pedir de novo;
 - os endereços `/login` para onde leva uma ligação de confirmação de e-mail, incluindo os de falha, e a ligação de início de sessão na sua própria página pequena;
-- o regresso de um início de sessão externo, incluindo o erro de um fornecedor OIDC, como um início de sessão cancelado;
+- o regresso de um início de sessão externo que tem um `returnUrl`, incluindo o erro de um fornecedor OIDC, como um início de sessão cancelado;
 - o `verification_uri_complete` de um dispositivo. Leva `client_id` quando o cliente indica um conjunto, e a página de dispositivo mantém-no durante o início de sessão.
 
 Estas não recebem a personalização do cliente:

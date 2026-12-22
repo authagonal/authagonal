@@ -148,7 +148,7 @@ Der Client der Anmeldung bleibt erhalten auf:
 - den Seiten für MFA-Abfrage und MFA-Einrichtung und der Zustimmungsseite;
 - dem per E-Mail gesendeten Link zum Zurücksetzen des Passworts. Die Seite zum Zurücksetzen behält die Anmeldung auf ihren Links zum Anmelden und zum erneuten Anfordern;
 - den `/login`-Adressen, zu denen ein Link zur E-Mail-Bestätigung führt, auch den fehlgeschlagenen, und dem Anmeldelink auf dessen eigener kleiner Seite;
-- der Rückkehr von einer externen Anmeldung, auch beim Fehler eines OIDC-Providers, etwa einer abgebrochenen Anmeldung;
+- der Rückkehr von einer externen Anmeldung, die eine `returnUrl` hat, auch beim Fehler eines OIDC-Providers, etwa einer abgebrochenen Anmeldung;
 - der `verification_uri_complete` eines Geräts. Sie enthält `client_id`, wenn der Client ein Set nennt, und die Geräteseite behält sie während der Anmeldung.
 
 Diese erhalten das Branding des Clients nicht:

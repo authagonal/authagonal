@@ -146,7 +146,7 @@ Client của lần đăng nhập được giữ trên:
 - các trang thử thách và thiết lập MFA, và trang chấp thuận;
 - liên kết đặt lại mật khẩu gửi qua email. Trang đặt lại giữ lần đăng nhập trên các liên kết để đăng nhập và để yêu cầu lại;
 - các địa chỉ `/login` mà liên kết xác nhận email dẫn tới, kể cả khi thất bại, và liên kết đăng nhập trên trang nhỏ của chính nó;
-- lần quay về từ đăng nhập bên ngoài, kể cả khi nhà cung cấp OIDC trả lỗi, chẳng hạn đăng nhập bị hủy;
+- lần quay về từ đăng nhập bên ngoài có `returnUrl`, kể cả khi nhà cung cấp OIDC trả lỗi, chẳng hạn đăng nhập bị hủy;
 - `verification_uri_complete` của một thiết bị. Nó mang `client_id` khi client nêu tên một bộ, và trang thiết bị giữ giá trị đó trong suốt quá trình đăng nhập.
 
 Những trường hợp sau không mang thương hiệu của client:

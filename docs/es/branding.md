@@ -147,7 +147,7 @@ El cliente del inicio de sesión lo acompaña en:
 - las páginas de desafío y de configuración de MFA, y la página de consentimiento;
 - el enlace de restablecimiento de contraseña enviado por correo. La página de restablecimiento conserva el inicio de sesión en sus enlaces para iniciar sesión y para volver a pedirlo;
 - las direcciones `/login` a las que lleva un enlace de confirmación de correo, incluidas las fallidas, y el enlace de inicio de sesión de su propia página pequeña;
-- el regreso de un inicio de sesión externo, incluido el error de un proveedor OIDC, como un inicio de sesión cancelado;
+- el regreso de un inicio de sesión externo que tiene un `returnUrl`, incluido el error de un proveedor OIDC, como un inicio de sesión cancelado;
 - el `verification_uri_complete` de un dispositivo. Lleva `client_id` cuando el cliente nombra un conjunto, y la página de dispositivo lo conserva durante el inicio de sesión.
 
 Estas no reciben la marca del cliente:

@@ -145,7 +145,7 @@ The sign-in's client stays with it on:
 - the MFA challenge and setup pages, and the consent page;
 - the password-reset link sent by email. The reset page keeps the sign-in on its links to sign in and to ask again;
 - the `/login` addresses a confirm-email link leads to, failed ones included, and the sign-in link on its own small page;
-- the return from an external sign-in, including an OIDC provider's error such as a cancelled sign-in;
+- the return from an external sign-in that has a `returnUrl`, including an OIDC provider's error such as a cancelled sign-in;
 - a device's `verification_uri_complete`. It carries `client_id` when the client names a set, and the device page keeps it through sign-in.
 
 These are not branded by the client:

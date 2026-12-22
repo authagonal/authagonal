@@ -136,7 +136,7 @@ Le client de la connexion la suit sur :
 - les pages de défi et de configuration MFA, et la page de consentement ;
 - le lien de réinitialisation du mot de passe envoyé par e-mail. La page de réinitialisation conserve la connexion sur ses liens pour se connecter et pour redemander un lien ;
 - les adresses `/login` auxquelles mène un lien de confirmation d'e-mail, y compris celles en échec, et le lien de connexion sur sa propre petite page ;
-- le retour d'une connexion externe, y compris l'erreur d'un fournisseur OIDC, comme une connexion annulée ;
+- le retour d'une connexion externe qui a un `returnUrl`, y compris l'erreur d'un fournisseur OIDC, comme une connexion annulée ;
 - le `verification_uri_complete` d'un appareil. Il porte `client_id` lorsque le client nomme un jeu, et la page d'appareil le conserve pendant la connexion.
 
 Celles-ci ne reçoivent pas la personnalisation du client :
