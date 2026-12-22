@@ -10,6 +10,12 @@ namespace Authagonal.Tests;
 /// </summary>
 public class AzureLoginGuardTests
 {
+    /// <summary>The calls the stand-ins recorded, each as <c>name args</c>.</summary>
+    private static List<string> Calls() => File.ReadAllLines(AzureLoginGuard.CallsLog)
+        // Outside Windows the canaries are CredentialGuard's, which put a timestamp before the name.
+        .Select(line => (OperatingSystem.IsWindows() ? line : line[(line.IndexOf(' ') + 1)..]).TrimEnd())
+        .ToList();
+
     [Fact]
     public void The_credential_variables_are_as_the_guard_left_them()
     {
@@ -18,7 +24,15 @@ public class AzureLoginGuardTests
 
         Assert.Equal(AzureLoginGuard.ConfigDirectory, Environment.GetEnvironmentVariable("AZURE_CONFIG_DIR"));
         Assert.True(Directory.Exists(AzureLoginGuard.ConfigDirectory));
-        Assert.Empty(Directory.GetFileSystemEntries(AzureLoginGuard.ConfigDirectory));
+        // An az run may write logs here; what must never appear is a login or token cache.
+        var names = Directory.GetFileSystemEntries(AzureLoginGuard.ConfigDirectory, "*", SearchOption.AllDirectories).Select(Path.GetFileName).ToList();
+        Assert.DoesNotContain(names, n => n!.StartsWith("accessTokens", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("service_principal", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("msal", StringComparison.OrdinalIgnoreCase));
+        // az creates an empty profile on first run; it must hold no subscription.
+        var profile = Path.Combine(AzureLoginGuard.ConfigDirectory, "azureProfile.json");
+        if (File.Exists(profile))
+            Assert.DoesNotContain("\"id\"", File.ReadAllText(profile));
         Assert.Equal(AzureLoginGuard.ClosedAuthorityHost, Environment.GetEnvironmentVariable("AZURE_POD_IDENTITY_AUTHORITY_HOST"));
     }
 
@@ -36,9 +50,9 @@ public class AzureLoginGuardTests
             process.WaitForExit();
             Assert.NotEqual(0, process.ExitCode);
         }
-        var calls = File.ReadAllLines(AzureLoginGuard.CallsLog);
+        var calls = Calls();
         foreach (var name in AzureLoginGuard.StandInNames)
-            Assert.Contains($"{name} --guard-check", calls.Select(c => c.TrimEnd()));
+            Assert.Contains($"{name} --guard-check", calls);
     }
 
     [Fact]
@@ -84,9 +98,10 @@ public class AzureLoginGuardTests
             Assert.True(thrown is CredentialUnavailableException or AuthenticationFailedException, $"{name}: {thrown.GetType().Name}: {thrown.Message}");
         }
 
-        var calls = File.ReadAllLines(AzureLoginGuard.CallsLog).Select(c => c.Split(' ')[0]).ToHashSet();
-        Assert.Contains("az", calls);
-        Assert.Contains("azd", calls);
-        Assert.Contains("pwsh", calls);
+        // Other tests call the same stand-ins by name, so look for what these credentials send.
+        var calls = Calls();
+        Assert.Contains(calls, c => c.StartsWith("az ", StringComparison.Ordinal) && c.Contains("storage.azure.com", StringComparison.Ordinal));
+        Assert.Contains(calls, c => c.StartsWith("azd ", StringComparison.Ordinal) && c.Contains("storage.azure.com", StringComparison.Ordinal));
+        Assert.Contains(calls, c => c.StartsWith("pwsh ", StringComparison.Ordinal) && c.Contains("-EncodedCommand", StringComparison.Ordinal));
     }
 }

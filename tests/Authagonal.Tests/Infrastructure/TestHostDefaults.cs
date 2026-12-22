@@ -41,13 +41,17 @@ internal static class TestHostDefaults
 /// configured, and that chain reads the process environment, the Azure CLI, the Azure Developer CLI,
 /// PowerShell and the managed-identity endpoints. A suite run by a developer is run as someone with an
 /// <c>az login</c> that reaches real subscriptions, so a test that configured such a URI by mistake
-/// would not fail: it would quietly authenticate as that person. As the test process loads this puts a
-/// directory of its own first on PATH holding <c>az</c>, <c>azd</c> and <c>pwsh</c> stand-ins that
-/// record each call in <see cref="CallsLog"/> and exit non-zero, points <c>AZURE_CONFIG_DIR</c> at an
-/// empty directory, removes every credential and managed-identity variable <c>DefaultAzureCredential</c>
-/// reads, and points the pod-identity authority host (where its managed-identity probe goes when no
-/// endpoint variable is set) at a closed loopback port. <c>AzureLoginGuardTests</c> shows the
-/// credential finds no token.
+/// would not fail: it would quietly authenticate as that person.
+/// <para>
+/// <see cref="CredentialGuard"/> shuts most of that and is installed first, here as in
+/// <see cref="SuiteGuard"/>, so the result is the same whichever module initializer the runtime calls
+/// first. It owns <c>AZURE_CONFIG_DIR</c>, the pod-identity authority host and, outside Windows, the
+/// <c>az</c>, <c>azd</c> and <c>pwsh</c> canaries on PATH and their call log. This class adds only what
+/// that leaves open: it removes every variable in <see cref="RemovedVariables"/> and, on Windows, where
+/// <see cref="CredentialGuard"/> writes no canaries, puts its own <c>.cmd</c> stand-ins first on PATH,
+/// which record each call and exit non-zero. <c>AzureLoginGuardTests</c> shows the credential finds no
+/// token.
+/// </para>
 /// </remarks>
 internal static class AzureLoginGuard
 {
@@ -65,45 +69,45 @@ internal static class AzureLoginGuard
 
     internal static readonly string[] StandInNames = ["az", "azd", "pwsh"];
 
-    /// <summary>Directory of the stand-ins; first on PATH.</summary>
+    /// <summary>Directory of the stand-ins in force; first on PATH.</summary>
     internal static string BinDirectory { get; private set; } = "";
 
-    /// <summary>Empty directory <c>AZURE_CONFIG_DIR</c> points at.</summary>
+    /// <summary>The directory <c>AZURE_CONFIG_DIR</c> points at, which holds no login.</summary>
     internal static string ConfigDirectory { get; private set; } = "";
 
-    /// <summary>One line per call a stand-in received: <c>name args</c>.</summary>
+    /// <summary>
+    /// One line per call a stand-in received: <c>name args</c>, after a UTC timestamp outside Windows.
+    /// </summary>
     internal static string CallsLog { get; private set; } = "";
 
     internal static void Install()
     {
+        CredentialGuard.Install();
+        foreach (var variable in RemovedVariables) Environment.SetEnvironmentVariable(variable, null);
+
+        // CredentialGuard swallows its own failures; without its directories the suite must not run.
+        var guard = CredentialGuard.GuardDirectory
+            ?? throw new InvalidOperationException("CredentialGuard could not create its directory.");
+        ConfigDirectory = Path.Combine(guard, "azure-config");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            BinDirectory = CredentialGuard.CanaryBin
+                ?? throw new InvalidOperationException("CredentialGuard could not write its canaries.");
+            CallsLog = Path.Combine(guard, "calls.log");
+            return;
+        }
+
         var root = Path.Combine(Path.GetTempPath(), $"authagonal-tests-azure-guard-{Environment.ProcessId}");
         BinDirectory = Path.Combine(root, "bin");
-        ConfigDirectory = Path.Combine(root, "azure");
         CallsLog = Path.Combine(root, "calls.log");
         Directory.CreateDirectory(BinDirectory);
-        if (Directory.Exists(ConfigDirectory)) Directory.Delete(ConfigDirectory, recursive: true);
-        Directory.CreateDirectory(ConfigDirectory);
         File.WriteAllText(CallsLog, "");
 
         foreach (var name in StandInNames)
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                File.WriteAllText(Path.Combine(BinDirectory, name + ".cmd"), $"@echo off\r\necho {name} %* >> \"{CallsLog}\"\r\nexit /b 97\r\n");
-            }
-            else
-            {
-                var path = Path.Combine(BinDirectory, name);
-                File.WriteAllText(path, $"#!/bin/sh\necho \"{name} $*\" >> \"{CallsLog}\"\nexit 97\n");
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-                    | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-            }
-        }
+            File.WriteAllText(Path.Combine(BinDirectory, name + ".cmd"), $"@echo off\r\necho {name} %* >> \"{CallsLog}\"\r\nexit /b 97\r\n");
 
         var existing = Environment.GetEnvironmentVariable("PATH");
         Environment.SetEnvironmentVariable("PATH", string.IsNullOrEmpty(existing) ? BinDirectory : BinDirectory + Path.PathSeparator + existing);
-        Environment.SetEnvironmentVariable("AZURE_CONFIG_DIR", ConfigDirectory);
-        foreach (var variable in RemovedVariables) Environment.SetEnvironmentVariable(variable, null);
-        Environment.SetEnvironmentVariable("AZURE_POD_IDENTITY_AUTHORITY_HOST", ClosedAuthorityHost);
     }
 }
