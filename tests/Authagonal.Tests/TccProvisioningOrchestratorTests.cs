@@ -65,6 +65,8 @@ public class TccProvisioningOrchestratorTests
         public int FailStoreCall { get; init; }
         public int Reads { get; private set; }
         public Action? OnStore { get; init; }
+        /// <summary>Keeps times to the millisecond only, as a host's database may.</summary>
+        public bool KeepsMilliseconds { get; init; }
         private int _stores;
 
         public Task<IReadOnlyList<UserProvision>> GetByUserAsync(string userId, CancellationToken ct = default)
@@ -79,6 +81,16 @@ public class TccProvisioningOrchestratorTests
         {
             OnStore?.Invoke();
             ct.ThrowIfCancellationRequested();
+            if (KeepsMilliseconds)
+            {
+                var kept = provision.ProvisionedAt;
+                provision = new UserProvision
+                {
+                    UserId = provision.UserId,
+                    AppId = provision.AppId,
+                    ProvisionedAt = kept.AddTicks(-(kept.Ticks % TimeSpan.TicksPerMillisecond)),
+                };
+            }
             return ++_stores == FailStoreCall
                 ? throw new InvalidOperationException("provision store write failed")
                 : inner.StoreAsync(provision, ct);
@@ -512,6 +524,29 @@ public class TccProvisioningOrchestratorTests
         // The records were written before the merge failed, and are removed with the accounts.
         Assert.Empty(await _provisions.GetByUserAsync("user-1"));
         Assert.False((await users.GetAsync("user-1"))!.CustomAttributes.ContainsKey("org_role"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task MergeFailure_WhereTheStoreKeepsTimesLessFinely_StillDeletesEveryConfirmedApp()
+    {
+        var users = new InMemoryUserStore();
+        await users.CreateAsync(User());
+        var failing = DispatchProxy.Create<IUserStore, UpdateFailingUserStore>();
+        ((UpdateFailingUserStore)(object)failing).Inner = users;
+        _userStore = failing;
+        _provisionStore = new FaultyProvisionStore(_provisions) { KeepsMilliseconds = true };
+
+        _handler.Responders["app1:/try"] = () => Json("""{"approved":true,"customAttributes":{"org_role":"admin"}}""");
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app1:/confirm", "app2:/confirm",
+             "app2:/users/user-1", "app1:/users/user-1"],
+            CallSequence);
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
         await AssertNothingOwed();
     }
 

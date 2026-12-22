@@ -488,7 +488,10 @@ public sealed class TccProvisioningOrchestrator(
         try
         {
             var records = await store.GetByUserAsync(userId, CancellationToken.None);
-            held.UnionWith(records.Where(p => p.ProvisionedAt != ownStamp).Select(p => p.AppId));
+            // A host's store may keep a time less finely than it was given: within a millisecond of ours is ours.
+            held.UnionWith(records
+                .Where(p => ownStamp is not { } own || (p.ProvisionedAt - own).Duration() >= TimeSpan.FromMilliseconds(1))
+                .Select(p => p.AppId));
         }
         catch (Exception ex)
         {
