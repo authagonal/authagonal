@@ -642,7 +642,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`roles` はこの API が設定するロールです。`groupRoles` はメンバーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。`scim` は `{ "userName", "externalId", "createdAccount" }` で、組織の[ディレクトリ](scim#members)がそのメンバーをどう呼んでいるかを示し、SCIM がそのメンバーシップに触れたことがない場合は省略されます。`404 organization_not_found`、`400 invalid_cursor`。
+ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`roles` はこの API が設定するロールです。`groupRoles` はメンバーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。`scim` は `{ "userName", "externalId", "createdAccount", "roleNames" }` で、組織の[ディレクトリ](scim#members)がそのメンバーをどう呼んでいるかを示し、SCIM がそのメンバーシップに触れたことがない場合は省略されます。`404 organization_not_found`、`400 invalid_cursor`。
 
 ### メンバーの追加 {#add-member}
 

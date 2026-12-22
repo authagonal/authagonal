@@ -667,7 +667,7 @@ Löscht zuerst alle Mitgliedschaften, dann die Organisation. Das Löschen einer 
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Eine Seite, nach Benutzer-ID sortiert, mit `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` und `name` stammen aus dem Benutzerdatensatz und sind null, wenn er nicht mehr existiert. `roles` sind die Rollen, die diese API setzt. `groupRoles` sind die, die die [SCIM-Gruppen](scim#groups) des Mitglieds geben; wird weggelassen, wenn leer. `scim` ist `{ "userName", "externalId", "createdAccount" }`, so wie das [Verzeichnis](scim#members) der Organisation das Mitglied nennt; wird weggelassen, wenn SCIM die Mitgliedschaft nie berührt hat. `404 organization_not_found`, `400 invalid_cursor`.
+Eine Seite, nach Benutzer-ID sortiert, mit `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` und `name` stammen aus dem Benutzerdatensatz und sind null, wenn er nicht mehr existiert. `roles` sind die Rollen, die diese API setzt. `groupRoles` sind die, die die [SCIM-Gruppen](scim#groups) des Mitglieds geben; wird weggelassen, wenn leer. `scim` ist `{ "userName", "externalId", "createdAccount", "roleNames" }`, so wie das [Verzeichnis](scim#members) der Organisation das Mitglied nennt; wird weggelassen, wenn SCIM die Mitgliedschaft nie berührt hat. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Mitglied hinzufügen {#add-member}
 

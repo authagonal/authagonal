@@ -585,7 +585,7 @@ internal sealed class OrganizationScimWriter(
             next.JoinedAt ??= now;
 
         next.Scim = Link(write, row?.Scim);
-        next.Roles = Roles(write, next.Roles);
+        next.Roles = Roles(write, next.Roles, next.Scim);
 
         if (row is null)
             return next;
@@ -593,6 +593,9 @@ internal sealed class OrganizationScimWriter(
             && next.Scim?.UserName == row.Scim?.UserName
             && next.Scim?.ExternalId == row.Scim?.ExternalId
             && next.Scim?.CreatedAccount == row.Scim?.CreatedAccount
+            && (next.Scim?.RoleNames is { } names
+                ? row.Scim?.RoleNames is { } was && names.ToHashSet(StringComparer.Ordinal).SetEquals(was)
+                : row.Scim?.RoleNames is null)
             && next.Roles.ToHashSet(StringComparer.Ordinal).SetEquals(row.Roles))
             return null;
 
@@ -616,19 +619,27 @@ internal sealed class OrganizationScimWriter(
                 ? request.ExternalId.Value
                 : held?.ExternalId,
             CreatedAccount = write.Makes || held is { CreatedAccount: true },
+            RoleNames = held?.RoleNames,
         };
     }
 
-    private List<string> Roles(OrganizationScimWrite write, List<string> held)
+    // The names the request leaves assigned are recorded on `link`; a row with none keeps no record of them.
+    private List<string> Roles(OrganizationScimWrite write, List<string> held, OrganizationMembershipScim? link)
     {
         if (write.Request.Roles.Count == 0 && write.Verb != OrganizationScimVerb.Create)
             return held;
 
         var mapping = OrganizationScimRoles.For(write.Organization, configuration);
-        return write.Request.Roles.Count == 0
-            ? mapping.WithDefault(held)
-            : mapping.Apply(held, write.Request.Roles, unmapped => logger.LogWarning(
-                "SCIM role {Role} is not in the role map of organization {OrganizationId}; ignored",
-                LogSafe.Text(unmapped), write.Organization.Id));
+        if (write.Request.Roles.Count == 0)
+            return mapping.WithDefault(held);
+
+        // A copy: the list the link came with is the stored row's, which may have to be put back.
+        var assigned = link?.RoleNames is { } recorded ? recorded.ToList() : [.. mapping.Shown(held)];
+        var roles = mapping.Apply(held, write.Request.Roles, unmapped => logger.LogWarning(
+            "SCIM role {Role} is not in the role map of organization {OrganizationId}; ignored",
+            LogSafe.Text(unmapped), write.Organization.Id), assigned);
+        if (link is not null)
+            link.RoleNames = assigned;
+        return roles;
     }
 }

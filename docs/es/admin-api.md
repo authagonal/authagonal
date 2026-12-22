@@ -667,7 +667,7 @@ Elimina todas las pertenencias y luego la organización. Eliminar una organizaci
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Una página, ordenada por id de usuario, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` y `name` proceden del registro del usuario y son nulos cuando ya no existe. `roles` son los roles que establece esta API. `groupRoles` son los que dan los [grupos SCIM](scim#groups) del miembro; se omite cuando está vacío. `scim` es `{ "userName", "externalId", "createdAccount" }`, cómo llama el [directorio](scim#members) de la organización al miembro; se omite cuando SCIM nunca ha tocado la pertenencia. `404 organization_not_found`, `400 invalid_cursor`.
+Una página, ordenada por id de usuario, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` y `name` proceden del registro del usuario y son nulos cuando ya no existe. `roles` son los roles que establece esta API. `groupRoles` son los que dan los [grupos SCIM](scim#groups) del miembro; se omite cuando está vacío. `scim` es `{ "userName", "externalId", "createdAccount", "roleNames" }`, cómo llama el [directorio](scim#members) de la organización al miembro; se omite cuando SCIM nunca ha tocado la pertenencia. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Añadir un miembro {#add-member}
 

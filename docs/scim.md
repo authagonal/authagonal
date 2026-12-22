@@ -406,7 +406,7 @@ One tenant of an issuer belongs to one organization. A change applies to the nex
 ### Members
 
 - `GET /scim/v2/Users` lists every member of the organization, however they joined. `active` is `true` when the membership is `active` and the account is not closed.
-- The membership keeps what the directory calls the person, in `scim`: `userName`, `externalId` and `createdAccount` (SCIM made the account). The [members API](admin-api#list-members) shows it. `userName` in SCIM is that value, else the account's email.
+- The membership keeps what the directory calls the person, in `scim`: `userName`, `externalId` and `createdAccount` (SCIM made the account). The [members API](admin-api#list-members) shows it. `userName` in SCIM is that value, else the account's email. Once a request has changed the person's `roles`, `roleNames` keeps the names the directory assigned: removing one takes away only what no other assigned name gives.
 - `userName eq` matches that value, then the email, ignoring case. `externalId eq` matches that value exactly.
 - `startIndex` and `count` work (default 100, maximum 200; `count=0` returns only the total), and so does `cursor`. `totalResults` is always the total.
 

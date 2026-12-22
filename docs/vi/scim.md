@@ -407,7 +407,7 @@ Một tenant của một issuer thuộc về một tổ chức. Một thay đổ
 ### Thành viên {#members}
 
 - `GET /scim/v2/Users` liệt kê mọi thành viên của tổ chức, bất kể họ gia nhập bằng cách nào. `active` là `true` khi tư cách thành viên ở trạng thái `active` và tài khoản không bị đóng.
-- Tư cách thành viên lưu cách thư mục gọi người đó, trong `scim`: `userName`, `externalId` và `createdAccount` (SCIM đã tạo tài khoản). [API thành viên](admin-api#list-members) hiển thị nó. `userName` trong SCIM là giá trị đó, nếu không có thì là email của tài khoản.
+- Tư cách thành viên lưu cách thư mục gọi người đó, trong `scim`: `userName`, `externalId` và `createdAccount` (SCIM đã tạo tài khoản). [API thành viên](admin-api#list-members) hiển thị nó. `userName` trong SCIM là giá trị đó, nếu không có thì là email của tài khoản. Khi một yêu cầu đã thay đổi `roles` của người đó, `roleNames` lưu các tên mà thư mục đã gán: gỡ một tên chỉ lấy đi những gì không tên đã gán nào khác cấp.
 - `userName eq` khớp giá trị đó, rồi đến email, không phân biệt hoa thường. `externalId eq` khớp chính xác giá trị đó.
 - `startIndex` và `count` hoạt động (mặc định 100, tối đa 200; `count=0` chỉ trả về tổng), và `cursor` cũng vậy. `totalResults` luôn là tổng.
 

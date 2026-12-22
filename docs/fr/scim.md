@@ -407,7 +407,7 @@ Un locataire d'un émetteur appartient à une seule organisation. Une modificati
 ### Membres {#members}
 
 - `GET /scim/v2/Users` liste tous les membres de l'organisation, quelle que soit la manière dont ils l'ont rejointe. `active` vaut `true` lorsque l'appartenance est `active` et que le compte n'est pas fermé.
-- L'appartenance conserve le nom que l'annuaire donne à la personne, dans `scim` : `userName`, `externalId` et `createdAccount` (SCIM a créé le compte). L'[API des membres](admin-api#list-members) l'affiche. Dans SCIM, `userName` est cette valeur, sinon l'adresse e-mail du compte.
+- L'appartenance conserve le nom que l'annuaire donne à la personne, dans `scim` : `userName`, `externalId` et `createdAccount` (SCIM a créé le compte). L'[API des membres](admin-api#list-members) l'affiche. Dans SCIM, `userName` est cette valeur, sinon l'adresse e-mail du compte. Dès qu'une requête a modifié les `roles` de la personne, `roleNames` conserve les noms que l'annuaire a attribués : en retirer un n'enlève que ce qu'aucun autre nom attribué ne donne.
 - `userName eq` compare cette valeur, puis l'adresse e-mail, sans tenir compte de la casse. `externalId eq` compare cette valeur à l'identique.
 - `startIndex` et `count` fonctionnent (100 par défaut, 200 au maximum ; `count=0` ne renvoie que le total), tout comme `cursor`. `totalResults` est toujours le total.
 

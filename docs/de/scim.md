@@ -406,7 +406,7 @@ Ein Mandant eines Issuers gehört zu einer einzigen Organisation. Eine Änderung
 ### Mitglieder {#members}
 
 - `GET /scim/v2/Users` listet jedes Mitglied der Organisation auf, wie auch immer es beigetreten ist. `active` ist `true`, wenn die Mitgliedschaft `active` und das Konto nicht geschlossen ist.
-- Die Mitgliedschaft hält in `scim` fest, wie das Verzeichnis die Person nennt: `userName`, `externalId` und `createdAccount` (SCIM hat das Konto angelegt). Die [Mitglieder-API](admin-api#list-members) zeigt dies an. `userName` in SCIM ist dieser Wert, andernfalls die E-Mail-Adresse des Kontos.
+- Die Mitgliedschaft hält in `scim` fest, wie das Verzeichnis die Person nennt: `userName`, `externalId` und `createdAccount` (SCIM hat das Konto angelegt). Die [Mitglieder-API](admin-api#list-members) zeigt dies an. `userName` in SCIM ist dieser Wert, andernfalls die E-Mail-Adresse des Kontos. Sobald eine Anfrage die `roles` der Person geändert hat, hält `roleNames` die vom Verzeichnis zugewiesenen Namen fest: Wird einer entfernt, entfällt nur, was kein anderer zugewiesener Name gibt.
 - `userName eq` passt auf diesen Wert, dann auf die E-Mail-Adresse, ohne Beachtung der Groß- und Kleinschreibung. `externalId eq` passt genau auf diesen Wert.
 - `startIndex` und `count` funktionieren (Standard 100, maximal 200; `count=0` liefert nur die Gesamtzahl), ebenso `cursor`. `totalResults` ist immer die Gesamtzahl.
 

@@ -667,7 +667,7 @@ Xóa mọi tư cách thành viên rồi xóa tổ chức. Xóa một tổ chức
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `roles` là các vai trò mà API này đặt. `groupRoles` là các vai trò mà [nhóm SCIM](scim#groups) của thành viên mang lại, được bỏ ra khi rỗng. `scim` là `{ "userName", "externalId", "createdAccount" }`, tức cách [thư mục](scim#members) của tổ chức gọi thành viên đó, được bỏ ra khi SCIM chưa từng động đến tư cách thành viên này. `404 organization_not_found`, `400 invalid_cursor`.
+Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `roles` là các vai trò mà API này đặt. `groupRoles` là các vai trò mà [nhóm SCIM](scim#groups) của thành viên mang lại, được bỏ ra khi rỗng. `scim` là `{ "userName", "externalId", "createdAccount", "roleNames" }`, tức cách [thư mục](scim#members) của tổ chức gọi thành viên đó, được bỏ ra khi SCIM chưa từng động đến tư cách thành viên này. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Thêm thành viên {#add-member}
 

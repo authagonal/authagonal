@@ -368,7 +368,7 @@ ID プロバイダーは、ライブラリのトークンの代わりに、自�
 ### メンバー {#members}
 
 - `GET /scim/v2/Users` は、参加の経路にかかわらず、組織のすべてのメンバーを一覧表示します。`active` は、メンバーシップが `active` で、アカウントが閉鎖されていない場合に `true` です。
-- メンバーシップは、ディレクトリがその人をどう呼んでいるかを `scim` に保持します。`userName`、`externalId`、`createdAccount` (SCIM がアカウントを作成した) です。[メンバー API](admin-api#list-members) で確認できます。SCIM の `userName` はこの値で、ない場合はアカウントのメールアドレスです。
+- メンバーシップは、ディレクトリがその人をどう呼んでいるかを `scim` に保持します。`userName`、`externalId`、`createdAccount` (SCIM がアカウントを作成した) です。[メンバー API](admin-api#list-members) で確認できます。SCIM の `userName` はこの値で、ない場合はアカウントのメールアドレスです。リクエストがその人の `roles` を変更した後は、ディレクトリが割り当てた名前が `roleNames` に保持されます。名前を 1 つ削除すると、他の割り当て済みの名前が与えないロールだけが外れます。
 - `userName eq` は、大文字と小文字を区別せずに、この値、次にメールアドレスの順で一致を調べます。`externalId eq` はこの値に完全一致します。
 - `startIndex` と `count` が使え (既定値 100、最大 200。`count=0` は合計だけを返します)、`cursor` も使えます。`totalResults` は常に合計です。
 

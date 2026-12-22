@@ -52,19 +52,31 @@ internal sealed class OrganizationScimRoles
     /// given the default one. Values the map lacks change nothing and are handed to
     /// <paramref name="unmapped"/>.
     /// </summary>
-    internal List<string> Apply(IReadOnlyList<string> held, IReadOnlyList<ScimRoleEdit> edits, Action<string> unmapped)
+    /// <param name="held">The roles the member holds.</param>
+    /// <param name="edits">What the request does to them.</param>
+    /// <param name="unmapped">Handed each value the map lacks.</param>
+    /// <param name="assigned">
+    /// The names the directory has assigned, brought up to date by the edits. Null where there is no record of
+    /// them: they are then taken to be those <see cref="Shown"/> gives for <paramref name="held"/>.
+    /// </param>
+    internal List<string> Apply(
+        IReadOnlyList<string> held, IReadOnlyList<ScimRoleEdit> edits, Action<string> unmapped, List<string>? assigned = null)
     {
         var roles = held.Distinct(StringComparer.Ordinal).ToList();
+        assigned ??= [.. Shown(roles)];
         foreach (var edit in edits)
         {
             var named = Mapped(edit.Values, unmapped);
             switch (edit.Kind)
             {
                 case ScimRoleEditKind.Set:
+                    assigned.Clear();
+                    Assign(assigned, edit.Values);
                     roles.RemoveAll(role => _managed.Contains(role) && !named.Contains(role));
                     break;
 
                 case ScimRoleEditKind.Add:
+                    Assign(assigned, edit.Values);
                     // A default the map does not name only stands in for a role, so the first real one replaces it.
                     if (named.Count > 0 && !_mapNamesDefault)
                         roles.Remove(_defaultRole);
@@ -72,9 +84,9 @@ internal sealed class OrganizationScimRoles
 
                 case ScimRoleEditKind.Remove:
                     // Two names may give one role: it goes only when no name the member keeps gives it too.
-                    var kept = Shown(roles)
-                        .Where(name => !edit.Values.Contains(name, StringComparer.OrdinalIgnoreCase))
-                        .SelectMany(name => _map[name])
+                    assigned.RemoveAll(name => edit.Values.Contains(name, StringComparer.OrdinalIgnoreCase));
+                    var kept = assigned
+                        .SelectMany(name => _map.TryGetValue(name, out var given) ? given : [])
                         .ToHashSet(StringComparer.Ordinal);
                     roles.RemoveAll(role => named.Contains(role) && !kept.Contains(role));
                     named = [];
@@ -107,6 +119,12 @@ internal sealed class OrganizationScimRoles
                 .Select(entry => entry.Key),
         ];
     }
+
+    // In the map's own spelling, whatever the request's. A value the map lacks names nothing.
+    private void Assign(List<string> assigned, IReadOnlyList<string> values) =>
+        assigned.AddRange(_map.Keys
+            .Where(name => values.Contains(name, StringComparer.OrdinalIgnoreCase) && !assigned.Contains(name, StringComparer.OrdinalIgnoreCase))
+            .ToList());
 
     private List<string> Mapped(IReadOnlyList<string> values, Action<string> unmapped)
     {

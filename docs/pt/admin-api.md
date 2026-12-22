@@ -667,7 +667,7 @@ Exclui todas as associações e depois a organização. Excluir uma organizaçã
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Uma página, ordenada por id de usuário, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` e `name` vêm do registro do usuário e são nulos quando ele não existe mais. `roles` são as funções que esta API define. `groupRoles` são as que os [grupos SCIM](scim#groups) do membro dão, omitidas quando vazias. `scim` é `{ "userName", "externalId", "createdAccount" }`, o nome que o [diretório](scim#members) da organização dá ao membro, omitido quando o SCIM nunca tocou na associação. `404 organization_not_found`, `400 invalid_cursor`.
+Uma página, ordenada por id de usuário, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` e `name` vêm do registro do usuário e são nulos quando ele não existe mais. `roles` são as funções que esta API define. `groupRoles` são as que os [grupos SCIM](scim#groups) do membro dão, omitidas quando vazias. `scim` é `{ "userName", "externalId", "createdAccount", "roleNames" }`, o nome que o [diretório](scim#members) da organização dá ao membro, omitido quando o SCIM nunca tocou na associação. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Adicionar um membro {#add-member}
 

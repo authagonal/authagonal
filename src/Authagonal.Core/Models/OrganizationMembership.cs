@@ -116,6 +116,13 @@ public sealed class OrganizationMembershipScim
 
     /// <summary>Whether SCIM made the account, rather than linking one that already existed.</summary>
     public bool CreatedAccount { get; set; }
+
+    /// <summary>
+    /// The role names the directory has assigned the person, spelled as the organisation's role map spells them.
+    /// Null until a request changes their <c>roles</c>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? RoleNames { get; set; }
 }
 
 /// <summary>

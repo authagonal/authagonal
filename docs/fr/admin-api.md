@@ -667,7 +667,7 @@ Supprime toutes les appartenances, puis l'organisation. La suppression d'une org
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Une page, triée par identifiant d'utilisateur, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` ; `email` et `name` proviennent de l'enregistrement de l'utilisateur et sont nuls lorsqu'il n'existe plus. `roles` sont les rôles que définit cette API. `groupRoles` sont ceux que donnent les [groupes SCIM](scim#groups) du membre, omis lorsqu'il n'y en a pas. `scim` est `{ "userName", "externalId", "createdAccount" }`, le nom que l'[annuaire](scim#members) de l'organisation donne au membre, omis lorsque SCIM n'a jamais touché à l'appartenance. `404 organization_not_found`, `400 invalid_cursor`.
+Une page, triée par identifiant d'utilisateur, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` ; `email` et `name` proviennent de l'enregistrement de l'utilisateur et sont nuls lorsqu'il n'existe plus. `roles` sont les rôles que définit cette API. `groupRoles` sont ceux que donnent les [groupes SCIM](scim#groups) du membre, omis lorsqu'il n'y en a pas. `scim` est `{ "userName", "externalId", "createdAccount", "roleNames" }`, le nom que l'[annuaire](scim#members) de l'organisation donne au membre, omis lorsque SCIM n'a jamais touché à l'appartenance. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Ajouter un membre {#add-member}
 

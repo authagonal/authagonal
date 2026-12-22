@@ -666,7 +666,7 @@ Deletes every membership, then the organization. Deleting an organization also d
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-A page, in user id order, of `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` and `name` come from the user record and are null when it no longer exists. `roles` are the roles this API sets. `groupRoles` are those the member's [SCIM groups](scim#groups) give, left out when empty. `scim` is `{ "userName", "externalId", "createdAccount" }`, what the organization's [directory](scim#members) calls the member, left out when SCIM has never touched the membership. `404 organization_not_found`, `400 invalid_cursor`.
+A page, in user id order, of `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` and `name` come from the user record and are null when it no longer exists. `roles` are the roles this API sets. `groupRoles` are those the member's [SCIM groups](scim#groups) give, left out when empty. `scim` is `{ "userName", "externalId", "createdAccount", "roleNames" }`, what the organization's [directory](scim#members) calls the member, left out when SCIM has never touched the membership. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Add Member
 

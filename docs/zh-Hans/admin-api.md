@@ -667,7 +667,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`roles` 是本 API 设置的角色。`groupRoles` 是成员的 [SCIM 组](scim#groups)授予的角色,为空时省略。`scim` 为 `{ "userName", "externalId", "createdAccount" }`,即组织的[目录](scim#members)对该成员的称呼,当 SCIM 从未触及该成员关系时省略。`404 organization_not_found`、`400 invalid_cursor`。
+按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`roles` 是本 API 设置的角色。`groupRoles` 是成员的 [SCIM 组](scim#groups)授予的角色,为空时省略。`scim` 为 `{ "userName", "externalId", "createdAccount", "roleNames" }`,即组织的[目录](scim#members)对该成员的称呼,当 SCIM 从未触及该成员关系时省略。`404 organization_not_found`、`400 invalid_cursor`。
 
 ### 添加成员 {#add-member}
 

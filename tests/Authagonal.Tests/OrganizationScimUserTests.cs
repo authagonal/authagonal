@@ -131,6 +131,42 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         Assert.Equal(scimType, body.TryGetProperty("scimType", out var type) ? type.GetString() : null);
     }
 
+    // Each case is a map, the default role, the operations in order, and the roles left.
+    [Fact]
+    public async Task RemovingARoleName_TakesWhatItGave_WhenTheDirectoryNeverAssignedTheOtherNameOfIt()
+    {
+        _factory.Configuration["Scim:RoleMap:Owner:0"] = "Administrator";
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme, link: new() { UserName = "ada@acme.test" }, roles: ["Member"]);
+
+        await OkAsync(PatchAsync(directory, person.Id, Add("roles", new[] { new { value = "orgadmin" } })));
+        await OkAsync(PatchAsync(directory, person.Id, Remove("roles[value eq \"OrgAdmin\"]")));
+
+        Assert.Equal(["Member"], (await RowAsync(person.Id))!.Roles);
+    }
+
+    [Fact]
+    public async Task ARoleNameAddedEarlierInTheSamePatch_KeepsItsRole()
+    {
+        _factory.Configuration["Scim:RoleMap:Lead:0"] = "Editor";
+        _factory.Configuration["Scim:RoleMap:Lead:1"] = "Reviewer";
+        _factory.Configuration["Scim:RoleMap:Writer:0"] = "Editor";
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme, link: new() { UserName = "ada@acme.test" }, roles: ["Member"]);
+        await OkAsync(PatchAsync(directory, person.Id, Replace("roles", new[] { new { value = "Lead" } })));
+
+        await OkAsync(PatchAsync(directory, person.Id,
+            Add("roles", new[] { new { value = "writer" } }), Remove("roles[value eq \"Lead\"]")));
+
+        var row = (await RowAsync(person.Id))!;
+        Assert.Equal(["Editor"], row.Roles);
+        Assert.Equal(["Writer"], row.Scim!.RoleNames);
+    }
+
+    private static object Add(string path, object value) => new { op = "add", path, value };
+
+    private static object Remove(string path) => new { op = "remove", path };
+
     private static Task<HttpResponseMessage> PatchAsync(HttpClient directory, string id, params object[] operations) =>
         directory.PatchAsJsonAsync($"{Users}/{id}", new { Operations = operations });
 

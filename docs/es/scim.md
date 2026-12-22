@@ -407,7 +407,7 @@ Un inquilino de un emisor pertenece a una sola organización. Un cambio se aplic
 ### Miembros {#members}
 
 - `GET /scim/v2/Users` lista todos los miembros de la organización, sea cual sea la forma en que se incorporaron. `active` es `true` cuando la pertenencia está `active` y la cuenta no está cerrada.
-- La pertenencia guarda, en `scim`, cómo llama el directorio a la persona: `userName`, `externalId` y `createdAccount` (SCIM creó la cuenta). La [API de miembros](admin-api#list-members) lo muestra. `userName` en SCIM es ese valor y, si no lo hay, el correo de la cuenta.
+- La pertenencia guarda, en `scim`, cómo llama el directorio a la persona: `userName`, `externalId` y `createdAccount` (SCIM creó la cuenta). La [API de miembros](admin-api#list-members) lo muestra. `userName` en SCIM es ese valor y, si no lo hay, el correo de la cuenta. Cuando una solicitud ha cambiado los `roles` de la persona, `roleNames` guarda los nombres que asignó el directorio: al quitar uno solo se retira lo que no da ningún otro nombre asignado.
 - `userName eq` compara con ese valor y después con el correo, sin distinguir mayúsculas de minúsculas. `externalId eq` compara exactamente con ese valor.
 - `startIndex` y `count` funcionan (por defecto 100, máximo 200; `count=0` devuelve solo el total), y `cursor` también. `totalResults` es siempre el total.
 

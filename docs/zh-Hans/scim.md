@@ -406,7 +406,7 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 ### 成员 {#members}
 
 - `GET /scim/v2/Users` 列出组织的每一个成员，无论其以何种方式加入。当成员资格为 `active` 且账户未关闭时，`active` 为 `true`。
-- 成员资格在 `scim` 中保存目录对此人的称呼：`userName`、`externalId` 和 `createdAccount`（账户由 SCIM 创建）。[成员 API](admin-api#list-members) 会显示它。SCIM 中的 `userName` 就是该值，没有时为账户的邮箱。
+- 成员资格在 `scim` 中保存目录对此人的称呼：`userName`、`externalId` 和 `createdAccount`（账户由 SCIM 创建）。[成员 API](admin-api#list-members) 会显示它。SCIM 中的 `userName` 就是该值，没有时为账户的邮箱。一旦某个请求更改了此人的 `roles`，`roleNames` 就会保存目录分配的名称：移除其中一个名称时，只会去掉其他已分配名称都未授予的角色。
 - `userName eq` 先匹配该值，再匹配邮箱，忽略大小写。`externalId eq` 精确匹配该值。
 - `startIndex` 和 `count` 可用（默认 100，最大 200；`count=0` 只返回总数），`cursor` 也可用。`totalResults` 始终是总数。
 
