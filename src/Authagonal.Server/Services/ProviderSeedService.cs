@@ -167,6 +167,8 @@ public sealed class ProviderSeedService(
                 IsExternalConnection = seed.IsExternalConnection,
                 SessionExpClaim = seed.SessionExpClaim,
                 InteractionPath = seed.InteractionPath,
+                // Admin-managed (the seed has no key for it), so an adopted connection keeps its registration domains.
+                RegistrationDomains = existingOidc?.RegistrationDomains ?? [],
                 CreatedAt = existingOidc?.CreatedAt ?? DateTimeOffset.UtcNow,
                 UpdatedAt = existingOidc is null ? null : DateTimeOffset.UtcNow,
             };

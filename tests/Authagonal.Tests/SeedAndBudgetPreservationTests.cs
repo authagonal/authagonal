@@ -169,6 +169,48 @@ public sealed class SeedAndBudgetPreservationTests : IAsyncLifetime
         Assert.Equal(createdAt.ToUnixTimeSeconds(), after.CreatedAt.ToUnixTimeSeconds());
     }
 
+    /// <summary>
+    /// An OIDC connection an admin gave registration domains keeps them when a seed entry adopts it and the host
+    /// restarts: the seed has no key for them, and rebuilding the row from the seed used to empty them.
+    /// </summary>
+    [Fact]
+    public async Task ReSeedingAnOidcConnectionPreservesItsRegistrationDomains()
+    {
+        const string connectionId = "seeded-oidc";
+        await _factory.OidcProviderStore.UpsertAsync(new OidcProviderConfig
+        {
+            ConnectionId = connectionId,
+            ConnectionName = "Acme",
+            MetadataLocation = "https://idp.test/.well-known/openid-configuration",
+            ClientId = "client",
+            ClientSecret = "x",
+            RegistrationDomains = ["acme.test"],
+            CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+
+        var seeder = new Authagonal.Server.Services.ProviderSeedService(
+            _factory.SamlProviderStore,
+            _factory.OidcProviderStore,
+            _factory.SsoDomainStore,
+            _factory.Services.GetRequiredService<Authagonal.Core.Services.ISecretProvider>(),
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["OidcProviders:0:ConnectionId"] = connectionId,
+                    ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+                    ["OidcProviders:0:ClientId"] = "client",
+                    ["OidcProviders:0:ClientSecret"] = "secret",
+                })
+                .Build(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Authagonal.Server.Services.ProviderSeedService>.Instance);
+
+        await seeder.StartAsync(CancellationToken.None);
+
+        var after = await _factory.OidcProviderStore.GetAsync(connectionId);
+        Assert.NotNull(after);
+        Assert.Equal(["acme.test"], after.RegistrationDomains);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private async Task<HttpResponseMessage> DeviceAuthorizeAsync(string from)
