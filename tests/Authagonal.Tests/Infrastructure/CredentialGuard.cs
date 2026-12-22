@@ -57,6 +57,7 @@ public static class CredentialGuard
                     Environment.SetEnvironmentVariable(k, null);
             }
         });
+        Step(() => Environment.SetEnvironmentVariable("AZURE_CORE_COLLECT_TELEMETRY", "false"));
         Step(() => Environment.SetEnvironmentVariable("AZURE_POD_IDENTITY_AUTHORITY_HOST", "http://127.0.0.1:9/"));
 
         string? dir = null;

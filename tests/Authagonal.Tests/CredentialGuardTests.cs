@@ -72,6 +72,7 @@ public class CredentialGuardTests
         foreach (var v in UnsetVars) Assert.Null(Environment.GetEnvironmentVariable(v));
         foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
             Assert.False(((string)e.Key).StartsWith("ARM_", StringComparison.Ordinal), (string)e.Key);
+        Assert.Equal("false", Environment.GetEnvironmentVariable("AZURE_CORE_COLLECT_TELEMETRY"));
         Assert.Equal("http://127.0.0.1:9/", Environment.GetEnvironmentVariable("AZURE_POD_IDENTITY_AUTHORITY_HOST"));
 
         Assert.NotNull(CredentialGuard.GuardDirectory);
