@@ -21,7 +21,7 @@ Authagonal 使用 **Try-Confirm-Cancel（TCC）** 模式将用户预配到下游
 | SCIM（`POST /scim/v2/Users`） | 身份提供方预配 |
 | `GET /connect/authorize` | 首次通过配置了 `ProvisioningApps` 的客户端进行授权 |
 
-已经预配过的应用/用户组合会被跳过（记录在 `UserProvisions` 表中）。通过 SCIM 进行的[组织准入](#organization-admission)会再次询问每个应用。
+已经预配过的应用/用户组合会被跳过（记录在 `UserProvisions` 表中）。通过 SCIM 进行的[组织准入](#organization-admission)会再次询问每个应用；而带有 `active: false` 的组织范围 `POST` 会直接创建账户，不询问任何应用。
 
 用户创建路径会预配到**所有已配置的应用**中。授权端点只预配到该客户端的 `ProvisioningApps` 列表中的应用。
 
@@ -230,7 +230,7 @@ Authorize Endpoint
 
 ### 已创建用户的回滚 {#rollback-of-a-created-user}
 
-先创建用户再预配的五条路径，在预配失败时会通过**同一套共用的回滚**来撤销：
+先创建用户再预配的各条路径，在预配失败时会通过**同一套共用的回滚**来撤销：
 
 | 调用方 | 响应 |
 |---|---|
@@ -304,7 +304,7 @@ Authorize Endpoint
 - 对目录而言，拒绝是 `400 invalidValue`，附带 `reason`。已经同意的应用会收到 `/groups/cancel`。
 - `refusedMembers` 只对 `addMembers` 或 `removeMembers` 中的人有效。对于 `PATCH`，更改的其余部分照常执行，之后响应为 `400`。对于 `POST`、`PUT` 和 `DELETE`，整个更改被拒绝。
 - 失败时，组保持原样，响应为 `503`；目录会重新发送请求。`/groups/cancel` 必须撤销该事务的 `/groups/try` 或 `/groups/confirm`。
-- 如果在询问应用期间组发生了变化，会用新的 `transactionId` 再次询问。三轮之后响应为 `503`。
+- 如果在询问应用期间组发生了变化，使更改超出了应用已同意的范围，会用新的 `transactionId` 再次询问。三轮之后响应为 `503`。
 - `/groups/try` 等待 `TryTimeoutSeconds`；确认和取消等待 10 秒。失败的取消会再发送一次，因此请自行让未确认的记录过期。
 
 离开组织或被暂停的人不会在这里发送。[组织事件](organizations#organization-events) `organization.member.removed` 和 `organization.member.suspended` 是唯一的通知。

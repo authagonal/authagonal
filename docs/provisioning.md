@@ -20,7 +20,7 @@ Provisioning runs automatically whenever a user is created, regardless of the cr
 | SCIM (`POST /scim/v2/Users`) | Identity provider provisioning |
 | `GET /connect/authorize` | First authorization through a client with `ProvisioningApps` |
 
-Already-provisioned app/user combinations are skipped (tracked in the `UserProvisions` table). An [organization admission](#organization-admission) over SCIM asks every app again.
+Already-provisioned app/user combinations are skipped (tracked in the `UserProvisions` table). An [organization admission](#organization-admission) over SCIM asks every app again, and an organization-scoped `POST` with `active: false` creates the account without asking any.
 
 The user-creation paths provision into **every configured app**. The authorize endpoint provisions only into the client's `ProvisioningApps` list.
 
@@ -229,7 +229,7 @@ A forced reprovision (`ReprovisionAsync`) re-runs every app even where the user 
 
 ### Rollback of a Created User
 
-The five paths that create a user and then provision them roll back through **one shared rollback** when provisioning fails:
+The paths that create a user and then provision them roll back through **one shared rollback** when provisioning fails:
 
 | Caller | Answer |
 |---|---|
@@ -303,7 +303,7 @@ Answers to `/groups/try`:
 - A refusal is `400 invalidValue` to the directory, with the `reason`. The apps that had agreed are sent `/groups/cancel`.
 - `refusedMembers` counts only for people in `addMembers` or `removeMembers`. On `PATCH` the rest of the change is made and the answer is then `400`. On `POST`, `PUT` and `DELETE` the whole change is refused.
 - On a failure the group is left as it was and the answer is `503`; the directory sends the request again. `/groups/cancel` must undo that transaction's `/groups/try` or `/groups/confirm`.
-- If the group changes while the apps are asked, they are asked again with a new `transactionId`. After three rounds the answer is `503`.
+- If the group changes while the apps are asked, so that the change is more than they agreed to, they are asked again with a new `transactionId`. After three rounds the answer is `503`.
 - `/groups/try` waits for `TryTimeoutSeconds`; confirm and cancel wait 10 seconds. A failed cancel is sent once more, so expire unconfirmed records yourself.
 
 A person who leaves the organization or is suspended is not sent here. The [organization events](organizations#organization-events) `organization.member.removed` and `organization.member.suspended` are the only notice.

@@ -427,7 +427,7 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 
 - `active: false` 暂停成员资格；`active: true` 使其变为 `active`。
 - `PUT` 会清除它省略的姓名、语言和 `externalId`；`PATCH` 则保留它们。两者都不会清除 `userName`，并且只有发送了 `roles` 时角色才会改变。
-- `PATCH` 支持带或不带 `path` 的 `add`、`replace` 和 `remove`，也支持 `emails[type eq "work"].value` 这样的过滤路径。移除 `userName` 或 `active`，或写入 `id`、`meta` 或 `groups`，返回 `400 mutability`。
+- `PATCH` 支持带或不带 `path` 的 `add` 和 `replace`、必须带 `path` 的 `remove`，也支持 `emails[type eq "work"].value` 这样的过滤路径。移除 `userName` 或 `active`，或写入 `id`、`meta` 或 `groups`，返回 `400 mutability`。
 - 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。
 - 别人已经使用的 `userName`、`externalId` 或邮箱返回 `409`。
 
@@ -453,7 +453,7 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 - 邮箱在另一个组织的已验证域名内：不受管理，无论 `userName` 是什么；
 - 邮箱不在任何已验证域名内：仅当账户是为本组织创建的（`createdAccount`，或账户的 `organizationId`）时才受管理。导入人员的宿主必须设置两者之一。
 
-对于不受其管理的账户，组织只更改自己的成员资格，并且无法开启已关闭的账户。对于受其管理的已关闭账户，无论是谁关闭的，它都会开启。再次关闭该设置不会开启任何账户。客户端范围的令牌不受该设置影响。
+对于不受组织管理的账户，`active` 和 `DELETE` 只更改成员资格，两者都不会开启已关闭的账户。对于受组织管理的已关闭账户，无论是谁关闭的，组织都会开启。再次关闭该设置不会开启任何账户。客户端范围的令牌不受该设置影响。
 
 `DELETE` 还会把此人从组织的组中移除，返回 `204`，重复执行时返回 `404`。它不调用任何预配应用：应用通过 `organization.member.removed` [事件](organizations#organization-events)得知此事。当该设置关闭且 `AllowAutoMembership` 开启时，拥有符合条件的邮箱的被移除者会在下次登录时重新加入。被暂停的成员仍然不会加入。
 

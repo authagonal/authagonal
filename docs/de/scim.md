@@ -427,7 +427,7 @@ Ein Mandant eines Issuers gehört zu einer einzigen Organisation. Eine Änderung
 
 - `active: false` sperrt die Mitgliedschaft; `active: true` macht sie `active`.
 - `PUT` löscht den Namen, die Sprache und die `externalId`, die es weglässt; `PATCH` behält sie. Keines von beiden löscht `userName`, und Rollen ändern sich nur, wenn `roles` gesendet wird.
-- `PATCH` akzeptiert `add`, `replace` und `remove`, mit oder ohne `path`, und gefilterte Pfade wie `emails[type eq "work"].value`. `userName` oder `active` zu entfernen oder `id`, `meta` oder `groups` zu schreiben, ergibt `400 mutability`.
+- `PATCH` akzeptiert `add` und `replace` mit oder ohne `path`, `remove` nur mit `path`, und gefilterte Pfade wie `emails[type eq "work"].value`. `userName` oder `active` zu entfernen oder `id`, `meta` oder `groups` zu schreiben, ergibt `400 mutability`.
 - Die E-Mail-Adresse folgt einem neuen `userName` nur dort, wo der alte `userName` die E-Mail-Adresse war.
 - Ein `userName`, eine `externalId` oder eine E-Mail-Adresse, die jemand anderes hat, ergibt `409`.
 
@@ -453,7 +453,7 @@ Die **E-Mail-Adresse** des Kontos, nicht sein `userName`, entscheidet, ob die Or
 - in der verifizierten Domain einer anderen Organisation: nicht verwaltet, unabhängig vom `userName`;
 - in keiner verifizierten Domain: nur verwaltet, wenn das Konto für diese Organisation angelegt wurde (`createdAccount` oder die `organizationId` des Kontos). Ein Host, der Personen importiert, muss eines von beiden setzen.
 
-Bei einem Konto, das sie nicht verwaltet, ändert die Organisation nur ihre eigene Mitgliedschaft und kann ein geschlossenes Konto nicht öffnen. Ein geschlossenes Konto, das sie verwaltet, öffnet sie, wer auch immer es geschlossen hat. Das erneute Abschalten der Einstellung öffnet niemanden. Client-bezogene Tokens sind davon nicht betroffen.
+Bei einem Konto, das die Organisation nicht verwaltet, ändern `active` und `DELETE` nur die Mitgliedschaft, und keines von beiden öffnet ein geschlossenes Konto. Ein geschlossenes Konto, das sie verwaltet, öffnet sie, wer auch immer es geschlossen hat. Das erneute Abschalten der Einstellung öffnet niemanden. Client-bezogene Tokens sind davon nicht betroffen.
 
 `DELETE` entfernt die Person außerdem aus den Gruppen der Organisation, antwortet mit `204` und ergibt bei Wiederholung `404`. Es ruft keine Provisionierungs-App auf: Eine App erfährt davon durch das [Ereignis](organizations#organization-events) `organization.member.removed`. Ist die Einstellung aus und `AllowAutoMembership` ein, tritt eine entfernte Person mit passender E-Mail-Adresse bei der nächsten Anmeldung wieder bei. Ein gesperrtes Mitglied bleibt draußen.
 

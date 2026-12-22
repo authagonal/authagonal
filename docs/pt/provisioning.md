@@ -21,7 +21,7 @@ O aprovisionamento é executado automaticamente sempre que um utilizador é cria
 | SCIM (`POST /scim/v2/Users`) | Aprovisionamento pelo fornecedor de identidade |
 | `GET /connect/authorize` | Primeira autorização através de um cliente com `ProvisioningApps` |
 
-As combinações aplicação/utilizador já aprovisionadas são ignoradas (o registo é feito na tabela `UserProvisions`). Uma [admissão na organização](#organization-admission) por SCIM volta a consultar todas as aplicações.
+As combinações aplicação/utilizador já aprovisionadas são ignoradas (o registo é feito na tabela `UserProvisions`). Uma [admissão na organização](#organization-admission) por SCIM volta a consultar todas as aplicações, e um `POST` com âmbito de organização e `active: false` cria a conta sem consultar nenhuma.
 
 As vias de criação de utilizadores aprovisionam em **todas as aplicações configuradas**. O endpoint de autorização aprovisiona apenas nas aplicações da lista `ProvisioningApps` do cliente.
 
@@ -230,7 +230,7 @@ Um reaprovisionamento forçado (`ReprovisionAsync`) volta a executar todas as ap
 
 ### Reversão de um utilizador criado {#rollback-of-a-created-user}
 
-As cinco vias que criam um utilizador e depois o aprovisionam revertem através de **uma única reversão partilhada** quando o aprovisionamento falha:
+As vias que criam um utilizador e depois o aprovisionam revertem através de **uma única reversão partilhada** quando o aprovisionamento falha:
 
 | Chamador | Resposta |
 |---|---|
@@ -304,7 +304,7 @@ Respostas a `/groups/try`:
 - Uma recusa é `400 invalidValue` para o diretório, com o `reason`. Às aplicações que tinham concordado é enviado `/groups/cancel`.
 - `refusedMembers` só conta para pessoas em `addMembers` ou `removeMembers`. Em `PATCH`, o resto da alteração é feito e a resposta é depois `400`. Em `POST`, `PUT` e `DELETE`, toda a alteração é recusada.
 - Numa falha, o grupo fica como estava e a resposta é `503`; o diretório envia o pedido de novo. `/groups/cancel` tem de anular o `/groups/try` ou o `/groups/confirm` dessa transação.
-- Se o grupo mudar enquanto as aplicações são consultadas, são consultadas de novo com um novo `transactionId`. Após três rondas, a resposta é `503`.
+- Se o grupo mudar enquanto as aplicações são consultadas, de modo que a alteração vá além do que aprovaram, são consultadas de novo com um novo `transactionId`. Após três rondas, a resposta é `503`.
 - `/groups/try` espera `TryTimeoutSeconds`; Confirm e Cancel esperam 10 segundos. Um Cancel falhado é enviado mais uma vez, pelo que deve ser a sua aplicação a expirar os registos não confirmados.
 
 Uma pessoa que sai da organização ou é suspensa não é enviada aqui. Os [eventos de organização](organizations#organization-events) `organization.member.removed` e `organization.member.suspended` são o único aviso.

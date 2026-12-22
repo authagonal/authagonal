@@ -21,7 +21,7 @@ Authagonal は、**Try-Confirm-Cancel (TCC)** パターンを使って下流の�
 | SCIM (`POST /scim/v2/Users`) | アイデンティティプロバイダーによるプロビジョニング |
 | `GET /connect/authorize` | `ProvisioningApps` を持つクライアントを通じた初回の認可 |
 
-すでにプロビジョニング済みのアプリとユーザーの組み合わせは省略されます (`UserProvisions` テーブルで追跡されます)。SCIM 経由の[組織への受け入れ](#organization-admission)では、すべてのアプリに改めて確認します。
+すでにプロビジョニング済みのアプリとユーザーの組み合わせは省略されます (`UserProvisions` テーブルで追跡されます)。SCIM 経由の[組織への受け入れ](#organization-admission)では、すべてのアプリに改めて確認します。組織スコープの `POST` で `active: false` を指定した場合は、どのアプリにも確認せずにアカウントを作成します。
 
 ユーザー作成の経路では、**設定されたすべてのアプリ**にプロビジョニングします。認可エンドポイントは、クライアントの `ProvisioningApps` リストにあるアプリにだけプロビジョニングします。
 
@@ -230,7 +230,7 @@ Authorize Endpoint
 
 ### 作成されたユーザーのロールバック {#rollback-of-a-created-user}
 
-ユーザーを作成してからプロビジョニングする 5 つの経路は、プロビジョニングが失敗した場合、**共有される 1 つのロールバック**によって元に戻されます。
+ユーザーを作成してからプロビジョニングする各経路は、プロビジョニングが失敗した場合、**共有される 1 つのロールバック**によって元に戻されます。
 
 | 呼び出し元 | 応答 |
 |---|---|
@@ -304,7 +304,7 @@ Authorize Endpoint
 - 拒否は、ディレクトリに対しては `reason` を含む `400 invalidValue` になります。合意していたアプリには `/groups/cancel` が送られます。
 - `refusedMembers` が考慮されるのは、`addMembers` または `removeMembers` にいる人だけです。`PATCH` では残りの変更が行われてから、応答が `400` になります。`POST`、`PUT`、`DELETE` では変更全体が拒否されます。
 - 失敗した場合、グループは元のままで、応答は `503` です。ディレクトリはリクエストを再送します。`/groups/cancel` は、そのトランザクションの `/groups/try` または `/groups/confirm` を元に戻さなければなりません。
-- アプリに確認している間にグループが変わった場合は、新しい `transactionId` で改めて確認します。3 回繰り返した後の応答は `503` です。
+- アプリに確認している間にグループが変わり、変更がアプリの承認した範囲を超えた場合は、新しい `transactionId` で改めて確認します。3 回繰り返した後の応答は `503` です。
 - `/groups/try` は `TryTimeoutSeconds` の間待ちます。確認とキャンセルは 10 秒待ちます。失敗したキャンセルはもう一度だけ送られるため、確定されていないレコードは自身で有効期限切れにしてください。
 
 組織を離れた人や停止された人は、ここには送られません。通知されるのは[組織イベント](organizations#organization-events)の `organization.member.removed` と `organization.member.suspended` だけです。

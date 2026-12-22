@@ -21,7 +21,7 @@ Việc cấp phát chạy tự động mỗi khi người dùng được tạo, 
 | SCIM (`POST /scim/v2/Users`) | Cấp phát từ identity provider |
 | `GET /connect/authorize` | Lần authorize đầu tiên qua một client có `ProvisioningApps` |
 
-Các tổ hợp ứng dụng/người dùng đã được cấp phát sẽ được bỏ qua (theo dõi trong bảng `UserProvisions`). Một lần [kết nạp vào tổ chức](#organization-admission) qua SCIM sẽ hỏi lại mọi ứng dụng.
+Các tổ hợp ứng dụng/người dùng đã được cấp phát sẽ được bỏ qua (theo dõi trong bảng `UserProvisions`). Một lần [kết nạp vào tổ chức](#organization-admission) qua SCIM sẽ hỏi lại mọi ứng dụng, còn một `POST` theo phạm vi tổ chức với `active: false` tạo tài khoản mà không hỏi ứng dụng nào.
 
 Các đường tạo người dùng cấp phát vào **mọi ứng dụng đã cấu hình**. Authorize endpoint chỉ cấp phát vào danh sách `ProvisioningApps` của client.
 
@@ -230,7 +230,7 @@ Một lần cấp phát lại cưỡng bức (`ReprovisionAsync`) chạy lại m
 
 ### Quay lui người dùng vừa tạo {#rollback-of-a-created-user}
 
-Năm đường tạo người dùng rồi cấp phát cho họ đều quay lui qua **một cơ chế quay lui dùng chung** khi việc cấp phát thất bại:
+Các đường tạo người dùng rồi cấp phát cho họ đều quay lui qua **một cơ chế quay lui dùng chung** khi việc cấp phát thất bại:
 
 | Bên gọi | Câu trả lời |
 |---|---|
@@ -304,7 +304,7 @@ Các phản hồi cho `/groups/try`:
 - Một lời từ chối là `400 invalidValue` trả cho thư mục, kèm `reason`. Các ứng dụng đã đồng ý được gửi `/groups/cancel`.
 - `refusedMembers` chỉ có giá trị với những người trong `addMembers` hoặc `removeMembers`. Với `PATCH`, phần còn lại của thay đổi được thực hiện rồi phản hồi là `400`. Với `POST`, `PUT` và `DELETE`, toàn bộ thay đổi bị từ chối.
 - Khi thất bại, nhóm được giữ nguyên như trước và phản hồi là `503`; thư mục gửi lại request. `/groups/cancel` phải hoàn tác `/groups/try` hoặc `/groups/confirm` của giao dịch đó.
-- Nếu nhóm thay đổi trong khi các ứng dụng đang được hỏi, chúng được hỏi lại với một `transactionId` mới. Sau ba vòng, phản hồi là `503`.
+- Nếu nhóm thay đổi trong khi các ứng dụng đang được hỏi, khiến thay đổi vượt quá những gì chúng đã chấp thuận, chúng được hỏi lại với một `transactionId` mới. Sau ba vòng, phản hồi là `503`.
 - `/groups/try` chờ trong `TryTimeoutSeconds`; confirm và cancel chờ 10 giây. Một cancel thất bại được gửi thêm một lần, nên bạn hãy tự cho hết hạn các bản ghi chưa được confirm.
 
 Người rời tổ chức hoặc bị tạm ngưng không được gửi tới đây. Các [sự kiện tổ chức](organizations#organization-events) `organization.member.removed` và `organization.member.suspended` là thông báo duy nhất.

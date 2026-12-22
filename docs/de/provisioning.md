@@ -21,7 +21,7 @@ Die Provisionierung läuft automatisch, sobald ein Benutzer angelegt wird, unabh
 | SCIM (`POST /scim/v2/Users`) | Provisionierung durch den Identity Provider |
 | `GET /connect/authorize` | Erste Autorisierung über einen Client mit `ProvisioningApps` |
 
-Bereits provisionierte Kombinationen aus App und Benutzer werden übersprungen (nachverfolgt in der Tabelle `UserProvisions`). Eine [Zulassung zur Organisation](#organization-admission) über SCIM fragt jede App erneut.
+Bereits provisionierte Kombinationen aus App und Benutzer werden übersprungen (nachverfolgt in der Tabelle `UserProvisions`). Eine [Zulassung zur Organisation](#organization-admission) über SCIM fragt jede App erneut, und ein organisationsbezogenes `POST` mit `active: false` legt das Konto an, ohne eine App zu fragen.
 
 Die Pfade zum Anlegen von Benutzern provisionieren in **jede konfigurierte App**. Der Authorize-Endpunkt provisioniert nur in die Apps der Liste `ProvisioningApps` des Clients.
 
@@ -230,7 +230,7 @@ Eine erzwungene erneute Provisionierung (`ReprovisionAsync`) führt jede App ern
 
 ### Rollback eines angelegten Benutzers {#rollback-of-a-created-user}
 
-Die fünf Pfade, die einen Benutzer anlegen und ihn dann provisionieren, rollen bei einem Fehlschlag der Provisionierung über **einen gemeinsamen Rollback** zurück:
+Die Pfade, die einen Benutzer anlegen und ihn dann provisionieren, rollen bei einem Fehlschlag der Provisionierung über **einen gemeinsamen Rollback** zurück:
 
 | Aufrufer | Antwort |
 |---|---|
@@ -304,7 +304,7 @@ Antworten auf `/groups/try`:
 - Eine Ablehnung ist für das Verzeichnis ein `400 invalidValue` mit dem `reason`. Die Apps, die zugestimmt hatten, erhalten `/groups/cancel`.
 - `refusedMembers` zählt nur für Personen in `addMembers` oder `removeMembers`. Bei `PATCH` wird der Rest der Änderung vorgenommen, und die Antwort ist dann `400`. Bei `POST`, `PUT` und `DELETE` wird die gesamte Änderung abgelehnt.
 - Bei einem Fehlschlag bleibt die Gruppe, wie sie war, und die Antwort ist `503`; das Verzeichnis sendet die Anfrage erneut. `/groups/cancel` muss das `/groups/try` oder `/groups/confirm` dieser Transaktion rückgängig machen.
-- Ändert sich die Gruppe, während die Apps gefragt werden, werden sie mit einer neuen `transactionId` erneut gefragt. Nach drei Runden ist die Antwort `503`.
+- Ändert sich die Gruppe, während die Apps gefragt werden, so dass die Änderung über das hinausgeht, dem sie zugestimmt haben, werden sie mit einer neuen `transactionId` erneut gefragt. Nach drei Runden ist die Antwort `503`.
 - `/groups/try` wartet `TryTimeoutSeconds`; Confirm und Cancel warten 10 Sekunden. Ein fehlgeschlagenes Cancel wird noch einmal gesendet, lassen Sie unbestätigte Datensätze also selbst ablaufen.
 
 Eine Person, die die Organisation verlässt oder gesperrt wird, wird hier nicht gesendet. Die [Organisationsereignisse](organizations#organization-events) `organization.member.removed` und `organization.member.suspended` sind die einzige Benachrichtigung.

@@ -427,7 +427,7 @@ One tenant of an issuer belongs to one organization. A change applies to the nex
 
 - `active: false` suspends the membership; `active: true` makes it `active`.
 - `PUT` clears the name, language and `externalId` that it leaves out; `PATCH` keeps them. Neither clears `userName`, and roles change only when `roles` is sent.
-- `PATCH` takes `add`, `replace` and `remove`, with or without `path`, and filtered paths such as `emails[type eq "work"].value`. Removing `userName` or `active`, or writing `id`, `meta` or `groups`, is `400 mutability`.
+- `PATCH` takes `add` and `replace`, with or without `path`, `remove` with one, and filtered paths such as `emails[type eq "work"].value`. Removing `userName` or `active`, or writing `id`, `meta` or `groups`, is `400 mutability`.
 - The email follows a new `userName` only where the old `userName` was the email.
 - A `userName`, `externalId` or email that somebody else has is `409`.
 
@@ -453,7 +453,7 @@ The account's **email**, not its `userName`, decides whether the organization ma
 - in another organization's verified domain: not managed, whatever the `userName`;
 - in no verified domain: managed only if the account was made for this organization (`createdAccount`, or the account's `organizationId`). A host that imports people must set one of the two.
 
-For an account it does not manage, the organization changes only its own membership, and cannot open an account that is closed. It opens a closed account that it does manage whoever closed it. Turning the setting off again opens nobody. Client-scoped tokens are not affected by it.
+For an account it does not manage, `active` and `DELETE` change only the membership, and neither opens an account that is closed. It opens a closed account that it does manage whoever closed it. Turning the setting off again opens nobody. Client-scoped tokens are not affected by it.
 
 `DELETE` also removes the person from the organization's groups, answers `204`, and is `404` when repeated. It calls no provisioning app: an app learns of it from the `organization.member.removed` [event](organizations#organization-events). With the setting off and `AllowAutoMembership` on, a removed person with a qualifying email joins again at the next sign-in. A suspended member stays out.
 

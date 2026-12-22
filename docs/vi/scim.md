@@ -428,7 +428,7 @@ Một tenant của một issuer thuộc về một tổ chức. Một thay đổ
 
 - `active: false` tạm ngưng tư cách thành viên; `active: true` đưa nó về `active`.
 - `PUT` xóa tên, ngôn ngữ và `externalId` mà nó bỏ trống; `PATCH` giữ nguyên chúng. Không thao tác nào xóa `userName`, và vai trò chỉ thay đổi khi `roles` được gửi.
-- `PATCH` nhận `add`, `replace` và `remove`, có hoặc không có `path`, cùng các path có bộ lọc như `emails[type eq "work"].value`. Xóa `userName` hoặc `active`, hoặc ghi `id`, `meta` hay `groups`, là `400 mutability`.
+- `PATCH` nhận `add` và `replace`, có hoặc không có `path`, `remove` chỉ khi có `path`, cùng các path có bộ lọc như `emails[type eq "work"].value`. Xóa `userName` hoặc `active`, hoặc ghi `id`, `meta` hay `groups`, là `400 mutability`.
 - Email chỉ đi theo `userName` mới khi `userName` cũ chính là email.
 - Một `userName`, `externalId` hoặc email mà người khác đang có là `409`.
 
@@ -454,7 +454,7 @@ Tài khoản đã đóng không thể đăng nhập, và các phiên cùng grant
 - thuộc tên miền đã xác minh của tổ chức khác: không được quản lý, bất kể `userName` là gì;
 - không thuộc tên miền đã xác minh nào: chỉ được quản lý nếu tài khoản được tạo cho tổ chức này (`createdAccount`, hoặc `organizationId` của tài khoản). Host nhập (import) người dùng phải đặt một trong hai.
 
-Với tài khoản mà nó không quản lý, tổ chức chỉ thay đổi tư cách thành viên của chính mình, và không thể mở một tài khoản đã đóng. Với tài khoản mà nó quản lý, nó mở lại tài khoản đã đóng bất kể ai đã đóng. Tắt lại thiết lập này không mở lại tài khoản của ai. Token theo phạm vi client không bị nó ảnh hưởng.
+Với tài khoản mà tổ chức không quản lý, `active` và `DELETE` chỉ thay đổi tư cách thành viên, và cả hai đều không mở một tài khoản đã đóng. Với tài khoản mà tổ chức quản lý, nó mở lại tài khoản đã đóng bất kể ai đã đóng. Tắt lại thiết lập này không mở lại tài khoản của ai. Token theo phạm vi client không bị nó ảnh hưởng.
 
 `DELETE` cũng gỡ người đó khỏi các nhóm của tổ chức, trả `204`, và là `404` khi lặp lại. Nó không gọi ứng dụng cấp phát nào: ứng dụng biết được việc này qua [sự kiện](organizations#organization-events) `organization.member.removed`. Khi thiết lập này tắt và `AllowAutoMembership` bật, một người đã bị gỡ có email đủ điều kiện sẽ gia nhập lại ở lần đăng nhập kế tiếp. Thành viên bị tạm ngưng thì vẫn ở ngoài.
 

@@ -428,7 +428,7 @@ Un locataire d'un émetteur appartient à une seule organisation. Une modificati
 
 - `active: false` suspend l'appartenance ; `active: true` la rend `active`.
 - `PUT` efface le nom, la langue et le `externalId` qu'il omet ; `PATCH` les conserve. Aucun des deux n'efface `userName`, et les rôles ne changent que si `roles` est envoyé.
-- `PATCH` accepte `add`, `replace` et `remove`, avec ou sans `path`, et des chemins filtrés tels que `emails[type eq "work"].value`. Retirer `userName` ou `active`, ou écrire `id`, `meta` ou `groups`, donne `400 mutability`.
+- `PATCH` accepte `add` et `replace`, avec ou sans `path`, `remove` uniquement avec `path`, et des chemins filtrés tels que `emails[type eq "work"].value`. Retirer `userName` ou `active`, ou écrire `id`, `meta` ou `groups`, donne `400 mutability`.
 - L'adresse e-mail suit un nouveau `userName` seulement là où l'ancien `userName` était l'adresse e-mail.
 - Un `userName`, un `externalId` ou une adresse e-mail que quelqu'un d'autre possède donne `409`.
 
@@ -454,7 +454,7 @@ C'est l'**adresse e-mail** du compte, et non son `userName`, qui décide si l'or
 - dans un domaine vérifié d'une autre organisation : non géré, quel que soit le `userName` ;
 - dans aucun domaine vérifié : géré seulement si le compte a été créé pour cette organisation (`createdAccount`, ou le `organizationId` du compte). Un hôte qui importe des personnes doit définir l'un des deux.
 
-Pour un compte qu'elle ne gère pas, l'organisation ne modifie que sa propre appartenance, et ne peut pas ouvrir un compte fermé. Elle ouvre un compte fermé qu'elle gère, quel que soit celui qui l'a fermé. Désactiver à nouveau le paramètre n'ouvre le compte de personne. Les jetons limités à un client n'en sont pas affectés.
+Pour un compte que l'organisation ne gère pas, `active` et `DELETE` ne modifient que l'appartenance, et aucun des deux n'ouvre un compte fermé. L'organisation ouvre un compte fermé qu'elle gère, quel que soit celui qui l'a fermé. Désactiver à nouveau le paramètre n'ouvre le compte de personne. Les jetons limités à un client n'en sont pas affectés.
 
 `DELETE` retire aussi la personne des groupes de l'organisation, répond `204`, et donne `404` s'il est répété. Il n'appelle aucune application de provisionnement : une application l'apprend par l'[événement](organizations#organization-events) `organization.member.removed`. Avec le paramètre désactivé et `AllowAutoMembership` activé, une personne retirée dont l'adresse e-mail remplit les conditions rejoint à nouveau l'organisation à la connexion suivante. Un membre suspendu reste exclu.
 

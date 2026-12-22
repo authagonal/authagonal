@@ -428,7 +428,7 @@ Un inquilino de un emisor pertenece a una sola organización. Un cambio se aplic
 
 - `active: false` suspende la pertenencia; `active: true` la pasa a `active`.
 - `PUT` borra el nombre, el idioma y el `externalId` que omite; `PATCH` los conserva. Ninguno de los dos borra `userName`, y los roles solo cambian cuando se envía `roles`.
-- `PATCH` admite `add`, `replace` y `remove`, con o sin `path`, y rutas filtradas como `emails[type eq "work"].value`. Quitar `userName` o `active`, o escribir `id`, `meta` o `groups`, da `400 mutability`.
+- `PATCH` admite `add` y `replace`, con o sin `path`, `remove` solo con `path`, y rutas filtradas como `emails[type eq "work"].value`. Quitar `userName` o `active`, o escribir `id`, `meta` o `groups`, da `400 mutability`.
 - El correo sigue a un `userName` nuevo solo cuando el `userName` anterior era el correo.
 - Un `userName`, un `externalId` o un correo que tenga otra persona da `409`.
 
@@ -454,7 +454,7 @@ El **correo** de la cuenta, no su `userName`, decide si la organización la gest
 - en el dominio verificado de otra organización: no gestionada, sea cual sea el `userName`;
 - en ningún dominio verificado: gestionada solo si la cuenta se creó para esta organización (`createdAccount`, o el `organizationId` de la cuenta). Un host que importe personas debe establecer uno de los dos.
 
-En una cuenta que no gestiona, la organización solo cambia su propia pertenencia y no puede abrir una cuenta que esté cerrada. Abre una cuenta cerrada que sí gestiona, la haya cerrado quien la haya cerrado. Volver a desactivar la opción no abre ninguna. A los tokens con alcance de cliente no les afecta.
+En una cuenta que la organización no gestiona, `active` y `DELETE` solo cambian la pertenencia, y ninguno de los dos abre una cuenta que esté cerrada. La organización abre una cuenta cerrada que sí gestiona, la haya cerrado quien la haya cerrado. Volver a desactivar la opción no abre ninguna. A los tokens con alcance de cliente no les afecta.
 
 `DELETE` además quita a la persona de los grupos de la organización, responde `204` y da `404` cuando se repite. No llama a ninguna aplicación de aprovisionamiento: una aplicación se entera por el [evento](organizations#organization-events) `organization.member.removed`. Con la opción desactivada y `AllowAutoMembership` activado, una persona eliminada con un correo que cumple los requisitos vuelve a incorporarse en el siguiente inicio de sesión. Un miembro suspendido se queda fuera.
 
