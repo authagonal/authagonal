@@ -369,9 +369,9 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
         Members("ada", "bob");
 
-        // The group is kept and answered as made, and the roles are not reached.
+        // The group is kept, and the roles are not reached.
         _groups.FailNextList = true;
-        await AnswerAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Created);
+        await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.ServiceUnavailable, null);
         Assert.Empty(await GivenAsync("ada"));
         await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Conflict, "uniqueness");
         Assert.Equal(["Reviewer"], await GivenAsync("ada"));
@@ -408,6 +408,32 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.Created, answer.StatusCode);
         Assert.Single((await _factory.ScimGroupStore.ListAsync($"organization:{Acme}", 1, 10)).Groups);
+    }
+
+    [Fact]
+    public async Task ANewGroupWithAnExternalId_WhoseRolesCouldNotBeWorkedOut_IsSentAgain()
+    {
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada");
+
+        _groups.FailNextList = true;
+        await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.ServiceUnavailable, null);
+        await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Conflict, "uniqueness");
+
+        Assert.Single((await _factory.ScimGroupStore.ListAsync($"organization:{Acme}", 1, 10)).Groups);
+        Assert.Equal(["Reviewer"], await GivenAsync("ada"));
+    }
+
+    [Fact]
+    public async Task ANewGroupWithNoExternalId_HasItsRolesWorkedOutAgain_BeforeItIsAnsweredAsMade()
+    {
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada");
+
+        _groups.FailNextList = true;
+        await AnswerAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", null, "ada")), HttpStatusCode.Created);
+
+        Assert.Equal(["Reviewer"], await GivenAsync("ada"));
     }
 
     [Theory]
