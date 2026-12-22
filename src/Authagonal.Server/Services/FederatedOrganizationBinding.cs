@@ -80,6 +80,8 @@ public static class FederatedOrganizationBinding
                 UserId = existing.UserId,
                 Status = MembershipStatus.Active,
                 Roles = [.. existing.Roles],
+                GroupRoles = [.. existing.GroupRoles],
+                Scim = existing.Scim,
                 InvitedByUserId = existing.InvitedByUserId,
                 InvitedAt = existing.InvitedAt,
                 JoinedAt = now,

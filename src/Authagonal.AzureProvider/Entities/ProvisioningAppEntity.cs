@@ -18,6 +18,9 @@ public sealed class ProvisioningAppEntity : ITableEntity
     public string? ApiKey { get; set; }
     public int? TryTimeoutSeconds { get; set; }
 
+    /// <summary>Null unless set, so an app that does not receive groups has the row it always had.</summary>
+    public bool? ReceiveGroups { get; set; }
+
     public static ProvisioningAppEntity FromModel(ProvisioningAppConfig app) => new()
     {
         PartitionKey = AppsPartition,
@@ -26,6 +29,7 @@ public sealed class ProvisioningAppEntity : ITableEntity
         CallbackUrl = app.CallbackUrl,
         ApiKey = app.ApiKey,
         TryTimeoutSeconds = app.TryTimeoutSeconds,
+        ReceiveGroups = app.ReceiveGroups ? true : null,
     };
 
     public ProvisioningAppConfig ToModel() => new()
@@ -35,5 +39,6 @@ public sealed class ProvisioningAppEntity : ITableEntity
         CallbackUrl = CallbackUrl,
         ApiKey = ApiKey,
         TryTimeoutSeconds = TryTimeoutSeconds,
+        ReceiveGroups = ReceiveGroups == true,
     };
 }

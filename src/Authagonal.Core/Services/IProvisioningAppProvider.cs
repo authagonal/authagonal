@@ -23,4 +23,8 @@ public sealed record ProvisioningApp(
     string AppId,
     string CallbackUrl,
     string? ApiKey,
-    int? TryTimeoutSeconds = null);
+    int? TryTimeoutSeconds = null)
+{
+    /// <summary>Whether the app is also asked about changes to organisations' groups. Off by default.</summary>
+    public bool ReceiveGroups { get; init; }
+}

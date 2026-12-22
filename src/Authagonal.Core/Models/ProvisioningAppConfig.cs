@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Authagonal.Core.Models;
 
 /// <summary>
@@ -19,4 +21,8 @@ public sealed class ProvisioningAppConfig
     /// Confirm/Cancel/Deprovision use a short fixed timeout and are not tunable.
     /// </summary>
     public int? TryTimeoutSeconds { get; set; }
+
+    /// <summary>Whether the app is also asked about changes to organisations' groups. Off by default.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiveGroups { get; set; }
 }

@@ -3,21 +3,25 @@ using System.Text.Json;
 using Amazon.DynamoDBv2;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
+using Authagonal.AzureProvider.Entities;
 using Authagonal.AzureProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services;
 using Authagonal.SqlProvider;
 using Authagonal.SqlProvider.Sql;
 using Authagonal.SqlProvider.Stores;
 using Authagonal.Tests.Infrastructure;
 using Azure.Data.Tables;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Tests;
 
 /// <summary>
 /// An organisation's SCIM settings, the one-organisation-per-tenant rule and the organisation-scoped token
-/// flag on the stores: the same scenarios on Azure Table Storage (Azurite), SQL (SQLite and PostgreSQL)
+/// flag, the membership's SCIM link and group roles and an app's ReceiveGroups on the stores: the same scenarios on Azure Table Storage (Azurite), SQL (SQLite and PostgreSQL)
 /// and DynamoDB (DynamoDB Local).
 /// </summary>
 internal static class ScimStoreScenarios
@@ -128,6 +132,67 @@ internal static class ScimStoreScenarios
         }
     }
 
+    public static OrganizationMembership Membership(string userId) => new()
+    {
+        OrganizationId = "o1",
+        UserId = userId,
+        Roles = ["Member"],
+        CreatedAt = DateTimeOffset.UtcNow,
+    };
+
+    public static async Task MembershipLinkAndGroupRoles(IOrganizationMembershipStore store)
+    {
+        var member = Membership("u1");
+        member.Scim = new() { UserName = "Ada@acme.example", ExternalId = "ext-1", CreatedAccount = true };
+        member.GroupRoles = ["Reviewer"];
+        await store.UpsertAsync(member);
+        await store.UpsertAsync(Membership("u2"));
+
+        foreach (var read in new[]
+                 {
+                     (await store.GetAsync("o1", "u1"))!,
+                     (await store.ListByOrganizationAsync("o1")).Single(m => m.UserId == "u1"),
+                     (await store.ListByOrganizationPageAsync("o1", cursor: null, limit: 10)).Items.Single(m => m.UserId == "u1"),
+                     (await store.ListByUserAsync("u1")).Single(),
+                 })
+        {
+            Assert.Equal("Ada@acme.example", read.Scim!.UserName);
+            Assert.Equal("ext-1", read.Scim.ExternalId);
+            Assert.True(read.Scim.CreatedAccount);
+            Assert.Equal(["Reviewer"], read.GroupRoles);
+            Assert.Equal(["Member"], read.Roles);
+        }
+
+        var untouched = (await store.GetAsync("o1", "u2"))!;
+        Assert.Null(untouched.Scim);
+        Assert.Empty(untouched.GroupRoles);
+
+        // Unsetting reaches both copies of the row.
+        member.Scim = null;
+        member.GroupRoles = [];
+        await store.UpsertAsync(member);
+        foreach (var read in new[] { (await store.GetAsync("o1", "u1"))!, (await store.ListByUserAsync("u1")).Single() })
+        {
+            Assert.Null(read.Scim);
+            Assert.Empty(read.GroupRoles);
+        }
+    }
+
+    public static async Task AppReceiveGroups(IProvisioningAppStore store)
+    {
+        var app = new ProvisioningAppConfig { AppId = "a1", Name = "Seats", CallbackUrl = "https://seats.test", ReceiveGroups = true };
+        await store.UpsertAsync(app);
+        await store.UpsertAsync(new ProvisioningAppConfig { AppId = "a2", Name = "Other", CallbackUrl = "https://other.test" });
+
+        Assert.True((await store.GetAsync("a1"))!.ReceiveGroups);
+        Assert.False((await store.GetAsync("a2"))!.ReceiveGroups);
+        Assert.True((await store.GetAllAsync()).Single(a => a.AppId == "a1").ReceiveGroups);
+
+        app.ReceiveGroups = false;
+        await store.UpsertAsync(app);
+        Assert.False((await store.GetAsync("a1"))!.ReceiveGroups);
+    }
+
     public static async Task TokenScopeRoundTrips(IScimTokenStore store)
     {
         foreach (var (id, scoped) in new[] { ("scoped", true), ("tagged", false) })
@@ -183,6 +248,18 @@ public sealed class OrganizationScimAzureStoreTests(AzuriteFixture azurite)
     [Fact]
     public async Task TokenScope_RoundTrips() => await ScimStoreScenarios.TokenScopeRoundTrips(
         new TableScimTokenStore(await T($"{Prefix()}Tokens"), EnvPartitioner.Live));
+
+    [Fact]
+    public async Task MembershipFields_RoundTrip()
+    {
+        var p = Prefix();
+        await ScimStoreScenarios.MembershipLinkAndGroupRoles(
+            new TableOrganizationMembershipStore(await T($"{p}Members"), await T($"{p}UserOrgs"), EnvPartitioner.Live));
+    }
+
+    [Fact]
+    public async Task ReceiveGroups_RoundTrips() => await ScimStoreScenarios.AppReceiveGroups(
+        new TableProvisioningAppStore(await T($"{Prefix()}Apps"), EnvPartitioner.Live));
 }
 
 public abstract class OrganizationScimSqlStoreTestsBase
@@ -225,6 +302,22 @@ public abstract class OrganizationScimSqlStoreTestsBase
         await using var s = CreateSource();
         await ScimStoreScenarios.TokenScopeRoundTrips(
             new SqlScimTokenStore(await T(s, "ScimTokens"), EnvPartitioner.Live));
+    }
+
+    [Fact]
+    public async Task MembershipFields_RoundTrip()
+    {
+        await using var s = CreateSource();
+        await ScimStoreScenarios.MembershipLinkAndGroupRoles(new SqlOrganizationMembershipStore(
+            await T(s, "OrganizationMembers"), await T(s, "UserMemberships"), EnvPartitioner.Live));
+    }
+
+    [Fact]
+    public async Task ReceiveGroups_RoundTrips()
+    {
+        await using var s = CreateSource();
+        await ScimStoreScenarios.AppReceiveGroups(
+            new SqlProvisioningAppStore(await T(s, "ProvisioningApps"), EnvPartitioner.Live));
     }
 }
 
@@ -284,6 +377,18 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
     [Fact]
     public async Task TokenScope_RoundTrips() => await ScimStoreScenarios.TokenScopeRoundTrips(
         new DynamoScimTokenStore(await T($"{Prefix()}Tokens"), EnvPartitioner.Live));
+
+    [Fact]
+    public async Task MembershipFields_RoundTrip()
+    {
+        var p = Prefix();
+        await ScimStoreScenarios.MembershipLinkAndGroupRoles(
+            new DynamoOrganizationMembershipStore(await T($"{p}Members"), await T($"{p}UserOrgs"), EnvPartitioner.Live));
+    }
+
+    [Fact]
+    public async Task ReceiveGroups_RoundTrips() => await ScimStoreScenarios.AppReceiveGroups(
+        new DynamoProvisioningAppStore(await T($"{Prefix()}Apps"), EnvPartitioner.Live));
 }
 
 /// <summary>The claim protocol the three stores share, at the points only an interrupted write reaches.</summary>
@@ -382,5 +487,133 @@ public sealed class ScimTenantClaimTests
             CancellationToken.None));
 
         Assert.Equal("a", _claims.Rows[Key].OrganizationId);
+    }
+}
+
+/// <summary>
+/// The membership's SCIM link and group roles and an app's <c>ReceiveGroups</c> outside the stores' own round
+/// trips: rows from before them, rows that leave them unset, and the paths that copy a membership or an app.
+/// </summary>
+public sealed class ScimMembershipFieldTests
+{
+    private static OrganizationMembership Invited() => new()
+    {
+        OrganizationId = "o1",
+        UserId = "user-1",
+        Status = MembershipStatus.Invited,
+        Scim = new() { UserName = "ada", ExternalId = "ext-1" },
+        GroupRoles = ["Reviewer"],
+        CreatedAt = DateTimeOffset.UtcNow,
+    };
+
+    private static void AssertCarried(OrganizationMembership? row)
+    {
+        Assert.Equal(MembershipStatus.Active, row!.Status);
+        Assert.Equal("ext-1", row.Scim!.ExternalId);
+        Assert.Equal("ada", row.Scim.UserName);
+        Assert.Equal(["Reviewer"], row.GroupRoles);
+    }
+
+    [Fact]
+    public async Task AFederatedSignIn_AcceptingAnInvitation_KeepsThem()
+    {
+        var members = new WritableOrganizationMembershipStore();
+        await members.UpsertAsync(Invited());
+
+        await FederatedOrganizationBinding.BindAsync(members, "o1", "user-1", "connection", NullLogger.Instance);
+
+        AssertCarried(await members.GetAsync("o1", "user-1"));
+    }
+
+    [Fact]
+    public async Task ADomainJoin_AcceptingAnInvitation_KeepsThem()
+    {
+        var organizations = new WritableOrganizationStore();
+        await organizations.UpsertAsync(new Organization
+        {
+            Id = "o1",
+            Slug = "acme",
+            DisplayName = "Acme",
+            AllowAutoMembership = true,
+            Domains = [new OrganizationDomain { Domain = "acme.test", VerificationToken = "t", CreatedAt = DateTimeOffset.UtcNow, VerifiedAt = DateTimeOffset.UtcNow }],
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        var members = new WritableOrganizationMembershipStore();
+        await members.UpsertAsync(Invited());
+
+        await new OrganizationSelector(organizations, members, NullLogger<OrganizationSelector>.Instance).SelectAsync(
+            new AuthUser { Id = "user-1", Email = "ada@acme.test", NormalizedEmail = "ADA@ACME.TEST", EmailConfirmed = true, IsActive = true },
+            new OAuthClient { ClientId = "c", ClientName = "c" },
+            "acme");
+
+        AssertCarried(await members.GetAsync("o1", "user-1"));
+    }
+
+    [Fact]
+    public void Unset_TheyAddNothingToARow_AndAnOlderRowReadsAsUnset()
+    {
+        var plain = ScimStoreScenarios.Membership("u1");
+        var app = new ProvisioningAppConfig { AppId = "a1", Name = "n", CallbackUrl = "https://a.test" };
+
+        foreach (var json in new[]
+                 {
+                     JsonSerializer.Serialize(plain, SqlJsonContext.Default.OrganizationMembership),
+                     JsonSerializer.Serialize(plain, OrganizationEventJsonContext.Default.OrganizationMembership),
+                 })
+        {
+            Assert.DoesNotContain("scim", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("groupRoles", json, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.DoesNotContain("receiveGroups",
+            JsonSerializer.Serialize(app, SqlJsonContext.Default.ProvisioningAppConfig), StringComparison.OrdinalIgnoreCase);
+
+        var row = OrganizationMembershipEntity.FromModelForOrganization(plain);
+        Assert.Null(row.GroupRolesJson);
+        Assert.Null(row.ScimJson);
+        Assert.Null(ProvisioningAppEntity.FromModel(app).ReceiveGroups);
+        Assert.Null(row.ToModel().Scim);
+        Assert.Empty(row.ToModel().GroupRoles);
+        Assert.False(ProvisioningAppEntity.FromModel(app).ToModel().ReceiveGroups);
+
+        var old = JsonSerializer.Deserialize(
+            """{"organizationId":"o1","userId":"u1","roles":["Member"],"status":"active","createdAt":"2026-01-01T00:00:00+00:00"}""",
+            SqlJsonContext.Default.OrganizationMembership)!;
+        Assert.Null(old.Scim);
+        Assert.Empty(old.GroupRoles);
+        Assert.False(JsonSerializer.Deserialize(
+            """{"appId":"a1","name":"n","callbackUrl":"https://a.test"}""",
+            SqlJsonContext.Default.ProvisioningAppConfig)!.ReceiveGroups);
+    }
+
+    /// <summary>The event decorators copy a membership by serialising it.</summary>
+    [Fact]
+    public void TheEventPayload_KeepsThemWhenSet()
+    {
+        var copy = JsonSerializer.Deserialize(
+            JsonSerializer.Serialize(Invited(), OrganizationEventJsonContext.Default.OrganizationMembership),
+            OrganizationEventJsonContext.Default.OrganizationMembership)!;
+
+        Assert.Equal("ext-1", copy.Scim!.ExternalId);
+        Assert.Equal(["Reviewer"], copy.GroupRoles);
+    }
+
+    [Fact]
+    public async Task BothAppProviders_CarryReceiveGroups()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ProvisioningApps:seats:CallbackUrl"] = "https://seats.test",
+            ["ProvisioningApps:seats:ReceiveGroups"] = "true",
+            ["ProvisioningApps:other:CallbackUrl"] = "https://other.test",
+        }).Build();
+        var configured = await new ConfigProvisioningAppProvider(configuration).GetAppsAsync();
+        Assert.True(configured.Single(a => a.AppId == "seats").ReceiveGroups);
+        Assert.False(configured.Single(a => a.AppId == "other").ReceiveGroups);
+
+        await using var source = SqlTestSource.Sqlite();
+        await source.EnsureTableAsync("ProvisioningApps");
+        var store = new SqlProvisioningAppStore(new SqlTable(source, "ProvisioningApps"), EnvPartitioner.Live);
+        await store.UpsertAsync(new ProvisioningAppConfig { AppId = "a1", Name = "n", CallbackUrl = "https://a.test", ReceiveGroups = true });
+        Assert.True(Assert.Single(await new StoreProvisioningAppProvider(store).GetAppsAsync()).ReceiveGroups);
     }
 }

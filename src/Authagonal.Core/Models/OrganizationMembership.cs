@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Text.Json.Serialization;
+
 namespace Authagonal.Core.Models;
 
 /// <summary>
@@ -41,6 +44,31 @@ public sealed class OrganizationMembership
     public List<string> Roles { get; set; } = [];
 
     /// <summary>
+    /// The roles the member's groups in this organisation give, held apart from <see cref="Roles"/> so that
+    /// writing back the roles an administrator sets never makes a group's role permanent. Never null.
+    /// </summary>
+    [JsonIgnore]
+    public List<string> GroupRoles { get; set; } = [];
+
+    /// <summary>
+    /// How <see cref="GroupRoles"/> is serialised: absent when there are none, so a row or payload with
+    /// none is the one written before the member existed. Use <see cref="GroupRoles"/>.
+    /// </summary>
+    [JsonPropertyName("groupRoles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public List<string>? SerializedGroupRoles
+    {
+        get => GroupRoles is { Count: > 0 } ? GroupRoles : null;
+        set => GroupRoles = value ?? [];
+    }
+
+    /// <summary>What this organisation's identity provider calls the member, or null when SCIM has never
+    /// touched the membership.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OrganizationMembershipScim? Scim { get; set; }
+
+    /// <summary>
     /// One of <see cref="MembershipStatus"/>. Only <see cref="MembershipStatus.Active"/> authorises
     /// token issuance — an invited-but-unaccepted member and a suspended one are both refused, and
     /// the distinction exists so suspending someone does not destroy the record that they were
@@ -63,6 +91,24 @@ public sealed class OrganizationMembership
     public DateTimeOffset CreatedAt { get; set; }
 
     public DateTimeOffset? UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// The link between one <see cref="OrganizationMembership"/> and the entry in the organisation's directory
+/// that SCIM manages it through. Per membership, because two organisations know one person by different names.
+/// </summary>
+public sealed class OrganizationMembershipScim
+{
+    /// <summary>The <c>userName</c> the identity provider sends.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UserName { get; set; }
+
+    /// <summary>The identity provider's own id for the person.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExternalId { get; set; }
+
+    /// <summary>Whether SCIM made the account, rather than linking one that already existed.</summary>
+    public bool CreatedAccount { get; set; }
 }
 
 /// <summary>

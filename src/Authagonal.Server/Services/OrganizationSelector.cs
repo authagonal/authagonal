@@ -473,7 +473,7 @@ public sealed class OrganizationSelector(
 
     /// <summary>
     /// The membership an auto-join produces, built without writing: a missing row becomes Active with
-    /// no roles; an Invited row becomes Active keeping who invited them, when, and its roles. Shared by
+    /// no roles; an Invited row becomes Active keeping who invited them, when, its roles and its SCIM link. Shared by
     /// <see cref="AutoJoinAsync"/> (which stores it) and <see cref="PeekGrantableRolesAsync"/> (which
     /// only reads the roles off it), so the gate and the token cannot disagree.
     /// </summary>
@@ -498,6 +498,8 @@ public sealed class OrganizationSelector(
                 UserId = existing.UserId,
                 Status = MembershipStatus.Active,
                 Roles = [.. existing.Roles],
+                GroupRoles = [.. existing.GroupRoles],
+                Scim = existing.Scim,
                 InvitedByUserId = existing.InvitedByUserId,
                 InvitedAt = existing.InvitedAt,
                 JoinedAt = now,

@@ -22,6 +22,8 @@ public sealed class OrganizationMembershipEntity : ITableEntity
     public required string OrganizationId { get; set; }
     public required string UserId { get; set; }
     public string? RolesJson { get; set; }
+    public string? GroupRolesJson { get; set; }
+    public string? ScimJson { get; set; }
     public required string Status { get; set; }
     public string? InvitedByUserId { get; set; }
     public DateTimeOffset? InvitedAt { get; set; }
@@ -37,6 +39,8 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         OrganizationId = membership.OrganizationId,
         UserId = membership.UserId,
         RolesJson = Pack(membership.Roles),
+        GroupRolesJson = Pack(membership.GroupRoles),
+        ScimJson = PackScim(membership.Scim),
         Status = membership.Status,
         InvitedByUserId = membership.InvitedByUserId,
         InvitedAt = membership.InvitedAt,
@@ -53,6 +57,8 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         OrganizationId = membership.OrganizationId,
         UserId = membership.UserId,
         RolesJson = Pack(membership.Roles),
+        GroupRolesJson = Pack(membership.GroupRoles),
+        ScimJson = PackScim(membership.Scim),
         Status = membership.Status,
         InvitedByUserId = membership.InvitedByUserId,
         InvitedAt = membership.InvitedAt,
@@ -66,6 +72,10 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         OrganizationId = OrganizationId,
         UserId = UserId,
         Roles = Unpack(RolesJson),
+        GroupRoles = Unpack(GroupRolesJson),
+        Scim = string.IsNullOrEmpty(ScimJson)
+            ? null
+            : JsonSerializer.Deserialize(ScimJson, AzureJsonContext.Default.OrganizationMembershipScim),
         Status = Status,
         InvitedByUserId = InvitedByUserId,
         InvitedAt = InvitedAt,
@@ -79,6 +89,9 @@ public sealed class OrganizationMembershipEntity : ITableEntity
 
     private static List<string> Unpack(string? packed) =>
         string.IsNullOrEmpty(packed) ? [] : JsonSerializer.Deserialize(packed, AzureJsonContext.Default.ListString) ?? [];
+
+    private static string? PackScim(OrganizationMembershipScim? scim) =>
+        scim is null ? null : JsonSerializer.Serialize(scim, AzureJsonContext.Default.OrganizationMembershipScim);
 
     /// <summary>The natural (un-prefixed) PartitionKey of the org-partitioned row.</summary>
     public static string OrgPartition(string organizationId) => $"org|{organizationId}";

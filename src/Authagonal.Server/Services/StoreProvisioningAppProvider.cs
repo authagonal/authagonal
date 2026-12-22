@@ -14,7 +14,10 @@ public sealed class StoreProvisioningAppProvider(IProvisioningAppStore store) : 
     {
         var apps = await store.GetAllAsync(ct);
         return apps
-            .Select(a => new ProvisioningApp(a.AppId, a.CallbackUrl, a.ApiKey, a.TryTimeoutSeconds))
+            .Select(a => new ProvisioningApp(a.AppId, a.CallbackUrl, a.ApiKey, a.TryTimeoutSeconds)
+            {
+                ReceiveGroups = a.ReceiveGroups,
+            })
             .ToList();
     }
 }
