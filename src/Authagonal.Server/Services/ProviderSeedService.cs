@@ -73,6 +73,9 @@ public sealed class ProviderSeedService(
                 : throw new InvalidOperationException(
                     $"SAML provider '{seed.ConnectionId}' is missing required MetadataLocation"));
             config.OrganizationId = seed.OrganizationId ?? existing?.OrganizationId;
+            // An organisation's own connection holds no registration domains (the admin API refuses them), so a
+            // connection the seed moves into one gives up what it held as a tenant-level connection.
+            if (config.OrganizationId is not null) config.RegistrationDomains = [];
             config.AllowedDomains = seed.AllowedDomains ?? existing?.AllowedDomains ?? [];
             config.JitProvisioningEnabled = seed.JitProvisioningEnabled;
             config.ChallengeMfaAfterLogin = seed.ChallengeMfaAfterLogin;
@@ -184,7 +187,10 @@ public sealed class ProviderSeedService(
                 SessionExpClaim = seed.SessionExpClaim,
                 InteractionPath = seed.InteractionPath,
                 // Admin-managed (the seed has no key for it), so an adopted connection keeps its registration domains.
-                RegistrationDomains = existingOidc?.RegistrationDomains ?? [],
+                // Dropped when the connection belongs to an organisation: the admin API refuses them there.
+                RegistrationDomains = (seed.OrganizationId ?? existingOidc?.OrganizationId) is null
+                    ? existingOidc?.RegistrationDomains ?? []
+                    : [],
                 CreatedAt = existingOidc?.CreatedAt ?? DateTimeOffset.UtcNow,
                 UpdatedAt = existingOidc is null ? null : DateTimeOffset.UtcNow,
             };

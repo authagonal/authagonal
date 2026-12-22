@@ -245,6 +245,41 @@ public sealed class SeedAndBudgetPreservationTests : IAsyncLifetime
         Assert.Null(await _factory.SamlProviderStore.GetAsync(reserved));
     }
 
+    /// <summary>
+    /// A connection the seed moves into an organisation gives up the registration domains it held as a
+    /// tenant-level one: the admin API refuses an organisation's own connection holding any.
+    /// </summary>
+    [Fact]
+    public async Task SeedingAConnectionIntoAnOrganisationDropsItsRegistrationDomains()
+    {
+        await _factory.OidcProviderStore.UpsertAsync(new OidcProviderConfig
+        {
+            ConnectionId = "moved-oidc", ConnectionName = "Acme", ClientId = "client", ClientSecret = "x",
+            MetadataLocation = "https://idp.test/.well-known/openid-configuration",
+            RegistrationDomains = ["acme.test"], CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+        await _factory.SamlProviderStore.UpsertAsync(new SamlProviderConfig
+        {
+            ConnectionId = "moved-saml", ConnectionName = "Acme", EntityId = "https://idp.test/entity",
+            MetadataLocation = "https://idp.test/metadata",
+            RegistrationDomains = ["acme.test"], CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+
+        await SeederFor(new()
+        {
+            ["OidcProviders:0:ConnectionId"] = "moved-oidc",
+            ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+            ["OidcProviders:0:ClientId"] = "client",
+            ["OidcProviders:0:ClientSecret"] = "secret",
+            ["OidcProviders:0:OrganizationId"] = "org-1",
+            ["SamlProviders:0:ConnectionId"] = "moved-saml",
+            ["SamlProviders:0:OrganizationId"] = "org-1",
+        }).StartAsync(CancellationToken.None);
+
+        Assert.Empty((await _factory.OidcProviderStore.GetAsync("moved-oidc"))!.RegistrationDomains);
+        Assert.Empty((await _factory.SamlProviderStore.GetAsync("moved-saml"))!.RegistrationDomains);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private async Task<HttpResponseMessage> DeviceAuthorizeAsync(string from)
