@@ -85,6 +85,8 @@ export default function LoginPage() {
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCheckedEmailRef = useRef('');
+  // Which lookup the page is waiting on: a lookup whose answer arrives after the email moved on is dropped.
+  const lookupSeqRef = useRef(0);
   // The conditional-mediation passkey prompt that starts on mount, so a rule that leaves passkeys out can stop it.
   const conditionalPasskeyRef = useRef<AbortController | null>(null);
 
@@ -94,6 +96,7 @@ export default function LoginPage() {
     }
 
     lastCheckedEmailRef.current = emailToCheck;
+    const seq = ++lookupSeqRef.current;
     setSsoChecking(true);
     setError('');
 
@@ -101,6 +104,9 @@ export default function LoginPage() {
     // If either fails, that part of the page shows what it shows without it: the server enforces SSO and
     // any sign-in rule at every way in regardless.
     const [sso, methods] = await Promise.allSettled([ssoCheck(emailToCheck), getSignInMethods(emailToCheck)]);
+    // The address was edited, or another lookup started, while this one was out: its answer is for an email
+    // the page no longer shows, and must not narrow the one it does.
+    if (seq !== lookupSeqRef.current) return;
     const ssoRedirect = sso.status === 'fulfilled' && sso.value.ssoRequired && sso.value.redirectUrl
       ? sso.value.redirectUrl
       : null;
@@ -161,6 +167,10 @@ export default function LoginPage() {
     setEmail(value);
     // Reset SSO state when email changes
     if (value !== lastCheckedEmailRef.current) {
+      // Drops any lookup still out and forgets which address was checked, so coming back to it checks again.
+      lookupSeqRef.current++;
+      lastCheckedEmailRef.current = '';
+      setSsoChecking(false);
       setSsoChecked(false);
       setSsoInfo(null);
       setSignInMethods(null);

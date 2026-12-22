@@ -210,6 +210,31 @@ describe('LoginPage and a refused sign-in', () => {
   });
 });
 
+describe('LoginPage lookups that resolve out of order', () => {
+  it('drops an earlier address\'s answer that arrives after a later address\'s', async () => {
+    let answerA!: (v: { restricted: boolean; methods: SignInMethodOption[] }) => void;
+    vi.mocked(getSignInMethods).mockImplementation((email: string) =>
+      email === 'a@corp.example'
+        ? new Promise((resolve) => { answerA = resolve; })
+        : Promise.resolve({ restricted: false, methods: [] }));
+    await renderAt();
+
+    // A is looked up and left slow; the field is changed to B, whose lookup answers at once.
+    fireEvent.change(document.getElementById('email')!, { target: { value: 'a@corp.example' } });
+    fireEvent.click(screen.getByText('Continue'));
+    await waitFor(() => expect(getSignInMethods).toHaveBeenCalledWith('a@corp.example'));
+    fireEvent.change(document.getElementById('email')!, { target: { value: 'b@free.example' } });
+    fireEvent.click(screen.getByText('Continue'));
+    await waitFor(() => expect(passwordField()).not.toBeNull());
+
+    // A's answer lands last. It is for an address the page no longer shows.
+    answerA({ restricted: true, methods: [entra] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(passwordField()).not.toBeNull();
+  });
+});
+
 describe('LoginPage and a passkey refused in the autofill flow', () => {
   afterEach(() => {
     delete (window as unknown as { PublicKeyCredential?: unknown }).PublicKeyCredential;
