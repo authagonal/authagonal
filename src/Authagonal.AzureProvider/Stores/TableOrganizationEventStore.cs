@@ -38,12 +38,27 @@ namespace Authagonal.AzureProvider.Stores;
 /// the throughput one partition sustains.
 /// </para>
 /// <para>
+/// <b>Backup.</b> The table is in <c>BackupDefaults.Tables</c> and is read by a <c>Timestamp</c> scan, which
+/// sees only rows that exist. This store deletes rows (a resolved pending entry, the undelivered row of a
+/// delivered event, everything a purge removes), so every delete records its key through the
+/// <see cref="IChangeWriter"/> BEFORE the row is removed, as every other table store does (F24e). Without
+/// that an incremental restore replays the full backup's copy of a deleted row: an undelivered row for an
+/// event that was delivered, which the dispatcher would deliver a second time.
+/// </para>
+/// <para>
 /// Organisation, user and event ids go into keys base64url-encoded, so no id can carry a character
 /// Table Storage forbids in a key, or the <c>|</c> the key prefixes are delimited by.
 /// </para>
 /// </remarks>
-public sealed class TableOrganizationEventStore(TableClient table, EnvPartitioner partitioner) : IOrganizationEventStore
+public sealed class TableOrganizationEventStore(
+    TableClient table, EnvPartitioner partitioner, IChangeWriter? changeWriter = null) : IOrganizationEventStore
 {
+    /// <summary>
+    /// The logical table name the change-log files this table's deletes under: what <c>BackupDefaults.Tables</c>
+    /// and the backup's tombstone file call it, and what the table is named unless a host prefixes it.
+    /// </summary>
+    private const string LogicalTable = "OrganizationEvents";
+
     /// <summary>Attempts at one compare-and-set before giving up.</summary>
     private const int MaxAttempts = 100;
 
@@ -122,7 +137,20 @@ public sealed class TableOrganizationEventStore(TableClient table, EnvPartitione
     {
         ArgumentNullException.ThrowIfNull(entryId);
         await EnsureTableAsync(ct).ConfigureAwait(false);
-        await DeleteIfExistsAsync(partitioner.PK(PendingPartition), Encode(entryId), ct).ConfigureAwait(false);
+
+        var pk = partitioner.PK(PendingPartition);
+        var rk = Encode(entryId);
+
+        // Tombstone-first (F24e), and only for a row that is there: a row that never existed gets neither
+        // a tombstone nor a delete. The decision is made from a read before the tombstone, not from the
+        // delete's own 404, or a row that does exist would be removed before its removal was recorded.
+        if (changeWriter is not null)
+        {
+            if (await GetOrNullAsync(pk, rk, ct).ConfigureAwait(false) is null) return;
+            await changeWriter.WriteAsync(LogicalTable, pk, rk, ct).ConfigureAwait(false);
+        }
+
+        await DeleteIfExistsAsync(pk, rk, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -294,6 +322,13 @@ public sealed class TableOrganizationEventStore(TableClient table, EnvPartitione
 
         var pk = LogPk;
         var evt = committed.Event;
+
+        // Tombstone-first (F24e): the undelivered row is deleted by the transaction below, so its key is
+        // recorded before it. Recorded once, outside the retries; marking an event already delivered
+        // re-stamps the same key, and a sequence is never reused, so nothing later recreates the row.
+        if (changeWriter is not null)
+            await changeWriter.WriteAsync(LogicalTable, pk, UndeliveredRowKey(committed.Sequence), ct).ConfigureAwait(false);
+
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
             if (attempt > 0) await BackoffAsync(attempt, ct).ConfigureAwait(false);
@@ -378,6 +413,22 @@ public sealed class TableOrganizationEventStore(TableClient table, EnvPartitione
         var doomed = new List<TableEntity>();
         await foreach (var entity in table.QueryAsync<TableEntity>(filter, cancellationToken: ct).ConfigureAwait(false))
             doomed.Add(entity);
+
+        // Tombstone-first (F24e): every key the purge is about to delete is recorded before any is
+        // deleted. A purge cut short leaves rows that are tombstoned AND still live, which the next purge
+        // finds again through the index row and deletes; it never loses a delete.
+        if (changeWriter is not null && doomed.Count > 0)
+        {
+            var keys = new List<(string PartitionKey, string RowKey)>(doomed.Count * 3);
+            foreach (var index in doomed)
+            {
+                keys.Add((pk, OrganizationRowKey(index.GetString(OrganizationIdProperty) ?? string.Empty,
+                    index.GetInt64(SequenceProperty) ?? 0)));
+                keys.Add((pk, IdRowKey(index.GetString(EventIdProperty) ?? string.Empty)));
+                keys.Add((pk, index.RowKey));
+            }
+            await changeWriter.WriteBatchAsync(LogicalTable, keys, ct).ConfigureAwait(false);
+        }
 
         var purged = 0;
         foreach (var index in doomed)

@@ -193,7 +193,7 @@ public static class ServiceCollectionExtensions
         // is NOT ensured here: the store creates it on first use, so a host that never turns organisation
         // events on gets no new table. GetTableClient does no I/O.
         services.TryAddSingleton<IOrganizationEventStore>(
-            new TableOrganizationEventStore(serviceClient.GetTableClient(OrganizationEventsTableName), live));
+            new TableOrganizationEventStore(serviceClient.GetTableClient(OrganizationEventsTableName), live, changeWriter));
 
         // Register grant table clients as keyed singletons for the reconciliation service.
         services.AddKeyedSingleton("Grants", grants);
