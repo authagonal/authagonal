@@ -138,8 +138,8 @@ public static class SsoEndpoints
             }
         }
 
-        await audit.LogAsync(AdminActor.Of(http), "saml_connection.created", "saml_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "saml_connection.created", "saml_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         return Results.Created($"/api/v1/saml/connections/{connectionId}", config);
     }
@@ -273,8 +273,8 @@ public static class SsoEndpoints
 
         // Repointing an existing connection — new metadata, or a new domain list — is the same takeover
         // lever as creating one, and cheaper for an attacker because the connection is already trusted.
-        await audit.LogAsync(AdminActor.Of(http), "saml_connection.updated", "saml_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "saml_connection.updated", "saml_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         return Results.Ok(config);
     }
@@ -296,8 +296,8 @@ public static class SsoEndpoints
 
         // Deleting a connection locks every user who signs in through it out of their tenant, so it is a
         // denial-of-service an operator must be able to attribute.
-        await audit.LogAsync(AdminActor.Of(http), "saml_connection.deleted", "saml_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "saml_connection.deleted", "saml_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         return Results.NoContent();
     }
@@ -414,8 +414,8 @@ public static class SsoEndpoints
             }
         }
 
-        await audit.LogAsync(AdminActor.Of(http), "oidc_connection.created", "oidc_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "oidc_connection.created", "oidc_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         // Return a copy with the secret stripped — never mutate the stored/returned config itself
         // (some stores hand back the cached instance, which would wipe the real secret).
@@ -450,8 +450,8 @@ public static class SsoEndpoints
         await ssoDomainStore.DeleteByConnectionAsync(connectionId, ct);
         await oidcStore.DeleteAsync(connectionId, ct);
 
-        await audit.LogAsync(AdminActor.Of(http), "oidc_connection.deleted", "oidc_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "oidc_connection.deleted", "oidc_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         return Results.NoContent();
     }

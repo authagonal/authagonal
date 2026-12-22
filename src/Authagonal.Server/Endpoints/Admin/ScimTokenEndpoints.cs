@@ -114,7 +114,8 @@ public static class ScimTokenEndpoints
         // recorded only as an unstructured log line with no actor, so the audit trail — which faithfully
         // records who renamed a client — held nothing about who minted the credential that can rewrite
         // every user in the tenant.
-        await audit.LogAsync(AdminActor.Of(http), "scim_token.created", "scim_token", token.TokenId, token.ClientId, ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "scim_token.created", "scim_token", token.TokenId, token.ClientId,
+            OrganizationId: token.OrganizationId), ct);
 
         logger.LogInformation("SCIM token generated: {TokenId} for client {ClientId}", token.TokenId, token.ClientId);
 

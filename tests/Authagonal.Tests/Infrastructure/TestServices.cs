@@ -261,6 +261,15 @@ public sealed class RecordingAuditLogger : IAuditLogger
         return Task.CompletedTask;
     }
 
+    /// <summary>Every row written through the AuditEntry member, with its organisation; each is also in <see cref="Entries"/>.</summary>
+    public List<AuditEntry> EntryRows { get; } = [];
+
+    public Task LogAsync(AuditEntry entry, CancellationToken ct = default)
+    {
+        EntryRows.Add(entry);
+        return LogAsync(entry.Actor, entry.Action, entry.EntityType, entry.EntityId, entry.Detail, ct);
+    }
+
     public bool Has(string action) => Entries.Any(e => e.Action == action);
 }
 
