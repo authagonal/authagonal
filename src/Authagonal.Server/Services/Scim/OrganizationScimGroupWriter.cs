@@ -1,0 +1,375 @@
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
+using Microsoft.Extensions.Options;
+
+namespace Authagonal.Server.Services.Scim;
+
+/// <summary>
+/// Writes an organisation's groups for its directory: who may be in one, what the host's apps say to it, and
+/// that a change is made whole or not at all.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A group belongs to the organisation whose credential made it, and only the organisation's own people can be in
+/// it. Every credential of the organisation writes the same groups.
+/// </para>
+/// <para>
+/// The order is every app's try, the write, every app's confirm, the audit row, and then the roles the group
+/// gives (<see cref="OrganizationGroupRoles"/>). The roles come last so that a change taken back never gave
+/// anybody a role. Everything a request needs is decided on the group as it was read, and written only while the
+/// group is still that one: asking the apps takes seconds, and a directory sends the members of a large group in
+/// batches, several at once.
+/// </para>
+/// <para>
+/// A request answered 503 can be sent again as it is. Either nothing of it was kept, and it starts afresh; or
+/// everything was except the roles, and sent again it changes nothing and works them out.
+/// </para>
+/// </remarks>
+internal sealed class OrganizationScimGroupWriter(
+    IScimGroupStore groups,
+    IOrganizationMembershipStore memberships,
+    OrganizationGroupRoles groupRoles,
+    OrganizationGroupCallbacks callbacks,
+    IAuditLogger audit,
+    IOptions<AuthOptions> options,
+    ILogger<OrganizationScimGroupWriter> logger)
+{
+    // How often the apps are asked anew because the group became another one while they were being asked.
+    private const int MaxRounds = 3;
+
+    // How often a write is made again on the group somebody else wrote first. Losing is another write landing, and
+    // a directory has a few requests for one group in flight.
+    private const int MaxWrites = 20;
+
+    // Up to here people are looked up one by one; past it the organisation's members are read once.
+    private const int MaxLookups = 10;
+
+    /// <summary>Makes a group of <paramref name="organization"/>. All or nothing.</summary>
+    internal async Task<ScimGroup> CreateAsync(Organization organization, ScimGroup group, string actor, CancellationToken ct)
+    {
+        group.OrganizationId = ScimClaims.OwnerKeyOf(organization.Id);
+        var made = await CarryOutAsync(organization, "scim.group_created", actor, partial: false, JudgeAsync, ct);
+        return made.Group;
+
+        async Task<OrganizationGroupChange> JudgeAsync(CancellationToken judgeCt)
+        {
+            try
+            {
+                await RefuseUnusableAsync(null, group, judgeCt);
+            }
+            catch (ScimRefusal taken) when (taken.Status == 409)
+            {
+                // The request before this one may have made it and got no further.
+                await RefreshRolesAsync(organization);
+                throw;
+            }
+
+            // One row is asked for: the total is what is read, and it does not depend on the page.
+            var (_, owned) = await groups.ListAsync(group.OrganizationId, 1, 1, judgeCt);
+            if (owned >= options.Value.MaxScimGroupsPerClient)
+                throw new ScimRefusal(403, "invalidValue",
+                    $"This organization already has the maximum of {options.Value.MaxScimGroupsPerClient} groups.");
+            return new OrganizationGroupChange(null, group);
+        }
+    }
+
+    /// <summary>
+    /// Changes one of the organisation's groups as <paramref name="edit"/> says, which may run more than once,
+    /// each time on the group as it then is.
+    /// </summary>
+    /// <param name="organization">The organisation the credential is confined to.</param>
+    /// <param name="id">The group.</param>
+    /// <param name="edit">Makes the group what the request asks for.</param>
+    /// <param name="partial">
+    /// Whether the rest is applied when some members are refused, and the refusal answered after. Otherwise one
+    /// refused member refuses the whole request.
+    /// </param>
+    /// <param name="action">What the change is recorded as.</param>
+    /// <param name="actor">Whose doing it is recorded as.</param>
+    /// <param name="ct">Cancels the request until every app has agreed.</param>
+    internal async Task<ScimGroup> ChangeAsync(
+        Organization organization, string id, Action<ScimGroup> edit, bool partial, string action, string actor, CancellationToken ct)
+    {
+        var changed = await CarryOutAsync(organization, action, actor, partial, async judgeCt =>
+        {
+            var before = await FindAsync(organization, id, judgeCt);
+            var after = OrganizationGroupChange.Copy(before);
+            edit(after);
+            await RefuseUnusableAsync(before, after, judgeCt);
+            return new OrganizationGroupChange(before, after);
+        }, ct);
+        return changed.Group;
+    }
+
+    /// <summary>Deletes one of the organisation's groups.</summary>
+    internal async Task DeleteAsync(Organization organization, string id, string actor, CancellationToken ct) =>
+        await CarryOutAsync(organization, "scim.group_deleted", actor, partial: false, async judgeCt =>
+        {
+            try
+            {
+                return new OrganizationGroupChange(await FindAsync(organization, id, judgeCt), null);
+            }
+            catch (ScimRefusal)
+            {
+                // The request before this one may have deleted it and got no further.
+                await RefreshRolesAsync(organization);
+                throw;
+            }
+        }, ct);
+
+    private async Task<ScimGroup> FindAsync(Organization organization, string id, CancellationToken ct) =>
+        await groups.GetAsync(id, ct) is { } group && group.OrganizationId == ScimClaims.OwnerKeyOf(organization.Id)
+            ? group
+            : throw new ScimRefusal(404, "invalidValue", $"Group '{id}' not found");
+
+    private async Task<OrganizationGroupChange> CarryOutAsync(
+        Organization organization, string action, string actor, bool partial,
+        Func<CancellationToken, Task<OrganizationGroupChange>> judge, CancellationToken ct)
+    {
+        for (var round = 1; round <= MaxRounds; round++)
+        {
+            var change = await judge(ct);
+            var refused = await StrangersAsync(organization, change.Added, ct);
+            if (refused.Count > 0 && !partial)
+                throw Refusal(refused);
+            change = change.Without(refused);
+
+            if (!change.IsEmpty)
+            {
+                var transaction = await callbacks.AskAsync(organization.Id, change, ct);
+                refused.AddRange(transaction.Refused);
+                if (transaction.Refused.Count > 0 && !partial)
+                {
+                    await transaction.CancelAsync();
+                    throw Refusal(refused);
+                }
+                if (await WriteAsync(organization, transaction, change.Without(transaction.Refused), judge, refused) is not { } written)
+                    continue;
+                change = written;
+            }
+
+            // The group is what was asked for from here on, whether or not the one who asked is still there. A
+            // group that already was is recorded too, as a request that was carried out, but one that did
+            // nothing because everybody in it was refused was not.
+            if (!change.IsEmpty || refused.Count == 0)
+            {
+                await audit.LogAsync(new AuditEntry(
+                    actor, action, "scim_group", change.Group.Id,
+                    change.Before is null || change.After is null ? change.Group.DisplayName : $"{change.Group.MemberUserIds.Count} member(s)",
+                    OrganizationId: organization.Id), CancellationToken.None);
+                logger.LogInformation("SCIM {Action} group {GroupId} in organization {OrganizationId}: {Added} added, {Removed} removed",
+                    action, change.Group.Id, organization.Id, change.Added.Count, change.Removed.Count);
+            }
+            // Where nothing changed, the request before this one may have, under another name even.
+            await (change.IsEmpty ? RefreshRolesAsync(organization) : RefreshRolesAsync(organization, change));
+
+            return refused.Count == 0 ? change : throw Refusal(refused);
+        }
+
+        logger.LogWarning("A SCIM group of organization {OrganizationId} kept changing while the provisioning apps were asked about it", organization.Id);
+        throw ScimRefusal.Unavailable();
+    }
+
+    /// <summary>
+    /// Writes the change the apps agreed to and tells them of it. Once it has begun it is not cancelled: half of it
+    /// would be left.
+    /// </summary>
+    /// <returns>
+    /// What was written, which is less than was agreed to when somebody else did part of it first and empty when
+    /// they did all of it; or null when the group has become one the apps were not asked about.
+    /// </returns>
+    private async Task<OrganizationGroupChange?> WriteAsync(
+        Organization organization, OrganizationGroupCallbacks.Transaction transaction, OrganizationGroupChange agreed,
+        Func<CancellationToken, Task<OrganizationGroupChange>> judge, IReadOnlyCollection<RefusedMember> refused)
+    {
+        OrganizationGroupChange? written = null;
+        try
+        {
+            // Asking takes seconds, in which somebody may have left the organisation.
+            var stands = transaction.Asked.Count == 0
+                || (await StrangersAsync(organization, agreed.Added, CancellationToken.None)).Count == 0;
+
+            var change = agreed;
+            for (var attempt = 1; stands && !change.IsEmpty; attempt++)
+            {
+                // The same request may have been sent again before this one was answered, and got here first.
+                if (change.After is { } after && after.ExternalId != change.Before?.ExternalId)
+                    await RefuseTakenAsync(after, CancellationToken.None);
+
+                written = change;
+                if (await TryWriteAsync(change))
+                {
+                    await transaction.ConfirmAsync(change);
+                    return change;
+                }
+                written = null;
+
+                if (attempt == MaxWrites)
+                    throw new InvalidOperationException($"Group {change.Group.Id} kept changing while it was being written.");
+                change = (await judge(CancellationToken.None)).Without(refused);
+                stands = agreed.Covers(change);
+            }
+
+            // Nothing was written under this transaction, so nothing is what the apps are told.
+            await transaction.CancelAsync();
+            return stands ? change : null;
+        }
+        catch (Exception ex)
+        {
+            if (written is not null)
+                await PutBackAsync(written);
+            await transaction.CancelAsync();
+            if (written is null && ex is ScimRefusal)
+                throw;
+
+            logger.LogError(ex, "A change to SCIM group {GroupId} in organization {OrganizationId} could not be carried out",
+                agreed.Group.Id, organization.Id);
+            // Normally nothing to do. Another request may have worked the roles out while the change stood.
+            if (written is not null)
+                await RefreshRolesAsync(organization, written);
+            throw ScimRefusal.Unavailable();
+        }
+    }
+
+    /// <summary>One write of the group, or false when it is no longer the one the change was decided on.</summary>
+    private async Task<bool> TryWriteAsync(OrganizationGroupChange change)
+    {
+        if (change.Before is not { } before)
+        {
+            await groups.CreateAsync(change.Group, CancellationToken.None);
+            return true;
+        }
+
+        if (change.After is { } after)
+        {
+            after.UpdatedAt = DateTimeOffset.UtcNow;
+            return await groups.TryUpdateAsync(after, CancellationToken.None);
+        }
+
+        // No store deletes a row only as it was read, so it is looked at once more.
+        if (await groups.GetAsync(before.Id, CancellationToken.None) is not { } now || now.ConcurrencyToken != before.ConcurrencyToken)
+            return false;
+        await groups.DeleteAsync(before.Id, CancellationToken.None);
+        return true;
+    }
+
+    /// <summary>
+    /// Takes one change back, on the group as it is by then: what another request did to it since stays. Its own
+    /// failure is logged, and the first one is what the request is answered with.
+    /// </summary>
+    private async Task PutBackAsync(OrganizationGroupChange change)
+    {
+        var id = change.Group.Id;
+        var (added, removed) = (change.Added.ToHashSet(StringComparer.Ordinal), change.Removed.ToHashSet(StringComparer.Ordinal));
+        try
+        {
+            if (change.Before is not { } before)
+            {
+                await groups.DeleteAsync(id, CancellationToken.None);
+                return;
+            }
+
+            for (var attempt = 1; attempt <= MaxWrites; attempt++)
+            {
+                if (await groups.GetAsync(id, CancellationToken.None) is not { } group)
+                {
+                    // Deleted: by this change, or by another request since, and then it stays so.
+                    if (change.After is null)
+                        await groups.CreateAsync(before, CancellationToken.None);
+                    return;
+                }
+
+                // A deletion that failed can have left the group and taken its external id, which a write restores.
+                if (change.After is { } after)
+                {
+                    var stands = OrganizationGroupChange.Copy(group);
+                    group.MemberUserIds.RemoveAll(member => added.Contains(member) || removed.Contains(member));
+                    group.MemberUserIds.AddRange(change.Removed);
+                    if (group.DisplayName == after.DisplayName)
+                        group.DisplayName = before.DisplayName;
+                    if (group.ExternalId == after.ExternalId)
+                        group.ExternalId = before.ExternalId;
+                    if (new OrganizationGroupChange(stands, group).IsEmpty)
+                        return;
+                    group.UpdatedAt = DateTimeOffset.UtcNow;
+                }
+                if (await groups.TryUpdateAsync(group, CancellationToken.None))
+                    return;
+            }
+            throw new InvalidOperationException($"Group {id} kept changing while a change to it was being taken back.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not put back SCIM group {GroupId} after a failed change", id);
+        }
+    }
+
+    private async Task RefuseUnusableAsync(ScimGroup? before, ScimGroup group, CancellationToken ct)
+    {
+        group.MemberUserIds = [.. group.MemberUserIds.Distinct(StringComparer.Ordinal)];
+        if (string.IsNullOrEmpty(group.ExternalId))
+            group.ExternalId = null;
+
+        if (string.IsNullOrWhiteSpace(group.DisplayName))
+            throw ScimRefusal.Invalid("displayName is required");
+        if (group.MemberUserIds.Count > options.Value.MaxScimGroupMembers)
+            throw ScimRefusal.Invalid($"A group may carry at most {options.Value.MaxScimGroupMembers} members.");
+        if (group.ExternalId is null || group.ExternalId == before?.ExternalId)
+            return;
+
+        if (!StorageKeySafety.IsUsableExternalId(group.ExternalId))
+            throw ScimRefusal.Invalid(StorageKeySafety.ExternalIdRefusal);
+        await RefuseTakenAsync(group, ct);
+    }
+
+    // Two groups under one external id would each take part of what the directory sends for it.
+    private async Task RefuseTakenAsync(ScimGroup group, CancellationToken ct)
+    {
+        if (group.ExternalId is { } externalId
+            && await groups.FindByExternalIdAsync(group.OrganizationId!, externalId, ct) is { } other && other.Id != group.Id)
+            throw ScimRefusal.Taken($"Group with externalId '{externalId}' already exists");
+    }
+
+    /// <summary>
+    /// Those of <paramref name="userIds"/> who are not the organisation's people. A suspended member is one: a
+    /// directory suspends somebody and keeps them in their groups.
+    /// </summary>
+    private async Task<List<RefusedMember>> StrangersAsync(Organization organization, IReadOnlyList<string> userIds, CancellationToken ct)
+    {
+        var strangers = new List<RefusedMember>();
+        var members = userIds.Count <= MaxLookups
+            ? null
+            : (await memberships.ListByOrganizationAsync(organization.Id, ct)).Select(row => row.UserId).ToHashSet(StringComparer.Ordinal);
+        foreach (var id in userIds)
+        {
+            // An id no store could hold is nobody's, and asking for it would be an error rather than an answer.
+            var known = members?.Contains(id)
+                ?? (id.Length is > 0 and <= 255 && !id.Any(c => char.IsControl(c) || StorageKeySafety.IsKeyHostile(c))
+                    && await memberships.GetAsync(organization.Id, id, ct) is not null);
+            if (!known)
+                strangers.Add(new RefusedMember(id, "not a member of this organization"));
+        }
+        return strangers;
+    }
+
+    private static ScimRefusal Refusal(IEnumerable<RefusedMember> refused) =>
+        ScimRefusal.Invalid("These members were refused: "
+            + string.Join("; ", refused.Select(member => $"'{member.UserId}' ({member.Reason})")));
+
+    private Task RefreshRolesAsync(Organization organization, OrganizationGroupChange change) =>
+        RefreshRolesAsync(organization, [.. new[] { change.Before, change.After }.OfType<ScimGroup>().Select(group => group.DisplayName)]);
+
+    private async Task RefreshRolesAsync(Organization organization, params string[] displayNames)
+    {
+        try
+        {
+            await groupRoles.RefreshAfterGroupChangeAsync(organization.Id, displayNames, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not work out the roles the groups of organization {OrganizationId} give", organization.Id);
+            throw ScimRefusal.Unavailable();
+        }
+    }
+}

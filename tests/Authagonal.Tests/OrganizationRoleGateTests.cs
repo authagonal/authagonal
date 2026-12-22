@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Web;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
+using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -136,7 +137,7 @@ public sealed class OrganizationRoleGateTests
     /// token carries the member's membership roles, and the approval gates must grant the same scope.
     /// </summary>
     private static async Task<(HttpStatusCode Approve, string[] Scopes, string[] Roles)> RunDeviceAsync(
-        string[] membershipRoles, bool approveOnly = false)
+        string[] membershipRoles, bool approveOnly = false, string[]? groupRoles = null)
     {
         await using var f = new AuthagonalTestFactory();
         var http = f.CreateClient(new() { AllowAutoRedirect = false });
@@ -150,6 +151,7 @@ public sealed class OrganizationRoleGateTests
         await f.ClientStore.UpsertAsync(dc);
         f.OrganizationStore.With(OrgA, SlugA, "Acme Corporation");
         f.OrganizationMembershipStore.With(OrgA, user.Id, MembershipStatus.Active, membershipRoles);
+        await ((IOrganizationMembershipStore)f.OrganizationMembershipStore).SetGroupRolesAsync(OrgA, user.Id, groupRoles ?? [], DateTimeOffset.UtcNow);
         var login = await http.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
 
@@ -182,10 +184,14 @@ public sealed class OrganizationRoleGateTests
         return (approve.StatusCode, scopes, [.. infoScopes.Concat(roles).Distinct()]);
     }
 
-    [Fact]
-    public async Task DeviceClientRestrictedToOneOrganisation_MembershipRole_KeepsTheGatedScope_AtInfoAndApproval()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // given by the person's groups in the organisation rather than to them
+    public async Task DeviceClientRestrictedToOneOrganisation_MembershipRole_KeepsTheGatedScope_AtInfoAndApproval(bool byGroup)
     {
-        var (status, scopes, seen) = await RunDeviceAsync(["Administrator"]);
+        var (status, scopes, seen) = byGroup
+            ? await RunDeviceAsync(["Member"], groupRoles: ["Administrator"])
+            : await RunDeviceAsync(["Administrator"]);
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains(Staff, scopes);
         Assert.Contains("Administrator", seen);

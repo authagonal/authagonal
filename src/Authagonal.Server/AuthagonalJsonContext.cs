@@ -5,6 +5,7 @@ using Authagonal.Server.Endpoints.Scim;
 using Authagonal.Server.Middleware;
 using Authagonal.Server.Services;
 using Authagonal.Server.Services.Cluster;
+using Authagonal.Server.Services.Scim;
 
 namespace Authagonal.Server;
 
@@ -109,6 +110,10 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(ClientRegistrationResponse))]
 [JsonSerializable(typeof(ScimTokenCreatedResponse))]
 [JsonSerializable(typeof(ScimTokenListResponse))]
+// What the host's provisioning apps are told about an organisation's group, and what they answer
+[JsonSerializable(typeof(GroupChangeRequest))]
+[JsonSerializable(typeof(GroupCancelRequest))]
+[JsonSerializable(typeof(GroupTryResponse))]
 // Organisation operations (Services/OrganizationOperations.cs) and their admin endpoints
 [JsonSerializable(typeof(OrganizationDto))]
 [JsonSerializable(typeof(ResultPage<OrganizationDto>))]

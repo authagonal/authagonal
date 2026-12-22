@@ -74,6 +74,7 @@ public static class ProvisioningEndpoints
             CallbackUrl = request.CallbackUrl!.Trim(),
             ApiKey = string.IsNullOrWhiteSpace(request.ApiKey) ? null : request.ApiKey.Trim(),
             TryTimeoutSeconds = NormalizeTimeout(request.TryTimeoutSeconds),
+            ReceiveGroups = request.ReceiveGroups ?? false,
         };
 
         await store.UpsertAsync(app, ct);
@@ -135,6 +136,8 @@ public static class ProvisioningEndpoints
         if (request.ApiKey is not null)
             existing.ApiKey = string.IsNullOrWhiteSpace(request.ApiKey) ? null : request.ApiKey.Trim();
         existing.TryTimeoutSeconds = NormalizeTimeout(request.TryTimeoutSeconds);
+        // null = leave unchanged, so a client that does not know the setting cannot turn it off.
+        existing.ReceiveGroups = request.ReceiveGroups ?? existing.ReceiveGroups;
 
         await store.UpsertAsync(existing, ct);
         await audit.LogAsync(Actor(http), "provisioning_app.updated", "provisioning_app", appId, existing.Name, ct);
@@ -255,6 +258,7 @@ public static class ProvisioningEndpoints
         CallbackUrl = app.CallbackUrl,
         HasApiKey = !string.IsNullOrEmpty(app.ApiKey),
         TryTimeoutSeconds = app.TryTimeoutSeconds,
+        ReceiveGroups = app.ReceiveGroups,
     };
 
     // Clamp to the orchestrator's useful range. 5s floor matches the short-phase budget;
@@ -282,6 +286,10 @@ public sealed class ProvisioningAppRequest
     public string? CallbackUrl { get; set; }
     public string? ApiKey { get; set; }
     public int? TryTimeoutSeconds { get; set; }
+
+    /// <summary>See <see cref="ProvisioningAppConfig.ReceiveGroups"/>. Left out, a new app has it off and an
+    /// existing one keeps what it has.</summary>
+    public bool? ReceiveGroups { get; set; }
 }
 
 public sealed class ProvisioningAppView
@@ -291,6 +299,7 @@ public sealed class ProvisioningAppView
     public string CallbackUrl { get; set; } = "";
     public bool HasApiKey { get; set; }
     public int? TryTimeoutSeconds { get; set; }
+    public bool ReceiveGroups { get; set; }
 }
 
 public sealed class ProvisioningTestPayload

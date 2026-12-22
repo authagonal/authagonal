@@ -37,7 +37,10 @@ public sealed class UserStoreOidcSubjectResolver(
     OrganizationSelector? organizationSelector = null,
     // Trailing and optional for the same reason. Null means no organisation sign-in rule is ever checked here,
     // which is what a host that never registered the rules gets; AddAuthagonalCore registers one.
-    SignInRuleService? signInRules = null) : IOidcSubjectResolver
+    SignInRuleService? signInRules = null,
+    // Trailing and optional for the same reason. Null means the groups claim shows an organisation's groups by
+    // the token's organisation alone, without asking whether the person is still an active member of it.
+    IOrganizationMembershipStore? memberships = null) : IOidcSubjectResolver
 {
     public async Task<OidcSubjectResult> ResolveAsync(
         ClaimsPrincipal authenticatedPrincipal,
@@ -495,15 +498,12 @@ public sealed class UserStoreOidcSubjectResolver(
         if (mappings.Count > 0 || client is { IncludeGroupsInTokens: true })
             scimGroups = await scimGroupStore.GetGroupsByUserIdAsync(user.Id, ct);
 
-        IReadOnlyList<string>? groups = null;
-        if (client is { IncludeGroupsInTokens: true } && scimGroups is { Count: > 0 })
-            groups = scimGroups.Select(g => g.DisplayName).ToList();
-
-        // Effective roles = directly-assigned ∪ roles granted by the user's group memberships.
+        // Effective roles = directly-assigned ∪ roles granted by the user's group memberships. The mapping is the
+        // tenant's, so it never reads an organisation's group: that one gives its roles within the organisation.
         var roles = new HashSet<string>(user.Roles, StringComparer.Ordinal);
         if (mappings.Count > 0 && scimGroups is { Count: > 0 })
         {
-            var memberGroupIds = scimGroups.Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
+            var memberGroupIds = OrganizationGroups.TenantWide(scimGroups).Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var m in mappings)
                 if (memberGroupIds.Contains(m.GroupId))
                     roles.Add(m.Role);
@@ -524,6 +524,14 @@ public sealed class UserStoreOidcSubjectResolver(
         {
             foreach (var role in organizationRoles)
                 roles.Add(role);
+        }
+
+        // Only now, because which of the groups the token may name depends on which organization it is for.
+        IReadOnlyList<string>? groups = null;
+        if (client is { IncludeGroupsInTokens: true } && scimGroups is { Count: > 0 })
+        {
+            var named = await OrganizationGroups.ForTokenAsync(scimGroups, user.Id, organization.OrganizationId, memberships, ct);
+            groups = named.Count > 0 ? named.Select(g => g.DisplayName).ToList() : null;
         }
 
         return new OidcSubject

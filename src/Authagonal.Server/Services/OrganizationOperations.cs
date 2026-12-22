@@ -27,7 +27,8 @@ public sealed partial class OrganizationOperations(
     ITxtResolver txtResolver,
     ILogger<OrganizationOperations> logger,
     SignInRuleSnapshots? signInRuleSnapshots = null,
-    ITenantContext? tenantContext = null)
+    ITenantContext? tenantContext = null,
+    IScimGroupStore? groupStore = null)
 {
     /// <summary>
     /// Discards this tenant's snapshot of the organisations' sign-in rules on this process
@@ -321,13 +322,19 @@ public sealed partial class OrganizationOperations(
             MembershipDto.From(membership, await userStore.GetAsync(userId, ct)));
     }
 
-    /// <summary>Removes a membership outright (not a status change).</summary>
+    /// <summary>
+    /// Removes a membership outright (not a status change), and the person's places in the organisation's groups
+    /// with it: left there, they would give the same person the groups' roles again if ever added back.
+    /// </summary>
     public async Task<OperationResult<bool>> RemoveMemberAsync(
         string organizationId, string userId, string actor, CancellationToken ct)
     {
         if (await membershipStore.GetAsync(organizationId, userId, ct) is null)
             return OperationResult<bool>.NotFound("membership_not_found");
 
+        // The membership last, because it is what a repeated removal is allowed by.
+        if (groupStore is not null)
+            await AccountArtefactPurge.RemoveFromGroupsAsync(userId, groupStore, ScimClaims.OwnerKeyOf(organizationId), ct);
         await membershipStore.DeleteAsync(organizationId, userId, ct);
         await audit.LogAsync(new AuditEntry(actor, "organization.member.removed", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
 
@@ -353,6 +360,7 @@ public sealed partial class OrganizationOperations(
                 Name = org.DisplayName,
                 Status = membership.Status,
                 Roles = membership.Roles,
+                GroupRoles = membership.GroupRoles.Count > 0 ? membership.GroupRoles : null,
             });
         }
         return results;

@@ -18,10 +18,10 @@ public static class ScimGroupEndpoints
 
             group.MapGet("/", ListGroupsAsync);
             group.MapGet("/{id}", GetGroupAsync);
-            group.MapPost("/", CreateGroupAsync).DisableAntiforgery();
-            group.MapPut("/{id}", ReplaceGroupAsync).DisableAntiforgery();
-            group.MapPatch("/{id}", PatchGroupAsync).DisableAntiforgery();
-            group.MapDelete("/{id}", DeleteGroupAsync);
+            group.MapPost("/", CreateGroupAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimGroupEndpoints.CreateAsync);
+            group.MapPut("/{id}", ReplaceGroupAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimGroupEndpoints.ReplaceAsync);
+            group.MapPatch("/{id}", PatchGroupAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimGroupEndpoints.PatchAsync);
+            group.MapDelete("/{id}", DeleteGroupAsync).WithOrganizationScope(OrganizationScimGroupEndpoints.DeleteAsync);
         }
 
         return app;
@@ -56,12 +56,12 @@ public static class ScimGroupEndpoints
     /// cost the applier has, and the membership applier is quadratic in the ids supplied. A real provisioning
     /// connector sends a handful of operations per resource.
     /// </remarks>
-    private const int MaxPatchOperations = 100;
+    internal const int MaxPatchOperations = 100;
 
     /// <summary>
     /// How many member ids an operation's <c>value</c> names, so the cost can be bounded before it is paid.
     /// </summary>
-    private static int CountSuppliedMembers(ScimPatchApplier.PatchOperation operation)
+    internal static int CountSuppliedMembers(ScimPatchApplier.PatchOperation operation)
     {
         if (operation.Value is not { } value) return 0;
         return value.ValueKind == System.Text.Json.JsonValueKind.Array ? value.GetArrayLength() : 1;

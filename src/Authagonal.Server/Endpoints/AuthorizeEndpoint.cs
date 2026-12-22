@@ -502,7 +502,8 @@ public static class AuthorizeEndpoint
                 var mappings = await groupRoleMappingStore.GetAllAsync(ct);
                 if (mappings.Count > 0)
                 {
-                    var memberGroupIds = (await scimGroupStore.GetGroupsByUserIdAsync(authenticatedUser.Id, ct))
+                    var memberGroupIds = OrganizationGroups
+                        .TenantWide(await scimGroupStore.GetGroupsByUserIdAsync(authenticatedUser.Id, ct))
                         .Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
                     mappedRoles.AddRange(mappings.Where(m => memberGroupIds.Contains(m.GroupId)).Select(m => m.Role));
                 }

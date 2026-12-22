@@ -56,7 +56,7 @@ internal static class OrganizationEventDiff
             type = statusChanged ? StatusEvent(after.Status) : null;
             // A status change with a roles change fires the status event alone. A change to a status D-4
             // names no event for still reports a roles change, so it is not lost.
-            if (type is null && before is not null && !SameRoles(before.Roles, after.Roles))
+            if (type is null && before is not null && !SameRoles(before.EffectiveRoles(), after.EffectiveRoles()))
                 type = OrganizationEventTypes.MemberRolesChanged;
         }
 

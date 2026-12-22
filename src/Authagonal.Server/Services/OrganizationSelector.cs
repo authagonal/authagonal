@@ -404,12 +404,13 @@ public sealed class OrganizationSelector(
     private IReadOnlyList<string>? GrantableRoles(
         OrganizationMembership membership, Organization organization, AuthUser user)
     {
-        if (membership.Roles.Count == 0) return null;
+        var held = membership.EffectiveRoles();
+        if (held.Count == 0) return null;
 
         List<string>? grantable = null;
         List<string>? stripped = null;
 
-        foreach (var role in membership.Roles)
+        foreach (var role in held)
         {
             if (ReservedRolePrefixes.IsReserved(role)) (stripped ??= []).Add(role);
             else (grantable ??= []).Add(role);

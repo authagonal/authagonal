@@ -1,0 +1,786 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
+using Authagonal.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Authagonal.Tests;
+
+/// <summary>
+/// <c>/scim/v2/Groups</c> for an organisation-scoped credential: whose groups they are, who may be in one, the
+/// roles they give, and the host's apps that are asked about each change.
+/// </summary>
+public sealed class OrganizationScimGroupTests : IAsyncDisposable
+{
+    private const string Acme = "org_acme";
+    private const string Labs = "org_labs";
+    private const string Groups = "/scim/v2/Groups";
+    private const string RolesChanged = "organization.member.roles_changed";
+
+    private readonly AuthagonalTestFactory _factory = new();
+    private readonly FakeApps _apps = new();
+    private readonly List<ProvisioningApp> _registered = [];
+    private readonly OrganizationEventLog _events;
+    private HookedGroupStore _groups = null!;
+
+    public OrganizationScimGroupTests()
+    {
+        _events = _factory.EnableOrganizationEvents();
+        var events = _factory.AfterAuthagonalCore!;
+        _factory.AfterAuthagonalCore = services =>
+        {
+            events(services);
+            services.AddSingleton<IScimGroupStore>(_groups = new HookedGroupStore(_factory.ScimGroupStore));
+            services.RemoveAll<IProvisioningAppProvider>();
+            services.AddSingleton<IProvisioningAppProvider>(new Registered(_registered));
+            services.AddHttpClient("Provisioning").ConfigurePrimaryHttpMessageHandler(() => _apps);
+        };
+    }
+
+    public ValueTask DisposeAsync() => _factory.DisposeAsync();
+
+    // ----- helpers -----
+
+    private async Task<HttpClient> DirectoryAsync(string organizationId = Acme, Dictionary<string, List<string>>? groupRoles = null)
+    {
+        if (await _factory.OrganizationStore.GetAsync(organizationId) is null)
+            await _factory.OrganizationStore.UpsertAsync(new Organization
+            {
+                Id = organizationId,
+                Slug = organizationId.Replace('_', '-'),
+                DisplayName = organizationId,
+                CreatedAt = DateTimeOffset.UtcNow,
+                Scim = groupRoles is null ? null : new() { GroupRoles = groupRoles },
+            });
+        var (_, token) = await _factory.SeedScimClientAsync($"client-{organizationId}", organizationId, organizationScoped: true);
+        return Bearer(token);
+    }
+
+    private HttpClient Bearer(string token)
+    {
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    private static Dictionary<string, List<string>> Gives(params (string Group, string Role)[] map) =>
+        map.ToDictionary(entry => entry.Group, entry => new List<string> { entry.Role });
+
+    private void Members(params string[] ids)
+    {
+        foreach (var id in ids)
+            _factory.OrganizationMembershipStore.With(Acme, id, MembershipStatus.Active, "Member");
+    }
+
+    private void App(string id = "seats", bool receives = true) =>
+        _registered.Add(new ProvisioningApp(id, $"https://{id}.host.test/hooks", $"key-of-{id}") { ReceiveGroups = receives });
+
+    private static object Body(string name, string? externalId, params string[] members) =>
+        new { displayName = name, externalId, members = members.Select(id => new { value = id }) };
+
+    private static async Task<JsonElement> AnswerAsync(Task<HttpResponseMessage> request, HttpStatusCode expected = HttpStatusCode.OK)
+    {
+        var response = await request;
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == expected, $"{(int)response.StatusCode}: {body}");
+        return body.Length == 0 ? default : JsonDocument.Parse(body).RootElement;
+    }
+
+    private static async Task<string> MakeAsync(HttpClient directory, string name, params string[] members) =>
+        (await AnswerAsync(directory.PostAsJsonAsync(Groups, Body(name, null, members)), HttpStatusCode.Created)).GetProperty("id").GetString()!;
+
+    private static async Task<string> RefusedAsync(
+        Task<HttpResponseMessage> request, HttpStatusCode status = HttpStatusCode.BadRequest, string? scimType = "invalidValue")
+    {
+        var body = await AnswerAsync(request, status);
+        Assert.Equal(scimType, body.TryGetProperty("scimType", out var type) ? type.GetString() : null);
+        return body.GetProperty("detail").GetString()!;
+    }
+
+    private static Task<HttpResponseMessage> PatchAsync(HttpClient directory, string id, params object[] operations) =>
+        directory.PatchAsJsonAsync($"{Groups}/{id}", new { Operations = operations });
+
+    private static object Add(params string[] members) =>
+        new { op = "Add", path = "members", value = members.Select(id => new { value = id }) };
+
+    private static object Remove(params string[] members) =>
+        new { op = "Remove", path = "members", value = members.Select(id => new { value = id }) };
+
+    private static object Rename(string name) => new { op = "Replace", path = "displayName", value = name };
+
+    private async Task<ScimGroup?> StoredAsync(string id) => await _factory.ScimGroupStore.GetAsync(id);
+
+    private async Task<string[]> InAsync(string id) => [.. (await StoredAsync(id))!.MemberUserIds];
+
+    private async Task<string[]> GivenAsync(string userId, string organizationId = Acme) =>
+        [.. (await _factory.OrganizationMembershipStore.GetAsync(organizationId, userId))!.GroupRoles];
+
+    private string[] Audited() => [.. _factory.AuditLog.Entries.Select(entry => entry.Action)];
+
+    // ----- whose they are -----
+
+    [Fact]
+    public async Task AGroup_IsItsOrganisationsAlone()
+    {
+        var acme = await DirectoryAsync();
+        var labs = await DirectoryAsync(Labs);
+        var (_, token) = await _factory.SeedScimClientAsync("hr");
+        var client = Bearer(token);
+        Members("ada");
+        await _factory.UserStore.CreateAsync(new AuthUser
+        {
+            Id = "ada", Email = "ada@acme.test", NormalizedEmail = "ADA@ACME.TEST", ScimProvisionedByClientId = "hr", CreatedAt = DateTimeOffset.UtcNow,
+        });
+        var ours = await MakeAsync(acme, "Reviewers", "ada");
+        var clients = await MakeAsync(client, "Reviewers", "ada");
+        Assert.Equal($"organization:{Acme}", (await StoredAsync(ours))!.OrganizationId);
+
+        foreach (var (caller, id) in new[] { (labs, ours), (client, ours), (acme, clients), (labs, clients) })
+        {
+            var before = JsonSerializer.Serialize(await StoredAsync(id));
+            await AnswerAsync(caller.GetAsync($"{Groups}/{id}"), HttpStatusCode.NotFound);
+            await AnswerAsync(caller.PutAsJsonAsync($"{Groups}/{id}", Body("Mine", null)), HttpStatusCode.NotFound);
+            await AnswerAsync(PatchAsync(caller, id, Remove("ada")), HttpStatusCode.NotFound);
+            await AnswerAsync(caller.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NotFound);
+            Assert.Equal(before, JsonSerializer.Serialize(await StoredAsync(id)));
+        }
+
+        Assert.Equal(0, (await AnswerAsync(labs.GetAsync(Groups))).GetProperty("totalResults").GetInt32());
+        Assert.Equal(ours, (await AnswerAsync(acme.GetAsync(Groups))).GetProperty("Resources")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task AnExternalId_IsUniqueWithinItsOrganisation_AndOnlyThere()
+    {
+        var acme = await DirectoryAsync();
+        var labs = await DirectoryAsync(Labs);
+
+        var first = await AnswerAsync(acme.PostAsJsonAsync(Groups, Body("One", "ext-1")), HttpStatusCode.Created);
+        await AnswerAsync(labs.PostAsJsonAsync(Groups, Body("One", "ext-1")), HttpStatusCode.Created);
+        await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Two", "ext-1")), HttpStatusCode.Conflict, "uniqueness");
+
+        var second = await MakeAsync(acme, "Two");
+        await RefusedAsync(acme.PutAsJsonAsync($"{Groups}/{second}", Body("Two", "ext-1")), HttpStatusCode.Conflict, "uniqueness");
+        await RefusedAsync(PatchAsync(acme, second, new { op = "Add", path = "externalId", value = "ext-1" }), HttpStatusCode.Conflict, "uniqueness");
+        Assert.Null((await StoredAsync(second))!.ExternalId);
+
+        // A group's own is no obstacle to writing it again.
+        var id = first.GetProperty("id").GetString();
+        await AnswerAsync(acme.PutAsJsonAsync($"{Groups}/{id}", Body("Uno", "ext-1")));
+    }
+
+    [Fact]
+    public async Task OnlyTheOrganisationsPeople_CanBeInIt()
+    {
+        var acme = await DirectoryAsync();
+        Members("ada", "bob");
+        _factory.OrganizationMembershipStore.With(Acme, "sue", MembershipStatus.Suspended);
+        _factory.OrganizationMembershipStore.With(Labs, "stranger", MembershipStatus.Active);
+        var id = await MakeAsync(acme, "Reviewers", "ada", "sue");
+
+        Assert.Contains("'stranger'", await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Two", null, "bob", "stranger"))));
+        Assert.Contains("'stranger'", await RefusedAsync(acme.PutAsJsonAsync($"{Groups}/{id}", Body("Two", null, "bob", "stranger"))));
+        Assert.Equal(["ada", "sue"], await InAsync(id));
+
+        // A PATCH does the rest of what it was asked, and says who was left out.
+        var detail = await RefusedAsync(PatchAsync(acme, id, Rename("Two"), Add("bob", "stranger", "no/such#id")));
+        Assert.Contains("'stranger' (not a member of this organization)", detail);
+        Assert.Contains("'no/such#id'", detail);
+        Assert.DoesNotContain("bob", detail);
+        Assert.Equal(["ada", "sue", "bob"], await InAsync(id));
+        Assert.Equal("Two", (await StoredAsync(id))!.DisplayName);
+
+        // Nothing left of it is nothing done.
+        var before = JsonSerializer.Serialize(await StoredAsync(id));
+        _factory.AuditLog.Entries.Clear();
+        await RefusedAsync(PatchAsync(acme, id, Add("stranger")));
+        Assert.Equal(before, JsonSerializer.Serialize(await StoredAsync(id)));
+        Assert.Empty(Audited());
+    }
+
+    [Fact]
+    public async Task ManyMembersAtOnce_AreLookedUpTogether()
+    {
+        var acme = await DirectoryAsync();
+        var ids = Enumerable.Range(0, 50).Select(n => $"u{n:00}").ToArray();
+        Members(ids);
+
+        var id = await MakeAsync(acme, "Everybody", ids[..25]);
+        await AnswerAsync(PatchAsync(acme, id, Add(ids[25..])));
+        Assert.Equal(ids, await InAsync(id));
+
+        Assert.Contains("'stranger'", await RefusedAsync(PatchAsync(acme, id, Remove(ids[..20]), Add([.. ids[..5], "stranger"]))));
+        string[] left = [.. ids[20..], .. ids[..5]];
+        Assert.Equal(left, await InAsync(id));
+    }
+
+    [Theory]
+    [InlineData("""{"displayName":" "}""", 400, "invalidValue")]
+    [InlineData("""{"displayName":"x","externalId":"a\u0000b"}""", 400, "invalidValue")]
+    [InlineData("""{"displayName":"x","members":[{"value":"a"},{"value":"b"},{"value":"c"},{"value":"d"}]}""", 400, "invalidValue")]
+    [InlineData("""{"displayName":"x","members":"ada"}""", 400, "invalidSyntax")]
+    [InlineData("null", 400, "invalidSyntax")]
+    public async Task AGroupThatCannotBeKept_IsRefused(string body, int status, string scimType)
+    {
+        _factory.Configuration["Auth:MaxScimGroupMembers"] = "3";
+        var acme = await DirectoryAsync();
+        var id = await MakeAsync(acme, "Reviewers");
+
+        await RefusedAsync(acme.PostAsync(Groups, new StringContent(body, Encoding.UTF8, "application/scim+json")), (HttpStatusCode)status, scimType);
+        await RefusedAsync(acme.PutAsync($"{Groups}/{id}", new StringContent(body, Encoding.UTF8, "application/scim+json")), (HttpStatusCode)status, scimType);
+        Assert.Equal("Reviewers", (await StoredAsync(id))!.DisplayName);
+        Assert.Single((await _factory.ScimGroupStore.ListAsync(null, 1, 10)).Groups);
+    }
+
+    [Theory]
+    [InlineData("""{"op":"replace","path":"displayName","value":""}""", "invalidValue")]
+    [InlineData("""{"op":"replace","path":"displayName","value":7}""", "invalidValue")]
+    [InlineData("""{"op":"add","path":"members","value":["ada"]}""", "invalidValue")]
+    [InlineData("""{"op":"replace","path":"id","value":"x"}""", "mutability")]
+    [InlineData("""{"op":"remove"}""", "noTarget")]
+    [InlineData("""{"op":null,"path":"members"}""", "invalidPath")]
+    [InlineData("""{"op":"replace","path":"nickname","value":"x"}""", "invalidPath")]
+    [InlineData("""{"op":"add","path":"members","value":[{"value":"a"},{"value":"b"},{"value":"c"},{"value":"d"}]}""", "tooLarge")]
+    public async Task APatchThatCannotBeApplied_ChangesNothing(string operation, string scimType)
+    {
+        _factory.Configuration["Auth:MaxScimGroupMembers"] = "3";
+        var acme = await DirectoryAsync();
+        Members("ada");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        var before = JsonSerializer.Serialize(await StoredAsync(id));
+
+        await RefusedAsync(acme.PatchAsync($"{Groups}/{id}", new StringContent(
+            $$"""{"Operations":[{"op":"replace","path":"displayName","value":"Two"},{{operation}}]}""", Encoding.UTF8, "application/json")), scimType: scimType);
+
+        Assert.Equal(before, JsonSerializer.Serialize(await StoredAsync(id)));
+    }
+
+    [Fact]
+    public async Task AnOrganisationsGroups_AreCounted_AndRecordedUnderIt()
+    {
+        _factory.Configuration["Auth:MaxScimGroupsPerClient"] = "1";
+        var acme = await DirectoryAsync();
+        var labs = await DirectoryAsync(Labs);
+        Members("ada");
+        var id = await MakeAsync(acme, "Reviewers");
+        await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Two", null)), HttpStatusCode.Forbidden);
+        await MakeAsync(labs, "Reviewers");
+
+        _factory.AuditLog.Entries.Clear();
+        _factory.AuditLog.EntryRows.Clear();
+        await AnswerAsync(PatchAsync(acme, id, Add("ada")));
+        await AnswerAsync(acme.PutAsJsonAsync($"{Groups}/{id}", Body("Leads", null)));
+        await AnswerAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NoContent);
+
+        Assert.Equal(["scim.group_patched", "scim.group_replaced", "scim.group_deleted"], Audited());
+        Assert.All(_factory.AuditLog.EntryRows, row => Assert.Equal((Acme, "scim_group", id), (row.OrganizationId, row.EntityType, row.EntityId)));
+        Assert.Null(await StoredAsync(id));
+    }
+
+    [Fact]
+    public async Task TwoRequestsForOneGroup_BothCount()
+    {
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+
+        // Another request lands between this one's read and its write.
+        _groups.BeforeWrite = async () => await AnswerAsync(PatchAsync(acme, id, Add("bob"), Remove("ada")));
+        await AnswerAsync(PatchAsync(acme, id, Add("cyd")));
+        Assert.Equal(["bob", "cyd"], await InAsync(id));
+
+        // And a PATCH that finds the group deleted does not bring it back.
+        _groups.BeforeWrite = async () => await AnswerAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NoContent);
+        await AnswerAsync(PatchAsync(acme, id, Add("ada")), HttpStatusCode.NotFound);
+        Assert.Null(await StoredAsync(id));
+    }
+
+    // ----- the roles they give -----
+
+    [Fact]
+    public async Task ItsRoles_FollowTheGroup_AndEachChangeIsAnEvent()
+    {
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer"), ("Leads", "Lead")));
+        Members("ada", "bob");
+
+        // Set before the group is made, and matched whatever its case.
+        var id = await MakeAsync(acme, "reviewers", "ada");
+        Assert.Equal(["Reviewer"], await GivenAsync("ada"));
+        Assert.Empty(await GivenAsync("bob"));
+
+        await AnswerAsync(PatchAsync(acme, id, Add("bob"), Remove("ada")));
+        Assert.Empty(await GivenAsync("ada"));
+        Assert.Equal(["Reviewer"], await GivenAsync("bob"));
+
+        await AnswerAsync(PatchAsync(acme, id, Rename("Leads")));
+        Assert.Equal(["Lead"], await GivenAsync("bob"));
+
+        var second = await MakeAsync(acme, "Reviewers", "bob");
+        Assert.Equal(["Lead", "Reviewer"], await GivenAsync("bob"));
+
+        await AnswerAsync(PatchAsync(acme, id, Rename("Nothing in particular")));
+        Assert.Equal(["Reviewer"], await GivenAsync("bob"));
+
+        await AnswerAsync(acme.DeleteAsync($"{Groups}/{second}"), HttpStatusCode.NoContent);
+        Assert.Empty(await GivenAsync("bob"));
+
+        var told = await _events.ExpectTypesAsync(Acme, [.. Enumerable.Repeat(RolesChanged, 7)]);
+        Assert.Equal(2, told.Count(e => e.Membership!.UserId == "ada"));
+        Assert.Equal(["Member"], (await _factory.OrganizationMembershipStore.GetAsync(Acme, "bob"))!.Roles);
+    }
+
+    [Fact]
+    public async Task ItsRoles_FollowTheSettings()
+    {
+        var acme = await DirectoryAsync();
+        Members("ada");
+        await MakeAsync(acme, "Reviewers", "ada");
+        Assert.Empty(await GivenAsync("ada"));
+        await _factory.SeedTestDataAsync();
+        var admin = Bearer(await _factory.GetAdminTokenAsync(_factory.CreateClient()));
+
+        await AnswerAsync(admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}/scim", new { groupRoles = Gives(("REVIEWERS", "Reviewer")) }));
+        Assert.Equal(["Reviewer"], await GivenAsync("ada"));
+
+        // Shown beside the person's own, and not made theirs by being written back.
+        var shown = (await AnswerAsync(admin.GetAsync($"/api/v1/organizations/{Acme}/members"))).GetProperty("items")[0];
+        Assert.Equal("Member", Assert.Single(shown.GetProperty("roles").EnumerateArray()).GetString());
+        Assert.Equal("Reviewer", Assert.Single(shown.GetProperty("groupRoles").EnumerateArray()).GetString());
+        await AnswerAsync(admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}/members/ada", new { roles = shown.GetProperty("roles") }));
+        Assert.Equal(["Reviewer"], await GivenAsync("ada"));
+
+        await AnswerAsync(admin.DeleteAsync($"/api/v1/organizations/{Acme}/scim"), HttpStatusCode.NoContent);
+        Assert.Empty(await GivenAsync("ada"));
+        shown = (await AnswerAsync(admin.GetAsync($"/api/v1/organizations/{Acme}/members"))).GetProperty("items")[0];
+        Assert.False(shown.TryGetProperty("groupRoles", out _));
+        await _events.ExpectTypesAsync(Acme, "organization.updated", RolesChanged, "organization.updated", RolesChanged);
+    }
+
+    [Fact]
+    public async Task ARequestSentAgain_WorksOutTheRolesTheFirstDidNotGetTo()
+    {
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada", "bob");
+
+        // The group is kept, the roles are not reached, and the directory hears that it is not done.
+        _groups.FailNextList = true;
+        await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.ServiceUnavailable, null);
+        Assert.Empty(await GivenAsync("ada"));
+        await RefusedAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Conflict, "uniqueness");
+        Assert.Equal(["Reviewer"], await GivenAsync("ada"));
+
+        var id = (await _factory.ScimGroupStore.FindByExternalIdAsync($"organization:{Acme}", "ext-1"))!.Id;
+        foreach (var (change, roles) in new[] { (Add("bob"), new[] { "Reviewer" }), (Rename("Others"), []) })
+        {
+            _groups.FailNextList = true;
+            await RefusedAsync(PatchAsync(acme, id, change), HttpStatusCode.ServiceUnavailable, null);
+            Assert.NotEqual(roles, await GivenAsync("bob"));
+            await AnswerAsync(PatchAsync(acme, id, change));
+            Assert.Equal(roles, await GivenAsync("bob"));
+        }
+
+        await AnswerAsync(PatchAsync(acme, id, Rename("Reviewers")));
+        _groups.FailNextList = true;
+        await RefusedAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.ServiceUnavailable, null);
+        Assert.Equal(["Reviewer"], await GivenAsync("ada"));
+        await AnswerAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NotFound);
+        Assert.Empty(await GivenAsync("ada"));
+    }
+
+    [Theory]
+    [InlineData("scim")]
+    [InlineData("admin")]
+    [InlineData("account")]
+    public async Task SomebodyWhoLeavesTheOrganisation_LeavesItsGroups(string by)
+    {
+        App();
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        var labs = await DirectoryAsync(Labs);
+        await _factory.UserStore.CreateAsync(new AuthUser { Id = "ada", Email = "ada@acme.test", NormalizedEmail = "ADA@ACME.TEST", IsActive = true, CreatedAt = DateTimeOffset.UtcNow });
+        Members("ada", "bob");
+        _factory.OrganizationMembershipStore.With(Labs, "ada", MembershipStatus.Active);
+        var ours = await MakeAsync(acme, "Reviewers", "ada", "bob");
+        var theirs = await MakeAsync(labs, "Reviewers", "ada");
+        _apps.Calls.Clear();
+
+        if (by == "scim")
+        {
+            // Suspended first: their place is kept.
+            await AnswerAsync(acme.PatchAsJsonAsync("/scim/v2/Users/ada", new { Operations = new[] { new { op = "Replace", path = "active", value = false } } }));
+            Assert.Equal(["ada", "bob"], await InAsync(ours));
+            Assert.Equal(["Reviewer"], await GivenAsync("ada"));
+            await AnswerAsync(acme.DeleteAsync("/scim/v2/Users/ada"), HttpStatusCode.NoContent);
+        }
+        else
+        {
+            await _factory.SeedTestDataAsync();
+            var admin = Bearer(await _factory.GetAdminTokenAsync(_factory.CreateClient()));
+            var url = by == "admin" ? $"/api/v1/organizations/{Acme}/members/ada" : "/api/v1/profile/ada";
+            await AnswerAsync(admin.DeleteAsync(url), HttpStatusCode.NoContent);
+        }
+
+        Assert.Equal(["bob"], await InAsync(ours));
+        // Only a deleted account leaves every organisation at once.
+        Assert.Equal(by == "account" ? [] : ["ada"], await InAsync(theirs));
+        Assert.Null(await _factory.OrganizationMembershipStore.GetAsync(Acme, "ada"));
+        // The app hears of it by the organisation's own event, and not as a change to a group.
+        Assert.DoesNotContain(_apps.Calls, call => call.Phase.StartsWith("groups/", StringComparison.Ordinal));
+    }
+
+    // ----- the host's apps -----
+
+    [Fact]
+    public async Task EachChange_IsTriedAndConfirmed_WithTheAppsThatAskedForGroups()
+    {
+        App("seats");
+        App("other", receives: false);
+        App("board");
+        var acme = await DirectoryAsync();
+        Members("ada", "bob");
+
+        var made = await AnswerAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada", "ada")), HttpStatusCode.Created);
+        var id = made.GetProperty("id").GetString()!;
+        ExpectChange("upsert", id, "Reviewers", "ext-1", ["ada"], []);
+
+        // Somebody already in it is not asked about again, and one request is one question.
+        await AnswerAsync(PatchAsync(acme, id, Add("ada", "bob"), Remove("ada"), Rename("Leads"), new { op = "remove", path = "externalId" }));
+        ExpectChange("upsert", id, "Leads", null, ["bob"], ["ada"]);
+
+        // Nothing changed is nothing to ask.
+        await AnswerAsync(PatchAsync(acme, id, Add("bob"), Rename("Leads")));
+        await AnswerAsync(acme.PutAsJsonAsync($"{Groups}/{id}", Body("Leads", null, "bob")));
+        Assert.Empty(_apps.Calls);
+
+        await AnswerAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NoContent);
+        ExpectChange("delete", id, "Leads", null, [], ["bob"]);
+    }
+
+    private void ExpectChange(string change, string id, string name, string? externalId, string[] added, string[] removed)
+    {
+        Assert.Equal(
+            ["seats groups/try", "board groups/try", "seats groups/confirm", "board groups/confirm"],
+            _apps.Calls.Select(call => $"{call.App} {call.Phase}"));
+        Assert.All(_apps.Calls, call => Assert.Equal($"Bearer key-of-{call.App}", call.Authorization));
+
+        var body = _apps.Calls[0].Body;
+        Assert.All(_apps.Calls, call => Assert.Equal(body.GetRawText(), call.Body.GetRawText()));
+        Assert.NotEmpty(body.GetProperty("transactionId").GetString()!);
+        Assert.Equal(Acme, body.GetProperty("organizationId").GetString());
+        Assert.Equal(change, body.GetProperty("change").GetString());
+        var group = body.GetProperty("group");
+        Assert.Equal(id, group.GetProperty("id").GetString());
+        Assert.Equal(name, group.GetProperty("displayName").GetString());
+        Assert.Equal(externalId, group.TryGetProperty("externalId", out var external) ? external.GetString() : null);
+        Assert.Equal(added, Ids(body, "addMembers"));
+        Assert.Equal(removed, Ids(body, "removeMembers"));
+        _apps.Calls.Clear();
+    }
+
+    private static string[] Ids(JsonElement body, string name) => [.. body.GetProperty(name).EnumerateArray().Select(id => id.GetString()!)];
+
+    [Theory]
+    [InlineData("""{"approved":false,"reason":"No seats left"}""", "No seats left")]
+    [InlineData("""{"approved":false}""", "The group was refused.")]
+    public async Task AnAppThatSaysNo_IsAnswered400InItsWords_AndNothingIsChanged(string answer, string detail)
+    {
+        App("board");
+        App("seats");
+        App("last");
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada", "bob");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        await _events.WaitForCountAsync(Acme, 1);
+        var before = JsonSerializer.Serialize(await StoredAsync(id));
+        _factory.AuditLog.Entries.Clear();
+        _apps.On("seats", "groups/try", () => FakeApps.Json(answer));
+
+        foreach (var request in new Func<Task<HttpResponseMessage>>[]
+                 {
+                     () => acme.PostAsJsonAsync(Groups, Body("Two", null, "bob")),
+                     () => acme.PutAsJsonAsync($"{Groups}/{id}", Body("Two", null, "bob")),
+                     () => PatchAsync(acme, id, Add("bob")),
+                     () => acme.DeleteAsync($"{Groups}/{id}"),
+                 })
+        {
+            _apps.Calls.Clear();
+            Assert.Equal(detail, await RefusedAsync(request()));
+
+            // The one that had agreed hears that nothing came of it. The one that refused made no room.
+            Assert.Equal(["board groups/try", "seats groups/try", "board groups/cancel"], _apps.Calls.Select(call => $"{call.App} {call.Phase}"));
+            Assert.Equal(["transactionId", "organizationId"], _apps.Calls[2].Body.EnumerateObject().Select(property => property.Name));
+            Assert.Equal(_apps.Calls[0].Body.GetProperty("transactionId").GetString(), _apps.Calls[2].Body.GetProperty("transactionId").GetString());
+            Assert.Equal(before, JsonSerializer.Serialize(await StoredAsync(id)));
+        }
+
+        Assert.Single((await _factory.ScimGroupStore.ListAsync(null, 1, 10)).Groups);
+        Assert.Empty(Audited());
+        await _events.ExpectTypesAsync(Acme, RolesChanged);
+    }
+
+    [Fact]
+    public async Task MembersAnAppRefuses_AreNamed_AndAPatchAppliesTheOthers()
+    {
+        App("seats");
+        App("board");
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        _apps.Calls.Clear();
+        // About somebody it was not asked about there is nothing to refuse.
+        _apps.On("seats", "groups/try", () => FakeApps.Json(
+            """{"refusedMembers":[{"userId":"bob","reason":"No seat for this one"},{"userId":"ada","reason":"Changed our mind"},{"userId":"zed"},null]}"""));
+        _apps.On("board", "groups/try", () => FakeApps.Json("""{"approved":true,"refusedMembers":[{"userId":"bob","reason":"Nor here"}]}"""));
+
+        Assert.Equal(
+            "These members were refused: 'stranger' (not a member of this organization); 'bob' (No seat for this one)",
+            await RefusedAsync(PatchAsync(acme, id, Add("bob", "stranger", "cyd"))));
+
+        Assert.Equal(["ada", "cyd"], await InAsync(id));
+        Assert.Equal(["Reviewer"], await GivenAsync("cyd"));
+        Assert.Empty(await GivenAsync("bob"));
+        Assert.Equal(["bob", "cyd"], Ids(_apps.Calls[0].Body, "addMembers"));
+        Assert.Equal(["groups/try", "groups/try", "groups/confirm", "groups/confirm"], _apps.Calls.Select(call => call.Phase));
+        Assert.All(_apps.Calls[2..], call => Assert.Equal(["cyd"], Ids(call.Body, "addMembers")));
+
+        // Nothing is left of this one, and of a POST or a PUT nothing is done unless all of it is.
+        var before = JsonSerializer.Serialize(await StoredAsync(id));
+        foreach (var request in new Func<Task<HttpResponseMessage>>[]
+                 {
+                     () => PatchAsync(acme, id, Add("bob")),
+                     () => acme.PutAsJsonAsync($"{Groups}/{id}", Body("Two", null, "ada", "bob")),
+                     () => acme.PostAsJsonAsync(Groups, Body("Two", null, "ada", "bob")),
+                 })
+        {
+            _apps.Calls.Clear();
+            Assert.Contains("'bob' (No seat for this one)", await RefusedAsync(request()));
+            Assert.Equal(["groups/try", "groups/try", "groups/cancel", "groups/cancel"], _apps.Calls.Select(call => call.Phase));
+            Assert.Equal(before, JsonSerializer.Serialize(await StoredAsync(id)));
+        }
+        await _events.ExpectTypesAsync(Acme, RolesChanged, RolesChanged);
+    }
+
+    [Fact]
+    public async Task ARemovalAnAppRefuses_LeavesThePersonIn()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob");
+        var id = await MakeAsync(acme, "Reviewers", "ada", "bob");
+        _apps.On("seats", "groups/try", () => FakeApps.Json("""{"refusedMembers":[{"userId":"ada","reason":"The last one who can"}]}"""));
+
+        Assert.Contains("'ada' (The last one who can)", await RefusedAsync(PatchAsync(acme, id, Remove("ada", "bob"))));
+        Assert.Equal(["ada"], await InAsync(id));
+        Assert.Contains("'ada'", await RefusedAsync(acme.DeleteAsync($"{Groups}/{id}")));
+        Assert.Equal(["ada"], await InAsync(id));
+    }
+
+    public static TheoryData<string, string> Failures
+    {
+        get
+        {
+            var data = new TheoryData<string, string>();
+            foreach (var at in new[] { "try", "unreadable try", "confirm", "write", "written" })
+                foreach (var change in new[] { "post", "put", "patch", "delete" })
+                    data.Add(at, change);
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Failures))]
+    public async Task AFailure_IsA503_TheGroupIsAsItWas_AndTheSameRequestCanBeSentAgain(string at, string change)
+    {
+        App("board");
+        App("seats");
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer"), ("Leads", "Lead")));
+        Members("ada", "bob");
+        var id = (await AnswerAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Created)).GetProperty("id").GetString()!;
+        await _events.WaitForCountAsync(Acme, 1);
+        async Task<string> StateAsync() => JsonSerializer.Serialize(new
+        {
+            Groups = (await _factory.ScimGroupStore.ListAsync(null, 1, 10)).Groups
+                .Select(g => new { g.Id, g.DisplayName, g.ExternalId, g.OrganizationId, g.MemberUserIds }),
+            Members = await _factory.OrganizationMembershipStore.ListByOrganizationAsync(Acme),
+            Held = (await _factory.ScimGroupStore.FindByExternalIdAsync($"organization:{Acme}", "ext-1"))?.Id,
+        });
+        var before = await StateAsync();
+        _factory.AuditLog.Entries.Clear();
+        _apps.Calls.Clear();
+
+        Task<HttpResponseMessage> SendAsync() => change switch
+        {
+            "post" => acme.PostAsJsonAsync(Groups, Body("Leads", "ext-2", "ada", "bob")),
+            "put" => acme.PutAsJsonAsync($"{Groups}/{id}", Body("Leads", "ext-2", "bob")),
+            "patch" => PatchAsync(acme, id, Rename("Leads"), Add("bob"), Remove("ada")),
+            _ => acme.DeleteAsync($"{Groups}/{id}"),
+        };
+        switch (at)
+        {
+            case "try": _apps.On("seats", "groups/try", () => throw new HttpRequestException("unreachable")); break;
+            case "unreadable try": _apps.On("seats", "groups/try", () => FakeApps.Json("<html>")); break;
+            case "confirm": _apps.On("seats", "groups/confirm", () => new HttpResponseMessage(HttpStatusCode.InternalServerError)); break;
+            default: _groups.FailNextWrite = at == "write" ? Failure.BeforeStoring : Failure.AfterStoring; break;
+        }
+
+        await RefusedAsync(SendAsync(), HttpStatusCode.ServiceUnavailable, null);
+
+        Assert.Equal(before, await StateAsync());
+        Assert.Empty(Audited());
+        // Everyone who was asked, the one that failed too, and one that had already confirmed.
+        Assert.Equal(["board groups/cancel", "seats groups/cancel"], _apps.Calls.Select(call => $"{call.App} {call.Phase}").Where(call => call.EndsWith("cancel", StringComparison.Ordinal)));
+        await _events.ExpectTypesAsync(Acme, RolesChanged);
+
+        _apps.Answers.Clear();
+        _apps.Calls.Clear();
+        await AnswerAsync(SendAsync(), change switch { "post" => HttpStatusCode.Created, "delete" => HttpStatusCode.NoContent, _ => HttpStatusCode.OK });
+        Assert.Equal(["groups/try", "groups/try", "groups/confirm", "groups/confirm"], _apps.Calls.Select(call => call.Phase));
+        Assert.NotEqual(before, await StateAsync());
+    }
+
+    [Fact]
+    public async Task WhatAnotherRequestDid_StaysWhenAChangeIsTakenBack()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        var first = true;
+        _apps.OnAsync("seats", "groups/confirm", async () =>
+        {
+            if (!first)
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            first = false;
+            await AnswerAsync(PatchAsync(acme, id, Add("cyd")));
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        });
+
+        await RefusedAsync(PatchAsync(acme, id, Rename("Leads"), Add("bob"), Remove("ada")), HttpStatusCode.ServiceUnavailable, null);
+
+        var group = (await StoredAsync(id))!;
+        Assert.Equal("Reviewers", group.DisplayName);
+        Assert.Equal(["ada", "cyd"], group.MemberUserIds.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task AGroupThatChangedWhileTheAppsWereAsked_IsAskedAboutAgain()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        _apps.Calls.Clear();
+
+        // Putting bob in alone now also takes cyd out, which nobody agreed to.
+        var first = true;
+        _apps.OnAsync("seats", "groups/try", async () =>
+        {
+            if (first)
+            {
+                first = false;
+                await AnswerAsync(PatchAsync(acme, id, Add("cyd")));
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        await AnswerAsync(acme.PutAsJsonAsync($"{Groups}/{id}", Body("Reviewers", null, "bob")));
+
+        Assert.Equal(["bob"], await InAsync(id));
+        Assert.Equal(
+            ["groups/try", "groups/try", "groups/confirm", "groups/cancel", "groups/try", "groups/confirm"], _apps.Calls.Select(call => call.Phase));
+        Assert.Equal(["ada", "cyd"], Ids(_apps.Calls[^1].Body, "removeMembers"));
+
+        // Somebody who left the organisation meanwhile does not get in.
+        _apps.On("seats", "groups/try", () =>
+        {
+            _factory.OrganizationMembershipStore.DeleteAsync(Acme, "cyd").GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        Assert.Contains("'cyd'", await RefusedAsync(PatchAsync(acme, id, Add("cyd"))));
+        Assert.Equal(["bob"], await InAsync(id));
+        Assert.Equal("groups/cancel", _apps.Calls[^1].Phase);
+    }
+
+    // ----- doubles -----
+
+    private sealed class Registered(List<ProvisioningApp> apps) : IProvisioningAppProvider
+    {
+        public Task<IReadOnlyList<ProvisioningApp>> GetAppsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<ProvisioningApp>>([.. apps]);
+    }
+
+    /// <summary>The host's apps, told apart by their host name. One that has no answer of its own says an empty 200.</summary>
+    private sealed class FakeApps : HttpMessageHandler
+    {
+        public List<(string App, string Phase, JsonElement Body, string? Authorization)> Calls { get; } = [];
+
+        public Dictionary<(string App, string Phase), Func<Task<HttpResponseMessage>>> Answers { get; } = [];
+
+        public void On(string app, string phase, Func<HttpResponseMessage> answer) => OnAsync(app, phase, () => Task.FromResult(answer()));
+
+        public void OnAsync(string app, string phase, Func<Task<HttpResponseMessage>> answer) => Answers[(app, phase)] = answer;
+
+        public static HttpResponseMessage Json(string json) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var app = request.RequestUri!.Host.Split('.')[0];
+            var phase = request.RequestUri.AbsolutePath["/hooks/".Length..];
+            var body = request.Content is null ? default : JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct)).RootElement;
+            Calls.Add((app, phase, body, request.Headers.Authorization?.ToString()));
+            return Answers.TryGetValue((app, phase), out var answer) ? await answer() : new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
+    private enum Failure { None, BeforeStoring, AfterStoring }
+
+    /// <summary>The factory's own group store, whose next write can fail or have another request land before it.</summary>
+    private sealed class HookedGroupStore(IScimGroupStore inner) : IScimGroupStore
+    {
+        public Failure FailNextWrite { get; set; }
+
+        /// <summary>Fails the next read of every group there is, which only working the roles out does.</summary>
+        public bool FailNextList { get; set; }
+
+        /// <summary>Runs once, before the next write.</summary>
+        public Func<Task>? BeforeWrite { get; set; }
+
+        private async Task<T> WriteAsync<T>(Func<Task<T>> write)
+        {
+            var (before, failure) = (BeforeWrite, FailNextWrite);
+            (BeforeWrite, FailNextWrite) = (null, Failure.None);
+            if (before is not null)
+                await before();
+            if (failure == Failure.BeforeStoring)
+                throw new IOException("the store is down");
+            var written = await write();
+            return failure == Failure.None ? written : throw new IOException("the store is down");
+        }
+
+        private Task WriteAsync(Func<Task> write) => WriteAsync(async () => { await write(); return true; });
+
+        public Task<ScimGroup?> GetAsync(string groupId, CancellationToken ct = default) => inner.GetAsync(groupId, ct);
+
+        public Task<ScimGroup?> FindByExternalIdAsync(string organizationId, string externalId, CancellationToken ct = default) =>
+            inner.FindByExternalIdAsync(organizationId, externalId, ct);
+
+        public Task<(IReadOnlyList<ScimGroup> Groups, int TotalCount)> ListAsync(string? organizationId, int startIndex, int count, CancellationToken ct = default)
+        {
+            if (!FailNextList || count != int.MaxValue)
+                return inner.ListAsync(organizationId, startIndex, count, ct);
+            FailNextList = false;
+            throw new IOException("the store is down");
+        }
+
+        public Task<IReadOnlyList<ScimGroup>> GetGroupsByUserIdAsync(string userId, CancellationToken ct = default) => inner.GetGroupsByUserIdAsync(userId, ct);
+        public Task CreateAsync(ScimGroup group, CancellationToken ct = default) => WriteAsync(() => inner.CreateAsync(group, ct));
+        public Task UpdateAsync(ScimGroup group, CancellationToken ct = default) => WriteAsync(() => inner.UpdateAsync(group, ct));
+        public Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default) => WriteAsync(() => inner.TryUpdateAsync(group, ct));
+        public Task DeleteAsync(string groupId, CancellationToken ct = default) => WriteAsync(() => inner.DeleteAsync(groupId, ct));
+    }
+}

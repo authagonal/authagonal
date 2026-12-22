@@ -1,5 +1,3 @@
-using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Authagonal.Core.Models;
@@ -62,12 +60,6 @@ public sealed class TccProvisioningOrchestrator(
     OutboundAllowlist? allowlist = null,
     TimeProvider? timeProvider = null) : IProvisioningOrchestrator
 {
-    // Try can do real work (routing slips, org provisioning) so tolerate
-    // seconds of latency. Confirm and Cancel must be cheap — hold them to a
-    // fixed short budget so a slow downstream can't block the signup path.
-    private const int DefaultTryTimeoutSeconds = 60;
-    private const int ShortPhaseTimeoutSeconds = 10;
-
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     private IUserProvisionStore GetProvisionStore() =>
@@ -508,7 +500,7 @@ public sealed class TccProvisioningOrchestrator(
                 : null
         };
 
-        var timeout = TimeSpan.FromSeconds(app.TryTimeoutSeconds ?? DefaultTryTimeoutSeconds);
+        var timeout = TimeSpan.FromSeconds(app.TryTimeoutSeconds ?? ProvisioningCallbacks.DefaultTryTimeoutSeconds);
         var response = await PostAsync<TryResponse>(app, url, payload, timeout, readable: admission is not null, ct)
             ?? new TryResponse { Approved = true };
 
@@ -650,7 +642,7 @@ public sealed class TccProvisioningOrchestrator(
     {
         var url = app.CallbackUrl.TrimEnd('/') + "/confirm";
         await PostAsync(app, url, new TransactionRequest { TransactionId = transactionId },
-            TimeSpan.FromSeconds(ShortPhaseTimeoutSeconds), ct);
+            TimeSpan.FromSeconds(ProvisioningCallbacks.ShortPhaseTimeoutSeconds), ct);
     }
 
     /// <summary>
@@ -671,7 +663,7 @@ public sealed class TccProvisioningOrchestrator(
                 {
                     await PostAsync(apps[appId], url,
                         new TransactionRequest { TransactionId = transactionId },
-                        TimeSpan.FromSeconds(ShortPhaseTimeoutSeconds), CancellationToken.None);
+                        TimeSpan.FromSeconds(ProvisioningCallbacks.ShortPhaseTimeoutSeconds), CancellationToken.None);
                     break;
                 }
                 catch (Exception ex) when (attempt == 1)
@@ -752,26 +744,11 @@ public sealed class TccProvisioningOrchestrator(
     }
 
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Provisioning payloads are polymorphic external contracts")]
-    private async Task<HttpResponseMessage> SendPostAsync(
-        AppConfig app, string url, object payload, TimeSpan timeout, CancellationToken ct)
-    {
-        var client = httpClientFactory.CreateClient(ProvisioningCallbacks.ClientName);
-        using var request = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = new StringContent(
-                JsonSerializer.Serialize(payload, JsonOptions),
-                Encoding.UTF8,
-                "application/json")
-        };
-
-        if (!string.IsNullOrWhiteSpace(app.ApiKey))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", app.ApiKey);
-
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(timeout);
-        // As on the deprovision path: the guard travels with the send.
-        return await SafeOutboundHttp.SendAsync(client, request, logger, cts.Token, allowlist);
-    }
+    private Task<HttpResponseMessage> SendPostAsync(
+        AppConfig app, string url, object payload, TimeSpan timeout, CancellationToken ct) =>
+        ProvisioningCallbacks.PostAsync(
+            httpClientFactory.CreateClient(ProvisioningCallbacks.ClientName), url, app.ApiKey,
+            JsonSerializer.Serialize(payload, JsonOptions), timeout, logger, allowlist, ct);
 
     // ── DTOs ──────────────────────────────────────────────────────────
 

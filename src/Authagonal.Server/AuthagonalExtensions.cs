@@ -583,6 +583,10 @@ public static class AuthagonalExtensions
         services.TryAddScoped<OrganizationScimOperations>();
         // What an organisation-scoped SCIM credential writes: the members, and what of a request reaches an account.
         services.TryAddScoped<Services.Scim.OrganizationScimWriter>();
+        // And the organisation's groups: the write, the host's apps' say in it, and the roles the groups give.
+        services.TryAddScoped<Services.Scim.OrganizationScimGroupWriter>();
+        services.TryAddScoped<Services.Scim.OrganizationGroupCallbacks>();
+        services.TryAddScoped<OrganizationGroupRoles>();
         // Finding the rule that holds an email and judging a sign-in against it: every way in asks it, and the
         // anonymous /api/auth/sign-in-methods lookup answers from it. Scoped for the stores; it reads the
         // organisations through a per-process, per-tenant snapshot, a singleton the organisation operations

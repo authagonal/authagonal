@@ -46,5 +46,11 @@ internal static class ScimClaims
             : principal.FindFirst("client_id")?.Value;
 
     /// <summary>The key an organisation's own groups are owned under.</summary>
-    internal static string OwnerKeyOf(string organizationId) => "organization:" + organizationId;
+    internal static string OwnerKeyOf(string organizationId) => OrganizationKeyPrefix + organizationId;
+
+    /// <summary>Whether <paramref name="ownerKey"/> is an organisation's, and not a provisioning client's.</summary>
+    internal static bool IsOrganizationKey(string? ownerKey) =>
+        ownerKey?.StartsWith(OrganizationKeyPrefix, StringComparison.Ordinal) == true;
+
+    private const string OrganizationKeyPrefix = "organization:";
 }

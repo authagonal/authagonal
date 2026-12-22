@@ -347,7 +347,7 @@ internal static class OrganizationScimUserEndpoints
         }
     }
 
-    private static async Task<IResult> AnswerAsync(Func<Task<IResult>> answer)
+    internal static async Task<IResult> AnswerAsync(Func<Task<IResult>> answer)
     {
         try
         {
@@ -359,8 +359,7 @@ internal static class OrganizationScimUserEndpoints
         }
     }
 
-    private static async Task<OrganizationScimUserRequest> ReadAsync(
-        HttpContext http, Func<JsonElement, OrganizationScimUserRequest> read, CancellationToken ct)
+    internal static async Task<T> ReadAsync<T>(HttpContext http, Func<JsonElement, T> read, CancellationToken ct)
     {
         if (!http.Request.HasJsonContentType())
             throw new ScimRefusal(415, null, "The body must be JSON.");
@@ -398,7 +397,7 @@ internal static class OrganizationScimUserEndpoints
             ? projection
             : throw ScimRefusal.Invalid(error);
 
-    private static string Id(HttpContext http) => http.Request.RouteValues["id"] as string ?? "";
+    internal static string Id(HttpContext http) => http.Request.RouteValues["id"] as string ?? "";
 
     private static string? Query(HttpContext http, string name) => http.Request.Query[name].FirstOrDefault();
 

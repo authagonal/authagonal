@@ -63,6 +63,13 @@ public sealed class OrganizationMembership
         set => GroupRoles = value ?? [];
     }
 
+    /// <summary>
+    /// The roles that count: <see cref="Roles"/> and <see cref="GroupRoles"/> together, each once. Everything
+    /// that acts on a member's roles asks this; only what shows or sets the two halves apart reads them.
+    /// </summary>
+    public IReadOnlyList<string> EffectiveRoles() =>
+        GroupRoles.Count == 0 ? Roles : [.. Roles.Union(GroupRoles, StringComparer.Ordinal)];
+
     /// <summary>What this organisation's identity provider calls the member, or null when SCIM has never
     /// touched the membership.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

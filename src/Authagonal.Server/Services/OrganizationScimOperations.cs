@@ -18,7 +18,8 @@ namespace Authagonal.Server.Services;
 public sealed class OrganizationScimOperations(
     IOrganizationStore orgStore,
     IOptions<ScimOptions> scimOptions,
-    IAuditLogger audit)
+    IAuditLogger audit,
+    OrganizationGroupRoles? groupRoles = null)
 {
     /// <summary>The organisation's settings, or <c>scim_settings_not_found</c> when it has none.</summary>
     public async Task<OperationResult<OrganizationScimSettings>> GetSettingsAsync(string organizationId, CancellationToken ct)
@@ -106,11 +107,15 @@ public sealed class OrganizationScimOperations(
             $"externalTenants={string.Join(",", (tenants ?? []).Select(t => $"{t.Issuer}/{t.TenantId}"))} "
             + $"roleMap={stored.RoleMap?.Count ?? 0} defaultRole={stored.DefaultRole} groupRoles={stored.GroupRoles?.Count ?? 0}",
             OrganizationId: org.Id), ct);
+        await RefreshGroupRolesAsync(org.Id);
 
         return OperationResult<OrganizationScimSettings>.Ok(stored);
     }
 
-    /// <summary>Removes the organisation's settings. Idempotent: an organisation with none is left as it is.</summary>
+    /// <summary>
+    /// Removes the organisation's settings, and with them the roles its groups gave. Idempotent: an organisation
+    /// with none is left as it is.
+    /// </summary>
     public async Task<OperationResult<bool>> ClearSettingsAsync(string organizationId, string actor, CancellationToken ct)
     {
         var org = await orgStore.GetAsync(organizationId, ct);
@@ -118,16 +123,26 @@ public sealed class OrganizationScimOperations(
             return OperationResult<bool>.NotFound("organization_not_found");
 
         if (org.Scim is null)
+        {
+            // The request before this one may have cleared them and got no further.
+            await RefreshGroupRolesAsync(org.Id);
             return OperationResult<bool>.Ok(true);
+        }
 
         org.Scim = null;
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
 
         await audit.LogAsync(new AuditEntry(actor, "organization.scim_settings_cleared", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
+        await RefreshGroupRolesAsync(org.Id);
 
         return OperationResult<bool>.Ok(true);
     }
+
+    // The settings are saved whether or not the one who asked is still there, so the roles follow them all the same.
+    // A failure is the request's: sent again, it saves the same settings and carries on.
+    private Task RefreshGroupRolesAsync(string organizationId) =>
+        groupRoles?.RefreshAsync(organizationId, CancellationToken.None) ?? Task.CompletedTask;
 
     private static OperationResult<OrganizationScimSettings> Taken(string issuer, string tenantId) =>
         OperationResult<OrganizationScimSettings>.Conflict("scim_tenant_taken",

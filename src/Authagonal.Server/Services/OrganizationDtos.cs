@@ -149,8 +149,12 @@ public sealed class MembershipDto
     /// <summary>See <see cref="OrganizationMembership.Status"/> and <see cref="MembershipStatus"/>.</summary>
     public string Status { get; set; } = "";
 
-    /// <summary>See <see cref="OrganizationMembership.Roles"/>.</summary>
+    /// <summary>See <see cref="OrganizationMembership.Roles"/>: the roles this API sets, and no group's.</summary>
     public List<string> Roles { get; set; } = [];
+
+    /// <summary>See <see cref="OrganizationMembership.GroupRoles"/>. Left out when there are none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? GroupRoles { get; set; }
 
     /// <summary>See <see cref="OrganizationMembership.Scim"/>. Left out when SCIM has never touched the
     /// membership.</summary>
@@ -173,6 +177,7 @@ public sealed class MembershipDto
         Name = user is null ? null : $"{user.FirstName} {user.LastName}".Trim(),
         Status = membership.Status,
         Roles = membership.Roles,
+        GroupRoles = membership.GroupRoles.Count > 0 ? membership.GroupRoles : null,
         Scim = membership.Scim,
         CreatedAt = membership.CreatedAt,
         UpdatedAt = membership.UpdatedAt,
@@ -196,6 +201,11 @@ public sealed class UserOrganizationDto
 
     /// <summary>See <see cref="OrganizationMembership.Roles"/>: this user's roles within this organisation.</summary>
     public List<string> Roles { get; set; } = [];
+
+    /// <summary>See <see cref="OrganizationMembership.GroupRoles"/>: the roles this user's groups in this
+    /// organisation give beside them. Left out when there are none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? GroupRoles { get; set; }
 }
 
 /// <summary>Result of <see cref="OrganizationOperations.BackfillAsync"/>.</summary>

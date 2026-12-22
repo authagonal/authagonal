@@ -199,17 +199,8 @@ internal sealed class OrganizationScimWriter(
 
         var organizationId = write.Organization.Id;
         if (groups is not null)
-        {
-            var owner = ScimClaims.OwnerKeyOf(organizationId);
-            foreach (var group in await groups.GetGroupsByUserIdAsync(write.Account.Id, ct))
-            {
-                if (group.OrganizationId != owner || group.MemberUserIds.RemoveAll(id => id == write.Account.Id) == 0)
-                    continue;
-                group.UpdatedAt = DateTimeOffset.UtcNow;
-                await groups.UpdateAsync(group, ct);
-            }
-        }
-
+            await AccountArtefactPurge.RemoveFromGroupsAsync(
+                write.Account.Id, groups, ScimClaims.OwnerKeyOf(organizationId), ct);
         await memberships.DeleteAsync(organizationId, write.Account.Id, ct);
     }
 
