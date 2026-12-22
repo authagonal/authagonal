@@ -32,11 +32,26 @@ public sealed class SqlOwedCompensationStore(SqlTable table, EnvPartitioner part
         ["since"] = owed.OwedSince.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
     };
 
-    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
-        => table.PutAsync(RowFor(owed), ct);
+    public async Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+    {
+        var row = RowFor(owed);
+        await table.PutAsync(row, ct).ConfigureAwait(false);
+        await LogUpsertAsync(row, ct).ConfigureAwait(false);
+    }
+
+    // The change log carries the write, not just deletes, so a restore that applies the tombstones of its
+    // window cannot delete a debt recorded after one (last op wins per key).
+    private Task LogUpsertAsync(SqlRow row, CancellationToken ct)
+        => tombstones?.WriteUpsertAsync(TableName, row.Pk, row.Sk, ct) ?? Task.CompletedTask;
 
     public async Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
-        => await table.UpdateIfAttrsEqualAsync(RowFor(replacement), Identity(expected), ct).ConfigureAwait(false);
+    {
+        var row = RowFor(replacement);
+        if (!await table.UpdateIfAttrsEqualAsync(row, Identity(expected), ct).ConfigureAwait(false))
+            return false;
+        await LogUpsertAsync(row, ct).ConfigureAwait(false);
+        return true;
+    }
 
     public async Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
     {

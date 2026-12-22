@@ -77,6 +77,17 @@ public class ChangeLogBackupEquivalenceTests(AzuriteFixture azurite)
             new TableOrganizationMembershipStore(T("OrganizationMembers"), T("UserMemberships"), env, writer));
     }
 
+    private TableOwedCompensationStore NewOwedStore(string prefix, EnvPartitioner env)
+    {
+        TableClient T(string name)
+        {
+            var c = _svc.GetTableClient($"{prefix}{name}");
+            c.CreateIfNotExists();
+            return c;
+        }
+        return new TableOwedCompensationStore(T("OwedCompensations"), env, new TableChangeWriter(T("Tombstones")));
+    }
+
     private static AuthUser User(string id, string email, string first, string last) => new()
     {
         Id = id,
@@ -159,6 +170,11 @@ public class ChangeLogBackupEquivalenceTests(AzuriteFixture azurite)
         {
             OrganizationId = "org1", UserId = "u1", Status = MembershipStatus.Active, CreatedAt = DateTimeOffset.UtcNow,
         }); // OrganizationMembers, UserMemberships
+        await NewOwedStore(prefix, EnvPartitioner.Live).RecordAsync(new OwedCompensation
+        {
+            UserId = "u1", AppId = "app1", TransactionId = "txn-1", OwedSince = DateTimeOffset.UtcNow,
+            NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(1),
+        }); // OwedCompensations
 
         var scanDir = Path.Combine(Path.GetTempPath(), $"scan{Guid.NewGuid():N}");
         var logDir = Path.Combine(Path.GetTempPath(), $"log{Guid.NewGuid():N}");
@@ -242,6 +258,11 @@ public class ChangeLogBackupEquivalenceTests(AzuriteFixture azurite)
         {
             OrganizationId = "org1", UserId = "u1", Status = MembershipStatus.Active, CreatedAt = DateTimeOffset.UtcNow,
         }); // OrganizationMembers, UserMemberships
+        await NewOwedStore(prefix, env).RecordAsync(new OwedCompensation
+        {
+            UserId = "u1", AppId = "app1", TransactionId = "txn-1", OwedSince = DateTimeOffset.UtcNow,
+            NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(1),
+        }); // OwedCompensations
 
         var scanDir = Path.Combine(Path.GetTempPath(), $"scan{Guid.NewGuid():N}");
         var logDir = Path.Combine(Path.GetTempPath(), $"log{Guid.NewGuid():N}");

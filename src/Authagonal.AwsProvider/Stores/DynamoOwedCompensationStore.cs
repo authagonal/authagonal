@@ -30,11 +30,25 @@ public sealed class DynamoOwedCompensationStore(DynamoTable table, EnvPartitione
         ["since"] = owed.OwedSince.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
     };
 
-    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
-        => table.PutAsync(ItemFor(owed), ct);
+    public async Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+    {
+        await table.PutAsync(ItemFor(owed), ct).ConfigureAwait(false);
+        await LogUpsertAsync(owed, ct).ConfigureAwait(false);
+    }
 
-    public Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
-        => table.PutIfAttrsEqualAsync(ItemFor(replacement), Identity(expected), ct);
+    // The change log carries the write, not just deletes, so a restore that applies the tombstones of its
+    // window cannot delete a debt recorded after one (last op wins per key).
+    private Task LogUpsertAsync(OwedCompensation owed, CancellationToken ct)
+        => tombstones?.WriteUpsertAsync(TableName, partitioner.PK(OwedCompensation.Partition),
+            OwedCompensation.KeyFor(owed.UserId, owed.AppId), ct) ?? Task.CompletedTask;
+
+    public async Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
+    {
+        if (!await table.PutIfAttrsEqualAsync(ItemFor(replacement), Identity(expected), ct).ConfigureAwait(false))
+            return false;
+        await LogUpsertAsync(replacement, ct).ConfigureAwait(false);
+        return true;
+    }
 
     public async Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
     {

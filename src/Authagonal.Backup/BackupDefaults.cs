@@ -81,7 +81,7 @@ public static class BackupDefaults
     {
         "UserEmails", "UserFirstNames", "UserLastNames", "UserLogins", "UserExternalIds",
         "UserEmailDomains", "UserEmailLocalPrefixes", "UserOrganizations",
-        "ScimGroupRoleMappings", "ProvisioningApps",
+        "ScimGroupRoleMappings", "ProvisioningApps", "OwedCompensations",
         "Organizations", "OrganizationSlugs", "OrganizationMembers", "UserMemberships",
     };
 

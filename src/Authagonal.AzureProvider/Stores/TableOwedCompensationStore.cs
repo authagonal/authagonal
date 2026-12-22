@@ -16,7 +16,17 @@ public sealed class TableOwedCompensationStore(TableClient tableClient, EnvParti
     private const string TableName = "OwedCompensations";
 
     public async Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
-        => await tableClient.UpsertEntityAsync(EntityFor(owed), TableUpdateMode.Replace, ct).ConfigureAwait(false);
+    {
+        var entity = EntityFor(owed);
+        await tableClient.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct).ConfigureAwait(false);
+        await LogUpsertAsync(entity, ct).ConfigureAwait(false);
+    }
+
+    // The change log carries the write, not just deletes: a restore applies the tombstones of its window
+    // unconditionally, and only a later upsert row for the same key (last op wins) keeps a debt recorded
+    // after a clear of that key.
+    private Task LogUpsertAsync(TableEntity entity, CancellationToken ct)
+        => tombstoneWriter?.WriteUpsertAsync(TableName, entity.PartitionKey, entity.RowKey, ct) ?? Task.CompletedTask;
 
     private TableEntity EntityFor(OwedCompensation owed)
     {
@@ -54,7 +64,9 @@ public sealed class TableOwedCompensationStore(TableClient tableClient, EnvParti
         if (current is null) return false;
         try
         {
-            await tableClient.UpdateEntityAsync(EntityFor(replacement), current.ETag, TableUpdateMode.Replace, ct).ConfigureAwait(false);
+            var entity = EntityFor(replacement);
+            await tableClient.UpdateEntityAsync(entity, current.ETag, TableUpdateMode.Replace, ct).ConfigureAwait(false);
+            await LogUpsertAsync(entity, ct).ConfigureAwait(false);
             return true;
         }
         catch (RequestFailedException ex) when (ex.Status is 404 or 412)
@@ -106,9 +118,15 @@ public sealed class TableOwedCompensationStore(TableClient tableClient, EnvParti
     public async Task RemoveAsync(string userId, string appId, CancellationToken ct = default)
     {
         // Tombstone first, as TableUserProvisionStore does: a delete the change log never saw is resurrected
-        // by the next incremental restore.
+        // by the next incremental restore. Only a row that exists is tombstoned: the orchestrator clears the
+        // key before every confirm, and a tombstone for a debt that was never there would, in a restore, delete
+        // a debt recorded just after it.
         var pk = partitioner.PK(OwedCompensation.Partition);
         var rk = OwedCompensation.KeyFor(userId, appId);
+        var existing = await tableClient.GetEntityIfExistsAsync<TableEntity>(pk, rk, select: ["RowKey"], cancellationToken: ct)
+            .ConfigureAwait(false);
+        if (!existing.HasValue)
+            return;
         if (tombstoneWriter is not null)
             await tombstoneWriter.WriteAsync(TableName, pk, rk, ct).ConfigureAwait(false);
         try
