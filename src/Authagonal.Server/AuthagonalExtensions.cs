@@ -568,6 +568,12 @@ public static class AuthagonalExtensions
         services.TryAddScoped<OrganizationOperations>();
         // Reading, setting and clearing an organisation's sign-in rules, the same way.
         services.TryAddScoped<OrganizationSignInRulesOperations>();
+        // Finding the rule that holds an email and judging a sign-in against it: every way in asks it, and the
+        // anonymous /api/auth/sign-in-methods lookup answers from it. Scoped for the stores; it reads the
+        // organisations through a per-process, per-tenant snapshot, a singleton the organisation operations
+        // drop on each write.
+        services.TryAddSingleton<SignInRuleSnapshots>();
+        services.TryAddScoped<SignInRuleService>();
         // Inviting someone by email and resending the invite, the same way: scoped, TryAdd so a host may
         // substitute it. The link the email carries is built by IInviteLinkBuilder, whose default is the
         // issuer's own /accept-invite page; a host serving the accept page elsewhere registers its own.

@@ -18,7 +18,9 @@ public sealed class OrganizationSignInRulesOperations(
     IOrganizationStore orgStore,
     IOidcProviderStore oidcStore,
     ISamlProviderStore samlStore,
-    IAuditLogger audit)
+    IAuditLogger audit,
+    SignInRuleSnapshots? signInRuleSnapshots = null,
+    ITenantContext? tenantContext = null)
 {
     /// <summary>The organisation's rule, or <c>sign_in_rules_not_found</c> when it has none.</summary>
     public async Task<OperationResult<OrganizationSignInRules>> GetSignInRulesAsync(string organizationId, CancellationToken ct)
@@ -103,6 +105,8 @@ public sealed class OrganizationSignInRulesOperations(
         org.SignInRules = stored;
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        // This process's sign-ins see the new rule at once (D-2); see SignInRuleSnapshots.
+        signInRuleSnapshots?.Drop(tenantContext);
 
         await audit.LogAsync(new AuditEntry(actor, "organization.sign_in_rules_set", "organization", org.Id,
             $"methods={string.Join(",", methods)} tenantPins={tenantPins.Count} hostedDomainPins={hostedDomainPins.Count}",
@@ -124,6 +128,7 @@ public sealed class OrganizationSignInRulesOperations(
         org.SignInRules = null;
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        signInRuleSnapshots?.Drop(tenantContext);
 
         await audit.LogAsync(new AuditEntry(actor, "organization.sign_in_rules_cleared", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 

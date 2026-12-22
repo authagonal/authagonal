@@ -25,8 +25,20 @@ public sealed partial class OrganizationOperations(
     IUserStore userStore,
     IAuditLogger audit,
     ITxtResolver txtResolver,
-    ILogger<OrganizationOperations> logger)
+    ILogger<OrganizationOperations> logger,
+    SignInRuleSnapshots? signInRuleSnapshots = null,
+    ITenantContext? tenantContext = null)
 {
+    /// <summary>
+    /// Discards this tenant's snapshot of the organisations' sign-in rules on this process
+    /// (<see cref="SignInRuleSnapshots"/>), so a change to an organisation, its domains or its existence holds at
+    /// the next sign-in rather than when the snapshot ages out. Called after every write that can change which
+    /// rule holds an address; creating an organisation (here and in the backfill) writes one with no rule and no
+    /// verified domain, which changes none. A host that builds these operations without the snapshots (the
+    /// optional parameters) gets the snapshot's age instead.
+    /// </summary>
+    private void DropSignInRuleSnapshot() => signInRuleSnapshots?.Drop(tenantContext);
+
     /// <summary>Page size when the caller names none.</summary>
     public const int DefaultPageSize = 50;
 
@@ -169,6 +181,7 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
 
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
         await audit.LogAsync(new AuditEntry(actor, "organization.updated", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDto>.Ok(OrganizationDto.From(org));
@@ -189,6 +202,7 @@ public sealed partial class OrganizationOperations(
             await membershipStore.DeleteAsync(id, membership.UserId, ct);
 
         await orgStore.DeleteAsync(id, ct);
+        DropSignInRuleSnapshot();
         await audit.LogAsync(new AuditEntry(actor, "organization.deleted", "organization", id, org.Slug, OrganizationId: id), ct);
 
         return OperationResult<bool>.Ok(true);
@@ -386,6 +400,7 @@ public sealed partial class OrganizationOperations(
                 existing.VerifiedAt = DateTimeOffset.UtcNow;
                 org.UpdatedAt = DateTimeOffset.UtcNow;
                 await orgStore.UpsertAsync(org, ct);
+                DropSignInRuleSnapshot();
 
                 await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id,
                     $"domain={normalized} verified=true proof=none", OrganizationId: org.Id), ct);
@@ -406,6 +421,7 @@ public sealed partial class OrganizationOperations(
         org.Domains.Add(claim);
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
 
         await audit.LogAsync(new AuditEntry(actor, "organization.domain_added", "organization", org.Id,
             verified ? $"domain={normalized} verified=true proof=none" : $"domain={normalized}", OrganizationId: org.Id), ct);
@@ -455,6 +471,7 @@ public sealed partial class OrganizationOperations(
         claim.VerifiedAt ??= DateTimeOffset.UtcNow;
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
 
         await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
 
@@ -476,6 +493,7 @@ public sealed partial class OrganizationOperations(
 
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
 
         await audit.LogAsync(new AuditEntry(actor, "organization.domain_removed", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
 

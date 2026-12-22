@@ -19,4 +19,12 @@ public sealed class CacheOptions
     /// request — which re-opens the anonymous amplification the cache exists to close.
     /// </summary>
     public int HealthCheckCacheSeconds { get; set; } = 5;
+
+    /// <summary>
+    /// How long this process uses its snapshot of the organisations' sign-in rules and verified domains before
+    /// it lists the organisations again (<see cref="SignInRuleSnapshots"/>). This process's own organisation
+    /// writes drop the snapshot at once; another process's show within this many seconds. Set to 0 to list the
+    /// organisations on every sign-in.
+    /// </summary>
+    public int SignInRulesCacheSeconds { get; set; } = 30;
 }

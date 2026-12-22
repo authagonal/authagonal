@@ -53,6 +53,9 @@ public static class AuthEndpoints
         group.MapDelete("/sessions/{sessionId}", RevokeSessionAsync).RequireAuthorization().DisableAntiforgery().RequireOwnOrigin();
         group.MapPost("/sessions/revoke-others", RevokeOtherSessionsAsync).RequireAuthorization().DisableAntiforgery().RequireOwnOrigin();
         group.MapGet("/sso-check", SsoCheckAsync).AllowAnonymous();
+        // Which methods an organisation's sign-in rule allows an address; anonymous like sso-check, and like it
+        // read from the address's domain alone.
+        group.MapGet("/sign-in-methods", SignInMethodsEndpoint.GetAsync).AllowAnonymous();
         group.MapGet("/providers", GetProvidersAsync).AllowAnonymous();
         group.MapGet("/password-policy", GetPasswordPolicy).AllowAnonymous();
 

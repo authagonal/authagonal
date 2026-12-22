@@ -1,0 +1,180 @@
+using System.Collections.Concurrent;
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
+using Microsoft.Extensions.Options;
+
+namespace Authagonal.Server.Services;
+
+/// <summary>
+/// This process's in-memory copies of which verified domains carry an organisation's
+/// <see cref="OrganizationSignInRules"/>, one per tenant and env, each built from
+/// <see cref="IOrganizationStore.ListAsync"/>. Read by <see cref="SignInRuleService"/>; a singleton.
+/// </summary>
+/// <remarks>
+/// No store indexes organisations by domain, so finding the rule that holds an email from the store would
+/// list every organisation on every sign-in. A snapshot is built instead, on demand, and used until it is
+/// older than <see cref="CacheOptions.SignInRulesCacheSeconds"/> (30 seconds by default) or until this
+/// process writes an organisation and calls <see cref="Drop"/>, whichever comes first. Another process's
+/// write is seen once this process's snapshot ages out.
+/// <para>
+/// Keyed by tenant and env, as <see cref="DynamicCorsPolicyProvider"/>'s cache is, because one process may
+/// serve many tenants whose stores are resolved per request: a snapshot of one tenant's organisations must
+/// never answer for another's.
+/// </para>
+/// <para>
+/// A rebuild that fails throws to the caller and installs nothing: the sign-in that needed it fails rather
+/// than being judged against no rule, which would let a restricted method through.
+/// </para>
+/// </remarks>
+public sealed class SignInRuleSnapshots
+{
+    private readonly ConcurrentDictionary<string, Slot> _slots = new(StringComparer.Ordinal);
+    private readonly IOptions<CacheOptions> _options;
+    private readonly TimeProvider _time;
+
+    /// <param name="options">Where <see cref="CacheOptions.SignInRulesCacheSeconds"/> is read, on every use.</param>
+    /// <param name="time">The clock a snapshot's age is measured by; the system clock when null.</param>
+    public SignInRuleSnapshots(IOptions<CacheOptions> options, TimeProvider? time = null)
+    {
+        _options = options;
+        _time = time ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// The current snapshot for <paramref name="tenant"/>, built from <paramref name="organizations"/> when
+    /// there is none or it has aged out. Concurrent callers for one tenant share one rebuild.
+    /// </summary>
+    internal async ValueTask<SignInRuleSnapshot> GetAsync(
+        IOrganizationStore organizations, ITenantContext? tenant, CancellationToken ct)
+    {
+        var slot = _slots.GetOrAdd(KeyFor(tenant), static _ => new Slot());
+        var maxAge = TimeSpan.FromSeconds(Math.Max(0, _options.Value.SignInRulesCacheSeconds));
+
+        if (Fresh(slot.Current, maxAge) is { } current)
+            return current;
+
+        await slot.Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // Another caller may have rebuilt it while this one waited.
+            if (Fresh(slot.Current, maxAge) is { } rebuilt)
+                return rebuilt;
+
+            var version = Volatile.Read(ref slot.Version);
+            var builtAt = _time.GetUtcNow();
+            var snapshot = SignInRuleSnapshot.From(await organizations.ListAsync(ct).ConfigureAwait(false));
+
+            // A Drop while the store was being read means the listing may predate the write that caused it:
+            // this caller uses what it read, but it is not kept for the next one.
+            lock (slot)
+            {
+                if (slot.Version == version)
+                    slot.Current = new Built(snapshot, builtAt);
+            }
+
+            return snapshot;
+        }
+        finally
+        {
+            slot.Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Discards <paramref name="tenant"/>'s snapshot on this process, so the next sign-in reads the store
+    /// again. Call after any write to an organisation: its rule, its domains, or the organisation itself.
+    /// A null tenant discards every tenant's snapshot.
+    /// </summary>
+    public void Drop(ITenantContext? tenant)
+    {
+        if (tenant is null)
+        {
+            foreach (var slot in _slots.Values) Discard(slot);
+            return;
+        }
+
+        if (_slots.TryGetValue(KeyFor(tenant), out var found))
+            Discard(found);
+    }
+
+    private static void Discard(Slot slot)
+    {
+        lock (slot)
+        {
+            slot.Version++;
+            slot.Current = null;
+        }
+    }
+
+    private SignInRuleSnapshot? Fresh(Built? built, TimeSpan maxAge) =>
+        built is not null && _time.GetUtcNow() - built.At < maxAge ? built.Snapshot : null;
+
+    private static string KeyFor(ITenantContext? tenant) => $"{tenant?.TenantId ?? "default"}|{tenant?.Env ?? ""}";
+
+    private sealed record Built(SignInRuleSnapshot Snapshot, DateTimeOffset At);
+
+    private sealed class Slot
+    {
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        public int Version;
+        public volatile Built? Current;
+    }
+}
+
+/// <summary>
+/// One immutable copy of every verified domain of every organisation that has a rule, and that rule.
+/// </summary>
+internal sealed class SignInRuleSnapshot
+{
+    public static SignInRuleSnapshot Empty { get; } = new(new Dictionary<string, SignInRuleMatch>(StringComparer.Ordinal));
+
+    private readonly Dictionary<string, SignInRuleMatch> _byDomain;
+
+    private SignInRuleSnapshot(Dictionary<string, SignInRuleMatch> byDomain) => _byDomain = byDomain;
+
+    /// <summary>True when no organisation has a rule on a verified domain: every sign-in is allowed.</summary>
+    public bool IsEmpty => _byDomain.Count == 0;
+
+    /// <summary>
+    /// The snapshot of <paramref name="organizations"/>: each organisation with a rule contributes its verified
+    /// domains; an organisation with no rule, and a domain not verified, contribute nothing. Whether the
+    /// organisation is enabled does not matter. Two organisations cannot hold one domain (the stores refuse
+    /// it); should a store hold such a pair anyway, the organisation with the ordinally lower id keeps it.
+    /// </summary>
+    public static SignInRuleSnapshot From(IEnumerable<Organization> organizations)
+    {
+        var byDomain = new Dictionary<string, SignInRuleMatch>(StringComparer.Ordinal);
+        foreach (var organization in organizations.OrderBy(o => o.Id, StringComparer.Ordinal))
+        {
+            if (organization.SignInRules is not { } rule)
+                continue;
+
+            var verified = organization.Domains
+                .Where(d => d.VerifiedAt is not null)
+                .Select(d => OrganizationDomain.Normalize(d.Domain))
+                .Where(d => d.Length > 0)
+                .ToHashSet(StringComparer.Ordinal);
+            if (verified.Count == 0)
+                continue;
+
+            var match = SignInRuleMatch.From(organization.Id, rule, verified);
+            foreach (var domain in verified)
+                byDomain.TryAdd(domain, match);
+        }
+
+        return byDomain.Count == 0 ? Empty : new SignInRuleSnapshot(byDomain);
+    }
+
+    /// <summary>
+    /// The rule of the longest verified domain that is <paramref name="domain"/> or one of its parents, walking
+    /// up its labels (<c>eng.acme.com</c>, then <c>acme.com</c>, then <c>com</c>), or null.
+    /// </summary>
+    public SignInRuleMatch? Find(string domain)
+    {
+        foreach (var candidate in SignInRuleService.DomainAndParents(domain))
+            if (_byDomain.TryGetValue(candidate, out var match))
+                return match;
+        return null;
+    }
+}
