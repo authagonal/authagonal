@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Azure;
 using Azure.Data.Tables;
@@ -34,6 +36,65 @@ public sealed class ScimGroupEntity : ITableEntity
         CreatedAt = group.CreatedAt,
         UpdatedAt = group.UpdatedAt,
     };
+
+    /// <summary>
+    /// Characters of the member ids' JSON per string property. A property holds at most 64 KiB, 32K UTF-16
+    /// characters, and a few thousand ids are more. The JSON is ASCII, so a split never cuts a surrogate pair.
+    /// </summary>
+    private const int ChunkChars = 30_000;
+
+    private const string MembersProperty = nameof(MemberUserIdsJson);
+    private const string MemberPartsProperty = "MemberUserIdsJsonParts";
+
+    /// <summary>
+    /// The row as it is written: the member ids in <c>MemberUserIdsJson</c> and, past what one property holds,
+    /// <c>MemberUserIdsJson1</c> and on.
+    /// </summary>
+    public TableEntity ToTableEntity()
+    {
+        var entity = new TableEntity(PartitionKey, RowKey)
+        {
+            [nameof(DisplayName)] = DisplayName,
+            [nameof(ExternalId)] = ExternalId,
+            [nameof(OrganizationId)] = OrganizationId,
+            [nameof(CreatedAt)] = CreatedAt,
+            [nameof(UpdatedAt)] = UpdatedAt,
+        };
+        var json = MemberUserIdsJson ?? string.Empty;
+        var parts = Math.Max(1, (json.Length + ChunkChars - 1) / ChunkChars);
+        for (var i = 0; i < parts; i++)
+        {
+            var start = i * ChunkChars;
+            entity[PartName(i)] = json.Substring(start, Math.Min(ChunkChars, json.Length - start));
+        }
+        entity[MemberPartsProperty] = parts;
+        return entity;
+    }
+
+    /// <summary>Reads a row, one written with all its member ids in one property too.</summary>
+    public static ScimGroupEntity FromTableEntity(TableEntity row)
+    {
+        var members = new StringBuilder();
+        var parts = row.GetInt32(MemberPartsProperty) ?? 1;
+        for (var i = 0; i < parts; i++)
+            members.Append(row.GetString(PartName(i)));
+
+        return new()
+        {
+            PartitionKey = row.PartitionKey,
+            RowKey = row.RowKey,
+            Timestamp = row.Timestamp,
+            ETag = row.ETag,
+            DisplayName = row.GetString(nameof(DisplayName)),
+            ExternalId = row.GetString(nameof(ExternalId)),
+            OrganizationId = row.GetString(nameof(OrganizationId)),
+            MemberUserIdsJson = members.ToString(),
+            CreatedAt = row.GetDateTimeOffset(nameof(CreatedAt)) ?? default,
+            UpdatedAt = row.GetDateTimeOffset(nameof(UpdatedAt)),
+        };
+    }
+
+    private static string PartName(int i) => i == 0 ? MembersProperty : MembersProperty + i.ToString(CultureInfo.InvariantCulture);
 
     /// <remarks>
     /// Takes the partitioner because <c>PartitionKey</c> carries the <c>{env}|</c> prefix outside the live

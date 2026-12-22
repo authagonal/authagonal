@@ -17,9 +17,9 @@ public sealed class TableScimGroupStore(
     {
         try
         {
-            var response = await scimGroupsTable.GetEntityAsync<ScimGroupEntity>(
+            var response = await scimGroupsTable.GetEntityAsync<TableEntity>(
                 partitioner.PK(groupId), ScimGroupEntity.GroupRowKey, cancellationToken: ct);
-            return response.Value.ToModel(partitioner);
+            return ScimGroupEntity.FromTableEntity(response.Value).ToModel(partitioner);
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
@@ -46,9 +46,9 @@ public sealed class TableScimGroupStore(
         var groups = new List<ScimGroup>();
         var range = partitioner.RangeForEnv();
         var query = range is null
-            ? scimGroupsTable.QueryAsync<ScimGroupEntity>(
+            ? scimGroupsTable.QueryAsync<TableEntity>(
                 e => e.RowKey == ScimGroupEntity.GroupRowKey, cancellationToken: ct)
-            : scimGroupsTable.QueryAsync<ScimGroupEntity>(
+            : scimGroupsTable.QueryAsync<TableEntity>(
                 e => e.PartitionKey.CompareTo(range.Value.Low) >= 0
                      && e.PartitionKey.CompareTo(range.Value.High) < 0
                      && e.RowKey == ScimGroupEntity.GroupRowKey,
@@ -56,7 +56,7 @@ public sealed class TableScimGroupStore(
 
         await foreach (var entity in query)
         {
-            var group = entity.ToModel(partitioner);
+            var group = ScimGroupEntity.FromTableEntity(entity).ToModel(partitioner);
             if (group.MemberUserIds.Contains(userId))
             {
                 groups.Add(group);
@@ -72,9 +72,9 @@ public sealed class TableScimGroupStore(
         var allGroups = new List<ScimGroup>();
         var range = partitioner.RangeForEnv();
         var query = range is null
-            ? scimGroupsTable.QueryAsync<ScimGroupEntity>(
+            ? scimGroupsTable.QueryAsync<TableEntity>(
                 e => e.RowKey == ScimGroupEntity.GroupRowKey, cancellationToken: ct)
-            : scimGroupsTable.QueryAsync<ScimGroupEntity>(
+            : scimGroupsTable.QueryAsync<TableEntity>(
                 e => e.PartitionKey.CompareTo(range.Value.Low) >= 0
                      && e.PartitionKey.CompareTo(range.Value.High) < 0
                      && e.RowKey == ScimGroupEntity.GroupRowKey,
@@ -82,7 +82,7 @@ public sealed class TableScimGroupStore(
 
         await foreach (var entity in query)
         {
-            var group = entity.ToModel(partitioner);
+            var group = ScimGroupEntity.FromTableEntity(entity).ToModel(partitioner);
             if (organizationId is null || string.Equals(group.OrganizationId, organizationId, StringComparison.Ordinal))
             {
                 allGroups.Add(group);
@@ -103,7 +103,7 @@ public sealed class TableScimGroupStore(
     {
         var entity = ScimGroupEntity.FromModel(group);
         entity.PartitionKey = partitioner.PK(entity.PartitionKey);
-        await scimGroupsTable.AddEntityAsync(entity, ct);
+        await scimGroupsTable.AddEntityAsync(entity.ToTableEntity(), ct);
 
         if (!string.IsNullOrEmpty(group.ExternalId) && !string.IsNullOrEmpty(group.OrganizationId))
         {
@@ -122,7 +122,7 @@ public sealed class TableScimGroupStore(
             return;
         }
 
-        await scimGroupsTable.UpsertEntityAsync(ToEntity(group), TableUpdateMode.Replace, ct);
+        await scimGroupsTable.UpsertEntityAsync(ToEntity(group).ToTableEntity(), TableUpdateMode.Replace, ct);
         await ReindexAsync(existing, group, ct);
     }
 
@@ -133,7 +133,7 @@ public sealed class TableScimGroupStore(
 
         try
         {
-            var response = await scimGroupsTable.UpdateEntityAsync(ToEntity(group), existing.ETag, TableUpdateMode.Replace, ct);
+            var response = await scimGroupsTable.UpdateEntityAsync(ToEntity(group).ToTableEntity(), existing.ETag, TableUpdateMode.Replace, ct);
             group.ConcurrencyToken = response.Headers.ETag?.ToString();
         }
         catch (RequestFailedException ex) when (ex.Status is 404 or 412)
@@ -147,9 +147,9 @@ public sealed class TableScimGroupStore(
 
     private async Task<ScimGroupEntity?> FindEntityAsync(string groupId, CancellationToken ct)
     {
-        var found = await scimGroupsTable.GetEntityIfExistsAsync<ScimGroupEntity>(
+        var found = await scimGroupsTable.GetEntityIfExistsAsync<TableEntity>(
             partitioner.PK(groupId), ScimGroupEntity.GroupRowKey, cancellationToken: ct);
-        return found.HasValue ? found.Value : null;
+        return found.HasValue ? ScimGroupEntity.FromTableEntity(found.Value!) : null;
     }
 
     private ScimGroupEntity ToEntity(ScimGroup group)
@@ -192,10 +192,10 @@ public sealed class TableScimGroupStore(
         var groupPk = partitioner.PK(groupId);
         try
         {
-            var existing = await scimGroupsTable.GetEntityAsync<ScimGroupEntity>(
+            var existing = await scimGroupsTable.GetEntityAsync<TableEntity>(
                 groupPk, ScimGroupEntity.GroupRowKey, cancellationToken: ct);
 
-            var group = existing.Value.ToModel(partitioner);
+            var group = ScimGroupEntity.FromTableEntity(existing.Value).ToModel(partitioner);
 
             // Tombstone-first (F24e): record both deletes before removing anything.
             if (tombstoneWriter is not null)

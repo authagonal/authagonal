@@ -398,6 +398,56 @@ public sealed class OrganizationScimAzureStoreTests(AzuriteFixture azurite)
     }
 
     [Fact]
+    public async Task AGroupOfSeveralThousandMembers_IsKept()
+    {
+        var p = Prefix();
+        var store = new TableScimGroupStore(await T($"{p}Groups"), await T($"{p}GroupIds"), EnvPartitioner.Live);
+        var members = Enumerable.Range(0, 5000).Select(_ => Guid.NewGuid().ToString("N")).ToList();
+        var group = new ScimGroup
+        {
+            Id = "big", OrganizationId = "organization:acme", DisplayName = "Everyone", ExternalId = "ext-big",
+            MemberUserIds = [.. members], CreatedAt = DateTimeOffset.UtcNow,
+        };
+
+        await store.CreateAsync(group);
+        var kept = (await store.GetAsync("big"))!;
+        Assert.Equal(members, kept.MemberUserIds);
+        Assert.Equal(members, Assert.Single((await store.ListAsync("organization:acme", 1, 10)).Groups).MemberUserIds);
+        Assert.Equal("big", Assert.Single(await store.GetGroupsByUserIdAsync(members[^1])).Id);
+
+        kept.MemberUserIds.Add("one-more");
+        Assert.True(await store.TryUpdateAsync(kept));
+        Assert.Equal([.. members, "one-more"], (await store.FindByExternalIdAsync("organization:acme", "ext-big"))!.MemberUserIds);
+
+        // Fewer again leaves nothing of the longer list behind.
+        kept.MemberUserIds = ["ada"];
+        await store.UpdateAsync(kept);
+        Assert.Equal(["ada"], (await store.GetAsync("big"))!.MemberUserIds);
+    }
+
+    [Fact]
+    public async Task AGroupWrittenWithItsMembersInOneProperty_IsStillRead()
+    {
+        var p = Prefix();
+        var groups = await T($"{p}Groups");
+        await groups.AddEntityAsync(new TableEntity("old", "group")
+        {
+            ["DisplayName"] = "Reviewers",
+            ["OrganizationId"] = "organization:acme",
+            ["MemberUserIdsJson"] = """["ada","bob"]""",
+            ["CreatedAt"] = DateTimeOffset.UtcNow,
+        });
+        var store = new TableScimGroupStore(groups, await T($"{p}GroupIds"), EnvPartitioner.Live);
+
+        var group = (await store.GetAsync("old"))!;
+        Assert.Equal(["ada", "bob"], group.MemberUserIds);
+        Assert.Null(group.UpdatedAt);
+        group.MemberUserIds.Add("cyd");
+        Assert.True(await store.TryUpdateAsync(group));
+        Assert.Equal(["ada", "bob", "cyd"], (await store.GetAsync("old"))!.MemberUserIds);
+    }
+
+    [Fact]
     public async Task ReceiveGroups_RoundTrips() => await ScimStoreScenarios.AppReceiveGroups(
         new TableProvisioningAppStore(await T($"{Prefix()}Apps"), EnvPartitioner.Live));
 }
