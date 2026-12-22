@@ -40,7 +40,8 @@ test('SR-1: an email under no rule shows today\'s sign-in, the password form and
   await expect(page.getByText(NOTICE)).toHaveCount(0);
 
   // The connection stays one step away, as before: the switch under the password form brings its button back.
-  await page.getByRole('button', { name: `Or sign in with ${conn.name}`, exact: false }).click();
+  // (The switch names every connection the tenant lists, the loop's seeded ones too, so it is matched by its start.)
+  await page.getByRole('button', { name: /^Or sign in with / }).click();
   await expect(connectionButton(page, conn.name)).toBeVisible();
 });
 

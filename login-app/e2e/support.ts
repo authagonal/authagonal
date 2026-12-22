@@ -22,7 +22,13 @@ export const PREFIX = process.env.QA_USER_PREFIX || 'authagonal-org-to-library-0
 
 // ---- admin API ---------------------------------------------------------------------------------
 
+// One token serves every admin call until it is near its end: the server limits token requests per client,
+// and a flow that makes an organisation, a domain, a rule and a connection and then removes them all makes
+// many more calls than the invite flows do.
+let cachedToken: { value: string; expiresAt: number } | undefined;
+
 async function adminToken(): Promise<string> {
+  if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.value;
   const r = await fetch(`${BASE}/connect/token`, {
     method: 'POST',
     headers: {
@@ -31,8 +37,10 @@ async function adminToken(): Promise<string> {
     },
     body: new URLSearchParams({ grant_type: 'client_credentials', scope: CRED.scope }),
   });
-  const j = (await r.json()) as { access_token?: string };
+  const j = (await r.json()) as { access_token?: string; expires_in?: number };
   if (!j.access_token) throw new Error(`admin token: ${r.status} ${JSON.stringify(j)}`);
+  // Renewed a minute before it ends; a token answered without a lifetime is not kept.
+  cachedToken = j.expires_in ? { value: j.access_token, expiresAt: Date.now() + (j.expires_in - 60) * 1000 } : undefined;
   return j.access_token;
 }
 
