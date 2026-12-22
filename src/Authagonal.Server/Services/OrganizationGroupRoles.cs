@@ -43,12 +43,14 @@ public sealed class OrganizationGroupRoles(
 
     /// <summary>
     /// The same for one member, after their membership was saved back from an earlier read: a group may have given
-    /// them a role or taken one since, and what was saved does not know it. An organisation that maps no group is
-    /// read once and nothing more.
+    /// them a role or taken one since, and what was saved does not know it. Where the organisation maps no group,
+    /// the member holds none from groups, and a row saved with some is emptied: the mapping may have been taken
+    /// away since it was read. No groups are read then, only the organisation and the membership.
     /// </summary>
     /// <returns>
-    /// The group roles the member holds, as just worked out; or null where the organisation maps no group, or there
-    /// is no store of groups, so that nothing was looked at and the row's own stand.
+    /// The group roles the member holds, as just worked out, and none where the organisation maps no group; or null
+    /// where there is no such organisation or no store of groups, so that nothing was looked at and the row's own
+    /// stand.
     /// </returns>
     /// <exception cref="InvalidOperationException">The organisation's groups kept changing while this read them.</exception>
     public async Task<IReadOnlyList<string>?> RefreshMemberAsync(
@@ -60,7 +62,7 @@ public sealed class OrganizationGroupRoles(
         IReadOnlyList<string>? held = null;
         await RunAsync(
             organizationId,
-            map => map.Count > 0,
+            _ => true,
             async map =>
             {
                 var ownerKey = ScimClaims.OwnerKeyOf(organizationId);

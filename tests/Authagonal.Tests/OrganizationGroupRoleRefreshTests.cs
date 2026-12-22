@@ -101,6 +101,32 @@ public sealed class OrganizationGroupRoleRefreshTests : IAsyncDisposable
             Assert.Equal(["Author", "Member"], roles.Order());
     }
 
+    [Fact]
+    public async Task AnAdminUpdate_DoesNotBringBackARole_WhenTheMappingWasTakenAwayMeanwhile()
+    {
+        await ArrangeAsync(MembershipStatus.Active);
+        var admin = await AdminAsync();
+        _members.BeforeUpsert = () => TakeTheMappingAwayAsync(admin);
+
+        var answer = await OkAsync(admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}/members/{Ada}", new { roles = new[] { "Member" } }));
+
+        Assert.Empty(await GivenAsync());
+        Assert.True(!answer.TryGetProperty("groupRoles", out var given) || given.ValueKind == JsonValueKind.Null
+            || given.GetArrayLength() == 0, answer.ToString());
+    }
+
+    [Fact]
+    public async Task AScimPatch_DoesNotBringBackARole_WhenTheMappingWasTakenAwayMeanwhile()
+    {
+        await ArrangeAsync(MembershipStatus.Active);
+        var admin = await AdminAsync();
+        _members.BeforeUpsert = () => TakeTheMappingAwayAsync(admin);
+
+        await OkAsync(PatchUserAsync("externalId", "two"));
+
+        Assert.Empty(await GivenAsync());
+    }
+
     // ----- when the roles cannot be checked -----
 
     [Fact]
@@ -257,6 +283,13 @@ public sealed class OrganizationGroupRoleRefreshTests : IAsyncDisposable
             new { Operations = new[] { new { op = "Remove", path = "members", value = new[] { new { value = Ada } } } } }));
         await OkAsync(_directory.PatchAsJsonAsync($"/scim/v2/Groups/{_writers}",
             new { Operations = new[] { new { op = "Add", path = "members", value = new[] { new { value = Ada } } } } }));
+    }
+
+    /// <summary>Saves settings that map no group, which takes back what the groups gave.</summary>
+    private async Task TakeTheMappingAwayAsync(HttpClient admin)
+    {
+        await OkAsync(admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}/scim", new { }));
+        Assert.Empty(await GivenAsync());
     }
 
     private Task<HttpResponseMessage> PatchUserAsync(string path, object value) =>
