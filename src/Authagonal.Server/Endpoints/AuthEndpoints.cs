@@ -505,6 +505,83 @@ public static class AuthEndpoints
         }
     }
 
+    /// <summary>The longest returnUrl an emailed link carries.</summary>
+    private const int MaxEmailedReturnUrlLength = 2048;
+
+    /// <summary>
+    /// What a password-reset link adds so the sign-in the person left is there when they come back from
+    /// their mail: the returnUrl, else the client it names, else nothing.
+    /// </summary>
+    /// <remarks>
+    /// Anyone may ask for a reset of any address with a returnUrl of their choosing, and this one goes out in
+    /// a mail this server sends. So it is carried only when it leads back to this server; the login page's own
+    /// check, which also lets in a registered app's origin, still runs where the value is used.
+    /// </remarks>
+    private static string SignInForResetLink(string? returnUrl, string issuer)
+    {
+        if (returnUrl is { Length: <= MaxEmailedReturnUrlLength } && LeadsToThisServer(returnUrl, issuer))
+            return $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
+
+        var clientId = ExtractClientIdFromReturnUrl(returnUrl);
+        return string.IsNullOrWhiteSpace(clientId) ? "" : $"&continue_client={Uri.EscapeDataString(clientId)}";
+    }
+
+    /// <summary>True for a path on this server, and for an absolute URL of the issuer's own origin.</summary>
+    private static bool LeadsToThisServer(string url, string issuer)
+    {
+        if (LocalRedirect.IsSafeLocalPath(url)) return true;
+
+        // Refused before parsing, as IsSafeLocalPath does: a browser drops the one and turns the other into
+        // a slash, so it could read a different host from the one compared here.
+        if (url.Any(char.IsControl) || url.Contains('\\')) return false;
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var target)
+            && Uri.TryCreate(issuer, UriKind.Absolute, out var own)
+            && target.Scheme == own.Scheme
+            && string.Equals(target.IdnHost, own.IdnHost, StringComparison.OrdinalIgnoreCase)
+            && target.Port == own.Port;
+    }
+
+    /// <summary>
+    /// The sign-in a confirm-email link was sent in the middle of, as its token names it: the client and the
+    /// returnUrl, either or both absent.
+    /// </summary>
+    /// <remarks>
+    /// Every page the link leads to carries both on, a failed one included, so a person coming back from
+    /// their mail is still signing in to the app they came from. Neither is trusted for having come in a token,
+    /// which carries no MAC: the login page checks the returnUrl where it uses it, as it does one in its own
+    /// address.
+    /// </remarks>
+    private readonly record struct EmailedSignIn(string? ClientId, string? ReturnUrl)
+    {
+        /// <summary>Reads the segments <see cref="RegisterAsync"/> adds after the expiry.</summary>
+        public static EmailedSignIn FromToken(string[] parts)
+        {
+            // The credential binding of a claim's link comes first and names itself; the two after it are
+            // positional.
+            var client = parts.Length > 3 && parts[3].StartsWith("pc=", StringComparison.Ordinal) ? 4 : 3;
+            var clientId = parts.ElementAtOrDefault(client);
+            var returnUrl = parts.ElementAtOrDefault(client + 1);
+
+            return new EmailedSignIn(
+                string.IsNullOrWhiteSpace(clientId) ? null : clientId,
+                string.IsNullOrWhiteSpace(returnUrl) ? null : Uri.UnescapeDataString(returnUrl));
+        }
+
+        /// <summary>The login page carrying the sign-in on, after <paramref name="outcome"/> when there is one.</summary>
+        public string LoginUrl(string? outcome = null)
+        {
+            string?[] query =
+            [
+                outcome,
+                ClientId is null ? null : $"continue_client={Uri.EscapeDataString(ClientId)}",
+                ReturnUrl is null ? null : $"returnUrl={Uri.EscapeDataString(ReturnUrl)}",
+            ];
+            var present = string.Join('&', query.Where(q => q is not null));
+            return present.Length == 0 ? "/login" : $"/login?{present}";
+        }
+    }
+
     private static async Task<IResult> RegisterAsync(
         RegisterRequest request,
         HttpContext httpContext,
@@ -766,7 +843,7 @@ public static class AuthEndpoints
             payload += $"||pc={StagedCredentialDigest(user.PendingPasswordHash)}";
         if (flowClientId is not null || !string.IsNullOrWhiteSpace(flowReturnUrl))
             payload += $"||{flowClientId}";
-        if (!string.IsNullOrWhiteSpace(flowReturnUrl) && flowReturnUrl.Length <= 2048)
+        if (!string.IsNullOrWhiteSpace(flowReturnUrl) && flowReturnUrl.Length <= MaxEmailedReturnUrlLength)
             payload += $"||{Uri.EscapeDataString(flowReturnUrl)}";
         var encodedPayload = Convert.ToBase64String(Encoding.UTF8.GetBytes(payload));
         var issuer = tenantContext.Issuer;
@@ -829,11 +906,11 @@ public static class AuthEndpoints
 
         // Read-only inspection, so the page can say something useful before the user clicks. Nothing
         // here writes, so a scanner reaching it changes nothing.
-        var (email, expired, stamp) = InspectConfirmToken(token);
+        var (email, expired, stamp, signIn) = InspectConfirmToken(token);
         if (email is null)
             return ConfirmPage(localizer, "ConfirmEmail_InvalidHeading", "ConfirmEmail_InvalidBody", null);
         if (expired)
-            return ConfirmPage(localizer, "ConfirmEmail_ExpiredHeading", "ConfirmEmail_ExpiredBody", null);
+            return ConfirmPage(localizer, "ConfirmEmail_ExpiredHeading", "ConfirmEmail_ExpiredBody", null, signIn);
 
         // The security stamp in the token is checked BEFORE anything account-specific is rendered.
         //
@@ -858,7 +935,7 @@ public static class AuthEndpoints
                 Encoding.UTF8.GetBytes(user.SecurityStamp), Encoding.UTF8.GetBytes(stamp ?? ""));
 
         if (stampMatches && user!.EmailConfirmed && string.IsNullOrWhiteSpace(user.PendingPasswordHash))
-            return ConfirmPage(localizer, "ConfirmEmail_AlreadyHeading", "ConfirmEmail_AlreadyBody", null);
+            return ConfirmPage(localizer, "ConfirmEmail_AlreadyHeading", "ConfirmEmail_AlreadyBody", null, signIn);
 
         // The address is not echoed back: it came from the caller, so repeating it confirms nothing
         // and turns the page into a reflector.
@@ -866,7 +943,7 @@ public static class AuthEndpoints
     }
 
     /// <summary>
-    /// Decodes a confirmation token without touching the store. Returns (email, expired, stamp).
+    /// Decodes a confirmation token without touching the store. Returns (email, expired, stamp, sign-in).
     /// </summary>
     /// <remarks>
     /// This performs no integrity check — it cannot, since it reads no store — so <c>stamp</c> is an
@@ -874,18 +951,19 @@ public static class AuthEndpoints
     /// resolved user's <c>SecurityStamp</c> before rendering or returning anything that depends on
     /// that account existing.
     /// </remarks>
-    private static (string? Email, bool Expired, string? Stamp) InspectConfirmToken(string token)
+    private static (string? Email, bool Expired, string? Stamp, EmailedSignIn SignIn) InspectConfirmToken(string token)
     {
         try
         {
             var parts = Encoding.UTF8.GetString(Convert.FromBase64String(token)).Split("||");
-            if (parts.Length < 3) return (null, false, null);
-            if (!long.TryParse(parts[2], out var expiresAtUnix)) return (null, false, null);
-            return (parts[1], DateTimeOffset.UtcNow.ToUnixTimeSeconds() > expiresAtUnix, parts[0]);
+            if (parts.Length < 3) return (null, false, null, default);
+            if (!long.TryParse(parts[2], out var expiresAtUnix)) return (null, false, null, default);
+            return (parts[1], DateTimeOffset.UtcNow.ToUnixTimeSeconds() > expiresAtUnix, parts[0],
+                EmailedSignIn.FromToken(parts));
         }
         catch
         {
-            return (null, false, null);
+            return (null, false, null, default);
         }
     }
 
@@ -901,12 +979,13 @@ public static class AuthEndpoints
     /// <c>dir</c>.
     /// </remarks>
     private static IResult ConfirmPage(
-        IStringLocalizer<SharedMessages> localizer, string headingKey, string bodyKey, string? token)
+        IStringLocalizer<SharedMessages> localizer, string headingKey, string bodyKey, string? token,
+        EmailedSignIn signIn = default)
     {
         var heading = localizer[headingKey].Value;
         var body = localizer[bodyKey].Value;
         var action = token is null
-            ? $"<a class=\"btn\" href=\"/login\">{HtmlEncoder.Default.Encode(localizer["ConfirmEmail_SignInButton"].Value)}</a>"
+            ? $"<a class=\"btn\" href=\"{HtmlEncoder.Default.Encode(signIn.LoginUrl())}\">{HtmlEncoder.Default.Encode(localizer["ConfirmEmail_SignInButton"].Value)}</a>"
             : $"""
                <form method="post" action="/api/auth/confirm-email">
                  <input type="hidden" name="token" value="{HtmlEncoder.Default.Encode(token)}" />
@@ -999,6 +1078,7 @@ public static class AuthEndpoints
 
         var securityStamp = parts[0];
         var email = parts[1];
+        var signIn = EmailedSignIn.FromToken(parts);
 
         if (!long.TryParse(parts[2], out var expiresAtUnix) ||
             DateTimeOffset.UtcNow.ToUnixTimeSeconds() > expiresAtUnix)
@@ -1022,7 +1102,7 @@ public static class AuthEndpoints
         // the useful answer; see the comment at that branch for why closing it needs the token to carry a MAC
         // rather than a different message, and why that is not bundled here.
         IResult UniformFailure() => wantsHtml
-            ? Results.Redirect("/login?error=verification_invalid")
+            ? Results.Redirect(signIn.LoginUrl("error=verification_invalid"))
             : JsonResults.Error("invalid_token",
                 "This verification link is not valid. If you have already confirmed this address, sign in.");
 
@@ -1066,7 +1146,7 @@ public static class AuthEndpoints
             {
                 logger.LogInformation("Email confirmation replayed for {UserId} — already confirmed", user.Id);
                 return wantsHtml
-                    ? Results.Redirect("/login?email_confirmed=1")
+                    ? Results.Redirect(signIn.LoginUrl("email_confirmed=1"))
                     : TypedResults.Json(
                         new ConfirmEmailResponse { Message = "Email confirmed successfully.", AppLink = null },
                         AuthagonalJsonContext.Default.ConfirmEmailResponse);
@@ -1108,7 +1188,7 @@ public static class AuthEndpoints
                     "Passwordless-claim link for user {UserId} does not match the currently staged credential; refusing to promote",
                     user.Id);
                 return wantsHtml
-                    ? Results.Redirect("/login?error=claim_superseded")
+                    ? Results.Redirect(signIn.LoginUrl("error=claim_superseded"))
                     : JsonResults.Error("claim_superseded",
                         "Another claim was submitted for this account. Request a new verification link.");
             }
@@ -1145,7 +1225,7 @@ public static class AuthEndpoints
                 }
                 logger.LogWarning(ex, "Passwordless-claim conversion rejected for user {UserId}", user.Id);
                 return wantsHtml
-                    ? Results.Redirect($"/login?error=provisioning_rejected&error_description={Uri.EscapeDataString(ex.Message)}")
+                    ? Results.Redirect(signIn.LoginUrl($"error=provisioning_rejected&error_description={Uri.EscapeDataString(ex.Message)}"))
                     : JsonResults.Error("provisioning_rejected", ex.Message);
             }
             user.PasswordHash = user.PendingPasswordHash;
@@ -1189,7 +1269,7 @@ public static class AuthEndpoints
                 "Email confirmation for user {UserId} found no stored row — the account was deleted while "
                 + "the confirmation was in flight. Nothing written.", user.Id);
             return wantsHtml
-                ? Results.Redirect("/login?error=invalid_token")
+                ? Results.Redirect(signIn.LoginUrl("error=invalid_token"))
                 : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
         }
 
@@ -1229,7 +1309,7 @@ public static class AuthEndpoints
                 "Email confirmation for user {UserId} was issued for a different address than the account now "
                 + "holds; refusing to mark the current address verified.", user.Id);
             return wantsHtml
-                ? Results.Redirect("/login?error=invalid_token")
+                ? Results.Redirect(signIn.LoginUrl("error=invalid_token"))
                 : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
         }
 
@@ -1244,32 +1324,14 @@ public static class AuthEndpoints
         // Notify hooks (e.g. the Cloud lifts the unverified-tenant user cap when the owner confirms).
         await authHooks.RunOnEmailConfirmedAsync(user.Id, user.Email, ct);
 
-        // Optional 4th token segment = the client the registration flow came from (stamped by
-        // RegisterAsync, integrity-backed by the security-stamp check above). It rides to the login
-        // page so the post-sign-in destination can be that app instead of the account page.
-        var flowClientId = parts.Length >= 4 && !string.IsNullOrWhiteSpace(parts[3]) ? parts[3] : null;
-        // Optional 5th segment = the originating flow's returnUrl (mid-journey continuation, e.g.
-        // an invite accept). Re-emitted onto the login page, which sanitizes at use; it takes
-        // precedence over the generic continue-to-app so the user resumes the SPECIFIC journey.
-        string? flowReturnUrl = null;
-        if (parts.Length >= 5 && !string.IsNullOrWhiteSpace(parts[4]))
-        {
-            try { flowReturnUrl = Uri.UnescapeDataString(parts[4]); }
-            catch { flowReturnUrl = null; }
-        }
-
         // The confirm page's form post lands the user on the login page, not raw JSON; the
         // programmatic POST path keeps the JSON contract (with the resolved continue-to-app link).
+        // On the login page the returnUrl takes precedence over the client's own app, so a person who was
+        // mid-journey (an invite accept, say) resumes THAT journey.
         if (wantsHtml)
-        {
-            var landing = "/login?email_confirmed=1";
-            if (flowClientId is not null)
-                landing += $"&continue_client={Uri.EscapeDataString(flowClientId)}";
-            if (flowReturnUrl is not null)
-                landing += $"&returnUrl={Uri.EscapeDataString(flowReturnUrl)}";
-            return Results.Redirect(landing);
-        }
-        var appLink = await ResolveAppLinkAsync(clientStore, flowClientId, ct);
+            return Results.Redirect(signIn.LoginUrl("email_confirmed=1"));
+
+        var appLink = await ResolveAppLinkAsync(clientStore, signIn.ClientId, ct);
         return TypedResults.Json(
             new ConfirmEmailResponse { Message = "Email confirmed successfully.", AppLink = appLink },
             AuthagonalJsonContext.Default.ConfirmEmailResponse);
@@ -1423,13 +1485,15 @@ public static class AuthEndpoints
         // Generate a separate single-use reset token (not the security stamp). The data carries the
         // originating client when the forgot form was reached from an authorize flow, so the reset-complete
         // page can offer "continue to {app}".
-        var flowClientId = ExtractClientIdFromReturnUrl(httpContext.Request.Query["returnUrl"].FirstOrDefault());
+        var flowReturnUrl = httpContext.Request.Query["returnUrl"].FirstOrDefault();
+        var flowClientId = ExtractClientIdFromReturnUrl(flowReturnUrl);
         var resetToken = await PasswordResetTokens.MintAsync(grantStore, user, flowClientId, authOptions.Value, ct);
 
         var issuer = tenantContext.Issuer;
         // The login SPA is mounted under /login (App basename), so the reset page lives at
         // /login/reset-password — the link must include that prefix or it renders a blank page.
-        var callbackUrl = $"{issuer}/login/reset-password?p={Uri.EscapeDataString(resetToken)}";
+        var callbackUrl = $"{issuer}/login/reset-password?p={Uri.EscapeDataString(resetToken)}"
+            + SignInForResetLink(flowReturnUrl, issuer);
 
         try
         {

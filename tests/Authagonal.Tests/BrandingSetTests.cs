@@ -295,6 +295,57 @@ public sealed class HostWithoutBrandingSetStoreTests : BrandingSetHostTests
     }
 }
 
+/// <summary>Emails keep the tenant's branding, whatever the set of the app the person was signing in to says.</summary>
+public sealed class BrandingSetMailTests : BrandingSetHostTests
+{
+    private sealed class SentMails : HttpMessageHandler
+    {
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Bodies.Add(await request.Content!.ReadAsStringAsync(ct));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
+    private readonly SentMails _mails = new();
+
+    // The real sender, so what is compared is the mail as it goes out.
+    protected override void Configure(AuthagonalTestFactory factory)
+    {
+        factory.ResendHttpHandler = _mails;
+        factory.Configuration["Email:ResendApiUrl"] = "https://relay.example.com/emails";
+    }
+
+    /// <summary>The mail, less who it is to and where its button goes.</summary>
+    private async Task<(string? Subject, string Html)> MailOfAsync(string form, object body)
+    {
+        var before = _mails.Bodies.Count;
+        (await Client.PostAsync(form, new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"))).EnsureSuccessStatusCode();
+        var mail = JsonDocument.Parse(Assert.Single(_mails.Bodies.Skip(before))).RootElement;
+        var html = mail.GetProperty("html").GetString()!;
+        Assert.Contains("href=\"https://", html);
+        return (mail.GetProperty("subject").GetString(), System.Text.RegularExpressions.Regex.Replace(html, "href=\"[^\"]*\"", ""));
+    }
+
+    [Fact]
+    public async Task AMailSentFromASignInToAnAppWithASet_IsTheMailEveryoneGets()
+    {
+        await Factory.NameClientAsync("reader", withSet: true);
+        await Factory.SeedTestUserAsync("reset@mail.test");
+        const string fromTheApp = "?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dreader";
+
+        Assert.Equal(
+            await MailOfAsync("/api/auth/forgot-password", new { email = "reset@mail.test" }),
+            await MailOfAsync("/api/auth/forgot-password" + fromTheApp, new { email = "reset@mail.test" }));
+        Assert.Equal(
+            await MailOfAsync("/api/auth/register", new { email = "one@mail.test", password = "NewPass1234!" }),
+            await MailOfAsync("/api/auth/register" + fromTheApp, new { email = "two@mail.test", password = "NewPass1234!" }));
+        Assert.All(_mails.Bodies, m => Assert.DoesNotContain("#00000", m));
+    }
+}
+
 /// <summary>The <c>BrandingSets</c> configuration section and the client seeder's <c>BrandingSet</c>.</summary>
 public sealed class BrandingSetSeedTests
 {

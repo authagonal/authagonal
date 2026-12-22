@@ -203,8 +203,10 @@ public static class OidcEndpoints
             var idpErrorDescription = query["error_description"].ToString();
             logger.LogWarning("OIDC IdP returned error: {Error} - {Description}", idpError, idpErrorDescription);
 
-            // We don't have returnUrl without valid state, redirect to login with error
-            return Results.Redirect($"/login?error=oidc_error&error_description={Uri.EscapeDataString(idpErrorDescription ?? idpError)}");
+            var landing = $"/login?error=oidc_error&error_description={Uri.EscapeDataString(idpErrorDescription ?? idpError)}";
+            if (await ReturnUrlOfRefusedSignInAsync(httpContext, stateStore, state, logger, ct) is { } refusedReturnUrl)
+                landing += $"&returnUrl={Uri.EscapeDataString(refusedReturnUrl)}";
+            return Results.Redirect(landing);
         }
 
         if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(state))
@@ -212,10 +214,8 @@ public static class OidcEndpoints
 
         // F48d: the state must match the browser-bound cookie set at /oidc/{id}/login (login-CSRF defense).
         // Checked before consuming state so a cross-browser callback can't burn a victim's pending state.
-        var boundState = httpContext.Request.Cookies[StateCookieName];
         httpContext.Response.Cookies.Delete(StateCookieName, new CookieOptions { Path = "/oidc" });
-        if (string.IsNullOrEmpty(boundState) ||
-            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(boundState), Encoding.UTF8.GetBytes(state)))
+        if (!IsBoundToThisBrowser(httpContext, state))
         {
             logger.LogWarning("OIDC state cookie missing or mismatched — possible login CSRF");
             return Results.BadRequest(new { error = "invalid_state", error_description = "State binding validation failed" });
@@ -981,10 +981,48 @@ public static class OidcEndpoints
         return null;
     }
 
+    /// <summary>True when <paramref name="state"/> is the one the browser's cookie holds, set as its sign-in left.</summary>
+    private static bool IsBoundToThisBrowser(HttpContext httpContext, string state)
+    {
+        var boundState = httpContext.Request.Cookies[StateCookieName];
+        return !string.IsNullOrEmpty(boundState)
+            && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(boundState), Encoding.UTF8.GetBytes(state));
+    }
+
+    /// <summary>
+    /// Ends the sign-in a provider answered with an error, and returns the returnUrl it began with, so a person
+    /// who cancelled there is still signing in to the app they came from. Null when the state is not this
+    /// browser's, which leaves it and the cookie as they were: a state is the sign-in's own to spend, and an
+    /// error sent to another browser must not end it. Null also when it began with no returnUrl.
+    /// </summary>
+    private static async Task<string?> ReturnUrlOfRefusedSignInAsync(
+        HttpContext httpContext, Authagonal.Core.Services.IOidcStateStore stateStore, string state, ILogger logger,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(state) || !IsBoundToThisBrowser(httpContext, state))
+            return null;
+
+        httpContext.Response.Cookies.Delete(StateCookieName, new CookieOptions { Path = "/oidc" });
+        try
+        {
+            var returnUrl = (await stateStore.ConsumeAsync(state, ct))?.ReturnUrl;
+            return returnUrl == NoReturnUrl ? null : returnUrl;
+        }
+        catch (Exception ex)
+        {
+            // The person is owed the provider's error whether or not the state can be read.
+            logger.LogWarning(ex, "The state of a sign-in its OIDC provider refused could not be read; landing without its returnUrl");
+            return null;
+        }
+    }
+
+    /// <summary>Where a sign-in that named nowhere to return to ends up.</summary>
+    private const string NoReturnUrl = "/login";
+
     /// <summary>See <see cref="Authagonal.Core.Services.LocalRedirect"/> — one shared implementation, and it
     /// rejects the control characters that defeated every local copy of this check.</summary>
     private static string SanitizeReturnUrl(string? url)
-        => Authagonal.Core.Services.LocalRedirect.Sanitize(url, "/login");
+        => Authagonal.Core.Services.LocalRedirect.Sanitize(url, NoReturnUrl);
 
     // F48c: appends the OAuth error to returnUrl with the correct separator. returnUrl is the original
     // /authorize URL, which already carries a query string — a naive "?error=" produced a malformed

@@ -139,6 +139,9 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// <summary>Set to an Azurite connection string to enable SAML/OIDC state storage.</summary>
     public string? AzuriteConnectionString { get; set; }
 
+    /// <summary>Set before starting the factory to serve a fault in place of the OIDC state store's answer.</summary>
+    public Func<Authagonal.Core.Services.IOidcStateStore, Authagonal.Core.Services.IOidcStateStore>? WrapOidcStateStore { get; set; }
+
     /// <summary>Optional mutator applied to AuthOptions at DI configuration time.</summary>
     public Action<AuthOptions>? ConfigureAuthOptions { get; set; }
 
@@ -543,7 +546,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         services.AddSingleton<OidcStateStore>(sp =>
             new OidcStateStore(sp.GetRequiredKeyedService<TableClient>("OidcStateStore"), sp.GetRequiredService<IOptions<CacheOptions>>()));
         services.AddSingleton<Authagonal.Core.Services.ISamlReplayCache>(sp => sp.GetRequiredService<SamlReplayCache>());
-        services.AddSingleton<Authagonal.Core.Services.IOidcStateStore>(sp => sp.GetRequiredService<OidcStateStore>());
+        services.AddSingleton<Authagonal.Core.Services.IOidcStateStore>(sp =>
+            WrapOidcStateStore?.Invoke(sp.GetRequiredService<OidcStateStore>()) ?? sp.GetRequiredService<OidcStateStore>());
 
         // The storage health check.
         services.TryAddSingleton<TableStorageHealthCheck>();

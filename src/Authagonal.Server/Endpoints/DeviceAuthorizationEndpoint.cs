@@ -27,13 +27,18 @@ public static class DeviceAuthorizationEndpoint
         app.MapGet("/device", (HttpContext httpContext, IConfiguration configuration) =>
         {
             var loginApp = (configuration["LoginAppUrl"] ?? "/login").TrimEnd('/');
-            var userCode = httpContext.Request.Query["user_code"].FirstOrDefault();
 
-            var target = $"{loginApp}/device";
-            if (!string.IsNullOrWhiteSpace(userCode))
-                target += $"?user_code={Uri.EscapeDataString(userCode)}";
+            // client_id is what the page finds the client's branding set by. It comes from the complete URI
+            // alone: a typed code is never looked up here, which would let anyone test codes.
+            var carried = new[] { "user_code", "client_id" }
+                .Select(name => (Name: name, Value: httpContext.Request.Query[name].FirstOrDefault()))
+                .Where(p => !string.IsNullOrWhiteSpace(p.Value))
+                .Select(p => $"{p.Name}={Uri.EscapeDataString(p.Value!)}")
+                .ToList();
 
-            return Results.Redirect(target);
+            return Results.Redirect(carried.Count == 0
+                ? $"{loginApp}/device"
+                : $"{loginApp}/device?{string.Join('&', carried)}");
         })
         .AllowAnonymous()
         .WithTags("OAuth");
@@ -158,6 +163,11 @@ public static class DeviceAuthorizationEndpoint
             }, ct);
 
             var verificationUri = $"{tenantContext.Issuer}/device";
+            var completeUri = $"{verificationUri}?user_code={userCode}";
+            // Only for a client with a set, whose page is the one thing that reads it: every other client's
+            // URI stays as short as it was, which is what a device draws as a QR code.
+            if (!string.IsNullOrWhiteSpace(client.BrandingSet))
+                completeUri += $"&client_id={Uri.EscapeDataString(clientId)}";
 
             // no-store: this body IS the credential pair. device_code redeems for tokens and user_code is
             // what the user types to approve, so an intermediary caching it hands the next caller a live
@@ -168,7 +178,7 @@ public static class DeviceAuthorizationEndpoint
                 DeviceCode = deviceCode,
                 UserCode = userCode,
                 VerificationUri = verificationUri,
-                VerificationUriComplete = $"{verificationUri}?user_code={userCode}",
+                VerificationUriComplete = completeUri,
                 ExpiresIn = expiresIn,
             }, AuthagonalJsonContext.Default.DeviceAuthorizationResponse));
         })

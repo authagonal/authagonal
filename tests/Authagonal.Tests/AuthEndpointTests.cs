@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
+using Authagonal.Core.Services;
 using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
@@ -638,6 +639,80 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    /// <summary>A sign-in on its way to an app, as the login page holds it.</summary>
+    private const string SignInReturnUrl = "/connect/authorize?client_id=reader&scope=openid&state=a%26b";
+
+    /// <summary>The query of the reset link, less its token, sent for a form that held <paramref name="returnUrl"/>.</summary>
+    private async Task<(string Link, (string, string)[] Carried)> ResetLinkForAsync(string? returnUrl)
+    {
+        await _factory.SeedTestUserAsync();
+        var form = "/api/auth/forgot-password" + (returnUrl is null ? "" : "?returnUrl=" + Uri.EscapeDataString(returnUrl));
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsJsonAsync(form, new { email = "test@example.com" })).StatusCode);
+
+        var link = _factory.EmailService.SentEmails.Single(e => e.Type == "password_reset").CallbackUrl;
+        Assert.StartsWith($"{AuthagonalTestFactory.TestIssuer}/login/reset-password?p=", link);
+        var query = LoginPageBranding.QueryOf(link);
+        Assert.Equal("p", query[0].Name);
+        return (link, query[1..]);
+    }
+
+    [Theory]
+    [InlineData(SignInReturnUrl, true)]
+    [InlineData(SignInReturnUrl, false)]
+    [InlineData(AuthagonalTestFactory.TestIssuer + SignInReturnUrl, true)]
+    [InlineData(AuthagonalTestFactory.TestIssuer + SignInReturnUrl, false)]
+    public async Task ForgotPassword_FromASignInOnThisServer_TheLinkCarriesItsReturnUrl(string returnUrl, bool withSet)
+    {
+        await _factory.NameClientAsync("reader", withSet);
+
+        var (link, carried) = await ResetLinkForAsync(returnUrl);
+
+        Assert.Equal([("returnUrl", returnUrl)], carried);
+        Assert.Equal(withSet ? LoginPageBranding.SetAppName : LoginPageBranding.TenantAppName, await _factory.AppNameAtAsync(link));
+    }
+
+    /// <summary>
+    /// Anyone may have this mail sent to anyone, so a returnUrl that is not this server's is never in it. The
+    /// client it names still is, which is all the page needs to look like the app.
+    /// </summary>
+    [Theory]
+    [InlineData("https://app.example.com/after?client_id=reader")]
+    [InlineData("//app.example.com/after?client_id=reader")]
+    [InlineData("/\\app.example.com/after?client_id=reader")]
+    [InlineData("http://test.authagonal.local/connect/authorize?client_id=reader")]
+    [InlineData("https://test.authagonal.local:8443/connect/authorize?client_id=reader")]
+    [InlineData("https://test.authagonal.local.example.com/connect/authorize?client_id=reader")]
+    [InlineData("https://test.authagonal.local@app.example.com/connect/authorize?client_id=reader")]
+    public async Task ForgotPassword_WithAReturnUrlThatIsNotThisServers_TheLinkCarriesOnlyItsClient(string returnUrl)
+    {
+        await _factory.NameClientAsync("reader", withSet: true);
+
+        var (link, carried) = await ResetLinkForAsync(returnUrl);
+
+        Assert.Equal([("continue_client", "reader")], carried);
+        Assert.Equal(LoginPageBranding.SetAppName, await _factory.AppNameAtAsync(link));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("https://app.example.com/after")]
+    [InlineData("/\t/app.example.com/after")]
+    [InlineData("https://app.example.com\\@test.authagonal.local/connect/authorize?client_id=reader")]
+    [InlineData("javascript:alert(1)")]
+    public async Task ForgotPassword_WithNoSignInToGoBackTo_TheLinkIsTheTokenAlone(string? returnUrl) =>
+        Assert.Empty((await ResetLinkForAsync(returnUrl)).Carried);
+
+    [Theory]
+    [InlineData(2048, "returnUrl")]
+    [InlineData(2049, "continue_client")]
+    public async Task ForgotPassword_TheLinkCarriesAReturnUrlOfAtMost2048Characters(int length, string carriedAs)
+    {
+        var (_, carried) = await ResetLinkForAsync(SignInReturnUrl.PadRight(length, 'x'));
+
+        Assert.Equal(carriedAs, Assert.Single(carried).Item1);
+    }
+
     // -----------------------------------------------------------------------
     // POST /api/auth/reset-password
     // -----------------------------------------------------------------------
@@ -782,6 +857,163 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         Assert.Contains("email_confirmed=1", landing);
         var landingReturnUrl = System.Web.HttpUtility.ParseQueryString(new Uri(new Uri("https://x"), landing).Query)["returnUrl"];
         Assert.Equal(journey, landingReturnUrl);
+    }
+
+    /// <summary>What a confirm-email link was sent in the middle of: nothing, or a sign-in to an app with or without a set.</summary>
+    public enum SentFrom { Nowhere, AnApp, AnAppWithASet }
+
+    /// <summary>
+    /// Every page a confirm-email link leads to is the login page with the sign-in it was sent in the middle of,
+    /// so a person whose link is stale, spent or refused goes on to the app they came from, under its name.
+    /// </summary>
+    private static async Task AssertLandsOnTheSignInAsync(
+        AuthagonalTestFactory factory, SentFrom from, string? landing, params (string, string)[] outcome)
+    {
+        Assert.NotNull(landing);
+        Assert.Equal("/login", landing.Split('?')[0]);
+        Assert.Equal(
+            from is SentFrom.Nowhere
+                ? outcome
+                : [.. outcome, ("continue_client", "reader"), ("returnUrl", SignInReturnUrl)],
+            LoginPageBranding.QueryOf(landing));
+        Assert.Equal(
+            from is SentFrom.AnAppWithASet ? LoginPageBranding.SetAppName : LoginPageBranding.TenantAppName,
+            await factory.AppNameAtAsync(landing));
+    }
+
+    private static async Task<string> RegisterForATokenAsync(
+        AuthagonalTestFactory factory, HttpClient client, SentFrom from, string email, string password = "NewPass1234!")
+    {
+        await factory.NameClientAsync("reader", withSet: from is SentFrom.AnAppWithASet);
+        var form = "/api/auth/register" + (from is SentFrom.Nowhere ? "" : "?returnUrl=" + Uri.EscapeDataString(SignInReturnUrl));
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync(form, new { email, password })).StatusCode);
+        return System.Web.HttpUtility.ParseQueryString(new Uri(factory.EmailService.SentEmails
+            .Last(e => e.Type == "verification" && e.Email == email).CallbackUrl).Query)["token"]!;
+    }
+
+    private static async Task<string?> PostConfirmFormAsync(HttpClient client, string token)
+    {
+        var response = await client.PostAsync("/api/auth/confirm-email",
+            new FormUrlEncodedContent([new KeyValuePair<string, string>("token", token)]));
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        return response.Headers.Location?.ToString();
+    }
+
+    [Theory]
+    [InlineData(SentFrom.Nowhere)]
+    [InlineData(SentFrom.AnApp)]
+    [InlineData(SentFrom.AnAppWithASet)]
+    public async Task ConfirmEmail_EveryLanding_KeepsTheSignIn(SentFrom from)
+    {
+        var token = await RegisterForATokenAsync(_factory, _client, from, "landing@example.com");
+
+        // A link whose stamp has moved on is refused.
+        var user = (await _factory.UserStore.FindByEmailAsync("landing@example.com"))!;
+        var stamp = user.SecurityStamp;
+        user.SecurityStamp = "moved-on";
+        await _factory.UserStore.UpdateAsync(user);
+        await AssertLandsOnTheSignInAsync(_factory, from, await PostConfirmFormAsync(_client, token), ("error", "verification_invalid"));
+
+        user = (await _factory.UserStore.FindByEmailAsync("landing@example.com"))!;
+        user.SecurityStamp = stamp;
+        await _factory.UserStore.UpdateAsync(user);
+        await AssertLandsOnTheSignInAsync(_factory, from, await PostConfirmFormAsync(_client, token), ("email_confirmed", "1"));
+
+        // And again, once it is spent.
+        await AssertLandsOnTheSignInAsync(_factory, from, await PostConfirmFormAsync(_client, token), ("email_confirmed", "1"));
+    }
+
+    /// <summary>
+    /// The landings only a claim of a passwordless account reaches. Its link also names the credential it was
+    /// staged with, ahead of the sign-in.
+    /// </summary>
+    [Theory]
+    [InlineData(SentFrom.Nowhere)]
+    [InlineData(SentFrom.AnApp)]
+    [InlineData(SentFrom.AnAppWithASet)]
+    public async Task ConfirmEmail_EveryLandingOfAClaim_KeepsTheSignIn(SentFrom from)
+    {
+        await using var factory = new AuthagonalTestFactory { ConfigureAuthOptions = o => o.AllowPasswordlessAccountClaim = true };
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await factory.SeedTestDataAsync();
+
+        async Task<(string Id, string Token)> ClaimAsync(string email)
+        {
+            var user = await factory.SeedTestUserAsync(email);
+            user.PasswordHash = null;
+            await factory.UserStore.UpdateAsync(user);
+            return (user.Id, await RegisterForATokenAsync(factory, client, from, email, "Claim1234!"));
+        }
+
+        var (_, claimed) = await ClaimAsync("claimed@example.com");
+        await AssertLandsOnTheSignInAsync(factory, from, await PostConfirmFormAsync(client, claimed), ("email_confirmed", "1"));
+
+        var (supersededId, superseded) = await ClaimAsync("superseded@example.com");
+        var staged = (await factory.UserStore.GetAsync(supersededId))!;
+        staged.PendingPasswordHash = "another credential";
+        await factory.UserStore.UpdateAsync(staged);
+        await AssertLandsOnTheSignInAsync(factory, from, await PostConfirmFormAsync(client, superseded), ("error", "claim_superseded"));
+
+        var (_, refused) = await ClaimAsync("refused@example.com");
+        factory.Provisioning.DuringReprovision = _ => throw new ProvisioningException("app2", "Try refused");
+        await AssertLandsOnTheSignInAsync(factory, from, await PostConfirmFormAsync(client, refused),
+            ("error", "provisioning_rejected"), ("error_description", new ProvisioningException("app2", "Try refused").Message));
+
+        var (deletedId, deleted) = await ClaimAsync("deleted@example.com");
+        factory.Provisioning.DuringReprovision = _ => factory.UserStore.DeleteAsync(deletedId);
+        await AssertLandsOnTheSignInAsync(factory, from, await PostConfirmFormAsync(client, deleted), ("error", "invalid_token"));
+
+        var (movedId, moved) = await ClaimAsync("moved@example.com");
+        factory.Provisioning.DuringReprovision = async _ =>
+        {
+            var row = (await factory.UserStore.GetAsync(movedId))!;
+            row.Email = "elsewhere@example.com";
+            row.NormalizedEmail = "ELSEWHERE@EXAMPLE.COM";
+            await factory.UserStore.UpdateAsync(row);
+        };
+        await AssertLandsOnTheSignInAsync(factory, from, await PostConfirmFormAsync(client, moved), ("error", "invalid_token"));
+    }
+
+    /// <summary>The page the link opens has a way on to sign in when there is nothing to confirm, and that keeps the sign-in too.</summary>
+    [Theory]
+    [InlineData(SentFrom.Nowhere)]
+    [InlineData(SentFrom.AnApp)]
+    [InlineData(SentFrom.AnAppWithASet)]
+    public async Task ConfirmEmailPage_WhenTheLinkHasExpiredOrIsSpent_ItsSignInLinkKeepsTheSignIn(SentFrom from)
+    {
+        async Task<string> SignInLinkAsync(string token)
+        {
+            var page = await _client.GetAsync("/api/auth/confirm-email?token=" + Uri.EscapeDataString(token));
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+            var link = System.Text.RegularExpressions.Regex.Match(await page.Content.ReadAsStringAsync(), "<a class=\"btn\" href=\"([^\"]*)\"");
+            Assert.True(link.Success);
+            return WebUtility.HtmlDecode(link.Groups[1].Value);
+        }
+
+        var token = await RegisterForATokenAsync(_factory, _client, from, "page@example.com");
+        var user = (await _factory.UserStore.FindByEmailAsync("page@example.com"))!;
+        user.EmailConfirmed = true;
+        await _factory.UserStore.UpdateAsync(user);
+        await AssertLandsOnTheSignInAsync(_factory, from, await SignInLinkAsync(token));
+
+        var parts = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(token)).Split("||");
+        parts[2] = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds().ToString();
+        var expired = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(string.Join("||", parts)));
+        await AssertLandsOnTheSignInAsync(_factory, from, await SignInLinkAsync(expired));
+    }
+
+    /// <summary>The token carries no MAC, so what it names is anyone's text and stays inside the link.</summary>
+    [Fact]
+    public async Task ConfirmEmailPage_AForgedTokensSignIn_CannotLeaveTheLink()
+    {
+        const string hostile = "\"><b>x</b>";
+        var forged = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+            $"stamp||nobody@example.com||1||{hostile}||{Uri.EscapeDataString(hostile)}"));
+
+        var page = await _client.GetStringAsync("/api/auth/confirm-email?token=" + Uri.EscapeDataString(forged));
+
+        Assert.Contains("href=\"/login?continue_client=", page);
+        Assert.DoesNotContain("<b>", page);
     }
 
     [Fact]
