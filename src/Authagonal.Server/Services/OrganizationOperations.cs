@@ -359,6 +359,7 @@ public sealed partial class OrganizationOperations(
             if (status == MembershipStatus.Active && membership.Status != MembershipStatus.Active)
                 membership.JoinedAt ??= DateTimeOffset.UtcNow;
             membership.Status = status;
+            membership.NeverAdmitted = false;
         }
 
         if (roles is not null)

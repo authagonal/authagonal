@@ -1065,12 +1065,16 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         Assert.False((await RowAsync(id))!.Scim!.CreatedAccount);
     }
 
-    [Fact]
-    public async Task AJoinThatFails_AndCannotBeUndone_IsAskedForAgainByTheSamePost()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AJoinThatFails_AndCannotBeUndone_IsAskedForAgainByTheSamePost(bool saysActive)
     {
         var directory = await DirectoryAsync();
         var person = await SeedAccountAsync("ada@acme.test", Labs);
-        var body = new { userName = "ada@acme.test", active = true };
+        var body = new Dictionary<string, object> { ["userName"] = "ada@acme.test" };
+        if (saysActive)
+            body["active"] = true;
         // The membership lands and its answer is lost, and putting it back fails too.
         _members!.LoseNextWrite = true;
         _members.FailDeletes = 1;

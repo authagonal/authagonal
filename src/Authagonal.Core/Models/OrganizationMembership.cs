@@ -83,6 +83,13 @@ public sealed class OrganizationMembership
     /// </summary>
     public string Status { get; set; } = MembershipStatus.Active;
 
+    /// <summary>
+    /// Set on a suspended row left by a join that failed and could not be removed: nobody was let in, and nobody
+    /// decided to suspend them, so a directory's POST takes the person up as new. Any status set since clears it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NeverAdmitted { get; set; }
+
     /// <summary>Who invited this member (<see cref="AuthUser.Id"/>), when the row came from an
     /// invitation rather than a direct grant or a provisioning sync. Null otherwise.</summary>
     public string? InvitedByUserId { get; set; }

@@ -25,6 +25,7 @@ public sealed class OrganizationMembershipEntity : ITableEntity
     public string? GroupRolesJson { get; set; }
     public string? ScimJson { get; set; }
     public required string Status { get; set; }
+    public bool NeverAdmitted { get; set; }
     public string? InvitedByUserId { get; set; }
     public DateTimeOffset? InvitedAt { get; set; }
     public DateTimeOffset? JoinedAt { get; set; }
@@ -42,6 +43,7 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         GroupRolesJson = Pack(membership.GroupRoles),
         ScimJson = PackScim(membership.Scim),
         Status = membership.Status,
+        NeverAdmitted = membership.NeverAdmitted,
         InvitedByUserId = membership.InvitedByUserId,
         InvitedAt = membership.InvitedAt,
         JoinedAt = membership.JoinedAt,
@@ -60,6 +62,7 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         GroupRolesJson = Pack(membership.GroupRoles),
         ScimJson = PackScim(membership.Scim),
         Status = membership.Status,
+        NeverAdmitted = membership.NeverAdmitted,
         InvitedByUserId = membership.InvitedByUserId,
         InvitedAt = membership.InvitedAt,
         JoinedAt = membership.JoinedAt,
@@ -77,6 +80,7 @@ public sealed class OrganizationMembershipEntity : ITableEntity
             ? null
             : JsonSerializer.Deserialize(ScimJson, AzureJsonContext.Default.OrganizationMembershipScim),
         Status = Status,
+        NeverAdmitted = NeverAdmitted,
         InvitedByUserId = InvitedByUserId,
         InvitedAt = InvitedAt,
         JoinedAt = JoinedAt,

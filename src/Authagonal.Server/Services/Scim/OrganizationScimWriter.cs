@@ -163,7 +163,7 @@ internal sealed class OrganizationScimWriter(
     /// </exception>
     internal async Task SaveAsync(OrganizationScimWrite write, CancellationToken ct)
     {
-        write.Joins = write.Verb == OrganizationScimVerb.Create && write.Membership is null;
+        write.Joins = write.Verb == OrganizationScimVerb.Create && write.Membership is null or { NeverAdmitted: true };
         var letsIn = await LetsInAsync(write, ct);
         if (letsIn && write.Verb != OrganizationScimVerb.Create)
             await RefuseBeforeAskingAsync(write, ct);
@@ -317,6 +317,7 @@ internal sealed class OrganizationScimWriter(
             if (await memberships.GetAsync(organizationId, userId, CancellationToken.None) is not { } row)
                 return;
             (row.Status, row.Scim, row.UpdatedAt) = (MembershipStatus.Suspended, null, DateTimeOffset.UtcNow);
+            row.NeverAdmitted = true;
             await memberships.UpsertAsync(row, CancellationToken.None);
             throw;
         }
@@ -619,6 +620,7 @@ internal sealed class OrganizationScimWriter(
 
         if (write.Active is { } active)
             next.Status = active ? MembershipStatus.Active : MembershipStatus.Suspended;
+        next.NeverAdmitted = false;
         if (next.Status == MembershipStatus.Active && row?.Status != MembershipStatus.Active)
             next.JoinedAt ??= now;
 
