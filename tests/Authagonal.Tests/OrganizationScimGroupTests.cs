@@ -823,6 +823,33 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Equal(["bob"], Ids(_apps.Calls[^1].Body, "addMembers"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeNeverConfirmed_IsToldToo_ByALaterRequestThatChangesSomethingElse(bool put)
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        _apps.On("seats", "groups/confirm", () =>
+        {
+            _groups.FailNextWrite = Failure.BeforeStoring;
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        });
+        await RefusedAsync(PatchAsync(acme, id, Add("bob")), HttpStatusCode.ServiceUnavailable, null);
+        _apps.Answers.Clear();
+        _apps.Calls.Clear();
+
+        await AnswerAsync(put
+            ? acme.PutAsJsonAsync($"{Groups}/{id}", Body("Reviewers", null, "ada", "bob", "cyd"))
+            : PatchAsync(acme, id, Add("bob", "cyd")));
+
+        Assert.Equal(["groups/try", "groups/confirm"], _apps.Calls.Select(call => call.Phase));
+        Assert.All(_apps.Calls, call => Assert.Equal(["bob", "cyd"], Ids(call.Body, "addMembers").Order(StringComparer.Ordinal)));
+        Assert.Null((await StoredAsync(id))!.Unconfirmed);
+    }
+
     // ----- doubles -----
 
     private sealed class Registered(List<ProvisioningApp> apps) : IProvisioningAppProvider

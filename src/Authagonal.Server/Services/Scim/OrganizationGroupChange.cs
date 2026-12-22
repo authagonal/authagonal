@@ -49,11 +49,11 @@ internal sealed class OrganizationGroupChange
         && Resumed is not { Renamed: true };
 
     /// <summary>
-    /// This change, or, where the group already is as asked and holds a change never confirmed, the telling of
-    /// that one.
+    /// This change, together with the telling of whatever of the group was never confirmed: a request that changes
+    /// something else is the apps' only other chance to hear of it.
     /// </summary>
     internal OrganizationGroupChange Resuming() =>
-        IsEmpty && Before!.Unconfirmed is { } pending ? new OrganizationGroupChange(Before, After, pending) : this;
+        Before?.Unconfirmed is { } pending ? new OrganizationGroupChange(Before, After, pending) : this;
 
     /// <summary>What the group has yet to have confirmed once this change is written.</summary>
     internal ScimGroupUnconfirmed Unconfirmed()
