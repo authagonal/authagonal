@@ -2,7 +2,8 @@ import { defineConfig } from '@playwright/test';
 
 /**
  * Browser suite for the accept-invite flows (e2e/accept-invite.spec.ts), the password-change-required
- * flows (e2e/password-change-required.spec.ts) and the sign-in-rule flows (e2e/sign-in-rules.spec.ts). It
+ * flows (e2e/password-change-required.spec.ts), the sign-in-rule flows (e2e/sign-in-rules.spec.ts) and the
+ * client branding-set flows (e2e/branding-sets.spec.ts). It
  * runs against a live Authagonal.Server rather than a dev server, because the flows redeem real invite and
  * reset tokens and meet the server's own sign-in rules:
  *
