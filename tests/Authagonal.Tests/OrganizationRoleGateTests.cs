@@ -184,14 +184,21 @@ public sealed class OrganizationRoleGateTests
         return (approve.StatusCode, scopes, [.. infoScopes.Concat(roles).Distinct()]);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)] // given by the person's groups in the organisation rather than to them
-    public async Task DeviceClientRestrictedToOneOrganisation_MembershipRole_KeepsTheGatedScope_AtInfoAndApproval(bool byGroup)
+    [Fact]
+    public async Task DeviceClientRestrictedToOneOrganisation_MembershipRole_KeepsTheGatedScope_AtInfoAndApproval()
     {
-        var (status, scopes, seen) = byGroup
-            ? await RunDeviceAsync(["Member"], groupRoles: ["Administrator"])
-            : await RunDeviceAsync(["Administrator"]);
+        var (status, scopes, seen) = await RunDeviceAsync(["Administrator"]);
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains(Staff, scopes);
+        Assert.Contains("Administrator", seen);
+        Assert.Contains(Staff, seen); // the info screen offered it too
+    }
+
+    /// <summary>The same when the person's groups in the organisation give the role.</summary>
+    [Fact]
+    public async Task DeviceClientRestrictedToOneOrganisation_RoleGivenByAGroup_KeepsTheGatedScope_AtInfoAndApproval()
+    {
+        var (status, scopes, seen) = await RunDeviceAsync(["Member"], groupRoles: ["Administrator"]);
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains(Staff, scopes);
         Assert.Contains("Administrator", seen);
