@@ -180,6 +180,28 @@ public sealed class AuthEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Login_FlaggedUnconfirmedUser_GateMintedResetToken_DoesNotConfirmTheEmail()
+    {
+        // The gate's reset token was never mailed: the user proved the password, not the mailbox. Redeeming
+        // it must change the password and clear the flag, but leave the address unconfirmed.
+        _factory.TenantContext.RequireConfirmedEmailForLogin = false;
+        var user = await SeedFlaggedUserAsync();
+        user.EmailConfirmed = false;
+        await _factory.UserStore.UpdateAsync(user);
+
+        var login = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        Assert.Equal(HttpStatusCode.Forbidden, login.StatusCode);
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("resetToken").GetString();
+
+        var reset = await _client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "AnotherPass1234!" });
+        Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
+
+        var after = await _factory.UserStore.GetAsync(user.Id);
+        Assert.False(after!.PasswordChangeRequired);
+        Assert.False(after.EmailConfirmed, "a gate-minted token proves no mailbox control");
+    }
+
+    [Fact]
     public async Task Login_FlaggedUser_WrongPassword_IsAnInvalidCredentialsAnswerWithNoToken()
     {
         var user = await SeedFlaggedUserAsync();

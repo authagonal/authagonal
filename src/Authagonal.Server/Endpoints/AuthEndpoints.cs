@@ -1448,9 +1448,11 @@ public static class AuthEndpoints
 
         // Data is "userId" or "userId||clientId" (the flow's originating client, stamped by
         // ForgotPasswordAsync) — see the grant write for the format rationale.
-        var dataParts = grant.Data.Split("||", 2);
+        var dataParts = grant.Data.Split("||");
         var userId = dataParts[0];
         var flowClientId = dataParts.Length > 1 && !string.IsNullOrWhiteSpace(dataParts[1]) ? dataParts[1] : null;
+        // A token the sign-in gate minted was never mailed, so redeeming it proves the password, not the mailbox.
+        var mailed = !(dataParts.Length > 2 && dataParts[2] == PasswordResetTokens.GateMarker);
         var user = await userStore.GetAsync(userId, ct);
         if (user is null)
         {
@@ -1471,8 +1473,10 @@ public static class AuthEndpoints
         // Completing a reset proves control of the email, so it also confirms an unverified account:
         // the reset link IS a proof-of-control challenge, and we shouldn't dead-end a user who never
         // verified and then forgot their password.
-        var newlyConfirmed = !user.EmailConfirmed;
-        user.EmailConfirmed = true;
+        // Only a token that was mailed is that proof: the gate's own token (see PasswordResetTokens.GateMarker)
+        // leaves the address as it was.
+        var newlyConfirmed = mailed && !user.EmailConfirmed;
+        if (mailed) user.EmailConfirmed = true;
         // Refresh the stored locale from the reset page's UI language (optional, no extra write).
         var resetLocale = NormalizeLocale(request.Locale);
         if (resetLocale is not null) user.Locale = resetLocale;

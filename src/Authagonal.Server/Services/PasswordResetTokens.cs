@@ -14,6 +14,13 @@ internal static class PasswordResetTokens
     /// <summary>The persisted-grant type a reset token is stored under, and the one reset-password redeems.</summary>
     public const string GrantType = "password_reset";
 
+    /// <summary>
+    /// The trailing <c>Data</c> part of a token the sign-in gate minted (<c>userId||clientId||gate</c>, the client
+    /// part empty when there is none). A token mailed by forgot-password never carries it: only a mailed token is
+    /// proof of control of the mailbox, which is what lets reset-password confirm the address.
+    /// </summary>
+    public const string GateMarker = "gate";
+
     /// <summary>The error a password sign-in answers with, in place of a session, for a flagged user.</summary>
     public const string PasswordChangeRequiredCode = "password_change_required";
 
@@ -26,7 +33,8 @@ internal static class PasswordResetTokens
     /// <param name="flowClientId">The client of the authorize flow this began in, if any; stamped into the
     /// grant as <c>userId||clientId</c> so the reset-complete page can offer "continue to {app}".</param>
     public static async Task<string> MintAsync(
-        IGrantStore grantStore, AuthUser user, string? flowClientId, AuthOptions options, CancellationToken ct)
+        IGrantStore grantStore, AuthUser user, string? flowClientId, AuthOptions options, CancellationToken ct,
+        bool gateMinted = false)
     {
         var resetToken = Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
 
@@ -35,14 +43,15 @@ internal static class PasswordResetTokens
         var expiresAt = DateTimeOffset.UtcNow.AddMinutes(options.PasswordResetExpiryMinutes);
 
         // Data carries the user id plus, when the flow began in an authorize flow, the originating client
-        // ("userId||clientId"). ClientId stays the "auth" marker.
+        // ("userId||clientId"); a gate-minted token adds "||gate" (see GateMarker). ClientId stays the "auth" marker.
         await grantStore.StoreAsync(new PersistedGrant
         {
             Key = tokenHash,
             Type = GrantType,
             SubjectId = user.Id,
             ClientId = "auth",
-            Data = flowClientId is null ? user.Id : $"{user.Id}||{flowClientId}",
+            Data = gateMinted ? $"{user.Id}||{flowClientId}||{GateMarker}"
+                : flowClientId is null ? user.Id : $"{user.Id}||{flowClientId}",
             CreatedAt = DateTimeOffset.UtcNow,
             ExpiresAt = expiresAt,
         }, ct);
@@ -59,7 +68,7 @@ internal static class PasswordResetTokens
     public static async Task<IResult> PasswordChangeRequiredAsync(
         IGrantStore grantStore, AuthUser user, string? flowClientId, AuthOptions options, CancellationToken ct)
     {
-        var token = await MintAsync(grantStore, user, flowClientId, options, ct);
+        var token = await MintAsync(grantStore, user, flowClientId, options, ct, gateMinted: true);
         return TypedResults.Json(
             new PasswordChangeRequiredResponse { Error = PasswordChangeRequiredCode, ResetToken = token },
             AuthagonalJsonContext.Default.PasswordChangeRequiredResponse, statusCode: 403);

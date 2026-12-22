@@ -20,6 +20,9 @@ public sealed class TestTenantContext(string issuer) : ITenantContext
     /// what every pre-existing test (and every host that sets only <see cref="OrganizationId"/>) gets.
     /// </summary>
     public bool OrganizationIdIsAuthoritative { get; set; }
+
+    /// <summary>Stands in for a control-plane tenant that lets an unconfirmed user sign in. True by default.</summary>
+    public bool RequireConfirmedEmailForLogin { get; set; } = true;
 }
 
 
