@@ -272,6 +272,46 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         await NothingCameOfItAsync(before);
     }
 
+    // ----- a create that never finished -----
+
+    [Theory]
+    [InlineData("other.test")]
+    [InlineData("nobody.test")]
+    public async Task ACreateThatStoppedWhileTheAppWasAsked_IsTakenUpByTheSamePost(string domain)
+    {
+        var directory = await DirectoryAsync();
+        await _factory.OrganizationStore.UpsertAsync(new Organization
+        {
+            Id = "org_other", Slug = "other", DisplayName = "Other", CreatedAt = DateTimeOffset.UtcNow,
+            Domains = [new OrganizationDomain { Domain = "other.test", VerifiedAt = DateTimeOffset.UtcNow }],
+        });
+        var body = new { userName = "ada@acme.test", emails = new[] { new { value = $"ada@{domain}", primary = true } }, active = true };
+
+        // The account as it is while the app is asked, put back after: what a restart there leaves.
+        AuthUser? left = null;
+        _app.Answer = async path =>
+        {
+            if (path != "/try")
+                return null;
+            left = await _factory.UserStore.FindByEmailAsync($"ada@{domain}");
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        };
+        await DetailAsync(await directory.PostAsJsonAsync(Users, body), HttpStatusCode.ServiceUnavailable, null);
+        await _factory.UserStore.CreateAsync(left!);
+        _app.Answer = null;
+
+        var answer = await directory.PostAsJsonAsync(Users, body);
+
+        Assert.True(answer.StatusCode == HttpStatusCode.Created, await answer.Content.ReadAsStringAsync());
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, left!.Id))!;
+        Assert.Equal((MembershipStatus.Active, true), (row.Status, row.Scim!.CreatedAccount));
+        var account = (await _factory.UserStore.GetAsync(left.Id))!;
+        Assert.Equal(domain == "other.test" ? null : Acme, account.OrganizationId);
+        Assert.Empty(account.CustomAttributes);
+        Assert.Single(_factory.AuthHook.UserCreations);
+        Assert.DoesNotContain("scim_pending", _app.Calls[^2].Body);
+    }
+
     // ----- half way -----
 
     [Theory]

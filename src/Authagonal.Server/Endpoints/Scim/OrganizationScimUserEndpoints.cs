@@ -126,10 +126,13 @@ internal static class OrganizationScimUserEndpoints
             var row = account is null ? null : await directory.Memberships.GetAsync(organization.Id, account.Id, ct);
             var holdsEmail = await writer.HoldsDomainAsync(organization, email, ct);
 
+            var resumes = account is not null && row?.Scim is null
+                && await writer.IsUnfinishedCreateAsync(organization.Id, account, ct);
+
             // Somebody known here already, or somebody this organisation may not take in: an account elsewhere that
             // it neither holds the address of nor was made for.
             if (row?.Scim is not null
-                || (account is not null && row is null && !holdsEmail && account.OrganizationId != organization.Id))
+                || (account is not null && row is null && !resumes && !holdsEmail && account.OrganizationId != organization.Id))
             {
                 // The request before this one may have linked them and got no further than their group roles.
                 if (row?.Scim is not null)
@@ -146,9 +149,10 @@ internal static class OrganizationScimUserEndpoints
                 Organization = organization,
                 Verb = OrganizationScimVerb.Create,
                 Request = request,
-                Account = account ?? NewAccount(anothers ? null : organization.Id, request, email, holdsEmail),
+                Account = account ?? NewAccount(organization.Id, anothers ? null : organization.Id, request, email, holdsEmail),
                 Membership = row,
                 Makes = makes,
+                Resumes = resumes,
             };
             await TellingOfTheAccountAsync(http, write, () => writer.SaveAsync(write, ct));
             // It is done whether or not the one who asked is still there, so it is told and recorded all the same.
@@ -159,7 +163,7 @@ internal static class OrganizationScimUserEndpoints
             await audit.LogAsync(new AuditEntry(
                 ScimActor.Of(http), row is null ? "scim.organization_member_added" : "scim.organization_member_linked",
                 "organization", organization.Id, write.Account.Id, OrganizationId: organization.Id), ct);
-            if (makes)
+            if (write.Created)
             {
                 await hooks.RunOnUserCreatedAsync(write.Account.Id, write.Account.Email, "scim", ct);
                 await audit.LogAsync(new AuditEntry(
@@ -171,7 +175,7 @@ internal static class OrganizationScimUserEndpoints
 
             Logger(http).LogInformation(
                 "SCIM {Outcome} user {UserId} in organization {OrganizationId}",
-                makes ? "created" : row is null ? "added" : "linked", write.Account.Id, organization.Id);
+                makes || resumes ? "created" : row is null ? "added" : "linked", write.Account.Id, organization.Id);
             await writer.RefreshGroupRolesAsync(write);
 
             var resource = directory.Resource(write.Membership!, write.Account);
@@ -287,7 +291,7 @@ internal static class OrganizationScimUserEndpoints
     /// membership and the address, and a client's scope must not reach it.
     /// </summary>
     private static AuthUser NewAccount(
-        string? organizationId, OrganizationScimUserRequest request, string email, bool holdsEmail) => new()
+        string owner, string? organizationId, OrganizationScimUserRequest request, string email, bool holdsEmail) => new()
     {
         Id = Guid.NewGuid().ToString("N"),
         Email = email,
@@ -298,6 +302,7 @@ internal static class OrganizationScimUserEndpoints
         LastName = request.FamilyName.Value ?? request.WholeFamilyName,
         Locale = Locales.Normalize(request.Language.Value),
         OrganizationId = organizationId,
+        CustomAttributes = new() { [OrganizationScimWriter.PendingCreateAttribute] = owner },
         IsActive = true,
         LockoutEnabled = true,
         SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),

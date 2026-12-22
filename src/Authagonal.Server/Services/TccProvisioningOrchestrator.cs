@@ -548,6 +548,15 @@ public sealed class TccProvisioningOrchestrator(
         }
     }
 
+    // The mark of an unfinished SCIM create is this server's own bookkeeping, not something about the person.
+    private static Dictionary<string, string>? SentAttributes(AuthUser user)
+    {
+        var sent = user.CustomAttributes
+            .Where(a => a.Key != Scim.OrganizationScimWriter.PendingCreateAttribute)
+            .ToDictionary(a => a.Key, a => a.Value);
+        return sent.Count > 0 ? sent : null;
+    }
+
     private async Task<TryResponse> TryAsync(
         AppConfig app, string transactionId, AuthUser user, Admission? admission, CancellationToken ct)
     {
@@ -560,9 +569,7 @@ public sealed class TccProvisioningOrchestrator(
             FirstName = user.FirstName,
             LastName = user.LastName,
             OrganizationId = admission?.OrganizationId ?? user.OrganizationId,
-            CustomAttributes = user.CustomAttributes.Count > 0
-                ? new Dictionary<string, string>(user.CustomAttributes)
-                : null
+            CustomAttributes = SentAttributes(user)
         };
 
         var timeout = TimeSpan.FromSeconds(app.TryTimeoutSeconds ?? ProvisioningCallbacks.DefaultTryTimeoutSeconds);

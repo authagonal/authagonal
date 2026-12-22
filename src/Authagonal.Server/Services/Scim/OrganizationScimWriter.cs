@@ -50,6 +50,18 @@ internal sealed class OrganizationScimWrite
     /// <summary>Whether this write makes the account.</summary>
     internal bool Makes { get; init; }
 
+    /// <summary>
+    /// Whether the account is one an earlier POST of this organisation's made and never finished with, which this
+    /// one takes up.
+    /// </summary>
+    internal bool Resumes { get; init; }
+
+    /// <summary>
+    /// Whether the host is still to be told of the account as a new one: this write made it or took it up, and no
+    /// other request has said so since.
+    /// </summary>
+    internal bool Created { get; set; }
+
     /// <summary>Whether this is a POST for somebody who was no member when it was judged.</summary>
     internal bool Joins { get; set; }
 
@@ -110,6 +122,23 @@ internal sealed class OrganizationScimWriter(
     private const int MaxAttempts = 3;
 
     private const int RetryAfterSeconds = 30;
+
+    /// <summary>
+    /// The custom attribute naming the organisation whose POST made the account, there until that person is its
+    /// member. A create the process did not live to finish or take back leaves it, and the same POST sent again
+    /// takes the account up by it. It makes nobody a member and signs nobody in as the organisation's.
+    /// </summary>
+    internal const string PendingCreateAttribute = "authagonal:scim_pending_organization";
+
+    /// <summary>
+    /// Whether <paramref name="account"/> was left by an unfinished create of <paramref name="organizationId"/>'s,
+    /// and nobody has made it theirs since.
+    /// </summary>
+    internal async Task<bool> IsUnfinishedCreateAsync(string organizationId, AuthUser account, CancellationToken ct) =>
+        account.CustomAttributes.GetValueOrDefault(PendingCreateAttribute) == organizationId
+        && account is { PasswordHash: null, LastLoginAt: null, ScimDeletedAt: null }
+        && (await memberships.ListByUserAsync(account.Id, ct))
+            .All(m => m.OrganizationId == organizationId && m.NeverAdmitted);
 
     /// <summary>
     /// Whether <paramref name="organization"/> holds <paramref name="email"/>'s domain: its verified domain is
@@ -177,6 +206,8 @@ internal sealed class OrganizationScimWriter(
                     write.Account, write.Organization.Id, commitCt => CommitAsync(write, admitted: true, commitCt), ct);
             else
                 await CommitAsync(write, admitted: false, ct);
+            if (write.Makes || write.Resumes)
+                write.Created = await ClearPendingCreateAsync(write.Account);
         }
         catch (Exception ex) when (write.Makes || letsIn)
         {
@@ -195,6 +226,40 @@ internal sealed class OrganizationScimWriter(
             logger.LogError(ex, "SCIM user {UserId} could not be let into organization {OrganizationId}",
                 write.Account.Id, write.Organization.Id);
             throw ScimRefusal.Unavailable();
+        }
+    }
+
+    /// <summary>
+    /// Takes <see cref="PendingCreateAttribute"/> off the account. Its failure is logged and fails nothing: the
+    /// person is in.
+    /// </summary>
+    /// <returns>False where it was gone already, another request having finished the create.</returns>
+    private async Task<bool> ClearPendingCreateAsync(AuthUser written)
+    {
+        written.CustomAttributes.Remove(PendingCreateAttribute);
+        try
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                if (await users.GetAsync(written.Id, CancellationToken.None) is not { } account
+                    || !account.CustomAttributes.Remove(PendingCreateAttribute))
+                    return false;
+                account.UpdatedAt = DateTimeOffset.UtcNow;
+                try
+                {
+                    await users.UpdateAsync(account, CancellationToken.None);
+                    return true;
+                }
+                catch (InvalidOperationException) when (attempt < MaxAttempts)
+                {
+                    // Written by somebody else since it was read.
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not take the unfinished-create mark off account {UserId}", written.Id);
+            return true;
         }
     }
 
@@ -241,6 +306,9 @@ internal sealed class OrganizationScimWriter(
         await SaveAccountAsync(write, admitted: false, ct);
 
         var organizationId = write.Organization.Id;
+        // Left by a finish that could not take it off: it must not outlive the membership it was for.
+        if (write.Account.CustomAttributes.ContainsKey(PendingCreateAttribute))
+            await ClearPendingCreateAsync(write.Account);
         if (groups is not null)
             await AccountArtefactPurge.RemoveFromGroupsAsync(
                 write.Account.Id, groups, ScimClaims.OwnerKeyOf(organizationId), ct);
@@ -272,7 +340,7 @@ internal sealed class OrganizationScimWriter(
     private async Task<bool> TurnsAccountAsync(OrganizationScimWrite write, AuthUser account, CancellationToken ct) =>
         options.Value.DeactivateAccounts
         && write.Active is not null
-        && await ManagesAsync(write.Organization, account, write.Makes || write.Membership?.Scim is { CreatedAccount: true }, ct);
+        && await ManagesAsync(write.Organization, account, write.Makes || write.Resumes || write.Membership?.Scim is { CreatedAccount: true }, ct);
 
     private async Task MakeAccountAsync(OrganizationScimWrite write, CancellationToken ct)
     {
@@ -658,7 +726,7 @@ internal sealed class OrganizationScimWriter(
             ExternalId = request.ExternalId.Given || write.Verb == OrganizationScimVerb.Replace
                 ? request.ExternalId.Value
                 : held?.ExternalId,
-            CreatedAccount = write.Makes || held is { CreatedAccount: true },
+            CreatedAccount = write.Makes || write.Resumes || held is { CreatedAccount: true },
             RoleNames = held?.RoleNames,
         };
     }
