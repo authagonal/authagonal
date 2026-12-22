@@ -202,7 +202,7 @@ Các bộ được lưu lúc khởi động, trước các client.
 
 - Bộ mà phần cấu hình nêu tên bị thay thế tài liệu, nên chỉnh sửa qua admin API đối với bộ đó chỉ tồn tại đến lần khởi động sau.
 - Bộ mà phần cấu hình không nêu tên được để nguyên. Xóa một mục không xóa bộ đã lưu.
-- Trên .NET 9, nơi cấu hình không phân biệt được `null` với chuỗi rỗng, chuỗi rỗng ở bất kỳ đâu trong `Branding` được đọc là `null`, danh sách rỗng cũng vậy, nên trường nhận một trong hai giá trị đó sẽ kế thừa. Để ghi đè một trường bằng giá trị rỗng ở đó, hãy dùng admin API. Trên .NET 10, `""` và `[]` được lưu đúng như đã viết.
+- Trên .NET 9, nơi cấu hình không phân biệt được `null` với chuỗi rỗng, chuỗi rỗng được đặt làm giá trị của chính một trường trong `Branding` được đọc là `null`, danh sách rỗng cũng vậy, nên trường nhận một trong hai giá trị đó sẽ kế thừa. Chuỗi rỗng bên trong một đối tượng bản địa hóa hoặc một mục ngôn ngữ được giữ đúng như đã viết. Để ghi đè một trường bằng giá trị rỗng ở đó, hãy dùng admin API. Trên .NET 10, `""` và `[]` được lưu đúng như đã viết.
 - Mục có tên không hợp lệ, không có `Branding`, hoặc có giá trị sai kiểu được ghi log lỗi và bị bỏ qua. Máy chủ vẫn khởi động.
 - Client nêu tên một bộ không tồn tại được lưu kèm cảnh báo. Bộ đó có thể được tạo sau.
 - Host không đăng ký `IBrandingSetStore` nào sẽ bỏ qua phần này, kèm cảnh báo.

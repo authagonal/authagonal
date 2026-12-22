@@ -572,6 +572,26 @@ public sealed class BrandingSetSeedTests
         Assert.Empty(Errors);
     }
 
+    [Theory]
+    [InlineData("BrandingSets:0:Branding:welcomeSubtitle:en", """{"appName":"Reader","welcomeSubtitle":{"en":""}}""")]
+    [InlineData("BrandingSets:0:Branding:languages:0:label", """{"appName":"Reader","languages":[{"code":"de","label":""}]}""")]
+    public async Task OnNet9_AnEmptyStringInsideALocalizedFieldIsKept(string key, string stored)
+    {
+        List<(string, string?)> pairs =
+        [
+            ("BrandingSets:0:Name", "reader"),
+            ("BrandingSets:0:Branding:appName", "Reader"),
+            (key, ""),
+        ];
+        if (key.Contains("languages"))
+            pairs.Add(("BrandingSets:0:Branding:languages:0:code", "de"));
+
+        await SeedSetsAsync(Keys([.. pairs]), emptyIsNull: true);
+
+        Assert.Empty(Errors);
+        Assert.Equal(stored, await Stored("reader"));
+    }
+
     [Fact]
     public async Task ANamedSetIsReplacedAndAnUnnamedOneLeftAlone()
     {

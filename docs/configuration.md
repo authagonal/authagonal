@@ -201,7 +201,7 @@ Sets are stored at start, before clients are.
 
 - A set the section names has its document replaced, so an edit made through the admin API to that set lasts until the next start.
 - A set the section does not name is left alone. Removing an entry does not delete the stored set.
-- On .NET 9, whose configuration cannot tell `null` from an empty string, an empty string anywhere in `Branding` is read as `null`, and so is an empty list, so a field given either inherits. To override a field with nothing there, use the admin API. On .NET 10, `""` and `[]` are stored as written.
+- On .NET 9, whose configuration cannot tell `null` from an empty string, an empty string given as a field's own value in `Branding` is read as `null`, and so is an empty list, so a field given either inherits. Inside a localized object or a language item an empty string is kept as written. To override a field with nothing there, use the admin API. On .NET 10, `""` and `[]` are stored as written.
 - An entry with a bad name, no `Branding`, or a value of the wrong kind is logged as an error and skipped. The server starts.
 - A client that names a set which does not exist is stored with a warning. The set can be made later.
 - A host that registers no `IBrandingSetStore` ignores the section, with a warning.

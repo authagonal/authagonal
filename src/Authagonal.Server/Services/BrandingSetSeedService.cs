@@ -113,10 +113,14 @@ public sealed class BrandingSetSeedService(
         var document = new JsonObject();
         foreach (var field in fields)
         {
-            if (OrganizationBranding.BrandingSetKeys.TryGetValue(field.Key, out var key))
-                document[key.Name] = ToNode(field, key.Kind);
+            var known = OrganizationBranding.BrandingSetKeys.TryGetValue(field.Key, out var key);
+            var name = known ? key.Name : field.Key;
+
+            // Only a field's own value is read as null: there a null inherits.
+            if (!field.GetChildren().Any() && ScalarOf(field) is null)
+                document[name] = null;
             else
-                document[field.Key] = ToNode(field);
+                document[name] = known ? ToNode(field, key.Kind) : ToNode(field);
         }
 
         return document.ToJsonString(Unescaped);
@@ -133,7 +137,7 @@ public sealed class BrandingSetSeedService(
             return JsonValue.Create(flag);
 
         // An empty list in a JSON file arrives as an empty string.
-        if (kind == OrganizationBranding.Kind.Languages && !hasChildren && ScalarOf(section) is { Length: 0 })
+        if (kind == OrganizationBranding.Kind.Languages && !hasChildren && section.Value is { Length: 0 })
             return new JsonArray();
 
         return ToNode(section);
@@ -144,7 +148,7 @@ public sealed class BrandingSetSeedService(
     {
         var children = section.GetChildren().ToList();
         if (children.Count == 0)
-            return ScalarOf(section) is { } scalar ? JsonValue.Create(scalar) : null;
+            return section.Value is { } scalar ? JsonValue.Create(scalar) : null;
 
         if (IsArray(children))
             return new JsonArray(children.Select(ToNode).ToArray());
