@@ -624,7 +624,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-Names an existing user by `userId` (checked first) or `email`. `status` is `invited`, `active` (the default) or `suspended`; `roles` is optional. Returns `201` with a `Location` header and the membership.
+Names an existing user by `userId` (checked first) or `email`. `status` is `invited`, `active` (the default) or `suspended`; `roles` is optional. A role is any name the host uses, such as `Member`, `Administrator` or `AccountOwner`, and reaches the member's `roles` claim and passes a role-gated scope at `/connect/authorize` (see [Role-gated scopes at authorize](organizations#role-gated-scopes-at-authorize)). Returns `201` with a `Location` header and the membership.
 
 | Status | `error` | When |
 |---|---|---|
@@ -643,7 +643,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Both fields are optional. Returns `200` with the membership. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`.
+Both fields are optional. Returns `200` with the membership. A change of roles on its own fires `organization.member.roles_changed`, and a change of status fires `organization.member.invited`, `organization.member.joined` or `organization.member.suspended`, when events are on. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`.
 
 ### Remove Member
 
@@ -686,6 +686,20 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`. Members are untouched. `404 organization_not_found`, `404 domain_not_found`.
+
+### List Organization Events
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+The organization's recorded [organization events](organizations#organization-events), as a page of events, **newest first**: the reverse of the order they were committed to the event store and delivered in, never ordered by `occurredAt` or `version`. Paged as [List Members](#list-members) is (`limit` clamped to 1..200, default 50; the answer is `{ "items": [...], "nextCursor": "..." }`, `nextCursor` null on the last page), behind the same admin authorization. An item is `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`, where `type` is one of the ten event types (`organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified`, `organization.domain.removed`) and `organization`, `membership` and `domain` are set as the type says. Delivered events are kept for `OrganizationEventOptions.Retention` (30 days by default); undelivered ones are kept until delivered.
+
+| Status | `error` | When |
+|---|---|---|
+| 404 | `organization_not_found` | no such organization |
+| 404 | (none) | organization events are not turned on: the host has not called `AddAuthagonalOrganizationEvents` |
+| 400 | `invalid_cursor` | a cursor the listing did not issue |
 
 ### Backfill Organizations
 

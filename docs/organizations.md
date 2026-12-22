@@ -24,8 +24,6 @@ An `Organization` gives it a record: an immutable opaque id, an immutable tenant
 - **No delegated organization administration.** There is no permission that lets a customer's own administrator manage their members.
 - **No organization-scoped SCIM isolation.** A SCIM token bound to an organization (`ScimToken.OrganizationId`) tags the users it creates and, when the id names a real organization, makes them active members (see [Membership from a SCIM token](#membership-from-a-scim-token)). Ownership checks still key on the OAuth client, not the organization, so the binding decides tagging, not access.
 - **No organization-scoped groups.** The `groups` claim and SCIM group membership stay tenant-wide; only roles are organization-scoped.
-- **No organization webhook events, and no organization-scoped audit.** `IAuthHook` has no organization lifecycle events (created, membership granted or revoked), existing hook payloads carry no `organizationId`, and there is no organization column or index on the audit log.
-- **Role-gated scopes are filtered against tenant roles at authorize.** `Scope.AllowedRoles` is applied on `/connect/authorize` against the account's directly-assigned roles, before the organization is resolved, so a scope whose `AllowedRoles` is satisfied only by an organization-scoped role is dropped at authorize, or refused with `access_denied` if no requested scope survives. On refresh the same gate runs against the resolved subject's roles, which do include the organization's. Until the two agree, gate scopes on tenant roles.
 
 ## Creating an organization
 
@@ -108,6 +106,7 @@ The admin API (`AdminApi:Enabled`, the admin scope) manages organizations, membe
 | `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Read, update, delete (the members go with it) |
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | List, add, change status and roles, remove |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Claim, prove and release an email domain |
+| `GET /api/v1/organizations/{id}/events` | The organization's recorded [events](#organization-events), newest first (404 unless events are on) |
 | `POST /api/v1/organizations/backfill` | Turn legacy `OrganizationId` values into organizations |
 | `GET /api/v1/profile/{userId}/organizations` | The organizations one user belongs to |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Invite someone by email, send the invitation again |
@@ -171,6 +170,127 @@ Every write goes through `IAuditLogger`, with entity type `organization` (`user`
 | `user.invited` | someone is invited | the address with its local part masked (`***@acme.com`) |
 | `user.invite_resent` | an invitation is sent again | the same |
 
+The rows above go through `AuditEntry` (`Authagonal.Core.Services`), which carries the organization a row is about as a field of its own: `OrganizationId`. See [Audit rows by organization](#audit-rows-by-organization).
+
+### Audit rows by organization
+
+`IAuditLogger` has a default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, that forwards to the six-parameter `LogAsync(actor, action, entityType, entityId, detail, ct)` unchanged. `AuditEntry` is `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Every row the library writes about one organization goes through the new member with `OrganizationId` set: the `organization.*` actions above (the invitation's `organization.member.invited` and the activation's `organization.member.joined` included), `scim.organization_member_added`, and the SSO connection and SCIM token rows (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted` and `scim_token.created`) of a connection or token bound to an organization, whose `OrganizationId` is null when it is not. Three rows carry none: `organization.backfill`, which spans many organizations, `user.invited` and `user.invite_resent`, which are about the user (the organization's own row is written in the same call), and `scim_token.revoked`.
+
+A logger that overrides the member can store and read rows by organization; one that implements only the six-parameter method gets every row exactly as before, so a host that changes nothing sees nothing change. The library keeps no audit rows of its own, so reading them by organization is the host's logger's job. For what the library itself stores, see [Reading an organization's events](#reading-an-organizations-events).
+
+## Organization events
+
+A host that keeps something of its own in step with organizations (seats, billing, a cache of who may do what) can have the library tell it about every change. Each change to an organization, to one of its memberships or to one of its domains is recorded in the host's own store and then handed to a sink the host registers, whatever made the change: the admin API, an invitation and its activation, automatic membership, an organization-scoped sign-in, SCIM, the purge of a deleted account, or a call a host makes to `OrganizationOperations` or to the stores.
+
+**Events are off until a host turns them on.** Without the call below nothing is recorded, decorated or dispatched, no table is created, and organizations behave as they always did.
+
+### Turning events on
+
+Implement `IOrganizationEventSink` (`Authagonal.Core.Services`) and register it with `AddAuthagonalOrganizationEvents<TSink>`:
+
+```csharp
+public sealed class SeatSink(ISeatLedger seats) : IOrganizationEventSink
+{
+    public Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+        => seats.ApplyAsync(evt, ct);   // throw to have the event offered again
+}
+
+builder.Services.AddAuthagonal(builder.Configuration);
+builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
+{
+    o.RetryMaxDelay = TimeSpan.FromMinutes(1);
+});
+```
+
+**Call order matters.** Call it after `AddAuthagonal` (or `AddAuthagonalCore`) and after the storage provider's registration. It decorates the `IOrganizationStore` and `IOrganizationMembershipStore` registered at that moment (the last registration of each, whatever its lifetime), so a store registered after the call is not captured. With either store unregistered it throws `InvalidOperationException` naming this order, and it throws if it is called twice. It registers the sink scoped (a new scope per dispatch pass), the configured `OrganizationEventOptions` as a singleton (its presence is how the events route and the other components tell events are on), the dispatcher as a hosted service, and an in-memory `IOrganizationEventStore` only when the storage provider registered none; the in-memory store loses its events with the process, so use a provider that keeps them (see [Where events are stored](#where-events-are-stored)).
+
+`OrganizationEventOptions` has five settings, all `TimeSpan`, all of which must be positive, with `RetryMaxDelay` no shorter than `RetryInitialDelay`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `PendingTimeout` | 30 seconds | How old a write announced but never committed must be before the dispatcher resolves it from the store's current state |
+| `PollInterval` | 2 seconds | How often the dispatcher looks for work |
+| `RetryInitialDelay` | 1 second | The wait before an event the sink threw on is offered again; each further failure of the same event doubles it |
+| `RetryMaxDelay` | 5 minutes | The longest wait between attempts at one event |
+| `Retention` | 30 days | How long a delivered event is kept before it is purged |
+
+### The event
+
+`OrganizationEvent` (`Authagonal.Core.Models`) carries:
+
+| Property | Meaning |
+|---|---|
+| `Id` | Unique, and the same on every redelivery of the event |
+| `Type` | One of the ten types below (the constants of `OrganizationEventTypes`) |
+| `OrganizationId` | The organization the change belongs to. Always set |
+| `Version` | The subject's version after the change: strictly increasing per subject, with gaps allowed |
+| `OccurredAt` | When the state the event carries was read back from the store after the write |
+| `Organization` | The organization's fields, on `organization.*` and `organization.domain.*` events |
+| `Membership` | `UserId`, `Status` and `Roles`, on `organization.member.*` events |
+| `Domain` | `Domain` and `VerifiedAt`, on `organization.domain.*` events |
+
+A **subject** is an organization (by its id) or a membership (by organization id and user id). Versions count per subject: the organization's events share one counter, and each member's events another.
+
+| `Type` | Fired when | Carries |
+|---|---|---|
+| `organization.created` | an organization is created | `Organization` after the change |
+| `organization.updated` | a field of the organization changes, or a domain is added | `Organization` after the change |
+| `organization.deleted` | an organization is deleted | `Organization` as it was |
+| `organization.member.invited` | a membership becomes `invited` (from none, `active` or `suspended`) | `Membership` after the change |
+| `organization.member.joined` | a membership becomes `active` (from none, `invited` or `suspended`) | `Membership` after the change |
+| `organization.member.suspended` | a membership becomes `suspended` | `Membership` after the change |
+| `organization.member.removed` | a membership is deleted | `Membership` as it was before the removal |
+| `organization.member.roles_changed` | a membership's set of roles changes and its status does not | `Membership` after the change |
+| `organization.domain.verified` | a domain's `VerifiedAt` goes from null to set | `Organization` after the change, and `Domain` as verified |
+| `organization.domain.removed` | a domain is removed from the organization | `Organization` after the change, and `Domain` as it was (there is no state after) |
+
+These are the event types. They are not the audit actions: `organization.domain_verified` is the audit row a domain verification writes, `organization.domain.verified` is the event.
+
+Which type a change fires is decided from the state before and after one store write. A status change that also changes roles fires the status event alone, which carries the new roles. A write that changes nothing fires nothing. One write to an organization can fire `organization.updated` together with domain events; a write whose only changes are domain verifications or removals (and `UpdatedAt`) fires those domain events alone; a write that changes nothing but `UpdatedAt` fires nothing. Domains are matched by name, and `CreatedAt` and `UpdatedAt` are bookkeeping the comparison ignores.
+
+### Delivery guarantees
+
+- **Recorded before delivery.** The event is written to the event store before the sink hears of it, and it is handed on only once the change itself is stored. A write that fails, or whose process dies halfway, produces no event unless the stored state did change: after `PendingTimeout` the dispatcher compares the organization's or membership's current state with its state before the write, and records an event if they differ.
+- **At least once.** An event is marked delivered only after `DeliverAsync` returns. A sink that throws gets the same event again after a backoff (`RetryInitialDelay`, doubling to `RetryMaxDelay`), and later events wait behind it. None is skipped, so none is lost; the store keeps a delivered event for `Retention`.
+- **Ordered per commit.** Events are delivered one at a time in the order they were committed to the store, by a single dispatcher. With clustering configured only the leader dispatches. Without it every instance dispatches, which can deliver an event twice and never loses one.
+- **Possibly delivered twice.** A crash after the sink took an event and before it was marked delivered, a failover, or a second instance delivers it again, with the same `Id`.
+
+Writes to one subject by concurrent writers get increasing versions, and the highest version carries the latest stored state, whichever event reaches a consumer first.
+
+### Applying events in a consumer
+
+Treat `DeliverAsync` as idempotent. Skip an event whose `Id` you have already applied, and keep for each subject the state from the highest `Version` applied; an event with a lower or equal version for the same subject is older state and changes nothing. That leaves the consumer at the latest state whether an event arrives twice or out of order. Versions may skip numbers and only ever go up, so never wait for a missing one.
+
+```csharp
+public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+{
+    var subject = evt.Membership is { } m ? $"{evt.OrganizationId}/{m.UserId}" : evt.OrganizationId;
+    if (!await ledger.TryAdvanceAsync(subject, evt.Version, ct)) return;   // already applied, or older
+
+    switch (evt.Type)
+    {
+        case OrganizationEventTypes.MemberRemoved:
+            await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
+        case OrganizationEventTypes.MemberJoined:
+        case OrganizationEventTypes.MemberRolesChanged:
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.Roles, ct); break;
+        // ...
+    }
+}
+```
+
+`TryAdvanceAsync` here is the host's own: one atomic compare-and-set of the subject's highest applied version. A removal or deletion carries the state as it was, so apply it as a delete and remember its version, so that an older event for the subject arriving later does not bring it back.
+
+### Where events are stored
+
+Each provider keeps events in its own store, implementing `IOrganizationEventStore` (`Authagonal.Core.Stores`): Azure Table Storage in `Authagonal.AzureProvider`, DynamoDB in `Authagonal.AwsProvider`, and Postgres and SQLite in `Authagonal.SqlProvider`. The store keeps the pending entries, a version counter per subject, the committed events with their delivery marks and a store-wide commit sequence. The version counter is incremented by one atomic write (an ETag-checked update on Azure, an `UpdateItem` with `ADD` on DynamoDB, a single `UPDATE` statement on SQL), and committing an event is idempotent by its `Id`.
+
+**Its tables are created only when events are turned on.** Each provider registers its event store beside its organization stores, but creates the store's tables on its first use, which only the decorators and the dispatcher make. A host that never calls `AddAuthagonalOrganizationEvents` gets no new table, no decorator and no hosted service. A host with a store of its own implements the interface and registers it as a singleton before the call.
+
+### Reading an organization's events
+
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` answers an organization's recorded events, newest first (the reverse of the order they were committed in, never ordered by `OccurredAt` or `Version`), as `{ "items": [...], "nextCursor": "..." }`, paged as [List Members](admin-api#list-members) is and behind the same admin authorization. It answers `404` when events are not turned on. See [Admin API](admin-api#list-organization-events).
+
 ## Organization-scoped roles
 
 `OrganizationMembership.Roles` holds the roles a user has **within** that organization. The names come from the tenant's existing role catalogue: an ISV declares "Auditor" once, and every customer grants it to their own people.
@@ -191,6 +311,22 @@ Four rules bound it:
 Roles are re-read from the membership row on every refresh rotation, so changing them reaches a live session at its next refresh.
 
 Tenant-wide roles are **unioned with**, not replaced by, the organization's: `tenant:admin` is portal authority and survives selecting an organization.
+
+### Member, Administrator and AccountOwner
+
+An application whose organizations have ordinary members, administrators and an owner (Drawboard PDF is one) holds those roles here, with no role model of their own: the role names `Member`, `Administrator` and `AccountOwner` are written to `OrganizationMembership.Roles` like any other organization-scoped role, and reach the `roles` claim of a member signing in for that organization under the four rules above.
+
+```csharp
+membership.Roles = ["AccountOwner"];
+```
+
+The library gives the three names no meaning of its own: it does not check them, rank them, or let one imply another, so a member who is to hold both `Administrator` and `AccountOwner` has both in the list. What each allows is the resource server's decision. A change to a member's roles through the [admin API](admin-api#update-member) (or any other writer) fires `organization.member.roles_changed` when [events](#organization-events) are on.
+
+### Role-gated scopes at authorize
+
+A scope with `Scope.AllowedRoles` is granted only to a user who holds one of them. At `/connect/authorize` the gate is applied to the roles the code's token will carry in `roles`: the account's own roles, plus the roles of the `active` membership of an **explicitly selected** organization (the `organization` parameter, an organization-scoped SSO connection, or a client restricted to exactly one organization; see [Precedence](#precedence)). A scope gated to `Administrator` or `AccountOwner` is therefore granted at authorize to a member holding it in the selected organization, as it already is at refresh. The same four rules apply: an organization inherited from `AuthUser.OrganizationId` contributes none, an invited or suspended member contributes none, a disabled organization or one the client may not use contributes none, and a reserved-prefix role is stripped.
+
+The lookup only reads. It runs only when the account's own roles already cost a requested scope, so a host whose scopes name no organization role reads nothing more and sees no difference. It never writes, refuses or throws: automatic membership and every refusal stay where they were, at subject resolution. A scope the user is still not entitled to is dropped, or the request is refused with `access_denied` if no requested scope survives. The [device flow](#device-flow) selects no organization, so its gates are unchanged.
 
 ## Selecting an organization on an authorization request
 
@@ -417,6 +553,8 @@ Nothing changes until an organization exists. With no records:
 - no request can select an organization,
 - no membership gate engages,
 - an account carrying a legacy `OrganizationId` keeps emitting `org_id` from the user record, exactly as before,
-- a token for a user with no organization carries none of the three claims.
+- a token for a user with no organization carries none of the three claims,
+- role-gated scopes are filtered at authorize against the account's own roles alone, as before,
+- no organization event is recorded or delivered, and no table for events exists, until a host calls `AddAuthagonalOrganizationEvents`.
 
 Once you create organizations, grant memberships **before** pointing a client or a relying party at one: an explicit selection demands an active membership, and a customer whose users have records but no memberships will be refused.

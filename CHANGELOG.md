@@ -8,6 +8,46 @@
   `issuer`, endpoints, `jwks_uri` and token `iss` (and its own API bearer scheme), while the instance's own `Issuer`
   host is unchanged. Off until `IssuerAliases` is configured; see the Configuration page for the startup checks, cookie
   and `LoginAppUrl` rules, and the upstream `{alias}/oidc/callback` registration.
+- **Organization events.** A host turns them on with `services.AddAuthagonalOrganizationEvents<TSink>(configure)`, where
+  `TSink : IOrganizationEventSink` (`Authagonal.Core.Services`, `Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)`).
+  Every change to an organization, a membership or a domain, whatever made it (the admin API, invitations and their
+  activation, auto-membership, organization-scoped sign-in, SCIM, account purge and the operations a host calls), is
+  recorded in the host's own store and then handed to the sink, one event at a time in commit order. The ten types are
+  `organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`,
+  `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`,
+  `organization.member.roles_changed`, `organization.domain.verified` and `organization.domain.removed`
+  (`OrganizationEventTypes`). Each `OrganizationEvent` carries the `OrganizationId`, a unique `Id` that is stable across
+  redelivery, a per-subject `Version` and the subject's state after the change (before it, for the three removals).
+  An event is recorded before it is delivered, delivered only once the change is stored, retried with a backoff until the
+  sink returns, and may be delivered twice, so a consumer applies it by `Id` and keeps the state of the highest `Version`.
+  `OrganizationEventOptions` sets `PendingTimeout` (30 seconds), `PollInterval` (2 seconds), `RetryInitialDelay` (1 second),
+  `RetryMaxDelay` (5 minutes) and `Retention` (30 days). Call it after `AddAuthagonal` (or `AddAuthagonalCore`) and the
+  storage provider's registration: it decorates the organization stores registered at that moment and throws
+  `InvalidOperationException` naming the order when either is missing. Without the call nothing is recorded or
+  dispatched. See [Organizations](docs/organizations.md#organization-events).
+- **`IOrganizationEventStore` on every provider.** `Authagonal.AzureProvider` (tables), `Authagonal.AwsProvider`
+  (DynamoDB) and `Authagonal.SqlProvider` (Postgres and SQLite) each keep events in their own store, and
+  `Authagonal.Server` has an in-memory default. The tables are created when events are first used, never at
+  registration, so a host that does not turn events on gets no new table.
+- **`GET /api/v1/organizations/{id}/events?cursor=&limit=`.** The organization's recorded events, newest first, as a
+  page `{ items, nextCursor }` paged like the members listing, behind the admin policy; `404` when events are not turned on.
+- **`AuditEntry` and `OrganizationId` on audit rows.** `IAuditLogger` gains a default member
+  `LogAsync(AuditEntry entry, CancellationToken ct = default)` that forwards to the six-parameter `LogAsync`
+  unchanged. `AuditEntry` carries `Actor`, `Action`, `EntityType`, `EntityId`, `Detail` and `OrganizationId`, and every
+  row the library writes about one organization (the `organization.*` actions, `scim.organization_member_added`, and the
+  SSO connection and SCIM token rows of a connection or token bound to an organization) goes through it with
+  `OrganizationId` set. A logger that does not override the member sees every row as before.
+- **Roles at authorize.** A scope gated by `Scope.AllowedRoles` is now checked at `/connect/authorize` against the roles
+  the token will carry: the account's own roles plus those of the `active` membership of an explicitly selected
+  organization (the `organization` parameter, an organization-scoped SSO connection, or a single-entry client
+  restriction), as it already is at refresh. PDF's organization roles, `Member`, `Administrator` and `AccountOwner`,
+  are held as membership roles with no new role model. An organization inherited from `AuthUser.OrganizationId`
+  contributes none, the device flow selects none, and a host whose scopes name no organization role sees no difference.
+
+### Changed
+- **The documentation no longer lists role-gated scopes at authorize, and organization events and audit, as not
+  supported.** `docs/organizations.md`, `docs/admin-api.md` and `docs/extensibility.md`, and their translations, describe
+  the roles, the events, `AuditEntry` and the events route above.
 
 ### Fixed
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
