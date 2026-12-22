@@ -1,11 +1,12 @@
 // The login app under an organisation's sign-in rule, driven in a real browser against a live
-// Authagonal.Server: one test per flow, titled with its flow id and a colon (SR-1: .. SR-9:). Each makes its
-// own organisation, verified domain, rule and connections through the admin API (support.ts) and removes them
-// again; see playwright.config.ts for the environment, which this spec reads no further than accept-invite does.
+// Authagonal.Server: one test per flow, titled with its flow id and a colon (SR-1: .. SR-9:). Each makes what
+// it needs of an organisation, verified domain, rule and connections through the admin API (support.ts) and
+// removes it again. One more test, with no flow id, takes a refusal back through /connect/authorize as the
+// stack's PKCE client. See playwright.config.ts for the environment.
 import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import {
-  CAPTURE, cleanup, makeConnection, makeOrganizationWithDomain, setSignInRule, unique,
+  authorizeUrl, CAPTURE, cleanup, makeConnection, makeOrganizationWithDomain, setSignInRule, unique,
 } from './support';
 
 test.afterEach(cleanup);
@@ -185,20 +186,16 @@ test('SR-9: forgot password for an address under a rule that leaves password out
   expect(captured).toHaveLength(0);
 });
 
-test('SR-5b: a refusal returned to /connect/authorize reaches the login page as its code, and the returnUrl is the original request', async ({ page }) => {
-  // A relying-party client the environment holds, as QA_AUTHORIZE_CLIENT="<client_id>|<redirect_uri>"; none is seeded by default.
-  const rp = process.env.QA_AUTHORIZE_CLIENT;
-  test.skip(!rp, 'needs QA_AUTHORIZE_CLIENT="<client_id>|<redirect_uri>" for a PKCE authorization-code client');
-  const [clientId, redirectUri] = rp!.split('|');
-  const authorize = `/connect/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}` +
-    '&response_type=code&scope=openid&state=s&code_challenge=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4&code_challenge_method=S256';
+test('a refusal returned to /connect/authorize reaches the login page as its code, and the returnUrl is the original request', async ({ page }) => {
+  const request = authorizeUrl();
+  const { pathname, search } = new URL(request);
 
   // What the federated callback does on a refusal: back to authorize with the code appended.
-  await page.goto(`${authorize}&error=sign_in_account_not_managed&error_description=ignored`);
+  await page.goto(`${request}&error=sign_in_account_not_managed&error_description=ignored`);
 
   await expect(page).toHaveURL(/\/login\?/);
   const url = new URL(page.url());
   expect(url.searchParams.get('error')).toBe('sign_in_account_not_managed');
-  expect(url.searchParams.get('returnUrl')).toBe(authorize);
+  expect(url.searchParams.get('returnUrl')).toBe(pathname + search);
   await expect(page.locator('[data-auth="content"]')).toContainText('Your organization requires you to sign in with your organization\'s own account.');
 });

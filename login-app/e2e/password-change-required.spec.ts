@@ -32,7 +32,8 @@ async function hasSession(page: Page): Promise<boolean> {
 async function signIn(page: Page, user: { email: string }, password: string) {
   await page.goto(authorizeUrl());
   await page.fill('#email', user.email);
-  await page.click('button:has-text("Continue")');
+  // Exact: a connection the tenant lists is a "Continue with <name>" button on the same page.
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.fill('#password', password);
   await page.click('[data-auth="submit-button"]');
 }
