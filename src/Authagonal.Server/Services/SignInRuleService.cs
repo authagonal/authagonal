@@ -271,8 +271,8 @@ public sealed class SignInRuleService(
         return EvaluateAsync(
             email,
             SessionMethod(session.FindFirstValue(CookieSignInHelper.SignInMethodClaim), session.FindFirstValue(UpstreamConnectionClaim)),
-            session.FindFirstValue(FederatedClaimPrefix + TenantIdClaim),
-            session.FindFirstValue(FederatedClaimPrefix + HostedDomainClaim),
+            session.FindFirstValue(FederatedTenantIdClaimType),
+            session.FindFirstValue(FederatedHostedDomainClaimType),
             ct);
     }
 
@@ -280,7 +280,9 @@ public sealed class SignInRuleService(
     /// D-6's re-check of a refresh: whether the person at <paramref name="email"/> may still be signed in the way
     /// <paramref name="subject"/> records (<see cref="OidcSubject.SignInMethod"/>, counted as
     /// <see cref="SessionMethod"/> says, from <see cref="OidcSubject.UpstreamConnectionId"/>), with the
-    /// <c>tid</c> and <c>hd</c> of its <see cref="OidcSubject.FederationClaims"/>. Makes no exemption for
+    /// <c>tid</c> and <c>hd</c> of its <see cref="OidcSubject.FederationClaims"/>, or where it has none of them
+    /// <see cref="OidcSubject.SignInTenantId"/> and <see cref="OidcSubject.SignInHostedDomain"/> (a device grant,
+    /// which has no federation claims). Makes no exemption for
     /// <see cref="AdminSignInMethod"/>: the caller does.
     /// </summary>
     /// <param name="email">The stored user's address, which is what the rule is found by.</param>
@@ -290,8 +292,8 @@ public sealed class SignInRuleService(
         return EvaluateAsync(
             email,
             SessionMethod(subject.SignInMethod, subject.UpstreamConnectionId),
-            subject.FederationClaims?.GetValueOrDefault(TenantIdClaim),
-            subject.FederationClaims?.GetValueOrDefault(HostedDomainClaim),
+            subject.FederationClaims?.GetValueOrDefault(TenantIdClaim) ?? subject.SignInTenantId,
+            subject.FederationClaims?.GetValueOrDefault(HostedDomainClaim) ?? subject.SignInHostedDomain,
             ct);
     }
 
@@ -301,6 +303,12 @@ public sealed class SignInRuleService(
     private const string FederatedClaimPrefix = "federated:";
     private const string TenantIdClaim = "tid";
     private const string HostedDomainClaim = "hd";
+
+    /// <summary>The cookie claim holding the <c>tid</c> a federated sign-in carried.</summary>
+    internal const string FederatedTenantIdClaimType = FederatedClaimPrefix + TenantIdClaim;
+
+    /// <summary>The cookie claim holding the <c>hd</c> a federated sign-in carried.</summary>
+    internal const string FederatedHostedDomainClaimType = FederatedClaimPrefix + HostedDomainClaim;
 
     /// <summary>
     /// D-3's judgement of one sign-in against a rule that holds it, with nothing read: the outcome alone.

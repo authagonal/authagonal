@@ -187,7 +187,12 @@ public static class TokenEndpoint
                 authTime: data.AuthTime,
                 ct: ct);
             // How the approving session signed in, for the re-check on refresh (D-5, D-6). Never emitted.
-            subject = subject with { SignInMethod = data.SignInMethod };
+            subject = subject with
+            {
+                SignInMethod = data.SignInMethod,
+                SignInTenantId = data.SignInTenantId,
+                SignInHostedDomain = data.SignInHostedDomain,
+            };
         }
         catch (OrganizationAccessDeniedException ex)
         {

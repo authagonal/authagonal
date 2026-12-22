@@ -247,4 +247,19 @@ public sealed record OidcSubject
     /// <see cref="UpstreamConnectionId"/> when that is set, and otherwise as <c>password</c>.
     /// </remarks>
     public string? SignInMethod { get; init; }
+
+    /// <summary>
+    /// The <c>tid</c> (tenant id) the federated sign-in this subject came through carried, for a subject that has
+    /// no <see cref="FederationClaims"/> to hold it: a device-flow grant, whose approving cookie is the only place
+    /// it was seen. Read by the sign-in rule's re-check at refresh when <see cref="FederationClaims"/> has none.
+    /// NEVER emitted into any issued token. Persisted and carried across refresh rotations as
+    /// <see cref="SignInMethod"/> is; null where there was none, and on a grant written before this existed.
+    /// </summary>
+    public string? SignInTenantId { get; init; }
+
+    /// <summary>
+    /// The <c>hd</c> (hosted domain) the federated sign-in this subject came through carried, for the same
+    /// subjects and the same use as <see cref="SignInTenantId"/>. NEVER emitted into any issued token.
+    /// </summary>
+    public string? SignInHostedDomain { get; init; }
 }

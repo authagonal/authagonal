@@ -367,7 +367,7 @@ public sealed class SignInRuleRecheckTests : IAsyncLifetime
     // ===== H7: never emitted ===================================================================================
 
     private static string[] Leaks(string text) =>
-        new[] { "sign_in_method", "SignInMethod", "signinmethod" }
+        new[] { "sign_in_method", "SignInMethod", "signinmethod", "SignInTenantId", "SignInHostedDomain" }
             .Where(k => text.Contains(k, StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
@@ -505,6 +505,244 @@ public sealed class SignInRuleRecheckTests : IAsyncLifetime
 
         await PutRuleAsync(orgId, Rule(["password", conn]));
         await AssertRefreshedAsync(await DeviceRefreshAsync(), "the same device refresh once the rule is put back");
+    }
+
+    // ===== H10: the device flow under a tenant pin, and its approval re-checked ================================
+
+    /// <summary>The admin client as the host's device client: the device grant, refresh_token and offline_access.</summary>
+    private async Task AllowDeviceFlowAsync()
+    {
+        var deviceClient = (await _factory.ClientStore.GetAsync(AuthagonalTestFactory.AdminClientId))!;
+        deviceClient.AllowedGrantTypes = ["client_credentials", GrantTypes.DeviceCode, "refresh_token"];
+        deviceClient.AllowedScopes = ["openid", "profile", "email", "offline_access", AuthagonalTestFactory.AdminScope];
+        deviceClient.AllowOfflineAccess = true;
+        await _factory.ClientStore.UpsertAsync(deviceClient);
+    }
+
+    /// <summary>Starts a device authorization; its device_code and user_code.</summary>
+    private async Task<(string DeviceCode, string UserCode)> StartDeviceAsync()
+    {
+        var authorization = await _client.PostAsync("/connect/deviceauthorization", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["client_id"] = AuthagonalTestFactory.AdminClientId,
+            ["client_secret"] = AuthagonalTestFactory.AdminClientSecret,
+            ["scope"] = "openid offline_access",
+        }));
+        Assert.True(authorization.StatusCode == HttpStatusCode.OK,
+            $"device authorization -> {(int)authorization.StatusCode}: {await authorization.Content.ReadAsStringAsync()}");
+        var codes = await JsonAsync(authorization);
+        return (codes.GetProperty("device_code").GetString()!, codes.GetProperty("user_code").GetString()!);
+    }
+
+    private static Task<HttpResponseMessage> ApproveAsync(HttpClient client, string userCode) =>
+        client.PostAsync("/api/auth/device/approve", new FormUrlEncodedContent(new Dictionary<string, string> { ["user_code"] = userCode }));
+
+    /// <summary>Redeems the approved device code; the refresh token it came with.</summary>
+    private async Task<string> RedeemDeviceAsync(string deviceCode)
+    {
+        var redeemed = await _client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = GrantTypes.DeviceCode,
+            ["device_code"] = deviceCode,
+            ["client_id"] = AuthagonalTestFactory.AdminClientId,
+            ["client_secret"] = AuthagonalTestFactory.AdminClientSecret,
+        }));
+        var tokens = await AssertRefreshedAsync(redeemed, "redeeming the approved device code");
+        Assert.Empty(Leaks(tokens.GetRawText()));
+        Assert.True(tokens.TryGetProperty("refresh_token", out var refresh), $"no refresh token on the device grant: {tokens.GetRawText()}");
+        return refresh.GetString()!;
+    }
+
+    private Task<HttpResponseMessage> DeviceRefreshAsync(string refreshToken) =>
+        _client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "refresh_token",
+            ["refresh_token"] = refreshToken,
+            ["client_id"] = AuthagonalTestFactory.AdminClientId,
+            ["client_secret"] = AuthagonalTestFactory.AdminClientSecret,
+        }));
+
+    private static async Task AssertAccessDeniedAsync(HttpResponseMessage response, string what)
+    {
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.BadRequest,
+            $"{what}: wanted a refusal, got {(int)response.StatusCode}: {text}");
+        // OidcRejection.AccessDenied answers a refresh on the wire as invalid_grant, and leaves the grant standing.
+        Assert.Equal("invalid_grant", JsonDocument.Parse(text).RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task H10_DeviceGrant_ThroughAnOidcConnection_UnderATenantPinItMatches_RefreshesAndCarriesTheTenant()
+    {
+        var conn = await CreateOidcAsync("Acme Entra");
+        await OrgWithRuleAsync(Rule([conn], new() { [conn] = ["tenant-1"] }));
+        _oidc.ExtraIdTokenClaims["tid"] = "tenant-1";
+        await OidcSessionAsync(conn, UserEmail);
+        await AllowDeviceFlowAsync();
+
+        var (deviceCode, userCode) = await StartDeviceAsync();
+        var approve = await ApproveAsync(_client, userCode);
+        Assert.True(approve.StatusCode == HttpStatusCode.OK, $"approve -> {(int)approve.StatusCode}: {await approve.Content.ReadAsStringAsync()}");
+
+        // The approving cookie's tid is on the device record (a host-context, camel-case row), until the device polls.
+        var pending = await _factory.GrantStore.GetAsync($"device:{deviceCode}");
+        Assert.NotNull(pending);
+        Assert.Matches("(?i)\"signInTenantId\":\"tenant-1\"", pending.Data);
+
+        var refreshToken = await RedeemDeviceAsync(deviceCode);
+        var grantData = await GrantDataAsync(refreshToken);
+        Assert.Contains("\"SignInTenantId\":\"tenant-1\"", grantData);
+
+        var refreshed = await AssertRefreshedAsync(await DeviceRefreshAsync(refreshToken), "refresh of a device grant whose tid matches the pin");
+        Assert.Empty(Leaks(refreshed.GetRawText()));
+        // And carried across the rotation.
+        Assert.Contains("\"SignInTenantId\":\"tenant-1\"", await GrantDataAsync(RefreshOf(refreshed)));
+    }
+
+    [Fact]
+    public async Task H10_DeviceGrant_WhoseTenantThePinNoLongerNames_IsAccessDeniedAtRefresh_WithoutRevokingTheGrant()
+    {
+        var conn = await CreateOidcAsync("Acme Entra");
+        var orgId = await OrgWithRuleAsync(Rule([conn], new() { [conn] = ["tenant-1"] }));
+        _oidc.ExtraIdTokenClaims["tid"] = "tenant-1";
+        await OidcSessionAsync(conn, UserEmail);
+        await AllowDeviceFlowAsync();
+        var (deviceCode, userCode) = await StartDeviceAsync();
+        Assert.Equal(HttpStatusCode.OK, (await ApproveAsync(_client, userCode)).StatusCode);
+        var refreshToken = await RedeemDeviceAsync(deviceCode);
+
+        await PutRuleAsync(orgId, Rule([conn], new() { [conn] = ["tenant-9"] }));
+        await AssertAccessDeniedAsync(await DeviceRefreshAsync(refreshToken), "refresh with the pin moved to tenant-9");
+        await AssertAccessDeniedAsync(await DeviceRefreshAsync(refreshToken), "the same refresh, again");
+        Assert.NotNull(await _factory.GrantStore.GetAsync(refreshToken));
+
+        // Refused by the rule, not by a revoked grant.
+        await PutRuleAsync(orgId, Rule([conn], new() { [conn] = ["tenant-1"] }));
+        await AssertRefreshedAsync(await DeviceRefreshAsync(refreshToken), "the same token once the pin is back");
+    }
+
+    [Fact]
+    public async Task H10_DeviceGrant_ThroughAnOidcConnection_UnderAHostedDomainPin_RefreshesWhileItMatches()
+    {
+        var conn = await CreateOidcAsync("Acme Entra");
+        // A hosted-domain pin names the connection; the hd must then be one of the organisation's verified domains.
+        await OrgWithRuleAsync(new { methods = new[] { conn }, tenantPins = new Dictionary<string, string[]>(), hostedDomainPins = new[] { conn } });
+        _oidc.ExtraIdTokenClaims["hd"] = "acme.test";
+        await OidcSessionAsync(conn, UserEmail);
+        await AllowDeviceFlowAsync();
+        var (deviceCode, userCode) = await StartDeviceAsync();
+        Assert.Equal(HttpStatusCode.OK, (await ApproveAsync(_client, userCode)).StatusCode);
+        var refreshToken = await RedeemDeviceAsync(deviceCode);
+        Assert.Contains("\"SignInHostedDomain\":\"acme.test\"", await GrantDataAsync(refreshToken));
+
+        var refreshed = await AssertRefreshedAsync(await DeviceRefreshAsync(refreshToken), "refresh while the hosted-domain pin matches");
+        Assert.Contains("\"SignInHostedDomain\":\"acme.test\"", await GrantDataAsync(RefreshOf(refreshed)));
+    }
+
+    /// <summary>Rewrites the device record as the code before this change wrote it: none of the sign-in fields.</summary>
+    private async Task RewriteDeviceRecordAsPreChangeAsync(string deviceCode)
+    {
+        var grant = await _factory.GrantStore.GetAsync($"device:{deviceCode}");
+        Assert.NotNull(grant);
+        var node = System.Text.Json.Nodes.JsonNode.Parse(grant.Data)!.AsObject();
+        foreach (var key in node.Select(kv => kv.Key).Where(k =>
+                     k.StartsWith("signIn", StringComparison.OrdinalIgnoreCase)).ToList())
+            node.Remove(key);
+        grant.Key = $"device:{deviceCode}"; // a grant read back carries no key
+        grant.Data = node.ToJsonString();
+        await _factory.GrantStore.StoreAsync(grant);
+        Assert.DoesNotContain("signIn", (await _factory.GrantStore.GetAsync($"device:{deviceCode}"))!.Data, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task H10_APreChangeDeviceRecord_ReadsBackNull_CountsAsPassword_AndRefreshesAsBefore()
+    {
+        var conn = await CreateOidcAsync("Acme Entra");
+        var orgId = await OrgWithRuleAsync(Rule(["password", conn]));
+        await PasswordSessionAsync();
+        await AllowDeviceFlowAsync();
+        var (deviceCode, userCode) = await StartDeviceAsync();
+        Assert.Equal(HttpStatusCode.OK, (await ApproveAsync(_client, userCode)).StatusCode);
+        await RewriteDeviceRecordAsPreChangeAsync(deviceCode);
+
+        var refreshToken = await RedeemDeviceAsync(deviceCode);
+        var grantData = await GrantDataAsync(refreshToken);
+        Assert.DoesNotContain("\"SignInMethod\":\"", grantData);
+        Assert.DoesNotContain("\"SignInTenantId\":\"", grantData);
+        Assert.DoesNotContain("\"SignInHostedDomain\":\"", grantData);
+
+        await AssertRefreshedAsync(await DeviceRefreshAsync(refreshToken), "a pre-change device record under a rule allowing password");
+
+        await PutRuleAsync(orgId, Rule([conn]));
+        await AssertAccessDeniedAsync(await DeviceRefreshAsync(refreshToken), "a pre-change device record under a rule allowing only the connection");
+    }
+
+    [Fact]
+    public async Task H11_DeviceApproval_IsRefused_AsAnUnauthenticatedCallerIs_WhenTheCookiesMethodIsNoLongerAllowed_AndWritesNothing()
+    {
+        var conn = await CreateOidcAsync("Acme Entra");
+        var orgId = await OrgWithRuleAsync(Rule(["password", conn]));
+        await PasswordSessionAsync();
+        await AllowDeviceFlowAsync();
+        var (deviceCode, userCode) = await StartDeviceAsync();
+        var before = await _factory.GrantStore.GetAsync($"device:{deviceCode}");
+        Assert.NotNull(before);
+
+        await PutRuleAsync(orgId, Rule([conn]));
+        var refused = await ApproveAsync(_client, userCode);
+
+        // What it answers a caller with no session.
+        var anonymous = await ApproveAsync(_factory.CreateClient(new() { AllowAutoRedirect = false }), userCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Equal(await anonymous.Content.ReadAsStringAsync(), await refused.Content.ReadAsStringAsync());
+
+        // Nothing written: the device record is as it was, and the user code is still unspent.
+        var after = await _factory.GrantStore.GetAsync($"device:{deviceCode}");
+        Assert.NotNull(after);
+        Assert.Equal(before.Data, after.Data);
+        Assert.Null(after.SubjectId);
+        var userCodeGrant = await _factory.GrantStore.GetAsync($"device_user:{userCode.Replace("-", "")}");
+        Assert.NotNull(userCodeGrant);
+        Assert.Null(userCodeGrant.ConsumedAt);
+
+        // The cookie was signed out, so it stays ended when the rule changes back.
+        await ClearRuleAsync(orgId);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ApproveAsync(_client, userCode)).StatusCode);
+        AssertLoginRequired(await AuthorizeNoneAsync(), "prompt=none after the approval ended the session");
+    }
+
+    [Fact]
+    public async Task H11_DeviceApproval_IsRefused_WhenTheCookiesTenantIsNoLongerThePinnedOne()
+    {
+        var conn = await CreateOidcAsync("Acme Entra");
+        var orgId = await OrgWithRuleAsync(Rule([conn], new() { [conn] = ["tenant-1"] }));
+        _oidc.ExtraIdTokenClaims["tid"] = "tenant-1";
+        await OidcSessionAsync(conn, UserEmail);
+        await AllowDeviceFlowAsync();
+        var (_, userCode) = await StartDeviceAsync();
+
+        await PutRuleAsync(orgId, Rule([conn], new() { [conn] = ["tenant-9"] }));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ApproveAsync(_client, userCode)).StatusCode);
+    }
+
+    [Fact]
+    public async Task H11_DeviceApproval_IsAllowed_WithNoRuleAnywhere_AndWhereTheRuleAllowsTheMethod()
+    {
+        await PasswordSessionAsync();
+        await AllowDeviceFlowAsync();
+
+        var (_, none) = await StartDeviceAsync();
+        var noRule = await ApproveAsync(_client, none);
+        Assert.True(noRule.StatusCode == HttpStatusCode.OK, $"approve with no rule -> {(int)noRule.StatusCode}: {await noRule.Content.ReadAsStringAsync()}");
+
+        // A rule that holds the user's address and allows password: approval goes through.
+        var conn = await CreateOidcAsync("Acme Entra");
+        await OrgWithRuleAsync(Rule(["password", conn]));
+        var (_, allowed) = await StartDeviceAsync();
+        var withRule = await ApproveAsync(_client, allowed);
+        Assert.True(withRule.StatusCode == HttpStatusCode.OK, $"approve under a rule allowing password -> {(int)withRule.StatusCode}: {await withRule.Content.ReadAsStringAsync()}");
     }
 
     // ===== H9: a refresh grant from before the change ==========================================================

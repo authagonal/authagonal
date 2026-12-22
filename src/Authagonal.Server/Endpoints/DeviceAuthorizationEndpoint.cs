@@ -5,6 +5,8 @@ using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace Authagonal.Server.Endpoints;
 
@@ -380,6 +382,8 @@ public static class DeviceAuthorizationEndpoint
             OrganizationSelector organizationSelector,
             IRateLimiter rateLimiter,
             IEnumerable<IAuthHook> authHooks,
+            SignInRuleService signInRules,
+            ILogger<Program> logger,
             CancellationToken ct) =>
         {
             if (httpContext.User.Identity?.IsAuthenticated != true)
@@ -458,6 +462,23 @@ public static class DeviceAuthorizationEndpoint
             // would be a way around the gate.
             var approver = await userStore.GetAsync(subjectId, ct);
 
+            // The organisation sign-in rule, again (D-6), as /connect/authorize runs it on a cookie: an approving
+            // session whose way in the approver's organisation no longer allows is not signed in. Its cookie is
+            // signed out and the answer is the one an unauthenticated caller gets, before anything is written to
+            // the device record. Read only when some organisation has a rule.
+            if (approver is not null && await signInRules.AnyRuleAsync(ct))
+            {
+                var approvalRule = await signInRules.EvaluateSessionAsync(approver.Email, httpContext.User, ct);
+                if (!approvalRule.IsAllowed)
+                {
+                    logger.LogInformation(
+                        "Refusing device approval for {SubjectId}: the session's sign-in method is no longer allowed by the sign-in rule of organisation {OrganizationId} ({Error})",
+                        approver.Id, approvalRule.Rule?.OrganizationId, approvalRule.Error);
+                    await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    return JsonResults.Error("not_authenticated", 401);
+                }
+            }
+
             // MfaPolicy.Required, which this path did not consult at all.
             //
             // AuthorizeEndpoint enforces it with a comment naming its own scope — "enforced HERE, which is the
@@ -516,6 +537,10 @@ public static class DeviceAuthorizationEndpoint
             data.SessionId = httpContext.User.FindFirst("sid")?.Value;
             data.UpstreamConnectionId = httpContext.User.FindFirst("upstream_connection_id")?.Value;
             data.SignInMethod = httpContext.User.FindFirst(Services.CookieSignInHelper.SignInMethodClaim)?.Value;
+            // The tid and hd of the federated sign-in, which a pin on the rule is judged against at refresh: the
+            // device subject has no FederationClaims to hold them. Never emitted.
+            data.SignInTenantId = httpContext.User.FindFirst(Services.SignInRuleService.FederatedTenantIdClaimType)?.Value;
+            data.SignInHostedDomain = httpContext.User.FindFirst(Services.SignInRuleService.FederatedHostedDomainClaimType)?.Value;
 
             if (DateTimeOffset.TryParse(
                     httpContext.User.FindFirst("session_max_exp")?.Value,
@@ -777,4 +802,17 @@ internal sealed class DeviceCodeData
     /// a grant counts as <see cref="UpstreamConnectionId"/>'s connection, else as password.
     /// </summary>
     public string? SignInMethod { get; set; }
+
+    /// <summary>
+    /// The <c>tid</c> the approving session's federated sign-in carried (its <c>federated:tid</c> claim), carried
+    /// onto the device grant's subject as <see cref="Authagonal.Protocol.OidcSubject.SignInTenantId"/> so a rule
+    /// that pins a tenant is judged at refresh. Null when there was none, and on a grant written before this existed.
+    /// </summary>
+    public string? SignInTenantId { get; set; }
+
+    /// <summary>
+    /// The <c>hd</c> the approving session's federated sign-in carried (its <c>federated:hd</c> claim); as
+    /// <see cref="SignInTenantId"/>, for a rule that pins a hosted domain.
+    /// </summary>
+    public string? SignInHostedDomain { get; set; }
 }

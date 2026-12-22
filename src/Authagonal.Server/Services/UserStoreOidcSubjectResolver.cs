@@ -131,6 +131,9 @@ public sealed class UserStoreOidcSubjectResolver(
             subject = subject with
             {
                 SignInMethod = authenticatedPrincipal.FindFirstValue(CookieSignInHelper.SignInMethodClaim),
+                // The tid and hd the authorize re-check reads off the same cookie (SignInRuleService.EvaluateSessionAsync).
+                SignInTenantId = authenticatedPrincipal.FindFirstValue(SignInRuleService.FederatedTenantIdClaimType),
+                SignInHostedDomain = authenticatedPrincipal.FindFirstValue(SignInRuleService.FederatedHostedDomainClaimType),
             };
             return OidcSubjectResult.Allow(subject);
         }
@@ -301,7 +304,12 @@ public sealed class UserStoreOidcSubjectResolver(
                 ct,
                 carriedOrganizationId: carriedOrganization);
             // Carried as the federation claims are: nothing at refresh can re-read how the session signed in.
-            subject = subject with { SignInMethod = priorSubject.SignInMethod };
+            subject = subject with
+            {
+                SignInMethod = priorSubject.SignInMethod,
+                SignInTenantId = priorSubject.SignInTenantId,
+                SignInHostedDomain = priorSubject.SignInHostedDomain,
+            };
             return OidcSubjectResult.Allow(subject);
         }
         catch (OrganizationAccessDeniedException ex)

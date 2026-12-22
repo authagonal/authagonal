@@ -283,6 +283,111 @@ public sealed class SignInRuleSessionResolverTests
             OidcRejection.LoginRequired);
     }
 
+    // ===== R5b: the pin values a device grant carries =========================================================
+
+    private static OidcSubject DeviceSubject(string? signInMethod, string? tenantId = null, string? hostedDomain = null) => new()
+    {
+        SubjectId = "user-1",
+        SignInMethod = signInMethod,
+        SignInTenantId = tenantId,
+        SignInHostedDomain = hostedDomain,
+    };
+
+    [Fact]
+    public async Task R5b_ResolveRefresh_ADeviceSubjectWithNoFederationClaims_IsJudgedFromItsSignInTenantId()
+    {
+        var (resolver, _) = await BuildAsync(Rule([Conn], new() { [Conn] = ["TENANT-1"] }));
+
+        var allowed = AssertAllowed(await resolver.ResolveRefreshAsync(DeviceSubject(Conn, tenantId: "tenant-1"), Context, Ct));
+
+        // Carried across the rotation, as the method is.
+        Assert.Equal("tenant-1", allowed.SignInTenantId);
+        Assert.Equal(Conn, allowed.SignInMethod);
+    }
+
+    [Fact]
+    public async Task R5b_ResolveRefresh_ADeviceSubject_WithATenantThePinDoesNotNameOrNone_IsAccessDenied()
+    {
+        var (resolver, _) = await BuildAsync(Rule([Conn], new() { [Conn] = ["tenant-9"] }));
+
+        AssertRejected(await resolver.ResolveRefreshAsync(DeviceSubject(Conn, tenantId: "tenant-1"), Context, Ct), OidcRejection.AccessDenied);
+        // A device record from before the property, or approved by a session that carried no tid: as today.
+        AssertRejected(await resolver.ResolveRefreshAsync(DeviceSubject(Conn), Context, Ct), OidcRejection.AccessDenied);
+    }
+
+    [Fact]
+    public async Task R5b_ResolveRefresh_TheFederationClaimsTid_WinsOverTheSignInTenantId()
+    {
+        var (resolver, _) = await BuildAsync(Rule([Conn], new() { [Conn] = ["tenant-1"] }));
+
+        var subject = new OidcSubject
+        {
+            SubjectId = "user-1",
+            SignInMethod = Conn,
+            FederationClaims = new Dictionary<string, string> { ["tid"] = "tenant-1" },
+            SignInTenantId = "tenant-9",
+        };
+
+        AssertAllowed(await resolver.ResolveRefreshAsync(subject, Context, Ct));
+    }
+
+    [Fact]
+    public async Task R5b_ResolveRefresh_ADeviceSubject_IsJudgedFromItsSignInHostedDomain()
+    {
+        var rule = new OrganizationSignInRules { Methods = [Conn], TenantPins = [], HostedDomainPins = [Conn] };
+        var (resolver, _) = await BuildAsync(rule);
+
+        var allowed = AssertAllowed(await resolver.ResolveRefreshAsync(DeviceSubject(Conn, hostedDomain: "ACME.test"), Context, Ct));
+        Assert.Equal("ACME.test", allowed.SignInHostedDomain);
+
+        AssertRejected(await resolver.ResolveRefreshAsync(DeviceSubject(Conn, hostedDomain: "other.test"), Context, Ct), OidcRejection.AccessDenied);
+        AssertRejected(await resolver.ResolveRefreshAsync(DeviceSubject(Conn), Context, Ct), OidcRejection.AccessDenied);
+    }
+
+    [Fact]
+    public async Task R5b_Resolve_TheCookiesFederatedTidAndHd_RideTheSubject_AsSignInTenantIdAndSignInHostedDomain()
+    {
+        var (resolver, _) = await BuildAsync(Rule([Conn], new() { [Conn] = ["tenant-1"] }));
+
+        var subject = AssertAllowed(await resolver.ResolveAsync(
+            Principal("user-1",
+                (CookieSignInHelper.SignInMethodClaim, Conn),
+                ("federated:tid", "tenant-1"),
+                ("federated:hd", "acme.test")),
+            Context, Ct));
+
+        Assert.Equal("tenant-1", subject.SignInTenantId);
+        Assert.Equal("acme.test", subject.SignInHostedDomain);
+
+        var bare = AssertAllowed(await (await BuildAsync(rule: null)).Resolver.ResolveAsync(
+            Principal("user-1", (CookieSignInHelper.SignInMethodClaim, "password")), Context, Ct));
+        Assert.Null(bare.SignInTenantId);
+        Assert.Null(bare.SignInHostedDomain);
+    }
+
+    [Fact]
+    public void R5b_TheNewPropertiesRoundTripInAGrant_AndAnOldRowReadsThemBackNull()
+    {
+        var data = RefreshData(Conn);
+        data.Subject = data.Subject with { SignInTenantId = "tenant-1", SignInHostedDomain = "acme.test" };
+        var json = JsonSerializer.Serialize(data, ProtocolJsonContext.Default.RefreshTokenData);
+        Assert.Contains("\"SignInTenantId\":\"tenant-1\"", json);
+        Assert.Contains("\"SignInHostedDomain\":\"acme.test\"", json);
+
+        var read = JsonSerializer.Deserialize(json, ProtocolJsonContext.Default.RefreshTokenData)!;
+        Assert.Equal("tenant-1", read.Subject.SignInTenantId);
+        Assert.Equal("acme.test", read.Subject.SignInHostedDomain);
+
+        var node = JsonNode.Parse(json)!.AsObject();
+        var subject = node["Subject"]!.AsObject();
+        Assert.True(subject.Remove("SignInTenantId"));
+        Assert.True(subject.Remove("SignInHostedDomain"));
+        var old = JsonSerializer.Deserialize(node.ToJsonString(), ProtocolJsonContext.Default.RefreshTokenData)!;
+        Assert.Null(old.Subject.SignInTenantId);
+        Assert.Null(old.Subject.SignInHostedDomain);
+        Assert.Equal(Conn, old.Subject.SignInMethod);
+    }
+
     // ===== R6: no rule anywhere ================================================================================
 
     [Theory]
