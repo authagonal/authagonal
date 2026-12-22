@@ -900,6 +900,60 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Null((await StoredAsync(id))!.Unconfirmed);
     }
 
+    /// <summary>A change that is written and then neither confirmed nor put back: the group keeps it, marked.</summary>
+    private async Task KeepUnconfirmedAsync(Func<Task<HttpResponseMessage>> request)
+    {
+        _apps.On("seats", "groups/confirm", () =>
+        {
+            _groups.FailNextWrite = Failure.BeforeStoring;
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        });
+        await RefusedAsync(request(), HttpStatusCode.ServiceUnavailable, null);
+        _apps.Answers.Clear();
+        _apps.Calls.Clear();
+    }
+
+    [Theory]
+    [InlineData(false, """{"refusedMembers":[{"userId":"bob","reason":"No seat"}]}""")]
+    [InlineData(true, """{"refusedMembers":[{"userId":"bob","reason":"No seat"}]}""")]
+    [InlineData(false, """{"approved":false,"reason":"No seat"}""")]
+    [InlineData(true, """{"approved":false,"reason":"No seat"}""")]
+    public async Task AKeptAddTheAppsThenRefuse_IsTakenOutOfTheGroup(bool put, string answer)
+    {
+        App();
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada", "bob");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        await KeepUnconfirmedAsync(() => PatchAsync(acme, id, Add("bob")));
+        Assert.Contains("bob", await InAsync(id));
+        _apps.On("seats", "groups/try", () => FakeApps.Json(answer));
+
+        var detail = await RefusedAsync(put
+            ? acme.PutAsJsonAsync($"{Groups}/{id}", Body("Reviewers", null, "ada", "bob"))
+            : PatchAsync(acme, id, Add("bob")));
+
+        Assert.Contains("No seat", detail);
+        Assert.Equal(["ada"], await InAsync(id));
+        Assert.Null((await StoredAsync(id))!.Unconfirmed);
+        Assert.Empty(await GivenAsync("bob"));
+    }
+
+    [Fact]
+    public async Task AKeptRemovalTheAppsThenRefuse_PutsThePersonBack()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob");
+        var id = await MakeAsync(acme, "Reviewers", "ada", "bob");
+        await KeepUnconfirmedAsync(() => PatchAsync(acme, id, Remove("bob")));
+        _apps.On("seats", "groups/try", () => FakeApps.Json("""{"refusedMembers":[{"userId":"bob","reason":"Stays"}]}"""));
+
+        Assert.Contains("Stays", await RefusedAsync(PatchAsync(acme, id, Remove("bob"))));
+
+        Assert.Equal(["ada", "bob"], (await InAsync(id)).Order(StringComparer.Ordinal));
+        Assert.Null((await StoredAsync(id))!.Unconfirmed);
+    }
+
     // ----- doubles -----
 
     private sealed class Registered(List<ProvisioningApp> apps) : IProvisioningAppProvider

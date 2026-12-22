@@ -139,18 +139,37 @@ internal sealed class OrganizationScimGroupWriter(
         {
             var change = await JudgeAsync(ct);
             var refused = await StrangersAsync(organization, change.Added, ct);
+            var withdrawn = refused.Count > 0 && await WithdrawAsync(organization, change, Ids(refused));
             if (refused.Count > 0 && !partial)
                 throw Refusal(refused);
+            if (withdrawn)
+                continue;
             change = change.Without(refused);
 
             if (!change.IsEmpty)
             {
-                var transaction = await callbacks.AskAsync(organization.Id, change, ct);
-                refused.AddRange(transaction.Refused);
-                if (transaction.Refused.Count > 0 && !partial)
+                OrganizationGroupCallbacks.Transaction transaction;
+                try
                 {
-                    await transaction.CancelAsync();
-                    throw Refusal(refused);
+                    transaction = await callbacks.AskAsync(organization.Id, change, ct);
+                }
+                catch (ScimRefusal refusal) when (refusal.Status == 400)
+                {
+                    // Refused whole, and so whatever of it an earlier request wrote too.
+                    await WithdrawAsync(organization, change, null);
+                    throw;
+                }
+                refused.AddRange(transaction.Refused);
+                if (transaction.Refused.Count > 0)
+                {
+                    withdrawn = await WithdrawAsync(organization, change, Ids(transaction.Refused));
+                    if (withdrawn || !partial)
+                        await transaction.CancelAsync();
+                    if (!partial)
+                        throw Refusal(refused);
+                    // Judged and asked about again, on the group without it.
+                    if (withdrawn)
+                        continue;
                 }
                 if (await WriteAsync(organization, transaction, change.Without(transaction.Refused), JudgeAsync, refused) is not { } written)
                     continue;
@@ -188,6 +207,69 @@ internal sealed class OrganizationScimGroupWriter(
         logger.LogWarning("A SCIM group of organization {OrganizationId} kept changing while the provisioning apps were asked about it", organization.Id);
         throw ScimRefusal.Unavailable();
     }
+
+    /// <summary>
+    /// Writes the group without what the apps have refused of an earlier request's unconfirmed change: a refused
+    /// add out of it, a refused removal back in.
+    /// </summary>
+    /// <param name="organization">The organisation.</param>
+    /// <param name="change">The change that was put to the apps.</param>
+    /// <param name="refused">Those refused, or null when all of it was.</param>
+    /// <returns>Whether there was anything to withdraw.</returns>
+    private async Task<bool> WithdrawAsync(Organization organization, OrganizationGroupChange change, IReadOnlySet<string>? refused)
+    {
+        if (change is not { Resumed: { } resumed, Before: { } before, After: { } after })
+            return false;
+
+        bool Refused(string id) => refused is null || refused.Contains(id);
+        var added = resumed.AddedUserIds.Where(id => Refused(id) && before.MemberUserIds.Contains(id) && after.MemberUserIds.Contains(id)).ToHashSet(StringComparer.Ordinal);
+        var removed = resumed.RemovedUserIds.Where(id => Refused(id) && !before.MemberUserIds.Contains(id) && !after.MemberUserIds.Contains(id)).ToList();
+        if (added.Count == 0 && removed.Count == 0)
+            return false;
+
+        try
+        {
+            var staying = await MembersStillAsync(organization, removed);
+            for (var attempt = 1; attempt <= MaxWrites; attempt++)
+            {
+                if (await groups.GetAsync(before.Id, CancellationToken.None) is not { Unconfirmed: { } pending } group)
+                    break;
+                var dropped = pending.AddedUserIds.Where(added.Contains).ToHashSet(StringComparer.Ordinal);
+                var back = pending.RemovedUserIds.Where(removed.Contains).ToHashSet(StringComparer.Ordinal);
+                if (dropped.Count == 0 && back.Count == 0)
+                    break;
+
+                group.MemberUserIds.RemoveAll(dropped.Contains);
+                group.MemberUserIds.AddRange(staying.Where(id => back.Contains(id) && !group.MemberUserIds.Contains(id)));
+                pending.AddedUserIds.RemoveAll(dropped.Contains);
+                pending.RemovedUserIds.RemoveAll(back.Contains);
+                if (pending is { AddedUserIds.Count: 0, RemovedUserIds.Count: 0, Renamed: false })
+                    group.Unconfirmed = null;
+                group.UpdatedAt = DateTimeOffset.UtcNow;
+                if (await groups.TryUpdateAsync(group, CancellationToken.None))
+                    break;
+                if (attempt == MaxWrites)
+                    throw new InvalidOperationException($"Group {before.Id} kept changing while a refused change was being withdrawn.");
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not withdraw what the apps refused of SCIM group {GroupId}", before.Id);
+            throw ScimRefusal.Unavailable();
+        }
+
+        await RefreshRolesAsync(organization);
+        return true;
+    }
+
+    private async Task<List<string>> MembersStillAsync(Organization organization, IReadOnlyList<string> userIds)
+    {
+        var gone = Ids(await StrangersAsync(organization, userIds, CancellationToken.None));
+        return [.. userIds.Where(id => !gone.Contains(id))];
+    }
+
+    private static HashSet<string> Ids(IEnumerable<RefusedMember> refused) =>
+        refused.Select(member => member.UserId).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Writes the change the apps agreed to and tells them of it. Once it has begun it is not cancelled: half of it
