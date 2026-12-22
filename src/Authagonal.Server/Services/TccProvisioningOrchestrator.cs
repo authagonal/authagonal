@@ -205,6 +205,11 @@ public sealed class TccProvisioningOrchestrator(
             var appId = appsToProvision[i];
             try
             {
+                // This transaction is about to (re)make the account, so a DELETE an earlier transaction owes
+                // for this user and app is superseded: left owed, the retrier could come due between the
+                // confirm and the record write below and delete the account this transaction just made. If
+                // the confirm fails, the failure path deletes or owes it again under this transaction.
+                await ClearOwedAsync(user.Id, appId);
                 await ConfirmAsync(apps[appId], transactionId, ct);
                 confirmedApps.Add(appId);
             }
@@ -322,12 +327,30 @@ public sealed class TccProvisioningOrchestrator(
             await DeleteOrOweAsync(userId, appId, apps[appId], transactionId);
     }
 
+    /// <summary>Clears the DELETE owed for a user and app. Never throws: a store that cannot be read leaves the debt.</summary>
+    private async Task ClearOwedAsync(string userId, string appId)
+    {
+        var owedStore = TryGetOwedStore();
+        if (owedStore is null) return;
+        try
+        {
+            await owedStore.RemoveAsync(userId, appId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not clear the DELETE owed for user {UserId} from app {AppId} before confirming it", userId, appId);
+        }
+    }
+
     /// <summary>
     /// Sends the compensating DELETE, once more at once if it is not done, and records it as owed if it is
     /// still not done. Never throws: the caller is reporting the failure that made this necessary.
     /// </summary>
     private async Task DeleteOrOweAsync(string userId, string appId, AppConfig app, string transactionId)
     {
+        // Stamped before the attempts, so a transaction that records this user and app while they run is
+        // "later" than the debt, and the retrier drops the debt rather than delete that transaction's account.
+        var owedSince = _time.GetUtcNow();
         var client = httpClientFactory.CreateClient(ProvisioningCallbacks.ClientName);
         ProvisioningCallbacks.DeleteOutcome outcome = default;
         for (var attempt = 1; attempt <= 2; attempt++)
@@ -356,7 +379,6 @@ public sealed class TccProvisioningOrchestrator(
             return;
         }
 
-        var now = _time.GetUtcNow();
         try
         {
             await owedStore.RecordAsync(new OwedCompensation
@@ -364,9 +386,9 @@ public sealed class TccProvisioningOrchestrator(
                 UserId = userId,
                 AppId = appId,
                 TransactionId = transactionId,
-                OwedSince = now,
+                OwedSince = owedSince,
                 Attempts = 0,
-                NextAttemptAt = now + OwedCompensationRetrier.InitialDelay,
+                NextAttemptAt = owedSince + OwedCompensationRetrier.InitialDelay,
                 LastError = outcome.Describe(),
             }, CancellationToken.None);
             logger.LogWarning(

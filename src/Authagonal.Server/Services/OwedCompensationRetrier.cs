@@ -25,7 +25,10 @@ namespace Authagonal.Server.Services;
 /// <para>
 /// An owed delete is dropped unsent when the user has since been provisioned into that app again (a
 /// provision record newer than the debt): sending it then would delete the account the later transaction
-/// made. A transaction still between its confirm and its record write is not seen by that check.
+/// made. A transaction still between its confirm and its record write is not seen by that check, so a
+/// transaction clears the debt for an app (<c>IOwedCompensationStore.RemoveAsync</c>) just before it confirms
+/// the app, and the retrier reads the debt again before it sends and compares it again before it removes or
+/// reschedules it: a debt that is gone or replaced since the pass listed it is not the one it worked.
 /// </para>
 /// <para>
 /// <c>AddAuthagonal</c> registers it. A host that composes with <c>AddAuthagonalCore</c> and registers its own
@@ -182,6 +185,17 @@ public sealed class OwedCompensationRetrier(
             }
         }
 
+        // The pass listed this debt some time ago. A transaction that has since cleared it (it is about to make,
+        // or has just made, the account) or replaced it with a newer one is not owed this delete.
+        var live = await owedStore.GetAsync(debt.UserId, debt.AppId, ct).ConfigureAwait(false);
+        if (live is null || live.TransactionId != debt.TransactionId || live.OwedSince != debt.OwedSince)
+        {
+            logger.LogInformation(
+                "The DELETE owed for user {UserId} from app {AppId} was cleared or replaced since the pass listed it; not sending it",
+                debt.UserId, debt.AppId);
+            return null;
+        }
+
         var app = apps.FirstOrDefault(a => string.Equals(a.AppId, debt.AppId, StringComparison.OrdinalIgnoreCase));
         string answer;
         if (app is null)
@@ -198,11 +212,18 @@ public sealed class OwedCompensationRetrier(
                 logger.LogInformation(
                     "Owed DELETE of user {UserId} from app {AppId} done ({Answer}) after {Attempts} retries; removing it",
                     debt.UserId, debt.AppId, outcome.Describe(), debt.Attempts + 1);
-                await owedStore.RemoveAsync(debt.UserId, debt.AppId, ct).ConfigureAwait(false);
+                // Only this debt: a newer one recorded under the same key while the DELETE was in flight is a
+                // different transaction's, and stays.
+                await owedStore.RemoveIfUnchangedAsync(debt, ct).ConfigureAwait(false);
                 return null;
             }
             answer = outcome.Describe();
         }
+
+        // Reschedule only the debt that was worked: recording over a newer one would replace it with this one.
+        var stillOwed = await owedStore.GetAsync(debt.UserId, debt.AppId, ct).ConfigureAwait(false);
+        if (stillOwed is null || stillOwed.TransactionId != debt.TransactionId || stillOwed.OwedSince != debt.OwedSince)
+            return null;
 
         debt.Attempts++;
         debt.LastError = answer;

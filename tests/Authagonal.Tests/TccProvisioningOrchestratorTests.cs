@@ -574,6 +574,89 @@ public class TccProvisioningOrchestratorTests
         Assert.Equal(["app1:/try", "app2:/try", "app1:/confirm", "app2:/confirm"], CallSequence);
     }
 
+    private OwedCompensationRetrier NewRetrier(params ProvisioningApp[] apps)
+    {
+        var scopes = new ServiceCollection()
+            .AddSingleton<IUserProvisionStore>(_provisions)
+            .AddSingleton<IOwedCompensationStore>(_owed)
+            .AddSingleton<IProvisioningAppProvider>(new FakeAppProvider(apps))
+            .BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+        return new OwedCompensationRetrier(
+            scopes, new FakeHttpClientFactory(_handler),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<OwedCompensationRetrier>.Instance);
+    }
+
+    private Task OweDue(string appId) => _owed.RecordAsync(new OwedCompensation
+    {
+        UserId = "user-1", AppId = appId, TransactionId = "earlier-txn",
+        OwedSince = DateTimeOffset.UtcNow.AddMinutes(-5), NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+        LastError = "HTTP 503",
+    });
+
+    [Fact]
+    public async Task ADebtOwedFromAnEarlierTransaction_ComesDueBetweenTheConfirmAndTheRecordWrite_AndDeletesNothing()
+    {
+        // T1 left a DELETE owed to app1 for this user. T2 has no app1 record, so it tries and confirms app1,
+        // then waits on app2's confirm before it writes its records. The debt comes due in that gap.
+        await OweDue("app1");
+        using var app2Confirming = new ManualResetEventSlim();
+        using var releaseApp2 = new ManualResetEventSlim();
+        _handler.Responders["app2:/confirm"] = () =>
+        {
+            app2Confirming.Set();
+            releaseApp2.Wait(TimeSpan.FromSeconds(30));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        };
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        var t2 = Task.Run(() => orchestrator.ProvisionAsync(User()));
+        Assert.True(app2Confirming.Wait(TimeSpan.FromSeconds(30)));
+
+        // The retrier's pass runs now: app1 is confirmed, its record is not yet written.
+        await NewRetrier(App("app1"), App("app2")).RunOnceAsync(CancellationToken.None);
+        releaseApp2.Set();
+        await t2;
+
+        Assert.DoesNotContain(CallSequence, c => c == "app1:/users/user-1");
+        Assert.Equal(["app1", "app2"], (await _provisions.GetByUserAsync("user-1")).Select(p => p.AppId).Order());
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task ADebtOwedFromAnEarlierTransaction_IsSupersededByATransactionThatConfirmsTheApp()
+    {
+        await OweDue("app1");
+
+        await NewOrchestrator(App("app1")).ProvisionAsync(User());
+
+        await AssertNothingOwed();
+        Assert.Single(await _provisions.GetByUserAsync("user-1"));
+    }
+
+    [Fact]
+    public async Task TheOwedDebt_IsStampedBeforeTheDeleteAttempts_SoARecordWrittenDuringThemIsLater()
+    {
+        // A concurrent transaction (a double-submitted authorize) writes its app1 record while this one's
+        // two compensating DELETEs are failing. Its record must read as later than the debt.
+        DateTimeOffset? recordedAt = null;
+        _handler.Responders["app2:/confirm"] = () => Status(HttpStatusCode.InternalServerError);
+        _handler.Responders["app1:/users/user-1"] = () =>
+        {
+            if (recordedAt is null)
+            {
+                Thread.Sleep(20);
+                recordedAt = DateTimeOffset.UtcNow;
+                _provisions.StoreAsync(new UserProvision { UserId = "user-1", AppId = "app1", ProvisionedAt = recordedAt.Value }).GetAwaiter().GetResult();
+            }
+            return Status(HttpStatusCode.ServiceUnavailable);
+        };
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => NewOrchestrator(App("app1"), App("app2")).ProvisionAsync(User()));
+
+        var owed = Assert.Single(await _owed.ListAsync());
+        Assert.True(owed.OwedSince < recordedAt, "the debt must be stamped no later than the first failed attempt");
+    }
+
     [Fact]
     public async Task CancelFailure_IsRetriedOnceThenLogged_AndOwesNothing()
     {

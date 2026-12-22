@@ -21,4 +21,29 @@ public interface IOwedCompensationStore
 
     /// <summary>Removes the owed delete for the user and app; a no-op when there is none.</summary>
     Task RemoveAsync(string userId, string appId, CancellationToken ct = default);
+
+    /// <summary>The owed delete for the user and app as it stands now, or null when there is none.</summary>
+    /// <remarks>The default reads the list; a backend with a point read overrides it.</remarks>
+    async Task<OwedCompensation?> GetAsync(string userId, string appId, CancellationToken ct = default)
+        => (await ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(o =>
+            string.Equals(o.UserId, userId, StringComparison.Ordinal) &&
+            string.Equals(o.AppId, appId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Removes the owed delete for the user and app only if it is still the debt the caller worked: the same
+    /// <see cref="OwedCompensation.TransactionId"/> and <see cref="OwedCompensation.OwedSince"/>. A newer debt
+    /// recorded under the same key since is left alone. Returns whether a debt was removed.
+    /// </summary>
+    /// <remarks>
+    /// The default compares and then removes, which leaves a window between the two; a backend with a
+    /// conditional delete overrides it.
+    /// </remarks>
+    async Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
+    {
+        var current = await GetAsync(expected.UserId, expected.AppId, ct).ConfigureAwait(false);
+        if (current is null || current.TransactionId != expected.TransactionId || current.OwedSince != expected.OwedSince)
+            return false;
+        await RemoveAsync(expected.UserId, expected.AppId, ct).ConfigureAwait(false);
+        return true;
+    }
 }

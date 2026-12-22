@@ -180,6 +180,74 @@ public class OwedCompensationRetrierTests
     }
 
     [Fact]
+    public async Task ANewerDebtRecordedWhileTheDeleteIsInFlight_IsNotRemovedWithTheOldOne()
+    {
+        await Owe("app1", nextAttemptAt: T0);
+        var clock = new SteppingClock(T0, timersToFire: 2);
+        var handler = new DeleteHandler(clock, n =>
+        {
+            // Another transaction's rollback owes the same user and app while this DELETE is in flight.
+            if (n == 1)
+                _owed.RecordAsync(new OwedCompensation
+                {
+                    UserId = "user-1", AppId = "app1", TransactionId = "txn-2",
+                    OwedSince = T0.AddSeconds(30), NextAttemptAt = T0.AddDays(10),
+                }).GetAwaiter().GetResult();
+            return Status(HttpStatusCode.NoContent);
+        });
+
+        await RunUntilExhausted(NewRetrier(clock, handler), clock);
+
+        var kept = Assert.Single(await _owed.ListAsync());
+        Assert.Equal("txn-2", kept.TransactionId);
+    }
+
+    [Fact]
+    public async Task ANewerDebtRecordedWhileTheDeleteIsInFlight_IsNotOverwrittenByTheOldOnesReschedule()
+    {
+        await Owe("app1", nextAttemptAt: T0);
+        var clock = new SteppingClock(T0, timersToFire: 1);
+        var handler = new DeleteHandler(clock, _ =>
+        {
+            _owed.RecordAsync(new OwedCompensation
+            {
+                UserId = "user-1", AppId = "app1", TransactionId = "txn-2",
+                OwedSince = T0.AddSeconds(30), NextAttemptAt = T0.AddDays(10),
+            }).GetAwaiter().GetResult();
+            return Status(HttpStatusCode.ServiceUnavailable);
+        });
+
+        await RunUntilExhausted(NewRetrier(clock, handler), clock);
+
+        var kept = Assert.Single(await _owed.ListAsync());
+        Assert.Equal("txn-2", kept.TransactionId);
+        Assert.Equal(0, kept.Attempts);
+    }
+
+    [Fact]
+    public async Task ADebtClearedAfterThePassListedIt_IsNotSent()
+    {
+        await Owe("app1", nextAttemptAt: T0);
+        await Owe("app2", nextAttemptAt: T0);
+        var clock = new SteppingClock(T0, timersToFire: 1);
+        // The first DELETE happens while the other app's debt is cleared by a transaction confirming that app.
+        DeleteHandler handler = null!;
+        handler = new DeleteHandler(clock, n =>
+        {
+            if (n == 1)
+            {
+                var other = handler.Sent[0].Url.Contains("app1") ? "app2" : "app1";
+                _owed.RemoveAsync("user-1", other).GetAwaiter().GetResult();
+            }
+            return Status(HttpStatusCode.NoContent);
+        });
+
+        await RunUntilExhausted(NewRetrier(clock, handler), clock);
+
+        Assert.Single(handler.Sent);
+    }
+
+    [Fact]
     public async Task ANotFoundAnswer_CountsAsDone_AndRemovesTheOwedRecord()
     {
         await Owe("app1", nextAttemptAt: T0);
