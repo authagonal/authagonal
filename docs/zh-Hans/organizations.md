@@ -25,8 +25,6 @@ nav_order: 14
 - **没有委派的组织管理。**没有任何权限能让客户自己的管理员管理其成员。
 - **没有按组织隔离的 SCIM。**绑定到组织的 SCIM 令牌（`ScimToken.OrganizationId`）会标记其创建的用户；当该 ID 指向一个真实的组织时，还会使这些用户成为活跃成员（参见[来自 SCIM 令牌的成员资格](#membership-from-a-scim-token)）。所有权检查仍以 OAuth 客户端而不是组织为键，因此该绑定决定的是标记，而不是访问。
 - **没有组织范围的组。**`groups` 声明和 SCIM 组成员资格仍是租户范围的；只有角色是组织范围的。
-- **没有组织 Webhook 事件，也没有组织范围的审计。**`IAuthHook` 没有组织生命周期事件（创建、授予或撤销成员资格），现有的钩子载荷不携带 `organizationId`，审计日志上也没有组织列或索引。
-- **受角色限制的作用域在授权时依据租户角色进行过滤。**`Scope.AllowedRoles` 在 `/connect/authorize` 上依据账户直接分配的角色进行检查，这发生在组织解析之前，因此一个只有组织范围角色才能满足其 `AllowedRoles` 的作用域会在授权时被丢弃；如果所请求的作用域无一保留，则以 `access_denied` 拒绝。刷新时，同样的检查依据已解析主体的角色运行，而这些角色确实包含组织的角色。在两者达成一致之前，请让作用域依据租户角色进行限制。
 
 ## 创建组织 {#creating-an-organization}
 
@@ -109,6 +107,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 | `GET /api/v1/organizations/{idOrSlug}`、`PUT /api/v1/organizations/{id}`、`DELETE /api/v1/organizations/{id}` | 读取、更新、删除(成员随之删除) |
 | `GET /api/v1/organizations/{id}/members`、`POST /api/v1/organizations/{id}/members`、`PUT /api/v1/organizations/{id}/members/{userId}`、`DELETE /api/v1/organizations/{id}/members/{userId}` | 列出、添加、更改状态和角色、移除 |
 | `POST /api/v1/organizations/{id}/domains`、`POST /api/v1/organizations/{id}/domains/{domain}/verify`、`DELETE /api/v1/organizations/{id}/domains/{domain}` | 申领、证明并释放一个邮箱域名 |
+| `GET /api/v1/organizations/{id}/events` | 组织已记录的[事件](#organization-events)，最新的在前（未启用事件时为 404） |
 | `POST /api/v1/organizations/backfill` | 把旧的 `OrganizationId` 值转换为组织 |
 | `GET /api/v1/profile/{userId}/organizations` | 某个用户所属的组织 |
 | `POST /api/v1/profile/invite`、`POST /api/v1/profile/{userId}/resend-invite` | 通过邮件邀请某人、重新发送邀请 |
@@ -172,6 +171,127 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 | `user.invited` | 邀请某人 | 本地部分被遮蔽的地址(`***@acme.com`) |
 | `user.invite_resent` | 重新发送邀请 | 同上 |
 
+上面的各行通过 `AuditEntry`（`Authagonal.Core.Services`）写入，它把某一行所涉及的组织作为独立字段 `OrganizationId` 携带。参见[按组织划分的审计行](#audit-rows-by-organization)。
+
+### 按组织划分的审计行 {#audit-rows-by-organization}
+
+`IAuditLogger` 有一个默认接口成员 `LogAsync(AuditEntry entry, CancellationToken ct = default)`，它原样转发给六个参数的 `LogAsync(actor, action, entityType, entityId, detail, ct)`。`AuditEntry` 为 `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`。库写入的每一条涉及某个组织的审计行，都通过这个新成员写入并设置 `OrganizationId`：上面的 `organization.*` 操作（包括邀请写入的 `organization.member.invited` 和激活写入的 `organization.member.joined`）、`scim.organization_member_added`，以及绑定到某个组织的连接或令牌的 SSO 连接行和 SCIM 令牌行（`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.deleted` 和 `scim_token.created`），未绑定时 `OrganizationId` 为 null。有三类行不带组织：跨越多个组织的 `organization.backfill`，涉及用户本人的 `user.invited` 和 `user.invite_resent`（组织自己的那一行在同一次调用中写入），以及 `scim_token.revoked`。
+
+重写该成员的日志记录器可以按组织存储和读取这些行；只实现六个参数方法的日志记录器，收到的每一行与以前完全相同，所以什么都不改的主机看不到任何变化。库自身不保存审计行，因此按组织读取它们是主机的日志记录器的事。对于库自己存储的内容，参见[读取组织的事件](#reading-an-organizations-events)。
+
+## 组织事件 {#organization-events}
+
+需要让自己的数据（席位、计费、谁能做什么的缓存）与组织保持同步的主机，可以让库把每一次变更通知给它。对组织、其成员资格或其域名的每一次变更，无论由什么引起（Admin API、邀请及其激活、自动成员资格、组织范围的登录、SCIM、已删除账户的清除，或主机对 `OrganizationOperations` 或各存储的调用），都会先记录在主机自己的存储中，再交给主机注册的接收器（sink）。
+
+**事件默认关闭，直到主机启用。** 没有下面的调用，就不会记录、装饰或分发任何东西，不会创建任何表，组织的行为与从前一样。
+
+### 启用事件 {#turning-events-on}
+
+实现 `IOrganizationEventSink`（`Authagonal.Core.Services`），并用 `AddAuthagonalOrganizationEvents<TSink>` 注册：
+
+```csharp
+public sealed class SeatSink(ISeatLedger seats) : IOrganizationEventSink
+{
+    public Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+        => seats.ApplyAsync(evt, ct);   // throw to have the event offered again
+}
+
+builder.Services.AddAuthagonal(builder.Configuration);
+builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
+{
+    o.RetryMaxDelay = TimeSpan.FromMinutes(1);
+});
+```
+
+**调用顺序很重要。** 请在 `AddAuthagonal`（或 `AddAuthagonalCore`）以及存储提供程序的注册之后调用。它会装饰此刻已注册的 `IOrganizationStore` 和 `IOrganizationMembershipStore`（各取最后一次注册，无论生命周期如何），因此在调用之后才注册的存储不会被捕获。如果缺少其中任何一个存储，它会抛出指明此顺序的 `InvalidOperationException`；如果被调用两次，也会抛出。它以 scoped 方式注册接收器（每个分发轮次使用新的作用域），以单例方式注册已配置的 `OrganizationEventOptions`（事件路由和其他组件正是通过它是否存在来判断事件是否已启用），把分发器注册为托管服务，并且仅在存储提供程序没有注册时才注册内存中的 `IOrganizationEventStore`；内存存储会随进程丢失事件，因此请使用能保留事件的提供程序（参见[事件存放在哪里](#where-events-are-stored)）。
+
+`OrganizationEventOptions` 有五项设置，均为 `TimeSpan`，均须为正，且 `RetryMaxDelay` 不得短于 `RetryInitialDelay`：
+
+| 设置 | 默认值 | 含义 |
+|---|---|---|
+| `PendingTimeout` | 30 秒 | 一次已声明但始终未提交的写入，要多久之后分发器才根据存储的当前状态来解决它 |
+| `PollInterval` | 2 秒 | 分发器查找待处理工作的频率 |
+| `RetryInitialDelay` | 1 秒 | 接收器对某个事件抛出异常后，再次提供该事件之前的等待时间；同一事件每再失败一次就翻倍 |
+| `RetryMaxDelay` | 5 分钟 | 对同一事件两次尝试之间的最长等待时间 |
+| `Retention` | 30 天 | 已送达的事件在被清除之前保留多久 |
+
+### 事件 {#the-event}
+
+`OrganizationEvent`（`Authagonal.Core.Models`）携带：
+
+| 属性 | 含义 |
+|---|---|
+| `Id` | 唯一，并且同一事件每次重新送达时都相同 |
+| `Type` | 下面十种类型之一（`OrganizationEventTypes` 的常量） |
+| `OrganizationId` | 变更所属的组织。始终设置 |
+| `Version` | 变更后主体的版本：对每个主体严格递增，允许有空缺 |
+| `OccurredAt` | 事件所携带的状态在写入之后从存储中读回的时间 |
+| `Organization` | 组织的字段，出现在 `organization.*` 和 `organization.domain.*` 事件上 |
+| `Membership` | `UserId`、`Status` 和 `Roles`，出现在 `organization.member.*` 事件上 |
+| `Domain` | `Domain` 和 `VerifiedAt`，出现在 `organization.domain.*` 事件上 |
+
+**主体**是一个组织（以其 id 标识）或一个成员资格（以组织 id 和用户 id 标识）。版本按主体计数：组织的事件共用一个计数器，每个成员的事件各用一个。
+
+| `Type` | 触发时机 | 携带 |
+|---|---|---|
+| `organization.created` | 创建组织时 | 变更后的 `Organization` |
+| `organization.updated` | 组织的某个字段变化，或添加了域名时 | 变更后的 `Organization` |
+| `organization.deleted` | 删除组织时 | 删除前的 `Organization` |
+| `organization.member.invited` | 成员资格变为 `invited`（来自不存在、`active` 或 `suspended`）时 | 变更后的 `Membership` |
+| `organization.member.joined` | 成员资格变为 `active`（来自不存在、`invited` 或 `suspended`）时 | 变更后的 `Membership` |
+| `organization.member.suspended` | 成员资格变为 `suspended` 时 | 变更后的 `Membership` |
+| `organization.member.removed` | 删除成员资格时 | 移除之前的 `Membership` |
+| `organization.member.roles_changed` | 成员资格的角色集合变化而状态不变时 | 变更后的 `Membership` |
+| `organization.domain.verified` | 域名的 `VerifiedAt` 从 null 变为有值时 | 变更后的 `Organization`，以及已验证的 `Domain` |
+| `organization.domain.removed` | 从组织中移除域名时 | 变更后的 `Organization`，以及移除之前的 `Domain`（之后没有状态） |
+
+这些是事件类型，不是审计操作：`organization.domain_verified` 是域名验证写入的审计行，`organization.domain.verified` 是事件。
+
+一次变更触发哪种类型，由一次存储写入前后的状态决定。同时更改角色的状态变更只触发状态事件，该事件携带新的角色。不改变任何内容的写入不触发任何事件。对组织的一次写入可以同时触发 `organization.updated` 和域名事件；只包含域名验证或移除（以及 `UpdatedAt`）的写入只触发这些域名事件；只改变 `UpdatedAt` 的写入不触发任何事件。域名按名称匹配，`CreatedAt` 和 `UpdatedAt` 属于记账信息，比较时会忽略。
+
+### 送达保证 {#delivery-guarantees}
+
+- **先记录，后送达。** 事件在接收器得知之前就写入事件存储，并且只有在变更本身已存储之后才会交出。失败的写入，或进程在中途终止的写入，不会产生事件，除非存储的状态确实改变了：过了 `PendingTimeout` 之后，分发器会把组织或成员资格的当前状态与写入前的状态比较，若不同则记录一个事件。
+- **至少一次。** 只有 `DeliverAsync` 返回之后，事件才被标记为已送达。抛出异常的接收器会在一段等待（`RetryInitialDelay`，翻倍直至 `RetryMaxDelay`）之后再次收到同一事件，后面的事件在它之后等待。没有事件会被跳过，所以没有事件会丢失；存储会把已送达的事件保留 `Retention`。
+- **按提交顺序。** 事件由单个分发器按其在存储中的提交顺序逐个送达。配置了集群时，只有领导者分发。未配置时每个实例都分发，这可能把一个事件送达两次，但绝不会丢失事件。
+- **可能送达两次。** 接收器接收事件之后、标记为已送达之前发生崩溃，或发生故障转移，或第二个实例，都会再次送达它，`Id` 相同。
+
+并发写入方对同一主体的写入会得到递增的版本，无论哪个事件先到达消费方，最高版本都携带最新存储的状态。
+
+### 在消费方应用事件 {#applying-events-in-a-consumer}
+
+请把 `DeliverAsync` 视为幂等的。跳过 `Id` 已经应用过的事件，并为每个主体保留已应用的最高 `Version` 对应的状态；同一主体上版本较低或相等的事件是较旧的状态，不会改变任何内容。这样无论事件重复到达还是乱序到达，消费方都停留在最新状态。版本号可能跳号，且只会增加，因此切勿等待缺失的版本号。
+
+```csharp
+public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+{
+    var subject = evt.Membership is { } m ? $"{evt.OrganizationId}/{m.UserId}" : evt.OrganizationId;
+    if (!await ledger.TryAdvanceAsync(subject, evt.Version, ct)) return;   // already applied, or older
+
+    switch (evt.Type)
+    {
+        case OrganizationEventTypes.MemberRemoved:
+            await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
+        case OrganizationEventTypes.MemberJoined:
+        case OrganizationEventTypes.MemberRolesChanged:
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.Roles, ct); break;
+        // ...
+    }
+}
+```
+
+这里的 `TryAdvanceAsync` 是主机自己的方法：对主体已应用的最高版本做一次原子的比较并设置。移除或删除携带的是此前的状态，请把它作为删除来应用，并记住其版本，这样稍后到达的该主体的较旧事件就不会把它恢复。
+
+### 事件存放在哪里 {#where-events-are-stored}
+
+每个提供程序把事件保存在自己的存储中，实现 `IOrganizationEventStore`（`Authagonal.Core.Stores`）：Azure Table Storage 在 `Authagonal.AzureProvider` 中，DynamoDB 在 `Authagonal.AwsProvider` 中，Postgres 和 SQLite 在 `Authagonal.SqlProvider` 中。存储保存待处理条目、每个主体的版本计数器、带有送达标记的已提交事件，以及整个存储共用的提交序号。版本计数器通过一次原子写入递增（Azure 上是带 ETag 检查的更新，DynamoDB 上是带 `ADD` 的 `UpdateItem`，SQL 上是单条 `UPDATE` 语句），事件的提交按其 `Id` 是幂等的。
+
+**只有在启用事件时才会创建它的表。** 每个提供程序把事件存储与其组织存储一起注册，但只在首次使用时才创建该存储的表，而首次使用只由装饰器和分发器触发。从不调用 `AddAuthagonalOrganizationEvents` 的主机，不会得到新表、装饰器或托管服务。拥有自己存储的主机实现该接口，并在调用之前把它注册为单例。
+
+### 读取组织的事件 {#reading-an-organizations-events}
+
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` 返回组织已记录的事件，最新的在前（与提交顺序相反，从不按 `OccurredAt` 或 `Version` 排序），形式为 `{ "items": [...], "nextCursor": "..." }`，分页方式与[列出成员](admin-api#list-members)相同，受同一管理员授权保护。未启用事件时返回 `404`。参见 [Admin API](admin-api#list-organization-events)。
+
 ## 组织范围的角色 {#organization-scoped-roles}
 
 `OrganizationMembership.Roles` 保存用户在该组织**之内**拥有的角色。这些名称来自租户现有的角色目录：ISV 只需声明一次“Auditor”，每个客户都可以把它授予自己的人员。
@@ -192,6 +312,22 @@ membership.Roles = ["Auditor", "Site Manager"];
 每次刷新轮换时都会从成员资格行重新读取角色，因此对角色的修改会在下一次刷新时到达活跃会话。
 
 租户范围的角色会与组织的角色**合并**，而不是被其替换：`tenant:admin` 是门户权限，在选中某个组织后依然保留。
+
+### Member、Administrator 和 AccountOwner {#member-administrator-and-accountowner}
+
+组织里有普通成员、管理员和所有者的应用（Drawboard PDF 就是一例）在这里保存这些角色，无需自己的角色模型：角色名 `Member`、`Administrator` 和 `AccountOwner` 与其他组织范围的角色一样写入 `OrganizationMembership.Roles`，并按上述四条规则进入为该组织登录的成员的 `roles` 声明。
+
+```csharp
+membership.Roles = ["AccountOwner"];
+```
+
+库不赋予这三个名称任何自身的含义：它不校验它们，不给它们排序，也不会让其中一个隐含另一个，因此需要同时持有 `Administrator` 和 `AccountOwner` 的成员，两者都要写在列表里。每个角色允许做什么，由资源服务器决定。通过 [Admin API](admin-api#update-member)（或任何其他写入方）更改成员的角色时，只要已启用[事件](#organization-events)，就会触发 `organization.member.roles_changed`。
+
+### 授权时受角色限制的作用域 {#role-gated-scopes-at-authorize}
+
+带有 `Scope.AllowedRoles` 的作用域只授予持有其中某个角色的用户。在 `/connect/authorize` 上，检查依据该授权码的令牌将在 `roles` 中携带的角色进行：账户自身的角色，加上**被显式选中**的组织（`organization` 参数、组织范围的 SSO 连接，或恰好限制为一个组织的客户端；参见[优先级](#precedence)）中 `active` 成员资格的角色。因此，限制为 `Administrator` 或 `AccountOwner` 的作用域，在授权时会授予在所选组织中持有该角色的成员，与刷新时已有的做法一致。同样适用上述四条规则：从 `AuthUser.OrganizationId` 继承而来的组织不贡献任何角色，受邀或已暂停的成员不贡献任何角色，已禁用的组织或客户端不能使用的组织不贡献任何角色，带保留前缀的角色会被去除。
+
+这次查询只读。只有当账户自身的角色已经使某个请求的作用域落空时才会执行，因此作用域中没有列出任何组织角色的主机不会多读任何内容，也看不到差别。它从不写入、拒绝或抛出异常：自动成员资格和各种拒绝仍保留在原处，即主体解析阶段。用户仍无资格获得的作用域会被丢弃；如果所请求的作用域无一保留，则以 `access_denied` 拒绝该请求。[设备流程](#device-flow)不选择任何组织，因此其检查不变。
 
 ## 在授权请求中选择组织 {#selecting-an-organization-on-an-authorization-request}
 
@@ -418,6 +554,8 @@ public Task OnTokenIssuingAsync(TokenIssuanceContext context, CancellationToken 
 - 任何请求都无法选择组织，
 - 不会启用任何成员资格检查，
 - 携带旧版 `OrganizationId` 的账户会继续从用户记录中发出 `org_id`，与以前完全相同，
-- 没有组织的用户的令牌不携带这三个声明中的任何一个。
+- 没有组织的用户的令牌不携带这三个声明中的任何一个，
+- 授权时受角色限制的作用域，仍只依据账户自身的角色过滤，与以前相同，
+- 在主机调用 `AddAuthagonalOrganizationEvents` 之前，不会记录或送达任何组织事件，也不存在为事件准备的表。
 
 一旦你创建了组织，请在将客户端或依赖方指向某个组织**之前**先授予成员资格：显式选择要求活跃的成员资格，而如果某个客户的用户有记录却没有成员资格，就会被拒绝。

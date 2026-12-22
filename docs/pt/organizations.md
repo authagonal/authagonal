@@ -25,8 +25,6 @@ Uma `Organization` dá-lhe um registo: um id opaco imutável, um slug imutável 
 - **Sem administração delegada de organizações.** Não existe nenhuma permissão que permita ao próprio administrador de um cliente gerir os seus membros.
 - **Sem isolamento SCIM com âmbito de organização.** Um token SCIM vinculado a uma organização (`ScimToken.OrganizationId`) etiqueta os utilizadores que cria e, quando o id identifica uma organização real, torna-os membros ativos (consulte [Associação a partir de um token SCIM](#membership-from-a-scim-token)). As verificações de propriedade continuam a basear-se no cliente OAuth, não na organização, pelo que a vinculação decide a etiquetagem, não o acesso.
 - **Sem grupos com âmbito de organização.** A claim `groups` e a associação a grupos SCIM permanecem ao nível de todo o inquilino; só as funções têm âmbito de organização.
-- **Sem eventos de webhook de organização e sem auditoria com âmbito de organização.** `IAuthHook` não tem eventos do ciclo de vida das organizações (criação, associação concedida ou revogada), os payloads dos hooks existentes não incluem `organizationId`, e não existe nenhuma coluna nem índice de organização no registo de auditoria.
-- **Os âmbitos condicionados por funções são filtrados contra as funções do inquilino na autorização.** `Scope.AllowedRoles` é aplicado em `/connect/authorize` contra as funções atribuídas diretamente à conta, antes de a organização ser resolvida, pelo que um âmbito cujo `AllowedRoles` só é satisfeito por uma função com âmbito de organização é descartado na autorização, ou recusado com `access_denied` se nenhum âmbito pedido sobreviver. Na atualização, a mesma verificação é feita contra as funções do titular resolvido, que incluem as da organização. Até as duas coincidirem, condicione os âmbitos a funções do inquilino.
 
 ## Criar uma organização {#creating-an-organization}
 
@@ -109,6 +107,7 @@ A API de administração (`AdminApi:Enabled`, escopo de administração) gerenci
 | `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Ler, atualizar, excluir (os membros são excluídos junto) |
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | Listar, adicionar, alterar status e papéis, remover |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Reivindicar, comprovar e liberar um domínio de e-mail |
+| `GET /api/v1/organizations/{id}/events` | Os [eventos](#organization-events) registados da organização, do mais recente para o mais antigo (404 enquanto os eventos não estiverem ativados) |
 | `POST /api/v1/organizations/backfill` | Transformar os valores legados de `OrganizationId` em organizações |
 | `GET /api/v1/profile/{userId}/organizations` | As organizações às quais um usuário pertence |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Convidar alguém por e-mail, reenviar o convite |
@@ -172,6 +171,127 @@ Toda gravação passa por `IAuditLogger`, com o tipo de entidade `organization` 
 | `user.invited` | alguém é convidado | o endereço com a parte local mascarada (`***@acme.com`) |
 | `user.invite_resent` | um convite é reenviado | o mesmo |
 
+As linhas acima passam por `AuditEntry` (`Authagonal.Core.Services`), que transporta a organização a que uma linha diz respeito como um campo próprio: `OrganizationId`. Ver [Linhas de auditoria por organização](#audit-rows-by-organization).
+
+### Linhas de auditoria por organização {#audit-rows-by-organization}
+
+`IAuditLogger` tem um membro de interface por omissão, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, que reencaminha sem alterações para o `LogAsync(actor, action, entityType, entityId, detail, ct)` de seis parâmetros. `AuditEntry` é `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Cada linha que a biblioteca escreve sobre uma organização passa pelo novo membro com `OrganizationId` definido: as ações `organization.*` acima (incluindo `organization.member.invited` do convite e `organization.member.joined` da ativação), `scim.organization_member_added`, e as linhas das ligações SSO e dos tokens SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted` e `scim_token.created`) de uma ligação ou de um token associados a uma organização, cujo `OrganizationId` é nulo quando não o estão. Três linhas não transportam nenhum: `organization.backfill`, que abrange muitas organizações, `user.invited` e `user.invite_resent`, que dizem respeito ao utilizador (a linha da própria organização é escrita na mesma chamada), e `scim_token.revoked`.
+
+Um logger que substitua o membro pode guardar e ler linhas por organização; um que implemente apenas o método de seis parâmetros recebe cada linha exatamente como antes, pelo que um anfitrião que não altera nada não vê nada mudar. A biblioteca não guarda linhas de auditoria próprias, pelo que lê-las por organização cabe ao logger do anfitrião. Para o que a biblioteca guarda por si, ver [Ler os eventos de uma organização](#reading-an-organizations-events).
+
+## Eventos de organização {#organization-events}
+
+Um anfitrião que tenha de manter algo seu em sintonia com as organizações (lugares, faturação, uma cache de quem pode fazer o quê) pode fazer com que a biblioteca o informe de cada alteração. Cada alteração a uma organização, a uma das suas associações ou a um dos seus domínios é registada no armazenamento do próprio anfitrião e depois entregue a um recetor (sink) que o anfitrião regista, seja qual for a origem da alteração: a API de administração, um convite e a sua ativação, a associação automática, um início de sessão com âmbito de organização, o SCIM, a depuração de uma conta eliminada ou uma chamada do anfitrião a `OrganizationOperations` ou aos stores.
+
+**Os eventos estão desligados até um anfitrião os ativar.** Sem a chamada abaixo, nada é registado, decorado nem despachado, nenhuma tabela é criada e as organizações comportam-se como sempre.
+
+### Ativar os eventos {#turning-events-on}
+
+Implemente `IOrganizationEventSink` (`Authagonal.Core.Services`) e registe-o com `AddAuthagonalOrganizationEvents<TSink>`:
+
+```csharp
+public sealed class SeatSink(ISeatLedger seats) : IOrganizationEventSink
+{
+    public Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+        => seats.ApplyAsync(evt, ct);   // throw to have the event offered again
+}
+
+builder.Services.AddAuthagonal(builder.Configuration);
+builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
+{
+    o.RetryMaxDelay = TimeSpan.FromMinutes(1);
+});
+```
+
+**A ordem das chamadas é importante.** Chame-o depois de `AddAuthagonal` (ou `AddAuthagonalCore`) e depois do registo do fornecedor de armazenamento. Decora os `IOrganizationStore` e `IOrganizationMembershipStore` registados nesse momento (o último registo de cada um, seja qual for o seu tempo de vida), pelo que um store registado depois da chamada não é capturado. Se algum dos dois stores não estiver registado, lança `InvalidOperationException` a indicar esta ordem, e também a lança se for chamado duas vezes. Regista o recetor com âmbito (scoped; um âmbito novo por passagem de despacho), as `OrganizationEventOptions` configuradas como singleton (a sua presença é como a rota de eventos e os restantes componentes sabem que os eventos estão ativados), o despachante como serviço alojado e um `IOrganizationEventStore` em memória apenas quando o fornecedor de armazenamento não registou nenhum; o store em memória perde os seus eventos com o processo, por isso use um fornecedor que os conserve (ver [Onde os eventos são guardados](#where-events-are-stored)).
+
+`OrganizationEventOptions` tem cinco definições, todas `TimeSpan` e todas positivas, não podendo `RetryMaxDelay` ser mais curta do que `RetryInitialDelay`:
+
+| Definição | Predefinição | Significado |
+|---|---|---|
+| `PendingTimeout` | 30 segundos | A antiguidade que uma escrita anunciada mas nunca confirmada deve ter antes de o despachante a resolver a partir do estado atual do store |
+| `PollInterval` | 2 segundos | Com que frequência o despachante procura trabalho |
+| `RetryInitialDelay` | 1 segundo | A espera antes de um evento em que o recetor lançou uma exceção ser oferecido de novo; cada nova falha do mesmo evento duplica-a |
+| `RetryMaxDelay` | 5 minutos | A espera mais longa entre tentativas com um evento |
+| `Retention` | 30 dias | Durante quanto tempo um evento entregue é conservado antes de ser depurado |
+
+### O evento {#the-event}
+
+`OrganizationEvent` (`Authagonal.Core.Models`) transporta:
+
+| Propriedade | Significado |
+|---|---|
+| `Id` | Único, e igual em cada nova entrega do mesmo evento |
+| `Type` | Um dos dez tipos abaixo (as constantes de `OrganizationEventTypes`) |
+| `OrganizationId` | A organização a que a alteração pertence. Sempre definido |
+| `Version` | A versão do sujeito depois da alteração: estritamente crescente por sujeito, são permitidas lacunas |
+| `OccurredAt` | Quando o estado que o evento transporta foi relido do store depois da escrita |
+| `Organization` | Os campos da organização, nos eventos `organization.*` e `organization.domain.*` |
+| `Membership` | `UserId`, `Status` e `Roles`, nos eventos `organization.member.*` |
+| `Domain` | `Domain` e `VerifiedAt`, nos eventos `organization.domain.*` |
+
+Um **sujeito** é uma organização (pelo seu id) ou uma associação (pelo id da organização e pelo id do utilizador). As versões contam-se por sujeito: os eventos da organização partilham um contador, e os de cada membro têm um próprio.
+
+| `Type` | Acionado quando | Transporta |
+|---|---|---|
+| `organization.created` | uma organização é criada | `Organization` depois da alteração |
+| `organization.updated` | um campo da organização muda, ou um domínio é adicionado | `Organization` depois da alteração |
+| `organization.deleted` | uma organização é eliminada | `Organization` tal como era |
+| `organization.member.invited` | uma associação passa a `invited` (a partir de inexistente, `active` ou `suspended`) | `Membership` depois da alteração |
+| `organization.member.joined` | uma associação passa a `active` (a partir de inexistente, `invited` ou `suspended`) | `Membership` depois da alteração |
+| `organization.member.suspended` | uma associação passa a `suspended` | `Membership` depois da alteração |
+| `organization.member.removed` | uma associação é eliminada | `Membership` tal como era antes da remoção |
+| `organization.member.roles_changed` | o conjunto de funções de uma associação muda e o seu estado não | `Membership` depois da alteração |
+| `organization.domain.verified` | `VerifiedAt` de um domínio passa de nulo a definido | `Organization` depois da alteração e `Domain` como verificado |
+| `organization.domain.removed` | um domínio é removido da organização | `Organization` depois da alteração e `Domain` tal como era (não há estado depois) |
+
+Estes são os tipos de evento. Não são as ações de auditoria: `organization.domain_verified` é a linha de auditoria que a verificação de um domínio escreve, e `organization.domain.verified` é o evento.
+
+O tipo que uma alteração aciona decide-se a partir do estado antes e depois de uma escrita no store. Uma alteração de estado que também altera funções aciona apenas o evento de estado, que transporta as novas funções. Uma escrita que não altera nada não aciona nada. Uma escrita numa organização pode acionar `organization.updated` juntamente com eventos de domínio; uma escrita cujas únicas alterações são verificações ou remoções de domínios (e `UpdatedAt`) aciona apenas esses eventos de domínio; uma escrita que só altera `UpdatedAt` não aciona nada. Os domínios são emparelhados pelo nome, e `CreatedAt` e `UpdatedAt` são contabilidade que a comparação ignora.
+
+### Garantias de entrega {#delivery-guarantees}
+
+- **Registado antes da entrega.** O evento é escrito no store de eventos antes de o recetor ter conhecimento dele, e só é entregue depois de a própria alteração estar guardada. Uma escrita que falha, ou cujo processo morre a meio, não produz evento, a menos que o estado guardado tenha mesmo mudado: passado `PendingTimeout`, o despachante compara o estado atual da organização ou da associação com o seu estado antes da escrita e regista um evento se diferirem.
+- **Pelo menos uma vez.** Um evento só é marcado como entregue depois de `DeliverAsync` regressar. Um recetor que lança uma exceção recebe o mesmo evento de novo após uma espera (`RetryInitialDelay`, duplicando até `RetryMaxDelay`), e os eventos seguintes esperam atrás dele. Nenhum é ignorado, pelo que nenhum se perde; o store conserva um evento entregue durante `Retention`.
+- **Pela ordem de confirmação.** Os eventos são entregues um de cada vez pela ordem em que foram confirmados no store, por um único despachante. Com o clustering configurado, só o líder despacha. Sem ele, despacha cada instância, o que pode entregar um evento duas vezes e nunca perde nenhum.
+- **Possivelmente entregue duas vezes.** Uma falha depois de o recetor ter aceitado um evento e antes de ele ser marcado como entregue, uma comutação por falha ou uma segunda instância entrega-o de novo, com o mesmo `Id`.
+
+As escritas de escritores concorrentes sobre um sujeito recebem versões crescentes, e a versão mais alta transporta o estado guardado mais recente, seja qual for o evento que chegue primeiro a um consumidor.
+
+### Aplicar os eventos num consumidor {#applying-events-in-a-consumer}
+
+Trate `DeliverAsync` como idempotente. Ignore um evento cujo `Id` já aplicou, e conserve para cada sujeito o estado da `Version` mais alta aplicada; um evento com versão inferior ou igual para o mesmo sujeito é estado mais antigo e não altera nada. Assim o consumidor fica no estado mais recente quer um evento chegue duas vezes quer chegue fora de ordem. As versões podem saltar números e só crescem, por isso nunca espere por uma que falte.
+
+```csharp
+public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+{
+    var subject = evt.Membership is { } m ? $"{evt.OrganizationId}/{m.UserId}" : evt.OrganizationId;
+    if (!await ledger.TryAdvanceAsync(subject, evt.Version, ct)) return;   // already applied, or older
+
+    switch (evt.Type)
+    {
+        case OrganizationEventTypes.MemberRemoved:
+            await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
+        case OrganizationEventTypes.MemberJoined:
+        case OrganizationEventTypes.MemberRolesChanged:
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.Roles, ct); break;
+        // ...
+    }
+}
+```
+
+`TryAdvanceAsync` é aqui um método do próprio anfitrião: uma única comparação e troca atómicas da versão mais alta aplicada do sujeito. Uma remoção ou eliminação transporta o estado tal como era; aplique-a como uma eliminação e guarde a sua versão, para que um evento mais antigo do sujeito que chegue mais tarde não a desfaça.
+
+### Onde os eventos são guardados {#where-events-are-stored}
+
+Cada fornecedor guarda os eventos no seu próprio store, implementando `IOrganizationEventStore` (`Authagonal.Core.Stores`): Azure Table Storage em `Authagonal.AzureProvider`, DynamoDB em `Authagonal.AwsProvider`, e Postgres e SQLite em `Authagonal.SqlProvider`. O store guarda as entradas pendentes, um contador de versão por sujeito, os eventos confirmados com as suas marcas de entrega e uma sequência de confirmação comum a todo o store. O contador de versão é incrementado por uma única escrita atómica (uma atualização verificada por ETag no Azure, um `UpdateItem` com `ADD` no DynamoDB, uma única instrução `UPDATE` em SQL), e confirmar um evento é idempotente pelo seu `Id`.
+
+**As suas tabelas só são criadas quando os eventos são ativados.** Cada fornecedor regista o seu store de eventos junto dos seus stores de organizações, mas cria as tabelas do store na primeira utilização, que só os decoradores e o despachante fazem. Um anfitrião que nunca chama `AddAuthagonalOrganizationEvents` não obtém nenhuma tabela nova, nenhum decorador e nenhum serviço alojado. Um anfitrião com um store próprio implementa a interface e regista-a como singleton antes da chamada.
+
+### Ler os eventos de uma organização {#reading-an-organizations-events}
+
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` responde com os eventos registados de uma organização, do mais recente para o mais antigo (o inverso da ordem em que foram confirmados, nunca ordenados por `OccurredAt` nem por `Version`), como `{ "items": [...], "nextCursor": "..." }`, paginados como [Listar membros](admin-api#list-members) e atrás da mesma autorização de administração. Responde `404` quando os eventos não estão ativados. Ver [API de administração](admin-api#list-organization-events).
+
 ## Funções com âmbito de organização {#organization-scoped-roles}
 
 `OrganizationMembership.Roles` contém as funções que um utilizador tem **dentro** dessa organização. Os nomes provêm do catálogo de funções já existente do inquilino: um ISV declara "Auditor" uma vez, e cada cliente concede-a às suas próprias pessoas.
@@ -192,6 +312,22 @@ Quatro regras delimitam isto:
 As funções são relidas da linha de associação em cada rotação de atualização, pelo que alterá-las chega a uma sessão ativa na sua atualização seguinte.
 
 As funções de todo o inquilino são **unidas com** as da organização, e não substituídas por elas: `tenant:admin` é autoridade do portal e mantém-se quando se seleciona uma organização.
+
+### Member, Administrator e AccountOwner {#member-administrator-and-accountowner}
+
+Uma aplicação cujas organizações têm membros comuns, administradores e um proprietário (o Drawboard PDF é uma) guarda essas funções aqui, sem um modelo de funções próprio: os nomes de função `Member`, `Administrator` e `AccountOwner` são escritos em `OrganizationMembership.Roles` como qualquer outra função com âmbito de organização, e chegam ao claim `roles` de um membro que inicia sessão para essa organização segundo as quatro regras acima.
+
+```csharp
+membership.Roles = ["AccountOwner"];
+```
+
+A biblioteca não dá aos três nomes qualquer significado próprio: não os verifica, não os ordena e não deixa que um implique outro, pelo que um membro que deva ter `Administrator` e `AccountOwner` tem ambos na lista. O que cada um permite é decisão do servidor de recursos. Uma alteração às funções de um membro através da [API de administração](admin-api#update-member) (ou de qualquer outro escritor) aciona `organization.member.roles_changed` quando os [eventos](#organization-events) estão ativados.
+
+### Âmbitos condicionados por funções na autorização {#role-gated-scopes-at-authorize}
+
+Um âmbito com `Scope.AllowedRoles` só é concedido a um utilizador que tenha uma dessas funções. Em `/connect/authorize`, a verificação é aplicada às funções que o token do código vai transportar em `roles`: as funções próprias da conta, mais as da associação `active` de uma organização **selecionada explicitamente** (o parâmetro `organization`, uma ligação SSO com âmbito de organização, ou um cliente restrito a exatamente uma organização; ver [Precedência](#precedence)). Um âmbito condicionado a `Administrator` ou a `AccountOwner` é, por isso, concedido na autorização a um membro que tenha essa função na organização selecionada, como já acontece na atualização. Aplicam-se as mesmas quatro regras: uma organização herdada de `AuthUser.OrganizationId` não contribui com nenhuma, um membro convidado ou suspenso não contribui com nenhuma, uma organização desativada ou que o cliente não pode usar não contribui com nenhuma, e uma função com prefixo reservado é removida.
+
+A consulta apenas lê. Só é feita quando as funções próprias da conta já custam um âmbito pedido, pelo que um anfitrião cujos âmbitos não nomeiam nenhuma função de organização não lê nada a mais e não vê diferença. Nunca escreve, recusa nem lança exceções: a associação automática e cada recusa ficam onde estavam, na resolução do titular. Um âmbito a que o utilizador continua a não ter direito é descartado, ou o pedido é recusado com `access_denied` se nenhum âmbito pedido sobreviver. O [fluxo de dispositivo](#device-flow) não seleciona nenhuma organização, pelo que as suas verificações não mudam.
 
 ## Selecionar uma organização num pedido de autorização {#selecting-an-organization-on-an-authorization-request}
 
@@ -418,6 +554,8 @@ Nada muda até existir uma organização. Sem registos:
 - nenhum pedido consegue selecionar uma organização,
 - nenhuma verificação de associação entra em ação,
 - uma conta com um `OrganizationId` antigo continua a emitir `org_id` a partir do registo do utilizador, exatamente como antes,
-- um token de um utilizador sem organização não contém nenhuma das três claims.
+- um token de um utilizador sem organização não contém nenhuma das três claims,
+- os âmbitos condicionados por funções são filtrados na autorização apenas com as funções próprias da conta, como antes,
+- nenhum evento de organização é registado nem entregue, e não existe nenhuma tabela para eles, até um anfitrião chamar `AddAuthagonalOrganizationEvents`.
 
 Depois de criar organizações, conceda as associações **antes** de apontar um cliente ou uma relying party para uma delas: uma seleção explícita exige uma associação ativa, e um cliente cujos utilizadores tenham registos mas não tenham associações será recusado.

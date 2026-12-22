@@ -625,7 +625,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-Chỉ định một người dùng đã có bằng `userId` (được kiểm tra trước) hoặc `email`. `status` là `invited`, `active` (mặc định) hoặc `suspended`; `roles` là tùy chọn. Trả về `201` cùng header `Location` và tư cách thành viên.
+Chỉ định một người dùng đã có bằng `userId` (được kiểm tra trước) hoặc `email`. `status` là `invited`, `active` (mặc định) hoặc `suspended`; `roles` là tùy chọn. Trả về `201` cùng header `Location` và tư cách thành viên. Một vai trò là bất kỳ tên nào host dùng, chẳng hạn `Member`, `Administrator` hoặc `AccountOwner`; nó đi vào claim `roles` của thành viên và vượt qua phép kiểm tra của scope giới hạn theo vai trò tại `/connect/authorize` (xem [Scope giới hạn theo vai trò tại authorize](organizations#role-gated-scopes-at-authorize)).
 
 | Trạng thái | `error` | Khi nào |
 |---|---|---|
@@ -644,7 +644,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Cả hai trường đều tùy chọn. Trả về `200` cùng tư cách thành viên. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`.
+Cả hai trường đều tùy chọn. Trả về `200` cùng tư cách thành viên. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`. Chỉ đổi vai trò sẽ kích hoạt `organization.member.roles_changed`, còn đổi trạng thái sẽ kích hoạt `organization.member.invited`, `organization.member.joined` hoặc `organization.member.suspended`, khi sự kiện được bật.
 
 ### Gỡ thành viên {#remove-member}
 
@@ -687,6 +687,20 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`. Thành viên không bị đụng tới. `404 organization_not_found`, `404 domain_not_found`.
+
+### Liệt kê sự kiện tổ chức {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+Các [sự kiện tổ chức](organizations#organization-events) đã ghi của tổ chức, dưới dạng một trang sự kiện, **mới nhất trước**: ngược với thứ tự chúng được chốt vào event store và chuyển đi, không bao giờ sắp theo `occurredAt` hay `version`. Phân trang như [Liệt kê thành viên](#list-members) (`limit` bị chặn trong 1..200, mặc định 50; kết quả là `{ "items": [...], "nextCursor": "..." }`, với `nextCursor` là null ở trang cuối) và sau cùng cơ chế ủy quyền admin. Một phần tử là `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`, trong đó `type` là một trong mười loại sự kiện (`organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified`, `organization.domain.removed`) còn `organization`, `membership` và `domain` được đặt theo đúng loại đó. Sự kiện đã chuyển được giữ trong `OrganizationEventOptions.Retention` (mặc định 30 ngày); sự kiện chưa chuyển được giữ cho đến khi chuyển.
+
+| Trạng thái | `error` | Khi nào |
+|---|---|---|
+| 404 | `organization_not_found` | không có tổ chức như vậy |
+| 404 | (không có) | sự kiện tổ chức chưa được bật: host chưa gọi `AddAuthagonalOrganizationEvents` |
+| 400 | `invalid_cursor` | một cursor mà danh sách không phát ra |
 
 ### Tạo tổ chức bằng backfill {#backfill-organizations}
 

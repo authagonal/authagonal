@@ -625,7 +625,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-通过 `userId`(优先检查)或 `email` 指定一个已有用户。`status` 为 `invited`、`active`(默认)或 `suspended`;`roles` 可选。返回 `201`,带有 `Location` 头和成员关系。
+通过 `userId`(优先检查)或 `email` 指定一个已有用户。`status` 为 `invited`、`active`(默认)或 `suspended`;`roles` 可选。返回 `201`,带有 `Location` 头和成员关系。角色可以是主机使用的任何名称，例如 `Member`、`Administrator` 或 `AccountOwner`；它会进入成员的 `roles` 声明，并通过 `/connect/authorize` 上受角色限制的作用域的检查（参见[授权时受角色限制的作用域](organizations#role-gated-scopes-at-authorize)）。
 
 | 状态 | `error` | 何时 |
 |---|---|---|
@@ -644,7 +644,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-两个字段都是可选的。返回 `200` 和成员关系。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。
+两个字段都是可选的。返回 `200` 和成员关系。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。只更改角色会触发 `organization.member.roles_changed`，更改状态会触发 `organization.member.invited`、`organization.member.joined` 或 `organization.member.suspended`（已启用事件时）。
 
 ### 移除成员 {#remove-member}
 
@@ -687,6 +687,20 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`。成员不受影响。`404 organization_not_found`、`404 domain_not_found`。
+
+### 列出组织事件 {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+组织已记录的[组织事件](organizations#organization-events)，以事件页的形式返回，**最新的在前**：与事件提交到事件存储并送达的顺序相反，从不按 `occurredAt` 或 `version` 排序。分页方式与[列出成员](#list-members)相同（`limit` 限制在 1..200，默认 50；返回 `{ "items": [...], "nextCursor": "..." }`，最后一页的 `nextCursor` 为 null），受同一管理员授权保护。每个条目为 `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`，其中 `type` 是十种事件类型之一（`organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed`），`organization`、`membership` 和 `domain` 按类型设置。已送达的事件保留 `OrganizationEventOptions.Retention`（默认 30 天）；未送达的事件保留到送达为止。
+
+| 状态 | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | 没有这个组织 |
+| 404 | （无） | 未启用组织事件：主机没有调用 `AddAuthagonalOrganizationEvents` |
+| 400 | `invalid_cursor` | 列表未曾签发过的游标 |
 
 ### 回填组织 {#backfill-organizations}
 

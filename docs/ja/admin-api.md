@@ -599,7 +599,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-既存のユーザーを `userId`(先に確認されます)または `email` で指定します。`status` は `invited`、`active`(既定)、`suspended` のいずれかで、`roles` は任意です。`Location` ヘッダーとメンバーシップを伴って `201` を返します。
+既存のユーザーを `userId`(先に確認されます)または `email` で指定します。`status` は `invited`、`active`(既定)、`suspended` のいずれかで、`roles` は任意です。`Location` ヘッダーとメンバーシップを伴って `201` を返します。ロールにはホストが使う任意の名前を指定でき、たとえば `Member`、`Administrator`、`AccountOwner` です。ロールはメンバーの `roles` クレームに入り、`/connect/authorize` でのロール制限付きスコープの判定にも通ります([認可時のロール制限付きスコープ](organizations#role-gated-scopes-at-authorize)を参照)。
 
 | ステータス | `error` | 条件 |
 |---|---|---|
@@ -618,7 +618,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-どちらのフィールドも任意です。`200` でメンバーシップを返します。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。
+どちらのフィールドも任意です。`200` でメンバーシップを返します。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。ロールだけを変更すると `organization.member.roles_changed` が、状態を変更すると `organization.member.invited`、`organization.member.joined`、`organization.member.suspended` のいずれかが発生します(イベントが有効な場合)。
 
 ### メンバーの削除 {#remove-member}
 
@@ -661,6 +661,20 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`。メンバーには触れません。`404 organization_not_found`、`404 domain_not_found`。
+
+### 組織イベントの一覧 {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+組織の記録済みの[組織イベント](organizations#organization-events)を、イベントのページとして**新しい順に**返します。これはイベントストアへのコミットと配信の順の逆で、`occurredAt` や `version` では並べません。[メンバーの一覧](#list-members)と同じ方式でページ分割され(`limit` は 1~200 に制限され、既定は 50。応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null)、同じ管理者の認可の下にあります。要素は `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }` で、`type` は 10 種類のイベント(`organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed`)のいずれかであり、`organization`、`membership`、`domain` は種類に応じて設定されます。配信済みのイベントは `OrganizationEventOptions.Retention`(既定は 30 日)の間保持され、未配信のイベントは配信されるまで保持されます。
+
+| ステータス | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | その組織がない |
+| 404 | (なし) | 組織イベントが有効でない: ホストが `AddAuthagonalOrganizationEvents` を呼び出していない |
+| 400 | `invalid_cursor` | 一覧が発行していないカーソル |
 
 ### 組織のバックフィル {#backfill-organizations}
 

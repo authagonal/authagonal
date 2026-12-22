@@ -625,7 +625,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-Bezeichnet einen vorhandenen Benutzer über `userId` (wird zuerst geprüft) oder `email`. `status` ist `invited`, `active` (Standard) oder `suspended`; `roles` ist optional. Liefert `201` mit einem `Location`-Header und der Mitgliedschaft.
+Bezeichnet einen vorhandenen Benutzer über `userId` (wird zuerst geprüft) oder `email`. `status` ist `invited`, `active` (Standard) oder `suspended`; `roles` ist optional. Liefert `201` mit einem `Location`-Header und der Mitgliedschaft. Eine Rolle ist ein beliebiger Name, den der Host verwendet, etwa `Member`, `Administrator` oder `AccountOwner`; sie gelangt in den Claim `roles` des Mitglieds und besteht die Prüfung eines rollengebundenen Scopes an `/connect/authorize` (siehe [Rollengebundene Scopes bei der Autorisierung](organizations#role-gated-scopes-at-authorize)).
 
 | Status | `error` | Wann |
 |---|---|---|
@@ -644,7 +644,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Beide Felder sind optional. Liefert `200` mit der Mitgliedschaft. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`.
+Beide Felder sind optional. Liefert `200` mit der Mitgliedschaft. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`. Eine Änderung allein der Rollen löst `organization.member.roles_changed` aus, und eine Statusänderung löst `organization.member.invited`, `organization.member.joined` oder `organization.member.suspended` aus, sofern Ereignisse aktiviert sind.
 
 ### Mitglied entfernen {#remove-member}
 
@@ -687,6 +687,20 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`. Die Mitglieder bleiben unberührt. `404 organization_not_found`, `404 domain_not_found`.
+
+### Organisationsereignisse auflisten {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+Die aufgezeichneten [Organisationsereignisse](organizations#organization-events) der Organisation als Seite von Ereignissen, **neueste zuerst**: die Umkehrung der Reihenfolge, in der sie im Ereignis-Store festgeschrieben und zugestellt wurden, nie nach `occurredAt` oder `version` geordnet. Paginiert wie [Mitglieder auflisten](#list-members) (`limit` wird auf 1..200 begrenzt, Standard 50; die Antwort ist `{ "items": [...], "nextCursor": "..." }`, mit `nextCursor` null auf der letzten Seite) und mit derselben Admin-Autorisierung. Ein Element ist `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`, wobei `type` einer der zehn Ereignistypen ist (`organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified`, `organization.domain.removed`) und `organization`, `membership` und `domain` so gesetzt sind, wie der Typ es vorgibt. Zugestellte Ereignisse werden für `OrganizationEventOptions.Retention` aufbewahrt (standardmäßig 30 Tage); nicht zugestellte, bis sie zugestellt sind.
+
+| Status | `error` | Wann |
+|---|---|---|
+| 404 | `organization_not_found` | keine solche Organisation |
+| 404 | (keiner) | Organisationsereignisse sind nicht aktiviert: Der Host hat `AddAuthagonalOrganizationEvents` nicht aufgerufen |
+| 400 | `invalid_cursor` | ein Cursor, den die Auflistung nicht ausgestellt hat |
 
 ### Organisationen per Backfill anlegen {#backfill-organizations}
 

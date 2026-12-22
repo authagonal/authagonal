@@ -625,7 +625,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-Designa um usuário existente por `userId` (verificado primeiro) ou por `email`. `status` é `invited`, `active` (padrão) ou `suspended`; `roles` é opcional. Devolve `201` com um cabeçalho `Location` e a associação.
+Designa um usuário existente por `userId` (verificado primeiro) ou por `email`. `status` é `invited`, `active` (padrão) ou `suspended`; `roles` é opcional. Devolve `201` com um cabeçalho `Location` e a associação. Uma função é qualquer nome que o anfitrião use, como `Member`, `Administrator` ou `AccountOwner`; chega ao claim `roles` do membro e passa a verificação de um âmbito condicionado por funções em `/connect/authorize` (ver [Âmbitos condicionados por funções na autorização](organizations#role-gated-scopes-at-authorize)).
 
 | Status | `error` | Quando |
 |---|---|---|
@@ -644,7 +644,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Ambos os campos são opcionais. Devolve `200` com a associação. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`.
+Ambos os campos são opcionais. Devolve `200` com a associação. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`. Uma alteração só das funções aciona `organization.member.roles_changed`, e uma alteração de estado aciona `organization.member.invited`, `organization.member.joined` ou `organization.member.suspended`, quando os eventos estão ativados.
 
 ### Remover um membro {#remove-member}
 
@@ -687,6 +687,20 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`. Os membros não são tocados. `404 organization_not_found`, `404 domain_not_found`.
+
+### Listar eventos de organização {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+Os [eventos de organização](organizations#organization-events) registados da organização, como uma página de eventos, **do mais recente para o mais antigo**: o inverso da ordem em que foram confirmados no store de eventos e entregues, nunca ordenados por `occurredAt` nem por `version`. Paginados como [Listar membros](#list-members) (`limit` é limitado a 1..200, 50 por omissão; a resposta é `{ "items": [...], "nextCursor": "..." }`, com `nextCursor` nulo na última página) e atrás da mesma autorização de administração. Um item é `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`, onde `type` é um dos dez tipos de evento (`organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified`, `organization.domain.removed`) e `organization`, `membership` e `domain` estão definidos conforme o tipo indica. Os eventos entregues são conservados durante `OrganizationEventOptions.Retention` (30 dias por omissão); os não entregues, até serem entregues.
+
+| Estado | `error` | Quando |
+|---|---|---|
+| 404 | `organization_not_found` | não existe tal organização |
+| 404 | (nenhum) | os eventos de organização não estão ativados: o anfitrião não chamou `AddAuthagonalOrganizationEvents` |
+| 400 | `invalid_cursor` | um cursor que a listagem não emitiu |
 
 ### Criar organizações por backfill {#backfill-organizations}
 
