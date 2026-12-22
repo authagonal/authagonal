@@ -140,6 +140,27 @@ public sealed class BrandingSetAdminEndpointTests : BrandingSetHostTests
     }
 
     [Theory]
+    [InlineData("""{"name":"a\ud800","branding":{}}""")]
+    [InlineData("""{"a\ud800":1,"name":"reader","branding":{}}""")]
+    public async Task ABodyThatIsNotValidTextIsRefused_OnCreateAndReplace(string body)
+    {
+        await SendAsync(HttpMethod.Post, Sets, Body("kept"));
+
+        // A replace takes no name, so only a bad property name is its concern.
+        var responses = new List<HttpResponseMessage> { await SendAsync(HttpMethod.Post, Sets, body) };
+        if (body.StartsWith("""{"a""", StringComparison.Ordinal))
+            responses.Add(await SendAsync(HttpMethod.Put, $"{Sets}/kept", body));
+
+        foreach (var response in responses)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("invalid_request", (await JsonOf(response)).GetProperty("error").GetString());
+        }
+
+        Assert.Equal(["kept"], (await Factory.BrandingSetStore.ListAsync()).Select(s => s.Name));
+    }
+
+    [Theory]
     [InlineData("a")]
     [InlineData("Ab9-_.z")]
     [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")] // 64

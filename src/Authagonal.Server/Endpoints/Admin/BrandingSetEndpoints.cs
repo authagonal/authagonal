@@ -61,11 +61,21 @@ public static class BrandingSetEndpoints
     {
         if (StoreOf(http) is not { } store) return NoStore();
 
-        var name = Property(body, "name") is { ValueKind: JsonValueKind.String } supplied ? supplied.GetString() : null;
+        string? name;
+        JsonElement branding;
+        try
+        {
+            name = Property(body, "name") is { ValueKind: JsonValueKind.String } supplied ? supplied.GetString() : null;
+            branding = Property(body, "branding");
+        }
+        catch (InvalidOperationException)
+        {
+            return Invalid(NotText);
+        }
+
         if (BrandingSetRules.RejectName(name) is { } badName)
             return Invalid(badName);
 
-        var branding = Property(body, "branding");
         if (BrandingSetRules.RejectBranding(branding) is { } badBranding)
             return Invalid(badBranding);
 
@@ -93,7 +103,16 @@ public static class BrandingSetEndpoints
         var set = await store.GetAsync(name, ct);
         if (set is null) return Results.NotFound();
 
-        var branding = Property(body, "branding");
+        JsonElement branding;
+        try
+        {
+            branding = Property(body, "branding");
+        }
+        catch (InvalidOperationException)
+        {
+            return Invalid(NotText);
+        }
+
         if (BrandingSetRules.RejectBranding(branding) is { } badBranding)
             return Invalid(badBranding);
 
@@ -127,6 +146,9 @@ public static class BrandingSetEndpoints
         await audit.LogAsync(AdminActor.Of(http), "branding_set.deleted", "branding_set", name, null, ct);
         return Results.NoContent();
     }
+
+    // A lone surrogate escape parses and cannot be decoded: reading it throws.
+    private const string NotText = "the body holds a key or value that is not valid text";
 
     /// <summary>A property of the body, matched without regard to case as bound requests are.</summary>
     private static JsonElement Property(JsonElement body, string name)
