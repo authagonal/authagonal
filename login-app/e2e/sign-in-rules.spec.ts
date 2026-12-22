@@ -184,3 +184,21 @@ test('SR-9: forgot password for an address under a rule that leaves password out
   const captured = (await (await fetch(`${CAPTURE}/captured?to=${encodeURIComponent(org.email)}`)).json()) as unknown[];
   expect(captured).toHaveLength(0);
 });
+
+test('SR-5b: a refusal returned to /connect/authorize reaches the login page as its code, and the returnUrl is the original request', async ({ page }) => {
+  // A relying-party client the environment holds, as QA_AUTHORIZE_CLIENT="<client_id>|<redirect_uri>"; none is seeded by default.
+  const rp = process.env.QA_AUTHORIZE_CLIENT;
+  test.skip(!rp, 'needs QA_AUTHORIZE_CLIENT="<client_id>|<redirect_uri>" for a PKCE authorization-code client');
+  const [clientId, redirectUri] = rp!.split('|');
+  const authorize = `/connect/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    '&response_type=code&scope=openid&state=s&code_challenge=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4&code_challenge_method=S256';
+
+  // What the federated callback does on a refusal: back to authorize with the code appended.
+  await page.goto(`${authorize}&error=sign_in_account_not_managed&error_description=ignored`);
+
+  await expect(page).toHaveURL(/\/login\?/);
+  const url = new URL(page.url());
+  expect(url.searchParams.get('error')).toBe('sign_in_account_not_managed');
+  expect(url.searchParams.get('returnUrl')).toBe(authorize);
+  await expect(page.locator('[data-auth="content"]')).toContainText('Your organization requires you to sign in with your organization\'s own account.');
+});

@@ -163,9 +163,9 @@ internal sealed class FederatedRuleHarness : IAsyncDisposable
     // ----- the OIDC way in ------------------------------------------------------------------------------------
 
     /// <summary>Login redirect, then the callback with the nonce wired up, as the sibling OIDC tests do.</summary>
-    public async Task<HttpResponseMessage> OidcCallbackAsync(HttpClient client, string connectionId)
+    public async Task<HttpResponseMessage> OidcCallbackAsync(HttpClient client, string connectionId, string returnUrl = "/")
     {
-        var login = await client.GetAsync($"/oidc/{connectionId}/login?returnUrl=/");
+        var login = await client.GetAsync($"/oidc/{connectionId}/login?returnUrl={Uri.EscapeDataString(returnUrl)}");
         Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
         var query = HttpUtility.ParseQueryString(new Uri(login.Headers.Location!.ToString()).Query);
         Oidc.Nonce = query["nonce"]!;
@@ -349,6 +349,34 @@ public sealed class SignInRuleFederatedOidcTests : IAsyncLifetime
         var description = await _h.AssertRefusedAsync(client, callback, "sign_in_method_not_allowed");
         Assert.Contains("Acme Entra", description);
         Assert.Null(await _h.Factory.UserStore.FindByEmailAsync("alice@acme.test"));
+    }
+
+    [Fact]
+    public async Task A1b_ARefusalInARelyingPartySignIn_ReachesTheLoginPageAsACode_AndNotInTheReturnUrl()
+    {
+        var orgId = await _h.CreateOrgAsync("acme", "acme.test");
+        var used = await _h.CreateOidcAsync("Other IdP");
+        var allowed = await _h.CreateOidcAsync("Acme Entra", claimDomains: false);
+        await _h.PutRuleAsync(orgId, allowed);
+
+        var client = _h.NewClient();
+        var authorizeUrl = "/connect/authorize?client_id=test-client" +
+            $"&redirect_uri={Uri.EscapeDataString("https://app.test/callback")}" +
+            "&response_type=code&scope=openid&state=s&code_challenge=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4&code_challenge_method=S256";
+
+        // The callback refuses and sends the person back to authorize, as the real round trip does.
+        var callback = await _h.OidcCallbackAsync(client, used, authorizeUrl);
+        var back = callback.Headers.Location!.OriginalString;
+        Assert.StartsWith("/connect/authorize", back);
+
+        // Authorize has no session, so it sends the person on to the login app: with the code, and a returnUrl that
+        // is the original request alone.
+        var toLogin = await client.GetAsync(back);
+        Assert.Equal(HttpStatusCode.Redirect, toLogin.StatusCode);
+        var loginQuery = FederatedRuleHarness.QueryOf(toLogin);
+        Assert.Equal("sign_in_method_not_allowed", loginQuery["error"]);
+        Assert.DoesNotContain("error=", loginQuery["returnUrl"]);
+        Assert.Equal(authorizeUrl, loginQuery["returnUrl"]);
     }
 
     // ----- A2 -------------------------------------------------------------------------------------------------

@@ -207,6 +207,20 @@ public static class AuthorizeEndpoint
                     ? BuildRelativeUrlWithoutReauthDemands(httpContext.Request)
                     : $"{httpContext.Request.Path}{httpContext.Request.QueryString}";
 
+                // A federated callback that a sign-in rule refused comes back here as error=<code>. There is no
+                // session, so this goes on to the login app; lift the code onto that URL, where the app reads it,
+                // and drop it from the returnUrl so a retry is the original request and not a refused one.
+                string? signInRuleRefusal = null;
+                if (!string.IsNullOrEmpty(httpContext.Request.Query["error"]))
+                {
+                    var returned = httpContext.Request.Query["error"].ToString();
+                    if (returned is SignInRuleService.NotAllowedError or SignInRuleService.NotManagedError)
+                    {
+                        signInRuleRefusal = returned;
+                        authorizeRelativeUrl = WithoutErrorParameters(authorizeRelativeUrl);
+                    }
+                }
+
                 // RP-specified upstream IdP. The hint is an OIDC connection id understood
                 // by the host's federation surface (/oidc/{conn}/login). We don't validate
                 // it here — if it's unknown, that endpoint surfaces a 404 rather than
@@ -395,6 +409,9 @@ public static class AuthorizeEndpoint
 
                 if (!string.IsNullOrWhiteSpace(loginHint))
                     loginUrl += $"&login_hint={Uri.EscapeDataString(loginHint)}";
+
+                if (signInRuleRefusal is not null)
+                    loginUrl += $"&error={Uri.EscapeDataString(signInRuleRefusal)}";
 
                 return Results.Redirect(loginUrl);
             }
@@ -717,6 +734,22 @@ public static class AuthorizeEndpoint
                 qs = qs.Add(kv.Key, v ?? string.Empty);
         }
         return $"{request.Path}{qs}";
+    }
+
+    /// <summary>The URL without its <c>error</c> and <c>error_description</c> parameters, the rest as it was.</summary>
+    private static string WithoutErrorParameters(string relativeUrl)
+    {
+        var at = relativeUrl.IndexOf('?');
+        if (at < 0) return relativeUrl;
+        var kept = relativeUrl[(at + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Where(pair =>
+            {
+                var name = pair.Split('=', 2)[0];
+                return !name.Equals("error", StringComparison.Ordinal)
+                    && !name.Equals("error_description", StringComparison.Ordinal);
+            });
+        var query = string.Join('&', kept);
+        return query.Length == 0 ? relativeUrl[..at] : $"{relativeUrl[..at]}?{query}";
     }
 
     /// <summary>The session's <c>auth_time</c> — when the user last actively authenticated.</summary>
