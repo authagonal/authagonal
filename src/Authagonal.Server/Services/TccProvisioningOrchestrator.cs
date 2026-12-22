@@ -277,10 +277,12 @@ public sealed class TccProvisioningOrchestrator(
         // Read before this transaction writes its own records, which would cover another's.
         var others = await WithRecordedSinceAsync(provisionStore, user.Id, alreadyHad, ownStamp: null);
         var stamp = _time.GetUtcNow();
+        IReadOnlyDictionary<string, DateTimeOffset>? keptStamps = null;
         try
         {
             await StoreProvisionRecordsAsync(provisionStore, user.Id, confirmedApps, stamp, finish);
             recordsWritten = true;
+            keptStamps = await KeptStampsAsync(provisionStore, user.Id, stamp);
             if (merged)
                 unmerge = await PersistMergeAsync(user, admission, finish);
             if (admission is not null)
@@ -301,7 +303,7 @@ public sealed class TccProvisioningOrchestrator(
             if (unmerge is not null)
                 await UndoMergeAsync(user.Id, unmerge);
 
-            others = await WithRecordedSinceAsync(provisionStore, user.Id, others, stamp);
+            others = await WithRecordedSinceAsync(provisionStore, user.Id, others, stamp, keptStamps);
             await CompensateAsync(user.Id, transactionId, apps, others,
                 notConfirmed: [], mayHoldAccount: Enumerable.Reverse(confirmedApps).ToList());
 
@@ -476,21 +478,27 @@ public sealed class TccProvisioningOrchestrator(
     // ── Internals ─────────────────────────────────────────────────────
 
     /// <summary>
-    /// <paramref name="had"/> and every app the user is on record in by now, other than by the records stamped
-    /// <paramref name="ownStamp"/>, which are this transaction's. Two admissions of one person can overlap, and the
+    /// <paramref name="had"/> and every app the user is on record in by now, other than by this transaction's own
+    /// records, those stamped <paramref name="ownStamp"/>. Two admissions of one person can overlap, and the
     /// app account the second was let in with is not the first's to delete. Never throws: with a store that cannot
     /// be read the transaction goes by what it knew.
     /// </summary>
+    /// <param name="keptStamps">
+    /// The time the store gave back for each of this transaction's records, where it could be read.
+    /// </param>
     private async Task<IReadOnlySet<string>> WithRecordedSinceAsync(
-        IUserProvisionStore store, string userId, IReadOnlySet<string> had, DateTimeOffset? ownStamp)
+        IUserProvisionStore store, string userId, IReadOnlySet<string> had, DateTimeOffset? ownStamp,
+        IReadOnlyDictionary<string, DateTimeOffset>? keptStamps = null)
     {
         var held = new HashSet<string>(had, StringComparer.OrdinalIgnoreCase);
         try
         {
             var records = await store.GetByUserAsync(userId, CancellationToken.None);
-            // A host's store may keep a time less finely than it was given: within a millisecond of ours is ours.
             held.UnionWith(records
-                .Where(p => ownStamp is not { } own || (p.ProvisionedAt - own).Duration() >= TimeSpan.FromMilliseconds(1))
+                .Where(p => ownStamp is not { } own
+                    || !(keptStamps is not null && keptStamps.TryGetValue(p.AppId, out var kept)
+                        ? p.ProvisionedAt == kept
+                        : IsAsKept(p.ProvisionedAt, own)))
                 .Select(p => p.AppId));
         }
         catch (Exception ex)
@@ -499,6 +507,32 @@ public sealed class TccProvisioningOrchestrator(
         }
         return held;
     }
+
+    /// <summary>
+    /// What the store gives back for the records just written with <paramref name="stamp"/>: a host's store may keep
+    /// a time less finely than it was given. Never throws; null when the store cannot be read.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<string, DateTimeOffset>?> KeptStampsAsync(
+        IUserProvisionStore store, string userId, DateTimeOffset stamp)
+    {
+        try
+        {
+            var records = await store.GetByUserAsync(userId, CancellationToken.None);
+            var kept = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+            foreach (var record in records.Where(p => IsAsKept(p.ProvisionedAt, stamp)))
+                kept[record.AppId] = record.ProvisionedAt;
+            return kept;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not read back the provision records of user {UserId}", userId);
+            return null;
+        }
+    }
+
+    // Whole seconds is the coarsest a database's time column is taken to keep.
+    private static bool IsAsKept(DateTimeOffset kept, DateTimeOffset stamp) =>
+        (kept - stamp).Duration() < TimeSpan.FromSeconds(1);
 
     private async Task StoreProvisionRecordsAsync(
         IUserProvisionStore store, string userId, List<string> appIds, DateTimeOffset now, CancellationToken ct)

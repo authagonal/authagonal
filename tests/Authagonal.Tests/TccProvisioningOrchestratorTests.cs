@@ -65,8 +65,8 @@ public class TccProvisioningOrchestratorTests
         public int FailStoreCall { get; init; }
         public int Reads { get; private set; }
         public Action? OnStore { get; init; }
-        /// <summary>Keeps times to the millisecond only, as a host's database may.</summary>
-        public bool KeepsMilliseconds { get; init; }
+        /// <summary>Keeps times no more finely than this, as a host's database may; zero keeps them whole.</summary>
+        public TimeSpan Keeps { get; init; }
         private int _stores;
 
         public Task<IReadOnlyList<UserProvision>> GetByUserAsync(string userId, CancellationToken ct = default)
@@ -81,14 +81,14 @@ public class TccProvisioningOrchestratorTests
         {
             OnStore?.Invoke();
             ct.ThrowIfCancellationRequested();
-            if (KeepsMilliseconds)
+            if (Keeps > TimeSpan.Zero)
             {
                 var kept = provision.ProvisionedAt;
                 provision = new UserProvision
                 {
                     UserId = provision.UserId,
                     AppId = provision.AppId,
-                    ProvisionedAt = kept.AddTicks(-(kept.Ticks % TimeSpan.TicksPerMillisecond)),
+                    ProvisionedAt = kept.AddTicks(-(kept.Ticks % Keeps.Ticks)),
                 };
             }
             return ++_stores == FailStoreCall
@@ -527,15 +527,17 @@ public class TccProvisioningOrchestratorTests
         await AssertNothingOwed();
     }
 
-    [Fact]
-    public async Task MergeFailure_WhereTheStoreKeepsTimesLessFinely_StillDeletesEveryConfirmedApp()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1000)]
+    public async Task MergeFailure_WhereTheStoreKeepsTimesLessFinely_StillDeletesEveryConfirmedApp(int keptToMilliseconds)
     {
         var users = new InMemoryUserStore();
         await users.CreateAsync(User());
         var failing = DispatchProxy.Create<IUserStore, UpdateFailingUserStore>();
         ((UpdateFailingUserStore)(object)failing).Inner = users;
         _userStore = failing;
-        _provisionStore = new FaultyProvisionStore(_provisions) { KeepsMilliseconds = true };
+        _provisionStore = new FaultyProvisionStore(_provisions) { Keeps = TimeSpan.FromMilliseconds(keptToMilliseconds) };
 
         _handler.Responders["app1:/try"] = () => Json("""{"approved":true,"customAttributes":{"org_role":"admin"}}""");
         var orchestrator = NewOrchestrator(App("app1"), App("app2"));
