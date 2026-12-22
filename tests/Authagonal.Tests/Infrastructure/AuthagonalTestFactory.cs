@@ -141,6 +141,14 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     public Action<AuthOptions>? ConfigureAuthOptions { get; set; }
 
     /// <summary>
+    /// Registrations applied right after <c>AddAuthagonalCore</c>, where a host calls what has to come
+    /// after it: the organisation stores above are already registered, so a test turns organisation
+    /// events on here (<c>s =&gt; s.AddAuthagonalOrganizationEvents&lt;TSink&gt;(...)</c>). Set it before the
+    /// host starts.
+    /// </summary>
+    public Action<IServiceCollection>? AfterAuthagonalCore { get; set; }
+
+    /// <summary>
     /// Configuration keys applied to the host before it starts, for settings read straight from
     /// <c>IConfiguration</c> rather than from an options class — <c>ForwardedHeaders:*</c>, for one,
     /// which <c>UseAuthagonal</c> reads at pipeline-composition time.
@@ -439,6 +447,9 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         // Tests asserts the remainder against a container built from the full AddAuthagonal.
         // ---------------------------------------------------------------------------
         services.AddAuthagonalCore(builder.Configuration);
+
+        // A test's own post-Core registrations (organisation events). Null for every other test.
+        AfterAuthagonalCore?.Invoke(services);
 
         // ---------------------------------------------------------------------------
         // Deliberate deviations, applied AFTER the real registration so they override it. Each one is
