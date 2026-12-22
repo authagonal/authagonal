@@ -1001,6 +1001,11 @@ public sealed class ProtocolTokenService(
             : await subjectResolver.ResolveRefreshAsync(data.Subject, graceContext, ct) switch
             {
                 OidcSubjectResult.Allowed allowed => allowed.Subject,
+                // A refusal is not a replay: it refuses this retry with invalid_grant and revokes nothing, as
+                // the normal rotation path does, so the grant survives and refreshes again once whatever the
+                // resolver refused on (an organisation's sign-in rule, say) is put back.
+                OidcSubjectResult.Rejected r => throw new InvalidOperationException(
+                    $"Subject resolver rejected refresh: {r.Reason}{(r.Description is null ? "" : $" ({r.Description})")}"),
                 _ => null,
             };
 
