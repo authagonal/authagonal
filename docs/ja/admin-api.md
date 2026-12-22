@@ -800,6 +800,7 @@ DELETE /api/v1/organizations/{id}/scim    # Clear
 | 400 | `invalid_tenant_id` | `tenantId` が空 |
 | 400 | `invalid_role` | ロールが空 |
 | 400 | `role_reserved` | ロールが `tenant:` または `platform:` で始まる |
+| 400 | `scim_settings_too_large` | 設定が JSON で 30,000 文字を超えている |
 | 409 | `scim_tenant_taken` | 別の組織がその発行者のテナントを保持している (大文字と小文字を区別せずに比較) |
 
 ### 組織のバックフィル {#backfill-organizations}

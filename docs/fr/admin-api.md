@@ -825,6 +825,7 @@ Chaque propriété est facultative, et une propriété non définie est omise de
 | 400 | `invalid_tenant_id` | un `tenantId` est vide |
 | 400 | `invalid_role` | un rôle est vide |
 | 400 | `role_reserved` | un rôle commence par `tenant:` ou `platform:` |
+| 400 | `scim_settings_too_large` | les paramètres occupent plus de 30 000 caractères de JSON |
 | 409 | `scim_tenant_taken` | une autre organisation détient le locataire de cet émetteur (comparaison sans tenir compte de la casse) |
 
 ### Créer des organisations par backfill {#backfill-organizations}

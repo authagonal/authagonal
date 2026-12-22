@@ -825,6 +825,7 @@ Mọi thành phần đều tùy chọn, và thành phần nào không được �
 | 400 | `invalid_tenant_id` | một `tenantId` rỗng |
 | 400 | `invalid_role` | một vai trò rỗng |
 | 400 | `role_reserved` | một vai trò bắt đầu bằng `tenant:` hoặc `platform:` |
+| 400 | `scim_settings_too_large` | phần cài đặt chiếm hơn 30.000 ký tự JSON |
 | 409 | `scim_tenant_taken` | một tổ chức khác đang nắm giữ tenant đó của issuer đó (so sánh không phân biệt hoa thường) |
 
 ### Tạo tổ chức bằng backfill {#backfill-organizations}

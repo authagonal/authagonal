@@ -825,6 +825,7 @@ DELETE /api/v1/organizations/{id}/scim    # Clear
 | 400 | `invalid_tenant_id` | 某个 `tenantId` 为空 |
 | 400 | `invalid_role` | 某个角色为空 |
 | 400 | `role_reserved` | 某个角色以 `tenant:` 或 `platform:` 开头 |
+| 400 | `scim_settings_too_large` | 设置的 JSON 超过 30,000 个字符 |
 | 409 | `scim_tenant_taken` | 另一个组织持有该颁发者的这个租户（比较时忽略大小写） |
 
 ### 回填组织 {#backfill-organizations}

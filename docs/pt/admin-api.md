@@ -825,6 +825,7 @@ Todas as propriedades são opcionais, e uma que não esteja definida é omitida 
 | 400 | `invalid_tenant_id` | um `tenantId` está vazio |
 | 400 | `invalid_role` | uma função está vazia |
 | 400 | `role_reserved` | uma função começa por `tenant:` ou `platform:` |
+| 400 | `scim_settings_too_large` | as configurações ocupam mais de 30 000 caracteres de JSON |
 | 409 | `scim_tenant_taken` | outra organização detém o locatário desse emissor (comparação sem diferenciar maiúsculas de minúsculas) |
 
 ### Criar organizações por backfill {#backfill-organizations}

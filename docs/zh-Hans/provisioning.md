@@ -56,7 +56,7 @@ Authagonal 使用 **Try-Confirm-Cancel（TCC）** 模式将用户预配到下游
 }
 ```
 
-`TryTimeoutSeconds` 是可选的（默认 60）。如果下游应用在 Try 期间要执行实际工作，请调高该值。Confirm、Cancel 和 Deprovision 始终使用较短的固定超时（10 秒），不可调整；这些操作应当始终是轻量的。
+`TryTimeoutSeconds` 是可选的（默认 60）。该值完整适用于通过 SCIM 新增组织成员时的 Try 以及 `/groups/try`；其他所有 Try（注册、登录、管理员创建）无论该值是多少，最多等待 10 秒就会放弃。如果下游应用在这两种调用期间要执行实际工作，请调高该值。Confirm、Cancel 和 Deprovision 始终使用较短的固定超时（10 秒），不可调整；这些操作应当始终是轻量的。
 
 只有在未注册 `IProvisioningAppStore` 时才会读取 `ProvisioningApps` 配置节。Azure Table、AWS 和 SQL 提供程序各自都会注册一个，此时库会改为从存储中解析应用（参见[自定义应用解析](#custom-app-resolution)），因此使用持久化提供程序时，请通过管理 API 而不是在 `appsettings.json` 中定义应用。
 

@@ -825,6 +825,7 @@ Jedes Feld ist optional, und eines, das nicht gesetzt ist, wird in der Antwort w
 | 400 | `invalid_tenant_id` | eine `tenantId` ist leer |
 | 400 | `invalid_role` | eine Rolle ist leer |
 | 400 | `role_reserved` | eine Rolle beginnt mit `tenant:` oder `platform:` |
+| 400 | `scim_settings_too_large` | die Einstellungen umfassen mehr als 30.000 Zeichen JSON |
 | 409 | `scim_tenant_taken` | eine andere Organisation hält den Mandanten dieses Issuers (ohne Beachtung der Groß- und Kleinschreibung verglichen) |
 
 ### Organisationen per Backfill anlegen {#backfill-organizations}

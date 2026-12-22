@@ -825,6 +825,7 @@ Todos los campos son opcionales, y el que no se establece se omite en la respues
 | 400 | `invalid_tenant_id` | un `tenantId` está vacío |
 | 400 | `invalid_role` | un rol está vacío |
 | 400 | `role_reserved` | un rol empieza por `tenant:` o `platform:` |
+| 400 | `scim_settings_too_large` | la configuración ocupa más de 30 000 caracteres de JSON |
 | 409 | `scim_tenant_taken` | otra organización tiene el inquilino de ese emisor (comparado sin distinguir mayúsculas de minúsculas) |
 
 ### Crear organizaciones con backfill {#backfill-organizations}

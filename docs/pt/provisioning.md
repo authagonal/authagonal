@@ -58,7 +58,7 @@ Em `appsettings.json`:
 
 `ReceiveGroups` é opcional (predefinição `false`): a aplicação recebe também os [callbacks de grupos](#group-callbacks).
 
-`TryTimeoutSeconds` é opcional (predefinição 60). Aumente-o quando a aplicação a jusante faz trabalho real durante o Try. Confirm, Cancel e Deprovision usam sempre um tempo limite curto e fixo (10 segundos) que não é ajustável; devem ser sempre operações leves.
+`TryTimeoutSeconds` é opcional (predefinição 60). Aplica-se por inteiro ao Try de um novo membro de uma organização através de SCIM e a `/groups/try`; qualquer outro Try (registo, início de sessão, criação por um administrador) é abandonado ao fim de 10 segundos, no máximo, seja qual for o valor. Aumente-o quando a aplicação a jusante faz trabalho real durante esses dois. Confirm, Cancel e Deprovision usam sempre um tempo limite curto e fixo (10 segundos) que não é ajustável; devem ser sempre operações leves.
 
 A secção de configuração `ProvisioningApps` só é lida quando não está registado nenhum `IProvisioningAppStore`. Os fornecedores Azure Table, AWS e SQL registam cada um o seu, e a biblioteca passa então a resolver as aplicações a partir do armazenamento (consulte [Resolução personalizada de aplicações](#custom-app-resolution)). Com um fornecedor persistente, defina portanto as aplicações através da API de administração e não em `appsettings.json`.
 
