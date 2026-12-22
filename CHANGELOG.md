@@ -62,9 +62,10 @@
   as `ChangePassword` is, and the new `AuthUser.PhoneNumberConfirmed` is kept by all three stores. `phoneNumberConfirmed`
   is returned by the admin API's get, list, search, by-email and update answers, and list and search (and by-email) now
   return `phone` too. Tokens and userinfo do not change: `phone_number_verified` is not emitted.
-- **The Duende migrator carries `Company` and `Industry` whatever their case.** Claim types compare ignoring case, so
-  `Company`, `company` and `COMPANY` all set the user's company name, and `Industry` in any case comes across as one
-  custom attribute. Claims are read in claim-`Id` order and the last row of a type wins, spelling and value both.
+- **The Duende migrator reads every claim type whatever its case.** Claim types compare ignoring case, so `Company`,
+  `company` and `COMPANY` all set the user's company name, and any other claim type, `Industry` for one, comes across
+  as one custom attribute however each row spells it. Claims are read in claim-`Id` order and the last row of a type
+  wins, spelling and value both.
 - **The suite migrates a Duende source whose `DateCreated` is `datetime`, one whose is `datetime2`, and a database
   with a case-sensitive collation**, each with nothing lost.
 - **Deletes a failed provisioning transaction could not make are owed, and a retrier pays them.** A compensating

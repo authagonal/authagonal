@@ -992,7 +992,7 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
     }
 
     /// <summary>
-    /// A source with bit ChangePassword and PhoneNumberConfirmed columns (PDF's) brings each user's two
+    /// A source with bit ChangePassword and PhoneNumberConfirmed columns (as IdentityExpress-style schemas carry them) brings each user's two
     /// flags across; a user with neither set has both false.
     /// </summary>
     [Fact]
@@ -1019,16 +1019,16 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
             await conn.OpenAsync();
             await Exec(conn, UsersDdlWithFlagTypes("bit", "bit"));
             await Exec(conn, "CREATE TABLE dbo.AspNetUserClaims (Id int IDENTITY PRIMARY KEY, UserId nvarchar(256), ClaimType nvarchar(256), ClaimValue nvarchar(max));");
-            foreach (var id in new[] { "cc-pdf", "cc-lower", "cc-upper", "cc-dups", "cc-other" })
+            foreach (var id in new[] { "cc-title", "cc-lower", "cc-upper", "cc-dups", "cc-other" })
                 await AddUser(conn, id, $"{id}@test.com", null, twoFactor: false);
 
             // Interleave users so the rows' Ids are not grouped per user.
             await Exec(conn, """
                 INSERT INTO dbo.AspNetUserClaims (UserId, ClaimType, ClaimValue) VALUES
-                  ('cc-pdf',   'Company',  'PDF Co'),
+                  ('cc-title',   'Company',  'Acme Co'),
                   ('cc-lower', 'company',  'Lower Co'),
                   ('cc-upper', 'COMPANY',  'Upper Co'),
-                  ('cc-pdf',   'Industry', 'Software'),
+                  ('cc-title',   'Industry', 'Software'),
                   ('cc-lower', 'industry', 'Mining'),
                   ('cc-upper', 'INDUSTRY', 'Farming'),
                   ('cc-dups',  'Company',  'First Co'),
@@ -1054,9 +1054,9 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
 
         async Task<AuthUser> Get(string id) => (await stores.Users.GetAsync(id))!;
 
-        var pdf = await Get("cc-pdf");
-        Assert.Equal("PDF Co", pdf.CompanyName);
-        Assert.Equal(new Dictionary<string, string> { ["Industry"] = "Software" }, pdf.CustomAttributes);
+        var title = await Get("cc-title");
+        Assert.Equal("Acme Co", title.CompanyName);
+        Assert.Equal(new Dictionary<string, string> { ["Industry"] = "Software" }, title.CustomAttributes);
 
         var lower = await Get("cc-lower");
         Assert.Equal("Lower Co", lower.CompanyName);

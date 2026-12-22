@@ -40,8 +40,8 @@ internal static class DuendeMappings
     {
         foreach (var (type, value) in claims)
         {
-            // Claim types compare ignoring case: the source's own spelling varies ("Company" from PDF,
-            // "company" from an older writer), and all of them are the one claim. Every constant below is
+            // Claim types compare ignoring case: the source's own spelling varies ("Company" from one writer,
+            // "company" from another), and all of them are the one claim. Every constant below is
             // lower case, so the switch runs on the lower-cased type.
             switch (type.ToLowerInvariant())
             {
