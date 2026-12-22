@@ -14,6 +14,7 @@ namespace Authagonal.AwsProvider;
 [JsonSerializable(typeof(AuthUser))]
 [JsonSerializable(typeof(Role))]
 [JsonSerializable(typeof(Scope))]
+[JsonSerializable(typeof(BrandingSet))]
 [JsonSerializable(typeof(ProvisioningAppConfig))]
 [JsonSerializable(typeof(UserProvision))]
 [JsonSerializable(typeof(OwedCompensation))]

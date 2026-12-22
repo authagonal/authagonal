@@ -16,6 +16,7 @@ namespace Authagonal.SqlProvider;
 [JsonSerializable(typeof(AuthUser))]
 [JsonSerializable(typeof(Role))]
 [JsonSerializable(typeof(Scope))]
+[JsonSerializable(typeof(BrandingSet))]
 [JsonSerializable(typeof(ProvisioningAppConfig))]
 [JsonSerializable(typeof(UserProvision))]
 [JsonSerializable(typeof(OwedCompensation))]

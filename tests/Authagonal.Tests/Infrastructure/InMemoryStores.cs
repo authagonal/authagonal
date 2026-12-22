@@ -1013,6 +1013,37 @@ public sealed class InMemoryRoleStore : IRoleStore
     }
 }
 
+public sealed class InMemoryBrandingSetStore : IBrandingSetStore
+{
+    // Ordinal, as every shipped store compares set names.
+    private readonly ConcurrentDictionary<string, BrandingSet> _sets = new(StringComparer.Ordinal);
+
+    public Task<BrandingSet?> GetAsync(string name, CancellationToken ct = default)
+        => Task.FromResult(_sets.GetValueOrDefault(name));
+
+    public Task<IReadOnlyList<BrandingSet>> ListAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<BrandingSet>>(_sets.Values.OrderBy(s => s.Name, StringComparer.Ordinal).ToList());
+
+    public Task CreateAsync(BrandingSet set, CancellationToken ct = default)
+    {
+        if (!_sets.TryAdd(set.Name, set))
+            throw new InvalidOperationException($"Branding set '{set.Name}' already exists");
+        return Task.CompletedTask;
+    }
+
+    public Task UpdateAsync(BrandingSet set, CancellationToken ct = default)
+    {
+        _sets[set.Name] = set;
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteAsync(string name, CancellationToken ct = default)
+    {
+        _sets.TryRemove(name, out _);
+        return Task.CompletedTask;
+    }
+}
+
 public sealed class InMemoryScopeStore : IScopeStore
 {
     private readonly ConcurrentDictionary<string, Scope> _scopes = new(StringComparer.OrdinalIgnoreCase);

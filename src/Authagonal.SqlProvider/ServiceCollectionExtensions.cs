@@ -41,6 +41,7 @@ public static class ServiceCollectionExtensions
     private const string UserEmailLocalPrefixesTable = "UserEmailLocalPrefixes";
     private const string RolesTable = "Roles";
     private const string ScopesTable = "Scopes";
+    private const string BrandingSetsTable = "BrandingSets";
     private const string RevokedTokensTable = "RevokedTokens";
     private const string ProvisioningAppsTable = "ProvisioningApps";
     private const string AgentProfilesTable = "AgentProfiles";
@@ -91,7 +92,7 @@ public static class ServiceCollectionExtensions
             ClientsTable, GrantsTable, GrantsBySubjectTable, GrantsByExpiryTable, SigningKeysTable, TombstonesTable,
             UsersTable, UserEmailsTable, UserLoginsTable, UserExternalIdsTable,
             UserEmailDomainsTable, UserEmailLocalPrefixesTable,
-            RolesTable, ScopesTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable, OwedCompensationsTable,
+            RolesTable, ScopesTable, BrandingSetsTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable, OwedCompensationsTable,
             OidcProvidersTable, SamlProvidersTable, SsoDomainsTable, UpstreamRefreshTokensTable,
             ScimTokensTable, ScimGroupsTable, ScimGroupExternalIdsTable, ScimGroupRoleMappingsTable,
             MfaCredentialsTable, MfaChallengesTable, MfaWebAuthnIndexTable,
@@ -138,6 +139,7 @@ public static class ServiceCollectionExtensions
             sp.GetService<IIndexTokenizer>()));
         services.TryAddSingleton<IRoleStore>(new SqlRoleStore(T(RolesTable), live, tombstones));
         services.TryAddSingleton<IScopeStore>(new SqlScopeStore(T(ScopesTable), live, tombstones));
+        services.TryAddSingleton<IBrandingSetStore>(new SqlBrandingSetStore(T(BrandingSetsTable), live, tombstones));
         services.TryAddSingleton<IRevokedTokenStore>(new SqlRevokedTokenStore(T(RevokedTokensTable), live));
         services.TryAddSingleton<IProvisioningAppStore>(sp => new SqlProvisioningAppStore(
             T(ProvisioningAppsTable), live, tombstones, sp.GetService<IFieldCipher>()));

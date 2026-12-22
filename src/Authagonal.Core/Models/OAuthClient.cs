@@ -87,6 +87,12 @@ public sealed record OAuthClient
     /// </remarks>
     public List<string> RestrictedToOrganizationIds { get; set; } = [];
 
+    /// <summary>
+    /// The <see cref="Models.BrandingSet.Name"/> of the branding its login pages wear, or null for the
+    /// tenant's own. It may name a set that does not exist, which serves as though it named none.
+    /// </summary>
+    public string? BrandingSet { get; set; }
+
     /// <summary>Inline JWKS document (RFC 7517) holding the client's public signing keys.
     /// Setting this (or <see cref="JwksUri"/>) enables <c>private_key_jwt</c> client
     /// authentication (RFC 7523) — the right credential for agent workloads, where a shared

@@ -84,6 +84,8 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(UserExistsResponse))]
 [JsonSerializable(typeof(ScopeListResponse))]
 [JsonSerializable(typeof(Scope))]
+[JsonSerializable(typeof(BrandingSetResponse))]
+[JsonSerializable(typeof(BrandingSetListResponse))]
 [JsonSerializable(typeof(OAuthClient))]
 [JsonSerializable(typeof(List<OAuthClient>))]
 [JsonSerializable(typeof(Authagonal.Server.Endpoints.Admin.ProvisioningAppRequest))]

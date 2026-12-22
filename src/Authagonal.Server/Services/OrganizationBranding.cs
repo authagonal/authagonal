@@ -20,7 +20,7 @@ namespace Authagonal.Server.Services;
 /// </remarks>
 public static class OrganizationBranding
 {
-    private enum Kind
+    internal enum Kind
     {
         String,
         Boolean,
@@ -31,18 +31,18 @@ public static class OrganizationBranding
     }
 
     /// <summary>
-    /// What an organisation may set, by the name the login app reads it under: <c>BrandingConfig</c> in
-    /// <c>login-app/src/branding.ts</c>, plus the five email-surface colours a multi-tenant host also
-    /// keeps, and less <c>showRegistration</c>. The tenant's own policy decides whether the login page
-    /// advertises registration, and an organisation is not the authority for that decision.
-    /// <c>showForgotPassword</c> is not policy and an organisation may set it.
+    /// What a branding set may set, by the name the login app reads it under, with the kind each takes: every
+    /// field of <c>BrandingConfig</c> in <c>login-app/src/branding.ts</c>, <c>showRegistration</c> among them,
+    /// and no email colour, because emails keep the tenant's branding. The admin API and configuration check a
+    /// set against this list, and a merge of a set reads it, so a set that is accepted is one a page shows.
     /// </summary>
-    private static readonly Dictionary<string, (string Name, Kind Kind)> AllowedKeys = Build(
+    internal static readonly IReadOnlyDictionary<string, (string Name, Kind Kind)> BrandingSetKeys = Build(
         ("appName", Kind.String),
         ("logoUrl", Kind.String),
         ("primaryColor", Kind.String),
         ("supportEmail", Kind.String),
         ("showForgotPassword", Kind.Boolean),
+        ("showRegistration", Kind.Boolean),
         ("customCssUrl", Kind.String),
         ("welcomeTitle", Kind.Localized),
         ("welcomeSubtitle", Kind.Localized),
@@ -55,12 +55,23 @@ public static class OrganizationBranding
         ("darkCardBg", Kind.String),
         ("darkPrimaryColor", Kind.String),
         ("lightLogoBg", Kind.String),
-        ("darkLogoBg", Kind.String),
+        ("darkLogoBg", Kind.String));
+
+    /// <summary>
+    /// What an organisation may set: the fields of <see cref="BrandingSetKeys"/>, plus the five email-surface
+    /// colours a multi-tenant host also keeps, and less <c>showRegistration</c>. The tenant's own policy decides
+    /// whether the login page advertises registration, and an organisation is not the authority for that
+    /// decision. <c>showForgotPassword</c> is not policy and an organisation may set it.
+    /// </summary>
+    private static readonly Dictionary<string, (string Name, Kind Kind)> AllowedKeys = Build(
+    [
+        .. BrandingSetKeys.Values.Where(k => k.Name != "showRegistration"),
         ("emailBg", Kind.String),
         ("emailHeaderColor", Kind.String),
         ("emailCardBg", Kind.String),
         ("emailFooterColor", Kind.String),
-        ("emailLogoBg", Kind.String));
+        ("emailLogoBg", Kind.String),
+    ]);
 
     private static Dictionary<string, (string Name, Kind Kind)> Build(params (string Name, Kind Kind)[] keys) =>
         keys.ToDictionary(k => k.Name, k => k, StringComparer.OrdinalIgnoreCase);
@@ -160,7 +171,7 @@ public static class OrganizationBranding
     }
 
     /// <summary>The element as a node of the kind the key takes, or null when it is another kind.</summary>
-    private static JsonNode? ToNode(JsonElement element, Kind kind)
+    internal static JsonNode? ToNode(JsonElement element, Kind kind)
     {
         switch (kind)
         {

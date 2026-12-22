@@ -47,6 +47,7 @@ public static class ServiceCollectionExtensions
     private const string ScimGroupRoleMappingsTableName = "ScimGroupRoleMappings";
     private const string RolesTableName = "Roles";
     private const string ScopesTableName = "Scopes";
+    private const string BrandingSetsTableName = "BrandingSets";
     private const string RevokedTokensTableName = "RevokedTokens";
     private const string ProvisioningAppsTableName = "ProvisioningApps";
     private const string AgentProfilesTableName = "AgentProfiles";
@@ -123,6 +124,7 @@ public static class ServiceCollectionExtensions
         var scimGroupRoleMappings = EnsureTable(serviceClient, ScimGroupRoleMappingsTableName);
         var roles = EnsureTable(serviceClient, RolesTableName);
         var scopes = EnsureTable(serviceClient, ScopesTableName);
+        var brandingSets = EnsureTable(serviceClient, BrandingSetsTableName);
         var revokedTokens = EnsureTable(serviceClient, RevokedTokensTableName);
         var provisioningApps = EnsureTable(serviceClient, ProvisioningAppsTableName);
         var agentProfiles = EnsureTable(serviceClient, AgentProfilesTableName);
@@ -183,6 +185,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IScimGroupRoleMappingStore>(new TableScimGroupRoleMappingStore(scimGroupRoleMappings, live, changeWriter));
         services.TryAddSingleton<IRoleStore>(new TableRoleStore(roles, live, changeWriter));
         services.TryAddSingleton<IScopeStore>(new TableScopeStore(scopes, live, changeWriter));
+        services.TryAddSingleton<IBrandingSetStore>(new TableBrandingSetStore(brandingSets, live, changeWriter));
         services.TryAddSingleton<IRevokedTokenStore>(new TableRevokedTokenStore(revokedTokens, live));
         // The ApiKey is the outbound Bearer credential the orchestrator sends to a provisioning app —
         // reversible, and encrypted at rest when a cipher is registered. It was not being passed.

@@ -8,7 +8,8 @@ public sealed class ClientSeedService(
     IClientStore clientStore,
     PasswordHasher passwordHasher,
     IConfiguration configuration,
-    ILogger<ClientSeedService> logger) : IHostedService
+    ILogger<ClientSeedService> logger,
+    IServiceScopeFactory? scopeFactory = null) : IHostedService
 {
     public async Task StartAsync(CancellationToken ct)
     {
@@ -26,6 +27,15 @@ public sealed class ClientSeedService(
             logger.LogDebug("No client seed configuration found");
             return;
         }
+
+        // A null clears as "" does, and binding leaves the property unset for a null as it does for a key
+        // that was never written, so it is read off the entries themselves.
+        var nullBrandingSet = configuration.GetSection("Clients").GetChildren()
+            .Append(configuration.GetSection("SeedClient"))
+            .Where(entry => entry.GetChildren().Any(c =>
+                c.Key.Equals("BrandingSet", StringComparison.OrdinalIgnoreCase) && c.Value is null && !c.GetChildren().Any()))
+            .Select(entry => entry["ClientId"] ?? entry["Id"])
+            .ToHashSet(StringComparer.Ordinal);
 
         foreach (var seed in clients)
         {
@@ -123,6 +133,12 @@ public sealed class ClientSeedService(
             client.RestrictedToOrganizationIds =
                 seed.RestrictedToOrganizationIds ?? existing?.RestrictedToOrganizationIds ?? [];
             client.BackChannelLogoutUri = seed.BackChannelLogoutUri ?? existing?.BackChannelLogoutUri;
+            // Omitted preserves the stored name; null or "" clears it.
+            var brandingSet = seed.BrandingSet ?? (nullBrandingSet.Contains(clientId) ? "" : null);
+            if (brandingSet is not null)
+                client.BrandingSet = brandingSet.Length == 0 ? null : brandingSet;
+            if (!string.IsNullOrEmpty(brandingSet))
+                await WarnIfNoSuchSetAsync(clientId, brandingSet, ct);
             // Continue-to-app affordances: without these bound, config-seeded tenants have an
             // empty /apps and every post-auth continuation collapses to '/' on the auth host.
             client.InitiateLoginUri = seed.InitiateLoginUri ?? existing?.InitiateLoginUri;
@@ -135,6 +151,27 @@ public sealed class ClientSeedService(
     }
 
     public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>
+    /// A name no set has is stored all the same, since the set may be made later. It is only said, so a
+    /// store that cannot answer must not stop the client being seeded.
+    /// </summary>
+    private async Task WarnIfNoSuchSetAsync(string clientId, string name, CancellationToken ct)
+    {
+        if (scopeFactory is null) return;
+
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            if (scope.ServiceProvider.GetService<IBrandingSetStore>() is not { } sets) return;
+            if (await sets.GetAsync(name, ct) is null)
+                logger.LogWarning("Client {Id} names branding set '{Set}', which does not exist", clientId, name);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not check branding set '{Set}', named by client {Id}", name, clientId);
+        }
+    }
 
     public sealed class ClientSeedConfig
     {
@@ -197,5 +234,9 @@ public sealed class ClientSeedService(
         /// <summary>Where OIDC back-channel logout tokens for this client are POSTed
         /// (e.g. a BFF's <c>/bff/backchannel-logout</c>).</summary>
         public string? BackChannelLogoutUri { get; set; }
+
+        /// <summary>The branding set this client's login pages wear. Omitted preserves the stored name;
+        /// null or "" clears it.</summary>
+        public string? BrandingSet { get; set; }
     }
 }

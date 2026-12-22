@@ -559,6 +559,19 @@ public sealed class ScopeListResponse
     [JsonPropertyName("scopes")] public IEnumerable<Authagonal.Core.Models.Scope> Scopes { get; set; } = [];
 }
 
+public sealed class BrandingSetResponse
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("branding")] public System.Text.Json.JsonElement Branding { get; set; }
+    [JsonPropertyName("createdAt")] public DateTimeOffset CreatedAt { get; set; }
+    [JsonPropertyName("updatedAt")] public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public sealed class BrandingSetListResponse
+{
+    [JsonPropertyName("brandingSets")] public IEnumerable<BrandingSetResponse> BrandingSets { get; set; } = [];
+}
+
 // --- Dynamic Client Registration (RFC 7591) ---
 
 public sealed class ClientRegistrationRequest

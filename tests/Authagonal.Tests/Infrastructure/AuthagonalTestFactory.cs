@@ -90,6 +90,7 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     public WritableScimGroupRoleMappingStore ScimGroupRoleMappingStore { get; } = new();
     public InMemoryRoleStore RoleStore { get; } = new();
     public InMemoryScopeStore ScopeStore { get; } = new();
+    public InMemoryBrandingSetStore BrandingSetStore { get; } = new();
     public InMemoryRevokedTokenStore RevokedTokenStore { get; } = new();
     public InMemoryAgentProfileStore AgentProfileStore { get; } = new();
     public WritableOrganizationStore OrganizationStore { get; } = new();
@@ -169,6 +170,12 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// stores, with no provisioning app, does. Set it before the host starts.
     /// </summary>
     public bool OmitUserProvisionStore { get; set; }
+
+    /// <summary>
+    /// Register no <see cref="IBrandingSetStore"/>, as a host whose own storage provider was written before
+    /// there were branding sets does. Set it before the host starts.
+    /// </summary>
+    public bool OmitBrandingSetStore { get; set; }
 
     private WebApplication? _app;
     private bool _started;
@@ -392,6 +399,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         services.AddSingleton<IScimGroupRoleMappingStore>(ScimGroupRoleMappingStore);
         services.AddSingleton<IRoleStore>(RoleStore);
         services.AddSingleton<IScopeStore>(ScopeStore);
+        if (!OmitBrandingSetStore)
+            services.AddSingleton<IBrandingSetStore>(BrandingSetStore);
         services.AddSingleton<IRevokedTokenStore>(RevokedTokenStore);
         services.AddSingleton<IAgentProfileStore>(AgentProfileStore);
         // Writable, unlike the shipped in-memory defaults, so a test can create organizations and

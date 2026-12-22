@@ -37,6 +37,7 @@ public static class ServiceCollectionExtensions
     private const string UserEmailLocalPrefixesTable = "UserEmailLocalPrefixes";
     private const string RolesTable = "Roles";
     private const string ScopesTable = "Scopes";
+    private const string BrandingSetsTable = "BrandingSets";
     private const string RevokedTokensTable = "RevokedTokens";
     private const string ProvisioningAppsTable = "ProvisioningApps";
     private const string AgentProfilesTable = "AgentProfiles";
@@ -77,7 +78,7 @@ public static class ServiceCollectionExtensions
     /// </param>
     /// <remarks>
     /// Implements the full <c>Authagonal.Core.Stores</c> surface: tombstone writer, client,
-    /// signing-key, grant, user, role, scope, revoked-token, provisioning-app, user-provision,
+    /// signing-key, grant, user, role, scope, branding-set, revoked-token, provisioning-app, user-provision,
     /// OIDC/SAML provider, SSO-domain, SCIM token/group/role-mapping, organization/organization-membership,
     /// and MFA stores.
     /// </remarks>
@@ -88,7 +89,7 @@ public static class ServiceCollectionExtensions
             ClientsTable, GrantsTable, GrantsBySubjectTable, GrantsByExpiryTable, SigningKeysTable, TombstonesTable,
             UsersTable, UserEmailsTable, UserLoginsTable, UserExternalIdsTable,
             UserEmailDomainsTable, UserEmailLocalPrefixesTable,
-            RolesTable, ScopesTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable, OwedCompensationsTable,
+            RolesTable, ScopesTable, BrandingSetsTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable, OwedCompensationsTable,
             OidcProvidersTable, SamlProvidersTable, SsoDomainsTable, UpstreamRefreshTokensTable,
             ScimTokensTable, ScimGroupsTable, ScimGroupExternalIdsTable, ScimGroupRoleMappingsTable,
             MfaCredentialsTable, MfaChallengesTable, MfaWebAuthnIndexTable,
@@ -149,6 +150,7 @@ public static class ServiceCollectionExtensions
             sp.GetService<IIndexTokenizer>()));
         services.TryAddSingleton<IRoleStore>(new DynamoRoleStore(new DynamoTable(db, RolesTable), live, tombstones));
         services.TryAddSingleton<IScopeStore>(new DynamoScopeStore(new DynamoTable(db, ScopesTable), live, tombstones));
+        services.TryAddSingleton<IBrandingSetStore>(new DynamoBrandingSetStore(new DynamoTable(db, BrandingSetsTable), live, tombstones));
         services.TryAddSingleton<IOrganizationStore>(new DynamoOrganizationStore(
             new DynamoTable(db, OrganizationsTable), new DynamoTable(db, OrganizationSlugsTable), live, tombstones));
         services.TryAddSingleton<IOrganizationMembershipStore>(new DynamoOrganizationMembershipStore(

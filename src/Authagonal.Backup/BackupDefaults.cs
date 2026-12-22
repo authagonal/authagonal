@@ -63,6 +63,7 @@ public static class BackupDefaults
         "ScimTokens", "ScimGroups", "ScimGroupExternalIds", "ScimGroupRoleMappings",
         "Roles", "UserRoles",
         "Scopes",
+        "BrandingSets",
         "AgentProfiles",
         "ProvisioningApps",
         "Organizations", "OrganizationSlugs", "OrganizationMembers", "UserMemberships",

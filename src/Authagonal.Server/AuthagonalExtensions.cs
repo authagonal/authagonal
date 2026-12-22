@@ -251,6 +251,8 @@ public static class AuthagonalExtensions
         if (services.Any(d => d.IsKeyedService && (d.ServiceKey as string) == "Grants"))
             services.AddHostedService<GrantReconciliationService>();
         services.AddHostedService<SigningKeyRotationService>();
+        // Before the client seeder, which checks the set a client names.
+        services.AddHostedService<BrandingSetSeedService>();
         services.AddHostedService<ClientSeedService>();
         services.AddHostedService<ProviderSeedService>();
         services.AddHostedService<ScopeSeedService>();
@@ -1510,6 +1512,7 @@ public static class AuthagonalExtensions
             app.MapRoleAdminEndpoints();
             app.MapScopeAdminEndpoints();
             app.MapClientAdminEndpoints();
+            app.MapBrandingSetAdminEndpoints();
             app.MapProvisioningAdminEndpoints();
             app.MapSsoAdminEndpoints();
             app.MapTokenAdminEndpoints();
