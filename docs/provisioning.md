@@ -57,7 +57,7 @@ In `appsettings.json`:
 
 `ReceiveGroups` is optional (default `false`): the app also receives [group callbacks](#group-callbacks).
 
-`TryTimeoutSeconds` is optional (default 60). Raise it when the downstream app does real work during Try. Confirm, Cancel and Deprovision always use a short fixed timeout (10 seconds) and are not tunable; they should always be cheap.
+`TryTimeoutSeconds` is optional (default 60). It applies in full to the Try for a new organization member over SCIM and to `/groups/try`; every other Try (registration, sign-in, admin create) is given up after 10 seconds at most, whatever it says. Raise it when the downstream app does real work during those two. Confirm, Cancel and Deprovision always use a short fixed timeout (10 seconds) and are not tunable; they should always be cheap.
 
 The `ProvisioningApps` configuration section is only read when no `IProvisioningAppStore` is registered. The Azure Table, AWS and SQL providers each register one, and the library then resolves apps from the store instead (see [Custom App Resolution](#custom-app-resolution)), so with a persistent provider define apps through the admin API rather than in `appsettings.json`.
 

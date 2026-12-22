@@ -572,7 +572,12 @@ public sealed class TccProvisioningOrchestrator(
             CustomAttributes = SentAttributes(user)
         };
 
-        var timeout = TimeSpan.FromSeconds(app.TryTimeoutSeconds ?? ProvisioningCallbacks.DefaultTryTimeoutSeconds);
+        var seconds = app.TryTimeoutSeconds ?? ProvisioningCallbacks.DefaultTryTimeoutSeconds;
+        // Only an organisation member's Try has the whole of it. A sign-up or sign-in, some of them open to anybody,
+        // holds its request no longer than it ever has.
+        if (admission is null)
+            seconds = Math.Min(seconds, ProvisioningCallbacks.UserTryCapSeconds);
+        var timeout = TimeSpan.FromSeconds(seconds);
         var response = await PostAsync<TryResponse>(app, url, payload, timeout, readable: admission is not null, ct)
             ?? new TryResponse { Approved = true };
 

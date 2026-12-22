@@ -479,6 +479,21 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
     // ----- the host's apps -----
 
     [Fact]
+    public async Task AGroupsTry_WaitsForTryTimeoutSeconds_PastTenSeconds()
+    {
+        _registered.Add(new ProvisioningApp("seats", "https://seats.host.test/hooks", "key-of-seats", 20) { ReceiveGroups = true });
+        _apps.OnAsync("seats", "groups/try", async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(11));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        var acme = await DirectoryAsync();
+        Members("ada");
+
+        await MakeAsync(acme, "Reviewers", "ada");
+    }
+
+    [Fact]
     public async Task EachChange_IsTriedAndConfirmed_WithTheAppsThatAskedForGroups()
     {
         App("seats");

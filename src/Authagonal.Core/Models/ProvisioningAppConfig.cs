@@ -18,6 +18,8 @@ public sealed class ProvisioningAppConfig
     /// Maximum seconds to wait for the /try callback. Null falls back to the
     /// orchestrator default (60s). Raise when the downstream app does real work
     /// during Try (e.g. a routing slip that spins up an organization).
+    /// It applies in full to a new organization member's Try over SCIM and to
+    /// /groups/try; every other Try is given up after 10 seconds at most.
     /// Confirm/Cancel/Deprovision use a short fixed timeout and are not tunable.
     /// </summary>
     public int? TryTimeoutSeconds { get; set; }

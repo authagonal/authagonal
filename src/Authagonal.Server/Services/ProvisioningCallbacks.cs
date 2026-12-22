@@ -29,6 +29,9 @@ internal static class ProvisioningCallbacks
     internal const int DefaultTryTimeoutSeconds = 60;
     internal const int ShortPhaseTimeoutSeconds = 10;
 
+    /// <summary>The longest a Try about a user who is joining no organisation is waited for.</summary>
+    internal const int UserTryCapSeconds = 10;
+
     /// <summary>A delete is cheap; hold it to the same short budget as /confirm and /cancel.</summary>
     internal static readonly TimeSpan DeleteTimeout = TimeSpan.FromSeconds(ShortPhaseTimeoutSeconds);
 

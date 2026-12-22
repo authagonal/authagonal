@@ -33,8 +33,13 @@ public class TccProvisioningOrchestratorTests
         /// <summary>Optional overrides keyed "appId:/phase"; default is 200 with an empty body (→ approved).</summary>
         public Dictionary<string, Func<HttpResponseMessage>> Responders { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>A /try that is answered only after this long, unless the caller gives up first.</summary>
+        public TimeSpan TryDelay { get; set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.AbsolutePath == "/try" && TryDelay != default)
+                await Task.Delay(TryDelay, ct);
             var appId = request.RequestUri!.Host.Split('.')[0]; // https://app1.test/... → app1
             var phase = request.RequestUri.AbsolutePath;         // /try, /confirm, /cancel, /users/{id}
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
@@ -334,6 +339,32 @@ public class TccProvisioningOrchestratorTests
             CallSequence);
         Assert.Empty(await _provisions.GetByUserAsync("user-1"));
         await AssertNothingOwed();
+    }
+
+    // Waits in real time: the deadline is the call's own cancellation, which a faked answer cannot stand in for.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(30)]
+    public async Task ATryForNoOrganizationMember_GivesUpAtTenSeconds(int? configured)
+    {
+        _handler.TryDelay = TimeSpan.FromSeconds(14);
+        var orchestrator = NewOrchestrator(App("app1") with { TryTimeoutSeconds = configured });
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.IsAssignableFrom<OperationCanceledException>(ex.InnerException);
+    }
+
+    [Fact]
+    public async Task AnOrganizationMembersTry_WaitsForTryTimeoutSeconds()
+    {
+        _handler.TryDelay = TimeSpan.FromSeconds(11);
+        var orchestrator = NewOrchestrator(App("app1") with { TryTimeoutSeconds = 20 });
+        var committed = false;
+
+        await orchestrator.ProvisionOrganizationMemberAsync(User(), "org_acme", _ => { committed = true; return Task.CompletedTask; });
+
+        Assert.True(committed);
     }
 
     [Fact]
