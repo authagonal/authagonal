@@ -117,7 +117,10 @@ public sealed class DynamoScimGroupStore(
         {
             // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote.
             var now = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct).ConfigureAwait(false);
-            if (now is null || now.GetN(VersionAttribute) != version + 1 || !Read(now).IsSameWriteAs(group))
+            // A mark's name is new with each write, so a row that names this one's is this write, whatever it says.
+            var named = now is not null && now.ContainsKey(MarkAttribute) && item.ContainsKey(MarkAttribute)
+                && now.GetStr(MarkAttribute) == item.GetStr(MarkAttribute);
+            if (!named && (now is null || now.GetN(VersionAttribute) != version + 1 || !Read(now).IsSameWriteAs(group)))
             {
                 // Refused, so no item names these. A write that threw keeps them: it may have landed.
                 await DeleteMarkAsync(item, ct).ConfigureAwait(false);

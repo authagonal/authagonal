@@ -416,6 +416,18 @@ internal static class ScimStoreScenarios
         // The token is the stored row's, so whoever wrote may write again.
         read.UpdatedAt = DateTimeOffset.UtcNow;
         Assert.True(await store.TryUpdateAsync(read));
+
+        // A mark kept outside the group's row stays with a write that landed, stamped or not.
+        var members = Enumerable.Range(0, 1000).Select(_ => Guid.NewGuid().ToString("N")).ToList();
+        await store.CreateAsync(Group("lost-marked", null, [.. members]));
+        read = (await store.GetAsync("lost-marked"))!;
+        read.Unconfirmed = new ScimGroupUnconfirmed { AddedUserIds = [.. members] };
+        loseNextAnswer();
+
+        Assert.True(await store.TryUpdateAsync(read));
+
+        Assert.Equal(members, (await store.GetAsync("lost-marked"))!.Unconfirmed!.AddedUserIds);
+        Assert.True(await store.TryUpdateAsync(read));
     }
 
     /// <summary>A directory sends the members of a large group in batches, several at once.</summary>

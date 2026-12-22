@@ -145,7 +145,10 @@ public sealed class TableScimGroupStore(
         catch (RequestFailedException ex) when (ex.Status is 404 or 412)
         {
             // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote.
-            if (await FindEntityAsync(group.Id, ct) is not { } now || !now.ToModel(partitioner).IsSameWriteAs(group))
+            // A mark's name is new with each write, so a row that names this one's is this write, whatever it says.
+            if (await FindEntityAsync(group.Id, ct) is not { } now
+                || !(entity.MarkName is not null && now.MarkName == entity.MarkName
+                    || now.ToModel(partitioner).IsSameWriteAs(group)))
             {
                 // Refused, so no row names these. A write that threw otherwise keeps them: it may have landed.
                 await DeleteMarkAsync(entity, ct);
