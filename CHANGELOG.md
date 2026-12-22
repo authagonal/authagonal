@@ -98,8 +98,8 @@
 - **Sessions are checked against the rule again.** A session remembers how it signed in as a `sign_in_method` cookie
   claim and `OidcSubject.SignInMethod`, neither ever put on a token. At `/connect/authorize` a session whose method is
   no longer allowed is signed out and sent to sign in (`login_required` under `prompt=none`); a refresh is refused
-  (`OidcRejection.AccessDenied`, the grant kept, so putting the rule back restores the session); a token minted by
-  `POST /api/v1/token` is exempt.
+  (`OidcRejection.AccessDenied`, the grant kept, so putting the rule back restores the session); approving a device
+  code re-checks the approving session the same way; a token minted by `POST /api/v1/token` is exempt.
 - **`GET /api/auth/sign-in-methods?email=`.** An anonymous lookup, read from the address's domain alone, of the methods
   a sign-in rule lets an address use: `{ restricted, methods: [{ id, type, name }] }`. The login app uses it to show
   only those methods, with a notice that the organization limits how its people sign in, and shows each refusal's

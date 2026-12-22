@@ -576,7 +576,7 @@ public sealed class SignInMethodsResponse
 }
 
 /// <summary>
-/// The English sentences of a refusal, in PDF's words. The login app shows its own translation of the code;
+/// The English sentences of a refusal. The login app shows its own translation of the code;
 /// these are the API's <c>error_description</c>.
 /// </summary>
 public static class SignInRuleMessages
