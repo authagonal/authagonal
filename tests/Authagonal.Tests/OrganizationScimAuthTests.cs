@@ -27,6 +27,9 @@ internal sealed class MockScimIssuer : HttpMessageHandler
 
     public bool Down { get; set; }
 
+    /// <summary>The path's end whose answer has its headers and then never a body.</summary>
+    public string? StallsAt { get; set; }
+
     public int KeyFetches;
 
     public static void Configure(AuthagonalTestFactory factory, MockScimIssuer issuer)
@@ -41,6 +44,9 @@ internal sealed class MockScimIssuer : HttpMessageHandler
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (Down) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+
+        if (StallsAt is not null && request.RequestUri!.AbsolutePath.EndsWith(StallsAt, StringComparison.Ordinal))
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Silence()) });
 
         object? body = null;
         if (request.RequestUri!.AbsoluteUri == MetadataAddress)
@@ -93,6 +99,19 @@ internal sealed class MockScimIssuer : HttpMessageHandler
                 ?? new SigningCredentials(new RsaSecurityKey(_rsa) { KeyId = kid }, SecurityAlgorithms.RsaSha256),
         });
     }
+}
+
+/// <summary>A body that sends nothing and never ends: only cancelling the read gets out of it.</summary>
+internal sealed class Silence : MemoryStream
+{
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+        return 0;
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 }
 
 /// <summary>An organisation store that can be made to fail, over the factory's own.</summary>
@@ -275,6 +294,27 @@ public sealed class OrganizationScimAuthTests : IAsyncDisposable
             Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
             Assert.NotNull(response.Headers.RetryAfter);
         }
+    }
+
+    [Theory]
+    [InlineData("/openid-configuration")]
+    [InlineData("/keys")]
+    public async Task AnIssuerThatStallsAfterItsHeaders_Is503_WithinTheFetchsDeadline(string at)
+    {
+        var configure = _factory.AfterAuthagonalCore!;
+        _factory.AfterAuthagonalCore = services =>
+        {
+            configure(services);
+            services.AddHttpClient("OidcDiscovery").ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(1));
+        };
+        await SeedOrgAsync("org_acme", "t1");
+        _issuer.StallsAt = at;
+
+        // The second waits behind the first one's fetch, and is answered as well.
+        var answers = await Task.WhenAll(ListUsersAsync(_issuer.Token()), ListUsersAsync(_issuer.Token()))
+            .WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.All(answers, a => Assert.Equal(HttpStatusCode.ServiceUnavailable, a.StatusCode));
     }
 
     [Fact]

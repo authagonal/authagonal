@@ -285,7 +285,11 @@ public sealed class ScimExternalTokenValidator(
     {
         var client = httpClientFactory.CreateClient("OidcDiscovery");
 
-        var metadata = await SafeOutboundHttp.GetStringAsync(client, metadataAddress, allowlist: allowlist);
+        // The client's timeout ends with a response's headers, and the bodies are read after them. The fetch holds
+        // the issuer's gate, so it has a deadline of its own, on all of it, as long as the client's timeout.
+        using var deadline = new CancellationTokenSource(client.Timeout);
+
+        var metadata = await SafeOutboundHttp.GetStringAsync(client, metadataAddress, ct: deadline.Token, allowlist: allowlist);
         string? jwksUri;
         using (var document = JsonDocument.Parse(metadata))
             jwksUri = document.RootElement.GetProperty("jwks_uri").GetString();
@@ -294,7 +298,7 @@ public sealed class ScimExternalTokenValidator(
         if (!Uri.TryCreate(jwksUri, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
             throw new InvalidOperationException("The metadata document's jwks_uri is not an https URL.");
 
-        var jwks = await SafeOutboundHttp.GetStringAsync(client, jwksUri, allowlist: allowlist);
+        var jwks = await SafeOutboundHttp.GetStringAsync(client, jwksUri, ct: deadline.Token, allowlist: allowlist);
         List<SecurityKey> keys =
         [
             .. new JsonWebKeySet(jwks).Keys.Where(k =>
