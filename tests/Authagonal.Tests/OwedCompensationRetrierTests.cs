@@ -331,6 +331,46 @@ public class OwedCompensationRetrierTests
         Assert.Single(await _provisions.GetByUserAsync("user-1"));
     }
 
+    /// <summary>A provision store that runs an action on its first read: a transaction landing mid-pass.</summary>
+    private sealed class HookedProvisions(IUserProvisionStore inner, Action onFirstRead) : IUserProvisionStore
+    {
+        private int _reads;
+        public Task<IReadOnlyList<UserProvision>> GetByUserAsync(string userId, CancellationToken ct = default)
+        {
+            if (Interlocked.Increment(ref _reads) == 1) onFirstRead();
+            return inner.GetByUserAsync(userId, ct);
+        }
+        public Task StoreAsync(UserProvision provision, CancellationToken ct = default) => inner.StoreAsync(provision, ct);
+        public Task RemoveAsync(string userId, string appId, CancellationToken ct = default) => inner.RemoveAsync(userId, appId, ct);
+        public Task RemoveAllByUserAsync(string userId, CancellationToken ct = default) => inner.RemoveAllByUserAsync(userId, ct);
+    }
+
+    [Fact]
+    public async Task ANewerDebtRecordedAfterThePassListedIt_IsNotDroppedWithTheProvisionedAgainOne()
+    {
+        await Owe("app1", nextAttemptAt: T0, owedSince: T0.AddMinutes(-10));
+        await _provisions.StoreAsync(new UserProvision { UserId = "user-1", AppId = "app1", ProvisionedAt = T0.AddMinutes(-5) });
+        var clock = new SteppingClock(T0, timersToFire: 0);
+        var handler = new DeleteHandler(clock, _ => Status(HttpStatusCode.NoContent));
+        var hooked = new HookedProvisions(_provisions, () => _owed.RecordAsync(new OwedCompensation
+        {
+            UserId = "user-1", AppId = "app1", TransactionId = "txn-2",
+            OwedSince = T0.AddSeconds(-1), NextAttemptAt = T0.AddDays(10),
+        }).GetAwaiter().GetResult());
+        var services = new ServiceCollection()
+            .AddSingleton<IUserProvisionStore>(hooked)
+            .AddSingleton<IProvisioningAppProvider>(new FakeAppProvider(App("app1"), App("app2")))
+            .AddSingleton<IOwedCompensationStore>(_owed);
+        var scopes = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+        var retrier = new OwedCompensationRetrier(
+            scopes, new FakeHttpClientFactory(handler), NullLogger<OwedCompensationRetrier>.Instance,
+            allowlist: null, timeProvider: clock, election: null);
+
+        await retrier.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal("txn-2", Assert.Single(await _owed.ListAsync()).TransactionId);
+    }
+
     [Fact]
     public async Task AFollowerNode_SendsNothing()
     {

@@ -180,7 +180,8 @@ public sealed class OwedCompensationRetrier(
                 logger.LogInformation(
                     "User {UserId} was provisioned into app {AppId} again at {ProvisionedAt}, after the DELETE owed since " +
                     "{OwedSince}; dropping the owed DELETE unsent", debt.UserId, debt.AppId, later.ProvisionedAt, debt.OwedSince);
-                await owedStore.RemoveAsync(debt.UserId, debt.AppId, ct).ConfigureAwait(false);
+                // Only this debt: one recorded since the pass listed it is a later transaction's, and stays.
+                await owedStore.RemoveIfUnchangedAsync(debt, ct).ConfigureAwait(false);
                 return null;
             }
         }
@@ -220,18 +221,24 @@ public sealed class OwedCompensationRetrier(
             answer = outcome.Describe();
         }
 
-        // Reschedule only the debt that was worked: recording over a newer one would replace it with this one.
-        var stillOwed = await owedStore.GetAsync(debt.UserId, debt.AppId, ct).ConfigureAwait(false);
-        if (stillOwed is null || stillOwed.TransactionId != debt.TransactionId || stillOwed.OwedSince != debt.OwedSince)
+        // Reschedule only the debt that was worked: recording over a newer one would replace it with this one,
+        // so the store replaces it only if it is still the one the pass listed.
+        var rescheduled = new OwedCompensation
+        {
+            UserId = debt.UserId,
+            AppId = debt.AppId,
+            TransactionId = debt.TransactionId,
+            OwedSince = debt.OwedSince,
+            Attempts = debt.Attempts + 1,
+            LastError = answer,
+        };
+        rescheduled.NextAttemptAt = _time.GetUtcNow() + BackoffAfter(rescheduled.Attempts);
+        if (!await owedStore.ReplaceIfUnchangedAsync(debt, rescheduled, ct).ConfigureAwait(false))
             return null;
 
-        debt.Attempts++;
-        debt.LastError = answer;
-        debt.NextAttemptAt = _time.GetUtcNow() + BackoffAfter(debt.Attempts);
         logger.LogWarning(
             "Owed DELETE of user {UserId} from app {AppId} not done on retry {Attempts}: {Answer}; next attempt at {NextAttemptAt}",
-            debt.UserId, debt.AppId, debt.Attempts, answer, debt.NextAttemptAt);
-        await owedStore.RecordAsync(debt, ct).ConfigureAwait(false);
-        return debt.NextAttemptAt;
+            debt.UserId, debt.AppId, rescheduled.Attempts, answer, rescheduled.NextAttemptAt);
+        return rescheduled.NextAttemptAt;
     }
 }

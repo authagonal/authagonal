@@ -16,6 +16,9 @@ public sealed class TableOwedCompensationStore(TableClient tableClient, EnvParti
     private const string TableName = "OwedCompensations";
 
     public async Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+        => await tableClient.UpsertEntityAsync(EntityFor(owed), TableUpdateMode.Replace, ct).ConfigureAwait(false);
+
+    private TableEntity EntityFor(OwedCompensation owed)
     {
         var entity = new TableEntity(partitioner.PK(OwedCompensation.Partition), OwedCompensation.KeyFor(owed.UserId, owed.AppId))
         {
@@ -28,7 +31,55 @@ public sealed class TableOwedCompensationStore(TableClient tableClient, EnvParti
         // Optional fields are written only when set: a property that is absent reads back as null.
         if (owed.TransactionId is not null) entity[nameof(OwedCompensation.TransactionId)] = owed.TransactionId;
         if (owed.LastError is not null) entity[nameof(OwedCompensation.LastError)] = owed.LastError;
-        await tableClient.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct).ConfigureAwait(false);
+        return entity;
+    }
+
+    private async Task<TableEntity?> ReadIfUnchangedAsync(OwedCompensation expected, CancellationToken ct)
+    {
+        var response = await tableClient.GetEntityIfExistsAsync<TableEntity>(
+            partitioner.PK(OwedCompensation.Partition), OwedCompensation.KeyFor(expected.UserId, expected.AppId),
+            cancellationToken: ct).ConfigureAwait(false);
+        if (!response.HasValue) return null;
+        var e = response.Value!;
+        var since = e.GetDateTimeOffset(nameof(OwedCompensation.OwedSince)) ?? default;
+        return e.GetString(nameof(OwedCompensation.TransactionId)) == expected.TransactionId && since == expected.OwedSince
+            ? e : null;
+    }
+
+    /// <remarks>Compares and writes under the row's ETag: a debt recorded between the read and the write
+    /// fails the write.</remarks>
+    public async Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
+    {
+        var current = await ReadIfUnchangedAsync(expected, ct).ConfigureAwait(false);
+        if (current is null) return false;
+        try
+        {
+            await tableClient.UpdateEntityAsync(EntityFor(replacement), current.ETag, TableUpdateMode.Replace, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+        {
+            return false;
+        }
+    }
+
+    /// <remarks>Compares and deletes under the row's ETag: a debt recorded between the read and the delete
+    /// fails the delete.</remarks>
+    public async Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
+    {
+        var current = await ReadIfUnchangedAsync(expected, ct).ConfigureAwait(false);
+        if (current is null) return false;
+        if (tombstoneWriter is not null)
+            await tombstoneWriter.WriteAsync(TableName, current.PartitionKey, current.RowKey, ct).ConfigureAwait(false);
+        try
+        {
+            await tableClient.DeleteEntityAsync(current.PartitionKey, current.RowKey, current.ETag, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+        {
+            return false;
+        }
     }
 
     public async Task<IReadOnlyList<OwedCompensation>> ListAsync(CancellationToken ct = default)

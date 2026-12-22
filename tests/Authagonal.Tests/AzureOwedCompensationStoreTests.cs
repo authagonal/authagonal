@@ -31,4 +31,14 @@ public class AzureOwedCompensationStoreTests(AzuriteFixture azurite)
             new TableOwedCompensationStore(T("OwedCompensations"), EnvPartitioner.Live),
             new TableUserProvisionStore(T("UserProvisions"), EnvPartitioner.Live));
     }
+
+    [Fact]
+    public async Task OwedCompensation_ConditionalRemoveAndReplace_LeaveANewerDebt()
+    {
+        var prefix = $"m{Guid.NewGuid():N}"[..17];
+        var c = _svc.GetTableClient($"{prefix}OwedCompensations");
+        c.CreateIfNotExists();
+        await OwedCompensationStoreContract.ConditionalRemoveAndReplace_LeaveANewerDebt(
+            new TableOwedCompensationStore(c, EnvPartitioner.Live));
+    }
 }

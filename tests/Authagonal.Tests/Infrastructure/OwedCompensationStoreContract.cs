@@ -82,6 +82,61 @@ public static class OwedCompensationStoreContract
         Assert.Equal("app-3", Assert.Single(await provisions.GetByUserAsync("user-1")).AppId);
     }
 
+    /// <summary>
+    /// A debt replaced between the read and the write survives: a conditional remove or replace worked from the
+    /// older debt changes nothing, and does so atomically, not by a read followed by an unconditional write.
+    /// </summary>
+    public static async Task ConditionalRemoveAndReplace_LeaveANewerDebt(IOwedCompensationStore owed)
+    {
+        var since = new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
+        OwedCompensation Debt(string txn, DateTimeOffset at, int attempts = 0) => new()
+        {
+            UserId = "user-c", AppId = "app/c#?", TransactionId = txn, OwedSince = at, Attempts = attempts,
+            NextAttemptAt = at.AddMinutes(1),
+        };
+
+        var d1 = Debt("txn-1", since);
+        var d2 = Debt("txn-2", since.AddSeconds(30));
+        await owed.RecordAsync(d1);
+
+        // The unchanged debt is replaced, then removed.
+        Assert.True(await owed.ReplaceIfUnchangedAsync(d1, Debt("txn-1", since, attempts: 1)));
+        Assert.Equal(1, Assert.Single(await owed.ListAsync()).Attempts);
+        Assert.True(await owed.RemoveIfUnchangedAsync(d1));
+        Assert.Empty(await owed.ListAsync());
+
+        // Gone: neither recreates nor removes anything.
+        Assert.False(await owed.RemoveIfUnchangedAsync(d1));
+        Assert.False(await owed.ReplaceIfUnchangedAsync(d1, Debt("txn-1", since, attempts: 2)));
+        Assert.Empty(await owed.ListAsync());
+
+        // D2 recorded after the caller read D1: both leave D2 alone.
+        await owed.RecordAsync(d2);
+        Assert.False(await owed.ReplaceIfUnchangedAsync(d1, Debt("txn-1", since, attempts: 3)));
+        Assert.False(await owed.RemoveIfUnchangedAsync(d1));
+        AssertSame(d2, Assert.Single(await owed.ListAsync()));
+
+        // Same transaction id, different OwedSince, is a different debt too.
+        Assert.False(await owed.RemoveIfUnchangedAsync(Debt("txn-2", since)));
+        Assert.Single(await owed.ListAsync());
+        await owed.RemoveAsync(d2.UserId, d2.AppId);
+
+        // Raced: a conditional remove against a newer record never loses the newer one. Whichever lands
+        // first, D2 is on the books at the end.
+        for (var i = 0; i < 25; i++)
+        {
+            await owed.RecordAsync(d1);
+            await Task.WhenAll(owed.RemoveIfUnchangedAsync(d1), owed.RecordAsync(d2));
+            AssertSame(d2, Assert.Single(await owed.ListAsync()));
+            await owed.RemoveAsync(d2.UserId, d2.AppId);
+
+            await owed.RecordAsync(d1);
+            await Task.WhenAll(owed.ReplaceIfUnchangedAsync(d1, Debt("txn-1", since, attempts: 9)), owed.RecordAsync(d2));
+            AssertSame(d2, Assert.Single(await owed.ListAsync()));
+            await owed.RemoveAsync(d2.UserId, d2.AppId);
+        }
+    }
+
     private static void AssertSame(OwedCompensation expected, OwedCompensation actual)
     {
         Assert.Equal(expected.UserId, actual.UserId);

@@ -658,6 +658,14 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
             new DynamoUserProvisionStore(await T("pcUserProvisions"), env));
     }
 
+    [Fact]
+    public async Task OwedCompensation_ConditionalRemoveAndReplace_LeaveANewerDebt()
+    {
+        var env = new EnvPartitioner("owed" + Guid.NewGuid().ToString("N")[..8]);
+        await OwedCompensationStoreContract.ConditionalRemoveAndReplace_LeaveANewerDebt(
+            new DynamoOwedCompensationStore(await T("pcOwedCompensations"), env));
+    }
+
     // ----- DynamoOidcStateStore --------------------------------------------------
 
     [Fact]

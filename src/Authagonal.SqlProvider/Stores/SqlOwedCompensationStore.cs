@@ -15,13 +15,38 @@ public sealed class SqlOwedCompensationStore(SqlTable table, EnvPartitioner part
 {
     private const string TableName = "OwedCompensations";
 
-    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+    private SqlRow RowFor(OwedCompensation owed)
     {
         var row = new SqlRow(partitioner.PK(OwedCompensation.Partition), OwedCompensation.KeyFor(owed.UserId, owed.AppId))
         {
             Data = JsonSerializer.Serialize(owed, SqlJsonContext.Default.OwedCompensation),
         };
-        return table.PutAsync(row, ct);
+        // Promoted so a conditional delete or replace can name the debt it worked.
+        foreach (var (k, v) in Identity(owed)) row.Attrs[k] = v;
+        return row;
+    }
+
+    private static Dictionary<string, string> Identity(OwedCompensation owed) => new()
+    {
+        ["txn"] = owed.TransactionId ?? string.Empty,
+        ["since"] = owed.OwedSince.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
+    };
+
+    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+        => table.PutAsync(RowFor(owed), ct);
+
+    public async Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
+        => await table.UpdateIfAttrsEqualAsync(RowFor(replacement), Identity(expected), ct).ConfigureAwait(false);
+
+    public async Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
+    {
+        var pk = partitioner.PK(OwedCompensation.Partition);
+        var sk = OwedCompensation.KeyFor(expected.UserId, expected.AppId);
+        if (!await table.DeleteIfAttrsEqualAsync(pk, sk, Identity(expected), ct).ConfigureAwait(false))
+            return false;
+        if (tombstones is not null)
+            await tombstones.WriteAsync(TableName, pk, sk, ct).ConfigureAwait(false);
+        return true;
     }
 
     public async Task<IReadOnlyList<OwedCompensation>> ListAsync(CancellationToken ct = default)

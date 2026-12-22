@@ -15,11 +15,36 @@ public sealed class DynamoOwedCompensationStore(DynamoTable table, EnvPartitione
 {
     private const string TableName = "OwedCompensations";
 
-    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+    private Dictionary<string, Amazon.DynamoDBv2.Model.AttributeValue> ItemFor(OwedCompensation owed)
     {
         var item = Dyn.Item(partitioner.PK(OwedCompensation.Partition), OwedCompensation.KeyFor(owed.UserId, owed.AppId));
         item.PutS("data", JsonSerializer.Serialize(owed, AwsJsonContext.Default.OwedCompensation));
-        return table.PutAsync(item, ct);
+        // Promoted so a conditional delete or replace can name the debt it worked.
+        foreach (var (k, v) in Identity(owed)) item.PutS(k, v);
+        return item;
+    }
+
+    private static Dictionary<string, string> Identity(OwedCompensation owed) => new()
+    {
+        ["txn"] = owed.TransactionId ?? "-",
+        ["since"] = owed.OwedSince.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
+    };
+
+    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+        => table.PutAsync(ItemFor(owed), ct);
+
+    public Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
+        => table.PutIfAttrsEqualAsync(ItemFor(replacement), Identity(expected), ct);
+
+    public async Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
+    {
+        var pk = partitioner.PK(OwedCompensation.Partition);
+        var sk = OwedCompensation.KeyFor(expected.UserId, expected.AppId);
+        if (!await table.DeleteIfAttrsEqualAsync(pk, sk, Identity(expected), ct).ConfigureAwait(false))
+            return false;
+        if (tombstones is not null)
+            await tombstones.WriteAsync(TableName, pk, sk, ct).ConfigureAwait(false);
+        return true;
     }
 
     /// <remarks>Strongly consistent, so a record the retrier has just removed or rescheduled is not

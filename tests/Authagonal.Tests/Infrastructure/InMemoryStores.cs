@@ -625,6 +625,29 @@ public sealed class InMemoryOwedCompensationStore : IOwedCompensationStore
         return Task.CompletedTask;
     }
 
+    public Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
+    {
+        lock (_owed)
+        {
+            var key = OwedCompensation.KeyFor(expected.UserId, expected.AppId);
+            if (!_owed.TryGetValue(key, out var cur) || cur.TransactionId != expected.TransactionId || cur.OwedSince != expected.OwedSince)
+                return Task.FromResult(false);
+            return Task.FromResult(_owed.TryRemove(key, out _));
+        }
+    }
+
+    public Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
+    {
+        lock (_owed)
+        {
+            var key = OwedCompensation.KeyFor(expected.UserId, expected.AppId);
+            if (!_owed.TryGetValue(key, out var cur) || cur.TransactionId != expected.TransactionId || cur.OwedSince != expected.OwedSince)
+                return Task.FromResult(false);
+            _owed[key] = Copy(replacement);
+            return Task.FromResult(true);
+        }
+    }
+
     private static OwedCompensation Copy(OwedCompensation o) => new()
     {
         UserId = o.UserId,

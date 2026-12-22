@@ -35,8 +35,8 @@ public interface IOwedCompensationStore
     /// recorded under the same key since is left alone. Returns whether a debt was removed.
     /// </summary>
     /// <remarks>
-    /// The default compares and then removes, which leaves a window between the two; a backend with a
-    /// conditional delete overrides it.
+    /// The default compares and then removes, which leaves a window between the two; every provider overrides
+    /// it with a conditional delete.
     /// </remarks>
     async Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
     {
@@ -44,6 +44,25 @@ public interface IOwedCompensationStore
         if (current is null || current.TransactionId != expected.TransactionId || current.OwedSince != expected.OwedSince)
             return false;
         await RemoveAsync(expected.UserId, expected.AppId, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Replaces the owed delete with <paramref name="replacement"/> (same user and app) only if it is still the
+    /// debt the caller worked: the same <see cref="OwedCompensation.TransactionId"/> and
+    /// <see cref="OwedCompensation.OwedSince"/>. A newer debt recorded under the same key since is left alone,
+    /// and a debt that is gone is not recorded again. Returns whether the debt was replaced.
+    /// </summary>
+    /// <remarks>
+    /// The default compares and then records, which leaves a window between the two; every provider overrides
+    /// it with a conditional write.
+    /// </remarks>
+    async Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
+    {
+        var current = await GetAsync(expected.UserId, expected.AppId, ct).ConfigureAwait(false);
+        if (current is null || current.TransactionId != expected.TransactionId || current.OwedSince != expected.OwedSince)
+            return false;
+        await RecordAsync(replacement, ct).ConfigureAwait(false);
         return true;
     }
 }

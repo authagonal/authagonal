@@ -791,6 +791,14 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
             new SqlUserProvisionStore(await T("UserProvisions"), env));
     }
 
+    [Fact]
+    public async Task OwedCompensation_ConditionalRemoveAndReplace_LeaveANewerDebt()
+    {
+        var env = new EnvPartitioner("owed" + Guid.NewGuid().ToString("N")[..8]);
+        await OwedCompensationStoreContract.ConditionalRemoveAndReplace_LeaveANewerDebt(
+            new SqlOwedCompensationStore(await T("OwedCompensations"), env));
+    }
+
     // ── change log, TTL reaper, clustering ───────────────────────────────────────
 
     [Fact]
