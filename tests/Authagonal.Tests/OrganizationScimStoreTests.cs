@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text.Json;
 using Amazon.DynamoDBv2;
 using Authagonal.AwsProvider.Dynamo;
@@ -13,6 +14,7 @@ using Authagonal.SqlProvider;
 using Authagonal.SqlProvider.Sql;
 using Authagonal.SqlProvider.Stores;
 using Authagonal.Tests.Infrastructure;
+using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -208,6 +210,27 @@ internal static class ScimStoreScenarios
         Assert.Empty(await store.ListByUserAsync("u1"));
     }
 
+    /// <summary>
+    /// The two copies are two writes. A refresh sent again compares the row <c>GetAsync</c> reads and skips the
+    /// member it finds right, so that row has to change last.
+    /// </summary>
+    /// <param name="store">The store.</param>
+    /// <param name="failSecondWrite">Makes the second write of roles from now fail, and only that one.</param>
+    public static async Task GroupRolesRetried(IOrganizationMembershipStore store, Func<Task> failSecondWrite)
+    {
+        var member = Membership("u1");
+        member.GroupRoles = ["Administrator"];
+        await store.UpsertAsync(member);
+        await failSecondWrite();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => store.SetGroupRolesAsync("o1", "u1", [], DateTimeOffset.UtcNow));
+        Assert.Equal(["Administrator"], (await store.GetAsync("o1", "u1"))!.GroupRoles);
+
+        Assert.True(await store.SetGroupRolesAsync("o1", "u1", [], DateTimeOffset.UtcNow));
+        Assert.Empty((await store.GetAsync("o1", "u1"))!.GroupRoles);
+        Assert.Empty((await store.ListByUserAsync("u1")).Single().GroupRoles);
+    }
+
     /// <summary>Neither writer reads what the other then loses.</summary>
     public static async Task GroupRolesBesideAnotherWriter(IOrganizationMembershipStore store)
     {
@@ -389,6 +412,32 @@ public sealed class OrganizationScimAzureStoreTests(AzuriteFixture azurite)
     }
 
     [Fact]
+    public async Task GroupRoles_SentAgainAfterHalfAWrite_ReachBothCopies()
+    {
+        var p = Prefix();
+        await T($"{p}Members");
+        await T($"{p}UserOrgs");
+        var writes = new SecondWrite();
+        await ScimStoreScenarios.GroupRolesRetried(
+            new TableOrganizationMembershipStore(
+                new FailingTableClient(azurite.ConnectionString, $"{p}Members", writes),
+                new FailingTableClient(azurite.ConnectionString, $"{p}UserOrgs", writes),
+                EnvPartitioner.Live),
+            writes.Arm);
+    }
+
+    private sealed class FailingTableClient(string connectionString, string name, SecondWrite writes)
+        : TableClient(connectionString, name)
+    {
+        public override Task<Response> UpdateEntityAsync<T>(
+            T entity, ETag ifMatch, TableUpdateMode mode = TableUpdateMode.Merge, CancellationToken cancellationToken = default)
+        {
+            writes.Count();
+            return base.UpdateEntityAsync(entity, ifMatch, mode, cancellationToken);
+        }
+    }
+
+    [Fact]
     public async Task Groups_AreWrittenOnlyAsTheyWereRead()
     {
         var p = Prefix();
@@ -541,6 +590,29 @@ public sealed class OrganizationScimSqlStoreTests : OrganizationScimSqlStoreTest
     protected override SqlDataSource CreateSource() => SqlTestSource.Sqlite();
 
     [Fact]
+    public async Task GroupRoles_SentAgainAfterHalfAWrite_ReachBothCopies()
+    {
+        await using var s = CreateSource();
+        await s.EnsureTableAsync("OrganizationMembers");
+        await s.EnsureTableAsync("UserMemberships");
+        var store = new SqlOrganizationMembershipStore(
+            new SqlTable(s, "OrganizationMembers"), new SqlTable(s, "UserMemberships"), EnvPartitioner.Live);
+
+        await ScimStoreScenarios.GroupRolesRetried(store, async () =>
+        {
+            await using var connection = await s.OpenAsync(CancellationToken.None);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "CREATE TABLE writes (n INTEGER); INSERT INTO writes VALUES (0);";
+            // FAIL keeps what the trigger had counted, so only the second write is refused.
+            foreach (var table in new[] { "OrganizationMembers", "UserMemberships" })
+                command.CommandText +=
+                    $"CREATE TRIGGER fail_{table} BEFORE UPDATE ON {s.Dialect.TableRef(table)} BEGIN " +
+                    "UPDATE writes SET n = n + 1; SELECT RAISE(FAIL, 'the store is down') WHERE (SELECT n FROM writes) = 2; END;";
+            await command.ExecuteNonQueryAsync();
+        });
+    }
+
+    [Fact]
     public void ADocumentFromBeforeTheFields_ReadsAsUnsetAndUnscoped()
     {
         var org = JsonSerializer.Deserialize(
@@ -613,6 +685,38 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
         await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
     }
 
+    [Fact]
+    public async Task GroupRoles_SentAgainAfterHalfAWrite_ReachBothCopies()
+    {
+        var p = Prefix();
+        await T($"{p}Members");
+        await T($"{p}UserOrgs");
+        var writes = new SecondWrite();
+        var db = DispatchProxy.Create<IAmazonDynamoDB, FailingDynamo>();
+        ((FailingDynamo)(object)db).Inner = _db;
+        var store = new DynamoOrganizationMembershipStore(
+            new DynamoTable(db, $"{p}Members"), new DynamoTable(db, $"{p}UserOrgs"), EnvPartitioner.Live);
+
+        await ScimStoreScenarios.GroupRolesRetried(store, async () =>
+        {
+            await writes.Arm();
+            ((FailingDynamo)(object)db).Writes = writes;
+        });
+    }
+
+    public class FailingDynamo : DispatchProxy
+    {
+        internal IAmazonDynamoDB Inner { get; set; } = null!;
+        internal SecondWrite? Writes { get; set; }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method!.Name == nameof(IAmazonDynamoDB.PutItemAsync))
+                Writes?.Count();
+            return method.Invoke(Inner, args);
+        }
+    }
+
     /// <summary>A row the released version wrote carries no version, and its first conditional write gives it one.</summary>
     [Fact]
     public async Task AGroupFromBeforeTheVersion_IsWrittenOnlyAsItWasRead()
@@ -639,6 +743,26 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
     [Fact]
     public async Task ReceiveGroups_RoundTrips() => await ScimStoreScenarios.AppReceiveGroups(
         new DynamoProvisioningAppStore(await T($"{Prefix()}Apps"), EnvPartitioner.Live));
+}
+
+/// <summary>Counts a store's writes once armed, and refuses the second.</summary>
+internal sealed class SecondWrite
+{
+    private int? _seen;
+
+    public Task Arm()
+    {
+        _seen = 0;
+        return Task.CompletedTask;
+    }
+
+    public void Count()
+    {
+        if (_seen is null)
+            return;
+        if (++_seen == 2)
+            throw new IOException("the store is down");
+    }
 }
 
 /// <summary>The claim protocol the three stores share, at the points only an interrupted write reaches.</summary>

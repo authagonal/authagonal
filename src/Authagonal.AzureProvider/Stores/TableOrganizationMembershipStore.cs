@@ -101,11 +101,10 @@ public sealed class TableOrganizationMembershipStore(
         var orgPk = partitioner.PK(OrganizationMembershipEntity.OrgPartition(organizationId));
         var userPk = partitioner.PK(OrganizationMembershipEntity.UserPartition(userId));
 
-        // The forward row is the membership; the reverse one follows it, each from what it holds itself.
-        if (!await SetAsync(organizationMembersTable, "OrganizationMembers", orgPk, userId))
-            return false;
+        // The forward row is the membership, and what a refresh compares: written last, so that one sent again after
+        // half a write still finds it wrong and repairs both. Each row is changed from what it holds itself.
         await SetAsync(userMembershipsTable, "UserMemberships", userPk, organizationId);
-        return true;
+        return await SetAsync(organizationMembersTable, "OrganizationMembers", orgPk, userId);
 
         async Task<bool> SetAsync(TableClient table, string logicalTable, string pk, string rk)
         {
