@@ -232,6 +232,34 @@ public sealed class OrganizationEventReadEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ADeletedOrganisationsEvents_StayReadable_NewestFirst()
+    {
+        await BootAsync(events: true);
+        var org = await CreateOrgAsync("events-gone");
+        await WriteMemberLifecycleAsync(org, "user-1");
+        await _log!.WaitForCountAsync(org, 4);
+
+        var deleted = await AdminAsync(HttpMethod.Delete, $"/api/v1/organizations/{org}");
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await AdminAsync(HttpMethod.Get, $"/api/v1/organizations/{org}/members")).StatusCode);
+        await Task.Run(async () =>
+        {
+            for (var i = 0; i < 100 && !_log.For(org).Any(e => e.Type == "organization.deleted"); i++)
+                await Task.Delay(50);
+        });
+
+        var response = await AdminAsync(HttpMethod.Get, $"/api/v1/organizations/{org}/events");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await JsonAsync(response);
+        var expected = _log.For(org).Select(e => e.Id).Reverse().ToList();
+        Assert.True(expected.Count >= 5);
+        Assert.Equal(expected, Ids(page));
+        Assert.Equal("organization.deleted", page.GetProperty("items")[0].GetProperty("type").GetString());
+        Assert.Equal("organization.created", page.GetProperty("items")[expected.Count - 1].GetProperty("type").GetString());
+    }
+
+    [Fact]
     public async Task AMalformedCursor_Answers400InvalidCursor_AsTheMembersListingDoes()
     {
         await BootAsync(events: true);

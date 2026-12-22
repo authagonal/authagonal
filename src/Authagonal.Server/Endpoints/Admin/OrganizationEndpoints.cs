@@ -115,8 +115,10 @@ public static class OrganizationEndpoints
     /// <summary>
     /// The organisation's recorded events, newest first (the reverse of the commit sequence the dispatcher
     /// delivers in), paged as the members listing is. The route exists only while events are turned on,
-    /// which is whether <see cref="OrganizationEventOptions"/> is registered (D-9); an unknown organisation
-    /// and a malformed cursor are answered as the members listing answers them.
+    /// which is whether <see cref="OrganizationEventOptions"/> is registered (D-9); a malformed cursor is
+    /// answered as the members listing answers it. A deleted organisation's events stay readable until
+    /// purged: an organisation that is not found answers 404 only when the request carries no cursor and
+    /// the first page has no items (an id that never had events).
     /// </summary>
     private static async Task<IResult> ListEvents(
         string id, string? cursor, int? limit, IServiceProvider services, CancellationToken ct)
@@ -125,8 +127,7 @@ public static class OrganizationEndpoints
             return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.NotFound(
                 "organization_events_not_enabled", "Organisation events are not turned on."));
 
-        if (await services.GetRequiredService<IOrganizationStore>().GetAsync(id, ct) is null)
-            return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.NotFound("organization_not_found"));
+        var found = await services.GetRequiredService<IOrganizationStore>().GetAsync(id, ct) is not null;
 
         OrganizationEventPage page;
         try
@@ -139,6 +140,9 @@ public static class OrganizationEndpoints
             return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.Invalid(
                 "invalid_cursor", OrganizationOperations.InvalidCursorMessage));
         }
+
+        if (!found && string.IsNullOrEmpty(cursor) && page.Items.Count == 0)
+            return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.NotFound("organization_not_found"));
 
         return TypedResults.Json(
             new ResultPage<OrganizationEvent> { Items = [.. page.Items], NextCursor = page.NextCursor },
