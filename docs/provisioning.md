@@ -238,6 +238,7 @@ The paths that create a user and then provision them roll back through **one sha
 | SAML ACS | `400`, `provisioning_rejected` |
 | OIDC callback | `400`, `provisioning_rejected` |
 | SCIM create (`POST /scim/v2/Users`), client-scoped | SCIM `400`, `scimType: invalidValue` |
+| SCIM, organization-scoped | See [Organization admission](#organization-admission) |
 
 The rollback removes everything the create made for that user, in this order: the user's provision records, the SCIM external-id index entry the create set (only a SCIM create sets one), and the user. A request sent again afterwards finds nothing of the first and succeeds. Each removal runs on its own, never on the request's cancellation token, so a client that hangs up cannot leave the user half removed. One removal failing does not stop the others; once all have been tried the failures are thrown together, so a caller never reports a rollback that did not happen (the answer in the table is then not sent). Owed deletes are not part of the rollback: they describe deletes still to be made from downstream apps and outlive the user.
 

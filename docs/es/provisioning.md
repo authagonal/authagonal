@@ -239,6 +239,7 @@ Las vías que crean un usuario y después lo aprovisionan se revierten mediante 
 | SAML ACS | `400`, `provisioning_rejected` |
 | Callback de OIDC | `400`, `provisioning_rejected` |
 | Creación por SCIM (`POST /scim/v2/Users`), con alcance de cliente | SCIM `400`, `scimType: invalidValue` |
+| SCIM, con alcance de organización | Consulte [Admisión en una organización](#organization-admission) |
 
 La reversión elimina todo lo que la creación hizo para ese usuario, en este orden: los registros de aprovisionamiento del usuario, la entrada del índice de id externo de SCIM que estableció la creación (solo una creación por SCIM establece una) y el usuario. Una solicitud enviada de nuevo después no encuentra nada de la primera y tiene éxito. Cada eliminación se ejecuta por separado, nunca con el token de cancelación de la solicitud, de modo que un cliente que cuelga no puede dejar al usuario a medio eliminar. Que falle una eliminación no detiene las demás; cuando se han intentado todas, los fallos se lanzan juntos, de modo que quien llama nunca informa de una reversión que no ocurrió (en ese caso no se envía la respuesta de la tabla). Las eliminaciones adeudadas no forman parte de la reversión: describen eliminaciones aún por hacer en aplicaciones descendentes y sobreviven al usuario.
 

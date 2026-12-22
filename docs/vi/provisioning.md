@@ -239,6 +239,7 @@ Các đường tạo người dùng rồi cấp phát cho họ đều quay lui q
 | SAML ACS | `400`, `provisioning_rejected` |
 | Callback OIDC | `400`, `provisioning_rejected` |
 | Tạo qua SCIM (`POST /scim/v2/Users`), theo phạm vi client | SCIM `400`, `scimType: invalidValue` |
+| SCIM, theo phạm vi tổ chức | Xem [Kết nạp vào tổ chức](#organization-admission) |
 
 Việc quay lui gỡ mọi thứ mà lần tạo đã tạo ra cho người dùng đó, theo thứ tự này: các bản ghi cấp phát của người dùng, mục chỉ mục external-id của SCIM mà lần tạo đã đặt (chỉ lần tạo qua SCIM mới đặt một mục), và người dùng. Một request gửi lại sau đó không thấy gì của request đầu và thành công. Mỗi lần gỡ chạy riêng, không bao giờ dùng cancellation token của request, nên một client ngắt kết nối không thể để người dùng bị gỡ dở dang. Một lần gỡ thất bại không làm dừng các lần còn lại; khi tất cả đã được thử, các lỗi được ném cùng nhau, nên bên gọi không bao giờ báo một lần quay lui không xảy ra (khi đó câu trả lời trong bảng không được gửi). Các lệnh xóa còn nợ không thuộc phần quay lui: chúng mô tả những lệnh xóa vẫn phải thực hiện từ các ứng dụng downstream và tồn tại lâu hơn người dùng.
 

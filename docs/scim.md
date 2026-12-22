@@ -427,7 +427,7 @@ One tenant of an issuer belongs to one organization. A change applies to the nex
 
 - `active: false` suspends the membership; `active: true` makes it `active`.
 - `PUT` clears the name, language and `externalId` that it leaves out; `PATCH` keeps them. Neither clears `userName`, and roles change only when `roles` is sent.
-- `PATCH` takes `add` and `replace`, with or without `path`, `remove` with one, and filtered paths such as `emails[type eq "work"].value`. Removing `userName` or `active`, or writing `id`, `meta` or `groups`, is `400 mutability`.
+- `PATCH` takes `add` and `replace`, with or without `path`, `remove` only with a `path`, and filtered paths such as `emails[type eq "work"].value`. Removing `userName` or `active`, or writing `id`, `meta` or `groups`, is `400 mutability`.
 - The email follows a new `userName` only where the old `userName` was the email.
 - A `userName`, `externalId` or email that somebody else has is `409`.
 

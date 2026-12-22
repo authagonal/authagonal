@@ -239,6 +239,7 @@ Les voies qui créent un utilisateur puis le provisionnent l'annulent par **un s
 | SAML ACS | `400`, `provisioning_rejected` |
 | Rappel OIDC | `400`, `provisioning_rejected` |
 | Création par SCIM (`POST /scim/v2/Users`), jeton limité à un client | SCIM `400`, `scimType: invalidValue` |
+| SCIM, limité à une organisation | Voir [Admission dans une organisation](#organization-admission) |
 
 Le rollback supprime, dans cet ordre, tout ce que la création a produit pour cet utilisateur : les enregistrements de provisionnement de l'utilisateur, l'entrée de l'index d'identifiant externe SCIM posée par la création (seule une création par SCIM en pose une), puis l'utilisateur. Une requête renvoyée ensuite ne trouve rien de la première et aboutit. Chaque suppression s'exécute séparément, jamais avec le jeton d'annulation de la requête, de sorte qu'un client qui raccroche ne peut pas laisser l'utilisateur à moitié supprimé. Si une suppression échoue, les autres ne s'arrêtent pas ; une fois toutes tentées, les échecs sont levés ensemble, de sorte qu'un appelant ne signale jamais un rollback qui n'a pas eu lieu (la réponse du tableau n'est alors pas envoyée). Les suppressions dues ne font pas partie du rollback : elles décrivent des suppressions encore à faire auprès des applications en aval et survivent à l'utilisateur.
 

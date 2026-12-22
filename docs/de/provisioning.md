@@ -239,6 +239,7 @@ Die Pfade, die einen Benutzer anlegen und ihn dann provisionieren, rollen bei ei
 | SAML ACS | `400`, `provisioning_rejected` |
 | OIDC-Callback | `400`, `provisioning_rejected` |
 | Anlegen per SCIM (`POST /scim/v2/Users`), client-bezogen | SCIM-`400`, `scimType: invalidValue` |
+| SCIM, organisationsbezogen | Siehe [Zulassung zur Organisation](#organization-admission) |
 
 Der Rollback entfernt in dieser Reihenfolge alles, was das Anlegen für diesen Benutzer erzeugt hat: die Provisionierungsdatensätze des Benutzers, den Eintrag im Index der externen ID für SCIM, den das Anlegen gesetzt hat (nur das Anlegen per SCIM setzt einen), und den Benutzer. Ein danach erneut gesendeter Request findet nichts vom ersten vor und gelingt. Jedes Entfernen läuft für sich und nie mit dem Abbruch-Token des Requests, sodass ein Client, der auflegt, den Benutzer nicht halb entfernt zurücklassen kann. Schlägt ein Entfernen fehl, hält das die übrigen nicht auf; sind alle versucht worden, werden die Fehler gemeinsam ausgelöst, sodass ein Aufrufer nie einen Rollback meldet, der nicht stattgefunden hat (die Antwort aus der Tabelle wird dann nicht gesendet). Geschuldete Löschungen gehören nicht zum Rollback: Sie beschreiben Löschungen, die bei nachgelagerten Apps noch zu erledigen sind, und überdauern den Benutzer.
 
