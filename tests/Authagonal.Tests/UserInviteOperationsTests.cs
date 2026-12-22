@@ -337,6 +337,30 @@ public sealed class UserInviteOperationsTests
     }
 
     [Fact]
+    public async Task Resend_ToASingleInvitedOrganisation_AuditRowCarriesItsId()
+    {
+        var org = await SeedOrgAsync();
+        var userId = await InviteOkAsync("rowid@invite.test", org);
+        _audit.EntryRows.Clear();
+
+        await _ops.ResendInviteAsync(userId, null, Actor, Ct);
+
+        var row = Assert.Single(_audit.EntryRows, r => r.Action == "user.invite_resent");
+        Assert.Equal(org.Id, row.OrganizationId);
+    }
+
+    [Fact]
+    public async Task Resend_WithNoPendingOrganisation_AuditRowCarriesNoOrganisationId()
+    {
+        var userId = await InviteOkAsync("norow@invite.test");
+
+        await _ops.ResendInviteAsync(userId, null, Actor, Ct);
+
+        var row = Assert.Single(_audit.EntryRows, r => r.Action == "user.invite_resent");
+        Assert.Null(row.OrganizationId);
+    }
+
+    [Fact]
     public async Task Resend_ToASingleInvitedOrganisation_NamesItInTheLink()
     {
         var org = await SeedOrgAsync();
