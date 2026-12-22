@@ -194,6 +194,7 @@ Bằng biến môi trường:
 BrandingSets__0__Name=reader
 BrandingSets__0__Branding__appName=Reader
 BrandingSets__0__Branding__showRegistration=true
+Clients__0__ClientId=reader-web
 Clients__0__BrandingSet=reader
 ```
 

@@ -139,6 +139,29 @@ public sealed class DocumentationParityTests
         Assert.Empty(offenders);
     }
 
+    /// <summary>
+    /// An environment-variable block that maps a client to a branding set also names the client.
+    /// </summary>
+    /// <remarks>
+    /// The seeder skips a client entry with no id, so the block without it stores the set and no page
+    /// wears it.
+    /// </remarks>
+    [Fact]
+    public void EveryEnvironmentExampleThatMapsAClientToABrandingSetNamesTheClient()
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "configuration.md", SearchOption.AllDirectories);
+        var blocks = pages
+            .SelectMany(page => File.ReadAllText(page).Split("```")
+                .Where(block => block.Contains("Clients__0__BrandingSet=", StringComparison.Ordinal))
+                .Select(block => (page, block)))
+            .ToList();
+
+        Assert.Equal(pages.Length, blocks.Count);
+        Assert.Empty(blocks
+            .Where(b => !b.block.Contains("Clients__0__ClientId=reader-web", StringComparison.Ordinal))
+            .Select(b => b.page));
+    }
+
     private static string RepositoryRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

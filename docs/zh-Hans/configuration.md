@@ -191,6 +191,7 @@ Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 
 BrandingSets__0__Name=reader
 BrandingSets__0__Branding__appName=Reader
 BrandingSets__0__Branding__showRegistration=true
+Clients__0__ClientId=reader-web
 Clients__0__BrandingSet=reader
 ```
 
