@@ -50,6 +50,16 @@ internal sealed class OrganizationScimWrite
     /// <summary>Whether this write makes the account.</summary>
     internal bool Makes { get; init; }
 
+    /// <summary>Whether this is a POST for somebody who was no member when it was judged.</summary>
+    internal bool Joins { get; set; }
+
+    /// <summary>
+    /// What the write makes of <c>active</c>, or null where it leaves it as it is. A POST that adds somebody and
+    /// says nothing about it means true: the person takes a seat, and one who then could not sign in would hold it
+    /// for nothing.
+    /// </summary>
+    internal bool? Active => Request.Active ?? (Joins ? true : null);
+
     /// <summary>Whether an account that already existed was written.</summary>
     internal bool AccountChanged { get; set; }
 
@@ -142,6 +152,7 @@ internal sealed class OrganizationScimWriter(
     /// </exception>
     internal async Task SaveAsync(OrganizationScimWrite write, CancellationToken ct)
     {
+        write.Joins = write.Verb == OrganizationScimVerb.Create && write.Membership is null;
         var letsIn = await LetsInAsync(write, ct);
         if (letsIn && write.Verb != OrganizationScimVerb.Create)
             await RefuseBeforeAskingAsync(write, ct);
@@ -202,28 +213,23 @@ internal sealed class OrganizationScimWriter(
         await memberships.DeleteAsync(organizationId, write.Account.Id, ct);
     }
 
-    // An active membership that was not one, or a closed account opened. A write that says nothing about `active`
-    // lets nobody in, except a POST that adds somebody, who is active unless it says otherwise.
-    private async Task<bool> LetsInAsync(OrganizationScimWrite write, CancellationToken ct)
-    {
-        var active = write.Request.Active ?? (write.Membership is null && write.Verb == OrganizationScimVerb.Create);
-        if (!active)
-            return false;
-        return write.Membership?.Status != MembershipStatus.Active
-            || (write.Request.Active is true && !write.Account.IsActive && await TurnsAccountAsync(write, write.Account, ct));
-    }
+    // An active membership that was not one, or a closed account opened.
+    private async Task<bool> LetsInAsync(OrganizationScimWrite write, CancellationToken ct) =>
+        write.Active is true
+        && (write.Membership?.Status != MembershipStatus.Active
+            || (!write.Account.IsActive && await TurnsAccountAsync(write, write.Account, ct)));
 
     /// <summary>Whether this write's <c>active</c> is also the account's: the host has that on, and the organisation manages it.</summary>
     private async Task<bool> TurnsAccountAsync(OrganizationScimWrite write, AuthUser account, CancellationToken ct) =>
         options.Value.DeactivateAccounts
-        && write.Request.Active is not null
+        && write.Active is not null
         && await ManagesAsync(write.Organization, account, write.Makes || write.Membership?.Scim is { CreatedAccount: true }, ct);
 
     private async Task MakeAccountAsync(OrganizationScimWrite write, CancellationToken ct)
     {
         var account = write.Account;
         if (await TurnsAccountAsync(write, account, ct))
-            Turn(account, write.Request.Active is true, write.Undo);
+            Turn(account, write.Active is true, write.Undo);
 
         try
         {
@@ -387,7 +393,7 @@ internal sealed class OrganizationScimWriter(
 
             // Judged on the account as it is, before this request gives it another address.
             var turns = await TurnsAccountAsync(write, write.Account, ct);
-            closes = turns && write.Request.Active is false;
+            closes = turns && write.Active is false;
             // Closed since the request was judged.
             if (turns && !closes && !write.Account.IsActive && !admitted)
                 throw ScimRefusal.Unavailable();
@@ -395,7 +401,7 @@ internal sealed class OrganizationScimWriter(
             if (write.Verb != OrganizationScimVerb.Delete)
                 await EditProfileAsync(write, write.Account, ct);
             if (turns)
-                Turn(write.Account, write.Request.Active is true, write.Undo);
+                Turn(write.Account, write.Active is true, write.Undo);
             if (write.Undo.Count == 0)
                 break;
 
@@ -532,7 +538,7 @@ internal sealed class OrganizationScimWriter(
             CreatedAt = now,
         };
 
-        if (request.Active is { } active)
+        if (write.Active is { } active)
             next.Status = active ? MembershipStatus.Active : MembershipStatus.Suspended;
         if (next.Status == MembershipStatus.Active && row?.Status != MembershipStatus.Active)
             next.JoinedAt ??= now;

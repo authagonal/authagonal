@@ -543,18 +543,42 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         Assert.Equal(manages, answer.GetProperty("active").GetBoolean());
     }
 
-    [Fact]
-    public async Task AWriteThatDoesNotMentionActive_ChangesNeither()
+    [Theory]
+    [InlineData("deleted")]
+    [InlineData("never a member")]
+    public async Task APostThatAddsSomebody_AndDoesNotMentionActive_LetsThemInWhole(string what)
     {
         CloseAccounts();
         var directory = await DirectoryAsync();
-        var person = await SeedAccountAsync("ada@acme.test", Acme, closed: true);
+        var person = await SeedAccountAsync("ada@acme.test", what == "deleted" ? Acme : null, closed: what != "deleted");
+        if (what == "deleted")
+            await OkAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NoContent);
+        Assert.False((await AccountAsync(person.Id)).IsActive);
 
+        var answer = await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" }), HttpStatusCode.Created);
+
+        Assert.Equal(person.Id, answer.GetProperty("id").GetString());
+        Assert.True(answer.GetProperty("active").GetBoolean());
+        Assert.True((await AccountAsync(person.Id)).IsActive);
+        Assert.Equal(MembershipStatus.Active, (await RowAsync(person.Id))!.Status);
+        Assert.Equal([person.Id], _factory.Provisioning.Provisioned);
+    }
+
+    [Theory]
+    [InlineData(MembershipStatus.Active)]
+    [InlineData(MembershipStatus.Suspended)]
+    public async Task AWriteToAMemberThatDoesNotMentionActive_ChangesNeither(string status)
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme, closed: true, status: status);
+
+        await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" }), HttpStatusCode.Created);
         await OkAsync(PatchAsync(directory, person.Id, Replace("name.givenName", "Ada")));
         await OkAsync(directory.PutAsJsonAsync($"{Users}/{person.Id}", new { userName = "ada@acme.test" }));
 
         Assert.False((await AccountAsync(person.Id)).IsActive);
-        Assert.Equal(MembershipStatus.Active, (await RowAsync(person.Id))!.Status);
+        Assert.Equal(status, (await RowAsync(person.Id))!.Status);
         Assert.Empty(_factory.Provisioning.Provisioned);
     }
 
