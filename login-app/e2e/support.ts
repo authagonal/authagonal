@@ -76,7 +76,7 @@ const made: { orgs: string[]; users: string[]; connections: string[] } = { orgs:
  * Invites a new user through the admin API and returns the link the invitation email carries. The link
  * is read from the email the capture server holds (the stand-in for Resend), never composed here.
  */
-export async function invite(tag: string, withOrganization: boolean, orgName?: string): Promise<Invite> {
+export async function invite(tag: string, withOrganization: boolean, orgName?: string, address?: string): Promise<Invite> {
   let orgId: string | undefined;
   let orgSlug: string | undefined;
   if (withOrganization) {
@@ -86,7 +86,7 @@ export async function invite(tag: string, withOrganization: boolean, orgName?: s
     orgId = o.json.id as string;
     made.orgs.push(orgId);
   }
-  const email = `${PREFIX}e2e-${tag}@authagonal-org-to-library-01.test`;
+  const email = address ?? `${PREFIX}e2e-${tag}@authagonal-org-to-library-01.test`;
   const i = await admin('POST', '/api/v1/profile/invite', { email, organizationId: orgId });
   if (i.status !== 200) throw new Error(`invite: ${i.status} ${JSON.stringify(i.json)}`);
   made.users.push(i.json.userId as string);

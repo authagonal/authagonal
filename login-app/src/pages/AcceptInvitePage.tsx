@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
+import { signInRefusalMessage } from '@/lib/signInRefusal';
 import { resetPassword, getProviders, ApiRequestError } from '../api';
 import { getOrganization } from '../branding';
 import type { PasswordPolicyRule } from '../types';
@@ -54,7 +55,7 @@ function organizationLabel(slug: string): string | null {
  * mounts this component inside its own router.
  */
 export default function AcceptInvitePage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('p') || '';
   const organization = organizationLabel(searchParams.get('organization') || '');
@@ -122,6 +123,10 @@ export default function AcceptInvitePage() {
             break;
           case 'captcha_failed':
             setError(t('captchaFailed'));
+            break;
+          case 'sign_in_method_not_allowed':
+            // The address's organization leaves password out of its sign-in rule: the invite cannot be accepted here.
+            setError(signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods) ?? t('errorUnexpected'));
             break;
           default:
             setError(err.message || t('errorUnexpected'));
