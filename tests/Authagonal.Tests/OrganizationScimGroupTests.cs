@@ -660,6 +660,24 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AnAppThatTakesLongerThanTenSecondsOverTry_IsWaitedFor()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada");
+        // The try has 60 seconds by default; the client it is sent on must not have a shorter limit of its own.
+        _apps.OnAsync("seats", "groups/try", async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(11));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+
+        Assert.Equal(["ada"], (await StoredAsync(id))!.MemberUserIds);
+    }
+
+    [Fact]
     public async Task WhatAnotherRequestDid_StaysWhenAChangeIsTakenBack()
     {
         App();
@@ -749,7 +767,8 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
             var phase = request.RequestUri.AbsolutePath["/hooks/".Length..];
             var body = request.Content is null ? default : JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct)).RootElement;
             Calls.Add((app, phase, body, request.Headers.Authorization?.ToString()));
-            return Answers.TryGetValue((app, phase), out var answer) ? await answer() : new HttpResponseMessage(HttpStatusCode.OK);
+            // Waited for on the caller's token, so a deadline cuts a slow app off as it would on the wire.
+            return Answers.TryGetValue((app, phase), out var answer) ? await answer().WaitAsync(ct) : new HttpResponseMessage(HttpStatusCode.OK);
         }
     }
 

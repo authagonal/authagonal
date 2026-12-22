@@ -423,12 +423,12 @@ public static class AuthagonalExtensions
         // the operator's own network is an ordinary deployment — so this one consults the allowlist. It is
         // still refused by default: an empty allowlist leaves the guard at full strength.
         services.AddHttpClient("Provisioning")
-            // No automatic redirect following, and a bounded timeout. The SSRF guard only ever inspected the
-            // URL the caller supplied, so an automatic 302 reached a host it never saw — see
-            // SafeOutboundHttp, which resolves hops manually and re-validates each one. The timeout matches
-            // every other outbound client in the codebase; these two were left at the 100-second default,
-            // which made a slow remote host a request-slot amplifier on anonymous endpoints.
-            .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(10))
+            // No automatic redirect following. The SSRF guard only ever inspected the URL the caller supplied,
+            // so an automatic 302 reached a host it never saw — see SafeOutboundHttp, which resolves hops
+            // manually and re-validates each one. The client has no timeout of its own, which would cut /try
+            // off before the app's TryTimeoutSeconds: every call on it carries its own deadline (see
+            // ProvisioningCallbacks, and the admin test route), so none is left unbounded.
+            .ConfigureHttpClient(c => c.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(OperatorConfiguredOutboundHandler);
 
         // The two clients that were named at their call sites and registered nowhere, so the factory
