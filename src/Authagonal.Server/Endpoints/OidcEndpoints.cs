@@ -188,6 +188,7 @@ public static class OidcEndpoints
         IOrganizationMembershipStore memberships,
         IConfiguration configuration,
         IOptions<AuthOptions> authOptions,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -435,6 +436,24 @@ public static class OidcEndpoints
         var existingLogin = await userStore.FindLoginAsync(provider, providerKey, ct);
         var user = existingLogin is not null ? await userStore.GetAsync(existingLogin.UserId, ct) : null;
 
+        // The organisation sign-in rule (D-7): this connection, and the tenant and hosted domain its token names
+        // for a connection the rule pins (D-3). Against the stored user's address when the federated identity is
+        // already linked, else the upstream's — which is also the address an account adopted below is found
+        // by. Here, before adoption rewrites any binding and before a just-in-time user is created, so a refused
+        // sign-in leaves nothing behind; answered by redirect, as this callback's other refusals are.
+        var signInRule = await signInRules.EvaluateAsync(
+            user?.Email ?? email, stateData.ConnectionId,
+            tenantId: Claim(validationResult.Claims, "tid"),
+            hostedDomain: Claim(validationResult.Claims, "hd"),
+            ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "OIDC sign-in through connection {ConnectionId} refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                stateData.ConnectionId, signInRule.Rule?.OrganizationId, signInRule.Error);
+            return RedirectWithError(returnUrl, signInRule.Error!, signInRule.ErrorDescription!);
+        }
+
         // Attach this IdP to an existing local account by email ONLY when the connection is explicitly
         // authorised for that email's domain (AllowedDomains vouches the IdP owns it). email_verified is
         // an upstream-controlled boolean and is NOT sufficient to seize a pre-existing (possibly admin)
@@ -680,6 +699,11 @@ public static class OidcEndpoints
         // connection makes load-bearing, and it costs one short claim. Everything that consumes it is
         // additionally guarded on the refresh token actually being present.
         federationClaims.Add(new Claim("upstream_connection_id", stateData.ConnectionId));
+
+        // How this session signed in (D-5): the connection. On the federation claims so the MFA verify or
+        // enrolment that may finish this sign-in carries it too (CookieSignInHelper.PendingSignInMethod). Not
+        // `federated:`-prefixed, so it never reaches a token.
+        federationClaims.Add(new Claim(CookieSignInHelper.SignInMethodClaim, stateData.ConnectionId));
 
         // An ORG-SCOPED connection binds this session to its organisation and makes the user a member of
         // it. On the federation claims so it survives the MFA park/resume path, where the resumed sign-in

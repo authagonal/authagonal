@@ -26,6 +26,7 @@ internal static class SignInMethodsEndpoint
 
 /// <summary>The sign-in rules' HTTP shapes, source-generated as the rest of the server's are.</summary>
 [JsonSerializable(typeof(SignInMethodsResponse))]
+[JsonSerializable(typeof(SignInRuleRefusal))]
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 internal partial class SignInRulesJsonContext : JsonSerializerContext
 {

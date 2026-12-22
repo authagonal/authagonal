@@ -98,6 +98,86 @@ public sealed class SignInRuleService(
     }
 
     /// <summary>
+    /// What registration answers for <paramref name="email"/> (D-7's registration, then D-9): the rule first, then
+    /// the tenant-level connections' registration domains.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A rule that leaves password out sends the address to its one external connection when it allows exactly
+    /// one (counted among the methods <see cref="DescribeAllowedMethodsAsync"/> lists, so a connection the stores
+    /// no longer hold does not count), and refuses it otherwise. A rule that allows password decides on its own:
+    /// the address registers, whatever registration domains say.
+    /// </para>
+    /// <para>
+    /// Under no rule, <see cref="FindRegistrationConnectionAsync"/> decides: the address is sent to the connection
+    /// that lists its domain, or registers when none does. With no rule and no registration domains anywhere the
+    /// answer is always <see cref="SignInRuleRegistration.Open"/>.
+    /// </para>
+    /// </remarks>
+    public async Task<SignInRuleRegistration> EvaluateRegistrationAsync(string? email, CancellationToken ct = default)
+    {
+        var decision = await EvaluateAsync(email, OrganizationSignInRules.Password, ct: ct).ConfigureAwait(false);
+        if (!decision.IsAllowed)
+        {
+            var external = decision.AllowedMethods
+                .Where(m => m.Type is SignInMethodOption.Oidc or SignInMethodOption.Saml)
+                .ToList();
+            return external.Count == 1
+                ? SignInRuleRegistration.SendTo(external[0])
+                : SignInRuleRegistration.Refused(decision);
+        }
+
+        if (decision.Rule is not null)
+            return SignInRuleRegistration.Open;
+
+        var connection = await FindRegistrationConnectionAsync(email, ct).ConfigureAwait(false);
+        return connection is null ? SignInRuleRegistration.Open : SignInRuleRegistration.SendTo(connection);
+    }
+
+    /// <summary>
+    /// The tenant-level connection whose <c>RegistrationDomains</c> lists <paramref name="email"/>'s domain or a
+    /// parent of it (D-9), or null when none does.
+    /// </summary>
+    /// <remarks>
+    /// The longest match wins, as it does for verified domains: <c>s@student.unimelb.edu.au</c> goes to a
+    /// connection listing <c>student.unimelb.edu.au</c> before one listing <c>unimelb.edu.au</c>. Two connections
+    /// listing the same domain are a configuration the admin API does not refuse; the OIDC connection is taken
+    /// before the SAML one, and among each the lowest connection id, so the answer does not move between
+    /// requests. An organisation's own connection never takes part, whatever its stored row says.
+    /// </remarks>
+    public async Task<SignInMethodOption?> FindRegistrationConnectionAsync(string? email, CancellationToken ct = default)
+    {
+        var domain = DomainOf(email);
+        if (domain is null)
+            return null;
+
+        var oidc = (await oidcConnections.GetAllAsync(ct).ConfigureAwait(false))
+            .Where(c => string.IsNullOrWhiteSpace(c.OrganizationId) && c.RegistrationDomains is { Count: > 0 })
+            .OrderBy(c => c.ConnectionId, StringComparer.Ordinal)
+            .ToList();
+        var saml = (await samlConnections.GetAllAsync(ct).ConfigureAwait(false))
+            .Where(c => string.IsNullOrWhiteSpace(c.OrganizationId) && c.RegistrationDomains is { Count: > 0 })
+            .OrderBy(c => c.ConnectionId, StringComparer.Ordinal)
+            .ToList();
+        if (oidc.Count == 0 && saml.Count == 0)
+            return null;
+
+        foreach (var candidate in DomainAndParents(domain))
+        {
+            if (oidc.FirstOrDefault(c => Lists(c.RegistrationDomains, candidate)) is { } o)
+                return new SignInMethodOption { Id = o.ConnectionId, Type = SignInMethodOption.Oidc, Name = NameOr(o.ConnectionName, o.ConnectionId) };
+            if (saml.FirstOrDefault(c => Lists(c.RegistrationDomains, candidate)) is { } s)
+                return new SignInMethodOption { Id = s.ConnectionId, Type = SignInMethodOption.Saml, Name = NameOr(s.ConnectionName, s.ConnectionId) };
+        }
+
+        return null;
+
+        static bool Lists(IEnumerable<string> domains, string candidate) =>
+            domains.Any(d => !string.IsNullOrWhiteSpace(d)
+                && string.Equals(OrganizationDomain.Normalize(d), candidate, StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// The anonymous lookup's answer for <paramref name="email"/>: whether a rule holds it and, when one does,
     /// the methods it allows. An address under no rule, or one with no domain, answers unrestricted with no
     /// methods. Tells nothing of whether an account exists: only the address's domain is read.
@@ -349,6 +429,32 @@ public sealed class SignInRuleDecision
 
     /// <summary>For a refusal, the methods the rule allows (<see cref="SignInRuleService.DescribeAllowedMethodsAsync"/>); else empty.</summary>
     public IReadOnlyList<SignInMethodOption> AllowedMethods { get; }
+}
+
+/// <summary>What registration answers for an address: register it, send it to a connection, or refuse it.</summary>
+public sealed class SignInRuleRegistration
+{
+    private SignInRuleRegistration(SignInMethodOption? connection, SignInRuleDecision? refusal)
+    {
+        Connection = connection;
+        Refusal = refusal;
+    }
+
+    /// <summary>The address registers as it does without rules.</summary>
+    public static SignInRuleRegistration Open { get; } = new(null, null);
+
+    internal static SignInRuleRegistration SendTo(SignInMethodOption connection) => new(connection, null);
+
+    internal static SignInRuleRegistration Refused(SignInRuleDecision refusal) => new(null, refusal);
+
+    /// <summary>True when the address registers.</summary>
+    public bool IsOpen => Connection is null && Refusal is null;
+
+    /// <summary>The OIDC or SAML connection the address is sent to, answered as that connection's <c>sso_required</c>; else null.</summary>
+    public SignInMethodOption? Connection { get; }
+
+    /// <summary>The rule's refusal, answered as password login's 403; else null.</summary>
+    public SignInRuleDecision? Refusal { get; }
 }
 
 /// <summary>One sign-in method as the lookup and a refusal list it.</summary>

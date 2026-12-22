@@ -343,11 +343,14 @@ public static class MfaEndpoints
         // See PendingFederatedSession.
         var parked = await PendingFederatedSession.ConsumeAsync(grantStore, challenge.ChallengeId, user.Id, ct);
 
-        // MFA verified and not rejected — sign cookie with the MFA marker.
+        // MFA verified and not rejected — sign cookie with the MFA marker. The sign-in method is the one this
+        // challenge finishes: the federated connection's when one parked, else password (D-5).
+        var parkedClaims = parked?.ToClaims().ToList();
         await CookieSignInHelper.SignInAsync(
             httpContext, user, mfaAuthenticated: true,
-            extraClaims: parked?.ToClaims(), cookieExpiresUtc: parked?.CookieExpires,
-            sessionId: parked?.SessionId);
+            extraClaims: parkedClaims, cookieExpiresUtc: parked?.CookieExpires,
+            sessionId: parked?.SessionId,
+            signInMethod: CookieSignInHelper.PendingSignInMethod(parkedClaims));
 
         var name = CookieSignInHelper.GetDisplayName(user);
         logger.LogInformation("User {UserId} ({Email}) signed in via MFA ({Method})", user.Id, user.Email, request.Method);
@@ -400,6 +403,7 @@ public static class MfaEndpoints
         IEnumerable<IAuthHook> authHooks,
         IRateLimiter rateLimiter,
         Microsoft.Extensions.Options.IOptions<AuthOptions> authOptions,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -462,6 +466,17 @@ public static class MfaEndpoints
             return TypedResults.Json(new SsoRedirectError { Error = "sso_required", RedirectUrl = ssoRedirectUrl }, AuthagonalJsonContext.Default.SsoRedirectError, statusCode: 409);
         }
 
+        // The stored user's organisation sign-in rule (D-7), placed as password login's is: after the SSO-domain
+        // answer, and refused with the same 403 when the rule leaves the passkey out.
+        var signInRule = await signInRules.EvaluateAsync(user.Email, OrganizationSignInRules.Passkey, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "Passkey sign-in of user {UserId} refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                user.Id, signInRule.Rule?.OrganizationId, signInRule.Error);
+            return SignInRuleResults.Refused(signInRule);
+        }
+
         var cred = await mfaStore.GetCredentialAsync(userId, credId, ct);
         if (cred is null || cred.Type != MfaCredentialType.WebAuthn || cred.PublicKeyJson is null)
             return JsonResults.Error("credential_not_found", 401);
@@ -498,7 +513,8 @@ public static class MfaEndpoints
         await authHooks.RunOnUserAuthenticatedAsync(user.Id, user.Email, "passkey", challenge.ClientId, ct);
         // A passkey is phishing-resistant strong auth, so sign in with the MFA marker — /connect/authorize
         // won't re-challenge.
-        await CookieSignInHelper.SignInAsync(httpContext, user, mfaAuthenticated: true);
+        await CookieSignInHelper.SignInAsync(httpContext, user, mfaAuthenticated: true,
+            signInMethod: OrganizationSignInRules.Passkey);
         logger.LogInformation("User {UserId} ({Email}) signed in passwordless via passkey", user.Id, user.Email);
 
         var name = CookieSignInHelper.GetDisplayName(user);

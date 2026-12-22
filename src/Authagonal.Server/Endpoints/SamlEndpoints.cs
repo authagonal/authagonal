@@ -172,6 +172,7 @@ public static class SamlEndpoints
         IOptions<AuthOptions> authOptions,
         IOptions<CacheOptions> cacheOptions,
         Authagonal.Core.Services.IRateLimiter rateLimiter,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -531,6 +532,20 @@ public static class SamlEndpoints
         var existingLogin = await userStore.FindLoginAsync(provider, providerKey, ct);
         var user = existingLogin is not null ? await userStore.GetAsync(existingLogin.UserId, ct) : null;
 
+        // The organisation sign-in rule (D-7): this connection. Against the stored user's address when the
+        // federated identity is already linked, else the asserted one, which is also the address an account
+        // adopted below is found by. Before adoption and before a just-in-time user is created, so a refused
+        // sign-in leaves nothing behind; answered by redirect, as this endpoint's other refusals are. A SAML
+        // assertion carries no tid or hd, so a pin on a SAML connection refuses it as not managed.
+        var signInRule = await signInRules.EvaluateAsync(user?.Email ?? email, connectionId, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "SAML sign-in through connection {ConnectionId} refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                connectionId, signInRule.Rule?.OrganizationId, signInRule.Error);
+            return RedirectWithError(relayState, signInRule.Error!, signInRule.ErrorDescription!);
+        }
+
         // Match an existing local account by email only when the connection is explicitly authorised
         // for that email's domain (AllowedDomains vouches the IdP owns it). Without that vouching we
         // refuse to attach this IdP to a pre-existing account, preventing account takeover.
@@ -736,6 +751,8 @@ public static class SamlEndpoints
             // SessionIndex) and IdP-initiated SLO can be matched to this browser's session.
             new("saml_connection", connectionId),
             new("saml_name_id", parseResult.NameId!),
+            // How this session signed in (D-5): the connection, carried through an MFA challenge like the rest.
+            new(CookieSignInHelper.SignInMethodClaim, connectionId),
         };
         if (!string.IsNullOrEmpty(parseResult.NameIdFormat))
             federationClaims.Add(new Claim("saml_name_id_format", parseResult.NameIdFormat));

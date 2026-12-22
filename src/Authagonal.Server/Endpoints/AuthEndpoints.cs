@@ -77,6 +77,7 @@ public static class AuthEndpoints
         IOptions<AuthOptions> authOptions,
         ITenantContext tenantContext,
         IRateLimiter rateLimiter,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -135,6 +136,19 @@ public static class AuthEndpoints
 
                 return TypedResults.Json(new SsoRedirectError { Error = "sso_required", RedirectUrl = ssoRedirectUrl }, AuthagonalJsonContext.Default.SsoRedirectError, statusCode: 409);
             }
+        }
+
+        // The organisation sign-in rule of the typed address (D-7): after the SSO-domain answer, which a
+        // routed domain still gets first, and before the password is checked, so a right and a wrong password
+        // get the same refusal. Found by the address's domain alone, so it says nothing of whether an account
+        // exists — the anonymous /api/auth/sign-in-methods lookup answers the same question.
+        var signInRule = await signInRules.EvaluateAsync(request.Email, OrganizationSignInRules.Password, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "Password login refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                signInRule.Rule?.OrganizationId, signInRule.Error);
+            return SignInRuleResults.Refused(signInRule);
         }
 
         // Cloudflare Turnstile (opt-in): gate the password path before the user lookup so a
@@ -388,7 +402,7 @@ public static class AuthEndpoints
         await authHooks.RunOnUserAuthenticatedAsync(user.Id, user.Email, "password", ct: ct);
 
         // Not rejected — sign cookie (session carries no MFA marker).
-        await CookieSignInHelper.SignInAsync(httpContext, user);
+        await CookieSignInHelper.SignInAsync(httpContext, user, signInMethod: OrganizationSignInRules.Password);
 
         var name = CookieSignInHelper.GetDisplayName(user);
         // The user id, not the address. Every one of these lines carried a full email address, so the
@@ -504,6 +518,7 @@ public static class AuthEndpoints
         IProvisioningOrchestrator provisioning,
         TurnstileVerifier turnstile,
         IOptions<AuthOptions> authOptions,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -564,6 +579,27 @@ public static class AuthEndpoints
         foreach (var c in emailTrimmed)
             if (char.IsWhiteSpace(c) || char.IsControl(c))
                 return JsonResults.Error("invalid_email", "Please enter a valid email address.");
+
+        // The organisation sign-in rule, then the tenant-level connections' registration domains (D-7, D-9):
+        // an address that must not have a password is sent to its one external connection as login's own
+        // sso_required, with the address as the connection's loginHint, or refused as login refuses it. Before
+        // the password's strength is judged, which would not matter, and before the account lookup, so the
+        // answer depends on the address's domain alone and says nothing of whether the account exists.
+        var registration = await signInRules.EvaluateRegistrationAsync(emailTrimmed, ct);
+        if (registration.Connection is { } registrationConnection)
+        {
+            logger.LogInformation(
+                "Registration in domain {Domain} sent to connection {ConnectionId}",
+                LogSafe.Text(EmailDomain.Of(emailTrimmed)), registrationConnection.Id);
+            return SignInRuleResults.SsoRequired(registrationConnection, emailTrimmed.ToLowerInvariant());
+        }
+        if (registration.Refusal is { } registrationRefusal)
+        {
+            logger.LogInformation(
+                "Registration refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                registrationRefusal.Rule?.OrganizationId, registrationRefusal.Error);
+            return SignInRuleResults.Refused(registrationRefusal);
+        }
 
         var (isValid, validationError) = passwordValidator.Validate(request.Password, passwordPolicy);
         if (!isValid)
@@ -1294,6 +1330,7 @@ public static class AuthEndpoints
         TurnstileVerifier turnstile,
         IRateLimiter rateLimiter,
         IOptions<AuthOptions> authOptions,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1329,6 +1366,18 @@ public static class AuthEndpoints
         // Always return success to prevent email enumeration
         if (string.IsNullOrWhiteSpace(request.Email))
             return TypedResults.Json(new SuccessResponse(), AuthagonalJsonContext.Default.SuccessResponse);
+
+        // The typed address's organisation sign-in rule (D-7): a password it does not allow is not reset
+        // either, and no mail is sent. Before the account lookup, so the refusal is the domain's and says
+        // nothing of whether the account exists.
+        var signInRule = await signInRules.EvaluateAsync(request.Email, OrganizationSignInRules.Password, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "Password reset request refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                signInRule.Rule?.OrganizationId, signInRule.Error);
+            return SignInRuleResults.Refused(signInRule);
+        }
 
         var user = await userStore.FindByEmailAsync(request.Email, ct);
         if (user is null)
@@ -1409,6 +1458,7 @@ public static class AuthEndpoints
         TurnstileVerifier turnstile,
         IStringLocalizer<SharedMessages> localizer,
         IEnumerable<IAuthHook> authHooks,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1460,6 +1510,20 @@ public static class AuthEndpoints
         {
             await grantStore.RemoveAsync(tokenHash, ct);
             return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
+        }
+
+        // The stored address's organisation sign-in rule (D-7; the request carries no address): a password
+        // it does not allow is not set, by a reset link or by an invitation, which redeems this route. Asked
+        // at redemption, so a link sent before the rule existed is held by it too. The token is left
+        // unspent: the refusal is the rule's, and the link works again within its lifetime if the rule lets
+        // password back in.
+        var signInRule = await signInRules.EvaluateAsync(user.Email, OrganizationSignInRules.Password, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "Password reset for user {UserId} refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                user.Id, signInRule.Rule?.OrganizationId, signInRule.Error);
+            return SignInRuleResults.Refused(signInRule);
         }
 
         // Delete the grant immediately (single-use)

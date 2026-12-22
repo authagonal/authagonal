@@ -396,10 +396,14 @@ public static class MfaSetupEndpoints
             var parked = await PendingFederatedSession.ConsumeAsync(
                 grantStore, setupChallenge.ChallengeId, user.Id, ct);
 
+            // The method of the sign-in this enrolment finishes (D-5): the federated connection's when one
+            // parked, else password.
+            var parkedClaims = parked?.ToClaims().ToList();
             await CookieSignInHelper.SignInAsync(
                 httpContext, user, mfaAuthenticated: true,
-                extraClaims: parked?.ToClaims(), cookieExpiresUtc: parked?.CookieExpires,
-                sessionId: parked?.SessionId);
+                extraClaims: parkedClaims, cookieExpiresUtc: parked?.CookieExpires,
+                sessionId: parked?.SessionId,
+                signInMethod: CookieSignInHelper.PendingSignInMethod(parkedClaims));
             await mfaStore.ConsumeChallengeAsync(setupChallenge.ChallengeId, ct);
 
             // The enrolment token has done its job and the session cookie has replaced it. Clearing this
@@ -612,10 +616,14 @@ public static class MfaSetupEndpoints
             var parked = await PendingFederatedSession.ConsumeAsync(
                 grantStore, setupChallenge.ChallengeId, user.Id, ct);
 
+            // The method of the sign-in this enrolment finishes (D-5): the federated connection's when one
+            // parked, else password.
+            var parkedClaims = parked?.ToClaims().ToList();
             await CookieSignInHelper.SignInAsync(
                 httpContext, user, mfaAuthenticated: true,
-                extraClaims: parked?.ToClaims(), cookieExpiresUtc: parked?.CookieExpires,
-                sessionId: parked?.SessionId);
+                extraClaims: parkedClaims, cookieExpiresUtc: parked?.CookieExpires,
+                sessionId: parked?.SessionId,
+                signInMethod: CookieSignInHelper.PendingSignInMethod(parkedClaims));
             await mfaStore.ConsumeChallengeAsync(setupChallenge.ChallengeId, ct);
 
             // The enrolment token has done its job and the session cookie has replaced it. Clearing this
