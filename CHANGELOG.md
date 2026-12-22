@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- **`IssuerAliases`: one instance answers at extra host names, each as its own issuer.** Apps built for an old sign-in
+  address keep signing in against the same instance: a request at an alias host gets that host as its discovery
+  `issuer`, endpoints, `jwks_uri` and token `iss` (and its own API bearer scheme), while the instance's own `Issuer`
+  host is unchanged. Off until `IssuerAliases` is configured; see the Configuration page for the startup checks, cookie
+  and `LoginAppUrl` rules, and the upstream `{alias}/oidc/callback` registration.
+
 ### Fixed
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
   logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when
