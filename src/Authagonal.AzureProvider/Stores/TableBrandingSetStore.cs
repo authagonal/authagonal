@@ -45,12 +45,13 @@ public sealed class TableBrandingSetStore(TableClient brandingSetsTable, EnvPart
         try
         {
             await brandingSetsTable.AddEntityAsync(entity, ct);
-            return true;
         }
         catch (RequestFailedException ex) when (ex.Status == 409)
         {
             return false;
         }
+        await LogUpsertAsync(entity, ct);
+        return true;
     }
 
     public async Task UpdateAsync(BrandingSet set, CancellationToken ct = default)
@@ -58,6 +59,14 @@ public sealed class TableBrandingSetStore(TableClient brandingSetsTable, EnvPart
         var entity = BrandingSetEntity.FromModel(set);
         entity.PartitionKey = partitioner.PK(entity.PartitionKey);
         await brandingSetsTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
+        await LogUpsertAsync(entity, ct);
+    }
+
+    // Writes over the delete the change log holds for a name that is made again. Restore applies deletes last.
+    private async Task LogUpsertAsync(BrandingSetEntity entity, CancellationToken ct)
+    {
+        if (tombstoneWriter is not null)
+            await tombstoneWriter.WriteUpsertAsync("BrandingSets", entity.PartitionKey, entity.RowKey, ct);
     }
 
     public async Task DeleteAsync(string name, CancellationToken ct = default)

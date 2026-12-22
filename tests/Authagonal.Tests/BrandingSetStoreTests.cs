@@ -1,6 +1,7 @@
 using Amazon.DynamoDBv2;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
+using Authagonal.Backup;
 using Authagonal.AzureProvider.Entities;
 using Authagonal.AzureProvider.Stores;
 using Authagonal.Core.Models;
@@ -103,6 +104,52 @@ public sealed class TableBrandingSetStoreTests(AzuriteFixture azurite)
     [Fact]
     public async Task ClientStore_KeepsTheSet() =>
         await BrandingSetStoreContract.ClientKeepsItsSetAsync(new TableClientStore(await T("Clients"), Live));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrandingSets_ASetDeletedAndMadeAgain_IsThereAfterRestoringTheIncremental(bool madeByUpdate)
+    {
+        var prefix = $"br{Guid.NewGuid():N}";
+        var service = new TableServiceClient(azurite.ConnectionString);
+        TableClient Table(string name)
+        {
+            var table = service.GetTableClient($"{prefix}{name}");
+            table.CreateIfNotExists();
+            return table;
+        }
+        var store = new TableBrandingSetStore(Table("BrandingSets"), Live, new TableChangeWriter(Table("Tombstones")));
+        var at = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        var set = new BrandingSet { Name = "reader", BrandingJson = "{}", CreatedAt = at, UpdatedAt = at };
+        await store.CreateAsync(set);
+
+        var dir = Path.Combine(Path.GetTempPath(), prefix);
+        try
+        {
+            var target = new FileSystemBackupTarget(dir);
+            var full = await new BackupService(service, target,
+                new BackupOptions { TablePrefix = prefix, Gzip = false }).RunAsync();
+
+            await store.DeleteAsync("reader");
+            if (madeByUpdate) await store.UpdateAsync(set);
+            else Assert.True(await store.CreateAsync(set));
+            var incremental = await new BackupService(service, target,
+                new BackupOptions { TablePrefix = prefix, Incremental = true, Gzip = false, WatermarkSkewMargin = TimeSpan.Zero })
+                .RunAsync();
+
+            var restored = $"brr{Guid.NewGuid():N}";
+            var restore = new RestoreService(service, new FileSystemBackupSource(dir),
+                new RestoreOptions { TablePrefix = restored, AllowUnauthenticatedManifest = true });
+            await restore.RunAsync(full.BackupId);
+            await restore.RunAsync(incremental.BackupId);
+
+            Assert.NotNull(await new TableBrandingSetStore(service.GetTableClient($"{restored}BrandingSets"), Live).GetAsync("reader"));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
 
     [Fact]
     public async Task ClientStore_ARowStoredBeforeTheColumnExistedReadsNoSet()
