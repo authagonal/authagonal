@@ -251,8 +251,8 @@ internal static class OrganizationScimUserEndpoints
         NormalizedEmail = email.ToUpperInvariant(),
         // The organisation has proved it owns its domain, and so vouches for addresses in it and no others.
         EmailConfirmed = holdsEmail,
-        FirstName = request.GivenName.Value ?? request.DisplayGivenName,
-        LastName = request.FamilyName.Value ?? request.DisplayFamilyName,
+        FirstName = request.GivenName.Value ?? request.WholeGivenName,
+        LastName = request.FamilyName.Value ?? request.WholeFamilyName,
         Locale = Locales.Normalize(request.Language.Value),
         OrganizationId = organization.Id,
         IsActive = true,

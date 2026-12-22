@@ -656,6 +656,75 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         Assert.Equal(MembershipStatus.Suspended, (await RowAsync(leaver.Id))!.Status);
     }
 
+    [Theory]
+    [InlineData("taken@acme.test")]
+    [InlineData("taken@elsewhere.test")]
+    [InlineData("not-an-address")]
+    public async Task AnAddressForSomebodyWeMayNotWrite_IsNotApplied_WhateverItIs(string address)
+    {
+        var directory = await DirectoryAsync();
+        await SeedAccountAsync("taken@acme.test");
+        await SeedAccountAsync("taken@elsewhere.test");
+        var guest = await SeedAccountAsync("lin@labs.acme.test", Acme);
+        _factory.OrganizationMembershipStore.With(Labs, guest.Id);
+        var email = Replace("emails[type eq \"work\"].value", address);
+
+        // Not refused: a 409 would tell this organisation that the address has an account, and a 400 would lose
+        // what stands beside it.
+        await OkAsync(PatchAsync(directory, guest.Id, email));
+        await OkAsync(PatchAsync(directory, guest.Id, email, Replace("name.givenName", "Mine"), Replace("roles[primary eq \"true\"].value", "OrgAdmin")));
+        Assert.Equal((MembershipStatus.Active, "Administrator"), ((await RowAsync(guest.Id))!.Status, Assert.Single((await RowAsync(guest.Id))!.Roles)));
+
+        await OkAsync(PatchAsync(directory, guest.Id, email, Replace("active", false)));
+        await OkAsync(directory.PutAsJsonAsync($"{Users}/{guest.Id}", new { userName = "lin@acme.test", emails = new[] { new { value = address } }, active = false }));
+        Assert.Equal(MembershipStatus.Suspended, (await RowAsync(guest.Id))!.Status);
+
+        var account = await AccountAsync(guest.Id);
+        Assert.Equal(("Given", "lin@labs.acme.test"), (account.FirstName, account.Email));
+        Assert.Empty(_factory.AuthHook.UserUpdates);
+    }
+
+    [Fact]
+    public async Task AMalformedAddress_ForSomebodyWeMayWrite_IsRefused_UnlessTheyAreTurnedOff()
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+        object[] changes = [Replace("emails[type eq \"work\"].value", "not-an-address"), Replace("name.givenName", "Left")];
+
+        await RefusedAsync(PatchAsync(directory, person.Id, changes), HttpStatusCode.BadRequest, "invalidValue");
+        Assert.Equal("Given", (await AccountAsync(person.Id)).FirstName);
+
+        await OkAsync(PatchAsync(directory, person.Id, [.. changes, Replace("active", false)]));
+        Assert.Equal(("Left", "ada@acme.test"), ((await AccountAsync(person.Id)).FirstName, (await AccountAsync(person.Id)).Email));
+    }
+
+    [Theory]
+    [InlineData("""{"displayName":"Ada King Noel","name":{"formatted":"Someone Else"}}""", "Ada", "King Noel")]
+    [InlineData("""{"name":{"formatted":"Ada King Noel"}}""", "Ada", "King Noel")]
+    [InlineData("""{"name":{"formatted":"Someone Else","familyName":"Lovelace"}}""", "Someone", "Lovelace")]
+    [InlineData("""{"name":{"formatted":"Someone Else","givenName":"Ada","familyName":"Lovelace"}}""", "Ada", "Lovelace")]
+    public async Task AMissingName_ComesFromTheDisplayName_ElseFromTheFormattedOne(string names, string given, string family)
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("bob@acme.test", Acme);
+
+        var made = await OkAsync(SendAsync(HttpMethod.Post, Users, "new@acme.test"), HttpStatusCode.Created);
+        await OkAsync(SendAsync(HttpMethod.Put, $"{Users}/{person.Id}", "bob@acme.test"));
+
+        foreach (var id in new[] { made.GetProperty("id").GetString()!, person.Id })
+            Assert.Equal((given, family), ((await AccountAsync(id)).FirstName, (await AccountAsync(id)).LastName));
+
+        // Nobody has lost a name, so there is none to fill in.
+        await OkAsync(PatchAsync(directory, person.Id, Replace("name.formatted", "Not Taken")));
+        Assert.Equal((given, family), ((await AccountAsync(person.Id)).FirstName, (await AccountAsync(person.Id)).LastName));
+
+        Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, string userName) =>
+            directory.SendAsync(new HttpRequestMessage(method, url)
+            {
+                Content = new StringContent($$"""{"userName":"{{userName}}",{{names[1..]}}""", Encoding.UTF8, "application/scim+json"),
+            });
+    }
+
     [Fact]
     public async Task AReplace_ClearsWhatItLeavesOut_ButNotTheRolesOrTheState()
     {

@@ -371,15 +371,31 @@ internal sealed class OrganizationScimWriter(
         var request = write.Request;
         var replaces = write.Verb == OrganizationScimVerb.Replace;
 
-        var givenName = Name(request.GivenName, request.DisplayGivenName, account.FirstName, replaces);
-        var familyName = Name(request.FamilyName, request.DisplayFamilyName, account.LastName, replaces);
+        var givenName = Name(request.GivenName, request.WholeGivenName, account.FirstName, replaces);
+        var familyName = Name(request.FamilyName, request.WholeFamilyName, account.LastName, replaces);
         var locale = request.Language.Given || replaces ? Locales.Normalize(request.Language.Value) : account.Locale;
-        var email = await NewAddressAsync(write, account, ct);
+        var email = NewAddress(write, account);
+        if (!Changes())
+            return;
 
-        if (email is null && givenName == account.FirstName && familyName == account.LastName && locale == account.Locale)
+        // The permission comes before anything is said of the address. Refused first, a request about somebody this
+        // organisation may not write would lose the part of it that does apply, and would tell its sender which
+        // addresses have an account.
+        if (!await MayWriteProfileAsync(write, account, null, ct))
             return;
-        if (!await MayWriteProfileAsync(write, account, email, ct))
-            return;
+        if (email is not null)
+        {
+            // Turning somebody off is not refused for an address they can no longer use.
+            var turnsOff = request.Active is false;
+            if (!StorageKeySafety.IsPlausibleEmail(email))
+                email = turnsOff ? null : throw ScimRefusal.Invalid("The email address must be a valid one");
+            else if (!await MayWriteProfileAsync(write, account, email, ct))
+                return;
+            else if (await users.FindByEmailAsync(email, ct) is { } other && other.Id != account.Id)
+                email = turnsOff ? null : throw ScimRefusal.Taken("A user with this email address already exists");
+            if (!Changes())
+                return;
+        }
 
         var (oldGiven, oldFamily, oldLocale) = (account.FirstName, account.LastName, account.Locale);
         write.Undo.Add(a => (a.FirstName, a.LastName, a.Locale) = (oldGiven, oldFamily, oldLocale));
@@ -394,22 +410,25 @@ internal sealed class OrganizationScimWriter(
         account.NormalizedEmail = email.ToUpperInvariant();
         // The organisation vouches for addresses in its own domain and for no others.
         account.EmailConfirmed = await HoldsDomainAsync(write.Organization, email, ct);
+
+        bool Changes() =>
+            email is not null || givenName != account.FirstName || familyName != account.LastName || locale != account.Locale;
     }
 
-    private static string? Name(OrganizationScimUserRequest.Sent sent, string? fromDisplayName, string? held, bool replaces)
+    private static string? Name(OrganizationScimUserRequest.Sent sent, string? fromWhole, string? held, bool replaces)
     {
         if (sent.Value is { } value)
             return value;
         if (sent.Given || replaces)
-            return fromDisplayName;
-        return string.IsNullOrEmpty(held) ? fromDisplayName ?? held : held;
+            return fromWhole;
+        return string.IsNullOrEmpty(held) ? fromWhole ?? held : held;
     }
 
     /// <summary>
-    /// The address the request moves the account to, or null when it does not: the one it sends, else the new
-    /// userName where the old one was the address.
+    /// The address the request would move the account to, unchecked, or null when it moves it nowhere: the one it
+    /// sends, else the new userName where the old one was the address.
     /// </summary>
-    private async Task<string?> NewAddressAsync(OrganizationScimWrite write, AuthUser account, CancellationToken ct)
+    private static string? NewAddress(OrganizationScimWrite write, AuthUser account)
     {
         // A create found the account by its address.
         if (write.Verb == OrganizationScimVerb.Create)
@@ -417,16 +436,9 @@ internal sealed class OrganizationScimWriter(
 
         var follows = string.Equals(write.Membership?.Scim?.UserName ?? account.Email, account.Email, StringComparison.OrdinalIgnoreCase);
         var email = (write.Request.Email ?? (follows ? write.Request.UserName : null))?.ToLowerInvariant();
-        if (email is null || string.Equals(email, account.Email, StringComparison.OrdinalIgnoreCase) || !write.MayUseAddress(email))
-            return null;
-
-        // Turning somebody off is not refused for an address they can no longer use.
-        var turnsOff = write.Request.Active is false;
-        if (!StorageKeySafety.IsPlausibleEmail(email))
-            return turnsOff ? null : throw ScimRefusal.Invalid("The email address must be a valid one");
-        if (await users.FindByEmailAsync(email, ct) is { } other && other.Id != account.Id)
-            return turnsOff ? null : throw ScimRefusal.Taken("A user with this email address already exists");
-        return email;
+        return string.Equals(email, account.Email, StringComparison.OrdinalIgnoreCase) || (email is not null && !write.MayUseAddress(email))
+            ? null
+            : email;
     }
 
     /// <summary>The membership after the write, or null when it stays as it is.</summary>

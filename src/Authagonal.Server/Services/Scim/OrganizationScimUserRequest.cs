@@ -38,6 +38,8 @@ internal sealed partial class OrganizationScimUserRequest
     private string? _workEmail;
     private Sent _preferredLanguage;
     private Sent _locale;
+    private string? _displayName;
+    private string? _formattedName;
 
     /// <summary>What the directory calls the person. Never cleared: a request without a usable one says nothing.</summary>
     internal string? UserName { get; private set; }
@@ -51,9 +53,6 @@ internal sealed partial class OrganizationScimUserRequest
 
     internal Sent FamilyName { get; private set; }
 
-    /// <summary>Kept only as where a missing given or family name comes from.</summary>
-    internal string? DisplayName { get; private set; }
-
     /// <summary>The primary address, else the work one; null when neither was sent.</summary>
     internal string? Email => _primaryEmail ?? _workEmail;
 
@@ -63,13 +62,17 @@ internal sealed partial class OrganizationScimUserRequest
     /// <summary>What the request does to the person's roles, in order. Empty when it does not mention them.</summary>
     internal IReadOnlyList<ScimRoleEdit> Roles => _roles;
 
-    /// <summary>The first word of <see cref="DisplayName"/>.</summary>
-    internal string? DisplayGivenName => DisplayNameParts().FirstOrDefault();
+    /// <summary>
+    /// Where a missing given name comes from: the first word of <c>displayName</c>, else of <c>name.formatted</c>.
+    /// Neither is held for itself.
+    /// </summary>
+    internal string? WholeGivenName => WholeNameParts().FirstOrDefault();
 
-    /// <summary>What follows the first space of <see cref="DisplayName"/>.</summary>
-    internal string? DisplayFamilyName => DisplayNameParts().Skip(1).FirstOrDefault();
+    /// <summary>Where a missing family name comes from: what follows the first space of the same one.</summary>
+    internal string? WholeFamilyName => WholeNameParts().Skip(1).FirstOrDefault();
 
-    private string[] DisplayNameParts() => DisplayName?.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries) ?? [];
+    private string[] WholeNameParts() =>
+        (_displayName ?? _formattedName)?.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries) ?? [];
 
     /// <summary>What a DELETE asks of the account and nothing more: that the person can no longer use it.</summary>
     internal static OrganizationScimUserRequest TurnOff() => new() { Active = false };
@@ -179,7 +182,10 @@ internal sealed partial class OrganizationScimUserRequest
                 Active = Flag(path, value) ?? Active;
                 return;
             case "displayname":
-                DisplayName = Sent.As(Text(path, value)).Value;
+                _displayName = Sent.As(Text(path, value)).Value;
+                return;
+            case "name.formatted":
+                _formattedName = Sent.As(Text(path, value)).Value;
                 return;
             case "name.givenname":
                 GivenName = Sent.As(Text(path, value));
@@ -228,10 +234,11 @@ internal sealed partial class OrganizationScimUserRequest
         {
             case JsonValueKind.Null:
                 GivenName = FamilyName = Sent.As(null);
+                _formattedName = null;
                 return;
             case JsonValueKind.Object:
                 foreach (var part in value.EnumerateObject())
-                    if (part.Name.ToLowerInvariant() is "givenname" or "familyname")
+                    if (part.Name.ToLowerInvariant() is "givenname" or "familyname" or "formatted")
                         Assign("name." + part.Name, part.Value, ScimRoleEditKind.Set);
                 return;
             default:
@@ -279,6 +286,13 @@ internal sealed partial class OrganizationScimUserRequest
                 return;
             case "name":
                 GivenName = FamilyName = Sent.As(null);
+                _formattedName = null;
+                return;
+            case "displayname":
+                _displayName = null;
+                return;
+            case "name.formatted":
+                _formattedName = null;
                 return;
             case "name.givenname":
                 GivenName = Sent.As(null);
@@ -316,7 +330,7 @@ internal sealed partial class OrganizationScimUserRequest
 
     private static bool IsHeld(string path) =>
         path.ToLowerInvariant() is "username" or "externalid" or "active" or "displayname" or "name"
-            or "name.givenname" or "name.familyname" or "preferredlanguage" or "locale" or "emails" or "roles"
+            or "name.givenname" or "name.familyname" or "name.formatted" or "preferredlanguage" or "locale" or "emails" or "roles"
         || Filtered(path) is not null;
 
     // The core schema's URN may stand before any attribute, and alone it is the whole resource.
