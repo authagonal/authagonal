@@ -216,7 +216,7 @@ Sau đó bộ thử lại bù trừ còn nợ (owed-compensation retrier) gửi 
 - chỉ chạy trên leader của cluster (một node độc lập luôn là leader), và đọc bảng còn nợ mỗi năm phút khi chưa có gì đến hạn sớm hơn;
 - tiếp tục thử lại với một ứng dụng không còn được cấu hình, vì lệnh xóa vẫn còn nợ;
 - bỏ một lệnh xóa còn nợ mà không gửi khi người dùng sau đó đã lại được cấp phát vào ứng dụng đó (có bản ghi cấp phát mới hơn khoản nợ), vì gửi nó sẽ xóa tài khoản mà giao dịch sau đã tạo;
-- được đăng ký bởi `AddAuthagonal`. Một host dựng bằng `AddAuthagonalCore` và tự đăng ký các store của mình thì đăng ký nó bằng `AddHostedService<OwedCompensationRetrier>()`; một host có provider không đăng ký store còn nợ thì không có gì còn nợ, và bộ thử lại dừng ngay.
+- được đăng ký bởi `AddAuthagonal`. Một host dựng bằng `AddAuthagonalCore` và tự đăng ký các store của mình thì đăng ký nó bằng `AddHostedService<OwedCompensationRetrier>()`; một host không đăng ký `IOwedCompensationStore` thì không thể ghi nợ gì: bộ thử lại dừng ngay, và một DELETE bù trừ thất bại hai lần chỉ được ghi log mức Error rồi bị bỏ, nên tài khoản trên ứng dụng vẫn còn và phải được xóa thủ công. Host như vậy nên đăng ký một `IOwedCompensationStore`.
 
 Một host không cấu hình ứng dụng cấp phát nào thì không có gì còn nợ và không thấy gì trong số này. `OwedCompensations` nằm trong các bảng [sao lưu](backup-restore#default-tables) mặc định.
 

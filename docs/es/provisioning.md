@@ -216,7 +216,7 @@ El reintentador de compensaciones adeudadas envía entonces el `DELETE` de nuevo
 - se ejecuta solo en el líder del clúster (un nodo independiente es siempre el líder) y lee la tabla de eliminaciones adeudadas cada cinco minutos cuando no hay nada que venza antes;
 - sigue reintentando con una aplicación que ya no está configurada, porque la eliminación sigue adeudada;
 - descarta sin enviar una eliminación adeudada cuando el usuario se ha vuelto a aprovisionar desde entonces en esa aplicación (un registro de aprovisionamiento más reciente que el adeudo), porque enviarla eliminaría la cuenta que creó la transacción posterior;
-- `AddAuthagonal` lo registra. Un host que se compone con `AddAuthagonalCore` y registra sus propios almacenes lo registra con `AddHostedService<OwedCompensationRetrier>()`; un host cuyo proveedor no registra ningún almacén de adeudos no tiene nada adeudado, y el reintentador se detiene de inmediato.
+- `AddAuthagonal` lo registra. Un host que se compone con `AddAuthagonalCore` y registra sus propios almacenes lo registra con `AddHostedService<OwedCompensationRetrier>()`; un host que no registra ningún `IOwedCompensationStore` no puede dejar nada adeudado: el reintentador se detiene de inmediato, y un DELETE compensatorio que falla dos veces solo se registra en el log como Error y se descarta, de modo que la cuenta de la app queda atrás y hay que eliminarla a mano. Un host así debería registrar un `IOwedCompensationStore`.
 
 Un host sin ninguna aplicación de aprovisionamiento configurada no tiene nada adeudado y no ve nada de esto. `OwedCompensations` está entre las tablas de la [copia de seguridad](backup-restore#default-tables) por defecto.
 

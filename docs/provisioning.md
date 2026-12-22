@@ -215,7 +215,7 @@ The owed-compensation retrier then sends the `DELETE` again until the app answer
 - runs on the cluster leader only (a standalone node is always the leader), and reads the owed table every five minutes when nothing is due sooner;
 - keeps retrying an app that is no longer configured, since the delete is still owed;
 - drops an owed delete unsent when the user has since been provisioned into that app again (a provision record newer than the debt), because sending it would delete the account the later transaction made;
-- is registered by `AddAuthagonal`. A host that composes with `AddAuthagonalCore` and registers its own stores registers it with `AddHostedService<OwedCompensationRetrier>()`; a host whose provider registers no owed store has nothing owed, and the retrier stops at once.
+- is registered by `AddAuthagonal`. A host that composes with `AddAuthagonalCore` and registers its own stores registers it with `AddHostedService<OwedCompensationRetrier>()`; a host that registers no `IOwedCompensationStore` has no way to owe one: the retrier stops at once, and a compensating DELETE that fails twice is only logged at Error and dropped, so the app account is left behind and must be removed by hand. Such a host should register an `IOwedCompensationStore`.
 
 A host with no provisioning app configured has nothing owed and sees none of this. `OwedCompensations` is in the default [backup](backup-restore#default-tables) tables.
 

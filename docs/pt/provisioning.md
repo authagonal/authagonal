@@ -216,7 +216,7 @@ O repetidor de compensações em dívida envia então o `DELETE` de novo até a 
 - é executado apenas no líder do cluster (um nó autónomo é sempre o líder) e lê a tabela das eliminações em dívida de cinco em cinco minutos quando nada vence antes;
 - continua a tentar numa aplicação que já não está configurada, porque a eliminação continua em dívida;
 - descarta sem enviar uma eliminação em dívida quando o utilizador foi entretanto aprovisionado de novo nessa aplicação (um registo de aprovisionamento mais recente do que a dívida), porque enviá-la eliminaria a conta criada pela transação posterior;
-- é registado pelo `AddAuthagonal`. Um anfitrião que se compõe com `AddAuthagonalCore` e regista os seus próprios armazenamentos regista-o com `AddHostedService<OwedCompensationRetrier>()`; um anfitrião cujo fornecedor não regista nenhum armazenamento de dívidas não tem nada em dívida, e o repetidor termina de imediato.
+- é registado pelo `AddAuthagonal`. Um anfitrião que se compõe com `AddAuthagonalCore` e regista os seus próprios armazenamentos regista-o com `AddHostedService<OwedCompensationRetrier>()`; um anfitrião que não regista nenhum `IOwedCompensationStore` não tem como dever nada: o repetidor termina de imediato, e um DELETE compensatório que falha duas vezes é apenas registado no log como Error e descartado, pelo que a conta na aplicação fica para trás e tem de ser removida à mão. Um anfitrião assim deve registar um `IOwedCompensationStore`.
 
 Um anfitrião sem nenhuma aplicação de aprovisionamento configurada não tem nada em dívida e não vê nada disto. `OwedCompensations` está entre as tabelas da [cópia de segurança](backup-restore#default-tables) predefinidas.
 

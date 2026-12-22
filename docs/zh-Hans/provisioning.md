@@ -216,7 +216,7 @@ Authorize Endpoint
 - 只在集群领导者上运行（独立节点始终是领导者），在没有更早到期的任务时每五分钟读取一次待履行表；
 - 即使应用已不再配置，也会继续重试，因为这个删除仍待履行；
 - 如果用户之后又被预配到该应用（存在比该待履行记录更新的预配记录），则丢弃这条待履行的删除而不发送，因为发送它会删掉后一个事务创建的账户；
-- 由 `AddAuthagonal` 注册。使用 `AddAuthagonalCore` 组合并注册自己存储的宿主，需用 `AddHostedService<OwedCompensationRetrier>()` 注册它；如果宿主的提供程序没有注册待履行存储，则没有任何待履行内容，重试器会立即停止。
+- 由 `AddAuthagonal` 注册。使用 `AddAuthagonalCore` 组合并注册自己存储的宿主，需用 `AddHostedService<OwedCompensationRetrier>()` 注册它；没有注册 `IOwedCompensationStore` 的宿主无法记录任何待履行删除：重试器会立即停止，而两次都失败的补偿性 DELETE 只会以 Error 级别记入日志然后被丢弃，应用中的账户会残留，必须手工删除。这样的宿主应当注册一个 `IOwedCompensationStore`。
 
 没有配置任何预配应用的宿主没有待履行内容，也不会看到这些行为。`OwedCompensations` 属于默认[备份](backup-restore#default-tables)的表。
 

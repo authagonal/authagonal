@@ -74,6 +74,11 @@
   providers, and one of the backup tool's default tables). `OwedCompensationRetrier`, registered by `AddAuthagonal`,
   sends it again with a backoff from one minute up to an hour until the app answers, and never gives up. An owed delete
   is never read as the user being provisioned into that app.
+  A host that composes with `AddAuthagonalCore` and registers no `IOwedCompensationStore` has no way to owe one: a
+  compensating DELETE that fails twice is only logged at Error and dropped, and the app account must be removed by
+  hand. Such a host should register an `IOwedCompensationStore`. A transaction clears the debt owed for a user and
+  app just before it confirms that app, and the retrier re-reads a debt before it sends, removes or reschedules it,
+  so a late retry cannot delete an account a newer transaction made.
 
 
 ### Changed

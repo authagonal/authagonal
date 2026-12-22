@@ -216,7 +216,7 @@ Le service de nouvelle tentative des compensations dues renvoie ensuite le `DELE
 - s'exécute uniquement sur le leader du cluster (un nœud autonome est toujours le leader) et lit la table des suppressions dues toutes les cinq minutes lorsque rien n'arrive à échéance plus tôt ;
 - continue de réessayer pour une application qui n'est plus configurée, puisque la suppression reste due ;
 - abandonne sans l'envoyer une suppression due lorsque l'utilisateur a, depuis, été de nouveau provisionné dans cette application (un enregistrement de provisionnement plus récent que la dette), car l'envoyer supprimerait le compte créé par la transaction suivante ;
-- est enregistré par `AddAuthagonal`. Un hôte qui compose avec `AddAuthagonalCore` et enregistre ses propres stockages l'enregistre avec `AddHostedService<OwedCompensationRetrier>()` ; pour un hôte dont le fournisseur n'enregistre aucun stockage des suppressions dues, rien n'est dû, et le service s'arrête aussitôt.
+- est enregistré par `AddAuthagonal`. Un hôte qui compose avec `AddAuthagonalCore` et enregistre ses propres stockages l'enregistre avec `AddHostedService<OwedCompensationRetrier>()` ; un hôte qui n'enregistre aucun `IOwedCompensationStore` ne peut rien devoir : le service s'arrête aussitôt, et une suppression compensatoire (DELETE) qui échoue deux fois est seulement journalisée au niveau Error puis abandonnée ; le compte de l'application reste en place et doit être supprimé à la main. Un tel hôte devrait enregistrer un `IOwedCompensationStore`.
 
 Un hôte sans application de provisionnement configurée n'a rien de dû et ne voit rien de tout cela. `OwedCompensations` figure parmi les tables de [sauvegarde](backup-restore#default-tables) par défaut.
 

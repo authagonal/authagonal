@@ -216,7 +216,7 @@ Der Wiederholungsdienst für geschuldete Kompensationen sendet das `DELETE` dann
 - läuft nur auf dem Cluster-Leader (ein einzelner Knoten ist immer der Leader) und liest die Tabelle der geschuldeten Löschungen alle fünf Minuten, wenn nichts früher fällig ist;
 - versucht es weiter bei einer App, die nicht mehr konfiguriert ist, denn das Löschen ist weiterhin geschuldet;
 - verwirft ein geschuldetes Löschen ungesendet, wenn der Benutzer inzwischen erneut in diese App provisioniert wurde (ein Provisionierungsdatensatz, der neuer ist als die Schuld), weil das Senden das Konto löschen würde, das die spätere Transaktion angelegt hat;
-- wird von `AddAuthagonal` registriert. Ein Host, der mit `AddAuthagonalCore` aufbaut und eigene Speicher registriert, registriert ihn mit `AddHostedService<OwedCompensationRetrier>()`; bei einem Host, dessen Provider keinen Speicher für geschuldete Löschungen registriert, ist nichts geschuldet, und der Wiederholungsdienst beendet sich sofort.
+- wird von `AddAuthagonal` registriert. Ein Host, der mit `AddAuthagonalCore` aufbaut und eigene Speicher registriert, registriert ihn mit `AddHostedService<OwedCompensationRetrier>()`; ein Host, der keinen `IOwedCompensationStore` registriert, kann nichts schulden: Der Wiederholungsdienst beendet sich sofort, und eine ausgleichende DELETE-Anfrage, die zweimal fehlschlägt, wird nur auf Error-Ebene protokolliert und verworfen; das App-Konto bleibt zurück und muss von Hand entfernt werden. Ein solcher Host sollte einen `IOwedCompensationStore` registrieren.
 
 Ein Host ohne konfigurierte Provisionierungs-App hat nichts geschuldet und bekommt von alledem nichts zu sehen. `OwedCompensations` gehört zu den [Backup](backup-restore#default-tables)-Tabellen der Standardkonfiguration.
 
