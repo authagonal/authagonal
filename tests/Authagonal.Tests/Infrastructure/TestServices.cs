@@ -84,6 +84,9 @@ public sealed class TestAuthHook : IAuthHook
     public List<(string UserId, string Email, string UpdatedVia)> UserUpdates { get; } = [];
     public List<(string UserId, string Email, string DeletedVia)> UserDeletions { get; } = [];
 
+    /// <summary>Whether the last update was told on a token a caller hanging up would cancel.</summary>
+    public bool UpdateCouldBeCancelled { get; private set; }
+
     /// <summary>Set to override MFA policy resolution. Null = return clientPolicy unchanged.</summary>
     public Func<string, string, MfaPolicy, string, MfaPolicy>? MfaPolicyOverride { get; set; }
 
@@ -150,6 +153,7 @@ public sealed class TestAuthHook : IAuthHook
     public Task OnUserUpdatedAsync(string userId, string email, string updatedVia, CancellationToken ct = default)
     {
         UserUpdates.Add((userId, email, updatedVia));
+        UpdateCouldBeCancelled = ct.CanBeCanceled;
         return Task.CompletedTask;
     }
 

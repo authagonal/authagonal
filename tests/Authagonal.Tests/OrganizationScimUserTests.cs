@@ -634,6 +634,42 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         await RefusedAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NotFound, "invalidValue");
     }
 
+    // The retry finds the account closed already and changes nothing on it, so the request that closed it has to
+    // tell the host, whatever became of the rest of it.
+    [Theory]
+    [InlineData("PATCH")]
+    [InlineData("DELETE")]
+    public async Task AClosedAccount_IsToldToTheHost_WhenTheMembershipWriteFails(string method)
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+        Task<HttpResponseMessage> Send() => method == "DELETE"
+            ? directory.DeleteAsync($"{Users}/{person.Id}")
+            : PatchAsync(directory, person.Id, Replace("active", false));
+        _members!.FailWrites = 1;
+
+        await Assert.ThrowsAnyAsync<Exception>(async () => (await Send()).EnsureSuccessStatusCode());
+
+        Assert.False((await AccountAsync(person.Id)).IsActive);
+        Assert.Equal(person.Id, Assert.Single(_factory.AuthHook.UserUpdates).UserId);
+        Assert.True((await Send()).IsSuccessStatusCode);
+        Assert.Single(_factory.AuthHook.UserUpdates);
+    }
+
+    [Fact]
+    public async Task ADelete_IsToldOnATokenTheCallerCannotCancel()
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+
+        await OkAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NoContent);
+
+        Assert.Single(_factory.AuthHook.UserUpdates);
+        Assert.False(_factory.AuthHook.UpdateCouldBeCancelled);
+    }
+
     // ----- what reaches the account -----
 
     [Fact]

@@ -60,7 +60,7 @@ internal sealed class OrganizationScimWrite
     /// </summary>
     internal bool? Active => Request.Active ?? (Joins ? true : null);
 
-    /// <summary>Whether an account that already existed was written.</summary>
+    /// <summary>Whether an account that already existed was written, and the change stands.</summary>
     internal bool AccountChanged { get; set; }
 
     /// <summary>
@@ -404,6 +404,8 @@ internal sealed class OrganizationScimWriter(
                 try
                 {
                     await users.UpdateAsync(account, CancellationToken.None);
+                    // As it was, so there is no change to tell anybody of.
+                    write.AccountChanged = false;
                     return;
                 }
                 catch (InvalidOperationException) when (attempt < MaxAttempts)

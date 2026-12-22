@@ -148,7 +148,7 @@ internal static class OrganizationScimUserEndpoints
                 Membership = row,
                 Makes = makes,
             };
-            await writer.SaveAsync(write, ct);
+            await TellingOfTheAccountAsync(http, write, () => writer.SaveAsync(write, ct));
             // It is done whether or not the one who asked is still there, so it is told and recorded all the same.
             ct = CancellationToken.None;
 
@@ -207,7 +207,7 @@ internal static class OrganizationScimUserEndpoints
                 Membership = row,
             };
             var writer = http.RequestServices.GetRequiredService<OrganizationScimWriter>();
-            await writer.SaveAsync(write, ct);
+            await TellingOfTheAccountAsync(http, write, () => writer.SaveAsync(write, ct));
             // It is done whether or not the one who asked is still there, so it is told and recorded all the same.
             ct = CancellationToken.None;
 
@@ -235,7 +235,10 @@ internal static class OrganizationScimUserEndpoints
                 Account = account,
                 Membership = row,
             };
-            await http.RequestServices.GetRequiredService<OrganizationScimWriter>().RemoveAsync(write, ct);
+            var writer = http.RequestServices.GetRequiredService<OrganizationScimWriter>();
+            await TellingOfTheAccountAsync(http, write, () => writer.RemoveAsync(write, ct));
+            // As for the other verbs: a caller who has hung up cannot ask again, the person being gone.
+            ct = CancellationToken.None;
 
             // The account stays, so a host mirroring accounts hears of a change to it and never of a deletion.
             if (write.AccountChanged)
@@ -249,6 +252,32 @@ internal static class OrganizationScimUserEndpoints
                 "SCIM removed user {UserId} from organization {OrganizationId}", account.Id, organization.Id);
             return ScimResults.NoContent();
         });
+
+    /// <summary>
+    /// Carries out a write and, where it fails after the account was written, tells the host of that change at once:
+    /// the request sent again finds the account as asked for, changes nothing on it and would never say.
+    /// </summary>
+    private static async Task TellingOfTheAccountAsync(HttpContext http, OrganizationScimWrite write, Func<Task> carryOut)
+    {
+        try
+        {
+            await carryOut();
+        }
+        catch when (write.AccountChanged)
+        {
+            try
+            {
+                await http.RequestServices.GetServices<IAuthHook>()
+                    .RunOnUserUpdatedAsync(write.Account.Id, write.Account.Email, "scim", CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                // The first failure is the one reported.
+                Logger(http).LogError(ex, "Could not tell the host that account {UserId} changed", write.Account.Id);
+            }
+            throw;
+        }
+    }
 
     /// <summary>
     /// The account made for somebody the directory names and nobody knows. It carries no
