@@ -140,4 +140,10 @@ public sealed class Organization
     public DateTimeOffset CreatedAt { get; set; }
 
     public DateTimeOffset? UpdatedAt { get; set; }
+
+    /// <summary>
+    /// Which sign-in methods this organisation's people may use. Null is no rule: every method the host
+    /// offers is allowed, as before the property existed, and a stored row written before it reads back null.
+    /// </summary>
+    public OrganizationSignInRules? SignInRules { get; set; }
 }

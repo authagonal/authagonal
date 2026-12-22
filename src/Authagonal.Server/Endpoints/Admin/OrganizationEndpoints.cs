@@ -35,6 +35,8 @@ public static class OrganizationEndpoints
         group.MapPost("/{id}/domains/{domain}/verify", VerifyDomain);
         group.MapDelete("/{id}/domains/{domain}", RemoveDomain);
 
+        group.MapOrganizationSignInRuleRoutes();
+
         group.MapPost("/backfill", Backfill);
 
         // What is keyed on a user sits on the admin user group, beside the user's other admin routes.
@@ -194,7 +196,7 @@ public static class OrganizationEndpoints
         HttpContext http,
         CancellationToken ct)
     {
-        var result = await operations.AddDomainAsync(id, request.Domain, AdminActor.Of(http), ct);
+        var result = await operations.AddDomainAsync(id, request.Domain, AdminActor.Of(http), ct, request.Verified ?? false);
         if (!result.Succeeded)
             return OperationResultHttp.Error(result);
 
@@ -300,6 +302,12 @@ public static class OrganizationEndpoints
         /// <summary>The email domain to claim, e.g. <c>acme.com</c>. Normalised (trimmed, lowercased,
         /// trailing dot dropped) before validation.</summary>
         public string? Domain { get; set; }
+
+        /// <summary>When true the claim is recorded as verified at once, with no DNS proof: for a host that
+        /// holds its own proof of the domain, or is carrying verified domains in from another system. A new
+        /// claim is stamped, and so is an existing unverified one. Admin scope only, like every route of this
+        /// group; a domain another organisation holds is still a 409 <c>domain_taken</c>.</summary>
+        public bool? Verified { get; set; }
     }
 
     /// <summary>Body of <c>POST /api/v1/organizations/backfill</c>; see <see cref="OrganizationOperations.BackfillAsync"/>.</summary>

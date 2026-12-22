@@ -566,6 +566,8 @@ public static class AuthagonalExtensions
         // Organisation and membership administration (the admin API's /api/v1/organizations and any host
         // surface doing the same job). Scoped for the same reason; TryAdd so a host may substitute it.
         services.TryAddScoped<OrganizationOperations>();
+        // Reading, setting and clearing an organisation's sign-in rules, the same way.
+        services.TryAddScoped<OrganizationSignInRulesOperations>();
         // Inviting someone by email and resending the invite, the same way: scoped, TryAdd so a host may
         // substitute it. The link the email carries is built by IInviteLinkBuilder, whose default is the
         // issuer's own /accept-invite page; a host serving the accept page elsewhere registers its own.

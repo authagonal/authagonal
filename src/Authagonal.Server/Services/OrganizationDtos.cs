@@ -42,6 +42,10 @@ public sealed class OrganizationDto
     /// through the domain operations, never through an organisation update.</summary>
     public List<OrganizationDomainDto> Domains { get; set; } = [];
 
+    /// <summary>See <see cref="Organization.SignInRules"/>. Read-only through this DTO: the rule changes only
+    /// through the sign-in-rules operations, never through an organisation update. Null when there is none.</summary>
+    public OrganizationSignInRules? SignInRules { get; set; }
+
     /// <summary>The DTO for <paramref name="org"/>.</summary>
     public static OrganizationDto From(Organization org) => new()
     {
@@ -56,6 +60,7 @@ public sealed class OrganizationDto
         CreatedAt = org.CreatedAt,
         UpdatedAt = org.UpdatedAt,
         Domains = org.Domains.Select(OrganizationDomainDto.From).ToList(),
+        SignInRules = org.SignInRules,
     };
 }
 

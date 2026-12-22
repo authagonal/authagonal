@@ -29,4 +29,5 @@ namespace Authagonal.AwsProvider;
 [JsonSerializable(typeof(OrganizationMembership))]
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(OrganizationSignInRules))]
 internal partial class AwsJsonContext : JsonSerializerContext;

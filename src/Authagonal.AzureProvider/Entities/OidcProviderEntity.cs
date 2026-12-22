@@ -26,6 +26,9 @@ public sealed class OidcProviderEntity : ITableEntity
     /// </summary>
     public string? OrganizationId { get; set; }
     public required string AllowedDomainsJson { get; set; }
+    /// <summary><see cref="OidcProviderConfig.RegistrationDomains"/> as JSON. Null when there are none, and absent on every
+    /// row written before the property existed; both read back as an empty list.</summary>
+    public string? RegistrationDomainsJson { get; set; }
     public string? IconUrl { get; set; }
     public bool DisableJitProvisioning { get; set; }
     public bool UseUpstreamSubjectAsUserId { get; set; }
@@ -57,6 +60,9 @@ public sealed class OidcProviderEntity : ITableEntity
         RedirectUrl = config.RedirectUrl,
         OrganizationId = config.OrganizationId,
         AllowedDomainsJson = JsonSerializer.Serialize(config.AllowedDomains, AzureJsonContext.Default.ListString),
+        RegistrationDomainsJson = config.RegistrationDomains.Count > 0
+            ? JsonSerializer.Serialize(config.RegistrationDomains, AzureJsonContext.Default.ListString)
+            : null,
         IconUrl = config.IconUrl,
         DisableJitProvisioning = config.DisableJitProvisioning,
         UseUpstreamSubjectAsUserId = config.UseUpstreamSubjectAsUserId,
@@ -95,6 +101,9 @@ public sealed class OidcProviderEntity : ITableEntity
         RedirectUrl = RedirectUrl,
         OrganizationId = OrganizationId,
         AllowedDomains = JsonSerializer.Deserialize(AllowedDomainsJson, AzureJsonContext.Default.ListString) ?? [],
+        RegistrationDomains = string.IsNullOrEmpty(RegistrationDomainsJson)
+            ? []
+            : JsonSerializer.Deserialize(RegistrationDomainsJson, AzureJsonContext.Default.ListString) ?? [],
         IconUrl = IconUrl,
         DisableJitProvisioning = DisableJitProvisioning,
         UseUpstreamSubjectAsUserId = UseUpstreamSubjectAsUserId,

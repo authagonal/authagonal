@@ -353,10 +353,12 @@ public sealed partial class OrganizationOperations(
     /// <summary>
     /// Claims <paramref name="domain"/> for an organisation, unverified, minting the token its proof
     /// record must carry. One domain belongs to at most one organisation, verified or not: otherwise a
-    /// user's email could qualify them for two organisations at once.
+    /// user's email could qualify them for two organisations at once. With <paramref name="verified"/> the
+    /// claim is recorded as verified with no DNS proof, on a new claim and on an existing unverified one; a
+    /// domain another organisation holds is still refused.
     /// </summary>
     public async Task<OperationResult<OrganizationDomainDto>> AddDomainAsync(
-        string organizationId, string? domain, string actor, CancellationToken ct)
+        string organizationId, string? domain, string actor, CancellationToken ct, bool verified = false)
     {
         var org = await orgStore.GetAsync(organizationId, ct);
         if (org is null)
@@ -366,13 +368,31 @@ public sealed partial class OrganizationOperations(
             return OperationResult<OrganizationDomainDto>.Invalid("domain_invalid",
                 "Enter a bare domain such as acme.com: no scheme, path, port, wildcard or @.");
 
-        if (org.Domains.Any(d => d.Domain == normalized))
+        var existing = org.Domains.FirstOrDefault(d => d.Domain == normalized);
+        if (existing is not null && !verified)
             return OperationResult<OrganizationDomainDto>.Conflict("domain_exists",
                 $"{normalized} is already on this organization.");
 
         if (await FindOtherHolderAsync(org.Id, normalized, ct) is { } holder)
             return OperationResult<OrganizationDomainDto>.Conflict("domain_taken",
                 $"{normalized} is already claimed by the organization '{holder.Slug}'. Remove it there first.");
+
+        // verified: the caller says the domain is proven, so the claim is stamped now with no DNS check
+        // (the admin route's `"verified": true`). An existing claim already carrying a stamp is left as it is.
+        if (existing is not null)
+        {
+            if (existing.VerifiedAt is null)
+            {
+                existing.VerifiedAt = DateTimeOffset.UtcNow;
+                org.UpdatedAt = DateTimeOffset.UtcNow;
+                await orgStore.UpsertAsync(org, ct);
+
+                await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id,
+                    $"domain={normalized} verified=true proof=none", OrganizationId: org.Id), ct);
+            }
+
+            return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(existing));
+        }
 
         var claim = new OrganizationDomain
         {
@@ -381,12 +401,14 @@ public sealed partial class OrganizationOperations(
             // record tells nobody another's.
             VerificationToken = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)),
             CreatedAt = DateTimeOffset.UtcNow,
+            VerifiedAt = verified ? DateTimeOffset.UtcNow : null,
         };
         org.Domains.Add(claim);
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
 
-        await audit.LogAsync(new AuditEntry(actor, "organization.domain_added", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_added", "organization", org.Id,
+            verified ? $"domain={normalized} verified=true proof=none" : $"domain={normalized}", OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
     }

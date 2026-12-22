@@ -118,6 +118,7 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(OrganizationDomainDto))]
 [JsonSerializable(typeof(BackfillResultDto))]
 [JsonSerializable(typeof(OperationErrorResponse))]
+[JsonSerializable(typeof(OrganizationSignInRules))]
 [JsonSerializable(typeof(InvitedUser))]
 [JsonSerializable(typeof(SentResult))]
 // Email
