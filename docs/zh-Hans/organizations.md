@@ -196,12 +196,12 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 ### 会话会被再次检查 {#a-session-is-checked-again}
 
-会话会记住它是如何登录的:它的 cookie 带有一个 `sign_in_method` 声明(`password`、`passkey`、连接 id 或 `admin`),这个声明绝不会进入任何令牌。完成登录的 MFA 步骤会保留它所完成的方式,因此用 TOTP 完成的密码登录仍是 `password`。早于该声明的 cookie,如果有 `upstream_connection_id`,就按该连接计,否则按 `password` 计。
+会话会记住它是如何登录的:它的 cookie 带有一个 `sign_in_method` 声明(`password`、`passkey`、连接 id,或者管理员签发的令牌上的 `urn:authagonal:admin-token`;连接不能以 `password`、`passkey` 或 `admin` 作为 id 预置),这个声明绝不会进入任何令牌。完成登录的 MFA 步骤会保留它所完成的方式,因此用 TOTP 完成的密码登录仍是 `password`。早于该声明的 cookie,如果有 `upstream_connection_id`,就按该连接计,否则按 `password` 计。
 
 - **在 `/connect/authorize` 处**,如果 cookie 会话的方式已不再被规则允许,或其联合的 `tid` 或 `hd` 不再通过固定值,该会话会被登出并视为未登录:`prompt=none` 时为 `login_required`,否则进入登录应用,请求未给出时以用户的地址作为 `login_hint`。方式仍然通过的会话不受影响。从 `Authagonal.Protocol` 提供 authorize 的主机,会从 `UserStoreOidcSubjectResolver.ResolveAsync` 得到同样的响应,它以 `OidcRejection.LoginRequired` 拒绝。
 - **在刷新时**,`ResolveRefreshAsync` 以 `OidcRejection.AccessDenied` 拒绝;这会拒绝该次刷新(`400 invalid_grant`)但不撤销授权,因此规则重新通过时会话就回来了。方式以 `OidcSubject.SignInMethod` 随授权携带,固定值所读取的联合 `tid` 和 `hd` 则以 `OidcSubject.SignInTenantId` 和 `OidcSubject.SignInHostedDomain` 与之并行携带,它们都绝不会进入令牌。设备授权沿用批准它的会话的这些值。
 - **在设备批准时**(`POST /api/auth/device/approve`),批准的 cookie 会话会像在 `/connect/authorize` 处一样被检查:方式或固定值不再通过的会话会被登出,并以 `401 not_authenticated` 应答,如同没有会话的调用方,设备代码保持未批准。
-- **管理员签发的令牌**(`POST /api/v1/token`)被标记为 `admin` 并获得豁免:没有人登录,因此没有什么可检查的。
+- **管理员签发的令牌**(`POST /api/v1/token`)被标记为 `urn:authagonal:admin-token` 并获得豁免:没有人登录,因此没有什么可检查的。
 
 代码兑换不会被再次检查,因为代码是由刚刚检查过的 authorize 签发的。
 

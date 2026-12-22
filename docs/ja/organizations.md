@@ -196,12 +196,12 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 
 ### セッションの再確認 {#a-session-is-checked-again}
 
-セッションは自分がどうサインインしたかを覚えています。そのクッキーには `sign_in_method` クレーム(`password`、`passkey`、接続 ID、または `admin`)があり、これがトークンに入ることはありません。サインインを完了させる MFA の手順は、完了させる方法をそのまま保ちます。TOTP で完了したパスワードのサインインは `password` のままです。クレームより前のクッキーは、`upstream_connection_id` があればその接続として、なければ `password` として扱われます。
+セッションは自分がどうサインインしたかを覚えています。そのクッキーには `sign_in_method` クレーム(`password`、`passkey`、接続 ID、または管理者が発行したトークンでは `urn:authagonal:admin-token`。接続を `password`、`passkey`、`admin` という ID で初期投入することはできません)があり、これがトークンに入ることはありません。サインインを完了させる MFA の手順は、完了させる方法をそのまま保ちます。TOTP で完了したパスワードのサインインは `password` のままです。クレームより前のクッキーは、`upstream_connection_id` があればその接続として、なければ `password` として扱われます。
 
 - **`/connect/authorize` では**、クッキーのセッションの方法がルールで許可されなくなった場合、あるいはフェデレーションされた `tid` や `hd` がピンを通らなくなった場合、セッションはサインアウトされ、サインインしていないものとして扱われます。`prompt=none` なら `login_required`、そうでなければサインインアプリで、リクエストに指定がなければユーザーのアドレスを `login_hint` にします。方法が今も通るセッションには触れません。`Authagonal.Protocol` から authorize を提供するホストは、`UserStoreOidcSubjectResolver.ResolveAsync` から同じ応答を得ます。これは `OidcRejection.LoginRequired` で拒否します。
 - **リフレッシュでは**、`ResolveRefreshAsync` が `OidcRejection.AccessDenied` で拒否します。これはそのリフレッシュを拒否し(`400 invalid_grant`)、グラントは取り消さないので、ルールが再び通るようになればセッションは戻ります。方法は `OidcSubject.SignInMethod` としてグラントに載り、ピンが読むフェデレーションされた `tid` と `hd` も、`OidcSubject.SignInTenantId` と `OidcSubject.SignInHostedDomain` としてそのそばに載ります。いずれもトークンに入ることはありません。デバイスグラントは承認したセッションのものを引き継ぎます。
 - **デバイスの承認では**(`POST /api/auth/device/approve`)、承認するクッキーのセッションが `/connect/authorize` と同じように確認されます。方法またはピンが通らなくなったセッションはサインアウトされ、セッションのない呼び出し元と同じく `401 not_authenticated` で応答され、デバイスコードは未承認のままです。
-- **管理者が発行したトークン**(`POST /api/v1/token`)は `admin` と記され、対象外です。サインインした人がいないので、確認するものがありません。
+- **管理者が発行したトークン**(`POST /api/v1/token`)は `urn:authagonal:admin-token` と記され、対象外です。サインインした人がいないので、確認するものがありません。
 
 コード交換は再確認されません。コードは、直前に確認した authorize が発行するからです。
 
