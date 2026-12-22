@@ -147,12 +147,14 @@ public sealed class DynamoOrganizationStore(
 
         var slugPk = partitioner.PK(SlugPartition);
         var deleted = Read(old);
-        await ScimTenantClaims.ReleaseAllAsync(_claims, deleted, GetAsync, ct).ConfigureAwait(false);
-
         var slug = deleted.Slug;
         await slugs.DeleteAsync(slugPk, slug, ct).ConfigureAwait(false);
         if (tombstones is not null)
             await tombstones.WriteAsync("OrganizationSlugs", slugPk, slug, ct).ConfigureAwait(false);
+
+        // Last: the organisation is gone, so this is not run again, and a claim left behind is ignored by the lookup
+        // where a slug left behind is taken for good.
+        await ScimTenantClaims.ReleaseAllAsync(_claims, deleted, GetAsync, ct).ConfigureAwait(false);
     }
 
     private static Dictionary<string, AttributeValue> OrgItem(string orgPk, Organization organization)

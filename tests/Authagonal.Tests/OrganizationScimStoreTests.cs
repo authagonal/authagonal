@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.Json;
 using Amazon.DynamoDBv2;
+using Amazon.DynamoDBv2.Model;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
 using Authagonal.AzureProvider.Entities;
@@ -101,6 +102,25 @@ internal static class ScimStoreScenarios
         Assert.Null(await HolderAsync(store, "Tenant-2"));
         await store.UpsertAsync(Org("d", ("entra", "Tenant-2")));
         Assert.Equal("d", await HolderAsync(store, "Tenant-2"));
+    }
+
+    /// <summary>
+    /// A deletion that fails while the tenants are released cannot be sent again, the organisation being gone, so
+    /// its slug has to be free by then.
+    /// </summary>
+    public static async Task ASlugOutlivesNoFailedRelease(IOrganizationStore store, Func<Task> failRelease)
+    {
+        await store.UpsertAsync(Org("a", ("entra", "Tenant-1")));
+        await failRelease();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => store.DeleteAsync("a"));
+        Assert.Null(await store.GetAsync("a"));
+
+        var next = Org("b", ("entra", "Tenant-1"));
+        next.Slug = "a";
+        await store.UpsertAsync(next);
+        Assert.Equal("b", (await store.GetBySlugAsync("a"))!.Id);
+        Assert.Equal("b", await HolderAsync(store, "Tenant-1"));
     }
 
     /// <summary>A tenant id is the identity provider's text, so any of it has to make a usable row key.</summary>
@@ -511,6 +531,8 @@ public abstract class OrganizationScimSqlStoreTestsBase
         return new SqlTable(source, name);
     }
 
+    protected static Task<SqlOrganizationStore> StoreOfAsync(SqlDataSource s) => StoreAsync(s);
+
     private static async Task<SqlOrganizationStore> StoreAsync(SqlDataSource s) =>
         new(await T(s, "Organizations"), await T(s, "OrganizationSlugs"), EnvPartitioner.Live, null);
 
@@ -613,6 +635,22 @@ public sealed class OrganizationScimSqlStoreTests : OrganizationScimSqlStoreTest
     }
 
     [Fact]
+    public async Task ADeletionThatFailsReleasingTenants_LeavesTheSlugFree()
+    {
+        await using var s = CreateSource();
+        var store = await StoreOfAsync(s);
+        await ScimStoreScenarios.ASlugOutlivesNoFailedRelease(store, async () =>
+        {
+            await using var connection = await s.OpenAsync(CancellationToken.None);
+            await using var command = connection.CreateCommand();
+            command.CommandText =
+                $"CREATE TRIGGER fail_release BEFORE DELETE ON {s.Dialect.TableRef("OrganizationSlugs")} " +
+                "WHEN OLD.pk LIKE '%orgscim' BEGIN SELECT RAISE(ABORT, 'the store is down'); END;";
+            await command.ExecuteNonQueryAsync();
+        });
+    }
+
+    [Fact]
     public void ADocumentFromBeforeTheFields_ReadsAsUnsetAndUnscoped()
     {
         var org = JsonSerializer.Deserialize(
@@ -704,15 +742,36 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
         });
     }
 
+    [Fact]
+    public async Task ADeletionThatFailsReleasingTenants_LeavesTheSlugFree()
+    {
+        var p = Prefix();
+        await T($"{p}Orgs");
+        await T($"{p}OrgSlugs");
+        var db = DispatchProxy.Create<IAmazonDynamoDB, FailingDynamo>();
+        ((FailingDynamo)(object)db).Inner = _db;
+        var store = new DynamoOrganizationStore(
+            new DynamoTable(db, $"{p}Orgs"), new DynamoTable(db, $"{p}OrgSlugs"), EnvPartitioner.Live, null);
+
+        await ScimStoreScenarios.ASlugOutlivesNoFailedRelease(store, () =>
+        {
+            ((FailingDynamo)(object)db).FailReleases = 1;
+            return Task.CompletedTask;
+        });
+    }
+
     public class FailingDynamo : DispatchProxy
     {
         internal IAmazonDynamoDB Inner { get; set; } = null!;
         internal SecondWrite? Writes { get; set; }
+        internal int FailReleases { get; set; }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             if (method!.Name == nameof(IAmazonDynamoDB.PutItemAsync))
                 Writes?.Count();
+            if (args![0] is DeleteItemRequest delete && delete.Key["pk"].S.EndsWith("orgscim") && FailReleases-- > 0)
+                throw new IOException("the store is down");
             return method.Invoke(Inner, args);
         }
     }
