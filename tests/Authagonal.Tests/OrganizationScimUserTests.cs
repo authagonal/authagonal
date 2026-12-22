@@ -1065,6 +1065,29 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         Assert.False((await RowAsync(id))!.Scim!.CreatedAccount);
     }
 
+    [Fact]
+    public async Task AJoinThatFails_AndCannotBeUndone_IsAskedForAgainByTheSamePost()
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Labs);
+        var body = new { userName = "ada@acme.test", active = true };
+        // The membership lands and its answer is lost, and putting it back fails too.
+        _members!.LoseNextWrite = true;
+        _members.FailDeletes = 1;
+
+        await RefusedAsync(directory.PostAsJsonAsync(Users, body), HttpStatusCode.ServiceUnavailable, null);
+        // Nobody was let in.
+        Assert.NotEqual(MembershipStatus.Active, (await RowAsync(person.Id))?.Status);
+        _factory.Provisioning.Provisioned.Clear();
+
+        var joined = await OkAsync(directory.PostAsJsonAsync(Users, body), HttpStatusCode.Created);
+
+        Assert.Equal(person.Id, joined.GetProperty("id").GetString());
+        Assert.Equal([person.Id], _factory.Provisioning.Provisioned);
+        var row = (await RowAsync(person.Id))!;
+        Assert.Equal((MembershipStatus.Active, false), (row.Status, row.Scim!.CreatedAccount));
+    }
+
     // ----- what is shown elsewhere -----
 
     [Fact]
@@ -1108,13 +1131,28 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
     {
         public int FailWrites { get; set; }
 
+        public int FailDeletes { get; set; }
+
+        /// <summary>The next write is made, and then fails.</summary>
+        public bool LoseNextWrite { get; set; }
+
         private IOrganizationMembershipStore Writable => FailWrites-- > 0 ? throw new IOException("the store is down") : inner;
 
         public Task<OrganizationMembership?> GetAsync(string organizationId, string userId, CancellationToken ct = default) => inner.GetAsync(organizationId, userId, ct);
         public Task<IReadOnlyList<OrganizationMembership>> ListByUserAsync(string userId, CancellationToken ct = default) => inner.ListByUserAsync(userId, ct);
         public Task<IReadOnlyList<OrganizationMembership>> ListByOrganizationAsync(string organizationId, CancellationToken ct = default) => inner.ListByOrganizationAsync(organizationId, ct);
-        public Task UpsertAsync(OrganizationMembership membership, CancellationToken ct = default) => Writable.UpsertAsync(membership, ct);
-        public Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default) => Writable.DeleteAsync(organizationId, userId, ct);
+        public async Task UpsertAsync(OrganizationMembership membership, CancellationToken ct = default)
+        {
+            await Writable.UpsertAsync(membership, ct);
+            if (LoseNextWrite)
+            {
+                LoseNextWrite = false;
+                throw new IOException("the answer was lost");
+            }
+        }
+
+        public Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default) =>
+            FailDeletes-- > 0 ? throw new IOException("the store is down") : Writable.DeleteAsync(organizationId, userId, ct);
     }
 }
 

@@ -409,7 +409,7 @@ internal sealed class OrganizationScimWriter(
             if (before is not null)
                 await memberships.UpsertAsync(before, CancellationToken.None);
             else if (write.MadeMembership)
-                await memberships.DeleteAsync(write.Organization.Id, write.Account.Id, CancellationToken.None);
+                await RemoveMadeMembershipAsync(write.Organization.Id, write.Account.Id);
         }
         catch (Exception ex)
         {
