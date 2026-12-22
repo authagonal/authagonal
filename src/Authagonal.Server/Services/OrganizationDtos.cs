@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Authagonal.Core.Models;
 
 namespace Authagonal.Server.Services;
@@ -46,6 +47,11 @@ public sealed class OrganizationDto
     /// through the sign-in-rules operations, never through an organisation update. Null when there is none.</summary>
     public OrganizationSignInRules? SignInRules { get; set; }
 
+    /// <summary>See <see cref="Organization.Scim"/>. Read-only through this DTO: the settings change only through
+    /// the SCIM settings operations, never through an organisation update. Left out when there are none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OrganizationScimSettings? Scim { get; set; }
+
     /// <summary>The DTO for <paramref name="org"/>.</summary>
     public static OrganizationDto From(Organization org) => new()
     {
@@ -61,6 +67,7 @@ public sealed class OrganizationDto
         UpdatedAt = org.UpdatedAt,
         Domains = org.Domains.Select(OrganizationDomainDto.From).ToList(),
         SignInRules = org.SignInRules,
+        Scim = org.Scim,
     };
 }
 

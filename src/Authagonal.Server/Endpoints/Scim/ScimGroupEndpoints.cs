@@ -30,11 +30,11 @@ public static class ScimGroupEndpoints
     private static string GetBaseUrl(Authagonal.Core.Services.ITenantContext tenantContext) =>
         tenantContext.Issuer;
 
-    // SCIM groups are owned by the SCIM client that created them (stored in OrganizationId).
-    // Every read/write must verify the caller owns the group, otherwise one SCIM client could
-    // read, modify the membership of, or delete another client's groups.
+    // SCIM groups are owned by the key that created them (stored in OrganizationId): the SCIM client, or
+    // organization:{orgId} for a credential confined to an organisation. Every read/write must verify the
+    // caller owns the group, otherwise one caller could read, modify the membership of, or delete another's.
     private static string? CallerClientId(HttpContext httpContext) =>
-        httpContext.User.FindFirst("client_id")?.Value;
+        ScimClaims.OwnerKey(httpContext.User);
 
     private static bool OwnedByCaller(ScimGroup group, HttpContext httpContext) =>
         !string.IsNullOrEmpty(group.OrganizationId) &&

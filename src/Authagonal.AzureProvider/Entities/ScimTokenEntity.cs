@@ -33,6 +33,10 @@ public sealed class ScimTokenEntity : ITableEntity
     /// reads back as "untagged" — the previous behaviour.</summary>
     public string? OrganizationId { get; set; }
 
+    /// <summary><see cref="ScimToken.OrganizationScoped"/>. Null unless the token is scoped, so null on every
+    /// row written before this column too.</summary>
+    public bool? OrganizationScoped { get; set; }
+
     private static string? Pack(List<string> domains) =>
         domains.Count == 0 ? null : string.Join(' ', domains);
 
@@ -55,6 +59,7 @@ public sealed class ScimTokenEntity : ITableEntity
         IsRevoked = token.IsRevoked,
         AllowedEmailDomains = Pack(token.AllowedEmailDomains),
         OrganizationId = token.OrganizationId,
+        OrganizationScoped = token.OrganizationScoped ? true : null,
     };
 
     /// <summary>Reverse index: PK=clientId, RK="scimtoken|{tokenId}" — list by client.</summary>
@@ -71,6 +76,7 @@ public sealed class ScimTokenEntity : ITableEntity
         IsRevoked = token.IsRevoked,
         AllowedEmailDomains = Pack(token.AllowedEmailDomains),
         OrganizationId = token.OrganizationId,
+        OrganizationScoped = token.OrganizationScoped ? true : null,
     };
 
     public ScimToken ToModel() => new()
@@ -84,5 +90,6 @@ public sealed class ScimTokenEntity : ITableEntity
         IsRevoked = IsRevoked,
         AllowedEmailDomains = Unpack(AllowedEmailDomains),
         OrganizationId = OrganizationId,
+        OrganizationScoped = OrganizationScoped ?? false,
     };
 }

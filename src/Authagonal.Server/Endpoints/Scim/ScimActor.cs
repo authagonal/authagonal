@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Authagonal.Server.Services;
 
 namespace Authagonal.Server.Endpoints.Scim;
 
@@ -21,6 +22,11 @@ internal static class ScimActor
     {
         var clientId = http.User.FindFirstValue("client_id");
         var tokenId = http.User.FindFirstValue("token_id");
+
+        // An identity provider's own token has neither: the organisation it was accepted for is who wrote.
+        if (string.IsNullOrEmpty(clientId) && string.IsNullOrEmpty(tokenId)
+            && ScimClaims.ScopedOrganizationId(http.User) is { } organizationId)
+            return $"scim:organization:{organizationId}";
 
         return (clientId, tokenId) switch
         {

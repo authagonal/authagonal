@@ -80,6 +80,14 @@ public static class ScimTokenEndpoints
                 ErrorDescription = $"organizationId must be {MaxOrganizationIdLength} characters or fewer.",
             }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
+        var organizationScoped = request.OrganizationScoped == true;
+        if (organizationScoped && organizationId is null)
+            return TypedResults.Json(new ErrorInfoResponse
+            {
+                Error = "invalid_request",
+                ErrorDescription = "organizationScoped needs an organizationId to confine the token to.",
+            }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
+
         // Must name a real organisation: the library turns a resolvable binding into an Active membership for
         // every user this credential provisions, and an unresolvable one into a bare org_id tag that no
         // organisation lists, so a typo here silently produced members of nothing. The same refusal, in the
@@ -106,6 +114,7 @@ public static class ScimTokenEndpoints
                 : null,
             AllowedEmailDomains = allowedDomains,
             OrganizationId = organizationId,
+            OrganizationScoped = organizationScoped,
         };
 
         await scimTokenStore.StoreAsync(token, ct);
@@ -163,6 +172,7 @@ public static class ScimTokenEndpoints
             CreatedAt = t.CreatedAt,
             ExpiresAt = t.ExpiresAt ?? default,
             IsRevoked = t.IsRevoked,
+            OrganizationScoped = t.OrganizationScoped,
         });
 
         return TypedResults.Json(new ScimTokenListResponse { Tokens = result }, AuthagonalJsonContext.Default.ScimTokenListResponse);
@@ -207,6 +217,12 @@ public sealed class GenerateScimTokenRequest
     /// Surfaces on their tokens as the <c>org_id</c> claim.
     /// </summary>
     public string? OrganizationId { get; set; }
+
+    /// <summary>
+    /// Confines the token to <see cref="OrganizationId"/>, which it then requires: the token reads and writes
+    /// that organisation's users and groups only. Omit to keep the token owning by client.
+    /// </summary>
+    public bool? OrganizationScoped { get; set; }
 
     /// <summary>
     /// Email domains this credential may provision into. Omit or leave empty for unrestricted.

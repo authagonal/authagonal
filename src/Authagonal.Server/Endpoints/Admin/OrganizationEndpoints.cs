@@ -36,6 +36,7 @@ public static class OrganizationEndpoints
         group.MapDelete("/{id}/domains/{domain}", RemoveDomain);
 
         group.MapOrganizationSignInRuleRoutes();
+        group.MapOrganizationScimRoutes();
 
         group.MapPost("/backfill", Backfill);
 

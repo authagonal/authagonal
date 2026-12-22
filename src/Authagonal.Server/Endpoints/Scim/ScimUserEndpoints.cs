@@ -29,8 +29,9 @@ public static class ScimUserEndpoints
         return app;
     }
 
+    // The key this caller owns records under: the client, or the organisation a scoped credential is confined to.
     private static string GetClientId(HttpContext ctx) =>
-        ctx.User.FindFirst("client_id")?.Value ?? "";
+        ScimClaims.OwnerKey(ctx.User) ?? "";
 
     /// <summary>
     /// Whether this provisioning client may see the record at all: it must own it, and it must not
@@ -246,8 +247,11 @@ public static class ScimUserEndpoints
     private static IResult? EmailDomainRefusal(
         HttpContext httpContext, string email, string clientId, IConfiguration configuration, ILogger logger)
     {
-        var fromConfig = configuration
-            .GetSection($"Scim:Clients:{clientId}:AllowedEmailDomains").Get<string[]>() ?? [];
+        // The operator's bound is per client, so it follows the token's own client, which an organisation-scoped
+        // token still has although it does not own by it. An external issuer's token has none.
+        var fromConfig = httpContext.User.FindFirst("client_id")?.Value is { Length: > 0 } tokenClient
+            ? configuration.GetSection($"Scim:Clients:{tokenClient}:AllowedEmailDomains").Get<string[]>() ?? []
+            : [];
 
         var fromToken = httpContext.User
             .FindAll(Authagonal.Server.Services.ScimClaims.AllowedEmailDomain)

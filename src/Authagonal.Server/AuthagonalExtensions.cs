@@ -381,6 +381,14 @@ public static class AuthagonalExtensions
                 "the cost is recorded in the stored hash.")
             .ValidateOnStart();
         services.Configure<CacheOptions>(configuration.GetSection("Cache"));
+        // External SCIM issuers. Refused at startup when half-written, and an unknown key is refused too: a
+        // misspelled RequiredClaims would otherwise accept tokens the operator meant to keep out.
+        services.AddOptions<ScimOptions>()
+            .Configure(o => configuration.GetSection("Scim:ExternalIssuers")
+                .Bind(o.ExternalIssuers, binder => binder.ErrorOnUnknownConfiguration = true))
+            .ValidateOnStart();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ScimOptions>, ScimOptionsValidator>());
+        services.TryAddSingleton<ScimExternalTokenValidator>();
         services.Configure<BackgroundServiceOptions>(configuration.GetSection("BackgroundServices"));
         // Cloudflare Turnstile — opt-in: verification on /login and /register is enforced
         // only when Turnstile:SecretKey is configured; otherwise the flow is unchanged.
@@ -570,6 +578,8 @@ public static class AuthagonalExtensions
         services.TryAddScoped<OrganizationOperations>();
         // Reading, setting and clearing an organisation's sign-in rules, the same way.
         services.TryAddScoped<OrganizationSignInRulesOperations>();
+        // Reading, setting and clearing an organisation's SCIM settings, the same way.
+        services.TryAddScoped<OrganizationScimOperations>();
         // Finding the rule that holds an email and judging a sign-in against it: every way in asks it, and the
         // anonymous /api/auth/sign-in-methods lookup answers from it. Scoped for the stores; it reads the
         // organisations through a per-process, per-tenant snapshot, a singleton the organisation operations
@@ -993,7 +1003,10 @@ public static class AuthagonalExtensions
             {
                 policy.AuthenticationSchemes.Add("ScimBearer");
                 policy.RequireAuthenticatedUser();
-                policy.RequireClaim("client_id");
+                // A library token names its client; an external issuer's token names only its organisation.
+                policy.RequireAssertion(context =>
+                    context.User.HasClaim(c => c.Type == "client_id")
+                    || ScimClaims.ScopedOrganizationId(context.User) is not null);
             });
         });
 

@@ -37,6 +37,12 @@ public sealed class OrganizationEntity : ITableEntity
     /// </summary>
     public string? SignInRulesJson { get; set; }
 
+    /// <summary>
+    /// <see cref="Organization.Scim"/> as JSON. Null when the organisation has no SCIM settings, and absent
+    /// on every row written before the property existed; both read back as none.
+    /// </summary>
+    public string? ScimJson { get; set; }
+
     /// <summary>Full document: PK="org" (env-prefixed by the store), RK=Id.</summary>
     public static OrganizationEntity FromModel(Organization org) => new()
     {
@@ -59,6 +65,9 @@ public sealed class OrganizationEntity : ITableEntity
         SignInRulesJson = org.SignInRules is null
             ? null
             : JsonSerializer.Serialize(org.SignInRules, AzureJsonContext.Default.OrganizationSignInRules),
+        ScimJson = org.Scim is null
+            ? null
+            : JsonSerializer.Serialize(org.Scim, AzureJsonContext.Default.OrganizationScimSettings),
     };
 
     public Organization ToModel() => new()
@@ -81,6 +90,9 @@ public sealed class OrganizationEntity : ITableEntity
         SignInRules = string.IsNullOrEmpty(SignInRulesJson)
             ? null
             : JsonSerializer.Deserialize(SignInRulesJson, AzureJsonContext.Default.OrganizationSignInRules),
+        Scim = string.IsNullOrEmpty(ScimJson)
+            ? null
+            : JsonSerializer.Deserialize(ScimJson, AzureJsonContext.Default.OrganizationScimSettings),
     };
 
     /// <summary>Slug index entity: PK="orgslug" (env-prefixed by the store), RK=Slug.</summary>
@@ -107,4 +119,21 @@ public sealed class OrganizationSlugEntity : ITableEntity
     public const string SlugsPartition = "orgslug";
 
     public required string OrganizationId { get; set; }
+}
+
+/// <summary>
+/// One claimed external SCIM tenant, kept in the slug table under a partition of its own so that an
+/// existing deployment needs no new table. See <see cref="Authagonal.Core.Stores.ScimTenantClaims"/>.
+/// </summary>
+public sealed class OrganizationScimTenantEntity : ITableEntity
+{
+    public required string PartitionKey { get; set; }
+    public required string RowKey { get; set; }
+    public DateTimeOffset? Timestamp { get; set; }
+    public ETag ETag { get; set; }
+
+    public const string ScimTenantsPartition = "orgscim";
+
+    public required string OrganizationId { get; set; }
+    public DateTimeOffset? PendingUntil { get; set; }
 }

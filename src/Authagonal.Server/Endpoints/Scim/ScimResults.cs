@@ -53,7 +53,7 @@ public static class ScimResults
         }
     }
 
-    public static IResult Error(int status, string scimType, string detail)
+    public static IResult Error(int status, string? scimType, string detail)
     {
         var error = new ScimError
         {

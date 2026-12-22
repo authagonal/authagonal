@@ -643,6 +643,7 @@ public sealed class ScimTokenInfo
     [JsonPropertyName("createdAt")] public DateTimeOffset CreatedAt { get; set; }
     [JsonPropertyName("expiresAt")] public DateTimeOffset ExpiresAt { get; set; }
     [JsonPropertyName("isRevoked")] public bool IsRevoked { get; set; }
+    [JsonPropertyName("organizationScoped")] public bool OrganizationScoped { get; set; }
 }
 
 public sealed class ScimTokenListResponse

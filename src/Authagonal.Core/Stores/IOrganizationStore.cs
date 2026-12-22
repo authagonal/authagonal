@@ -53,6 +53,25 @@ public interface IOrganizationStore
     }
 
     /// <summary>
+    /// The organisation whose <see cref="Organization.Scim"/> settings name this external tenant of this
+    /// configured SCIM issuer, or null. Both are compared ignoring case: the tenant id arrives in a
+    /// token's claim, in whatever case the identity provider writes it.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation scans <see cref="ListAsync"/>, so it is correct for every store but
+    /// reads every row, and it does not by itself stop two organisations naming one tenant: it answers
+    /// only when exactly one does. Providers override it with a point read over an index their
+    /// <see cref="UpsertAsync"/> keeps, and refuse the second claim with
+    /// <see cref="ScimTenantTakenException"/>.
+    /// </remarks>
+    async Task<Organization?> FindByScimTenantAsync(string issuer, string tenantId, CancellationToken ct = default)
+    {
+        var all = await ListAsync(ct).ConfigureAwait(false);
+        var holders = all.Where(o => o.Scim?.Holds(issuer, tenantId) == true).Take(2).ToList();
+        return holders.Count == 1 ? holders[0] : null;
+    }
+
+    /// <summary>
     /// Create or replace an organisation. Implementations maintain the slug lookup used by
     /// <see cref="GetBySlugAsync"/>, and reject a slug already held by a different organisation —
     /// two rows answering one slug would make the <c>organization</c> parameter ambiguous.

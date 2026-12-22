@@ -31,6 +31,10 @@ internal sealed class EventingOrganizationStore(IOrganizationStore inner, Organi
     public async Task<IReadOnlyList<Organization>> ListAsync(CancellationToken ct = default) =>
         OrganizationEventDiff.Clone(await inner.ListAsync(ct).ConfigureAwait(false));
 
+    // Forwarded explicitly: the interface's default would scan, losing a provider's indexed read.
+    public async Task<Organization?> FindByScimTenantAsync(string issuer, string tenantId, CancellationToken ct = default) =>
+        OrganizationEventDiff.Clone(await inner.FindByScimTenantAsync(issuer, tenantId, ct).ConfigureAwait(false));
+
     // Forwarded explicitly: left to the interface's default, the page would be sliced from ListAsync
     // here, losing a provider's own server-side paging.
     public async Task<OrganizationPage> ListPageAsync(string? cursor, int limit, CancellationToken ct = default)

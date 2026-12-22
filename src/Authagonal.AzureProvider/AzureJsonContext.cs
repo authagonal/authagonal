@@ -7,6 +7,7 @@ namespace Authagonal.AzureProvider;
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(List<OrganizationDomain>))]
 [JsonSerializable(typeof(OrganizationSignInRules))]
+[JsonSerializable(typeof(OrganizationScimSettings))]
 internal partial class AzureJsonContext : JsonSerializerContext
 {
 }

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Authagonal.Core.Models;
 
 /// <summary>
@@ -146,4 +148,11 @@ public sealed class Organization
     /// offers is allowed, as before the property existed, and a stored row written before it reads back null.
     /// </summary>
     public OrganizationSignInRules? SignInRules { get; set; }
+
+    /// <summary>
+    /// How this organisation's own identity provider provisions it over SCIM. Null until set, which is
+    /// also what a row written before the property existed reads back.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OrganizationScimSettings? Scim { get; set; }
 }
