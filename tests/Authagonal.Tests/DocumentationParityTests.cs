@@ -162,6 +162,33 @@ public sealed class DocumentationParityTests
             .Select(b => b.page));
     }
 
+    /// <summary>
+    /// A page that says a confirm-email landing keeps the registration's <c>returnUrl</c> says which one it drops.
+    /// </summary>
+    /// <remarks>
+    /// The confirmation token leaves out a <c>returnUrl</c> over 2048 characters, so a landing promised one
+    /// arrives with <c>continue_client</c> alone.
+    /// </remarks>
+    [Theory]
+    [InlineData("auth-api.md", "`error=`")]
+    [InlineData("user-upgrade.md", "email_confirmed=1")]
+    public void EveryPromiseOfAReturnUrlAfterConfirmingStatesTheLengthLimit(string name, string landing)
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), name, SearchOption.AllDirectories);
+        var promises = pages
+            .SelectMany(page => File.ReadAllText(page).Split("\n\n")
+                .Where(p => p.Contains("continue_client", StringComparison.Ordinal)
+                    && p.Contains("returnUrl", StringComparison.Ordinal)
+                    && p.Contains(landing, StringComparison.Ordinal))
+                .Select(paragraph => (page, paragraph)))
+            .ToList();
+
+        Assert.Equal(pages.Length, promises.Count);
+        Assert.Empty(promises
+            .Where(p => !p.paragraph.Contains("2048", StringComparison.Ordinal))
+            .Select(p => p.page));
+    }
+
     private static string RepositoryRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

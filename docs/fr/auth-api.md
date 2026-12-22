@@ -116,7 +116,7 @@ POST /api/auth/confirm-email?token={token}
 
 Confirme l'adresse e-mail de l'utilisateur à l'aide du jeton contenu dans l'e-mail de vérification. `GET` correspond au lien cliquable de l'e-mail : il affiche une page à un clic et ne change rien. Le bouton de la page envoie le jeton par `POST`, et le navigateur est redirigé vers `/login?email_confirmed=1`. Un programme qui appelle `POST` reçoit du JSON (le jeton peut aussi être fourni dans un corps JSON sous la forme `{ "token": "..." }`) ; la réponse comporte un `appLink` facultatif (cible « continuer vers l'application »).
 
-Lorsque l'inscription provenait d'une connexion, toutes les adresses `/login` vers lesquelles le navigateur est conduit la conservent : `continue_client` nomme le client et `returnUrl` contient la demande à laquelle revenir, chacun lorsque l'inscription en avait un. Cela couvre la redirection de succès, les redirections `error=` et le lien de connexion des réponses « expiré » et « déjà confirmé » de la page à un clic.
+Lorsque l'inscription provenait d'une connexion, toutes les adresses `/login` vers lesquelles le navigateur est conduit la conservent : `continue_client` nomme le client et `returnUrl` contient la demande à laquelle revenir, chacun lorsque l'inscription en avait un. Un `returnUrl` de plus de 2048 caractères est omis. Cela couvre la redirection de succès, les redirections `error=` et le lien de connexion des réponses « expiré » et « déjà confirmé » de la page à un clic.
 
 ### Fournisseurs {#providers}
 

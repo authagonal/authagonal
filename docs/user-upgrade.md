@@ -89,7 +89,7 @@ the URL do not consume the token). **Pressing the button** on that page submits
 `POST /api/auth/confirm-email` and is what promotes the staged credential and runs the upgrade. The same
 `POST` also accepts the token as a query parameter or a JSON body (`{ "token": "..." }`); a JSON caller
 gets `{ "message": "Email confirmed successfully.", "appLink": ... }`, while the form post from the page
-redirects to `/login?email_confirmed=1`, with the registration's `continue_client` and `returnUrl` when it had them.
+redirects to `/login?email_confirmed=1`, with the registration's `continue_client` and `returnUrl` when it had them. A `returnUrl` over 2048 characters is left out.
 After it, the user signs in normally with their new password.
 
 ### What the server does

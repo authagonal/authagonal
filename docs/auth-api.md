@@ -115,7 +115,7 @@ POST /api/auth/confirm-email?token={token}
 
 Confirms the user's email address using the token from the verification email. `GET` is the clickable email link: it shows a one-click page and changes nothing. The page's button `POST`s the token, and the browser is redirected to `/login?email_confirmed=1`. A program that calls `POST` gets JSON (the token may also be supplied in a JSON body as `{ "token": "..." }`); the response includes an optional `appLink` ("continue to app" target).
 
-When the registration came from a sign-in, every `/login` address the browser is led to keeps it: `continue_client` names the client and `returnUrl` holds the request to return to, each when the registration had one. That covers the success redirect, the `error=` redirects and the sign-in link on the one-click page's expired and already-confirmed answers.
+When the registration came from a sign-in, every `/login` address the browser is led to keeps it: `continue_client` names the client and `returnUrl` holds the request to return to, each when the registration had one. A `returnUrl` over 2048 characters is left out. That covers the success redirect, the `error=` redirects and the sign-in link on the one-click page's expired and already-confirmed answers.
 
 ### Providers
 

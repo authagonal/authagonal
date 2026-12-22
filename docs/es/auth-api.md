@@ -116,7 +116,7 @@ POST /api/auth/confirm-email?token={token}
 
 Confirma la dirección de correo electrónico del usuario con el token del correo de verificación. `GET` es el enlace en el que se hace clic en el correo: muestra una página de un solo clic y no cambia nada. El botón de la página envía el token con `POST`, y el navegador es redirigido a `/login?email_confirmed=1`. Un programa que llama a `POST` recibe JSON (el token también puede enviarse en un cuerpo JSON como `{ "token": "..." }`); la respuesta incluye un `appLink` opcional (destino de "continuar a la aplicación").
 
-Cuando el registro provino de un inicio de sesión, todas las direcciones `/login` a las que se lleva al navegador lo conservan: `continue_client` nombra el cliente y `returnUrl` contiene la solicitud a la que volver, cada uno cuando el registro lo tenía. Eso abarca la redirección de éxito, las redirecciones con `error=` y el enlace de inicio de sesión de las respuestas de enlace caducado y de correo ya confirmado de la página de un solo clic.
+Cuando el registro provino de un inicio de sesión, todas las direcciones `/login` a las que se lleva al navegador lo conservan: `continue_client` nombra el cliente y `returnUrl` contiene la solicitud a la que volver, cada uno cuando el registro lo tenía. Un `returnUrl` de más de 2048 caracteres se omite. Eso abarca la redirección de éxito, las redirecciones con `error=` y el enlace de inicio de sesión de las respuestas de enlace caducado y de correo ya confirmado de la página de un solo clic.
 
 ### Proveedores {#providers}
 

@@ -116,7 +116,7 @@ POST /api/auth/confirm-email?token={token}
 
 Xác nhận địa chỉ email của người dùng bằng token trong email xác minh. `GET` là liên kết bấm được trong email: nó hiển thị một trang một-cú-bấm và không thay đổi gì. Nút trên trang gửi token bằng `POST`, và trình duyệt được chuyển hướng tới `/login?email_confirmed=1`. Chương trình gọi `POST` nhận JSON (token cũng có thể được gửi trong body JSON dưới dạng `{ "token": "..." }`); phản hồi có thể kèm một `appLink` tùy chọn (đích "tiếp tục tới ứng dụng").
 
-Khi việc đăng ký bắt nguồn từ một lần đăng nhập, mọi địa chỉ `/login` mà trình duyệt được dẫn tới đều giữ lần đăng nhập đó: `continue_client` nêu client và `returnUrl` chứa request cần quay lại, mỗi tham số có mặt khi lần đăng ký có giá trị đó. Điều này áp dụng cho chuyển hướng thành công, các chuyển hướng `error=` và liên kết đăng nhập trên các phản hồi đã hết hạn và đã xác nhận của trang một-cú-bấm.
+Khi việc đăng ký bắt nguồn từ một lần đăng nhập, mọi địa chỉ `/login` mà trình duyệt được dẫn tới đều giữ lần đăng nhập đó: `continue_client` nêu client và `returnUrl` chứa request cần quay lại, mỗi tham số có mặt khi lần đăng ký có giá trị đó. `returnUrl` dài hơn 2048 ký tự sẽ bị bỏ qua. Điều này áp dụng cho chuyển hướng thành công, các chuyển hướng `error=` và liên kết đăng nhập trên các phản hồi đã hết hạn và đã xác nhận của trang một-cú-bấm.
 
 ### Provider {#providers}
 

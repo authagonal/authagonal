@@ -90,7 +90,7 @@ URL không tiêu thụ token). **Việc nhấn nút** trên trang đó gửi
 `POST /api/auth/confirm-email` và chính nó mới nâng thông tin xác thực đã đặt tạm lên và chạy việc nâng cấp. Cùng
 `POST` đó cũng chấp nhận token dưới dạng tham số query hoặc JSON body (`{ "token": "..." }`); một bên gọi JSON
 nhận `{ "message": "Email confirmed successfully.", "appLink": ... }`, còn form post từ trang
-chuyển hướng tới `/login?email_confirmed=1`, kèm `continue_client` và `returnUrl` của lần đăng ký nếu có.
+chuyển hướng tới `/login?email_confirmed=1`, kèm `continue_client` và `returnUrl` của lần đăng ký nếu có. `returnUrl` dài hơn 2048 ký tự sẽ bị bỏ qua.
 Sau đó, người dùng đăng nhập bình thường bằng mật khẩu mới.
 
 ### Máy chủ làm gì {#what-the-server-does}

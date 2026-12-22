@@ -66,7 +66,7 @@ curl -X POST https://auth.example.com/api/auth/register \
 GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 ```
 
-この `GET` は、ワンクリックの確認ページを表示するだけです (そのため、URL を取得するメールスキャナーやリンクのプリフェッチャーがトークンを消費することはありません)。そのページで**ボタンを押す**と `POST /api/auth/confirm-email` が送信され、これによって仮置きされた資格情報が昇格し、アップグレードが実行されます。同じ `POST` は、トークンをクエリパラメーターや JSON ボディ (`{ "token": "..." }`) としても受け付けます。JSON の呼び出し元は `{ "message": "Email confirmed successfully.", "appLink": ... }` を受け取り、ページからのフォームの送信は `/login?email_confirmed=1` にリダイレクトされます。登録に `continue_client` と `returnUrl` があった場合は、それらも付きます。その後、ユーザーは新しいパスワードで通常どおりサインインします。
+この `GET` は、ワンクリックの確認ページを表示するだけです (そのため、URL を取得するメールスキャナーやリンクのプリフェッチャーがトークンを消費することはありません)。そのページで**ボタンを押す**と `POST /api/auth/confirm-email` が送信され、これによって仮置きされた資格情報が昇格し、アップグレードが実行されます。同じ `POST` は、トークンをクエリパラメーターや JSON ボディ (`{ "token": "..." }`) としても受け付けます。JSON の呼び出し元は `{ "message": "Email confirmed successfully.", "appLink": ... }` を受け取り、ページからのフォームの送信は `/login?email_confirmed=1` にリダイレクトされます。登録に `continue_client` と `returnUrl` があった場合は、それらも付きます。2048 文字を超える `returnUrl` は省かれます。その後、ユーザーは新しいパスワードで通常どおりサインインします。
 
 ### サーバーが行うこと {#what-the-server-does}
 

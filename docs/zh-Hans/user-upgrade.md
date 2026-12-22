@@ -66,7 +66,7 @@ curl -X POST https://auth.example.com/api/auth/register \
 GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 ```
 
-这个 `GET` 只会渲染一个一键确认页面（这样获取该 URL 的邮件扫描器和链接预取程序就不会消耗令牌）。**按下该页面上的按钮**会提交 `POST /api/auth/confirm-email`，正是这一步提升暂存的凭据并运行升级。同一个 `POST` 也接受以查询参数或 JSON 正文（`{ "token": "..." }`）传递的令牌；JSON 调用方会收到 `{ "message": "Email confirmed successfully.", "appLink": ... }`，而页面上的表单提交则会重定向到 `/login?email_confirmed=1`，若注册时带有 `continue_client` 和 `returnUrl`，也会一并带上。之后，用户使用新密码正常登录。
+这个 `GET` 只会渲染一个一键确认页面（这样获取该 URL 的邮件扫描器和链接预取程序就不会消耗令牌）。**按下该页面上的按钮**会提交 `POST /api/auth/confirm-email`，正是这一步提升暂存的凭据并运行升级。同一个 `POST` 也接受以查询参数或 JSON 正文（`{ "token": "..." }`）传递的令牌；JSON 调用方会收到 `{ "message": "Email confirmed successfully.", "appLink": ... }`，而页面上的表单提交则会重定向到 `/login?email_confirmed=1`，若注册时带有 `continue_client` 和 `returnUrl`，也会一并带上。超过 2048 个字符的 `returnUrl` 会被省略。之后，用户使用新密码正常登录。
 
 ### 服务器所做的工作 {#what-the-server-does}
 

@@ -90,7 +90,7 @@ la URL no consuman el token). **Pulsar el botón** de esa página envía
 `POST /api/auth/confirm-email`, y eso es lo que promueve la credencial preparada y ejecuta la actualización. El mismo
 `POST` acepta también el token como parámetro de consulta o en un cuerpo JSON (`{ "token": "..." }`); quien llama con JSON
 recibe `{ "message": "Email confirmed successfully.", "appLink": ... }`, mientras que el envío del formulario desde la página
-redirige a `/login?email_confirmed=1`, con el `continue_client` y el `returnUrl` del registro cuando los tenía.
+redirige a `/login?email_confirmed=1`, con el `continue_client` y el `returnUrl` del registro cuando los tenía. Un `returnUrl` de más de 2048 caracteres se omite.
 Después, el usuario inicia sesión con normalidad con su nueva contraseña.
 
 ### Qué hace el servidor {#what-the-server-does}

@@ -94,7 +94,7 @@ URL abrufen, das Token nicht verbrauchen). Erst **der Klick auf die Schaltfläch
 `POST /api/auth/confirm-email` und hebt den hinterlegten Berechtigungsnachweis an bzw. führt das Upgrade aus. Dasselbe
 `POST` akzeptiert das Token auch als Query-Parameter oder im JSON-Body (`{ "token": "..." }`); ein JSON-Aufrufer
 erhält `{ "message": "Email confirmed successfully.", "appLink": ... }`, während das Formular-POST der Seite auf
-`/login?email_confirmed=1` weiterleitet, mit `continue_client` und `returnUrl` der Registrierung, wenn sie diese hatte.
+`/login?email_confirmed=1` weiterleitet, mit `continue_client` und `returnUrl` der Registrierung, wenn sie diese hatte. Eine `returnUrl` mit mehr als 2048 Zeichen wird weggelassen.
 Danach meldet sich der Benutzer ganz normal mit seinem neuen Passwort an.
 
 ### Was der Server tut {#what-the-server-does}

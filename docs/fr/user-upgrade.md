@@ -96,7 +96,7 @@ préchargeurs de liens qui récupèrent l'URL ne consomment pas le jeton). C'est
 qui envoie `POST /api/auth/confirm-email`, promeut l'identifiant en attente et exécute la promotion. Ce même `POST`
 accepte aussi le jeton en paramètre de requête ou dans un corps JSON (`{ "token": "..." }`) ; un appelant JSON reçoit
 `{ "message": "Email confirmed successfully.", "appLink": ... }`, tandis que l'envoi du formulaire depuis la page
-redirige vers `/login?email_confirmed=1`, avec le `continue_client` et le `returnUrl` de l'inscription lorsqu'elle en avait.
+redirige vers `/login?email_confirmed=1`, avec le `continue_client` et le `returnUrl` de l'inscription lorsqu'elle en avait. Un `returnUrl` de plus de 2048 caractères est omis.
 Ensuite, l'utilisateur se connecte normalement avec son nouveau mot de passe.
 
 ### Ce que fait le serveur {#what-the-server-does}
