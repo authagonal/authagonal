@@ -1,3 +1,4 @@
+using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Microsoft.Extensions.Configuration;
 
@@ -5,7 +6,8 @@ namespace Authagonal.Server.Services.Scim;
 
 /// <summary>
 /// Which role mapping applies to an organisation's SCIM writes: its own settings, else the host's. One place,
-/// so that users and groups cannot resolve it differently.
+/// so that users and groups cannot resolve it differently. A role with a reserved prefix in the host's settings is
+/// passed over, as an organisation's settings are refused with one: a membership may not hold it.
 /// </summary>
 internal static class ScimRoleSettings
 {
@@ -25,13 +27,14 @@ internal static class ScimRoleSettings
         return IgnoringCase(configuration.GetSection("Scim:RoleMap").GetChildren().Select(entry =>
             KeyValuePair.Create(
                 entry.Key,
-                entry.GetChildren().Select(role => role.Value ?? "").Where(role => role.Length > 0).ToList())));
+                entry.GetChildren().Select(role => role.Value ?? "")
+                    .Where(role => role.Length > 0 && !ReservedRolePrefixes.IsReserved(role)).ToList())));
     }
 
     /// <summary>The organisation's <c>defaultRole</c>, else the host's <c>Scim:DefaultRole</c>, else <c>Member</c>.</summary>
     internal static string DefaultRole(OrganizationScimSettings? settings, IConfiguration configuration) =>
         settings?.DefaultRole is { Length: > 0 } own ? own
-        : configuration["Scim:DefaultRole"] is { Length: > 0 } host ? host
+        : configuration["Scim:DefaultRole"] is { Length: > 0 } host && !ReservedRolePrefixes.IsReserved(host) ? host
         : FallbackRole;
 
     /// <summary>The organisation's group display names and the roles each gives, looked up ignoring case.</summary>

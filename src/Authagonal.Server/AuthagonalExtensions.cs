@@ -386,6 +386,7 @@ public static class AuthagonalExtensions
         services.AddOptions<ScimOptions>()
             .Configure(o => configuration.GetSection("Scim:ExternalIssuers")
                 .Bind(o.ExternalIssuers, binder => binder.ErrorOnUnknownConfiguration = true))
+            .Configure(o => o.DeactivateAccounts = configuration.GetValue("Scim:DeactivateAccounts", false))
             .ValidateOnStart();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ScimOptions>, ScimOptionsValidator>());
         services.TryAddSingleton<ScimExternalTokenValidator>();
@@ -580,6 +581,8 @@ public static class AuthagonalExtensions
         services.TryAddScoped<OrganizationSignInRulesOperations>();
         // Reading, setting and clearing an organisation's SCIM settings, the same way.
         services.TryAddScoped<OrganizationScimOperations>();
+        // What an organisation-scoped SCIM credential writes: the members, and what of a request reaches an account.
+        services.TryAddScoped<Services.Scim.OrganizationScimWriter>();
         // Finding the rule that holds an email and judging a sign-in against it: every way in asks it, and the
         // anonymous /api/auth/sign-in-methods lookup answers from it. Scoped for the stores; it reads the
         // organisations through a per-process, per-tenant snapshot, a singleton the organisation operations

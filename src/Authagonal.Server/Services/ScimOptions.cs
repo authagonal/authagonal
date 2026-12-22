@@ -13,6 +13,14 @@ public sealed class ScimOptions
     /// organisation is the organisation's own SCIM settings, not the host's.
     /// </summary>
     public List<ScimExternalIssuerOptions> ExternalIssuers { get; set; } = [];
+
+    /// <summary>
+    /// Whether an organisation's directory closes the accounts it manages. Off, the default: turning a person
+    /// off or deleting them over an organisation-scoped credential ends their membership and leaves the account
+    /// as it is. On: it also closes the account and ends its sessions, and turning the person on opens it again.
+    /// Client-scoped credentials are not affected.
+    /// </summary>
+    public bool DeactivateAccounts { get; set; }
 }
 
 /// <summary>One entry of <c>Scim:ExternalIssuers</c>.</summary>

@@ -152,6 +152,11 @@ public sealed class MembershipDto
     /// <summary>See <see cref="OrganizationMembership.Roles"/>.</summary>
     public List<string> Roles { get; set; } = [];
 
+    /// <summary>See <see cref="OrganizationMembership.Scim"/>. Left out when SCIM has never touched the
+    /// membership.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OrganizationMembershipScim? Scim { get; set; }
+
     /// <summary>See <see cref="OrganizationMembership.CreatedAt"/>.</summary>
     public DateTimeOffset CreatedAt { get; set; }
 
@@ -168,6 +173,7 @@ public sealed class MembershipDto
         Name = user is null ? null : $"{user.FirstName} {user.LastName}".Trim(),
         Status = membership.Status,
         Roles = membership.Roles,
+        Scim = membership.Scim,
         CreatedAt = membership.CreatedAt,
         UpdatedAt = membership.UpdatedAt,
     };

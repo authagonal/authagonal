@@ -266,7 +266,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     public async Task<(string ClientId, string RawToken)> SeedScimClientAsync(
         string clientId = "scim-client",
         string? orgId = null,
-        IEnumerable<string>? allowedEmailDomains = null)
+        IEnumerable<string>? allowedEmailDomains = null,
+        bool organizationScoped = false)
     {
         EnsureStarted();
 
@@ -297,6 +298,7 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
             // Was accepted and silently dropped; it now binds the credential to an organization, which is
             // what every user it provisions gets tagged with.
             OrganizationId = orgId,
+            OrganizationScoped = organizationScoped,
         };
 
         await ScimTokenStore.StoreAsync(scimToken);

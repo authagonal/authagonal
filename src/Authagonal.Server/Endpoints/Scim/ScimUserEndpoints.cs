@@ -18,20 +18,21 @@ public static class ScimUserEndpoints
             var group = app.MapGroup(prefix)
                 .RequireAuthorization("ScimProvisioning");
 
-            group.MapGet("/", ListUsersAsync);
-            group.MapGet("/{id}", GetUserAsync);
-            group.MapPost("/", CreateUserAsync).DisableAntiforgery();
-            group.MapPut("/{id}", ReplaceUserAsync).DisableAntiforgery();
-            group.MapPatch("/{id}", PatchUserAsync).DisableAntiforgery();
-            group.MapDelete("/{id}", DeleteUserAsync);
+            // An organisation-scoped credential is answered by OrganizationScimUserEndpoints on every route, so the
+            // handlers below only ever see a client.
+            group.MapGet("/", ListUsersAsync).WithOrganizationScope(OrganizationScimUserEndpoints.ListAsync);
+            group.MapGet("/{id}", GetUserAsync).WithOrganizationScope(OrganizationScimUserEndpoints.GetAsync);
+            group.MapPost("/", CreateUserAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimUserEndpoints.CreateAsync);
+            group.MapPut("/{id}", ReplaceUserAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimUserEndpoints.ReplaceAsync);
+            group.MapPatch("/{id}", PatchUserAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimUserEndpoints.PatchAsync);
+            group.MapDelete("/{id}", DeleteUserAsync).WithOrganizationScope(OrganizationScimUserEndpoints.DeleteAsync);
         }
 
         return app;
     }
 
-    // The key this caller owns records under: the client, or the organisation a scoped credential is confined to.
     private static string GetClientId(HttpContext ctx) =>
-        ScimClaims.OwnerKey(ctx.User) ?? "";
+        ctx.User.FindFirst("client_id")?.Value ?? "";
 
     /// <summary>
     /// Whether this provisioning client may see the record at all: it must own it, and it must not
@@ -58,7 +59,7 @@ public static class ScimUserEndpoints
     /// every IdP provisioning agent sends before a create, and the only one that maps to a blind-index
     /// point lookup. Anything richer is evaluated in memory over a paged scan.
     /// </summary>
-    private static bool TryIndexedEquality(
+    internal static bool TryIndexedEquality(
         ScimFilterExpression? expression, out string attribute, out string value)
     {
         attribute = "";
@@ -244,7 +245,7 @@ public static class ScimUserEndpoints
     /// could not write it. The shipped path therefore produced an unrestricted directory-wide credential.
     /// </para>
     /// </remarks>
-    private static IResult? EmailDomainRefusal(
+    internal static IResult? EmailDomainRefusal(
         HttpContext httpContext, string email, string clientId, IConfiguration configuration, ILogger logger)
     {
         // The operator's bound is per client, so it follows the token's own client, which an organisation-scoped

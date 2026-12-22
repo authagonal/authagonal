@@ -1,0 +1,925 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
+using Authagonal.Server.Services.Scim;
+using Authagonal.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Authagonal.Tests;
+
+/// <summary>
+/// <c>/scim/Users</c> for an organisation-scoped credential: whom it lists and finds, whom it takes in, what of
+/// a write reaches the account and what only the membership, and what a failed or repeated request leaves.
+/// Acme holds <c>acme.test</c>; Labs, another organisation, holds the longer <c>labs.acme.test</c>.
+/// </summary>
+public sealed class OrganizationScimUserTests : IAsyncDisposable
+{
+    private const string Acme = "org_acme";
+    private const string Labs = "org_labs";
+    private const string Users = "/scim/v2/Users";
+
+    private readonly AuthagonalTestFactory _factory = new();
+    private FailableMembershipStore? _members;
+
+    public OrganizationScimUserTests()
+    {
+        _factory.Configuration["Scim:RoleMap:OrgAdmin:0"] = "Administrator";
+        _factory.Configuration["Scim:RoleMap:User:0"] = "Member";
+        _factory.AfterAuthagonalCore = services => services.AddSingleton<IOrganizationMembershipStore>(
+            _members = new FailableMembershipStore(_factory.OrganizationMembershipStore));
+    }
+
+    public ValueTask DisposeAsync() => _factory.DisposeAsync();
+
+    // ----- helpers -----
+
+    private void CloseAccounts() => _factory.Configuration["Scim:DeactivateAccounts"] = "true";
+
+    private async Task<HttpClient> DirectoryAsync(string organizationId = Acme, params string[] allowedEmailDomains)
+    {
+        await SeedOrganizationAsync(Acme, "acme.test");
+        await SeedOrganizationAsync(Labs, "labs.acme.test");
+        var (_, token) = await _factory.SeedScimClientAsync(
+            $"client-{organizationId}", organizationId, allowedEmailDomains, organizationScoped: true);
+        return Bearer(token);
+    }
+
+    private HttpClient Bearer(string token)
+    {
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    private Task SeedOrganizationAsync(string id, string domain) => _factory.OrganizationStore.UpsertAsync(new Organization
+    {
+        Id = id,
+        Slug = id.Replace('_', '-'),
+        DisplayName = id,
+        CreatedAt = DateTimeOffset.UtcNow,
+        Domains =
+        [
+            new OrganizationDomain { Domain = domain, VerifiedAt = DateTimeOffset.UtcNow },
+            new OrganizationDomain { Domain = "unproven.test" },
+        ],
+    });
+
+    private async Task<AuthUser> SeedAccountAsync(
+        string email, string? memberOf = null, bool closed = false, string? madeFor = null,
+        OrganizationMembershipScim? link = null, string status = MembershipStatus.Active, params string[] roles)
+    {
+        var account = new AuthUser
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Email = email,
+            NormalizedEmail = email.ToUpperInvariant(),
+            FirstName = "Given",
+            LastName = "Family",
+            EmailConfirmed = true,
+            IsActive = !closed,
+            OrganizationId = madeFor,
+            SecurityStamp = "stamp",
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+        await _factory.UserStore.CreateAsync(account);
+        if (memberOf is not null)
+        {
+            _factory.OrganizationMembershipStore.With(memberOf, account.Id, status, roles);
+            (await RowAsync(account.Id, memberOf))!.Scim = link;
+        }
+
+        await _factory.GrantStore.StoreAsync(new PersistedGrant
+        {
+            Key = $"refresh-{account.Id}",
+            Type = "refresh_token",
+            SubjectId = account.Id,
+            ClientId = "app",
+            Data = "{}",
+            CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddDays(1),
+        });
+        return account;
+    }
+
+    private Task<OrganizationMembership?> RowAsync(string userId, string organizationId = Acme) =>
+        _factory.OrganizationMembershipStore.GetAsync(organizationId, userId);
+
+    private async Task<AuthUser> AccountAsync(string userId) => (await _factory.UserStore.GetAsync(userId))!;
+
+    private async Task<bool> HasGrantAsync(string userId) =>
+        await _factory.GrantStore.GetAsync($"refresh-{userId}") is not null;
+
+    private static async Task<JsonElement> JsonAsync(HttpResponseMessage response) =>
+        await response.Content.ReadFromJsonAsync<JsonElement>();
+
+    private static async Task<JsonElement> OkAsync(Task<HttpResponseMessage> request, HttpStatusCode expected = HttpStatusCode.OK)
+    {
+        var response = await request;
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == expected, $"{(int)response.StatusCode}: {body}");
+        return body.Length == 0 ? default : JsonDocument.Parse(body).RootElement;
+    }
+
+    private static async Task RefusedAsync(Task<HttpResponseMessage> request, HttpStatusCode status, string? scimType)
+    {
+        var body = await OkAsync(request, status);
+        Assert.Equal(scimType, body.TryGetProperty("scimType", out var type) ? type.GetString() : null);
+    }
+
+    private static Task<HttpResponseMessage> PatchAsync(HttpClient directory, string id, params object[] operations) =>
+        directory.PatchAsJsonAsync($"{Users}/{id}", new { Operations = operations });
+
+    private static object Replace(string path, object value) => new { op = "Replace", path, value };
+
+    private static async Task<string[]> ListedAsync(HttpClient directory, string query = "") =>
+        [.. (await OkAsync(directory.GetAsync(Users + query))).GetProperty("Resources").EnumerateArray()
+            .Select(r => r.GetProperty("userName").GetString()!)];
+
+    // ----- whom it sees -----
+
+    [Fact]
+    public async Task TheList_IsTheOrganisationsMembers_HoweverTheyBecameOne()
+    {
+        var directory = await DirectoryAsync();
+        await SeedAccountAsync("ada@acme.test", Acme);
+        await SeedAccountAsync("guest@elsewhere.test", Acme, link: new() { UserName = "guest@acme.test", ExternalId = "ext-g" });
+        await SeedAccountAsync("lin@labs.acme.test", Labs);
+        await SeedAccountAsync("nobody@acme.test");
+        // A membership whose account is gone is nobody.
+        _factory.OrganizationMembershipStore.With(Acme, "gone");
+
+        var listed = await OkAsync(directory.GetAsync(Users));
+
+        Assert.Equal(2, listed.GetProperty("totalResults").GetInt32());
+        Assert.Equal(["ada@acme.test", "guest@acme.test"], (await ListedAsync(directory)).Order());
+    }
+
+    [Fact]
+    public async Task ThePages_ByStartIndexOrByCursor_MeetEveryMemberOnce()
+    {
+        var directory = await DirectoryAsync();
+        for (var i = 0; i < 5; i++)
+            await SeedAccountAsync($"p{i}@acme.test", Acme);
+
+        var counted = new List<string>();
+        for (var start = 1; start <= 5; start += 2)
+            counted.AddRange(await ListedAsync(directory, $"?startIndex={start}&count=2"));
+        Assert.Equal(5, counted.Distinct().Count());
+        Assert.Equal(5, counted.Count);
+
+        var followed = new List<string>();
+        var query = "?count=2";
+        while (true)
+        {
+            var page = await OkAsync(directory.GetAsync(Users + query));
+            Assert.Equal(5, page.GetProperty("totalResults").GetInt32());
+            followed.AddRange(page.GetProperty("Resources").EnumerateArray().Select(r => r.GetProperty("userName").GetString()!));
+            if (!page.TryGetProperty("nextCursor", out var next))
+                break;
+            query = $"?count=2&cursor={Uri.EscapeDataString(next.GetString()!)}";
+        }
+
+        Assert.Equal(counted, followed);
+
+        var total = await OkAsync(directory.GetAsync(Users + "?count=0"));
+        Assert.Equal(5, total.GetProperty("totalResults").GetInt32());
+        Assert.Equal(0, total.GetProperty("Resources").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("userName eq \"GUEST@acme.test\"", "guest@acme.test")]
+    // The link is what the directory calls the person, so an address it has another name for finds the member too.
+    [InlineData("userName eq \"guest@elsewhere.test\"", "guest@acme.test")]
+    [InlineData("userName eq \"lin@labs.acme.test\"")]
+    [InlineData("externalId eq \"ext-g\"", "guest@acme.test")]
+    [InlineData("externalId eq \"ext-l\"")]
+    [InlineData("active eq false", "off@acme.test")]
+    [InlineData("userName sw \"ada\" and active eq true", "ada@acme.test")]
+    public async Task AFilter_FindsMembersOnly_AndTheLinkFirst(string filter, params string[] expected)
+    {
+        var directory = await DirectoryAsync();
+        await SeedAccountAsync("ada@acme.test", Acme);
+        await SeedAccountAsync("guest@elsewhere.test", Acme, link: new() { UserName = "guest@acme.test", ExternalId = "ext-g" });
+        await SeedAccountAsync("off@acme.test", Acme, status: MembershipStatus.Invited);
+        await SeedAccountAsync("lin@labs.acme.test", Labs, link: new() { UserName = "lin@labs.acme.test", ExternalId = "ext-l" });
+
+        Assert.Equal(expected, await ListedAsync(directory, $"?filter={Uri.EscapeDataString(filter)}"));
+    }
+
+    [Theory]
+    [InlineData("?filter=userName%20zz%20%22a%22", "invalidFilter")]
+    [InlineData("?startIndex=x", "invalidValue")]
+    [InlineData("?count=-1", "invalidValue")]
+    [InlineData("?cursor=%25%25", "invalidCursor")]
+    public async Task AListingThatCannotBeRead_Is400(string query, string scimType) =>
+        await RefusedAsync((await DirectoryAsync()).GetAsync(Users + query), HttpStatusCode.BadRequest, scimType);
+
+    [Theory]
+    [InlineData("GET", "")]
+    [InlineData("PUT", """{"userName":"x@acme.test"}""")]
+    // Nor is a body it would refuse for a member told apart.
+    [InlineData("PUT", """{"userName":""")]
+    [InlineData("PATCH", """{"Operations":[{"op":"replace","path":"active","value":false}]}""")]
+    [InlineData("DELETE", "")]
+    public async Task ByItsId_SomebodyElsesPerson_Is404_AndIsNotTouched(string method, string body)
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        // In Acme's own domain, and so its to manage if they were a member.
+        var person = await SeedAccountAsync("ada@acme.test", Labs, madeFor: Acme);
+
+        async Task<string> AnswerAsync(string id)
+        {
+            var response = await directory.SendAsync(new HttpRequestMessage(new HttpMethod(method), $"{Users}/{id}")
+            {
+                Content = body.Length == 0 ? null : new StringContent(body, Encoding.UTF8, "application/json"),
+            });
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            return (await response.Content.ReadAsStringAsync()).Replace(id, "", StringComparison.Ordinal);
+        }
+
+        Assert.Equal(await AnswerAsync("no-such-person"), await AnswerAsync(person.Id));
+        Assert.True((await AccountAsync(person.Id)).IsActive);
+        Assert.Equal(MembershipStatus.Active, (await RowAsync(person.Id, Labs))!.Status);
+        Assert.Null(await RowAsync(person.Id));
+    }
+
+    // ----- taking people in -----
+
+    [Fact]
+    public async Task ACreate_MakesTheAccountAndTheMembership()
+    {
+        var directory = await DirectoryAsync();
+
+        var made = await OkAsync(directory.PostAsJsonAsync(Users, new
+        {
+            userName = "Ada@Acme.test",
+            externalId = "ext-1",
+            active = true,
+            displayName = "Ada King Lovelace",
+            preferredLanguage = "en-AU",
+            roles = new[] { new { value = "orgadmin", primary = true } },
+            phoneNumbers = new[] { new { value = "1" } },
+        }), HttpStatusCode.Created);
+
+        var id = made.GetProperty("id").GetString()!;
+        Assert.Equal("Ada@Acme.test", made.GetProperty("userName").GetString());
+        Assert.Equal("OrgAdmin", Assert.Single(made.GetProperty("roles").EnumerateArray()).GetProperty("value").GetString());
+
+        var account = await AccountAsync(id);
+        Assert.Equal("ada@acme.test", account.Email);
+        Assert.True(account.EmailConfirmed);
+        Assert.Equal(("Ada", "King Lovelace", "en-AU"), (account.FirstName, account.LastName, account.Locale));
+        Assert.Equal(Acme, account.OrganizationId);
+        Assert.Null(account.ScimProvisionedByClientId);
+
+        var row = (await RowAsync(id))!;
+        Assert.Equal(MembershipStatus.Active, row.Status);
+        Assert.Equal(["Administrator"], row.Roles);
+        Assert.Equal(("Ada@Acme.test", "ext-1", true), (row.Scim!.UserName, row.Scim.ExternalId, row.Scim.CreatedAccount));
+
+        Assert.Equal([id], _factory.Provisioning.Provisioned);
+        Assert.Equal(id, Assert.Single(_factory.AuthHook.UserCreations).UserId);
+        Assert.Equal(["scim.organization_member_added", "scim.user_created"], _factory.AuditLog.EntryRows
+            .Where(e => e.OrganizationId == Acme).Select(e => e.Action));
+    }
+
+    [Theory]
+    [InlineData("ada@acme.test", true)]
+    [InlineData("ada@eng.acme.test", true)]
+    // Acme's domain holds it too, but another organisation's longer one holds it more closely.
+    [InlineData("ada@labs.acme.test", false)]
+    [InlineData("ada@elsewhere.test", false)]
+    [InlineData("ada@unproven.test", false)]
+    [InlineData("ada@notacme.test", false)]
+    public async Task AUserName_MustBeInADomainTheOrganisationHolds(string userName, bool taken)
+    {
+        var directory = await DirectoryAsync();
+        var request = directory.PostAsJsonAsync(Users, new { userName, emails = new[] { new { value = "a@acme.test", type = "work" } } });
+
+        if (taken)
+        {
+            await OkAsync(request, HttpStatusCode.Created);
+            return;
+        }
+
+        var refused = await OkAsync(request, HttpStatusCode.BadRequest);
+        Assert.Equal("invalidValue", refused.GetProperty("scimType").GetString());
+        Assert.Contains($"'{userName.Split('@')[1]}'", refused.GetProperty("detail").GetString());
+        Assert.Null(await _factory.UserStore.FindByEmailAsync("a@acme.test"));
+        Assert.Empty(_factory.Provisioning.Provisioned);
+    }
+
+    [Fact]
+    public async Task ATokensOwnDomains_StillBindIt()
+    {
+        var directory = await DirectoryAsync(Acme, "eng.acme.test");
+
+        await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" }), HttpStatusCode.BadRequest, "invalidValue");
+        await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@eng.acme.test" }), HttpStatusCode.Created);
+    }
+
+    [Fact]
+    public async Task AnAddressOutsideTheDomain_IsKept_ButNotVouchedFor()
+    {
+        var directory = await DirectoryAsync();
+
+        var made = await OkAsync(directory.PostAsJsonAsync(Users, new
+        {
+            userName = "ada@acme.test",
+            emails = new[] { new { value = "ada@elsewhere.test", type = "work", primary = true } },
+        }), HttpStatusCode.Created);
+
+        var account = await AccountAsync(made.GetProperty("id").GetString()!);
+        Assert.Equal("ada@elsewhere.test", account.Email);
+        Assert.False(account.EmailConfirmed);
+    }
+
+    [Theory]
+    [InlineData("ada@acme.test", null)]
+    [InlineData("ada@elsewhere.test", Acme)]
+    public async Task SomebodyWithAnAccountTheOrganisationMayTakeIn_Joins(string email, string? madeFor)
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync(email, Labs, madeFor: madeFor);
+
+        var joined = await OkAsync(PostAsync(), HttpStatusCode.Created);
+
+        Assert.Equal(person.Id, joined.GetProperty("id").GetString());
+        var row = (await RowAsync(person.Id))!;
+        Assert.Equal((MembershipStatus.Active, false), (row.Status, row.Scim!.CreatedAccount));
+        Assert.Equal(["Member"], row.Roles);
+        Assert.Empty(_factory.AuthHook.UserCreations);
+
+        // Sent again: known by now.
+        await RefusedAsync(PostAsync(), HttpStatusCode.Conflict, "uniqueness");
+
+        Task<HttpResponseMessage> PostAsync() => directory.PostAsJsonAsync(Users, new
+        {
+            userName = "ada@acme.test",
+            emails = new[] { new { value = email, type = "work" } },
+            active = true,
+        });
+    }
+
+    [Fact]
+    public async Task AStrangersAccount_IsNotTakenOver()
+    {
+        var directory = await DirectoryAsync();
+        var stranger = await SeedAccountAsync("lin@labs.acme.test", Labs, madeFor: Labs);
+
+        await RefusedAsync(directory.PostAsJsonAsync(Users, new
+        {
+            userName = "lin@acme.test",
+            emails = new[] { new { value = stranger.Email, type = "work" } },
+            name = new { givenName = "Mine" },
+        }), HttpStatusCode.Conflict, "uniqueness");
+
+        Assert.Null(await RowAsync(stranger.Id));
+        Assert.Equal("Given", (await AccountAsync(stranger.Id)).FirstName);
+        Assert.Empty(_factory.Provisioning.Provisioned);
+    }
+
+    [Fact]
+    public async Task AMemberTheDirectoryDidNotMake_IsLinked_AndKeepsTheirOwnRoles()
+    {
+        var directory = await DirectoryAsync();
+        var owner = await SeedAccountAsync("ada@acme.test", Acme, roles: ["AccountOwner"]);
+
+        var linked = await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", externalId = "ext-1" }), HttpStatusCode.Created);
+
+        Assert.Equal("User", Assert.Single(linked.GetProperty("roles").EnumerateArray()).GetProperty("value").GetString());
+        var row = (await RowAsync(owner.Id))!;
+        Assert.Equal(["AccountOwner", "Member"], row.Roles);
+        Assert.Equal(("ext-1", false), (row.Scim!.ExternalId, row.Scim.CreatedAccount));
+        Assert.True(_factory.AuditLog.Has("scim.organization_member_linked"));
+        // Active already, so nobody was let in.
+        Assert.Empty(_factory.Provisioning.Provisioned);
+    }
+
+    [Fact]
+    public async Task SomebodyCreatedTurnedOff_IsSuspended_AndNoAppIsAsked()
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+
+        var made = await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", active = "False" }), HttpStatusCode.Created);
+
+        Assert.False(made.GetProperty("active").GetBoolean());
+        var id = made.GetProperty("id").GetString()!;
+        Assert.Equal(MembershipStatus.Suspended, (await RowAsync(id))!.Status);
+        Assert.False((await AccountAsync(id)).IsActive);
+        Assert.Empty(_factory.Provisioning.Provisioned);
+    }
+
+    [Fact]
+    public async Task TwoRequestsForOnePerson_WhileTheAppsAreAsked_MakeOneAccountAndOneMember()
+    {
+        var directory = await DirectoryAsync();
+        HttpStatusCode? second = null;
+        _factory.Provisioning.OnProvision = async _ =>
+        {
+            _factory.Provisioning.OnProvision = null;
+            second = (await PostAsync()).StatusCode;
+        };
+
+        var first = await OkAsync(PostAsync(), HttpStatusCode.Created);
+
+        Assert.Equal(HttpStatusCode.Created, second);
+        var row = Assert.Single(await _factory.OrganizationMembershipStore.ListByOrganizationAsync(Acme));
+        Assert.Equal(first.GetProperty("id").GetString(), row.UserId);
+        Assert.True(row.Scim!.CreatedAccount);
+
+        Task<HttpResponseMessage> PostAsync() =>
+            directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", externalId = "ext-1", active = true });
+    }
+
+    [Fact]
+    public async Task NamesTheOrganisationAlreadyUses_AreRefused_AndAnotherOrganisationsAreNot()
+    {
+        var directory = await DirectoryAsync();
+        var labs = await DirectoryAsync(Labs);
+        await OkAsync(labs.PostAsJsonAsync(Users, new { userName = "lin@labs.acme.test", externalId = "ext-1" }), HttpStatusCode.Created);
+
+        var ada = (await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", externalId = "ext-1" }), HttpStatusCode.Created))
+            .GetProperty("id").GetString()!;
+        await SeedAccountAsync("bob@acme.test", Acme);
+
+        await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName = "eve@acme.test", externalId = "ext-1" }), HttpStatusCode.Conflict, "uniqueness");
+        await RefusedAsync(directory.PostAsJsonAsync(Users, new
+        {
+            userName = "ADA@acme.test",
+            emails = new[] { new { value = "second@acme.test", type = "work" } },
+        }), HttpStatusCode.Conflict, "uniqueness");
+        // A member nobody linked is known by their address.
+        await RefusedAsync(PatchAsync(directory, ada, Replace("userName", "bob@acme.test")), HttpStatusCode.Conflict, "uniqueness");
+        await OkAsync(PatchAsync(directory, ada, Replace("userName", "ADA@acme.test"), Replace("externalId", "ext-1")));
+    }
+
+    // ----- turning people off and on -----
+
+    [Fact]
+    public async Task ByDefault_ActiveIsTheMembershipAlone()
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+
+        Assert.False((await OkAsync(PatchAsync(directory, person.Id, Replace("active", "False")))).GetProperty("active").GetBoolean());
+        Assert.Equal(MembershipStatus.Suspended, (await RowAsync(person.Id))!.Status);
+
+        var account = await AccountAsync(person.Id);
+        Assert.Equal((true, "stamp"), (account.IsActive, account.SecurityStamp));
+        Assert.True(await HasGrantAsync(person.Id));
+
+        Assert.True((await OkAsync(PatchAsync(directory, person.Id, Replace("active", true)))).GetProperty("active").GetBoolean());
+        Assert.Equal([person.Id], _factory.Provisioning.Provisioned);
+    }
+
+    [Theory]
+    [InlineData("PATCH")]
+    [InlineData("PUT")]
+    [InlineData("DELETE")]
+    public async Task WhereTheHostAsksForIt_TheAccountIsClosedToo_AndOpenedAgain(string verb)
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+
+        await OkAsync(verb switch
+        {
+            "PATCH" => PatchAsync(directory, person.Id, Replace("active", false)),
+            "PUT" => directory.PutAsJsonAsync($"{Users}/{person.Id}", new { userName = "ada@acme.test", active = false }),
+            _ => directory.DeleteAsync($"{Users}/{person.Id}"),
+        }, verb == "DELETE" ? HttpStatusCode.NoContent : HttpStatusCode.OK);
+
+        var closed = await AccountAsync(person.Id);
+        Assert.False(closed.IsActive);
+        Assert.NotEqual("stamp", closed.SecurityStamp);
+        Assert.Null(closed.ScimDeletedAt);
+        Assert.False(await HasGrantAsync(person.Id));
+
+        await OkAsync(verb == "DELETE"
+            ? directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", active = true })
+            : PatchAsync(directory, person.Id, Replace("active", true)),
+            verb == "DELETE" ? HttpStatusCode.Created : HttpStatusCode.OK);
+
+        Assert.True((await AccountAsync(person.Id)).IsActive);
+        Assert.Equal(MembershipStatus.Active, (await RowAsync(person.Id))!.Status);
+        Assert.Equal([person.Id], _factory.Provisioning.Provisioned);
+    }
+
+    [Theory]
+    // In another organisation's domain: whatever the directory calls them and whoever made the account.
+    [InlineData("lin@labs.acme.test", Acme, true, false)]
+    // In nobody's: whoever made the account.
+    [InlineData("guest@elsewhere.test", null, true, true)]
+    [InlineData("guest@elsewhere.test", Acme, false, true)]
+    [InlineData("guest@elsewhere.test", Labs, false, false)]
+    [InlineData("ada@acme.test", Labs, false, true)]
+    public async Task OnlyAnAccountTheOrganisationManages_IsClosedOrOpened(string email, string? madeFor, bool madeByDirectory, bool manages)
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync(email, Acme, madeFor: madeFor, link: new() { UserName = "p@acme.test", CreatedAccount = madeByDirectory });
+
+        await OkAsync(PatchAsync(directory, person.Id, Replace("active", false)));
+        Assert.Equal(MembershipStatus.Suspended, (await RowAsync(person.Id))!.Status);
+        Assert.Equal(!manages, (await AccountAsync(person.Id)).IsActive);
+        Assert.Equal(!manages, await HasGrantAsync(person.Id));
+
+        // Closed by whoever, from here on.
+        var account = await AccountAsync(person.Id);
+        account.IsActive = false;
+        await _factory.UserStore.UpdateAsync(account);
+
+        var answer = await OkAsync(PatchAsync(directory, person.Id, Replace("active", true)));
+        Assert.Equal(MembershipStatus.Active, (await RowAsync(person.Id))!.Status);
+        Assert.Equal(manages, (await AccountAsync(person.Id)).IsActive);
+        Assert.Equal(manages, answer.GetProperty("active").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AWriteThatDoesNotMentionActive_ChangesNeither()
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme, closed: true);
+
+        await OkAsync(PatchAsync(directory, person.Id, Replace("name.givenName", "Ada")));
+        await OkAsync(directory.PutAsJsonAsync($"{Users}/{person.Id}", new { userName = "ada@acme.test" }));
+
+        Assert.False((await AccountAsync(person.Id)).IsActive);
+        Assert.Equal(MembershipStatus.Active, (await RowAsync(person.Id))!.Status);
+        Assert.Empty(_factory.Provisioning.Provisioned);
+    }
+
+    [Fact]
+    public async Task ADelete_EndsTheMembershipAndItsPlacesInTheOrganisationsGroups_AndKeepsTheAccount()
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+        await SeedAccountAsync("bob@acme.test", Acme);
+        foreach (var owner in new[] { "organization:" + Acme, "organization:" + Labs, "a-client" })
+            await _factory.ScimGroupStore.CreateAsync(new ScimGroup
+            {
+                Id = owner, DisplayName = owner, OrganizationId = owner, MemberUserIds = [person.Id, "other"],
+            });
+
+        await OkAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NoContent);
+
+        Assert.Null(await RowAsync(person.Id));
+        Assert.True((await AccountAsync(person.Id)).IsActive);
+        Assert.Equal(["other"], (await _factory.ScimGroupStore.GetAsync("organization:" + Acme))!.MemberUserIds);
+        Assert.Contains(person.Id, (await _factory.ScimGroupStore.GetAsync("organization:" + Labs))!.MemberUserIds);
+        Assert.Contains(person.Id, (await _factory.ScimGroupStore.GetAsync("a-client"))!.MemberUserIds);
+        Assert.Empty(_factory.AuthHook.UserDeletions);
+        Assert.Contains(_factory.AuditLog.EntryRows, e => e is { Action: "scim.user_deleted", OrganizationId: Acme });
+
+        await RefusedAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NotFound, "invalidValue");
+    }
+
+    // ----- what reaches the account -----
+
+    [Fact]
+    public async Task ANameWeMayNotWrite_IsNotApplied_AndTheRestIs()
+    {
+        var directory = await DirectoryAsync();
+        var guest = await SeedAccountAsync("lin@labs.acme.test", Acme);
+        _factory.OrganizationMembershipStore.With(Labs, guest.Id);
+
+        var answer = await OkAsync(PatchAsync(directory, guest.Id,
+            Replace("name.givenName", "Mine"),
+            Replace("emails[type eq \"work\"].value", "mine@acme.test"),
+            Replace("externalId", "ext-1"),
+            Replace("userName", "lin@acme.test"),
+            Replace("roles[primary eq \"true\"].value", "OrgAdmin"),
+            Replace("active", false)));
+
+        Assert.Equal("Given", answer.GetProperty("name").GetProperty("givenName").GetString());
+        var account = await AccountAsync(guest.Id);
+        Assert.Equal(("Given", "lin@labs.acme.test"), (account.FirstName, account.Email));
+        var row = (await RowAsync(guest.Id))!;
+        Assert.Equal(("lin@acme.test", "ext-1"), (row.Scim!.UserName, row.Scim.ExternalId));
+        Assert.Equal((MembershipStatus.Suspended, "Administrator"), (row.Status, Assert.Single(row.Roles)));
+        Assert.Empty(_factory.AuthHook.UserUpdates);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task AnAccountTheDirectoryMade_IsItsToWrite_WhileNobodyElseHasThePerson(bool memberElsewhere, bool written)
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("p@elsewhere.test", Acme, link: new() { UserName = "p@acme.test", CreatedAccount = true });
+        if (memberElsewhere)
+            _factory.OrganizationMembershipStore.With(Labs, person.Id);
+
+        await OkAsync(PatchAsync(directory, person.Id, Replace("name.familyName", "New")));
+
+        Assert.Equal(written ? "New" : "Family", (await AccountAsync(person.Id)).LastName);
+    }
+
+    [Fact]
+    public async Task TheAddressFollowsTheUserName_OnlyWhereTheyWereTheSame()
+    {
+        var directory = await DirectoryAsync();
+        var same = await SeedAccountAsync("ada@acme.test", Acme);
+        var apart = await SeedAccountAsync("bob@acme.test", Acme, link: new() { UserName = "robert@acme.test" });
+
+        await OkAsync(PatchAsync(directory, same.Id, Replace("userName", "Ada.King@acme.test")));
+        await OkAsync(PatchAsync(directory, apart.Id, Replace("userName", "rob@acme.test")));
+
+        Assert.Equal("ada.king@acme.test", (await AccountAsync(same.Id)).Email);
+        Assert.Equal("bob@acme.test", (await AccountAsync(apart.Id)).Email);
+        Assert.Equal("rob@acme.test", (await RowAsync(apart.Id))!.Scim!.UserName);
+    }
+
+    [Fact]
+    public async Task ALeaverIsTurnedOff_EvenWithAnAddressSomebodyElseHas()
+    {
+        var directory = await DirectoryAsync();
+        var leaver = await SeedAccountAsync("ada@acme.test", Acme);
+        await SeedAccountAsync("taken@acme.test");
+        object[] changes = [Replace("emails[type eq \"work\"].value", "taken@acme.test"), Replace("name.givenName", "Left")];
+
+        await RefusedAsync(PatchAsync(directory, leaver.Id, changes), HttpStatusCode.Conflict, "uniqueness");
+        Assert.Equal("Given", (await AccountAsync(leaver.Id)).FirstName);
+
+        await OkAsync(PatchAsync(directory, leaver.Id, [.. changes, Replace("active", false)]));
+        var account = await AccountAsync(leaver.Id);
+        Assert.Equal(("Left", "ada@acme.test"), (account.FirstName, account.Email));
+        Assert.Equal(MembershipStatus.Suspended, (await RowAsync(leaver.Id))!.Status);
+    }
+
+    [Fact]
+    public async Task AReplace_ClearsWhatItLeavesOut_ButNotTheRolesOrTheState()
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme,
+            link: new() { UserName = "ada@acme.test", ExternalId = "ext-1" }, status: MembershipStatus.Suspended, roles: ["Administrator"]);
+
+        await OkAsync(directory.PutAsJsonAsync($"{Users}/{person.Id}", new { userName = "ada@acme.test", name = new { givenName = "Ada" } }));
+
+        var account = await AccountAsync(person.Id);
+        Assert.Equal(("Ada", null), (account.FirstName, account.LastName));
+        var row = (await RowAsync(person.Id))!;
+        Assert.Null(row.Scim!.ExternalId);
+        Assert.Equal((MembershipStatus.Suspended, "Administrator"), (row.Status, Assert.Single(row.Roles)));
+    }
+
+    [Theory]
+    [InlineData("""{"Operations":[{"op":"replace","path":"active","value":"perhaps"}]}""", "invalidValue")]
+    [InlineData("""{"Operations":[{"op":"replace","path":"active","value":null}]}""", "invalidValue")]
+    [InlineData("""{"Operations":[{"op":"replace","path":"userName","value":" "}]}""", "invalidValue")]
+    [InlineData("""{"Operations":[{"op":"replace","path":"externalId","value":"a\u0000b"}]}""", "invalidValue")]
+    [InlineData("""{"Operations":[{"op":"remove","path":"userName"}]}""", "mutability")]
+    [InlineData("""{"Operations":[{"op":"replace","path":"id","value":"x"}]}""", "mutability")]
+    [InlineData("""{"Operations":[{"op":"remove"}]}""", "noTarget")]
+    [InlineData("""{"Operations":[{"op":"replace","path":"emails[type sw \"w\"].value","value":"x@acme.test"}]}""", "invalidPath")]
+    [InlineData("""{"Operations":[{"op":"move","path":"active","value":true}]}""", "invalidSyntax")]
+    [InlineData("""{"Operations":""", "invalidSyntax")]
+    [InlineData("[]", "invalidSyntax")]
+    public async Task APatchThatCannotBeRead_IsRefusedWhole(string body, string scimType)
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+
+        await RefusedAsync(directory.PatchAsync($"{Users}/{person.Id}", new StringContent(body, Encoding.UTF8, "application/scim+json")),
+            HttpStatusCode.BadRequest, scimType);
+
+        Assert.Null((await RowAsync(person.Id))!.Scim);
+    }
+
+    [Fact]
+    public async Task APatchAsEntraSendsIt_IsUnderstood()
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+
+        await OkAsync(directory.PatchAsync($"{Users}/{person.Id}", new StringContent("""
+            {
+              "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+              "Operations": [
+                { "op": "Add", "path": "roles[primary eq \"True\"].value", "value": "OrgAdmin" },
+                { "op": "Replace", "path": "addresses[type eq \"work\"].country", "value": "AU" },
+                { "op": "Replace", "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", "value": "Bridges" },
+                { "op": "Replace", "value": {
+                    "Active": "True", "name.givenName": "Ada", "urn:ietf:params:scim:schemas:core:2.0:User:externalId": "ext-1",
+                    "emails[type eq \"work\"].value": "ada.king@acme.test", "phoneNumbers[type eq \"mobile\"].value": "1" } }
+              ]
+            }
+            """, Encoding.UTF8, "application/scim+json")));
+
+        var account = await AccountAsync(person.Id);
+        Assert.Equal(("Ada", "Family", "ada.king@acme.test"), (account.FirstName, account.LastName, account.Email));
+        var row = (await RowAsync(person.Id))!;
+        Assert.Equal(("ext-1", "Administrator"), (row.Scim!.ExternalId, Assert.Single(row.Roles)));
+    }
+
+    [Fact]
+    public async Task ARoleTheMapLacks_IsIgnored_AndLoggedOnOneLine()
+    {
+        var directory = await DirectoryAsync();
+        var owner = await SeedAccountAsync("ada@acme.test", Acme, roles: ["AccountOwner", "Administrator"]);
+
+        await OkAsync(PatchAsync(directory, owner.Id, Replace("roles", new[] { new { value = "Wizard\nforged" } })));
+
+        // The managed role went, because the request says what the roles are; the owner's did not.
+        Assert.Equal(["AccountOwner", "Member"], (await RowAsync(owner.Id))!.Roles);
+        Assert.Contains(_factory.LogSink.Messages, m => m.Contains("Wizard", StringComparison.Ordinal) && !m.Contains('\n'));
+    }
+
+    // ----- failures and repeats -----
+
+    [Fact]
+    public async Task AnAppThatRefuses_LeavesNothing()
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        var known = await SeedAccountAsync("known@acme.test", closed: true);
+        var member = await SeedAccountAsync("member@acme.test", Acme, closed: true, status: MembershipStatus.Suspended);
+        _factory.Provisioning.OnProvision = _ => throw new ProvisioningException("app", "internal words");
+
+        foreach (var request in new[]
+                 {
+                     directory.PostAsJsonAsync(Users, new { userName = "new@acme.test", active = true }),
+                     directory.PostAsJsonAsync(Users, new { userName = "known@acme.test", active = true }),
+                     PatchAsync(directory, member.Id, Replace("active", true), Replace("name.givenName", "Ada")),
+                 })
+        {
+            var refused = await OkAsync(request, HttpStatusCode.BadRequest);
+            Assert.DoesNotContain("internal words", refused.GetProperty("detail").GetString());
+        }
+
+        Assert.Null(await _factory.UserStore.FindByEmailAsync("new@acme.test"));
+        Assert.Null(await RowAsync(known.Id));
+        Assert.False((await AccountAsync(known.Id)).IsActive);
+        Assert.Equal(MembershipStatus.Suspended, (await RowAsync(member.Id))!.Status);
+        Assert.Equal((false, "Given"), ((await AccountAsync(member.Id)).IsActive, (await AccountAsync(member.Id)).FirstName));
+        Assert.Single(await _factory.OrganizationMembershipStore.ListByOrganizationAsync(Acme));
+        Assert.Empty(_factory.AuthHook.UserCreations);
+    }
+
+    [Theory]
+    [InlineData("create")]
+    [InlineData("open")]
+    [InlineData("close")]
+    [InlineData("delete")]
+    public async Task ARequestThatFailsHalfway_IsFinishedByTheSameRequestSentAgain(string what)
+    {
+        CloseAccounts();
+        var directory = await DirectoryAsync();
+        var person = what == "create" ? null
+            : await SeedAccountAsync("ada@acme.test", Acme, closed: what == "open", status: what == "open" ? MembershipStatus.Suspended : MembershipStatus.Active);
+        _members!.FailWrites = 1;
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await SendAsync()).StatusCode);
+
+        if (what == "create")
+            Assert.Null(await _factory.UserStore.FindByEmailAsync("ada@acme.test"));
+        else
+            // Closed before the membership was reached, and never left open without one.
+            Assert.False((await AccountAsync(person!.Id)).IsActive);
+
+        var again = await SendAsync();
+        Assert.True(again.IsSuccessStatusCode, await again.Content.ReadAsStringAsync());
+
+        var id = person?.Id ?? (await JsonAsync(again)).GetProperty("id").GetString()!;
+        var on = what is "create" or "open";
+        Assert.Equal(on, (await AccountAsync(id)).IsActive);
+        Assert.Equal(what == "delete" ? null : on ? MembershipStatus.Active : MembershipStatus.Suspended, (await RowAsync(id))?.Status);
+
+        async Task<HttpResponseMessage> SendAsync()
+        {
+            try
+            {
+                return await (what switch
+                {
+                    "create" => directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", active = true }),
+                    "delete" => directory.DeleteAsync($"{Users}/{person!.Id}"),
+                    _ => PatchAsync(directory, person!.Id, Replace("active", what == "open")),
+                });
+            }
+            catch (IOException)
+            {
+                // The test server hands an unhandled exception to the caller where a real one answers 500.
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SomebodyDeleted_IsAddedAgainToTheAccountTheyHad()
+    {
+        var directory = await DirectoryAsync();
+        var body = new { userName = "ada@acme.test", emails = new[] { new { value = "ada@elsewhere.test", type = "work" } }, active = true };
+        var id = (await OkAsync(directory.PostAsJsonAsync(Users, body), HttpStatusCode.Created)).GetProperty("id").GetString()!;
+        await OkAsync(directory.DeleteAsync($"{Users}/{id}"), HttpStatusCode.NoContent);
+
+        var again = await OkAsync(directory.PostAsJsonAsync(Users, body), HttpStatusCode.Created);
+
+        Assert.Equal(id, again.GetProperty("id").GetString());
+        Assert.False((await RowAsync(id))!.Scim!.CreatedAccount);
+    }
+
+    // ----- what is shown elsewhere -----
+
+    [Fact]
+    public async Task TheMembersApi_ShowsTheLink_AndLeavesItOutWhereThereIsNone()
+    {
+        await DirectoryAsync();
+        await _factory.SeedTestDataAsync();
+        var admin = Bearer(await _factory.GetAdminTokenAsync(_factory.CreateClient()));
+        var linked = await SeedAccountAsync("ada@acme.test", Acme, link: new() { UserName = "ada", ExternalId = "ext-1" });
+        await SeedAccountAsync("bob@acme.test", Acme);
+
+        var members = (await OkAsync(admin.GetAsync($"/api/v1/organizations/{Acme}/members"))).GetProperty("items").EnumerateArray().ToList();
+
+        Assert.Equal(2, members.Count);
+        var scim = Assert.Single(members, m => m.TryGetProperty("scim", out _));
+        Assert.Equal(linked.Id, scim.GetProperty("userId").GetString());
+        Assert.Equal("""{"userName":"ada","externalId":"ext-1","createdAccount":false}""", scim.GetProperty("scim").GetRawText());
+    }
+
+    // ----- what is advertised -----
+
+    [Fact]
+    public async Task TheRolesAttribute_IsDeclaredToAnOrganisationsCredentialAlone()
+    {
+        const string user = "/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User";
+        var directory = await DirectoryAsync();
+        var (_, clientToken) = await _factory.SeedScimClientAsync("plain-client", Acme);
+
+        foreach (var url in new[] { user, "/scim/v2/Schemas" })
+        {
+            Assert.Contains("\"roles\"", await (await directory.GetAsync(url)).Content.ReadAsStringAsync());
+            var anonymous = await (await _factory.CreateClient().GetAsync(url)).Content.ReadAsStringAsync();
+            Assert.DoesNotContain("\"roles\"", anonymous);
+            Assert.Equal(anonymous, await (await Bearer(clientToken).GetAsync(url)).Content.ReadAsStringAsync());
+            Assert.Equal(anonymous, await (await Bearer("not-a-token").GetAsync(url)).Content.ReadAsStringAsync());
+        }
+    }
+
+    /// <summary>A membership store whose next writes can be made to fail, over the factory's own.</summary>
+    private sealed class FailableMembershipStore(IOrganizationMembershipStore inner) : IOrganizationMembershipStore
+    {
+        public int FailWrites { get; set; }
+
+        private IOrganizationMembershipStore Writable => FailWrites-- > 0 ? throw new IOException("the store is down") : inner;
+
+        public Task<OrganizationMembership?> GetAsync(string organizationId, string userId, CancellationToken ct = default) => inner.GetAsync(organizationId, userId, ct);
+        public Task<IReadOnlyList<OrganizationMembership>> ListByUserAsync(string userId, CancellationToken ct = default) => inner.ListByUserAsync(userId, ct);
+        public Task<IReadOnlyList<OrganizationMembership>> ListByOrganizationAsync(string organizationId, CancellationToken ct = default) => inner.ListByOrganizationAsync(organizationId, ct);
+        public Task UpsertAsync(OrganizationMembership membership, CancellationToken ct = default) => Writable.UpsertAsync(membership, ct);
+        public Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default) => Writable.DeleteAsync(organizationId, userId, ct);
+    }
+}
+
+/// <summary>What a directory's names for roles do to the roles a member holds.</summary>
+public sealed class OrganizationScimRolesTests
+{
+    private static readonly OrganizationScimRoles Mapping = new(
+        new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Lead"] = ["Editor", "Reviewer"],
+            ["Writer"] = ["Editor"],
+            ["Nothing"] = [],
+        },
+        defaultRole: "Viewer");
+
+    private static List<string> Apply(string[] held, params ScimRoleEdit[] edits) => Mapping.Apply(held, edits, _ => { });
+
+    [Fact]
+    public void Set_ReplacesTheManagedRoles_AndLeavesTheOthers()
+    {
+        Assert.Equal(["Owner", "Editor"], Apply(["Owner", "Viewer", "Reviewer"], new ScimRoleEdit(ScimRoleEditKind.Set, ["WRITER"])));
+        Assert.Equal(["Owner", "Viewer"], Apply(["Owner", "Editor"], new ScimRoleEdit(ScimRoleEditKind.Set, ["Nothing"])));
+        Assert.Equal(["Viewer"], Apply([], new ScimRoleEdit(ScimRoleEditKind.Set, ["unknown"])));
+    }
+
+    [Fact]
+    public void Add_PutsTheDefaultAside_AndRemove_KeepsWhatAnotherNameStillGives()
+    {
+        Assert.Equal(["Editor"], Apply(["Viewer"], new ScimRoleEdit(ScimRoleEditKind.Add, ["Writer"])));
+        Assert.Equal(["Viewer"], Apply(["Viewer"], new ScimRoleEdit(ScimRoleEditKind.Add, ["unknown"])));
+        Assert.Equal(["Viewer"], Apply(["Editor"], new ScimRoleEdit(ScimRoleEditKind.Remove, ["Writer"])));
+        Assert.Equal(["Owner", "Editor", "Reviewer"],
+            Apply(["Owner", "Editor", "Reviewer"], new ScimRoleEdit(ScimRoleEditKind.Remove, ["Writer"])));
+        // One value is moved to another in two operations.
+        Assert.Equal(["Editor"], Apply(["Editor", "Reviewer"],
+            new ScimRoleEdit(ScimRoleEditKind.Remove, ["Lead"]), new ScimRoleEdit(ScimRoleEditKind.Add, ["Writer"])));
+    }
+
+    [Fact]
+    public void Shown_IsTheMapsOwnNames_WithoutOneAnotherCovers()
+    {
+        Assert.Equal(["Lead"], Mapping.Shown(["Reviewer", "Editor", "Owner"]));
+        Assert.Equal(["Writer"], Mapping.Shown(["Editor"]));
+        Assert.Empty(Mapping.Shown(["Owner", "Viewer"]));
+    }
+}

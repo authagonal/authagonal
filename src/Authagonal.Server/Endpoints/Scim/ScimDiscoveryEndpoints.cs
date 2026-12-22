@@ -1,3 +1,6 @@
+using Authagonal.Server.Services;
+using Microsoft.AspNetCore.Authentication;
+
 namespace Authagonal.Server.Endpoints.Scim;
 
 public static class ScimDiscoveryEndpoints
@@ -30,9 +33,10 @@ public static class ScimDiscoveryEndpoints
     }
 
     /// <summary>RFC 7644 §4: a single schema, addressed by its URN.</summary>
-    private static IResult GetSchemaById(string id, Authagonal.Core.Services.ITenantContext tenantContext)
+    private static async Task<IResult> GetSchemaById(
+        string id, HttpContext http, Authagonal.Core.Services.ITenantContext tenantContext)
     {
-        var match = SchemaResources(tenantContext.Issuer)
+        var match = SchemaResources(tenantContext.Issuer, await IsOrganizationScopedAsync(http))
             .FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.Ordinal));
 
         return match is null
@@ -130,9 +134,11 @@ public static class ScimDiscoveryEndpoints
         return ScimResults.Success(config);
     }
 
-    private static IResult GetSchemas(Authagonal.Core.Services.ITenantContext tenantContext)
+    private static async Task<IResult> GetSchemas(
+        HttpContext http, Authagonal.Core.Services.ITenantContext tenantContext)
     {
-        var schemas = SchemaResources(tenantContext.Issuer).Select(s => s.Body).ToArray();
+        var schemas = SchemaResources(tenantContext.Issuer, await IsOrganizationScopedAsync(http))
+            .Select(s => s.Body).ToArray();
 
         var response = new
         {
@@ -159,10 +165,22 @@ public static class ScimDiscoveryEndpoints
     }
 
     /// <summary>
+    /// Whether the caller sent a credential confined to an organisation, whose User resource carries
+    /// <c>roles</c>.
+    /// </summary>
+    /// <remarks>
+    /// These routes stay anonymous: a caller with no credential, or a bad one, is answered as it always was.
+    /// </remarks>
+    private static async Task<bool> IsOrganizationScopedAsync(HttpContext http) =>
+        !string.IsNullOrEmpty(http.Request.Headers.Authorization)
+        && await http.AuthenticateAsync("ScimBearer") is { Succeeded: true, Principal: { } caller }
+        && ScimClaims.ScopedOrganizationId(caller) is not null;
+
+    /// <summary>
     /// The one definition both the collection and the single-resource route serve, so the body a
     /// client gets from meta.location cannot drift from the body it got in the listing.
     /// </summary>
-    private static DiscoveryResource[] SchemaResources(string baseUrl) =>
+    private static DiscoveryResource[] SchemaResources(string baseUrl, bool organizationScoped) =>
     [
         new("urn:ietf:params:scim:schemas:core:2.0:User", new
         {
@@ -170,8 +188,8 @@ public static class ScimDiscoveryEndpoints
             id = "urn:ietf:params:scim:schemas:core:2.0:User",
             name = "User",
             description = "User Account",
-            attributes = new object[]
-            {
+            attributes = (object[])
+            [
                 // id / meta are RFC 7643 §3.1 common attributes. They were omitted here while being
                 // returned on every User, which is the same defect as omitting preferredLanguage:
                 // an integrator building a mapping from /Schemas cannot see them.
@@ -205,8 +223,9 @@ public static class ScimDiscoveryEndpoints
                     "Formatting locale. Accepted on create/replace as a fallback when the client sends no " +
                     "preferredLanguage; the stored value is returned as preferredLanguage, never as locale.",
                     returned: "never"),
+                .. organizationScoped ? new object[] { RolesAttribute() } : [],
                 MetaAttribute("User"),
-            },
+            ],
             meta = new { resourceType = "Schema", location = $"{baseUrl}/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User" },
         }),
         new("urn:ietf:params:scim:schemas:core:2.0:Group", new
@@ -258,6 +277,17 @@ public static class ScimDiscoveryEndpoints
             meta = new { resourceType = "ResourceType", location = $"{baseUrl}/scim/v2/ResourceTypes/Group" },
         }),
     ];
+
+    /// <summary>
+    /// The roles a person holds in the organisation. Declared only to a caller whose User resource has them: a
+    /// client-scoped caller's <c>roles</c> would be ignored.
+    /// </summary>
+    private static Dictionary<string, object> RolesAttribute() =>
+        SchemaAttribute("roles", "complex", "The roles the User holds in the organization.", multiValued: true, subAttributes:
+        [
+            SchemaAttribute("value", "string", "The name of the role."),
+            SchemaAttribute("primary", "boolean", "Is this the primary role."),
+        ]);
 
     /// <summary>
     /// RFC 7643 §3.1 <c>meta</c>, identical on every resource type bar the resourceType description.

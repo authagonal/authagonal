@@ -131,7 +131,7 @@ public sealed class OrganizationScimAuthTests : IAsyncDisposable
 
     public ValueTask DisposeAsync() => _factory.DisposeAsync();
 
-    private Task SeedOrgAsync(string id, string? tenantId = null, bool enabled = true) =>
+    private Task SeedOrgAsync(string id, string? tenantId = null, bool enabled = true, string? domain = null) =>
         _factory.OrganizationStore.UpsertAsync(new Organization
         {
             Id = id,
@@ -139,6 +139,7 @@ public sealed class OrganizationScimAuthTests : IAsyncDisposable
             DisplayName = id,
             Enabled = enabled,
             CreatedAt = DateTimeOffset.UtcNow,
+            Domains = domain is null ? [] : [new OrganizationDomain { Domain = domain, VerifiedAt = DateTimeOffset.UtcNow }],
             Scim = tenantId is null ? null : new() { ExternalTenants = [new() { Issuer = "entra", TenantId = tenantId }] },
         });
 
@@ -183,7 +184,7 @@ public sealed class OrganizationScimAuthTests : IAsyncDisposable
     [Fact]
     public async Task AnIdentityProvidersToken_ProvisionsTheOrganisationHoldingItsTenant_AndIsNotLogged()
     {
-        await SeedOrgAsync("org_acme", "t1");
+        await SeedOrgAsync("org_acme", "t1", domain: "acme.example");
         var token = _issuer.Token(claims: [("oid", "object-id-of-the-app")]);
 
         var response = await CreateUserAsync(token, "ada@acme.example");
@@ -192,7 +193,7 @@ public sealed class OrganizationScimAuthTests : IAsyncDisposable
         var id = (await JsonAsync(response)).GetProperty("id").GetString()!;
         var user = (await _factory.UserStore.GetAsync(id))!;
         Assert.Equal("org_acme", user.OrganizationId);
-        Assert.Equal("organization:org_acme", user.ScimProvisionedByClientId);
+        Assert.Null(user.ScimProvisionedByClientId);
         Assert.Contains(_factory.AuditLog.Entries, e => e.Actor == "scim:organization:org_acme");
 
         var parts = token.Split('.');
@@ -295,7 +296,7 @@ public sealed class OrganizationScimAuthTests : IAsyncDisposable
     public async Task AScopedToken_FollowsItsOrganisation_AndATaggedOneDoesNot()
     {
         var admin = await AdminWithScimClientAsync();
-        await SeedOrgAsync("org_acme", "t1");
+        await SeedOrgAsync("org_acme", "t1", domain: "acme.example");
         var scoped = await MintScopedAsync(admin, "org_acme");
         var tagged = await MintScopedAsync(admin, "org_acme", scoped: false);
         Assert.Equal(HttpStatusCode.Created, (await CreateUserAsync(scoped, "ada@acme.example")).StatusCode);
@@ -316,7 +317,7 @@ public sealed class OrganizationScimAuthTests : IAsyncDisposable
     public async Task TwoOrganisationsOnOneClient_DoNotSeeEachOthersUsersOrGroups()
     {
         var admin = await AdminWithScimClientAsync();
-        await SeedOrgAsync("org_acme");
+        await SeedOrgAsync("org_acme", domain: "acme.example");
         await SeedOrgAsync("org_globex");
         var acme = await MintScopedAsync(admin, "org_acme");
         var globex = await MintScopedAsync(admin, "org_globex");

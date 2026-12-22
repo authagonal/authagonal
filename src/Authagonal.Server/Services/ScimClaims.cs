@@ -35,12 +35,16 @@ internal static class ScimClaims
             : null;
 
     /// <summary>
-    /// The key the caller's users and groups are owned under and its requests are rate limited by:
+    /// The key the caller's groups are owned under and its requests are rate limited by:
     /// <c>organization:{orgId}</c> in organisation scope, so that every credential of one organisation sees the
-    /// same directory, and the client id otherwise.
+    /// same groups, and the client id otherwise, which then owns the users it makes too. An organisation's
+    /// people are its members and are owned under no key.
     /// </summary>
     internal static string? OwnerKey(ClaimsPrincipal principal) =>
         ScopedOrganizationId(principal) is { } organizationId
-            ? "organization:" + organizationId
+            ? OwnerKeyOf(organizationId)
             : principal.FindFirst("client_id")?.Value;
+
+    /// <summary>The key an organisation's own groups are owned under.</summary>
+    internal static string OwnerKeyOf(string organizationId) => "organization:" + organizationId;
 }
