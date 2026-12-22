@@ -44,6 +44,14 @@ public abstract class BrandingSetHostTests : IAsyncLifetime
         return Client.SendAsync(request);
     }
 
+    protected Task<HttpResponseMessage> SendBytesAsync(HttpMethod method, string url, byte[] json)
+    {
+        var request = new HttpRequestMessage(method, url) { Content = new ByteArrayContent(json) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _adminToken);
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return Client.SendAsync(request);
+    }
+
     protected static async Task<JsonElement> JsonOf(HttpResponseMessage response) =>
         JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.Clone();
 
@@ -118,6 +126,38 @@ public sealed class BrandingSetAdminEndpointTests : BrandingSetHostTests
         Factory.BrandingSetStore.StaleReads = 0;
         Assert.Equal("""{"appName":"first"}""", (await Factory.BrandingSetStore.GetAsync("reader"))!.BrandingJson);
         Assert.Single(Factory.AuditLog.Entries, e => e.EntityId == "reader");
+    }
+
+    [Theory]
+    [InlineData("""{"flavour":"\ud800"}""")]
+    [InlineData("""{"a\ud800":1}""")]
+    [InlineData("""{"flavour":{"a":["\ud800"]}}""")]
+    [InlineData("""{"flavour":[{"a\ud800":1}]}""")]
+    [InlineData("""{"languages":[{"code":"de","label":"Deutsch","flag":"\ud800"}]}""")]
+    public async Task ADocumentHoldingTextThatCannotBeWrittenIsRefused_OnCreateAndReplace(string branding) =>
+        await AssertRefusedAsNotText(Encoding.UTF8.GetBytes(Body("bad", branding)));
+
+    [Theory]
+    [InlineData("appName")]
+    [InlineData("flavour")]
+    public async Task ADocumentThatIsNotUtf8IsRefused_OnCreateAndReplace(string key) =>
+        // Latin-1 writes the é as the single byte 0xE9.
+        await AssertRefusedAsNotText(Encoding.Latin1.GetBytes(Body("bad", $$"""{"{{key}}":"é"}""")));
+
+    private async Task AssertRefusedAsNotText(byte[] body)
+    {
+        await SendAsync(HttpMethod.Post, Sets, Body("kept"));
+
+        foreach (var (method, url) in new[] { (HttpMethod.Post, Sets), (HttpMethod.Put, $"{Sets}/kept") })
+        {
+            var response = await SendBytesAsync(method, url, body);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("invalid_request", (await JsonOf(response)).GetProperty("error").GetString());
+        }
+
+        var stored = Assert.Single(await Factory.BrandingSetStore.ListAsync());
+        Assert.Equal("{}", stored.BrandingJson);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, Sets)).StatusCode);
     }
 
     [Theory]

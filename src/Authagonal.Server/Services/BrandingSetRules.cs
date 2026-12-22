@@ -31,12 +31,15 @@ internal static class BrandingSetRules
         if (branding.ValueKind != JsonValueKind.Object)
             return "branding must be a JSON object";
 
-        // The raw text is what is stored.
-        if (branding.GetRawText().Length > MaxBrandingLength)
-            return $"branding must be at most {MaxBrandingLength} characters of JSON";
-
         try
         {
+            // The raw text is what is stored.
+            if (branding.GetRawText().Length > MaxBrandingLength)
+                return $"branding must be at most {MaxBrandingLength} characters of JSON";
+
+            // All of it is written back in an answer, the keys and values nothing here reads included.
+            DecodeAll(branding);
+
             foreach (var field in branding.EnumerateObject())
             {
                 if (field.Value.ValueKind == JsonValueKind.Null) continue;
@@ -47,11 +50,33 @@ internal static class BrandingSetRules
         }
         catch (InvalidOperationException)
         {
-            // A lone surrogate escape parses and cannot be decoded.
+            // A lone surrogate escape, or bytes that are not UTF-8, parse and cannot be decoded.
             return "branding holds a key or value that is not valid text";
         }
 
         return null;
+    }
+
+    /// <summary>Reads every key and string, at any depth: one that is not valid text throws.</summary>
+    private static void DecodeAll(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    _ = property.Name;
+                    DecodeAll(property.Value);
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                    DecodeAll(item);
+                break;
+            case JsonValueKind.String:
+                _ = element.GetString();
+                break;
+        }
     }
 
     private static string Describe(OrganizationBranding.Kind kind) => kind switch
