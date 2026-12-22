@@ -225,7 +225,7 @@ internal sealed class OrganizationScimGroupWriter(
     {
         if (change is { After: null, Before: { IsBeingDeleted: true } deleted })
         {
-            await UndeleteAsync(deleted);
+            await UndeleteAsync(organization, deleted);
             await RefreshRolesAsync(organization);
             return true;
         }
@@ -275,7 +275,7 @@ internal sealed class OrganizationScimGroupWriter(
     }
 
     // The deletion an earlier request wrote has been refused, so the group is as it was before it.
-    private async Task UndeleteAsync(ScimGroup view)
+    private async Task UndeleteAsync(Organization organization, ScimGroup view)
     {
         try
         {
@@ -285,7 +285,7 @@ internal sealed class OrganizationScimGroupWriter(
                     return;
                 var before = OrganizationGroupChange.Copy(view);
                 before.Unconfirmed = null;
-                await RestoreAsync(row, before);
+                await RestoreAsync(organization, row, before);
                 row.UpdatedAt = DateTimeOffset.UtcNow;
                 if (await groups.TryUpdateAsync(row, CancellationToken.None))
                     return;
@@ -369,7 +369,7 @@ internal sealed class OrganizationScimGroupWriter(
         catch (Exception ex)
         {
             if (written is not null)
-                await PutBackAsync(written, transaction.Asked.Count == 0 ? null : transaction.Id);
+                await PutBackAsync(organization, written, transaction.Asked.Count == 0 ? null : transaction.Id);
             await transaction.CancelAsync();
             if (written is null && ex is ScimRefusal)
                 throw;
@@ -460,12 +460,13 @@ internal sealed class OrganizationScimGroupWriter(
     /// Takes one change back, on the group as it is by then: what another request did to it since stays. Its own
     /// failure is logged, and the first one is what the request is answered with.
     /// </summary>
+    /// <param name="organization">The organisation, whose people alone are put back.</param>
     /// <param name="change">The change as written.</param>
     /// <param name="owner">
     /// The transaction it was written under, when apps were asked. The change is taken back only while the group's
     /// mark is still that one's: otherwise it was never written, or a later request has taken it up.
     /// </param>
-    private async Task PutBackAsync(OrganizationGroupChange change, string? owner)
+    private async Task PutBackAsync(Organization organization, OrganizationGroupChange change, string? owner)
     {
         var id = change.Group.Id;
         // Only what this request wrote: what it was telling the apps of for an earlier one stays, and stays marked.
@@ -480,6 +481,9 @@ internal sealed class OrganizationScimGroupWriter(
                 return;
             }
 
+            // Somebody who has left the organisation since the change was written has left the group too.
+            var back = await MembersStillAsync(organization, change.After is null ? before.MemberUserIds : own.Removed);
+
             for (var attempt = 1; attempt <= MaxWrites; attempt++)
             {
                 if (await groups.GetAsync(id, CancellationToken.None) is not { } group)
@@ -487,7 +491,11 @@ internal sealed class OrganizationScimGroupWriter(
                     // Deleted: by this change, or by another request since, and then it stays so. One whose apps
                     // were asked keeps its row, so another request has finished it.
                     if (change.After is null && owner is null)
-                        await groups.CreateAsync(before, CancellationToken.None);
+                    {
+                        var again = OrganizationGroupChange.Copy(before);
+                        again.MemberUserIds = back;
+                        await groups.CreateAsync(again, CancellationToken.None);
+                    }
                     return;
                 }
 
@@ -500,7 +508,7 @@ internal sealed class OrganizationScimGroupWriter(
                         // Deleted before this request came: it goes back to the one that did it.
                         group.Unconfirmed!.Owner = before.Unconfirmed!.Owner;
                     else
-                        await RestoreAsync(group, before);
+                        await RestoreAsync(organization, group, before);
                     group.UpdatedAt = DateTimeOffset.UtcNow;
                 }
 
@@ -509,7 +517,7 @@ internal sealed class OrganizationScimGroupWriter(
                 {
                     var stands = OrganizationGroupChange.Copy(group);
                     group.MemberUserIds.RemoveAll(member => added.Contains(member) || removed.Contains(member));
-                    group.MemberUserIds.AddRange(own.Removed);
+                    group.MemberUserIds.AddRange(back);
                     if (group.DisplayName == after.DisplayName)
                         group.DisplayName = before.DisplayName;
                     if (group.ExternalId == after.ExternalId)
@@ -532,8 +540,9 @@ internal sealed class OrganizationScimGroupWriter(
 
     // A group being deleted is made a group again, with the external id and the mark it had. Who left the
     // organisation meanwhile has left it too.
-    private async Task RestoreAsync(ScimGroup row, ScimGroup before)
+    private async Task RestoreAsync(Organization organization, ScimGroup row, ScimGroup before)
     {
+        row.MemberUserIds = await MembersStillAsync(organization, row.MemberUserIds);
         row.ExternalId = before.ExternalId;
         row.Unconfirmed = OrganizationGroupChange.Copy(before).Unconfirmed;
         // Another group may have been made under the external id meanwhile, and keeps it.

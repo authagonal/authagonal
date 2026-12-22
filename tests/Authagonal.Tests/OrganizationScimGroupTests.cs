@@ -1019,6 +1019,26 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Equal(["ada"], await InAsync(id));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APutBack_DoesNotReturnSomebodyWhoHasLeftTheOrganisation(bool deletion)
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob");
+        var id = await MakeAsync(acme, "Reviewers", "ada", "bob");
+        _apps.On("seats", "groups/confirm", () =>
+        {
+            _factory.OrganizationMembershipStore.DeleteAsync(Acme, "bob").GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        });
+
+        await RefusedAsync(deletion ? acme.DeleteAsync($"{Groups}/{id}") : PatchAsync(acme, id, Remove("bob")), HttpStatusCode.ServiceUnavailable, null);
+
+        Assert.Equal(["ada"], await InAsync(id));
+    }
+
     // ----- doubles -----
 
     private sealed class Registered(List<ProvisioningApp> apps) : IProvisioningAppProvider
