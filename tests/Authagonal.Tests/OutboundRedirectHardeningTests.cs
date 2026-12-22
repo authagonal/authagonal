@@ -302,6 +302,7 @@ public sealed class OutboundRedirectHardeningTests
     [InlineData(typeof(Authagonal.Server.Services.Saml.SamlMetadataParser))]
     [InlineData(typeof(Authagonal.Server.Services.Oidc.OidcDiscoveryClient))]
     [InlineData(typeof(Authagonal.Server.Services.TccProvisioningOrchestrator))]
+    [InlineData(typeof(Authagonal.Server.Services.OwedCompensationRetrier))]
     public void EveryOperatorConfiguredFetcher_TakesTheAllowlist(Type fetcher)
     {
         var takesIt = fetcher.GetConstructors()

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Text;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
@@ -7,15 +8,16 @@ using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Tests;
 
 /// <summary>
 /// Try-Confirm-Cancel provisioning saga. The HTTP side is faked with a recording handler keyed by
 /// app host + phase path, so each test asserts the exact callback sequence: all-tries-succeed →
-/// confirm fan-out; a try rejection/failure → compensation cancels for the already-tried subset;
-/// a confirm failure → the unconfirmed subset is cancelled and only confirmed apps get provision rows.
+/// confirm fan-out; a failed Try → /cancel to that app and to every app whose Try succeeded; a failed
+/// confirm, or a failure after the confirms → /cancel to every app not confirmed and DELETE to every app
+/// that may hold an account; a DELETE that is not done twice → owed, in a store of its own.
 /// </summary>
 public class TccProvisioningOrchestratorTests
 {
@@ -34,7 +36,7 @@ public class TccProvisioningOrchestratorTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var appId = request.RequestUri!.Host.Split('.')[0]; // https://app1.test/... → app1
-            var phase = request.RequestUri.AbsolutePath;         // /try, /confirm, /cancel
+            var phase = request.RequestUri.AbsolutePath;         // /try, /confirm, /cancel, /users/{id}
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
             Calls.Add(new Call(appId, phase, request.Headers.Authorization?.Parameter, body));
 
@@ -55,8 +57,59 @@ public class TccProvisioningOrchestratorTests
             => Task.FromResult<IReadOnlyList<ProvisioningApp>>(apps);
     }
 
+    /// <summary>A provision-record store that fails where a test says, over the in-memory one.</summary>
+    private sealed class FaultyProvisionStore(IUserProvisionStore inner) : IUserProvisionStore
+    {
+        public bool FailReads { get; init; }
+        /// <summary>1-based number of the StoreAsync call that throws; 0 = none.</summary>
+        public int FailStoreCall { get; init; }
+        public int Reads { get; private set; }
+        private int _stores;
+
+        public Task<IReadOnlyList<UserProvision>> GetByUserAsync(string userId, CancellationToken ct = default)
+        {
+            Reads++;
+            return FailReads
+                ? throw new InvalidOperationException("provision store unreachable")
+                : inner.GetByUserAsync(userId, ct);
+        }
+
+        public Task StoreAsync(UserProvision provision, CancellationToken ct = default)
+            => ++_stores == FailStoreCall
+                ? throw new InvalidOperationException("provision store write failed")
+                : inner.StoreAsync(provision, ct);
+
+        public Task RemoveAsync(string userId, string appId, CancellationToken ct = default) => inner.RemoveAsync(userId, appId, ct);
+        public Task RemoveAllByUserAsync(string userId, CancellationToken ct = default) => inner.RemoveAllByUserAsync(userId, ct);
+    }
+
+    /// <summary>An <see cref="IUserStore"/> over the in-memory one whose UpdateAsync fails.</summary>
+    public class UpdateFailingUserStore : DispatchProxy
+    {
+        public IUserStore Inner { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => targetMethod!.Name == nameof(IUserStore.UpdateAsync)
+                ? Task.FromException(new InvalidOperationException("user store write failed"))
+                : targetMethod.Invoke(Inner, args);
+    }
+
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (Entries) Entries.Add((logLevel, formatter(state, exception)));
+        }
+    }
+
     private static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK)
         => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static HttpResponseMessage Status(HttpStatusCode status) => new(status);
 
     private static ProvisioningApp App(string id, string? apiKey = null) => new(id, $"https://{id}.test", apiKey);
 
@@ -70,26 +123,39 @@ public class TccProvisioningOrchestratorTests
 
     private readonly RecordingHandler _handler = new();
     private readonly InMemoryUserProvisionStore _provisions = new();
+    private readonly InMemoryOwedCompensationStore _owed = new();
+    private readonly ListLogger<TccProvisioningOrchestrator> _log = new();
+
+    /// <summary>The provision-record store the request resolves; the in-memory one unless a test swaps it.</summary>
+    private IUserProvisionStore _provisionStore;
+
+    /// <summary>The user store the request resolves for the merge; none unless a test sets one.</summary>
+    private IUserStore? _userStore;
+
+    public TccProvisioningOrchestratorTests() => _provisionStore = _provisions;
 
     private TccProvisioningOrchestrator NewOrchestrator(params ProvisioningApp[] apps)
     {
-        // The orchestrator resolves IUserProvisionStore from the current request's services.
-        var requestServices = new ServiceCollection()
-            .AddSingleton<IUserProvisionStore>(_provisions)
-            .BuildServiceProvider();
+        // The orchestrator resolves its stores from the current request's services.
+        var services = new ServiceCollection()
+            .AddSingleton<IUserProvisionStore>(_provisionStore)
+            .AddSingleton<IOwedCompensationStore>(_owed);
+        if (_userStore is not null) services.AddSingleton(_userStore);
         var accessor = new HttpContextAccessor
         {
-            HttpContext = new DefaultHttpContext { RequestServices = requestServices }
+            HttpContext = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() }
         };
 
         return new TccProvisioningOrchestrator(
             new FakeHttpClientFactory(_handler),
             accessor,
             new FakeAppProvider(apps),
-            NullLogger<TccProvisioningOrchestrator>.Instance);
+            _log);
     }
 
     private IEnumerable<string> CallSequence => _handler.Calls.Select(c => $"{c.AppId}:{c.Phase}");
+
+    private async Task AssertNothingOwed() => Assert.Empty(await _owed.ListAsync());
 
     // ── Happy path ───────────────────────────────────────────────────
 
@@ -150,7 +216,7 @@ public class TccProvisioningOrchestratorTests
         Assert.Equal(["app2:/try", "app2:/confirm"], CallSequence);
     }
 
-    // ── Try-phase compensation ───────────────────────────────────────
+    // ── Try-phase compensation (D-7) ─────────────────────────────────
 
     [Fact]
     public async Task TryRejected_CancelsPreviouslyTriedApps_AndReportsFailure()
@@ -162,8 +228,9 @@ public class TccProvisioningOrchestratorTests
 
         Assert.Equal("app2", ex.AppId);
         Assert.Equal("quota exceeded", ex.Reason);
-        // app1 (the only successful try) is compensated; app3 was never reached; nothing confirmed.
-        Assert.Equal(["app1:/try", "app2:/try", "app1:/cancel"], CallSequence);
+        // app1 (the successful try) and app2 (the refusing app) are cancelled; app3 was never reached;
+        // nothing confirmed.
+        Assert.Equal(["app1:/try", "app2:/try", "app1:/cancel", "app2:/cancel"], CallSequence);
         Assert.Empty(await _provisions.GetByUserAsync("user-1"));
     }
 
@@ -177,7 +244,7 @@ public class TccProvisioningOrchestratorTests
 
         Assert.Equal("app2", ex.AppId);
         Assert.IsType<HttpRequestException>(ex.InnerException);
-        Assert.Equal(["app1:/try", "app2:/try", "app1:/cancel"], CallSequence);
+        Assert.Equal(["app1:/try", "app2:/try", "app1:/cancel", "app2:/cancel"], CallSequence);
         Assert.Empty(await _provisions.GetByUserAsync("user-1"));
     }
 
@@ -189,10 +256,97 @@ public class TccProvisioningOrchestratorTests
 
         await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
 
-        Assert.Equal(["app1:/try"], CallSequence); // no cancels, no confirms
+        // Nothing confirmed, so nothing to delete and nothing owed — but app1 itself is sent app1:/cancel,
+        // since its Try may have done work before it refused. app2 is never reached.
+        Assert.Equal(["app1:/try", "app1:/cancel"], CallSequence);
+        await AssertNothingOwed();
     }
 
-    // ── Confirm-phase compensation ───────────────────────────────────
+    [Fact]
+    public async Task TryRefused_SendsCancelToTheRefusingApp_AndToEveryAppWhoseTrySucceeded()
+    {
+        _handler.Responders["app3:/try"] = () => Json("""{"approved":false,"reason":"seat limit"}""");
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"), App("app3"), App("app4"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal("app3", ex.AppId);
+        Assert.Equal("seat limit", ex.Reason);
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app3:/try", "app1:/cancel", "app2:/cancel", "app3:/cancel"],
+            CallSequence);
+        Assert.DoesNotContain(_handler.Calls, c => c.AppId == "app4");
+        Assert.DoesNotContain(_handler.Calls, c => c.Phase.StartsWith("/users/", StringComparison.Ordinal));
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task TryHttpFailure_SendsCancelToTheFailingApp_AndToEveryAppWhoseTrySucceeded()
+    {
+        _handler.Responders["app3:/try"] = () => Status(HttpStatusCode.BadGateway);
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"), App("app3"), App("app4"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal("app3", ex.AppId);
+        Assert.IsType<HttpRequestException>(ex.InnerException);
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app3:/try", "app1:/cancel", "app2:/cancel", "app3:/cancel"],
+            CallSequence);
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task TryTimeout_SendsCancelToTheTimedOutApp_AndToEveryAppWhoseTrySucceeded()
+    {
+        // What HttpClient throws when its timeout fires, thrown at once: no real wait.
+        _handler.Responders["app3:/try"] = () => throw new TaskCanceledException(
+            "The request was canceled due to the configured HttpClient.Timeout of 60 seconds elapsing.",
+            new TimeoutException());
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"), App("app3"), App("app4"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal("app3", ex.AppId);
+        Assert.IsAssignableFrom<OperationCanceledException>(ex.InnerException);
+        // The timed-out Try may well have finished on app3's side, so app3 is cancelled with the others.
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app3:/try", "app1:/cancel", "app2:/cancel", "app3:/cancel"],
+            CallSequence);
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task FirstTryRefused_SendsCancelToThatApp()
+    {
+        _handler.Responders["app1:/try"] = () => Json("""{"approved":false,"reason":"not invited"}""");
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"), App("app3"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal("app1", ex.AppId);
+        Assert.Equal(["app1:/try", "app1:/cancel"], CallSequence);
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task AppWithNoConfiguration_FailsBeforeAnyCallIsMade()
+    {
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(
+            () => orchestrator.ProvisionAsync(User(), ["app1", "ghost", "app2"]));
+
+        Assert.Equal("ghost", ex.AppId);
+        Assert.Empty(_handler.Calls); // app1 is configured and comes first, and is still never called
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        await AssertNothingOwed();
+    }
+
+    // ── Confirm-phase compensation (D-8) ─────────────────────────────
 
     [Fact]
     public async Task ConfirmFailure_CancelsUnconfirmedSubset_AndPersistsOnlyConfirmed()
@@ -204,22 +358,65 @@ public class TccProvisioningOrchestratorTests
 
         Assert.Equal("app2", ex.AppId);
 
-        // app3 is still try-only → cancelled. app2 itself is deliberately NOT cancelled (its confirm
-        // may or may not have landed downstream; the reservation expires via TTL).
+        // The unconfirmed subset is the failing app and every app after it: app2 and app3 are cancelled.
+        // app2 is also deleted, because its confirm may have landed before the failure reached us and
+        // /cancel is a no-op for an app past confirm. app1 confirmed before the failure, so it is deleted.
         //
-        // app1 confirmed before the failure, and it is now COMPENSATED. This test used to assert that
-        // app1 "keeps its provision" — which is what the code did, and what every caller then made
-        // wrong: they answer a ProvisioningException by deleting the local user and nothing else, so
-        // the rollback left app1 holding a live, confirmed account for a subject the IdP no longer
-        // has, and a provision row pointing at a deleted user id. Cancel is a no-op for an app past
-        // confirm, so the confirmed set needs an explicit deprovision.
+        // This test once asserted that app1 "keeps its provision", and later that the failing app was
+        // left alone to expire. Both left the user in an app while every caller rolled the user back.
         Assert.Equal(
-            ["app1:/try", "app2:/try", "app3:/try", "app1:/confirm", "app2:/confirm", "app3:/cancel",
-             "app1:/users/user-1"],
+            ["app1:/try", "app2:/try", "app3:/try", "app1:/confirm", "app2:/confirm",
+             "app2:/cancel", "app3:/cancel", "app2:/users/user-1", "app1:/users/user-1"],
             CallSequence);
 
-        // …and nothing survives pointing at the user that is about to be deleted.
+        // …and no provision record is persisted at all: the confirmed app was compensated, so none
+        // would describe an account.
         Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task ConfirmFailure_CancelsUnconfirmedApps_CancelsAndDeletesTheFailingApp_AndDeletesConfirmedApps()
+    {
+        _handler.Responders["app3:/confirm"] = () => Status(HttpStatusCode.ServiceUnavailable);
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"), App("app3"), App("app4"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal("app3", ex.AppId);
+        Assert.IsType<HttpRequestException>(ex.InnerException);
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app3:/try", "app4:/try",
+             "app1:/confirm", "app2:/confirm", "app3:/confirm",
+             // not yet confirmed: the failing app and the app after it
+             "app3:/cancel", "app4:/cancel",
+             // may hold an account: the failing app, then the confirmed apps newest first
+             "app3:/users/user-1", "app2:/users/user-1", "app1:/users/user-1"],
+            CallSequence);
+
+        // Confirmed apps are deleted, never cancelled; the unconfirmed app is cancelled, never deleted.
+        Assert.DoesNotContain("app1:/cancel", CallSequence);
+        Assert.DoesNotContain("app2:/cancel", CallSequence);
+        Assert.DoesNotContain("app4:/users/user-1", CallSequence);
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task ConfirmFailure_ADeleteAnsweringNotFound_CountsAsDone()
+    {
+        _handler.Responders["app2:/confirm"] = () => Status(HttpStatusCode.InternalServerError);
+        _handler.Responders["app1:/users/user-1"] = () => Status(HttpStatusCode.NotFound);
+        _handler.Responders["app2:/users/user-1"] = () => Status(HttpStatusCode.NotFound);
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        // Each DELETE is sent once: a 404 means the app holds no account for the user, which is what the
+        // delete was for, so it is neither retried nor owed.
+        Assert.Equal(1, CallSequence.Count(c => c == "app1:/users/user-1"));
+        Assert.Equal(1, CallSequence.Count(c => c == "app2:/users/user-1"));
+        await AssertNothingOwed();
     }
 
     /// <summary>
@@ -260,6 +457,189 @@ public class TccProvisioningOrchestratorTests
 
         // app1 confirmed in THIS transaction, so it is compensated.
         Assert.Contains("app1:/users/user-1", CallSequence);
+    }
+
+    // ── Failures after the confirms (D-8) ────────────────────────────
+
+    [Fact]
+    public async Task ProvisionRecordStoreFailure_AfterTheConfirms_DeletesEveryConfirmedApp_AndThrowsProvisioningException()
+    {
+        // The first record lands, the second write fails.
+        var store = new FaultyProvisionStore(_provisions) { FailStoreCall = 2 };
+        _provisionStore = store;
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"), App("app3"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal("provision store write failed", ex.InnerException?.Message);
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app3:/try", "app1:/confirm", "app2:/confirm", "app3:/confirm",
+             "app3:/users/user-1", "app2:/users/user-1", "app1:/users/user-1"],
+            CallSequence);
+        Assert.DoesNotContain(_handler.Calls, c => c.Phase == "/cancel"); // all confirmed: nothing to cancel
+
+        // The record that did land describes an account that is now deleted, so it is removed too.
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task MergeFailure_AfterTheConfirms_DeletesEveryConfirmedApp_AndThrowsProvisioningException()
+    {
+        var users = new InMemoryUserStore();
+        await users.CreateAsync(User());
+        var failing = DispatchProxy.Create<IUserStore, UpdateFailingUserStore>();
+        ((UpdateFailingUserStore)(object)failing).Inner = users;
+        _userStore = failing;
+
+        // A Try answer that changes the user, so there is a merge to persist.
+        _handler.Responders["app1:/try"] = () => Json("""{"approved":true,"customAttributes":{"org_role":"admin"}}""");
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal("user store write failed", ex.InnerException?.Message);
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app1:/confirm", "app2:/confirm",
+             "app2:/users/user-1", "app1:/users/user-1"],
+            CallSequence);
+
+        // The records were written before the merge failed, and are removed with the accounts.
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        Assert.False((await users.GetAsync("user-1"))!.CustomAttributes.ContainsKey("org_role"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task StoreReadFailureBeforeTheFirstTry_ThrowsProvisioningException()
+    {
+        _provisionStore = new FaultyProvisionStore(_provisions) { FailReads = true };
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+        Assert.Equal("provision store unreachable", ex.InnerException?.Message);
+
+        // The forced and the per-client paths read the same records first, and fail the same way.
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ReprovisionAsync(User()));
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User(), ["app1"]));
+
+        Assert.Empty(_handler.Calls);
+        await AssertNothingOwed();
+    }
+
+    // ── Owed deletes and cancels (D-9) ───────────────────────────────
+
+    [Fact]
+    public async Task CompensatingDeleteFailure_IsRetriedOnce_AndSucceedsTheSecondTime_OwesNothing()
+    {
+        _handler.Responders["app2:/confirm"] = () => Status(HttpStatusCode.InternalServerError);
+        var deletes = 0;
+        _handler.Responders["app1:/users/user-1"] = () =>
+            ++deletes == 1 ? Status(HttpStatusCode.ServiceUnavailable) : Status(HttpStatusCode.NoContent);
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal(2, CallSequence.Count(c => c == "app1:/users/user-1"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task CompensatingDeleteFailingTwice_IsRecordedAsOwed_AndIsNeverReadAsProvisioned()
+    {
+        _handler.Responders["app2:/confirm"] = () => Status(HttpStatusCode.InternalServerError);
+        _handler.Responders["app1:/users/user-1"] = () => Status(HttpStatusCode.ServiceUnavailable);
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        var before = DateTimeOffset.UtcNow;
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal(2, CallSequence.Count(c => c == "app1:/users/user-1"));
+        var owed = Assert.Single(await _owed.ListAsync());
+        Assert.Equal("user-1", owed.UserId);
+        Assert.Equal("app1", owed.AppId);
+        Assert.False(string.IsNullOrEmpty(owed.TransactionId));
+        Assert.Equal(0, owed.Attempts);
+        Assert.InRange(owed.OwedSince, before, DateTimeOffset.UtcNow);
+        Assert.Equal(owed.OwedSince + OwedCompensationRetrier.InitialDelay, owed.NextAttemptAt);
+        Assert.Equal("HTTP 503", owed.LastError);
+
+        // Never read as provisioned: there is no provision record for app1 …
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+
+        // … and the next provisioning of this user tries app1 again like any app the user is not in.
+        _handler.Responders.Remove("app2:/confirm");
+        _handler.Calls.Clear();
+        await NewOrchestrator(App("app1"), App("app2")).ProvisionAsync(User());
+        Assert.Equal(["app1:/try", "app2:/try", "app1:/confirm", "app2:/confirm"], CallSequence);
+    }
+
+    [Fact]
+    public async Task CancelFailure_IsRetriedOnceThenLogged_AndOwesNothing()
+    {
+        _handler.Responders["app2:/try"] = () => Json("""{"approved":false,"reason":"nope"}""");
+        _handler.Responders["app1:/cancel"] = () => Status(HttpStatusCode.InternalServerError);
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal(["app1:/try", "app2:/try", "app1:/cancel", "app1:/cancel", "app2:/cancel"], CallSequence);
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error
+            && e.Message.Contains("Cancel failed twice for app app1", StringComparison.Ordinal));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task Reprovision_FailureNeverDeletesFromAppsTheUserAlreadyHad_OnlyCancels()
+    {
+        // The user has app1 today; app2 and app3 come with the reprovision.
+        var had = DateTimeOffset.UtcNow.AddDays(-30);
+        await _provisions.StoreAsync(new UserProvision { UserId = "user-1", AppId = "app1", ProvisionedAt = had });
+        _handler.Responders["app3:/confirm"] = () => Status(HttpStatusCode.InternalServerError);
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"), App("app3"));
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ReprovisionAsync(User()));
+
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app3:/try", "app1:/confirm", "app2:/confirm", "app3:/confirm",
+             "app3:/cancel", "app1:/cancel", "app3:/users/user-1", "app2:/users/user-1"],
+            CallSequence);
+        Assert.DoesNotContain("app1:/users/user-1", CallSequence);
+
+        // The account and the record the user had are both still there, untouched.
+        var record = Assert.Single(await _provisions.GetByUserAsync("user-1"));
+        Assert.Equal("app1", record.AppId);
+        Assert.Equal(had, record.ProvisionedAt);
+        await AssertNothingOwed();
+
+        // The same holds when the failure comes after the confirms.
+        _handler.Responders.Remove("app3:/confirm");
+        _handler.Calls.Clear();
+        _provisionStore = new FaultyProvisionStore(_provisions) { FailStoreCall = 3 };
+        await Assert.ThrowsAsync<ProvisioningException>(() => NewOrchestrator(App("app1"), App("app2"), App("app3")).ReprovisionAsync(User()));
+        Assert.Contains("app1:/cancel", CallSequence);
+        Assert.DoesNotContain("app1:/users/user-1", CallSequence);
+        Assert.Contains("app2:/users/user-1", CallSequence);
+        Assert.Contains("app3:/users/user-1", CallSequence);
+        Assert.Equal("app1", Assert.Single(await _provisions.GetByUserAsync("user-1")).AppId);
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task NoProvisioningAppsConfigured_OwesNothingAndMakesNoCalls()
+    {
+        // A store that fails every read proves nothing is even read.
+        var store = new FaultyProvisionStore(_provisions) { FailReads = true };
+        _provisionStore = store;
+        var orchestrator = NewOrchestrator();
+
+        await orchestrator.ProvisionAsync(User());
+        await orchestrator.ReprovisionAsync(User());
+        await orchestrator.ProvisionAsync(User(), []);
+
+        Assert.Empty(_handler.Calls);
+        Assert.Equal(0, store.Reads);
+        await AssertNothingOwed();
     }
 
     // ── Try-response merge semantics ─────────────────────────────────

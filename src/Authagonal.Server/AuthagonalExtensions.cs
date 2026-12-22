@@ -240,6 +240,10 @@ public static class AuthagonalExtensions
 
         // Background services that depend on keyed TableClient or singleton stores
         services.AddHostedService<TokenCleanupService>();
+        // Pays the compensating DELETEs a failed provisioning transaction could not make (D-9). Resolves the
+        // provider's IOwedCompensationStore from a scope of its own and stops at once when there is none; with
+        // nothing owed it reads one partition every few minutes and calls nothing.
+        services.AddHostedService<OwedCompensationRetrier>();
         // Grant reconciliation scans the raw grant index tables directly (keyed TableClients), so it's
         // Azure-only; register it only when the Azure backend provided those clients. On other backends,
         // expiry cleanup is handled by TokenCleanupService via IGrantStore.RemoveExpiredAsync.

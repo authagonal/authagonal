@@ -781,6 +781,16 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
         Assert.Null(await store.GetAsync("u1", "conn", "sess"));
     }
 
+    [Fact]
+    public async Task OwedCompensation_RecordListRemove_AndIsNotAProvisionRecord()
+    {
+        // An env of its own: the Postgres database is shared by the whole collection.
+        var env = new EnvPartitioner("owed" + Guid.NewGuid().ToString("N")[..8]);
+        await OwedCompensationStoreContract.RecordListRemove_AndIsNotAProvisionRecord(
+            new SqlOwedCompensationStore(await T("OwedCompensations"), env),
+            new SqlUserProvisionStore(await T("UserProvisions"), env));
+    }
+
     // ── change log, TTL reaper, clustering ───────────────────────────────────────
 
     [Fact]

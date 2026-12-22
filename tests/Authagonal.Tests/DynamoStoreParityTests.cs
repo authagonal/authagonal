@@ -646,6 +646,18 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         await store.RemoveAllByUserAsync("u-none"); // no-op
     }
 
+    // ----- DynamoOwedCompensationStore ---------------------------------------------
+
+    [Fact]
+    public async Task OwedCompensation_RecordListRemove_AndIsNotAProvisionRecord()
+    {
+        // An env of its own, so the shared tables hold nothing of this test's from another and vice versa.
+        var env = new EnvPartitioner("owed" + Guid.NewGuid().ToString("N")[..8]);
+        await OwedCompensationStoreContract.RecordListRemove_AndIsNotAProvisionRecord(
+            new DynamoOwedCompensationStore(await T("pcOwedCompensations"), env),
+            new DynamoUserProvisionStore(await T("pcUserProvisions"), env));
+    }
+
     // ----- DynamoOidcStateStore --------------------------------------------------
 
     [Fact]

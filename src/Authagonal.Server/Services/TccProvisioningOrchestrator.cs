@@ -8,6 +8,38 @@ using Authagonal.Core.Stores;
 
 namespace Authagonal.Server.Services;
 
+/// <summary>
+/// Provisions a user into the configured downstream apps with try/confirm/cancel, so the user ends up in
+/// every app of the transaction or in none.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <b>A failed Try</b> (refused, an HTTP failure, a timeout) sends <c>/cancel</c> to that app and to every app
+/// whose Try succeeded: the failing app may have done its work before the refusal or the failure reached us.
+/// </para>
+/// <para>
+/// <b>A failed <c>/confirm</c></b> sends <c>/cancel</c> to the failing app and to every app not yet confirmed,
+/// then <c>DELETE {callback}/users/{id}</c> to the failing app (its confirm may have landed before the
+/// failure reached us) and to every app confirmed before it. <b>A failure after the confirms</b>, writing the
+/// provision records or persisting the merge, deletes from every confirmed app the same way.
+/// </para>
+/// <para>
+/// <b>A compensating DELETE</b> is done when the app answers 2xx or 404. One that is not done is sent again at
+/// once; if that is not done either it is <i>owed</i>: recorded in <see cref="IOwedCompensationStore"/>, a
+/// store of its own that is never read as a provision record, and <see cref="OwedCompensationRetrier"/> sends
+/// it until the app answers. A <c>/cancel</c> that fails is sent again once and then logged, since the app's
+/// own expiry of unconfirmed work covers it.
+/// </para>
+/// <para>
+/// <b>An app the user already had</b> a provision record for when the transaction began (only a forced
+/// reprovision runs one) is never sent DELETE, only <c>/cancel</c>: a failed reprovision must not take away an
+/// account the user has today.
+/// </para>
+/// <para>
+/// Every failure inside provisioning, a store read before the first Try included, reaches the caller as a
+/// <see cref="ProvisioningException"/>, so the caller's rollback runs.
+/// </para>
+/// </remarks>
 /// <param name="allowlist">
 /// The operator's internal-destination allowlist (<c>Auth:AllowedInternalTargets</c>). A provisioning app
 /// that runs inside the operator's own network is an ordinary deployment, and the callback URL comes from
@@ -15,18 +47,22 @@ namespace Authagonal.Server.Services;
 /// Optional, and absent means every internal callback is refused, which is what this did before the
 /// allowlist existed. Must be the same list the "Provisioning" client's connect callback was given.
 /// </param>
+/// <param name="timeProvider">The clock owed compensations and provision records are stamped with.</param>
 public sealed class TccProvisioningOrchestrator(
     IHttpClientFactory httpClientFactory,
     IHttpContextAccessor httpContextAccessor,
     IProvisioningAppProvider appProvider,
     ILogger<TccProvisioningOrchestrator> logger,
-    OutboundAllowlist? allowlist = null) : IProvisioningOrchestrator
+    OutboundAllowlist? allowlist = null,
+    TimeProvider? timeProvider = null) : IProvisioningOrchestrator
 {
     // Try can do real work (routing slips, org provisioning) so tolerate
     // seconds of latency. Confirm and Cancel must be cheap — hold them to a
     // fixed short budget so a slow downstream can't block the signup path.
     private const int DefaultTryTimeoutSeconds = 60;
     private const int ShortPhaseTimeoutSeconds = 10;
+
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     private IUserProvisionStore GetProvisionStore() =>
         httpContextAccessor.HttpContext?.RequestServices.GetRequiredService<IUserProvisionStore>()
@@ -35,6 +71,10 @@ public sealed class TccProvisioningOrchestrator(
     /// <summary>Optional — a host outside a request scope simply skips the merge persist.</summary>
     private IUserStore? TryGetUserStore() =>
         httpContextAccessor.HttpContext?.RequestServices.GetService<IUserStore>();
+
+    /// <summary>Optional — a host that registers none can only log a delete it could not make.</summary>
+    private IOwedCompensationStore? TryGetOwedStore() =>
+        httpContextAccessor.HttpContext?.RequestServices.GetService<IOwedCompensationStore>();
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -50,7 +90,17 @@ public sealed class TccProvisioningOrchestrator(
 
     private async Task ProvisionAllAsync(AuthUser user, bool forceReprovision, CancellationToken ct)
     {
-        var provisioningApps = await appProvider.GetAppsAsync(ct);
+        IReadOnlyList<ProvisioningApp> provisioningApps;
+        try
+        {
+            provisioningApps = await appProvider.GetAppsAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            throw new ProvisioningException("(all)", "Could not read the provisioning apps", ex);
+        }
+
+        // No provisioning app configured: nothing is called, nothing is read, nothing is owed.
         if (provisioningApps.Count == 0) return;
 
         var appIds = provisioningApps.Select(a => a.AppId).ToList();
@@ -75,27 +125,41 @@ public sealed class TccProvisioningOrchestrator(
         if (requiredAppIds.Count == 0)
             return;
 
-        // Determine which apps still need provisioning. A forced reprovision re-runs every app even
-        // when already provisioned — the downstream relationship changed (e.g. guest → standard-user
-        // upgrade) and the app must react again.
-        var appsToProvision = requiredAppIds.ToList();
-        if (!forceReprovision)
+        // ── Preparation: nothing has been called yet, so nothing is compensated ──
+        IUserProvisionStore provisionStore;
+        List<string> appsToProvision;
+        HashSet<string> alreadyHad;
+        var apps = new Dictionary<string, AppConfig>(StringComparer.OrdinalIgnoreCase);
+        try
         {
-            var existing = await GetProvisionStore().GetByUserAsync(user.Id, ct);
-            var existingAppIds = existing.Select(p => p.AppId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            appsToProvision = requiredAppIds.Where(id => !existingAppIds.Contains(id)).ToList();
+            provisionStore = GetProvisionStore();
+
+            // What the user holds when the transaction begins. A forced reprovision re-runs every app even
+            // when already provisioned — the downstream relationship changed (e.g. guest → standard-user
+            // upgrade) and the app must react again — and those apps are the ones compensation must never
+            // send DELETE to: the account there predates this transaction.
+            var existing = await provisionStore.GetByUserAsync(user.Id, ct);
+            alreadyHad = existing.Select(p => p.AppId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            appsToProvision = forceReprovision
+                ? requiredAppIds.ToList()
+                : requiredAppIds.Where(id => !alreadyHad.Contains(id)).ToList();
+
+            if (appsToProvision.Count == 0)
+                return;
+
+            // Resolve app configs up front, so an app with no configuration fails before any call is made.
+            foreach (var appId in appsToProvision)
+            {
+                var appConfig = await GetAppConfigAsync(appId, resolvedApps, ct)
+                    ?? throw new ProvisioningException(appId, $"Provisioning app '{appId}' is not configured");
+                apps[appId] = appConfig;
+            }
         }
-
-        if (appsToProvision.Count == 0)
-            return;
-
-        // Resolve app configs up front
-        var apps = new Dictionary<string, AppConfig>();
-        foreach (var appId in appsToProvision)
+        catch (ProvisioningException) { throw; }
+        catch (Exception ex)
         {
-            var appConfig = await GetAppConfigAsync(appId, resolvedApps, ct)
-                ?? throw new ProvisioningException(appId, $"Provisioning app '{appId}' is not configured");
-            apps[appId] = appConfig;
+            throw new ProvisioningException(string.Join(",", requiredAppIds),
+                "Could not prepare provisioning (reading the user's provision records or the app configuration)", ex);
         }
 
         var transactionId = Guid.NewGuid().ToString("N");
@@ -105,31 +169,40 @@ public sealed class TccProvisioningOrchestrator(
         // ── Phase 1: Try ──────────────────────────────────────────────
         foreach (var appId in appsToProvision)
         {
+            string? refusal = null;
+            Exception? failure = null;
             try
             {
                 var result = await TryAsync(apps[appId], transactionId, user, ct);
                 // TryAsync merges the response into `user` in place; record that so phase 3 knows
                 // there is something to persist.
                 merged = true;
-                if (!result.Approved)
+                if (result.Approved)
                 {
-                    await CancelAllAsync(apps, succeededTries, transactionId);
-                    throw new ProvisioningException(appId, result.Reason ?? "Provisioning rejected");
+                    succeededTries.Add(appId);
+                    continue;
                 }
-                succeededTries.Add(appId);
+                refusal = result.Reason ?? "Provisioning rejected";
             }
-            catch (ProvisioningException) { throw; }
             catch (Exception ex)
             {
-                await CancelAllAsync(apps, succeededTries, transactionId);
-                throw new ProvisioningException(appId, "Try callback failed", ex);
+                failure = ex;
             }
+
+            // The failing app is cancelled with every app whose Try succeeded. Cancelling only the
+            // succeeded ones left the failing app holding whatever its Try did before it refused, failed
+            // or timed out — a timed-out Try in particular may well have finished on the app's side.
+            await CancelAllAsync(apps, [.. succeededTries, appId], transactionId);
+            throw failure is null
+                ? new ProvisioningException(appId, refusal)
+                : new ProvisioningException(appId, "Try callback failed", failure);
         }
 
         // ── Phase 2: Confirm ──────────────────────────────────────────
         var confirmedApps = new List<string>();
-        foreach (var appId in appsToProvision)
+        for (var i = 0; i < appsToProvision.Count; i++)
         {
+            var appId = appsToProvision[i];
             try
             {
                 await ConfirmAsync(apps[appId], transactionId, ct);
@@ -138,73 +211,28 @@ public sealed class TccProvisioningOrchestrator(
             catch (Exception ex)
             {
                 logger.LogError(ex,
-                    "Confirm failed for app {AppId}, transaction {TransactionId}. " +
-                    "Cancelling unconfirmed apps.", appId, transactionId);
+                    "Confirm failed for app {AppId}, transaction {TransactionId}. Cancelling the apps not yet " +
+                    "confirmed and deleting the user from the apps that may hold an account.", appId, transactionId);
 
-                // Cancel apps still in try-only state (not yet confirmed, excluding current)
-                var unconfirmed = appsToProvision
-                    .Where(id => !confirmedApps.Contains(id) && id != appId)
-                    .ToList();
-                await CancelAllAsync(apps, unconfirmed, transactionId);
-
-                // Compensate the apps that DID confirm, here rather than leaving it to the caller.
+                // Not yet confirmed: the failing app and every app after it get /cancel.
                 //
-                // This used to persist provision records for them and rethrow. Every caller answers a
-                // ProvisioningException by deleting the local user and nothing else — no deprovision,
-                // no provision-row cleanup (IUserProvisionStore.RemoveAllByUserAsync exists in all
-                // three providers and was called from nowhere). So a partial failure ended with a
-                // downstream app holding a live, confirmed account for a subject the IdP no longer
-                // has, provision rows pointing at a deleted user id, and nothing anywhere recording
-                // that a compensation was owed. Cancel is a no-op for an app past confirm, which is
-                // why the confirmed set needs an explicit deprovision.
+                // The failing app gets DELETE too: its confirm may have landed before the failure reached us
+                // (a timeout, a connection dropped on the answer), and /cancel is a no-op for an app past
+                // confirm. The apps confirmed before it get DELETE, in reverse order.
                 //
-                // The records are still written first, because DeprovisionAllAsync walks the store to
-                // find what to undo — and it removes each row as it goes, so nothing is left behind.
-                await StoreProvisionRecordsAsync(user.Id, confirmedApps, ct);
-
-                if (confirmedApps.Count > 0)
-                {
-                    logger.LogWarning(
-                        "Compensating {Count} app(s) that already confirmed in transaction {TransactionId}",
-                        confirmedApps.Count, transactionId);
-
-                    try
-                    {
-                        // Exactly the apps that confirmed in THIS transaction.
-                        //
-                        // This called DeprovisionAllAsync, which is not scoped to a transaction: it reads
-                        // every provision row the user has, from every earlier transaction, issues
-                        // DELETE {CallbackUrl}/users/{userId} against each, and removes each row whether or
-                        // not the delete succeeded. So the ordinary incremental case — a user already
-                        // provisioned into A, apps B and C now being added, C's confirm fails — deleted the
-                        // user from A downstream as well, and every ReprovisionAsync ran the same risk. The
-                        // comment above says the compensation is for the apps that confirmed "in this
-                        // transaction"; the code deprovisioned the user everywhere.
-                        //
-                        // DeprovisionAllAsync keeps its whole-user scope for account deletion, where that is
-                        // exactly right.
-                        await CompensateConfirmedAsync(user.Id, confirmedApps, apps, transactionId);
-                    }
-                    catch (Exception compensationEx)
-                    {
-                        // The original failure is what the caller needs to see. A failed compensation
-                        // is louder in the log than it can be in the exception, and swallowing the
-                        // cause to report the cleanup would hide why any of this happened.
-                        logger.LogError(compensationEx,
-                            "Compensation failed for transaction {TransactionId}; app accounts for user " +
-                            "{UserId} may survive the rollback and need manual removal",
-                            transactionId, user.Id);
-                    }
-                }
+                // No provision record is written for any of them. Every caller answers a ProvisioningException
+                // by rolling the user back, so the records would point at a user that no longer exists —
+                // and a delete that cannot be made now is owed in its own store, not left as a provision record.
+                var notConfirmed = appsToProvision.Skip(i).ToList();
+                var mayHoldAccount = new List<string> { appId };
+                mayHoldAccount.AddRange(Enumerable.Reverse(confirmedApps));
+                await CompensateAsync(user.Id, transactionId, apps, alreadyHad, notConfirmed, mayHoldAccount);
 
                 throw new ProvisioningException(appId, "Confirm callback failed", ex);
             }
         }
 
-        // ── Phase 3: Persist provision records ────────────────────────
-        await StoreProvisionRecordsAsync(user.Id, confirmedApps, ct);
-
-        // …and persist the merge, which is the whole point of the /try response.
+        // ── Phase 3: Persist provision records and the merge ──────────
         //
         // MergeIntoUser mutates the in-memory AuthUser only: it sets OrganizationId, unions
         // CustomAttributes and can set EmailConfirmed (the documented "downstream vouches it verified
@@ -212,11 +240,49 @@ public sealed class TccProvisioningOrchestrator(
         // Admin create, SAML JIT, OIDC JIT and SCIM create all call CreateAsync BEFORE provisioning
         // and never update after, and /authorize re-reads the user through the subject resolver
         // immediately afterwards, so the merge was thrown away there too. And because the provision
-        // records above mark the app as provisioned, /try is never repeated — the values were lost
+        // records mark the app as provisioned, /try is never repeated — the values were lost
         // permanently, not for one request. For the admin path that included EmailConfirmed, which is
         // what made an admin-created user unable to log in.
-        if (merged)
-            await PersistMergeAsync(user, ct);
+        //
+        // Either write failing is a failure of the transaction: the apps hold accounts the records do not
+        // describe, or accounts built on values the user will never carry. Every confirmed app is deleted.
+        var recordsWritten = false;
+        try
+        {
+            await StoreProvisionRecordsAsync(provisionStore, user.Id, confirmedApps, ct);
+            recordsWritten = true;
+            if (merged)
+                await PersistMergeAsync(user, ct);
+        }
+        catch (Exception ex)
+        {
+            var what = recordsWritten ? "persisting the provisioning merge" : "writing the provision records";
+            logger.LogError(ex,
+                "Provisioning failed after the confirms ({What}) for user {UserId}, transaction {TransactionId}. " +
+                "Deleting the user from every confirmed app.", what, user.Id, transactionId);
+
+            await CompensateAsync(user.Id, transactionId, apps, alreadyHad,
+                notConfirmed: [], mayHoldAccount: Enumerable.Reverse(confirmedApps).ToList());
+
+            // The records this transaction wrote describe accounts that are now deleted (or owed a delete).
+            // An app the user already had keeps its record: its account was never touched.
+            foreach (var appId in confirmedApps.Where(a => !alreadyHad.Contains(a)))
+            {
+                try
+                {
+                    await provisionStore.RemoveAsync(user.Id, appId, CancellationToken.None);
+                }
+                catch (Exception removeEx)
+                {
+                    logger.LogError(removeEx,
+                        "Could not remove the provision record of user {UserId} for app {AppId} after compensating " +
+                        "transaction {TransactionId}; the record no longer describes an account", user.Id, appId, transactionId);
+                }
+            }
+
+            throw new ProvisioningException(string.Join(",", confirmedApps),
+                recordsWritten ? "Persisting the provisioning merge failed" : "Writing the provision records failed", ex);
+        }
 
         logger.LogInformation(
             "User {UserId} provisioned into apps [{Apps}], transaction {TransactionId}",
@@ -224,42 +290,94 @@ public sealed class TccProvisioningOrchestrator(
     }
 
     /// <summary>
-    /// Undoes the confirms of ONE transaction, leaving provisioning from other transactions alone.
+    /// Undoes ONE transaction: <c>/cancel</c> to <paramref name="notConfirmed"/>, then DELETE to
+    /// <paramref name="mayHoldAccount"/>, leaving provisioning from other transactions alone.
     /// </summary>
     /// <remarks>
-    /// Runs on <see cref="CancellationToken.None"/>: the request that triggered this has already failed, and a
-    /// cancelled compensation leaves app accounts behind that nothing will come back for — the outcome the
-    /// rollback exists to prevent.
+    /// An app in <paramref name="alreadyHad"/> is sent <c>/cancel</c> and never DELETE. Runs on
+    /// <see cref="CancellationToken.None"/>: the request that triggered this has already failed, and a
+    /// cancelled compensation leaves app accounts behind — the outcome the rollback exists to prevent.
     /// </remarks>
-    private async Task CompensateConfirmedAsync(
+    private async Task CompensateAsync(
         string userId,
-        IReadOnlyCollection<string> confirmedApps,
+        string transactionId,
         IReadOnlyDictionary<string, AppConfig> apps,
-        string transactionId)
+        IReadOnlySet<string> alreadyHad,
+        IReadOnlyList<string> notConfirmed,
+        IReadOnlyList<string> mayHoldAccount)
     {
-        foreach (var appId in confirmedApps)
+        var cancel = notConfirmed.ToList();
+        var delete = new List<string>();
+        foreach (var appId in mayHoldAccount)
         {
-            if (!apps.TryGetValue(appId, out var appConfig))
+            if (!alreadyHad.Contains(appId))
+                delete.Add(appId);
+            else if (!cancel.Contains(appId, StringComparer.OrdinalIgnoreCase))
+                cancel.Add(appId);
+        }
+
+        await CancelAllAsync(apps, cancel, transactionId);
+
+        foreach (var appId in delete)
+            await DeleteOrOweAsync(userId, appId, apps[appId], transactionId);
+    }
+
+    /// <summary>
+    /// Sends the compensating DELETE, once more at once if it is not done, and records it as owed if it is
+    /// still not done. Never throws: the caller is reporting the failure that made this necessary.
+    /// </summary>
+    private async Task DeleteOrOweAsync(string userId, string appId, AppConfig app, string transactionId)
+    {
+        var client = httpClientFactory.CreateClient(ProvisioningCallbacks.ClientName);
+        ProvisioningCallbacks.DeleteOutcome outcome = default;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            outcome = await ProvisioningCallbacks.DeleteUserAsync(
+                client, app.CallbackUrl, app.ApiKey, userId, logger, allowlist, CancellationToken.None);
+            if (outcome.Done)
             {
-                logger.LogError(
-                    "Cannot compensate app {AppId} for transaction {TransactionId}: no configuration in scope",
-                    appId, transactionId);
-                continue;
+                logger.LogInformation(
+                    "Compensated transaction {TransactionId}: deleted user {UserId} from app {AppId} ({Answer})",
+                    transactionId, userId, appId, outcome.Describe());
+                return;
             }
 
-            try
-            {
-                await DeprovisionAsync(appConfig, userId, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex,
-                    "Failed to deprovision user {UserId} from app {AppId} while compensating transaction "
-                    + "{TransactionId}; that app account may need manual removal",
-                    userId, appId, transactionId);
-            }
+            logger.LogWarning(
+                "Compensating DELETE of user {UserId} from app {AppId} (transaction {TransactionId}) was not done " +
+                "on attempt {Attempt}: {Answer}", userId, appId, transactionId, attempt, outcome.Describe());
+        }
 
-            await GetProvisionStore().RemoveAsync(userId, appId, CancellationToken.None);
+        var owedStore = TryGetOwedStore();
+        if (owedStore is null)
+        {
+            logger.LogError(
+                "No IOwedCompensationStore is registered, so the DELETE of user {UserId} from app {AppId} " +
+                "(transaction {TransactionId}) cannot be retried and must be made by hand", userId, appId, transactionId);
+            return;
+        }
+
+        var now = _time.GetUtcNow();
+        try
+        {
+            await owedStore.RecordAsync(new OwedCompensation
+            {
+                UserId = userId,
+                AppId = appId,
+                TransactionId = transactionId,
+                OwedSince = now,
+                Attempts = 0,
+                NextAttemptAt = now + OwedCompensationRetrier.InitialDelay,
+                LastError = outcome.Describe(),
+            }, CancellationToken.None);
+            logger.LogWarning(
+                "The DELETE of user {UserId} from app {AppId} (transaction {TransactionId}) is owed; the retrier " +
+                "sends it until the app answers", userId, appId, transactionId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex,
+                "Could not record the owed DELETE of user {UserId} from app {AppId} (transaction {TransactionId}); " +
+                "that app account must be removed by hand", userId, appId, transactionId);
         }
     }
 
@@ -280,7 +398,7 @@ public sealed class TccProvisioningOrchestrator(
             {
                 try
                 {
-                    await DeprovisionAsync(appConfig, userId, ct);
+                    await DeprovisionAsync(appConfig, userId, provision.AppId, ct);
                 }
                 catch (Exception ex)
                 {
@@ -297,12 +415,12 @@ public sealed class TccProvisioningOrchestrator(
     // ── Internals ─────────────────────────────────────────────────────
 
     private async Task StoreProvisionRecordsAsync(
-        string userId, List<string> appIds, CancellationToken ct)
+        IUserProvisionStore store, string userId, List<string> appIds, CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
         foreach (var appId in appIds)
         {
-            await GetProvisionStore().StoreAsync(new UserProvision
+            await store.StoreAsync(new UserProvision
             {
                 UserId = userId,
                 AppId = appId,
@@ -343,77 +461,68 @@ public sealed class TccProvisioningOrchestrator(
     /// /try survive the request that fetched them.
     /// </summary>
     /// <remarks>
-    /// Best effort: provisioning has already succeeded at this point, and failing the whole operation
-    /// because a profile write did not land would undo real downstream work to fix a metadata
-    /// problem. A failure is logged with the fields at stake.
+    /// A failure throws, and the transaction is compensated: the apps were provisioned on the strength of
+    /// values (an organization, attributes, a vouched address) the stored user would never carry. It was best
+    /// effort, logged and swallowed, which left the user in every app with a profile none of them agreed to.
+    /// A host with no user store in scope, or a user not in it, has nothing to persist.
     /// </remarks>
     private async Task PersistMergeAsync(AuthUser user, CancellationToken ct)
     {
         var userStore = TryGetUserStore();
         if (userStore is null) return;
 
-        try
+        // Re-read and re-apply rather than writing the in-hand instance: it was loaded before the
+        // provisioning round-trips, and overwriting the row wholesale would clobber anything
+        // written in between (a login stamp, a lockout reset).
+        var current = await userStore.GetAsync(user.Id, ct);
+        if (current is null) return;
+
+        var changed = false;
+
+        if (!string.IsNullOrWhiteSpace(user.OrganizationId)
+            && !string.Equals(current.OrganizationId, user.OrganizationId, StringComparison.Ordinal))
         {
-            // Re-read and re-apply rather than writing the in-hand instance: it was loaded before the
-            // provisioning round-trips, and overwriting the row wholesale would clobber anything
-            // written in between (a login stamp, a lockout reset).
-            var current = await userStore.GetAsync(user.Id, ct);
-            if (current is null) return;
-
-            var changed = false;
-
-            if (!string.IsNullOrWhiteSpace(user.OrganizationId)
-                && !string.Equals(current.OrganizationId, user.OrganizationId, StringComparison.Ordinal))
-            {
-                current.OrganizationId = user.OrganizationId;
-                changed = true;
-            }
-
-            // Only the vouch direction: a downstream app may confirm an address, never un-confirm one.
-            if (user.EmailConfirmed && !current.EmailConfirmed)
-            {
-                current.EmailConfirmed = true;
-                changed = true;
-            }
-
-            foreach (var (key, value) in user.CustomAttributes)
-            {
-                if (current.CustomAttributes.TryGetValue(key, out var existing)
-                    && string.Equals(existing, value, StringComparison.Ordinal))
-                    continue;
-                current.CustomAttributes[key] = value;
-                changed = true;
-            }
-
-            if (!changed) return;
-
-            current.UpdatedAt = DateTimeOffset.UtcNow;
-            await userStore.UpdateAsync(current, ct);
-
-            // Keep the caller's instance consistent with what was stored — several callers go on to
-            // build a subject or a response from it.
-            //
-            // The revision is deliberately NOT copied. It was, so that a caller updating its own instance
-            // straight afterwards would not be refused — but that made the guard useless instead of
-            // satisfying it. The instance being written was read before the provisioning round-trip, so
-            // handing it a current revision let a stale PasswordHash, lockout state or profile be written
-            // over whatever landed during that round-trip, while the store saw a revision it had no reason
-            // to reject. Finding #115 is exactly that lost update, and this is the same defect one layer up.
-            //
-            // A caller that needs to write after this must re-read (see ConfirmEmailAsync, which rebases
-            // onto the stored row and re-applies only the fields it decides). Being refused by the store is
-            // the correct outcome for a stale instance, not a problem to work around here.
-            user.OrganizationId = current.OrganizationId;
-            user.EmailConfirmed = current.EmailConfirmed;
-            user.CustomAttributes = current.CustomAttributes;
+            current.OrganizationId = user.OrganizationId;
+            changed = true;
         }
-        catch (Exception ex)
+
+        // Only the vouch direction: a downstream app may confirm an address, never un-confirm one.
+        if (user.EmailConfirmed && !current.EmailConfirmed)
         {
-            logger.LogError(ex,
-                "Could not persist the provisioning merge for user {UserId}; organization id, custom " +
-                "attributes and any email-verified vouch from /try will not survive this request",
-                user.Id);
+            current.EmailConfirmed = true;
+            changed = true;
         }
+
+        foreach (var (key, value) in user.CustomAttributes)
+        {
+            if (current.CustomAttributes.TryGetValue(key, out var existing)
+                && string.Equals(existing, value, StringComparison.Ordinal))
+                continue;
+            current.CustomAttributes[key] = value;
+            changed = true;
+        }
+
+        if (!changed) return;
+
+        current.UpdatedAt = DateTimeOffset.UtcNow;
+        await userStore.UpdateAsync(current, ct);
+
+        // Keep the caller's instance consistent with what was stored — several callers go on to
+        // build a subject or a response from it.
+        //
+        // The revision is deliberately NOT copied. It was, so that a caller updating its own instance
+        // straight afterwards would not be refused — but that made the guard useless instead of
+        // satisfying it. The instance being written was read before the provisioning round-trip, so
+        // handing it a current revision let a stale PasswordHash, lockout state or profile be written
+        // over whatever landed during that round-trip, while the store saw a revision it had no reason
+        // to reject. Finding #115 is exactly that lost update, and this is the same defect one layer up.
+        //
+        // A caller that needs to write after this must re-read (see ConfirmEmailAsync, which rebases
+        // onto the stored row and re-applies only the fields it decides). Being refused by the store is
+        // the correct outcome for a stale instance, not a problem to work around here.
+        user.OrganizationId = current.OrganizationId;
+        user.EmailConfirmed = current.EmailConfirmed;
+        user.CustomAttributes = current.CustomAttributes;
     }
 
     private static void MergeIntoUser(AuthUser user, TryResponse response)
@@ -447,48 +556,52 @@ public sealed class TccProvisioningOrchestrator(
             TimeSpan.FromSeconds(ShortPhaseTimeoutSeconds), ct);
     }
 
+    /// <summary>
+    /// Sends <c>/cancel</c> to each app, once more if it fails, then logs it: the app's own expiry of
+    /// unconfirmed work covers a cancel that never lands, so it is never owed.
+    /// </summary>
     private async Task CancelAllAsync(
-        Dictionary<string, AppConfig> apps,
-        List<string> appIds,
+        IReadOnlyDictionary<string, AppConfig> apps,
+        IReadOnlyList<string> appIds,
         string transactionId)
     {
         foreach (var appId in appIds)
         {
-            try
+            var url = apps[appId].CallbackUrl.TrimEnd('/') + "/cancel";
+            for (var attempt = 1; attempt <= 2; attempt++)
             {
-                var url = apps[appId].CallbackUrl.TrimEnd('/') + "/cancel";
-                await PostAsync(apps[appId], url,
-                    new TransactionRequest { TransactionId = transactionId },
-                    TimeSpan.FromSeconds(ShortPhaseTimeoutSeconds), CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex,
-                    "Cancel failed for app {AppId}, transaction {TransactionId} (will expire via TTL)",
-                    appId, transactionId);
+                try
+                {
+                    await PostAsync(apps[appId], url,
+                        new TransactionRequest { TransactionId = transactionId },
+                        TimeSpan.FromSeconds(ShortPhaseTimeoutSeconds), CancellationToken.None);
+                    break;
+                }
+                catch (Exception ex) when (attempt == 1)
+                {
+                    logger.LogWarning(ex,
+                        "Cancel failed for app {AppId}, transaction {TransactionId}; sending it once more",
+                        appId, transactionId);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex,
+                        "Cancel failed twice for app {AppId}, transaction {TransactionId}; left to the app's own " +
+                        "expiry of unconfirmed work", appId, transactionId);
+                }
             }
         }
     }
 
-    private async Task DeprovisionAsync(AppConfig app, string userId, CancellationToken ct)
+    private async Task DeprovisionAsync(AppConfig app, string userId, string appId, CancellationToken ct)
     {
-        var client = httpClientFactory.CreateClient("Provisioning");
-        var url = app.CallbackUrl.TrimEnd('/') + $"/users/{Uri.EscapeDataString(userId)}";
-
-        using var request = new HttpRequestMessage(HttpMethod.Delete, url);
-        if (!string.IsNullOrWhiteSpace(app.ApiKey))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", app.ApiKey);
-
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(ShortPhaseTimeoutSeconds));
-        // Through SafeOutboundHttp, so the guard and the send are one call. This was
-        // RefuseUnsafeCallback(url) several lines above a raw client.SendAsync — a shape where nothing
-        // says the check was meant to cover this send, and where adding a second send or changing which
-        // url it uses silently leaves the guard behind. That is what every finding in this area was.
-        using var response = await SafeOutboundHttp.SendAsync(
-            client, request, logger, cts.Token, allowlist);
-        logger.LogInformation(
-            "Deprovision user {UserId}: HTTP {StatusCode}", userId, (int)response.StatusCode);
+        var outcome = await ProvisioningCallbacks.DeleteUserAsync(
+            httpClientFactory.CreateClient(ProvisioningCallbacks.ClientName),
+            app.CallbackUrl, app.ApiKey, userId, logger, allowlist, ct);
+        if (outcome.Done)
+            logger.LogInformation("Deprovision user {UserId} from app {AppId}: {Answer}", userId, appId, outcome.Describe());
+        else
+            logger.LogError("Failed to deprovision user {UserId} from app {AppId}: {Answer}", userId, appId, outcome.Describe());
     }
 
     private async Task<AppConfig?> GetAppConfigAsync(
@@ -542,7 +655,7 @@ public sealed class TccProvisioningOrchestrator(
     private async Task<HttpResponseMessage> SendPostAsync(
         AppConfig app, string url, object payload, TimeSpan timeout, CancellationToken ct)
     {
-        var client = httpClientFactory.CreateClient("Provisioning");
+        var client = httpClientFactory.CreateClient(ProvisioningCallbacks.ClientName);
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(

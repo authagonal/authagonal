@@ -58,7 +58,7 @@ public static class BackupDefaults
         "SsoDomains",
         "SamlProviders", "OidcProviders",
         "UpstreamRefreshTokens",
-        "UserProvisions",
+        "UserProvisions", "OwedCompensations",
         "MfaCredentials", "MfaChallenges", "MfaWebAuthnIndex",
         "ScimTokens", "ScimGroups", "ScimGroupExternalIds", "ScimGroupRoleMappings",
         "Roles", "UserRoles",

@@ -601,6 +601,42 @@ public sealed class InMemoryUserProvisionStore : IUserProvisionStore
     }
 }
 
+/// <summary>
+/// Owed compensating deletes, kept apart from <see cref="InMemoryUserProvisionStore"/> as every provider keeps
+/// them. Hands back and keeps detached copies, as a real store does, so a caller that changes a record it
+/// listed changes nothing until it records it.
+/// </summary>
+public sealed class InMemoryOwedCompensationStore : IOwedCompensationStore
+{
+    private readonly ConcurrentDictionary<string, OwedCompensation> _owed = new(); // key: OwedCompensation.KeyFor
+
+    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+    {
+        _owed[OwedCompensation.KeyFor(owed.UserId, owed.AppId)] = Copy(owed);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<OwedCompensation>> ListAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<OwedCompensation>>(_owed.Values.Select(Copy).ToList());
+
+    public Task RemoveAsync(string userId, string appId, CancellationToken ct = default)
+    {
+        _owed.TryRemove(OwedCompensation.KeyFor(userId, appId), out _);
+        return Task.CompletedTask;
+    }
+
+    private static OwedCompensation Copy(OwedCompensation o) => new()
+    {
+        UserId = o.UserId,
+        AppId = o.AppId,
+        TransactionId = o.TransactionId,
+        OwedSince = o.OwedSince,
+        Attempts = o.Attempts,
+        NextAttemptAt = o.NextAttemptAt,
+        LastError = o.LastError,
+    };
+}
+
 public sealed class InMemoryMfaStore : IMfaStore
 {
     private readonly ConcurrentDictionary<string, MfaCredential> _credentials = new(); // key: userId|credentialId

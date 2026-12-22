@@ -16,6 +16,7 @@ namespace Authagonal.AwsProvider;
 [JsonSerializable(typeof(Scope))]
 [JsonSerializable(typeof(ProvisioningAppConfig))]
 [JsonSerializable(typeof(UserProvision))]
+[JsonSerializable(typeof(OwedCompensation))]
 [JsonSerializable(typeof(OidcProviderConfig))]
 [JsonSerializable(typeof(SamlProviderConfig))]
 [JsonSerializable(typeof(SsoDomain))]

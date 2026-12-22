@@ -45,6 +45,7 @@ public static class ServiceCollectionExtensions
     private const string ProvisioningAppsTable = "ProvisioningApps";
     private const string AgentProfilesTable = "AgentProfiles";
     private const string UserProvisionsTable = "UserProvisions";
+    private const string OwedCompensationsTable = "OwedCompensations";
     private const string OidcProvidersTable = "OidcProviders";
     private const string SamlProvidersTable = "SamlProviders";
     private const string SsoDomainsTable = "SsoDomains";
@@ -90,7 +91,7 @@ public static class ServiceCollectionExtensions
             ClientsTable, GrantsTable, GrantsBySubjectTable, GrantsByExpiryTable, SigningKeysTable, TombstonesTable,
             UsersTable, UserEmailsTable, UserLoginsTable, UserExternalIdsTable,
             UserEmailDomainsTable, UserEmailLocalPrefixesTable,
-            RolesTable, ScopesTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable,
+            RolesTable, ScopesTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable, OwedCompensationsTable,
             OidcProvidersTable, SamlProvidersTable, SsoDomainsTable, UpstreamRefreshTokensTable,
             ScimTokensTable, ScimGroupsTable, ScimGroupExternalIdsTable, ScimGroupRoleMappingsTable,
             MfaCredentialsTable, MfaChallengesTable, MfaWebAuthnIndexTable,
@@ -142,6 +143,7 @@ public static class ServiceCollectionExtensions
             T(ProvisioningAppsTable), live, tombstones, sp.GetService<IFieldCipher>()));
         services.TryAddSingleton<IAgentProfileStore>(new SqlAgentProfileStore(T(AgentProfilesTable), live, tombstones));
         services.TryAddSingleton<IUserProvisionStore>(new SqlUserProvisionStore(T(UserProvisionsTable), live, tombstones));
+        services.TryAddSingleton<IOwedCompensationStore>(new SqlOwedCompensationStore(T(OwedCompensationsTable), live, tombstones));
         services.TryAddSingleton<IOidcProviderStore>(new SqlOidcProviderStore(T(OidcProvidersTable), live, tombstones));
         services.TryAddSingleton<IUpstreamRefreshTokenStore>(sp => new SqlUpstreamRefreshTokenStore(
             T(UpstreamRefreshTokensTable), live, sp.GetService<IFieldCipher>()));
