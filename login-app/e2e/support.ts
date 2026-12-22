@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 /** The environment the loop (or a developer) points the suite at; see playwright.config.ts. */
@@ -14,8 +14,11 @@ function required(name: string): string {
   return v;
 }
 
-/** Prefix on everything the suite creates, so a leftover is recognisable. */
-export const PREFIX = 'authagonal-org-to-library-01-';
+/**
+ * Prefix on everything the suite creates, so a leftover is recognisable: QA_USER_PREFIX when the loop
+ * that started the stack sets one, else the prefix accept-invite.spec.ts has always run under.
+ */
+export const PREFIX = process.env.QA_USER_PREFIX || 'authagonal-org-to-library-01-';
 
 // ---- admin API ---------------------------------------------------------------------------------
 
@@ -104,7 +107,7 @@ export async function cleanup(): Promise<void> {
 // Storage development"), the storage the loop's server persists grants in.
 const ACCOUNT = 'devstoreaccount1';
 const KEY = 'Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==';
-const TABLE_ENDPOINT = (process.env.QA_TABLE_ENDPOINT ?? `http://127.0.0.1:18473/${ACCOUNT}`).replace(/\/+$/, '');
+const TABLE_ENDPOINT = (process.env.QA_TABLE_ENDPOINT || `http://127.0.0.1:18473/${ACCOUNT}`).replace(/\/+$/, '');
 
 async function table(method: string, resource: string, body?: unknown): Promise<Response> {
   const url = new URL(`${TABLE_ENDPOINT}/${resource}`);
@@ -145,4 +148,91 @@ export async function expireGrant(userId: string): Promise<void> {
   const key = `Grants(PartitionKey='${encodeURIComponent(PartitionKey)}',RowKey='${encodeURIComponent(RowKey)}')`;
   const merged = await table('MERGE', key, { ExpiresAt: expired, 'ExpiresAt@odata.type': 'Edm.DateTime' });
   if (merged.status !== 204) throw new Error(`Grants merge: ${merged.status} ${await merged.text()}`);
+}
+
+// ---- users the flows sign in as ----------------------------------------------------------------
+
+export const GOOD_PASSWORD = 'Passw0rd!x1';
+export const NEW_PASSWORD = 'N3w-Passw0rd!y2';
+
+export interface TestUser { id: string; email: string; password: string }
+
+/**
+ * Makes a confirmed user with a password through the admin API, under the suite's prefix, and removes it
+ * again in `cleanup`. `skipProvisioning` because no provisioning app is configured to be called back.
+ */
+export async function createUser(tag: string): Promise<TestUser> {
+  const email = `${PREFIX}${tag}-${Date.now().toString(36)}@authagonal-org-to-library-01.test`;
+  const r = await admin('POST', '/api/v1/profile', {
+    email, password: GOOD_PASSWORD, emailConfirmed: true, skipProvisioning: true,
+  });
+  if (r.status !== 201) throw new Error(`create user: ${r.status} ${JSON.stringify(r.json)}`);
+  made.users.push(r.json.id as string);
+  return { id: r.json.id as string, email, password: GOOD_PASSWORD };
+}
+
+function userRow(userId: string): string {
+  return `Users(PartitionKey='${encodeURIComponent(userId)}',RowKey='profile')`;
+}
+
+/**
+ * Flags the user, the way a migrated Duende `ChangePassword` does, by rewriting `PasswordChangeRequired`
+ * on the user's row in the server's `Users` table. The server reads the flag from that row at sign-in,
+ * so nothing in the product is told the user is flagged — it is.
+ */
+export async function setPasswordChangeRequired(userId: string, value = true): Promise<void> {
+  const merged = await table('MERGE', userRow(userId), { PasswordChangeRequired: value });
+  if (merged.status !== 204) throw new Error(`Users merge: ${merged.status} ${await merged.text()}`);
+}
+
+/** The flag as the user's row in the `Users` table holds it now. */
+export async function passwordChangeRequired(userId: string): Promise<boolean> {
+  const got = await table('GET', userRow(userId));
+  if (!got.ok) throw new Error(`Users read: ${got.status} ${await got.text()}`);
+  return ((await got.json()) as { PasswordChangeRequired?: boolean }).PasswordChangeRequired === true;
+}
+
+// ---- the authorization-code flow of the stack's PKCE client -------------------------------------
+
+/** The stack's public PKCE client and its redirect URI (written by the loop's checks/e2e-stack.sh). */
+export const CLIENT_ID = process.env.QA_CLIENT_ID || '';
+export const REDIRECT_URI = process.env.QA_REDIRECT_URI || '';
+
+/** An authorize URL for the stack's client, with a fresh PKCE challenge: the page it lands on is the login page. */
+export function authorizeUrl(): string {
+  if (!CLIENT_ID || !REDIRECT_URI) throw new Error('QA_CLIENT_ID and QA_REDIRECT_URI are not set (see e2e/playwright.config.ts)');
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const q = new URLSearchParams({
+    client_id: CLIENT_ID,
+    redirect_uri: REDIRECT_URI,
+    response_type: 'code',
+    scope: 'openid',
+    state: randomBytes(8).toString('hex'),
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+  });
+  return `${BASE}/connect/authorize?${q.toString()}`;
+}
+
+// ---- an authenticator app ----------------------------------------------------------------------
+
+function base32Decode(s: string): Buffer {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const c of s.replace(/[=\s]/g, '').toUpperCase()) bits += alphabet.indexOf(c).toString(2).padStart(5, '0');
+  const out: number[] = [];
+  for (let i = 0; i + 8 <= bits.length; i += 8) out.push(parseInt(bits.slice(i, i + 8), 2));
+  return Buffer.from(out);
+}
+
+/** The RFC 6238 code (SHA-1, 6 digits, 30 s) for the step `stepOffset` steps from now; the server accepts one either side. */
+export function totpCode(base32Secret: string, stepOffset = 0): string {
+  const step = BigInt(Math.floor(Date.now() / 30_000) + stepOffset);
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(step);
+  const h = createHmac('sha1', base32Decode(base32Secret)).update(counter).digest();
+  const o = h[h.length - 1] & 0x0f;
+  const n = ((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3];
+  return String(n % 1_000_000).padStart(6, '0');
 }

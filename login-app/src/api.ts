@@ -9,6 +9,7 @@ class ApiRequestError extends Error {
   public error: string;
   public retryAfter?: number;
   public redirectUrl?: string;
+  public resetToken?: string;
 
   constructor(apiError: ApiError) {
     super(apiError.message || apiError.error);
@@ -16,6 +17,7 @@ class ApiRequestError extends Error {
     this.error = apiError.error;
     this.retryAfter = apiError.retryAfter;
     this.redirectUrl = apiError.redirectUrl;
+    this.resetToken = apiError.resetToken;
   }
 }
 

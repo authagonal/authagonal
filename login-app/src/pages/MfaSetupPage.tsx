@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams, useLocation, Link } from 'react-router';
+import { useSearchParams, useLocation, useNavigate, Link } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { mfaStatus, mfaTotpSetup, mfaTotpConfirm, mfaWebAuthnSetup, mfaWebAuthnConfirm, mfaRecoveryGenerate, mfaDeleteCredential, ApiRequestError } from '../api';
 import type { MfaMethod } from '../types';
@@ -10,6 +10,7 @@ import { Alert } from '@/components/ui/alert';
 import { CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { resolveRedirect, isSameOriginPath } from '@/lib/returnUrl';
 import { readMfaSetupToken, forgetMfaSetupToken } from '@/lib/mfaSetupToken';
+import { passwordChangeResetPath } from '@/lib/passwordChange';
 
 // Helper: Base64URL decode to Uint8Array
 function base64UrlToBuffer(base64url: string): ArrayBuffer {
@@ -31,6 +32,7 @@ function bufferToBase64Url(buffer: ArrayBuffer): string {
 
 export default function MfaSetupPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   // NOT from the query string. The token is a credential — see lib/mfaSetupToken — so it arrives in
   // router state, with sessionStorage covering a reload. On the federated path it arrives in neither:
@@ -93,6 +95,16 @@ export default function MfaSetupPage() {
     }
   }
 
+  // The enrolment stood and its setup token is spent, but a user flagged to change their password gets
+  // no session: the answer carries a reset token, so go to the reset page instead.
+  function goToPasswordReset(err: unknown): boolean {
+    const resetPath = passwordChangeResetPath(err);
+    if (!resetPath) return false;
+    forgetMfaSetupToken();
+    navigate(resetPath);
+    return true;
+  }
+
   async function handleTotpSetup() {
     setError('');
     setTotpLoading(true);
@@ -121,6 +133,7 @@ export default function MfaSetupPage() {
       handleSetupComplete();
       await loadStatus();
     } catch (err) {
+      if (goToPasswordReset(err)) return;
       if (err instanceof ApiRequestError && err.error === 'invalid_code') {
         setError(t('mfaInvalidCode'));
       } else {
@@ -177,6 +190,7 @@ export default function MfaSetupPage() {
       handleSetupComplete();
       await loadStatus();
     } catch (err) {
+      if (goToPasswordReset(err)) return;
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
         setError(t('mfaWebAuthnCancelled'));
       } else if (err instanceof ApiRequestError) {

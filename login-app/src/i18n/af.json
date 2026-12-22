@@ -37,6 +37,7 @@
   "continueToApp": "Gaan voort na {{app}}",
   "invalidLink": "Ongeldige skakel",
   "invalidOrExpiredLink": "Hierdie terugstelskakel is ongeldig of het verval.",
+  "passwordChangeRequired": "Jou wagwoord moet verander word voordat jy kan voortgaan. Kies hieronder 'n nuwe wagwoord.",
   "requestNewResetLink": "Vra 'n nuwe terugstelskakel aan",
   "passwordNotMeetRequirements": "Wagwoord voldoen nie aan die vereistes nie",
   "passwordsDoNotMatch": "Wagwoorde stem nie ooreen nie",

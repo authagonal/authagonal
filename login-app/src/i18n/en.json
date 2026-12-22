@@ -37,6 +37,7 @@
   "continueToApp": "Continue to {{app}}",
   "invalidLink": "Invalid link",
   "invalidOrExpiredLink": "This reset link is invalid or has expired.",
+  "passwordChangeRequired": "Your password must be changed before you can continue. Choose a new password below.",
   "requestNewResetLink": "Request a new reset link",
   "passwordNotMeetRequirements": "Password does not meet the requirements",
   "passwordsDoNotMatch": "Passwords do not match",

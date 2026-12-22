@@ -37,6 +37,7 @@
   "continueToApp": "{{app}}に進む",
   "invalidLink": "無効なリンク",
   "invalidOrExpiredLink": "このリセットリンクは無効か、有効期限が切れています。",
+  "passwordChangeRequired": "続行する前にパスワードを変更する必要があります。下で新しいパスワードを設定してください。",
   "requestNewResetLink": "新しいリセットリンクをリクエスト",
   "passwordNotMeetRequirements": "パスワードが要件を満たしていません",
   "passwordsDoNotMatch": "パスワードが一致しません",

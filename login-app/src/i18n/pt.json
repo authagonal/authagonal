@@ -37,6 +37,7 @@
   "continueToApp": "Continuar para {{app}}",
   "invalidLink": "Link inválido",
   "invalidOrExpiredLink": "Este link de redefinição é inválido ou expirou.",
+  "passwordChangeRequired": "Você precisa alterar sua senha antes de continuar. Escolha uma nova senha abaixo.",
   "requestNewResetLink": "Solicitar um novo link de redefinição",
   "passwordNotMeetRequirements": "A senha não cumpre os requisitos",
   "passwordsDoNotMatch": "As senhas não coincidem",

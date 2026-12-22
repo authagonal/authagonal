@@ -26,6 +26,8 @@ export default function ResetPasswordPage() {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('p') || '';
+  // Set when a sign-in sent the user here because they must change their password.
+  const passwordChangeRequired = searchParams.get('reason') === 'password_change_required';
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -148,6 +150,7 @@ export default function ResetPasswordPage() {
     <div>
       <CardTitle>{t('setNewPassword')}</CardTitle>
 
+      {passwordChangeRequired && <Alert variant="info" data-testid="password-change-required">{t('passwordChangeRequired')}</Alert>}
       {error && <Alert variant="error">{error}</Alert>}
       {validationError && <Alert variant="error">{validationError}</Alert>}
 

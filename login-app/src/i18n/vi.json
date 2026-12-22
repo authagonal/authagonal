@@ -37,6 +37,7 @@
   "continueToApp": "Tiếp tục đến {{app}}",
   "invalidLink": "Liên kết không hợp lệ",
   "invalidOrExpiredLink": "Liên kết đặt lại này không hợp lệ hoặc đã hết hạn.",
+  "passwordChangeRequired": "Bạn phải đổi mật khẩu trước khi tiếp tục. Hãy chọn mật khẩu mới bên dưới.",
   "requestNewResetLink": "Yêu cầu liên kết đặt lại mới",
   "passwordNotMeetRequirements": "Mật khẩu không đáp ứng các yêu cầu",
   "passwordsDoNotMatch": "Mật khẩu không khớp",

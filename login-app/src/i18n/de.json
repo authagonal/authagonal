@@ -37,6 +37,7 @@
   "continueToApp": "Weiter zu {{app}}",
   "invalidLink": "Ungültiger Link",
   "invalidOrExpiredLink": "Dieser Link zum Zurücksetzen ist ungültig oder abgelaufen.",
+  "passwordChangeRequired": "Ihr Passwort muss geändert werden, bevor Sie fortfahren können. Wählen Sie unten ein neues Passwort.",
   "requestNewResetLink": "Neuen Link zum Zurücksetzen anfordern",
   "passwordNotMeetRequirements": "Passwort erfüllt nicht die Anforderungen",
   "passwordsDoNotMatch": "Passwörter stimmen nicht überein",

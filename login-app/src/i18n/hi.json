@@ -37,6 +37,7 @@
   "continueToApp": "{{app}} पर जारी रखें",
   "invalidLink": "अमान्य लिंक",
   "invalidOrExpiredLink": "यह रीसेट लिंक अमान्य है या इसकी समय-सीमा समाप्त हो चुकी है।",
+  "passwordChangeRequired": "आगे बढ़ने से पहले आपका पासवर्ड बदलना आवश्यक है। नीचे नया पासवर्ड चुनें।",
   "requestNewResetLink": "एक नया रीसेट लिंक अनुरोध करें",
   "passwordNotMeetRequirements": "पासवर्ड आवश्यकताओं को पूरा नहीं करता है",
   "passwordsDoNotMatch": "पासवर्ड मेल नहीं खाते",

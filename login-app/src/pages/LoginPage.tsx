@@ -15,6 +15,7 @@ import { Separator } from '@/components/ui/separator';
 import { LogIn } from 'lucide-react';
 import { CardTitle, CardFooter } from '@/components/ui/card';
 import { resolveRedirect, isSameOriginPath } from '@/lib/returnUrl';
+import { passwordChangeResetPath } from '@/lib/passwordChange';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
@@ -257,6 +258,13 @@ export default function LoginPage() {
       // their own pages, e.g. invite landings). Else the continue destination.
       window.location.href = await resolveRedirect(returnUrl, continueDestination);
     } catch (err) {
+      // A user flagged to change their password gets no session: the answer carries a reset token, and
+      // the reset page says why they are there.
+      const resetPath = passwordChangeResetPath(err);
+      if (resetPath) {
+        navigate(resetPath);
+        return;
+      }
       if (err instanceof ApiRequestError) {
         switch (err.error) {
           case 'invalid_credentials':

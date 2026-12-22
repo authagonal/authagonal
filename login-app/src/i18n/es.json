@@ -37,6 +37,7 @@
   "continueToApp": "Continuar a {{app}}",
   "invalidLink": "Enlace no válido",
   "invalidOrExpiredLink": "Este enlace de restablecimiento no es válido o ha expirado.",
+  "passwordChangeRequired": "Debes cambiar tu contraseña antes de continuar. Elige una nueva contraseña a continuación.",
   "requestNewResetLink": "Solicitar un nuevo enlace de restablecimiento",
   "passwordNotMeetRequirements": "La contraseña no cumple con los requisitos",
   "passwordsDoNotMatch": "Las contraseñas no coinciden",

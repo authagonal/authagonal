@@ -37,6 +37,7 @@
   "continueToApp": "المتابعة إلى {{app}}",
   "invalidLink": "رابط غير صالح",
   "invalidOrExpiredLink": "رابط إعادة التعيين هذا غير صالح أو انتهت صلاحيته.",
+  "passwordChangeRequired": "يجب تغيير كلمة المرور الخاصة بك قبل المتابعة. اختر كلمة مرور جديدة أدناه.",
   "requestNewResetLink": "طلب رابط إعادة تعيين جديد",
   "passwordNotMeetRequirements": "كلمة المرور لا تستوفي المتطلبات",
   "passwordsDoNotMatch": "كلمتا المرور غير متطابقتين",

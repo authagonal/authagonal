@@ -37,6 +37,7 @@
   "continueToApp": "Continuer vers {{app}}",
   "invalidLink": "Lien invalide",
   "invalidOrExpiredLink": "Ce lien de réinitialisation est invalide ou a expiré.",
+  "passwordChangeRequired": "Votre mot de passe doit être modifié avant de continuer. Choisissez un nouveau mot de passe ci-dessous.",
   "requestNewResetLink": "Demander un nouveau lien de réinitialisation",
   "passwordNotMeetRequirements": "Le mot de passe ne répond pas aux exigences",
   "passwordsDoNotMatch": "Les mots de passe ne correspondent pas",

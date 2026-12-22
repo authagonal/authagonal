@@ -1,8 +1,9 @@
 import { useState, useCallback } from 'react';
-import { useSearchParams, Link } from 'react-router';
+import { useSearchParams, Link, useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { mfaVerify, ApiRequestError } from '../api';
 import { resolveRedirect } from '@/lib/returnUrl';
+import { passwordChangeResetPath } from '@/lib/passwordChange';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -29,6 +30,7 @@ function bufferToBase64Url(buffer: ArrayBuffer): string {
 
 export default function MfaChallengePage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const challengeId = searchParams.get('challengeId') || '';
   const returnUrl = searchParams.get('returnUrl') || '';
@@ -64,6 +66,12 @@ export default function MfaChallengePage() {
   }, [returnUrl]);
 
   const handleError = useCallback((err: unknown) => {
+    // The code was right, but the user is flagged to change their password: no session, a reset instead.
+    const resetPath = passwordChangeResetPath(err);
+    if (resetPath) {
+      navigate(resetPath);
+      return;
+    }
     if (err instanceof ApiRequestError) {
       switch (err.error) {
         case 'invalid_code':
@@ -82,7 +90,7 @@ export default function MfaChallengePage() {
     } else {
       setError(t('errorUnexpected'));
     }
-  }, [t]);
+  }, [t, navigate]);
 
   async function handleWebAuthn() {
     setError('');

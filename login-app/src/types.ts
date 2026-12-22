@@ -9,6 +9,8 @@ export interface ApiError {
   message?: string;
   retryAfter?: number;
   redirectUrl?: string;
+  /** On `password_change_required`: the single-use reset token that lets the user set a new password. */
+  resetToken?: string;
 }
 
 export interface SessionResponse {

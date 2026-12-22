@@ -37,6 +37,7 @@
   "continueToApp": "继续前往{{app}}",
   "invalidLink": "无效链接",
   "invalidOrExpiredLink": "此重置链接无效或已过期。",
+  "passwordChangeRequired": "继续之前，您必须更改密码。请在下方设置新密码。",
   "requestNewResetLink": "请求新的重置链接",
   "passwordNotMeetRequirements": "密码不符合要求",
   "passwordsDoNotMatch": "两次输入的密码不一致",
