@@ -31,6 +31,19 @@ public sealed class AuthUser
     public string? LastName { get; set; }
     public string? CompanyName { get; set; }
     public string? Phone { get; set; }
+
+    /// <summary>
+    /// Whether the user has confirmed <see cref="Phone"/>. Carried across from a migrated source; the
+    /// admin API reads it back beside the phone. A record written before this field existed reads false.
+    /// </summary>
+    public bool PhoneNumberConfirmed { get; set; }
+
+    /// <summary>
+    /// The user must choose a new password before a password sign-in gives them a session. Set by a
+    /// migration from a source that flags the account (Duende's <c>ChangePassword</c>); false on every
+    /// other user, and on a record written before this field existed.
+    /// </summary>
+    public bool PasswordChangeRequired { get; set; }
     /// <summary>Preferred UI/communication language as a BCP-47 tag (e.g. "de", "zh-Hans"). Captured
     /// from the request-time UI language at registration; null means no preference (fall back to English).</summary>
     public string? Locale { get; set; }

@@ -25,6 +25,8 @@ public sealed class UserEntity : ITableEntity
     public string? LastName { get; set; }
     public string? CompanyName { get; set; }
     public string? Phone { get; set; }
+    public bool PhoneNumberConfirmed { get; set; }
+    public bool PasswordChangeRequired { get; set; }
     public string? Locale { get; set; }
     public string? OrganizationId { get; set; }
     public int AccessFailedCount { get; set; }
@@ -56,6 +58,8 @@ public sealed class UserEntity : ITableEntity
         LastName = user.LastName,
         CompanyName = user.CompanyName,
         Phone = user.Phone,
+        PhoneNumberConfirmed = user.PhoneNumberConfirmed,
+        PasswordChangeRequired = user.PasswordChangeRequired,
         Locale = user.Locale,
         OrganizationId = user.OrganizationId,
         AccessFailedCount = user.AccessFailedCount,
@@ -105,6 +109,8 @@ public sealed class UserEntity : ITableEntity
         LastName = LastName,
         CompanyName = CompanyName,
         Phone = Phone,
+        PhoneNumberConfirmed = PhoneNumberConfirmed,
+        PasswordChangeRequired = PasswordChangeRequired,
         Locale = Locale,
         OrganizationId = OrganizationId,
         AccessFailedCount = AccessFailedCount,

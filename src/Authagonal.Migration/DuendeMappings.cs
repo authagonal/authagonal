@@ -19,7 +19,7 @@ internal static class DuendeMappings
     /// dropped (the email claims — email is already the user's key, storing it again as a custom
     /// attribute is noise). Everything NOT in this set falls through to <c>CustomAttributes</c>.
     /// </summary>
-    private static readonly HashSet<string> FoldedOrExcludedTypes = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> FoldedOrExcludedTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "given_name", GivenNameXmlsoap,
         "family_name", SurnameXmlsoap,
@@ -40,7 +40,10 @@ internal static class DuendeMappings
     {
         foreach (var (type, value) in claims)
         {
-            switch (type)
+            // Claim types compare ignoring case: the source's own spelling varies ("Company" from PDF,
+            // "company" from an older writer), and all of them are the one claim. Every constant below is
+            // lower case, so the switch runs on the lower-cased type.
+            switch (type.ToLowerInvariant())
             {
                 case "given_name":
                 case GivenNameXmlsoap:
@@ -67,10 +70,23 @@ internal static class DuendeMappings
                 default:
                     // email claims and the folded types above never land in CustomAttributes.
                     if (FoldedOrExcludedTypes.Contains(type)) break;
-                    if (overwrite || !user.CustomAttributes.ContainsKey(type)) user.CustomAttributes[type] = value;
+                    SetCustomAttribute(user, type, value, overwrite);
                     break;
             }
         }
+    }
+
+    // A custom attribute is one entry per claim type however the type is cased: a later spelling
+    // replaces the earlier entry (key and value), and without overwrite any spelling already present wins.
+    private static void SetCustomAttribute(AuthUser user, string type, string value, bool overwrite)
+    {
+        var existing = user.CustomAttributes.Keys.FirstOrDefault(k => string.Equals(k, type, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            if (!overwrite) return;
+            user.CustomAttributes.Remove(existing);
+        }
+        user.CustomAttributes[type] = value;
     }
 
     /// <summary>

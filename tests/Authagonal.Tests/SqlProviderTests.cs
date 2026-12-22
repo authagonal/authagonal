@@ -343,6 +343,35 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
     }
 
     /// <summary>
+    /// PasswordChangeRequired and PhoneNumberConfirmed ride in the user's JSON document: set at create they
+    /// read back set, and an update from that read clears both.
+    /// </summary>
+    [Fact]
+    public async Task User_RoundTripsPasswordChangeRequiredAndPhoneNumberConfirmed()
+    {
+        var store = await UserStoreAsync();
+        var user = User("pc1", "flags@acme.com", "Flo", "Flagg");
+        user.PasswordChangeRequired = true;
+        user.PhoneNumberConfirmed = true;
+        await store.CreateAsync(user);
+
+        var read = await store.GetAsync("pc1");
+        Assert.NotNull(read);
+        Assert.True(read!.PasswordChangeRequired);
+        Assert.True(read.PhoneNumberConfirmed);
+
+        read.PasswordChangeRequired = false;
+        read.PhoneNumberConfirmed = false;
+        await store.UpdateAsync(read);
+
+        var cleared = await store.GetAsync("pc1");
+        Assert.NotNull(cleared);
+        Assert.False(cleared!.PasswordChangeRequired);
+        Assert.False(cleared.PhoneNumberConfirmed);
+        Assert.Equal("Flo", cleared.FirstName);
+    }
+
+    /// <summary>
     /// CreateAsync is insert-only. It used to be an upsert on this provider (INSERT … ON CONFLICT DO
     /// UPDATE), so creating a user whose id already existed silently replaced that account's password
     /// hash, roles, MFA flag and email — while the Azure provider failed closed on the same call. The one

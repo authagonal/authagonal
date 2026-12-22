@@ -67,6 +67,31 @@ public class DynamoUserStoreTests(DynamoFixture dynamo)
     }
 
     [Fact]
+    public async Task Create_Get_RoundTrips_PasswordChangeRequiredAndPhoneNumberConfirmed()
+    {
+        var store = await NewStoreAsync("pcf");
+        var user = SampleUser("u1", "flags@example.com", "Flo", "Flagg");
+        user.PasswordChangeRequired = true;
+        user.PhoneNumberConfirmed = true;
+        await store.CreateAsync(user);
+
+        var read = await store.GetAsync("u1");
+        Assert.NotNull(read);
+        Assert.True(read!.PasswordChangeRequired);
+        Assert.True(read.PhoneNumberConfirmed);
+
+        read.PasswordChangeRequired = false;
+        read.PhoneNumberConfirmed = false;
+        await store.UpdateAsync(read);
+
+        var cleared = await store.GetAsync("u1");
+        Assert.NotNull(cleared);
+        Assert.False(cleared!.PasswordChangeRequired);
+        Assert.False(cleared.PhoneNumberConfirmed);
+        Assert.Equal("Flo", cleared.FirstName);
+    }
+
+    [Fact]
     public async Task FindByEmail_FollowsEmailChange()
     {
         var store = await NewStoreAsync("em");
