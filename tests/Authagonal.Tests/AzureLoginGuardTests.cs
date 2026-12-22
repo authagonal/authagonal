@@ -1,0 +1,92 @@
+using System.Diagnostics;
+using Authagonal.Tests.Infrastructure;
+using Azure.Core;
+using Azure.Identity;
+
+namespace Authagonal.Tests;
+
+/// <summary>
+/// The suite must not be able to reach the Azure login of whoever runs it (see <see cref="AzureLoginGuard"/>).
+/// </summary>
+public class AzureLoginGuardTests
+{
+    [Fact]
+    public void The_credential_variables_are_as_the_guard_left_them()
+    {
+        foreach (var variable in AzureLoginGuard.RemovedVariables)
+            Assert.True(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(variable)), $"{variable} is set in the test process");
+
+        Assert.Equal(AzureLoginGuard.ConfigDirectory, Environment.GetEnvironmentVariable("AZURE_CONFIG_DIR"));
+        Assert.True(Directory.Exists(AzureLoginGuard.ConfigDirectory));
+        Assert.Empty(Directory.GetFileSystemEntries(AzureLoginGuard.ConfigDirectory));
+        Assert.Equal(AzureLoginGuard.ClosedAuthorityHost, Environment.GetEnvironmentVariable("AZURE_POD_IDENTITY_AUTHORITY_HOST"));
+    }
+
+    [Fact]
+    public void The_stand_ins_are_first_on_PATH_and_exit_non_zero()
+    {
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        Assert.Equal(AzureLoginGuard.BinDirectory, path.Split(Path.PathSeparator)[0]);
+
+        foreach (var name in AzureLoginGuard.StandInNames)
+        {
+            var file = Path.Combine(AzureLoginGuard.BinDirectory, OperatingSystem.IsWindows() ? name + ".cmd" : name);
+            Assert.True(File.Exists(file), $"{file} is missing");
+            using var process = Process.Start(new ProcessStartInfo(file, "--guard-check") { RedirectStandardOutput = true, RedirectStandardError = true })!;
+            process.WaitForExit();
+            Assert.NotEqual(0, process.ExitCode);
+        }
+        var calls = File.ReadAllLines(AzureLoginGuard.CallsLog);
+        foreach (var name in AzureLoginGuard.StandInNames)
+            Assert.Contains($"{name} --guard-check", calls.Select(c => c.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task DefaultAzureCredential_built_as_the_library_builds_it_finds_no_login()
+    {
+        // The library calls `new Azure.Identity.DefaultAzureCredential()` with no options
+        // (Authagonal.Server AuthagonalExtensions: table, blob and key-vault URIs).
+        var credential = new DefaultAzureCredential();
+        var context = new TokenRequestContext(["https://storage.azure.com/.default"]);
+        // The managed-identity step probes the closed pod-identity authority host and retries (6 tries, about 50 s)
+        // before it gives up, and DefaultAzureCredential stops there: the failure is its answer.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var timer = Stopwatch.StartNew();
+
+        var thrown = await Assert.ThrowsAnyAsync<Exception>(async () => await credential.GetTokenAsync(context, cts.Token));
+
+        timer.Stop();
+        Assert.False(cts.IsCancellationRequested, "the credential did not fail on its own within 120 s");
+        Assert.True(thrown is CredentialUnavailableException or AuthenticationFailedException,
+            $"expected the credential to fail to authenticate, got {thrown.GetType().Name}: {thrown.Message}");
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(100), $"the credential took {timer.Elapsed.TotalSeconds:F1} s to fail");
+    }
+
+    [Fact]
+    public async Task No_member_of_the_default_chain_other_than_managed_identity_finds_a_login()
+    {
+        // DefaultAzureCredential stops at the first member that fails rather than is unavailable, so the test above only
+        // proves the managed-identity probe. Each later source is asked here on its own: all must fail, at once.
+        var context = new TokenRequestContext(["https://storage.azure.com/.default"]);
+        var members = new (string Name, TokenCredential Credential)[]
+        {
+            ("EnvironmentCredential", new EnvironmentCredential()),
+            ("WorkloadIdentityCredential", new WorkloadIdentityCredential()),
+            ("VisualStudioCredential", new VisualStudioCredential()),
+            ("AzureCliCredential", new AzureCliCredential()),
+            ("AzurePowerShellCredential", new AzurePowerShellCredential()),
+            ("AzureDeveloperCliCredential", new AzureDeveloperCliCredential()),
+        };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        foreach (var (name, credential) in members)
+        {
+            var thrown = await Assert.ThrowsAnyAsync<Exception>(async () => await credential.GetTokenAsync(context, cts.Token));
+            Assert.True(thrown is CredentialUnavailableException or AuthenticationFailedException, $"{name}: {thrown.GetType().Name}: {thrown.Message}");
+        }
+
+        var calls = File.ReadAllLines(AzureLoginGuard.CallsLog).Select(c => c.Split(' ')[0]).ToHashSet();
+        Assert.Contains("az", calls);
+        Assert.Contains("azd", calls);
+        Assert.Contains("pwsh", calls);
+    }
+}
