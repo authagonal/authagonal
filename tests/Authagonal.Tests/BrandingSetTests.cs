@@ -144,6 +144,24 @@ public sealed class BrandingSetAdminEndpointTests : BrandingSetHostTests
         // Latin-1 writes the é as the single byte 0xE9.
         await AssertRefusedAsNotText(Encoding.Latin1.GetBytes(Body("bad", $$"""{"{{key}}":"é"}""")));
 
+    // The list wraps each document in three more levels, and an answer stops at 64.
+    [Theory]
+    [InlineData(61, true)]
+    [InlineData(62, false)]
+    public async Task ADocumentNestedTooDeepToBeListedIsRefused_OnCreateAndReplace(int levels, bool accepted)
+    {
+        await SendAsync(HttpMethod.Post, Sets, Body("kept"));
+        // The document itself is the first level.
+        var branding = $$"""{"flavour":{{new string('[', levels - 1)}}{{new string(']', levels - 1)}}}""";
+
+        var created = await SendAsync(HttpMethod.Post, Sets, Body("deep", branding));
+        var replaced = await SendAsync(HttpMethod.Put, $"{Sets}/kept", Body("kept", branding));
+
+        Assert.Equal(accepted ? HttpStatusCode.Created : HttpStatusCode.BadRequest, created.StatusCode);
+        Assert.Equal(accepted ? HttpStatusCode.OK : HttpStatusCode.BadRequest, replaced.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, Sets)).StatusCode);
+    }
+
     private async Task AssertRefusedAsNotText(byte[] body)
     {
         await SendAsync(HttpMethod.Post, Sets, Body("kept"));

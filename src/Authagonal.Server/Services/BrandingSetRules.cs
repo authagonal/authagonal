@@ -15,6 +15,12 @@ internal static class BrandingSetRules
     /// </summary>
     public const int MaxBrandingLength = 32_000;
 
+    /// <summary>
+    /// The most objects and arrays a document may hold one inside another, itself included. An answer is
+    /// written to a depth of 64, and the list puts three levels around each document.
+    /// </summary>
+    public const int MaxBrandingDepth = 61;
+
     /// <summary>Why the name is refused, or null when it is acceptable.</summary>
     public static string? RejectName(string? name) =>
         BrandingSet.IsValidName(name)
@@ -38,7 +44,8 @@ internal static class BrandingSetRules
                 return $"branding must be at most {MaxBrandingLength} characters of JSON";
 
             // All of it is written back in an answer, the keys and values nothing here reads included.
-            DecodeAll(branding);
+            if (!DecodeAll(branding, MaxBrandingDepth))
+                return $"branding must be nested at most {MaxBrandingDepth} levels deep";
 
             foreach (var field in branding.EnumerateObject())
             {
@@ -57,26 +64,33 @@ internal static class BrandingSetRules
         return null;
     }
 
-    /// <summary>Reads every key and string, at any depth: one that is not valid text throws.</summary>
-    private static void DecodeAll(JsonElement element)
+    /// <summary>
+    /// Reads every key and string: one that is not valid text throws. False when an object or array lies
+    /// more than <paramref name="levels"/> deep.
+    /// </summary>
+    private static bool DecodeAll(JsonElement element, int levels)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
+                if (levels == 0) return false;
                 foreach (var property in element.EnumerateObject())
                 {
                     _ = property.Name;
-                    DecodeAll(property.Value);
+                    if (!DecodeAll(property.Value, levels - 1)) return false;
                 }
                 break;
             case JsonValueKind.Array:
+                if (levels == 0) return false;
                 foreach (var item in element.EnumerateArray())
-                    DecodeAll(item);
+                    if (!DecodeAll(item, levels - 1)) return false;
                 break;
             case JsonValueKind.String:
                 _ = element.GetString();
                 break;
         }
+
+        return true;
     }
 
     private static string Describe(OrganizationBranding.Kind kind) => kind switch
