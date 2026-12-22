@@ -193,6 +193,23 @@ describe('LoginPage and a refused sign-in', () => {
     expect(await screen.findByText('Ihre Organisation verlangt die Anmeldung mit einer Methode, die Ihre Organisation zulässt.')).toBeTruthy();
   });
 
+  it('keeps a refusal that came on the URL when the same URL carries login_hint (the lookup must not clear it)', async () => {
+    const sentence = 'Your organization requires you to sign in with a method your organization allows.';
+    render(
+      <MemoryRouter initialEntries={['/?returnUrl=%2Fconnect%2Fauthorize%3Fx%3D1&login_hint=a%40b.test&error=sign_in_method_not_allowed']}>
+        <LoginPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getSignInMethods).toHaveBeenCalledWith('a@b.test'));
+    // The lookup has answered; the reason is still there.
+    await waitFor(() => expect(screen.queryByText('Continue')).toBeNull());
+    expect(screen.getByText(sentence)).toBeTruthy();
+
+    // The person's own edit of the address is what clears it.
+    fireEvent.change(document.getElementById('email')!, { target: { value: 'c@d.test' } });
+    expect(screen.queryByText(sentence)).toBeNull();
+  });
+
   it('shows sign_in_account_not_managed on return from a callback', async () => {
     await renderAt('?error=sign_in_account_not_managed');
     expect(screen.getByText('Your organization requires you to sign in with your organization\'s own account.')).toBeTruthy();

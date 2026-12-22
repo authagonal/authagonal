@@ -98,7 +98,7 @@ export default function LoginPage() {
     lastCheckedEmailRef.current = emailToCheck;
     const seq = ++lookupSeqRef.current;
     setSsoChecking(true);
-    setError('');
+    // A refusal that arrived on the URL (?error=) is not cleared here: only the person's own edit or submit does.
 
     // The two lookups answer from the address's domain alone and are independent, so they run together.
     // If either fails, that part of the page shows what it shows without it: the server enforces SSO and
@@ -170,6 +170,7 @@ export default function LoginPage() {
       // Drops any lookup still out and forgets which address was checked, so coming back to it checks again.
       lookupSeqRef.current++;
       lastCheckedEmailRef.current = '';
+      setError('');
       setSsoChecking(false);
       setSsoChecked(false);
       setSsoInfo(null);
