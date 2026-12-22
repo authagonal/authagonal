@@ -390,10 +390,11 @@ internal static class OrganizationScimUserEndpoints
 
     private static void RefuseUnusable(OrganizationScimUserRequest request)
     {
-        // Shown back and compared, never a key, so a guest's userName with a '#' in it is usable.
+        // Both are shown back and compared, never a key, so a guest's with a '#' in it is usable.
         if (request.UserName is { } userName && (userName.Length > 320 || userName.Any(char.IsControl)))
             throw ScimRefusal.Invalid("userName contains characters that cannot be stored, or is too long");
-        if (request.ExternalId.Value is { } externalId && !StorageKeySafety.IsUsableExternalId(externalId))
+        if (request.ExternalId.Value is { } externalId
+            && (externalId.Length > StorageKeySafety.MaxExternalIdLength || externalId.Any(char.IsControl)))
             throw ScimRefusal.Invalid(StorageKeySafety.ExternalIdRefusal);
     }
 

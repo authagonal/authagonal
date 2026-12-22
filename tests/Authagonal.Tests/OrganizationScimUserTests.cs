@@ -289,6 +289,33 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
             .Where(e => e.OrganizationId == Acme).Select(e => e.Action));
     }
 
+    // Entra's mailNickname for a guest holds '#', and an immutable id sent in base64 holds '/'. Here the value is
+    // kept on the membership and compared, and is no storage key.
+    [Theory]
+    [InlineData("ada_example.com#EXT#")]
+    [InlineData("a/b+c\\d?==")]
+    public async Task AnExternalIdNoKeyCouldHold_IsProvisionedFoundAndTurnedOff(string externalId)
+    {
+        var directory = await DirectoryAsync();
+
+        var made = await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", externalId }), HttpStatusCode.Created);
+        var id = made.GetProperty("id").GetString()!;
+        Assert.Equal(externalId, made.GetProperty("externalId").GetString());
+        Assert.Equal(["ada@acme.test"], await ListedAsync(directory, $"?filter={Uri.EscapeDataString($"externalId eq \"{externalId.Replace("\\", "\\\\")}\"")}"));
+
+        await OkAsync(PatchAsync(directory, id, Replace("externalId", externalId), Replace("active", "False")));
+
+        Assert.Equal(MembershipStatus.Suspended, (await RowAsync(id))!.Status);
+    }
+
+    [Theory]
+    [InlineData("a\u0001b")]
+    [InlineData(null)]
+    public async Task AnExternalIdTooLongOrWithAControlCharacter_IsRefused(string? externalId) =>
+        await RefusedAsync(
+            (await DirectoryAsync()).PostAsJsonAsync(Users, new { userName = "ada@acme.test", externalId = externalId ?? new string('x', 257) }),
+            HttpStatusCode.BadRequest, "invalidValue");
+
     [Theory]
     [InlineData("ada@acme.test", true)]
     [InlineData("ada@eng.acme.test", true)]
