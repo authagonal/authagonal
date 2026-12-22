@@ -458,6 +458,54 @@ public sealed class AdminEndpointTests : IAsyncLifetime
         Assert.Equal(0, stored.AccessFailedCount);
     }
 
+    // -----------------------------------------------------------------------
+    // PhoneNumberConfirmed — carried across by the Duende migrator, read back by the admin API beside phone
+    // -----------------------------------------------------------------------
+
+    [Fact]
+    public async Task GetUser_ReturnsPhoneNumberConfirmedBesidePhone()
+    {
+        SetAdminAuth();
+        var confirmed = await _factory.SeedTestUserAsync(email: "phone-confirmed@example.com");
+        confirmed.Phone = "+15550100";
+        confirmed.PhoneNumberConfirmed = true;
+        await _factory.UserStore.UpdateAsync(confirmed);
+        var unconfirmed = await _factory.SeedTestUserAsync(email: "phone-unconfirmed@example.com");
+        unconfirmed.Phone = "+15550101";
+        await _factory.UserStore.UpdateAsync(unconfirmed);
+
+        var yes = await (await _client.GetAsync($"/api/v1/profile/{confirmed.Id}")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("+15550100", yes.GetProperty("phone").GetString());
+        Assert.True(yes.GetProperty("phoneNumberConfirmed").GetBoolean());
+
+        var no = await (await _client.GetAsync($"/api/v1/profile/{unconfirmed.Id}")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("+15550101", no.GetProperty("phone").GetString());
+        Assert.False(no.GetProperty("phoneNumberConfirmed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ListUsers_ReturnsPhoneNumberConfirmedBesidePhone()
+    {
+        SetAdminAuth();
+        var confirmed = await _factory.SeedTestUserAsync(email: "list-confirmed@example.com");
+        confirmed.Phone = "+15550100";
+        confirmed.PhoneNumberConfirmed = true;
+        await _factory.UserStore.UpdateAsync(confirmed);
+        var unconfirmed = await _factory.SeedTestUserAsync(email: "list-unconfirmed@example.com");
+        unconfirmed.Phone = "+15550101";
+        await _factory.UserStore.UpdateAsync(unconfirmed);
+
+        var list = await (await _client.GetAsync("/api/v1/profile/")).Content.ReadFromJsonAsync<JsonElement>();
+        var users = list.GetProperty("users").EnumerateArray().ToList();
+
+        var yes = users.Single(u => u.GetProperty("id").GetString() == confirmed.Id);
+        Assert.Equal("+15550100", yes.GetProperty("phone").GetString());
+        Assert.True(yes.GetProperty("phoneNumberConfirmed").GetBoolean());
+        var no = users.Single(u => u.GetProperty("id").GetString() == unconfirmed.Id);
+        Assert.Equal("+15550101", no.GetProperty("phone").GetString());
+        Assert.False(no.GetProperty("phoneNumberConfirmed").GetBoolean());
+    }
+
     /// <summary>
     /// A support console needs to tell "forgotten their password" from "never had one, they use
     /// SSO" — opposite advice for someone who cannot get in. Presence only; the hash never leaves.

@@ -144,6 +144,122 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         Assert.Equal("/oidc/azure/login", json.GetProperty("redirectUrl").GetString());
     }
 
+    // -----------------------------------------------------------------------
+    // A user flagged PasswordChangeRequired (Duende's ChangePassword, carried by the migrator) gets no
+    // session from a password sign-in: password_change_required plus a single-use reset token.
+    // -----------------------------------------------------------------------
+
+    private async Task<AuthUser> SeedFlaggedUserAsync()
+    {
+        var user = await _factory.SeedTestUserAsync();
+        user.PasswordChangeRequired = true;
+        await _factory.UserStore.UpdateAsync(user);
+        return user;
+    }
+
+    [Fact]
+    public async Task Login_FlaggedUser_CorrectPassword_IssuesNoSession_AndAnswersPasswordChangeRequiredWithAResetToken()
+    {
+        var user = await SeedFlaggedUserAsync();
+
+        var response = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("password_change_required", json.GetProperty("error").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(json.GetProperty("resetToken").GetString()));
+        Assert.False(json.TryGetProperty("userId", out _), "no sign-in success body");
+
+        // No session: no cookie, and the session endpoint does not know the caller.
+        Assert.False(response.Headers.Contains("Set-Cookie"), "no auth cookie may be issued");
+        var session = await _client.GetAsync("/api/auth/session");
+        Assert.NotEqual(HttpStatusCode.OK, session.StatusCode);
+
+        // The flag stays until the password is actually changed.
+        Assert.True((await _factory.UserStore.GetAsync(user.Id))!.PasswordChangeRequired);
+    }
+
+    [Fact]
+    public async Task Login_FlaggedUser_WrongPassword_IsAnInvalidCredentialsAnswerWithNoToken()
+    {
+        var user = await SeedFlaggedUserAsync();
+
+        var response = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "WrongPassword1!" });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("invalid_credentials", json.GetProperty("error").GetString());
+        Assert.False(json.TryGetProperty("resetToken", out _), "a wrong password must not be handed a reset token");
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        Assert.DoesNotContain(await _factory.GrantStore.GetBySubjectAsync(user.Id), g => g.Type == "password_reset");
+    }
+
+    [Fact]
+    public async Task Login_FlaggedUser_ResetTokenIsAPasswordResetGrantRedeemableOnce()
+    {
+        var user = await SeedFlaggedUserAsync();
+
+        var login = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("resetToken").GetString()!;
+
+        // Minted as forgot-password mints one: the hash of the token is a password_reset grant for this user.
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
+        var grant = await _factory.GrantStore.GetAsync(hash);
+        Assert.NotNull(grant);
+        Assert.Equal("password_reset", grant!.Type);
+        Assert.Equal(user.Id, grant.SubjectId);
+        Assert.Equal("auth", grant.ClientId);
+        Assert.StartsWith(user.Id, grant.Data);
+        Assert.True(grant.ExpiresAt > DateTimeOffset.UtcNow.AddMinutes(30), "same expiry as a forgot-password token");
+
+        // Redeems once at reset-password ...
+        var first = await _client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "NewPass1234!" });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+        // ... and not again.
+        var second = await _client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "OtherPass1234!" });
+        Assert.Equal(HttpStatusCode.BadRequest, second.StatusCode);
+        Assert.Null(await _factory.GrantStore.GetAsync(hash));
+
+        // The reset cleared the flag, so the new password now signs the user in.
+        var after = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "NewPass1234!" });
+        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+        Assert.True(after.Headers.Contains("Set-Cookie"));
+    }
+
+    [Fact]
+    public async Task Login_UnflaggedUser_SignsInAsBefore()
+    {
+        var user = await _factory.SeedTestUserAsync();
+        Assert.False(user.PasswordChangeRequired);
+
+        var response = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(user.Id, json.GetProperty("userId").GetString());
+        Assert.False(json.TryGetProperty("resetToken", out _));
+        Assert.True(response.Headers.Contains("Set-Cookie"));
+        Assert.DoesNotContain(await _factory.GrantStore.GetBySubjectAsync(user.Id), g => g.Type == "password_reset");
+    }
+
+    [Fact]
+    public async Task ResetPassword_ClearsPasswordChangeRequired()
+    {
+        var user = await SeedFlaggedUserAsync();
+
+        // Forgot-password's own token works for a flagged user too, and its redemption clears the flag.
+        await _client.PostAsJsonAsync("/api/auth/forgot-password", new { email = "test@example.com" });
+        var sent = _factory.EmailService.SentEmails.Last(e => e.Type == "password_reset");
+        var token = System.Web.HttpUtility.ParseQueryString(new Uri(sent.CallbackUrl).Query)["p"]!;
+
+        var reset = await _client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "NewPass1234!" });
+        Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
+
+        var after = await _factory.UserStore.GetAsync(user.Id);
+        Assert.False(after!.PasswordChangeRequired);
+    }
+
     [Fact]
     public async Task Login_Lockout_WithCorrectPassword_ReportsLockedOut()
     {

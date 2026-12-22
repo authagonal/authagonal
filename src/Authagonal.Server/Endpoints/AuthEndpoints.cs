@@ -66,6 +66,7 @@ public static class AuthEndpoints
         ISsoDomainStore ssoDomainStore,
         IClientStore clientStore,
         IMfaStore mfaStore,
+        IGrantStore grantStore,
         PasswordHasher passwordHasher,
         WebAuthnService webAuthnService,
         TurnstileVerifier turnstile,
@@ -305,6 +306,7 @@ public static class AuthEndpoints
                 ClientId = clientId,
                 ReturnUrl = returnUrl,
                 Purpose = MfaChallengePurpose.Verify,
+                SignInMethod = MfaChallenge.PasswordSignInMethod,
                 CreatedAt = DateTimeOffset.UtcNow,
                 ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(authOptions.Value.MfaChallengeExpiryMinutes),
             };
@@ -357,6 +359,7 @@ public static class AuthEndpoints
                 ClientId = clientId,
                 ReturnUrl = returnUrl,
                 Purpose = MfaChallengePurpose.Enrol,
+                SignInMethod = MfaChallenge.PasswordSignInMethod,
                 CreatedAt = DateTimeOffset.UtcNow,
                 ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(authOptions.Value.MfaSetupTokenExpiryMinutes),
             };
@@ -364,6 +367,16 @@ public static class AuthEndpoints
 
             return TypedResults.Json(new MfaSetupRequiredResponse { SetupToken = setupChallenge.ChallengeId }, AuthagonalJsonContext.Default.MfaSetupRequiredResponse);
         }
+
+        // A user flagged to change their password (a Duende ChangePassword carried across by the migrator) is
+        // issued no session by a password sign-in: the answer is password_change_required with a single-use
+        // reset token, and the reset page sets a new password. This is the one place the password sign-in
+        // would issue its session, so it comes after the password and after any MFA the user has or must
+        // enrol (both returned above, and both gate again when their own step completes). Before the
+        // onUserAuthenticated hook, because no one has been authenticated into a session: the hook is not told
+        // of a sign-in that did not happen.
+        if (user.PasswordChangeRequired)
+            return await PasswordResetTokens.PasswordChangeRequiredAsync(grantStore, user, clientId, authOptions.Value, ct);
 
         // Run the onUserAuthenticated hook BEFORE establishing the session. An enforced hook that
         // rejects the login (throws) must prevent the cookie from ever being issued — previously the
@@ -1355,28 +1368,11 @@ public static class AuthEndpoints
             return TypedResults.Json(new SuccessResponse(), AuthagonalJsonContext.Default.SuccessResponse);
         }
 
-        // Generate a separate single-use reset token (not the security stamp)
-        var tokenBytes = RandomNumberGenerator.GetBytes(32);
-        var resetToken = Base64UrlEncode(tokenBytes);
-
-        // Store the token hash as a persisted grant (single-use, short expiry)
-        var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(resetToken))).ToLowerInvariant();
-        var expiresAt = DateTimeOffset.UtcNow.AddMinutes(authOptions.Value.PasswordResetExpiryMinutes);
-
-        // Data carries the user id plus, when the forgot form was reached from an authorize flow,
-        // the originating client ("userId||clientId") so the reset-complete page can offer
-        // "continue to {app}". ClientId stays the "auth" marker — grant queries key on it.
+        // Generate a separate single-use reset token (not the security stamp). The data carries the
+        // originating client when the forgot form was reached from an authorize flow, so the reset-complete
+        // page can offer "continue to {app}".
         var flowClientId = ExtractClientIdFromReturnUrl(httpContext.Request.Query["returnUrl"].FirstOrDefault());
-        await grantStore.StoreAsync(new PersistedGrant
-        {
-            Key = tokenHash,
-            Type = "password_reset",
-            SubjectId = user.Id,
-            ClientId = "auth",
-            Data = flowClientId is null ? user.Id : $"{user.Id}||{flowClientId}",
-            CreatedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = expiresAt,
-        }, ct);
+        var resetToken = await PasswordResetTokens.MintAsync(grantStore, user, flowClientId, authOptions.Value, ct);
 
         var issuer = tenantContext.Issuer;
         // The login SPA is mounted under /login (App basename), so the reset page lives at
@@ -1432,7 +1428,7 @@ public static class AuthEndpoints
         var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Token))).ToLowerInvariant();
         var grant = await grantStore.GetAsync(tokenHash, ct);
 
-        if (grant is null || grant.Type != "password_reset")
+        if (grant is null || grant.Type != PasswordResetTokens.GrantType)
             return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
 
         // Check expiration
@@ -1469,6 +1465,8 @@ public static class AuthEndpoints
         user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         user.AccessFailedCount = 0;
         user.LockoutEnd = null;
+        // A reset IS the password change a flagged user (PasswordChangeRequired) was told to make.
+        user.PasswordChangeRequired = false;
         // Completing a reset proves control of the email, so it also confirms an unverified account:
         // the reset link IS a proof-of-control challenge, and we shouldn't dead-end a user who never
         // verified and then forgot their password.
@@ -1992,14 +1990,6 @@ public static class AuthEndpoints
     private static string StagedCredentialDigest(string pendingPasswordHash) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(pendingPasswordHash)))
             .ToLowerInvariant()[..16];
-
-    private static string Base64UrlEncode(byte[] bytes)
-    {
-        return Convert.ToBase64String(bytes)
-            .TrimEnd('=')
-            .Replace('+', '-')
-            .Replace('/', '_');
-    }
 
     // Auto-confirm a registration's email only when its domain is explicitly allow-listed
     // (Auth:AutoConfirmEmailDomains). Empty list (the default) means every registration must verify.

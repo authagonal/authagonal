@@ -706,10 +706,17 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
 
         await store.StoreChallengeAsync(new MfaChallenge
         {
-            ChallengeId = "ch-1", UserId = "u1",
+            ChallengeId = "ch-1", UserId = "u1", SignInMethod = MfaChallenge.PasswordSignInMethod,
             CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
         });
-        Assert.NotNull(await store.GetChallengeAsync("ch-1"));
+        // The sign-in that made the challenge survives the store; one that recorded none reads as null.
+        Assert.Equal(MfaChallenge.PasswordSignInMethod, (await store.GetChallengeAsync("ch-1"))?.SignInMethod);
+        await store.StoreChallengeAsync(new MfaChallenge
+        {
+            ChallengeId = "ch-none", UserId = "u1",
+            CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+        });
+        Assert.Null((await store.GetChallengeAsync("ch-none"))!.SignInMethod);
 
         var consumed = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => store.ConsumeChallengeAsync("ch-1")));
         Assert.Equal(1, consumed.Count(c => c is not null));

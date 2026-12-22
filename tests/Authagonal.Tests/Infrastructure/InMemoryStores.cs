@@ -48,6 +48,8 @@ public sealed class InMemoryUserStore : IUserStore
         LastName = u.LastName,
         CompanyName = u.CompanyName,
         Phone = u.Phone,
+        PhoneNumberConfirmed = u.PhoneNumberConfirmed,
+        PasswordChangeRequired = u.PasswordChangeRequired,
         Locale = u.Locale,
         OrganizationId = u.OrganizationId,
         AccessFailedCount = u.AccessFailedCount,

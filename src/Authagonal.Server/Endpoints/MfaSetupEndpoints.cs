@@ -274,6 +274,7 @@ public static class MfaSetupEndpoints
         ISecretProvider secretProvider,
         IRateLimiter rateLimiter,
         IEnumerable<IAuthHook> authHooks,
+        Microsoft.Extensions.Options.IOptions<AuthOptions> authOptions,
         CancellationToken ct)
     {
         var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, ct);
@@ -364,6 +365,17 @@ public static class MfaSetupEndpoints
         // login prevents the cookie from being issued.
         if (setupChallenge is not null && user is not null)
         {
+            // A user flagged to change their password gets no session from a PASSWORD sign-in until they have,
+            // and this enrolment is the last step of that sign-in. Only a challenge the password sign-in made
+            // is gated (a federated one is not). The enrolment itself stands; the setup token has done its job
+            // and is spent here as it is on the session path, and the answer carries the reset token instead.
+            if (user.PasswordChangeRequired && setupChallenge.IsFromPasswordSignIn)
+            {
+                await mfaStore.ConsumeChallengeAsync(setupChallenge.ChallengeId, ct);
+                httpContext.Response.Cookies.Delete(SetupCookieName, SetupCookieOptions(httpContext));
+                return await PasswordResetTokens.PasswordChangeRequiredAsync(grantStore, user, setupChallenge.ClientId, authOptions.Value, ct);
+            }
+
             await authHooks.RunOnUserAuthenticatedAsync(user.Id, user.Email, "password", setupChallenge.ClientId, ct);
 
             // Two absences, both from calling this with every optional argument defaulted.
@@ -474,6 +486,7 @@ public static class MfaSetupEndpoints
         IGrantStore grantStore,
         WebAuthnService webAuthnService,
         IEnumerable<IAuthHook> authHooks,
+        Microsoft.Extensions.Options.IOptions<AuthOptions> authOptions,
         CancellationToken ct)
     {
         var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, ct);
@@ -568,6 +581,17 @@ public static class MfaSetupEndpoints
         // BEFORE signing in, so an enforced hook that rejects the login prevents the cookie issue.
         if (setupChallenge is not null && user is not null)
         {
+            // A user flagged to change their password gets no session from a PASSWORD sign-in until they have,
+            // and this enrolment is the last step of that sign-in. Only a challenge the password sign-in made
+            // is gated (a federated one is not). The enrolment itself stands; the setup token has done its job
+            // and is spent here as it is on the session path, and the answer carries the reset token instead.
+            if (user.PasswordChangeRequired && setupChallenge.IsFromPasswordSignIn)
+            {
+                await mfaStore.ConsumeChallengeAsync(setupChallenge.ChallengeId, ct);
+                httpContext.Response.Cookies.Delete(SetupCookieName, SetupCookieOptions(httpContext));
+                return await PasswordResetTokens.PasswordChangeRequiredAsync(grantStore, user, setupChallenge.ClientId, authOptions.Value, ct);
+            }
+
             await authHooks.RunOnUserAuthenticatedAsync(user.Id, user.Email, "password", setupChallenge.ClientId, ct);
 
             // Two absences, both from calling this with every optional argument defaulted.

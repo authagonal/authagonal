@@ -324,6 +324,14 @@ public static class MfaEndpoints
         // password step performs on success.
         await userStore.RecordSuccessfulLoginAsync(user.Id, ct: ct);
 
+        // The code is right, so this is where the password sign-in's session would be issued — and a user
+        // flagged to change their password gets no session from a PASSWORD sign-in until they have. Only a
+        // challenge the password sign-in made is gated: a federated (SAML / OIDC) sign-in parks its challenge
+        // here too and is not, and a challenge stored before the sign-in was recorded reads as not from a
+        // password sign-in. The challenge is already consumed; the answer carries the reset token instead.
+        if (user.PasswordChangeRequired && challenge.IsFromPasswordSignIn)
+            return await PasswordResetTokens.PasswordChangeRequiredAsync(grantStore, user, challenge.ClientId, authOptions.Value, ct);
+
         // Run the onUserAuthenticated hook BEFORE establishing the session, so an enforced hook that
         // rejects the login prevents the cookie from being issued (not a 500 after it's already set).
         await authHooks.RunOnUserAuthenticatedAsync(user.Id, user.Email, "password", challenge.ClientId, ct);

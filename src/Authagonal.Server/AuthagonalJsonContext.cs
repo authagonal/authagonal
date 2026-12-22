@@ -37,6 +37,7 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(ApiErrorDetail))]
 [JsonSerializable(typeof(SsoRedirectError))]
 [JsonSerializable(typeof(LockedOutError))]
+[JsonSerializable(typeof(PasswordChangeRequiredResponse))]
 [JsonSerializable(typeof(RegistrationSuccess))]
 [JsonSerializable(typeof(ScimError))]
 // Endpoint response DTOs (trim-safe replacements for anonymous types)
