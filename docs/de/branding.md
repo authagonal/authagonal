@@ -154,7 +154,7 @@ Der Client der Anmeldung bleibt erhalten auf:
 Diese erhalten das Branding des Clients nicht:
 
 - ein Gerätecode, der unter `verification_uri` eingetippt wird. Diese Person hat keinen Client genannt, und den Code vor der Anmeldung nachzuschlagen, würde jedem erlauben, Codes durchzuprobieren;
-- ein Zurücksetzen des Passworts, das auf einer Seite angefordert wird, die nur `continue_client` hat. Der per E-Mail gesendete Link führt eine `returnUrl` weiter, und diese Seite hat keine;
+- ein Zurücksetzen des Passworts oder eine Registrierung auf einer Seite, die nur `continue_client` hat. Der per E-Mail gesendete Link (zum Zurücksetzen des Passworts oder zum Bestätigen der Adresse) führt eine `returnUrl` weiter, und diese Seite hat keine;
 - die Seite zur Agenten-Zustimmung, sofern ihre `returnUrl` keinen Client nennt. Die ID in ihrem Pfad ist der Agent, nicht die App;
 - `/account` und `/grants`, wenn sie für sich geöffnet werden;
 - die kleine Serverseite, die ein Link zur E-Mail-Bestätigung öffnet und die kein Branding hat;

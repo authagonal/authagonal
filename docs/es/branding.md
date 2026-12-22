@@ -153,7 +153,7 @@ El cliente del inicio de sesión lo acompaña en:
 Estas no reciben la marca del cliente:
 
 - un código de dispositivo escrito en `verification_uri`. Esa persona no ha nombrado ningún cliente, y buscar el código antes del inicio de sesión permitiría a cualquiera probar códigos;
-- un restablecimiento de contraseña pedido en una página que solo tiene `continue_client`. El enlace enviado por correo arrastra un `returnUrl`, y esa página no tiene ninguno;
+- un restablecimiento de contraseña pedido, o una cuenta registrada, en una página que solo tiene `continue_client`. El enlace enviado por correo (para restablecer la contraseña o confirmar la dirección) arrastra un `returnUrl`, y esa página no tiene ninguno;
 - la página de consentimiento de agentes, salvo que su `returnUrl` nombre un cliente. El identificador de su ruta es el del agente, no el de la aplicación;
 - `/account` y `/grants` abiertas por sí solas;
 - la pequeña página del servidor que abre un enlace de confirmación de correo, que no tiene personalización de marca;

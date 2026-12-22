@@ -151,7 +151,7 @@ The sign-in's client stays with it on:
 These are not branded by the client:
 
 - a device code typed at `verification_uri`. That person has named no client, and looking the code up before sign-in would let anyone test codes;
-- a password reset asked for on a page that has only `continue_client`. The emailed link carries on a `returnUrl`, and that page has none;
+- a password reset asked for, or an account registered, on a page that has only `continue_client`. The emailed link (to reset the password, or to confirm the address) carries on a `returnUrl`, and that page has none;
 - the agent-consent page, unless its `returnUrl` names a client. The id in its path is the agent, not the app;
 - `/account` and `/grants` opened by themselves;
 - the small server page a confirm-email link opens, which has no branding;

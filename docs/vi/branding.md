@@ -152,7 +152,7 @@ Client của lần đăng nhập được giữ trên:
 Những trường hợp sau không mang thương hiệu của client:
 
 - device code được gõ tại `verification_uri`. Người đó chưa nêu client nào, và việc tra mã trước khi đăng nhập sẽ cho phép bất kỳ ai dò mã;
-- yêu cầu đặt lại mật khẩu từ một trang chỉ có `continue_client`. Liên kết gửi qua email mang theo `returnUrl`, mà trang đó không có;
+- yêu cầu đặt lại mật khẩu, hoặc đăng ký tài khoản, từ một trang chỉ có `continue_client`. Liên kết gửi qua email (để đặt lại mật khẩu hoặc xác nhận địa chỉ) mang theo `returnUrl`, mà trang đó không có;
 - trang chấp thuận cho agent, trừ khi `returnUrl` của nó nêu tên một client. Id trong đường dẫn là của agent, không phải của ứng dụng;
 - `/account` và `/grants` được mở riêng;
 - trang nhỏ của máy chủ mà liên kết xác nhận email mở ra, vốn không có thương hiệu;

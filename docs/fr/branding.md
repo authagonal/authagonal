@@ -142,7 +142,7 @@ Le client de la connexion la suit sur :
 Celles-ci ne reçoivent pas la personnalisation du client :
 
 - un code d'appareil saisi sur `verification_uri`. Cette personne n'a nommé aucun client, et rechercher le code avant la connexion permettrait à quiconque de tester des codes ;
-- une réinitialisation de mot de passe demandée sur une page qui n'a que `continue_client`. Le lien envoyé par e-mail reporte un `returnUrl`, et cette page n'en a pas ;
+- une réinitialisation de mot de passe demandée, ou un compte créé, sur une page qui n'a que `continue_client`. Le lien envoyé par e-mail (pour réinitialiser le mot de passe ou confirmer l'adresse) reporte un `returnUrl`, et cette page n'en a pas ;
 - la page de consentement d'agent, sauf si son `returnUrl` nomme un client. L'identifiant dans son chemin est l'agent, pas l'application ;
 - `/account` et `/grants` ouvertes seules ;
 - la petite page serveur qu'ouvre un lien de confirmation d'e-mail, qui n'a pas de personnalisation ;

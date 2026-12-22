@@ -151,7 +151,7 @@ O cliente do início de sessão acompanha-o em:
 Estas não recebem a personalização do cliente:
 
 - um código de dispositivo escrito em `verification_uri`. Essa pessoa não indicou nenhum cliente, e procurar o código antes do início de sessão permitiria a qualquer um testar códigos;
-- uma reposição da palavra-passe pedida numa página que só tem `continue_client`. A ligação enviada por e-mail leva um `returnUrl`, e essa página não tem nenhum;
+- uma reposição da palavra-passe pedida, ou uma conta registada, numa página que só tem `continue_client`. A ligação enviada por e-mail (para repor a palavra-passe ou confirmar o endereço) leva um `returnUrl`, e essa página não tem nenhum;
 - a página de consentimento de agentes, a menos que o seu `returnUrl` indique um cliente. O identificador no caminho é o do agente, não o da aplicação;
 - `/account` e `/grants` abertas sozinhas;
 - a pequena página do servidor que uma ligação de confirmação de e-mail abre, que não tem personalização;
