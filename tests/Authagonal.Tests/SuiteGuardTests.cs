@@ -37,7 +37,11 @@ public class SuiteGuardTests
         await p.WaitForExitAsync();
 
         Assert.Equal(97, p.ExitCode);
-        Assert.Contains($"canary: {tool} blocked by the Authagonal.Tests suite guard", err);
+        // CredentialGuard owns the az, azd and pwsh canaries when it has its canary directory.
+        var expected = CredentialGuard.CanaryBin is not null && SuiteGuard.CredentialGuardTools.Contains(tool)
+            ? $"guard: {tool} is shut for this test run"
+            : $"canary: {tool} blocked by the Authagonal.Tests suite guard";
+        Assert.Contains(expected, err);
     }
 
     [Fact]
