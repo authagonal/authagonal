@@ -168,7 +168,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-Các bảng DynamoDB có cấu trúc tương ứng một-một với bố cục Azure và được bảo đảm tồn tại lúc khởi động (idempotent, không có tác dụng gì khi chúng đã được Terraform cấp phát). Thông tin xác thực được phân giải qua chuỗi AWS tiêu chuẩn (env / EC2 instance role / IRSA), nên không có sự phân tách giữa connection string và managed identity, không cần cấu hình `Storage:*`.
+Các bảng DynamoDB có cấu trúc tương ứng một-một với bố cục Azure và được bảo đảm tồn tại lúc khởi động (idempotent, không có tác dụng gì khi chúng đã được Terraform cấp phát). Thông tin xác thực được phân giải qua chuỗi AWS tiêu chuẩn (env / EC2 instance role / IRSA), nên không có sự phân tách giữa connection string và managed identity, không cần cấu hình `Storage:*`. Ngoại lệ là `BrandingSets`: bảng này được tạo khi [bộ thương hiệu](branding#branding-sets) đầu tiên được ghi, nên máy chủ không có bộ nào thì không cần bảng này và cũng không cần quyền tạo bảng. Máy chủ tự cấp phát bảng thì tạo bảng này trước khi định nghĩa một bộ.
 
 > ⚠️ **Khóa DataProtection trên S3.** Nếu không có S3 client + bucket, vòng khóa ASP.NET Core Data Protection được giữ trong bộ nhớ, ổn cho một node duy nhất ở môi trường dev, nhưng trong production cookie và antiforgery token sẽ hỏng khi khởi động lại và giữa các node. Luôn truyền S3 client và bucket cho một bản triển khai AWS production.
 

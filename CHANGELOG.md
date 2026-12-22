@@ -118,8 +118,9 @@
   person signing in to that client sees the tenant's branding, then the set, then the organization's, field by field.
   A set changes no email. Off until a set is configured and a client names it. The store,
   `IBrandingSetStore`, is optional: the Azure, AWS and SQL providers register one, and a host whose own provider
-  registers none starts and serves as before. The new table is `BrandingSets`, one of the backup tool's default tables;
-  a host that provisions DynamoDB tables itself needs it. See [Branding](docs/branding.md#branding-sets).
+  registers none starts and serves as before. The new table is `BrandingSets`, one of the backup tool's default tables.
+  On DynamoDB it is made when the first set is written, not at startup, so a host with no sets needs no table and no
+  permission to make one; a host that provisions its tables itself needs it before it defines a set. See [Branding](docs/branding.md#branding-sets).
 
 ### Changed
 - **A failed Try sends `/cancel` to every app already tried.** The app whose Try was refused, failed or timed out is

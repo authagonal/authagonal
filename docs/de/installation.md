@@ -168,7 +168,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-Die DynamoDB-Tabellen bilden das Azure-Layout eins zu eins ab und werden beim Start sichergestellt (idempotent und wirkungslos, wenn sie bereits über Terraform bereitgestellt sind). Anmeldedaten werden über die übliche AWS-Kette aufgelöst (Umgebung / EC2-Instanzrolle / IRSA). Eine Unterscheidung zwischen Connection String und Managed Identity gibt es daher nicht, und eine `Storage:*`-Konfiguration ist nicht nötig.
+Die DynamoDB-Tabellen bilden das Azure-Layout eins zu eins ab und werden beim Start sichergestellt (idempotent und wirkungslos, wenn sie bereits über Terraform bereitgestellt sind). Anmeldedaten werden über die übliche AWS-Kette aufgelöst (Umgebung / EC2-Instanzrolle / IRSA). Eine Unterscheidung zwischen Connection String und Managed Identity gibt es daher nicht, und eine `Storage:*`-Konfiguration ist nicht nötig. Eine Ausnahme ist `BrandingSets`: Die Tabelle wird erst angelegt, wenn das erste [Branding-Set](branding#branding-sets) geschrieben wird. Ein Host ohne Sets braucht also weder diese Tabelle noch die Berechtigung, sie anzulegen. Ein Host, der seine Tabellen selbst bereitstellt, legt sie an, bevor er ein Set definiert.
 
 > ⚠️ **DataProtection-Schlüssel in S3.** Ohne S3-Client und Bucket wird der Data-Protection-Schlüsselring von ASP.NET Core im Arbeitsspeicher gehalten. Für einen einzelnen Knoten in der Entwicklung ist das in Ordnung, in der Produktion funktionieren Cookies und Antiforgery-Tokens nach einem Neustart und über Knoten hinweg dann jedoch nicht mehr. Übergeben Sie für ein produktives AWS-Deployment immer den S3-Client und den Bucket.
 

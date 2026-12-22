@@ -168,7 +168,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-Les tables DynamoDB reproduisent une à une la structure Azure et sont garanties au démarrage (opération idempotente, sans effet lorsqu'elles ont déjà été provisionnées par Terraform). Les identifiants sont résolus via la chaîne AWS standard (variables d'environnement / rôle d'instance EC2 / IRSA) : il n'y a donc pas de choix entre chaîne de connexion et identité managée, et aucune configuration `Storage:*` n'est nécessaire.
+Les tables DynamoDB reproduisent une à une la structure Azure et sont garanties au démarrage (opération idempotente, sans effet lorsqu'elles ont déjà été provisionnées par Terraform). Les identifiants sont résolus via la chaîne AWS standard (variables d'environnement / rôle d'instance EC2 / IRSA) : il n'y a donc pas de choix entre chaîne de connexion et identité managée, et aucune configuration `Storage:*` n'est nécessaire. `BrandingSets` fait exception : elle est créée à l'écriture du premier [jeu de marque](branding#branding-sets), de sorte qu'un hôte sans jeu n'a besoin ni de cette table ni de l'autorisation de la créer. Un hôte qui provisionne lui-même ses tables la crée avant de définir un jeu.
 
 > ⚠️ **Clés DataProtection dans S3.** Sans client S3 ni bucket, le trousseau de clés Data Protection d'ASP.NET Core est conservé en mémoire, ce qui convient à un nœud unique en développement ; mais en production, les cookies et les jetons antifalsification cessent de fonctionner après un redémarrage et d'un nœud à l'autre. Passez toujours le client S3 et le bucket pour un déploiement AWS de production.
 

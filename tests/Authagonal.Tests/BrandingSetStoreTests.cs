@@ -1,4 +1,6 @@
 using Amazon.DynamoDBv2;
+using Amazon.DynamoDBv2.Model;
+using Amazon.Runtime;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
 using Authagonal.Backup;
@@ -185,6 +187,52 @@ public sealed class DynamoBrandingSetStoreTests(DynamoFixture dynamo)
     [Fact]
     public async Task ClientStore_KeepsTheSet() =>
         await BrandingSetStoreContract.ClientKeepsItsSetAsync(new DynamoClientStore(await T("Clients"), EnvPartitioner.Live));
+
+    [Fact]
+    public async Task AHostWithNoSets_NeedsNoTable_AndTheFirstSetCreatesIt()
+    {
+        const string name = "BrandingSets";
+        async Task<bool> Exists() => (await _db.ListTablesAsync()).TableNames.Contains(name);
+        if (await Exists()) await _db.DeleteTableAsync(name);
+        try
+        {
+            var services = new ServiceCollection();
+            Authagonal.AwsProvider.ServiceCollectionExtensions.AddDynamoStorage(
+                services, new MayNotMakeTheTable((AmazonDynamoDBConfig)_db.Config, name));
+            await using var provider = services.BuildServiceProvider();
+            var store = provider.GetRequiredService<IBrandingSetStore>();
+
+            Assert.Null(await store.GetAsync("reader"));
+            Assert.Empty(await store.ListAsync());
+            await store.DeleteAsync("reader");
+            Assert.False(await Exists(), "table exists on a host with no sets");
+
+            var at = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+            var set = new BrandingSet { Name = "reader", BrandingJson = "{}", CreatedAt = at, UpdatedAt = at };
+            Assert.True(await new DynamoBrandingSetStore(new DynamoTable(_db, name), EnvPartitioner.Live).CreateAsync(set));
+            Assert.True(await Exists(), "table missing after the first set");
+            Assert.NotNull(await store.GetAsync("reader"));
+        }
+        finally
+        {
+            if (await Exists()) await _db.DeleteTableAsync(name);
+        }
+    }
+
+    /// <summary>A client whose credentials may neither create nor describe one table.</summary>
+    private sealed class MayNotMakeTheTable(AmazonDynamoDBConfig config, string denied)
+        : AmazonDynamoDBClient(new BasicAWSCredentials("local", "local"), config)
+    {
+        public override Task<DescribeTableResponse> DescribeTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+            tableName == denied
+                ? throw new AmazonDynamoDBException($"not authorized to describe {tableName}")
+                : base.DescribeTableAsync(tableName, cancellationToken);
+
+        public override Task<CreateTableResponse> CreateTableAsync(CreateTableRequest request, CancellationToken cancellationToken = default) =>
+            request.TableName == denied
+                ? throw new AmazonDynamoDBException($"not authorized to create {request.TableName}")
+                : base.CreateTableAsync(request, cancellationToken);
+    }
 }
 
 public abstract class SqlBrandingSetStoreTestsBase : IAsyncLifetime

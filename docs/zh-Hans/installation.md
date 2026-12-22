@@ -168,7 +168,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-DynamoDB 表与 Azure 布局一一对应，并在启动时确保存在（幂等；如果已由 Terraform 预配，则不执行任何操作）。凭据通过标准的 AWS 凭据链解析（环境变量 / EC2 实例角色 / IRSA），因此不存在连接字符串与托管标识之分，也无需任何 `Storage:*` 配置。
+DynamoDB 表与 Azure 布局一一对应，并在启动时确保存在（幂等；如果已由 Terraform 预配，则不执行任何操作）。凭据通过标准的 AWS 凭据链解析（环境变量 / EC2 实例角色 / IRSA），因此不存在连接字符串与托管标识之分，也无需任何 `Storage:*` 配置。`BrandingSets` 是例外：它在写入第一个[品牌集](branding#branding-sets)时才创建，因此没有品牌集的主机既不需要此表，也不需要创建它的权限。自行预配表的主机应在定义品牌集之前创建它。
 
 > ⚠️ **S3 DataProtection 密钥。**如果没有 S3 客户端 + 存储桶，ASP.NET Core Data Protection 密钥环会保存在内存中；这对开发环境中的单节点没有问题，但在生产环境中，Cookie 和防伪令牌会在重启后以及跨节点时失效。生产环境的 AWS 部署务必传入 S3 客户端和存储桶。
 

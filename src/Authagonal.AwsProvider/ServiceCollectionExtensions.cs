@@ -89,7 +89,7 @@ public static class ServiceCollectionExtensions
             ClientsTable, GrantsTable, GrantsBySubjectTable, GrantsByExpiryTable, SigningKeysTable, TombstonesTable,
             UsersTable, UserEmailsTable, UserLoginsTable, UserExternalIdsTable,
             UserEmailDomainsTable, UserEmailLocalPrefixesTable,
-            RolesTable, ScopesTable, BrandingSetsTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable, OwedCompensationsTable,
+            RolesTable, ScopesTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable, OwedCompensationsTable,
             OidcProvidersTable, SamlProvidersTable, SsoDomainsTable, UpstreamRefreshTokensTable,
             ScimTokensTable, ScimGroupsTable, ScimGroupExternalIdsTable, ScimGroupRoleMappingsTable,
             MfaCredentialsTable, MfaChallengesTable, MfaWebAuthnIndexTable,
@@ -150,6 +150,8 @@ public static class ServiceCollectionExtensions
             sp.GetService<IIndexTokenizer>()));
         services.TryAddSingleton<IRoleStore>(new DynamoRoleStore(new DynamoTable(db, RolesTable), live, tombstones));
         services.TryAddSingleton<IScopeStore>(new DynamoScopeStore(new DynamoTable(db, ScopesTable), live, tombstones));
+        // Its table is NOT in the provisioning list above either: the first set written creates it, so a host
+        // with no sets needs no new table and no permission to make one.
         services.TryAddSingleton<IBrandingSetStore>(new DynamoBrandingSetStore(new DynamoTable(db, BrandingSetsTable), live, tombstones));
         services.TryAddSingleton<IOrganizationStore>(new DynamoOrganizationStore(
             new DynamoTable(db, OrganizationsTable), new DynamoTable(db, OrganizationSlugsTable), live, tombstones));
