@@ -323,6 +323,27 @@ internal static class ScimStoreScenarios
         Assert.Null(await store.FindByExternalIdAsync("organization:o1", "ext-2"));
     }
 
+    /// <summary>What was written and not yet confirmed with the apps outlasts the request, ids by the thousand too.</summary>
+    public static async Task AGroupsUnconfirmedChange_IsKept(IScimGroupStore store)
+    {
+        await store.CreateAsync(Group("marked", null, "u1"));
+        Assert.Null((await store.GetAsync("marked"))!.Unconfirmed);
+
+        var ids = Enumerable.Range(0, 2000).Select(_ => Guid.NewGuid().ToString("N")).ToList();
+        var read = (await store.GetAsync("marked"))!;
+        read.Unconfirmed = new ScimGroupUnconfirmed { AddedUserIds = [.. ids], RemovedUserIds = ["u2"], Renamed = true };
+        Assert.True(await store.TryUpdateAsync(read));
+        var kept = (await store.GetAsync("marked"))!.Unconfirmed!;
+        Assert.Equal(ids, kept.AddedUserIds);
+        Assert.Equal(["u2"], kept.RemovedUserIds);
+        Assert.True(kept.Renamed);
+
+        read = (await store.GetAsync("marked"))!;
+        read.Unconfirmed = null;
+        Assert.True(await store.TryUpdateAsync(read));
+        Assert.Null((await store.GetAsync("marked"))!.Unconfirmed);
+    }
+
     /// <summary>
     /// A write can land and its answer be lost, and the SDK's own retry of it is then refused as stale.
     /// </summary>
@@ -500,6 +521,7 @@ public sealed class OrganizationScimAzureStoreTests(AzuriteFixture azurite)
         var p = Prefix();
         var store = new TableScimGroupStore(await T($"{p}Groups"), await T($"{p}GroupIds"), EnvPartitioner.Live);
         await ScimStoreScenarios.GroupConditionalWrite(store);
+        await ScimStoreScenarios.AGroupsUnconfirmedChange_IsKept(store);
         await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
     }
 
@@ -626,6 +648,7 @@ public abstract class OrganizationScimSqlStoreTestsBase
         await using var s = CreateSource();
         var store = new SqlScimGroupStore(await T(s, "ScimGroups"), await T(s, "ScimGroupExternalIds"), EnvPartitioner.Live);
         await ScimStoreScenarios.GroupConditionalWrite(store);
+        await ScimStoreScenarios.AGroupsUnconfirmedChange_IsKept(store);
         await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
     }
 
@@ -757,6 +780,7 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
         var p = Prefix();
         var store = new DynamoScimGroupStore(await T($"{p}Groups"), await T($"{p}GroupIds"), EnvPartitioner.Live);
         await ScimStoreScenarios.GroupConditionalWrite(store);
+        await ScimStoreScenarios.AGroupsUnconfirmedChange_IsKept(store);
         await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
     }
 

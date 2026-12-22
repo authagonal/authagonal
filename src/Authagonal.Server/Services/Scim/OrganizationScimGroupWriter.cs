@@ -26,6 +26,11 @@ namespace Authagonal.Server.Services.Scim;
 /// everything was except the roles, and sent again it changes nothing and works them out. A new group that was kept
 /// is not answered 503 for its roles.
 /// </para>
+/// <para>
+/// The group itself records what was written and not yet confirmed (<see cref="ScimGroup.Unconfirmed"/>), so that
+/// where the process stopped in between, or the change could not be put back, the request sent again asks the apps
+/// and confirms with them although it has nothing to write.
+/// </para>
 /// </remarks>
 internal sealed class OrganizationScimGroupWriter(
     IScimGroupStore groups,
@@ -128,9 +133,11 @@ internal sealed class OrganizationScimGroupWriter(
         Organization organization, string action, string actor, bool partial,
         Func<CancellationToken, Task<OrganizationGroupChange>> judge, CancellationToken ct)
     {
+        async Task<OrganizationGroupChange> JudgeAsync(CancellationToken judgeCt) => (await judge(judgeCt)).Resuming();
+
         for (var round = 1; round <= MaxRounds; round++)
         {
-            var change = await judge(ct);
+            var change = await JudgeAsync(ct);
             var refused = await StrangersAsync(organization, change.Added, ct);
             if (refused.Count > 0 && !partial)
                 throw Refusal(refused);
@@ -145,7 +152,7 @@ internal sealed class OrganizationScimGroupWriter(
                     await transaction.CancelAsync();
                     throw Refusal(refused);
                 }
-                if (await WriteAsync(organization, transaction, change.Without(transaction.Refused), judge, refused) is not { } written)
+                if (await WriteAsync(organization, transaction, change.Without(transaction.Refused), JudgeAsync, refused) is not { } written)
                     continue;
                 change = written;
             }
@@ -165,7 +172,9 @@ internal sealed class OrganizationScimGroupWriter(
             // Where nothing changed, the request before this one may have, under another name even.
             try
             {
-                await (change.IsEmpty ? RefreshRolesAsync(organization) : RefreshRolesAsync(organization, change));
+                await (change.IsEmpty || change.Resumed is not null
+                    ? RefreshRolesAsync(organization)
+                    : RefreshRolesAsync(organization, change));
             }
             catch (ScimRefusal) when (change is { Before: null, IsEmpty: false })
             {
@@ -207,9 +216,13 @@ internal sealed class OrganizationScimGroupWriter(
                     await RefuseTakenAsync(after, CancellationToken.None);
 
                 written = change;
+                if (change.After is { } marked)
+                    marked.Unconfirmed = transaction.Asked.Count == 0 ? null : change.Unconfirmed();
                 if (await TryWriteAsync(change) || await LandedAsync(change))
                 {
                     await transaction.ConfirmAsync(change);
+                    if (transaction.Asked.Count > 0)
+                        await SettleAsync(change);
                     return change;
                 }
                 written = null;
@@ -269,6 +282,37 @@ internal sealed class OrganizationScimGroupWriter(
         change is { Before: not null, After: { } after }
         && await groups.GetAsync(after.Id, CancellationToken.None) is { } now && now.IsSameWriteAs(after);
 
+    // Takes what the apps have now had confirmed off the group's mark. A failure leaves it there, which only has
+    // the apps told once more: it is no reason to take back what they were told.
+    private async Task SettleAsync(OrganizationGroupChange confirmed)
+    {
+        if (confirmed.After is not { } after)
+            return;
+
+        try
+        {
+            for (var attempt = 1; attempt <= MaxWrites; attempt++)
+            {
+                if (await groups.GetAsync(after.Id, CancellationToken.None) is not { Unconfirmed: { } pending } group)
+                    return;
+
+                pending.AddedUserIds.RemoveAll(confirmed.Added.Contains);
+                pending.RemovedUserIds.RemoveAll(confirmed.Removed.Contains);
+                if (OrganizationGroupChange.SameNames(group, after))
+                    pending.Renamed = false;
+                if (pending is { AddedUserIds.Count: 0, RemovedUserIds.Count: 0, Renamed: false })
+                    group.Unconfirmed = null;
+                if (await groups.TryUpdateAsync(group, CancellationToken.None))
+                    return;
+            }
+            throw new InvalidOperationException($"Group {after.Id} kept changing while its confirmed change was being recorded.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not record that SCIM group {GroupId} was confirmed", after.Id);
+        }
+    }
+
     /// <summary>
     /// Takes one change back, on the group as it is by then: what another request did to it since stays. Its own
     /// failure is logged, and the first one is what the request is answered with.
@@ -276,7 +320,9 @@ internal sealed class OrganizationScimGroupWriter(
     private async Task PutBackAsync(OrganizationGroupChange change)
     {
         var id = change.Group.Id;
-        var (added, removed) = (change.Added.ToHashSet(StringComparer.Ordinal), change.Removed.ToHashSet(StringComparer.Ordinal));
+        // Only what this request wrote: what it was telling the apps of for an earlier one stays, and stays marked.
+        var own = new OrganizationGroupChange(change.Before, change.After);
+        var (added, removed) = (own.Added.ToHashSet(StringComparer.Ordinal), own.Removed.ToHashSet(StringComparer.Ordinal));
         try
         {
             if (change.Before is not { } before)
@@ -300,12 +346,13 @@ internal sealed class OrganizationScimGroupWriter(
                 {
                     var stands = OrganizationGroupChange.Copy(group);
                     group.MemberUserIds.RemoveAll(member => added.Contains(member) || removed.Contains(member));
-                    group.MemberUserIds.AddRange(change.Removed);
+                    group.MemberUserIds.AddRange(own.Removed);
                     if (group.DisplayName == after.DisplayName)
                         group.DisplayName = before.DisplayName;
                     if (group.ExternalId == after.ExternalId)
                         group.ExternalId = before.ExternalId;
-                    if (new OrganizationGroupChange(stands, group).IsEmpty)
+                    var marked = Unmark(group, before, [.. added, .. removed]);
+                    if (new OrganizationGroupChange(stands, group).IsEmpty && !marked)
                         return;
                     group.UpdatedAt = DateTimeOffset.UtcNow;
                 }
@@ -318,6 +365,23 @@ internal sealed class OrganizationScimGroupWriter(
         {
             logger.LogError(ex, "Could not put back SCIM group {GroupId} after a failed change", id);
         }
+    }
+
+    // Puts the mark back to what it was before the change for those the change touched. True when that altered it.
+    private static bool Unmark(ScimGroup group, ScimGroup before, HashSet<string> touched)
+    {
+        if (group.Unconfirmed is not { } pending)
+            return false;
+
+        var earlier = before.Unconfirmed;
+        var altered = pending.AddedUserIds.RemoveAll(touched.Contains) + pending.RemovedUserIds.RemoveAll(touched.Contains) > 0;
+        pending.AddedUserIds.AddRange((earlier?.AddedUserIds ?? []).Where(touched.Contains));
+        pending.RemovedUserIds.AddRange((earlier?.RemovedUserIds ?? []).Where(touched.Contains));
+        if (OrganizationGroupChange.SameNames(group, before) && pending.Renamed != (earlier?.Renamed ?? false))
+            (pending.Renamed, altered) = (earlier?.Renamed ?? false, true);
+        if (pending is { AddedUserIds.Count: 0, RemovedUserIds.Count: 0, Renamed: false })
+            group.Unconfirmed = null;
+        return altered;
     }
 
     private async Task RefuseUnusableAsync(ScimGroup? before, ScimGroup group, CancellationToken ct)

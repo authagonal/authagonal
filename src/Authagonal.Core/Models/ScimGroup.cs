@@ -13,6 +13,12 @@ public sealed class ScimGroup
     public DateTimeOffset? UpdatedAt { get; set; }
 
     /// <summary>
+    /// What of a change the provisioning apps agreed to has been written here and not yet confirmed with them;
+    /// null when there is nothing. A request that finds the group already as it asks still has these to tell.
+    /// </summary>
+    public ScimGroupUnconfirmed? Unconfirmed { get; set; }
+
+    /// <summary>
     /// The version of the stored row this instance was read at, in the store's own form. Set by the store on
     /// every read and by a successful <c>IScimGroupStore.TryUpdateAsync</c>, and null on an instance the caller
     /// built itself.
@@ -33,4 +39,17 @@ public sealed class ScimGroup
         written.UpdatedAt is not null && UpdatedAt == written.UpdatedAt
         && DisplayName == written.DisplayName && ExternalId == written.ExternalId
         && OrganizationId == written.OrganizationId && MemberUserIds.SequenceEqual(written.MemberUserIds);
+}
+
+/// <summary>The part of a group's changes that the provisioning apps have not had a confirm for.</summary>
+public sealed class ScimGroupUnconfirmed
+{
+    /// <summary>Those put in the group.</summary>
+    public List<string> AddedUserIds { get; set; } = [];
+
+    /// <summary>Those taken out of it.</summary>
+    public List<string> RemovedUserIds { get; set; } = [];
+
+    /// <summary>Whether the group was made, or its name or external id changed.</summary>
+    public bool Renamed { get; set; }
 }

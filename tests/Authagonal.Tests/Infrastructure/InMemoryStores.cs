@@ -922,6 +922,12 @@ public sealed class InMemoryScimGroupStore : IScimGroupStore
         CreatedAt = g.CreatedAt,
         UpdatedAt = g.UpdatedAt,
         ConcurrencyToken = g.ConcurrencyToken,
+        Unconfirmed = g.Unconfirmed is not { } pending ? null : new()
+        {
+            AddedUserIds = [.. pending.AddedUserIds],
+            RemovedUserIds = [.. pending.RemovedUserIds],
+            Renamed = pending.Renamed,
+        },
     };
 
     /// <summary>What is stored: a copy at a version no reader has seen yet.</summary>

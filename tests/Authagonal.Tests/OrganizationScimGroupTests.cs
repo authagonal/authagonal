@@ -712,6 +712,38 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Empty(await InAsync(late));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeKeptButNeverConfirmed_IsAskedAboutAgain_WhenItIsSentAgain(bool removal)
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob");
+        var id = await MakeAsync(acme, "Reviewers", removal ? ["ada", "bob"] : ["ada"]);
+        var change = removal ? Remove("bob") : Add("bob");
+        var list = removal ? "removeMembers" : "addMembers";
+        // The confirm fails, and so does the write that would put the group back.
+        _apps.On("seats", "groups/confirm", () =>
+        {
+            _groups.FailNextWrite = Failure.BeforeStoring;
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        });
+        await RefusedAsync(PatchAsync(acme, id, change), HttpStatusCode.ServiceUnavailable, null);
+        Assert.Equal(!removal, (await InAsync(id)).Contains("bob"));
+        _apps.Answers.Clear();
+        _apps.Calls.Clear();
+
+        await AnswerAsync(PatchAsync(acme, id, change));
+
+        Assert.Equal(["groups/try", "groups/confirm"], _apps.Calls.Select(call => call.Phase));
+        Assert.All(_apps.Calls, call => Assert.Equal(["bob"], Ids(call.Body, list)));
+        // Once confirmed it is done with: sent a third time it asks nobody.
+        _apps.Calls.Clear();
+        await AnswerAsync(PatchAsync(acme, id, change));
+        Assert.Empty(_apps.Calls);
+    }
+
     [Fact]
     public async Task WhatAnotherRequestDid_StaysWhenAChangeIsTakenBack()
     {

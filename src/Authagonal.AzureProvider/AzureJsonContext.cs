@@ -4,6 +4,7 @@ using Authagonal.Core.Models;
 namespace Authagonal.AzureProvider;
 
 [JsonSerializable(typeof(List<string>))]
+[JsonSerializable(typeof(ScimGroupUnconfirmed))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(List<OrganizationDomain>))]
 [JsonSerializable(typeof(OrganizationSignInRules))]
