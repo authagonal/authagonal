@@ -279,6 +279,22 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
     [InlineData("nobody.test")]
     public async Task ACreateThatStoppedWhileTheAppWasAsked_IsTakenUpByTheSamePost(string domain)
     {
+        var (directory, body, left) = await LeftUnfinishedAsync(domain);
+
+        var answer = await directory.PostAsJsonAsync(Users, body);
+
+        Assert.True(answer.StatusCode == HttpStatusCode.Created, await answer.Content.ReadAsStringAsync());
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, left!.Id))!;
+        Assert.Equal((MembershipStatus.Active, true), (row.Status, row.Scim!.CreatedAccount));
+        var account = (await _factory.UserStore.GetAsync(left.Id))!;
+        Assert.Equal(domain == "other.test" ? null : Acme, account.OrganizationId);
+        Assert.Empty(account.CustomAttributes);
+        Assert.Single(_factory.AuthHook.UserCreations);
+        Assert.DoesNotContain("scim_pending", _app.Calls[^2].Body);
+    }
+
+    private async Task<(HttpClient Directory, object Body, AuthUser Left)> LeftUnfinishedAsync(string domain)
+    {
         var directory = await DirectoryAsync();
         await _factory.OrganizationStore.UpsertAsync(new Organization
         {
@@ -300,16 +316,23 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         await _factory.UserStore.CreateAsync(left!);
         _app.Answer = null;
 
+        return (directory, body, left!);
+    }
+
+    [Theory]
+    [InlineData("other.test")]
+    [InlineData("nobody.test")]
+    public async Task AnUnfinishedAccountSomebodyHasSinceSignedInto_IsNotTakenUp(string domain)
+    {
+        var (directory, body, left) = await LeftUnfinishedAsync(domain);
+        await _factory.UserStore.AddLoginAsync(new ExternalLoginInfo { UserId = left.Id, Provider = "google", ProviderKey = "g-1" });
+
         var answer = await directory.PostAsJsonAsync(Users, body);
 
-        Assert.True(answer.StatusCode == HttpStatusCode.Created, await answer.Content.ReadAsStringAsync());
-        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, left!.Id))!;
-        Assert.Equal((MembershipStatus.Active, true), (row.Status, row.Scim!.CreatedAccount));
-        var account = (await _factory.UserStore.GetAsync(left.Id))!;
-        Assert.Equal(domain == "other.test" ? null : Acme, account.OrganizationId);
-        Assert.Empty(account.CustomAttributes);
-        Assert.Single(_factory.AuthHook.UserCreations);
-        Assert.DoesNotContain("scim_pending", _app.Calls[^2].Body);
+        if (domain == "other.test")
+            await DetailAsync(answer, HttpStatusCode.Conflict, "uniqueness");
+        else
+            Assert.False((await _factory.OrganizationMembershipStore.GetAsync(Acme, left.Id))!.Scim!.CreatedAccount);
     }
 
     // ----- half way -----

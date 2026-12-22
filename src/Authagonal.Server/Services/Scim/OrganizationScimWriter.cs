@@ -138,7 +138,9 @@ internal sealed class OrganizationScimWriter(
         account.CustomAttributes.GetValueOrDefault(PendingCreateAttribute) == organizationId
         && account is { PasswordHash: null, LastLoginAt: null, ScimDeletedAt: null }
         && (await memberships.ListByUserAsync(account.Id, ct))
-            .All(m => m.OrganizationId == organizationId && m.NeverAdmitted);
+            .All(m => m.OrganizationId == organizationId && m.NeverAdmitted)
+        // Federated and social sign-ins record neither of the two above.
+        && (await users.GetLoginsAsync(account.Id, ct)).Count == 0;
 
     /// <summary>
     /// Whether <paramref name="organization"/> holds <paramref name="email"/>'s domain: its verified domain is
