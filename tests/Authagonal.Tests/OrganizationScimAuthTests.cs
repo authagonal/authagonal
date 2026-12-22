@@ -441,6 +441,28 @@ public sealed class OrganizationScimAuthTests : IAsyncDisposable
         Assert.Null((await _factory.OrganizationStore.GetAsync("org_globex"))!.Scim);
     }
 
+    [Theory]
+    [InlineData(40_000, HttpStatusCode.BadRequest)]
+    [InlineData(29_000, HttpStatusCode.OK)]
+    public async Task Settings_LongerThanEveryStoreCanHold_AreRefused(int chars, HttpStatusCode status)
+    {
+        var admin = await AdminAsync();
+        await SeedOrgAsync("org_acme");
+        var groupRoles = Enumerable.Range(0, chars / 1000).ToDictionary(i => $"group{i}", _ => new[] { new string('r', 985) });
+
+        var response = await admin.PutAsJsonAsync("/api/v1/organizations/org_acme/scim", new { groupRoles });
+
+        Assert.Equal(status, response.StatusCode);
+        var stored = (await _factory.OrganizationStore.GetAsync("org_acme"))!.Scim;
+        if (status == HttpStatusCode.OK)
+            Assert.NotNull(stored);
+        else
+        {
+            Assert.Equal("scim_settings_too_large", (await JsonAsync(response)).GetProperty("error").GetString());
+            Assert.Null(stored);
+        }
+    }
+
     // ----- Configuration -----
 
     [Theory]

@@ -824,6 +824,7 @@ Every field is optional, and one that is not set is left out of the answer. `iss
 | 400 | `invalid_tenant_id` | a `tenantId` is empty |
 | 400 | `invalid_role` | a role is empty |
 | 400 | `role_reserved` | a role begins `tenant:` or `platform:` |
+| 400 | `scim_settings_too_large` | the settings take more than 30,000 characters of JSON |
 | 409 | `scim_tenant_taken` | another organization holds the tenant of that issuer (compared ignoring case) |
 
 ### Backfill Organizations

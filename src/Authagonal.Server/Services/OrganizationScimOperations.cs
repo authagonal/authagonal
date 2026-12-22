@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
@@ -21,6 +22,12 @@ public sealed class OrganizationScimOperations(
     IAuditLogger audit,
     OrganizationGroupRoles? groupRoles = null)
 {
+    /// <summary>
+    /// The most characters of JSON an organisation's settings may take. An Azure Table property holds 32K, and
+    /// the limit is the same on every store.
+    /// </summary>
+    public const int MaxSettingsChars = 30_000;
+
     /// <summary>The organisation's settings, or <c>scim_settings_not_found</c> when it has none.</summary>
     public async Task<OperationResult<OrganizationScimSettings>> GetSettingsAsync(string organizationId, CancellationToken ct)
     {
@@ -36,7 +43,7 @@ public sealed class OrganizationScimOperations(
     /// <summary>
     /// Replaces the organisation's settings; a member left out is unset. Refused with 400-class errors when a
     /// tenant names an issuer the host does not configure or carries no id, a role or group name is empty, or
-    /// a role has a reserved prefix, and as <c>scim_tenant_taken</c> when another organisation holds a tenant.
+    /// a role has a reserved prefix, or the whole is over <see cref="MaxSettingsChars"/>, and as <c>scim_tenant_taken</c> when another organisation holds a tenant.
     /// </summary>
     public async Task<OperationResult<OrganizationScimSettings>> SetSettingsAsync(
         string organizationId, OrganizationScimSettings? settings, string actor, CancellationToken ct)
@@ -77,6 +84,18 @@ public sealed class OrganizationScimOperations(
         if (settings.DefaultRole is { } defaultRole && RoleError(defaultRole, "defaultRole") is { } defaultRoleError)
             return defaultRoleError;
 
+        var stored = new OrganizationScimSettings
+        {
+            ExternalTenants = tenants,
+            RoleMap = settings.RoleMap,
+            DefaultRole = settings.DefaultRole,
+            GroupRoles = settings.GroupRoles,
+        };
+        var length = JsonSerializer.Serialize(stored, AuthagonalJsonContext.Default.OrganizationScimSettings).Length;
+        if (length > MaxSettingsChars)
+            return OperationResult<OrganizationScimSettings>.Invalid("scim_settings_too_large",
+                $"The settings take {length} characters of JSON; the most is {MaxSettingsChars}.");
+
         // A friendly refusal for the ordinary case. The store's own claim is what settles two writes racing.
         foreach (var tenant in tenants ?? [])
         {
@@ -85,13 +104,6 @@ public sealed class OrganizationScimOperations(
                 return Taken(tenant.Issuer, tenant.TenantId);
         }
 
-        var stored = new OrganizationScimSettings
-        {
-            ExternalTenants = tenants,
-            RoleMap = settings.RoleMap,
-            DefaultRole = settings.DefaultRole,
-            GroupRoles = settings.GroupRoles,
-        };
         org.Scim = stored;
         org.UpdatedAt = DateTimeOffset.UtcNow;
         try
