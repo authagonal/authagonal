@@ -58,6 +58,7 @@ public static class ServiceCollectionExtensions
     private const string OrganizationSlugsTable = "OrganizationSlugs";
     private const string OrganizationMembersTable = "OrganizationMembers";
     private const string UserMembershipsTable = "UserMemberships";
+    private const string OrganizationEventsTable = "OrganizationEvents";
 
     // Default TTLs for the transient SAML-replay / OIDC-state caches (the Azure path reads these from
     // CacheOptions, which lives in Authagonal.Server; for the single-tenant AWS host these defaults match).
@@ -151,6 +152,11 @@ public static class ServiceCollectionExtensions
             new DynamoTable(db, OrganizationsTable), new DynamoTable(db, OrganizationSlugsTable), live, tombstones));
         services.TryAddSingleton<IOrganizationMembershipStore>(new DynamoOrganizationMembershipStore(
             new DynamoTable(db, OrganizationMembersTable), new DynamoTable(db, UserMembershipsTable), live, tombstones));
+        // Registered unconditionally, as the rate-limit counters are, but its table is NOT in the provisioning
+        // list above: the store creates it on first use, so a host that never turns organisation events on
+        // gets no new table.
+        services.TryAddSingleton<IOrganizationEventStore>(
+            new DynamoOrganizationEventStore(new DynamoTable(db, OrganizationEventsTable), live));
         services.TryAddSingleton<IRevokedTokenStore>(new DynamoRevokedTokenStore(new DynamoTable(db, RevokedTokensTable), live));
         services.TryAddSingleton<IProvisioningAppStore>(sp => new DynamoProvisioningAppStore(
             new DynamoTable(db, ProvisioningAppsTable), live, tombstones, sp.GetService<IFieldCipher>()));

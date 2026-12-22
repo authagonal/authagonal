@@ -53,6 +53,7 @@ public static class ServiceCollectionExtensions
     private const string OrganizationSlugsTableName = "OrganizationSlugs";
     private const string OrganizationMembersTableName = "OrganizationMembers";
     private const string UserMembershipsTableName = "UserMemberships";
+    private const string OrganizationEventsTableName = "OrganizationEvents";
 
     public static IServiceCollection AddTableStorage(this IServiceCollection services, string connectionString, bool nameIndexesEnabled = true)
     {
@@ -188,6 +189,11 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IUpstreamRefreshTokenStore>(sp => new TableUpstreamRefreshTokenStore(upstreamRefreshTokens, live, sp.GetService<IFieldCipher>()));
         services.TryAddSingleton<IOrganizationStore>(new TableOrganizationStore(organizations, organizationSlugs, live, changeWriter));
         services.TryAddSingleton<IOrganizationMembershipStore>(new TableOrganizationMembershipStore(organizationMembers, userMemberships, live, changeWriter));
+        // Registered unconditionally, as the rate-limit counters are, but unlike every table above its table
+        // is NOT ensured here: the store creates it on first use, so a host that never turns organisation
+        // events on gets no new table. GetTableClient does no I/O.
+        services.TryAddSingleton<IOrganizationEventStore>(
+            new TableOrganizationEventStore(serviceClient.GetTableClient(OrganizationEventsTableName), live));
 
         // Register grant table clients as keyed singletons for the reconciliation service.
         services.AddKeyedSingleton("Grants", grants);

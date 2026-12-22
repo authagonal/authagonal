@@ -62,6 +62,7 @@ public static class ServiceCollectionExtensions
     private const string OrganizationSlugsTable = "OrganizationSlugs";
     private const string OrganizationMembersTable = "OrganizationMembers";
     private const string UserMembershipsTable = "UserMemberships";
+    private const string OrganizationEventsTable = "OrganizationEvents";
 
     // Defaults for the transient SAML-replay / OIDC-state caches (the Azure path reads these from
     // CacheOptions, which lives in Authagonal.Server; for a single-tenant host these defaults match).
@@ -151,6 +152,11 @@ public static class ServiceCollectionExtensions
             T(OrganizationsTable), T(OrganizationSlugsTable), live, tombstones));
         services.TryAddSingleton<IOrganizationMembershipStore>(new SqlOrganizationMembershipStore(
             T(OrganizationMembersTable), T(UserMembershipsTable), live, tombstones));
+        // Registered unconditionally, as the rate-limit counters are, but its table is NOT in the provisioning
+        // list above: the store creates it on first use, so a host that never turns organisation events on
+        // gets no new table.
+        services.TryAddSingleton<IOrganizationEventStore>(
+            new SqlOrganizationEventStore(source, OrganizationEventsTable, live));
         services.TryAddSingleton<IScimGroupStore>(new SqlScimGroupStore(
             T(ScimGroupsTable), T(ScimGroupExternalIdsTable), live, tombstones));
         services.TryAddSingleton<IScimGroupRoleMappingStore>(new SqlScimGroupRoleMappingStore(T(ScimGroupRoleMappingsTable), live, tombstones));
