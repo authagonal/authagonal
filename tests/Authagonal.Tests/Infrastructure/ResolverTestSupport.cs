@@ -24,7 +24,9 @@ public static class ResolverTestSupport
         IUpstreamRefreshTokenStore? upstreamTokenStore = null,
         // Null leaves the resolver reading AuthUser.OrganizationId directly — the pre-organizations
         // behaviour, and what every test that predates them expects.
-        OrganizationSelector? organizationSelector = null) =>
+        OrganizationSelector? organizationSelector = null,
+        // Null checks no organisation sign-in rule, as every test that predates them expects.
+        SignInRuleService? signInRules = null) =>
         new(
             users, groups, mappings, clients,
             oidcProviders ?? new InMemoryOidcProviderStore(),
@@ -36,7 +38,8 @@ public static class ResolverTestSupport
             new InertHttpClientFactory(),
             NullLogger<UserStoreOidcSubjectResolver>.Instance,
             upstreamTokenStore,
-            organizationSelector);
+            organizationSelector,
+            signInRules);
 
     private sealed class InertHttpClientFactory : IHttpClientFactory
     {

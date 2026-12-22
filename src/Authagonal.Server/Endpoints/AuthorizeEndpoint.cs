@@ -44,6 +44,8 @@ public static class AuthorizeEndpoint
             // Explicit for the same reason as the two above. Needed for MfaPolicy resolution, which a host
             // may override through IAuthHook.
             [FromServices] IEnumerable<IAuthHook> authHooks,
+            // Explicit for the same reason as the services above.
+            [FromServices] SignInRuleService signInRules,
             ILogger<ProtocolAuthorizationCodeService> logger,
             CancellationToken ct) =>
         {
@@ -153,6 +155,34 @@ public static class AuthorizeEndpoint
                     forceReauth = false;
             }
 
+            // The organisation sign-in rule, again (D-6): a session whose way in the user's organisation no longer
+            // allows is not signed in. Its cookie is signed out, so it stays ended when the rule changes back, and
+            // the request takes the unauthenticated branch below: login_required under prompt=none, else the
+            // login app, with the user's address as the login hint when the request gave none. Read only when
+            // some organisation has a rule, so a host with none reads nothing more than it did before.
+            string? signInRuleLoginHint = null;
+            if (isAuthenticated && !forceReauth && await signInRules.AnyRuleAsync(ct))
+            {
+                var sessionSubjectId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
+                    ?? httpContext.User.FindFirstValue("sub");
+                var sessionUser = string.IsNullOrWhiteSpace(sessionSubjectId)
+                    ? null
+                    : await userStore.GetAsync(sessionSubjectId, ct);
+                if (sessionUser is not null)
+                {
+                    var sessionRule = await signInRules.EvaluateSessionAsync(sessionUser.Email, httpContext.User, ct);
+                    if (!sessionRule.IsAllowed)
+                    {
+                        logger.LogInformation(
+                            "Ending the session of {SubjectId} at authorize for client {ClientId}: its sign-in method is no longer allowed by the sign-in rule of organisation {OrganizationId} ({Error})",
+                            sessionUser.Id, clientId, sessionRule.Rule?.OrganizationId, sessionRule.Error);
+                        await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                        isAuthenticated = false;
+                        signInRuleLoginHint = sessionUser.Email;
+                    }
+                }
+            }
+
             // Check authentication
             if (!isAuthenticated || forceReauth)
             {
@@ -183,6 +213,8 @@ public static class AuthorizeEndpoint
                 // silently falling back to the login UI.
                 var idpHint = source.Get("idp_hint");
                 var loginHint = source.Get("login_hint");
+                if (string.IsNullOrWhiteSpace(loginHint))
+                    loginHint = signInRuleLoginHint;
 
                 // A failed federation round redirects back to this URL with error params appended. Every
                 // home-realm rule below re-federates without being asked to, so each of them has to notice

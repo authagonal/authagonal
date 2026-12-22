@@ -1,7 +1,9 @@
+using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Protocol;
 
 namespace Authagonal.Server.Services;
 
@@ -231,6 +233,74 @@ public sealed class SignInRuleService(
     /// writing <see cref="IOrganizationStore"/> by another route calls it too, or waits out the snapshot's age.
     /// </summary>
     public void Invalidate() => snapshots.Drop(tenant);
+
+    /// <summary>
+    /// The <see cref="OidcSubject.SignInMethod"/> of a token an administrator minted for a user
+    /// (<c>POST /api/v1/token</c>). Such a token's refreshes are not checked against the rule (D-5, D-6); the
+    /// exemption is made where a refresh is resolved, not here. Never set on a cookie.
+    /// </summary>
+    public const string AdminSignInMethod = "admin";
+
+    /// <summary>
+    /// Whether any organisation of this tenant has a rule, from the snapshot: false means every address
+    /// answers <see cref="SignInRuleDecision.NoRule"/>, so a caller can skip reading what it would judge.
+    /// </summary>
+    public async Task<bool> AnyRuleAsync(CancellationToken ct = default) =>
+        !(await snapshots.GetAsync(organizations, tenant, ct).ConfigureAwait(false)).IsEmpty;
+
+    /// <summary>
+    /// The method a session or subject counts as (D-5): its recorded <paramref name="signInMethod"/>; for one
+    /// from before methods were recorded, the connection of its <paramref name="upstreamConnectionId"/> when it
+    /// has one, else <see cref="OrganizationSignInRules.Password"/>.
+    /// </summary>
+    public static string SessionMethod(string? signInMethod, string? upstreamConnectionId) =>
+        !string.IsNullOrWhiteSpace(signInMethod) ? signInMethod
+        : !string.IsNullOrWhiteSpace(upstreamConnectionId) ? upstreamConnectionId
+        : OrganizationSignInRules.Password;
+
+    /// <summary>
+    /// D-6's re-check of a cookie session: whether the person at <paramref name="email"/> may still be signed in
+    /// the way <paramref name="session"/> records (<see cref="CookieSignInHelper.SignInMethodClaim"/>, counted as
+    /// <see cref="SessionMethod"/> says), with the <c>tid</c> and <c>hd</c> its federated sign-in carried as
+    /// <c>federated:tid</c> and <c>federated:hd</c>.
+    /// </summary>
+    /// <param name="email">The stored user's address, which is what the rule is found by.</param>
+    public Task<SignInRuleDecision> EvaluateSessionAsync(string? email, ClaimsPrincipal session, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return EvaluateAsync(
+            email,
+            SessionMethod(session.FindFirstValue(CookieSignInHelper.SignInMethodClaim), session.FindFirstValue(UpstreamConnectionClaim)),
+            session.FindFirstValue(FederatedClaimPrefix + TenantIdClaim),
+            session.FindFirstValue(FederatedClaimPrefix + HostedDomainClaim),
+            ct);
+    }
+
+    /// <summary>
+    /// D-6's re-check of a refresh: whether the person at <paramref name="email"/> may still be signed in the way
+    /// <paramref name="subject"/> records (<see cref="OidcSubject.SignInMethod"/>, counted as
+    /// <see cref="SessionMethod"/> says, from <see cref="OidcSubject.UpstreamConnectionId"/>), with the
+    /// <c>tid</c> and <c>hd</c> of its <see cref="OidcSubject.FederationClaims"/>. Makes no exemption for
+    /// <see cref="AdminSignInMethod"/>: the caller does.
+    /// </summary>
+    /// <param name="email">The stored user's address, which is what the rule is found by.</param>
+    public Task<SignInRuleDecision> EvaluateSessionAsync(string? email, OidcSubject subject, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(subject);
+        return EvaluateAsync(
+            email,
+            SessionMethod(subject.SignInMethod, subject.UpstreamConnectionId),
+            subject.FederationClaims?.GetValueOrDefault(TenantIdClaim),
+            subject.FederationClaims?.GetValueOrDefault(HostedDomainClaim),
+            ct);
+    }
+
+    // The names the OIDC callback records them under (OidcEndpoints: `upstream_connection_id`, and every upstream
+    // claim as `federated:<name>`), which UserStoreOidcSubjectResolver strips into OidcSubject.FederationClaims.
+    private const string UpstreamConnectionClaim = "upstream_connection_id";
+    private const string FederatedClaimPrefix = "federated:";
+    private const string TenantIdClaim = "tid";
+    private const string HostedDomainClaim = "hd";
 
     /// <summary>
     /// D-3's judgement of one sign-in against a rule that holds it, with nothing read: the outcome alone.

@@ -34,7 +34,10 @@ public sealed class UserStoreOidcSubjectResolver(
     // the test helpers — keeps compiling. Null means organizations are not wired at all, and the
     // subject's OrganizationId is read straight off the account exactly as it was before they
     // existed. AddAuthagonalCore registers one, so on a real host this is never null.
-    OrganizationSelector? organizationSelector = null) : IOidcSubjectResolver
+    OrganizationSelector? organizationSelector = null,
+    // Trailing and optional for the same reason. Null means no organisation sign-in rule is ever checked here,
+    // which is what a host that never registered the rules gets; AddAuthagonalCore registers one.
+    SignInRuleService? signInRules = null) : IOidcSubjectResolver
 {
     public async Task<OidcSubjectResult> ResolveAsync(
         ClaimsPrincipal authenticatedPrincipal,
@@ -50,6 +53,22 @@ public sealed class UserStoreOidcSubjectResolver(
         var user = await userStore.GetAsync(subjectId, ct);
         if (user is null || !user.IsActive)
             return OidcSubjectResult.Reject(OidcRejection.AccessDenied, "User not found or inactive");
+
+        // The organisation sign-in rule, again (D-6): a session whose way in the user's organisation no longer
+        // allows must sign in again. login_required, the answer for a session that is not good enough. The
+        // Server's own /connect/authorize has already signed such a session out before reaching here; this is
+        // the check for a host that serves authorize from Authagonal.Protocol's endpoint with this resolver.
+        if (signInRules is not null)
+        {
+            var signInRule = await signInRules.EvaluateSessionAsync(user.Email, authenticatedPrincipal, ct);
+            if (!signInRule.IsAllowed)
+            {
+                logger.LogInformation(
+                    "Refusing authorization for {SubjectId} on client {ClientId}: the session's sign-in method is no longer allowed by the sign-in rule of organisation {OrganizationId} ({Error})",
+                    subjectId, context.ClientId, signInRule.Rule?.OrganizationId, signInRule.Error);
+                return OidcSubjectResult.Reject(OidcRejection.LoginRequired, signInRule.ErrorDescription);
+            }
+        }
 
         var client = await clientStore.GetAsync(context.ClientId, ct);
 
@@ -107,6 +126,12 @@ public sealed class UserStoreOidcSubjectResolver(
                 upstreamRefreshToken, upstreamConnectionId, authTime, ct,
                 requestedOrganization: context.RequestedOrganization,
                 connectionOrganizationId: connectionOrganizationId);
+            // How the session signed in (D-5), off the cookie as it stands: null for a cookie from before it was
+            // recorded, which every re-check counts as SignInRuleService.SessionMethod says. Never emitted.
+            subject = subject with
+            {
+                SignInMethod = authenticatedPrincipal.FindFirstValue(CookieSignInHelper.SignInMethodClaim),
+            };
             return OidcSubjectResult.Allow(subject);
         }
         catch (OrganizationAccessDeniedException ex)
@@ -148,6 +173,23 @@ public sealed class UserStoreOidcSubjectResolver(
         var user = await userStore.GetAsync(priorSubject.SubjectId, ct);
         if (user is null || !user.IsActive)
             return OidcSubjectResult.Reject(OidcRejection.AccessDenied, "User not found or inactive");
+
+        // The organisation sign-in rule, again (D-6), against the way in this grant's session signed in. Refuses
+        // this refresh and revokes nothing, like the deactivated user above: the grant stays, and a rule put back
+        // brings the session back. Before the upstream redemption below, which a refused refresh has no use for.
+        // A token an administrator minted is exempt (D-5); a cookie never carries that method.
+        if (signInRules is not null
+            && !string.Equals(priorSubject.SignInMethod, SignInRuleService.AdminSignInMethod, StringComparison.Ordinal))
+        {
+            var signInRule = await signInRules.EvaluateSessionAsync(user.Email, priorSubject, ct);
+            if (!signInRule.IsAllowed)
+            {
+                logger.LogInformation(
+                    "Refusing refresh for {SubjectId} on client {ClientId}: the session's sign-in method is no longer allowed by the sign-in rule of organisation {OrganizationId} ({Error})",
+                    priorSubject.SubjectId, context.ClientId, signInRule.Rule?.OrganizationId, signInRule.Error);
+                return OidcSubjectResult.Reject(OidcRejection.AccessDenied, signInRule.ErrorDescription);
+            }
+        }
 
         var client = await clientStore.GetAsync(context.ClientId, ct);
 
@@ -258,6 +300,8 @@ public sealed class UserStoreOidcSubjectResolver(
                 priorSubject.AuthTime,
                 ct,
                 carriedOrganizationId: carriedOrganization);
+            // Carried as the federation claims are: nothing at refresh can re-read how the session signed in.
+            subject = subject with { SignInMethod = priorSubject.SignInMethod };
             return OidcSubjectResult.Allow(subject);
         }
         catch (OrganizationAccessDeniedException ex)

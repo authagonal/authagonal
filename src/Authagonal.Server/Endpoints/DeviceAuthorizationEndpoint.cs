@@ -515,6 +515,7 @@ public static class DeviceAuthorizationEndpoint
             // authorize flow, so a device grant is bound exactly as an interactive one is.
             data.SessionId = httpContext.User.FindFirst("sid")?.Value;
             data.UpstreamConnectionId = httpContext.User.FindFirst("upstream_connection_id")?.Value;
+            data.SignInMethod = httpContext.User.FindFirst(Services.CookieSignInHelper.SignInMethodClaim)?.Value;
 
             if (DateTimeOffset.TryParse(
                     httpContext.User.FindFirst("session_max_exp")?.Value,
@@ -768,4 +769,12 @@ internal sealed class DeviceCodeData
 
     /// <inheritdoc cref="SessionId"/>
     public string? UpstreamConnectionId { get; set; }
+
+    /// <summary>
+    /// How the approving session signed in (its <c>sign_in_method</c> claim), carried onto the device grant's
+    /// subject so its refreshes are checked against the organisation's sign-in rule as an interactive grant's
+    /// are. Null on a grant written before this existed, or approved by a session from before the claim; such
+    /// a grant counts as <see cref="UpstreamConnectionId"/>'s connection, else as password.
+    /// </summary>
+    public string? SignInMethod { get; set; }
 }
