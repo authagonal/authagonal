@@ -327,6 +327,43 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         await NothingCameOfItAsync(before);
     }
 
+    [Fact]
+    public async Task ARollBackThatCannotRemoveTheMembership_KeepsTheAccount_AndTheSamePostSucceeds()
+    {
+        var directory = await DirectoryAsync();
+        _members.FailNextUpsert = Failure.AfterStoring;
+        _members.FailNextDelete = true;
+
+        await DetailAsync(await LetInAsync(directory, "create", null), HttpStatusCode.ServiceUnavailable, null);
+
+        var row = Assert.Single(await _factory.OrganizationMembershipStore.ListByOrganizationAsync(Acme));
+        Assert.NotNull(await _factory.UserStore.GetAsync(row.UserId));
+        // Nobody the apps do not know of is in.
+        Assert.NotEqual(MembershipStatus.Active, row.Status);
+        _app.Calls.Clear();
+
+        Assert.True((await LetInAsync(directory, "create", null)).IsSuccessStatusCode);
+
+        var member = Assert.Single(await _factory.OrganizationMembershipStore.ListByOrganizationAsync(Acme));
+        Assert.Equal((row.UserId, MembershipStatus.Active), (member.UserId, member.Status));
+        Assert.Equal(["/try", "/confirm"], _app.Calls.Select(c => c.Path));
+    }
+
+    [Fact]
+    public async Task AMembershipWhoseAccountIsGone_TakesNoNameFromAnybody()
+    {
+        var directory = await DirectoryAsync();
+        await _factory.OrganizationMembershipStore.UpsertAsync(new OrganizationMembership
+        {
+            OrganizationId = Acme, UserId = "gone", Status = MembershipStatus.Active,
+            Scim = new OrganizationMembershipScim { UserName = "ada@acme.test", ExternalId = "ext-ada" },
+        });
+
+        var response = await directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", externalId = "ext-ada", active = true });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
     // ----- meanwhile -----
 
     [Theory]
@@ -516,6 +553,13 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
                 throw new IOException("the store is down");
         }
 
-        public Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default) => inner.DeleteAsync(organizationId, userId, ct);
+        public bool FailNextDelete { get; set; }
+
+        public Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default)
+        {
+            var fails = FailNextDelete;
+            FailNextDelete = false;
+            return fails ? throw new IOException("the store is down") : inner.DeleteAsync(organizationId, userId, ct);
+        }
     }
 }

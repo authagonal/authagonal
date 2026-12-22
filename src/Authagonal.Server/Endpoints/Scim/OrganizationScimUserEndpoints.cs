@@ -364,7 +364,8 @@ internal static class OrganizationScimUserEndpoints
 
         /// <summary>
         /// Refuses a userName or an externalId another member of this organisation is known by. Null asks
-        /// nothing. Within the organisation only: another one may well use the same names.
+        /// nothing. Within the organisation only: another one may well use the same names. A membership whose
+        /// account is gone holds none: nobody could be shown under them or changed by id.
         /// </summary>
         internal async Task RefuseTakenAsync(string? userName, string? externalId, string? exceptUserId, CancellationToken ct)
         {
@@ -372,14 +373,16 @@ internal static class OrganizationScimUserEndpoints
                 return;
 
             var others = (await RowsAsync(ct)).Where(row => row.UserId != exceptUserId).ToList();
-            if (externalId is not null && others.Any(row => row.Scim?.ExternalId == externalId))
+            if (externalId is not null
+                && (await ReadAsync([.. others.Where(row => row.Scim?.ExternalId == externalId)], ct)).Count > 0)
                 throw ScimRefusal.Taken($"User with externalId '{externalId}' already exists");
             if (userName is null)
                 return;
 
             // A member without a link is shown under their address, so that is their userName too.
             var named = await NamedAsync(others, "username", userName, ct);
-            if (named.Any(row => row.Scim?.UserName is not { } other || other.Equals(userName, StringComparison.OrdinalIgnoreCase)))
+            var holding = named.Where(row => row.Scim?.UserName is not { } other || other.Equals(userName, StringComparison.OrdinalIgnoreCase));
+            if ((await ReadAsync([.. holding], ct)).Count > 0)
                 throw ScimRefusal.Taken($"User with userName '{userName}' already exists");
         }
     }

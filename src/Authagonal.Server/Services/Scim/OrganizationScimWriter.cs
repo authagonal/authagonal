@@ -295,10 +295,30 @@ internal sealed class OrganizationScimWriter(
         write.Undo.Clear();
     }
 
+    // Throws while the row is still there, so that its account is kept. Nobody was let in, so it is left suspended,
+    // and without the directory's link: the same POST sent again then takes it up and asks the apps.
+    private async Task RemoveMadeMembershipAsync(string organizationId, string userId)
+    {
+        try
+        {
+            await memberships.DeleteAsync(organizationId, userId, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // A delete can land and still fail.
+            if (await memberships.GetAsync(organizationId, userId, CancellationToken.None) is not { } row)
+                return;
+            (row.Status, row.Scim, row.UpdatedAt) = (MembershipStatus.Suspended, null, DateTimeOffset.UtcNow);
+            await memberships.UpsertAsync(row, CancellationToken.None);
+            throw;
+        }
+    }
+
     /// <summary>
     /// Removes the account this write made, and the membership if it made that. An account that another request has
     /// made a member of since stays: a directory that got no answer in time asks again while the apps are still
-    /// being asked, and that request finds the account and is judged by itself.
+    /// being asked, and that request finds the account and is judged by itself. So does one whose membership could
+    /// not be removed, which would otherwise be left with nobody behind it.
     /// </summary>
     /// <returns>Whether nothing of this write is left.</returns>
     private async Task<bool> RollBackAsync(OrganizationScimWrite write)
@@ -306,18 +326,13 @@ internal sealed class OrganizationScimWriter(
         var (organizationId, userId) = (write.Organization.Id, write.Account.Id);
         try
         {
-            try
-            {
-                if (write.MadeMembership)
-                    await memberships.DeleteAsync(organizationId, userId, CancellationToken.None);
-            }
-            finally
-            {
-                var others = (await memberships.ListByUserAsync(userId, CancellationToken.None))
-                    .Where(m => !write.MadeMembership || m.OrganizationId != organizationId);
-                if (!others.Any())
-                    await ProvisioningRollback.RollBackAsync(write.Account, users, provisions);
-            }
+            if (write.MadeMembership)
+                await RemoveMadeMembershipAsync(organizationId, userId);
+
+            var others = (await memberships.ListByUserAsync(userId, CancellationToken.None))
+                .Where(m => !write.MadeMembership || m.OrganizationId != organizationId);
+            if (!others.Any())
+                await ProvisioningRollback.RollBackAsync(write.Account, users, provisions);
             return true;
         }
         catch (Exception ex)
