@@ -37,7 +37,16 @@ public sealed class OrganizationRoleGateTests
         public bool NoMembership { get; init; }
         /// <summary>Roles of a membership in a second organisation, which must never reach a token for the first.</summary>
         public string[]? OtherOrganizationRoles { get; init; }
+        /// <summary>Seeds OrgA with a verified exact domain (the test user's, example.com) and AllowAutoMembership set to this value.</summary>
+        public bool? AutoMembership { get; init; }
     }
+
+    private static Organization AutoOrganization(bool allowAutoMembership) => new()
+    {
+        Id = OrgA, Slug = SlugA, DisplayName = "Acme Corporation", Enabled = true,
+        RequireMembershipForTokens = true, AllowAutoMembership = allowAutoMembership,
+        Domains = [new OrganizationDomain { Domain = "example.com", VerificationToken = "t", CreatedAt = DateTimeOffset.UtcNow, VerifiedAt = DateTimeOffset.UtcNow }],
+    };
 
     private static async Task<Outcome> RunAsync(Setup s)
     {
@@ -52,6 +61,7 @@ public sealed class OrganizationRoleGateTests
         await f.ClientStore.UpsertAsync(tc);
         f.OrganizationStore.With(OrgA, SlugA, "Acme Corporation");
         f.OrganizationStore.With(OrgB, "other", "Other");
+        if (s.AutoMembership is { } auto) await f.OrganizationStore.ForceAsync(AutoOrganization(auto));
         if (!s.NoMembership) f.OrganizationMembershipStore.With(OrgA, user.Id, s.Status, s.MembershipRoles);
         if (s.OtherOrganizationRoles is not null)
             f.OrganizationMembershipStore.With(OrgB, user.Id, MembershipStatus.Active, s.OtherOrganizationRoles);
@@ -173,6 +183,31 @@ public sealed class OrganizationRoleGateTests
     }
 
     [Fact]
+    public async Task InvitedMembershipWithRole_ThatWillAutoJoin_KeepsTheGatedScope_AndTheTokenCarriesTheRole()
+    {
+        var r = await RunAsync(new Setup
+        {
+            MembershipRoles = ["Administrator"], Status = MembershipStatus.Invited,
+            AutoMembership = true, OrganizationParam = SlugA,
+        });
+        Assert.Null(r.Error);
+        Assert.Contains(Staff, r.Scopes);
+        Assert.Contains("Administrator", r.Roles);
+    }
+
+    [Fact]
+    public async Task InvitedMembershipWithRole_WithoutAutoMembership_DropsTheGatedScope()
+    {
+        var r = await RunAsync(new Setup
+        {
+            MembershipRoles = ["Administrator"], Status = MembershipStatus.Invited,
+            AutoMembership = false, OrganizationParam = SlugA,
+        });
+        Assert.DoesNotContain(Staff, r.Scopes);
+        Assert.DoesNotContain("Administrator", r.Roles);
+    }
+
+    [Fact]
     public async Task NoMembershipAtAll_AddsNoRole()
     {
         var r = await RunAsync(new Setup { NoMembership = true, OrganizationParam = SlugA });
@@ -241,6 +276,20 @@ public sealed class OrganizationRoleGateTests
         members.With(OrgA, "u1", MembershipStatus.Active, "Administrator");
         orgs.With(OrgA, SlugA, "Acme", enabled: false);
         Assert.Empty(await sel.PeekGrantableRolesAsync(U(), null, SlugA));
+    }
+
+    [Fact]
+    public async Task Peek_CountsTheRolesOfAnInvitationAnAutoJoinWillAccept_AndWritesNothing()
+    {
+        var orgs = new WritableOrganizationStore();
+        await orgs.ForceAsync(AutoOrganization(true));
+        var members = new WritableOrganizationMembershipStore().With(OrgA, "u1", MembershipStatus.Invited, "Administrator");
+        var sel = new OrganizationSelector(orgs, members, NullLogger<OrganizationSelector>.Instance);
+        var user = U(); user.Email = "u@example.com"; user.EmailConfirmed = true;
+        Assert.Equal(["Administrator"], await sel.PeekGrantableRolesAsync(user, null, SlugA));
+        var row = await members.GetAsync(OrgA, "u1");
+        Assert.Equal(MembershipStatus.Invited, row!.Status);
+        Assert.Null(row.JoinedAt);
     }
 
     [Fact]

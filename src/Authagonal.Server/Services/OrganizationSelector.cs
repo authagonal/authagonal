@@ -289,9 +289,13 @@ public sealed class OrganizationSelector(
     /// connection authenticated this session for, the <c>organization</c> parameter, a single-entry
     /// <see cref="OAuthClient.RestrictedToOrganizationIds"/>) with the same lookups <see cref="SelectAsync"/>
     /// makes, and returns that organisation's <see cref="GrantableRoles"/> for the user's ACTIVE membership.
-    /// It never writes (no auto-join), never refuses and never throws: an organisation that does not
+    /// It never writes (no auto-join, no upsert), never refuses and never throws. A membership that is
+    /// missing or invited, for a user who <see cref="QualifiesForAutoMembership"/> (which
+    /// <see cref="SelectAsync"/> will then auto-join), counts the roles the joined row will carry,
+    /// computed in memory from <see cref="Joined"/> (none for a missing row, the offered roles for an
+    /// invited one). An organisation that does not
     /// resolve, is disabled, is not permitted for the client, names a different organisation than the
-    /// connection's, or a membership that is missing, invited or suspended, adds no role, and the request
+    /// connection's, or a membership that is missing, invited or suspended and not auto-joinable, adds no role, and the request
     /// goes on to <see cref="SelectAsync"/> (at subject resolution) exactly as before, which is where any
     /// refusal and any auto-join happen. An organisation inherited from the account contributes none.
     /// </remarks>
@@ -329,7 +333,12 @@ public sealed class OrganizationSelector(
 
             var membership = await memberships.GetAsync(organization.Id, user.Id, ct);
             if (membership is null || !string.Equals(membership.Status, MembershipStatus.Active, StringComparison.Ordinal))
-                return [];
+            {
+                // A user SelectAsync will auto-join carries the joined row's roles on the token, so the
+                // gate counts them too; the row is built in memory and nothing is written.
+                if (!QualifiesForAutoMembership(organization, user, membership)) return [];
+                membership = Joined(organization, user, membership, DateTimeOffset.UtcNow);
+            }
 
             return GrantableRoles(membership, organization, user) ?? [];
         }
@@ -462,11 +471,16 @@ public sealed class OrganizationSelector(
         return email[(at + 1)..].ToLowerInvariant();
     }
 
-    private async Task<OrganizationMembership> AutoJoinAsync(
-        Organization organization, AuthUser user, OrganizationMembership? existing, CancellationToken ct)
-    {
-        var now = DateTimeOffset.UtcNow;
-        var joined = existing is null
+    /// <summary>
+    /// The membership an auto-join produces, built without writing: a missing row becomes Active with
+    /// no roles; an Invited row becomes Active keeping who invited them, when, and its roles. Shared by
+    /// <see cref="AutoJoinAsync"/> (which stores it) and <see cref="PeekGrantableRolesAsync"/> (which
+    /// only reads the roles off it), so the gate and the token cannot disagree.
+    /// </summary>
+    private static OrganizationMembership Joined(
+        Organization organization, AuthUser user, OrganizationMembership? existing, DateTimeOffset now)
+        =>
+        existing is null
             ? new OrganizationMembership
             {
                 OrganizationId = organization.Id,
@@ -490,6 +504,11 @@ public sealed class OrganizationSelector(
                 CreatedAt = existing.CreatedAt,
                 UpdatedAt = now,
             };
+
+    private async Task<OrganizationMembership> AutoJoinAsync(
+        Organization organization, AuthUser user, OrganizationMembership? existing, CancellationToken ct)
+    {
+        var joined = Joined(organization, user, existing, DateTimeOffset.UtcNow);
 
         await memberships.UpsertAsync(joined, ct);
 
