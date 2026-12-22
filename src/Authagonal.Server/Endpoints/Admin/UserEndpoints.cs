@@ -311,7 +311,6 @@ public static class UserEndpoints
         IEmailService emailService,
         Authagonal.Core.Services.ITenantContext tenantContext,
         IProvisioningOrchestrator provisioning,
-        IUserProvisionStore provisionStore,
         IOptions<AuthOptions> authOptions,
         IStringLocalizer<SharedMessages> localizer,
         IAuditLogger audit,
@@ -401,7 +400,7 @@ public static class UserEndpoints
             }
             catch (ProvisioningException ex)
             {
-                await ProvisioningRollback.RollBackAsync(user, userStore, provisionStore);
+                await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
                 return TypedResults.Json(new ErrorInfoResponse { Error = "provisioning_rejected", Message = ex.Message }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 422);
             }
         }

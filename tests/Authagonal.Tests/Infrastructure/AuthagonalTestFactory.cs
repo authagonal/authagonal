@@ -164,6 +164,12 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// </summary>
     public bool UseDefaultTenantContext { get; set; }
 
+    /// <summary>
+    /// Register no <see cref="IUserProvisionStore"/>, as a host that composes with <c>AddAuthagonalCore</c> and its own
+    /// stores, with no provisioning app, does. Set it before the host starts.
+    /// </summary>
+    public bool OmitUserProvisionStore { get; set; }
+
     private WebApplication? _app;
     private bool _started;
 
@@ -372,7 +378,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         services.AddSingleton<ISsoDomainStore>(SsoDomainStore);
         services.AddSingleton<ISamlProviderStore>(SamlProviderStore);
         services.AddSingleton<IOidcProviderStore>(OidcProviderStore);
-        services.AddSingleton<IUserProvisionStore>(UserProvisionStore);
+        if (!OmitUserProvisionStore)
+            services.AddSingleton<IUserProvisionStore>(UserProvisionStore);
         services.AddSingleton<IOwedCompensationStore>(OwedCompensationStore);
         // Every provider package registers one, and without it the admin provisioning endpoints cannot be
         // reached at all — minimal-API binding treats the unregistered interface parameter as an inferred

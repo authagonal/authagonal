@@ -22,15 +22,17 @@ namespace Authagonal.Server.Services;
 /// </remarks>
 public static class ProvisioningRollback
 {
-    public static async Task RollBackAsync(AuthUser user, IUserStore userStore, IUserProvisionStore provisionStore)
+    public static async Task RollBackAsync(AuthUser user, IUserStore userStore, IUserProvisionStore? provisionStore)
     {
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(userStore);
-        ArgumentNullException.ThrowIfNull(provisionStore);
 
         var failures = new List<Exception>();
 
-        await TryAsync(() => provisionStore.RemoveAllByUserAsync(user.Id, CancellationToken.None), failures);
+        // A host that composes with AddAuthagonalCore and registers no provision store has written no provision
+        // record, so there is nothing to remove; the store is resolved by the caller only when it exists.
+        if (provisionStore is not null)
+            await TryAsync(() => provisionStore.RemoveAllByUserAsync(user.Id, CancellationToken.None), failures);
 
         // The SCIM create indexes the external id under the client that made it, and that is the one place
         // either is set; a user from any other create has neither and nothing to remove.

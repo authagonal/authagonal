@@ -184,7 +184,6 @@ public static class OidcEndpoints
         ISecretProvider secretProvider,
         Authagonal.Core.Services.ITenantContext tenantContext,
         IProvisioningOrchestrator provisioning,
-        IUserProvisionStore provisionStore,
         ISsoDomainStore ssoDomainStore,
         IOrganizationMembershipStore memberships,
         IConfiguration configuration,
@@ -586,7 +585,7 @@ public static class OidcEndpoints
             }
             catch (ProvisioningException ex)
             {
-                await ProvisioningRollback.RollBackAsync(user, userStore, provisionStore);
+                await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
                 logger.LogWarning(ex, "Provisioning rejected OIDC SSO user {Email}", email);
                 return Results.BadRequest(new { error = "provisioning_rejected", message = ex.Message });
             }
