@@ -226,7 +226,7 @@ Ein Host ohne konfigurierte Provisionierungs-App hat nichts geschuldet und bekom
 
 ### Apps, die der Benutzer bereits hatte {#apps-the-user-already-had}
 
-Eine erzwungene erneute Provisionierung (`ReprovisionAsync`) führt jede App erneut aus, auch dort, wo der Benutzer bereits einen Provisionierungsdatensatz hat. Die Kompensation sendet an eine solche App nie `DELETE`, sondern nur `/cancel`: Eine fehlgeschlagene erneute Provisionierung darf dem Benutzer kein App-Konto wegnehmen, das er heute hat. `/cancel` muss deshalb auch das `/confirm` dieser Transaktion rückgängig machen.
+Eine erzwungene erneute Provisionierung (`ReprovisionAsync`) führt jede App erneut aus, auch dort, wo der Benutzer bereits einen Provisionierungsdatensatz hat. Die Kompensation sendet an eine solche App nie `DELETE`, sondern nur `/cancel`: Eine fehlgeschlagene erneute Provisionierung darf dem Benutzer kein App-Konto wegnehmen, das er heute hat. `/cancel` muss deshalb auch das `/confirm` dieser Transaktion rückgängig machen. Dasselbe gilt, wenn eine andere Transaktion den Benutzer in der App vermerkt hat, während diese lief (dieselbe Anfrage zweimal gesendet): Die App erhält `/cancel`, und der Datensatz bleibt.
 
 ### Rollback eines angelegten Benutzers {#rollback-of-a-created-user}
 

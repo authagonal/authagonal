@@ -226,7 +226,7 @@ Un host sin ninguna aplicación de aprovisionamiento configurada no tiene nada a
 
 ### Aplicaciones que el usuario ya tenía {#apps-the-user-already-had}
 
-Un reaprovisionamiento forzado (`ReprovisionAsync`) vuelve a ejecutar todas las aplicaciones aunque el usuario ya tenga un registro de aprovisionamiento. La compensación nunca envía `DELETE` a una aplicación así, solo `/cancel`: un reaprovisionamiento fallido no debe quitar una cuenta de aplicación que el usuario tiene hoy. Por eso `/cancel` también debe deshacer el `/confirm` de esa transacción.
+Un reaprovisionamiento forzado (`ReprovisionAsync`) vuelve a ejecutar todas las aplicaciones aunque el usuario ya tenga un registro de aprovisionamiento. La compensación nunca envía `DELETE` a una aplicación así, solo `/cancel`: un reaprovisionamiento fallido no debe quitar una cuenta de aplicación que el usuario tiene hoy. Por eso `/cancel` también debe deshacer el `/confirm` de esa transacción. Lo mismo ocurre cuando otra transacción registró al usuario en la aplicación mientras esta se ejecutaba (la misma solicitud enviada dos veces): la aplicación recibe `/cancel` y el registro se conserva.
 
 ### Reversión de un usuario creado {#rollback-of-a-created-user}
 

@@ -226,7 +226,7 @@ Một host không cấu hình ứng dụng cấp phát nào thì không có gì 
 
 ### Các ứng dụng người dùng đã có từ trước {#apps-the-user-already-had}
 
-Một lần cấp phát lại cưỡng bức (`ReprovisionAsync`) chạy lại mọi ứng dụng ngay cả khi người dùng đã có bản ghi cấp phát. Việc bù trừ không bao giờ gửi `DELETE` tới một ứng dụng như vậy, chỉ gửi `/cancel`: một lần cấp phát lại thất bại không được lấy đi tài khoản ứng dụng mà người dùng đang có. Vì vậy `/cancel` cũng phải hoàn tác `/confirm` của giao dịch đó.
+Một lần cấp phát lại cưỡng bức (`ReprovisionAsync`) chạy lại mọi ứng dụng ngay cả khi người dùng đã có bản ghi cấp phát. Việc bù trừ không bao giờ gửi `DELETE` tới một ứng dụng như vậy, chỉ gửi `/cancel`: một lần cấp phát lại thất bại không được lấy đi tài khoản ứng dụng mà người dùng đang có. Vì vậy `/cancel` cũng phải hoàn tác `/confirm` của giao dịch đó. Điều tương tự áp dụng khi một giao dịch khác đã ghi nhận người dùng trong ứng dụng trong lúc giao dịch này đang chạy (cùng một yêu cầu được gửi hai lần): ứng dụng nhận `/cancel`, và bản ghi được giữ lại.
 
 ### Quay lui người dùng vừa tạo {#rollback-of-a-created-user}
 

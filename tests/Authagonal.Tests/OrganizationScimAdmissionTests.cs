@@ -330,29 +330,34 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
     // ----- meanwhile -----
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SomebodyLetInByASecondRequest_Stays_WhenTheFirstIsRefusedOrFails(bool refused)
+    [InlineData("try")]
+    [InlineData("confirm")]
+    [InlineData("commit")]
+    public async Task SomebodyLetInByASecondRequest_Stays_WhenTheFirstIsRefusedOrFails(string firstFailsAt)
     {
         var directory = await DirectoryAsync();
         HttpStatusCode? second = null;
         _app.Answer = async path =>
         {
+            // The first request's confirm is the one that comes once the second request has been answered.
+            if (path == "/confirm" && firstFailsAt == "confirm" && second is { } done && done != 0)
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
             if (path != "/try" || second is not null)
                 return null;
             second = 0;
             // The directory gave up waiting and asks again; that request finds the account and is let in.
             second = (await directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", active = true })).StatusCode;
-            if (refused)
+            if (firstFailsAt == "try")
                 return FakeApp.Json("""{"approved":false,"reason":"No places left on this plan"}""");
             // The first request then writes its external id on the membership the second one made, and fails.
-            _members.FailNextUpsert = Failure.BeforeStoring;
+            if (firstFailsAt == "commit")
+                _members.FailNextUpsert = Failure.BeforeStoring;
             return null;
         };
 
         var first = await LetInAsync(directory, "create", null);
 
-        if (refused)
+        if (firstFailsAt == "try")
             Assert.Equal(NoPlaces, await DetailAsync(first, HttpStatusCode.BadRequest, "invalidValue"));
         else
             await DetailAsync(first, HttpStatusCode.ServiceUnavailable, null);
@@ -361,6 +366,9 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         var member = Assert.Single(await _factory.OrganizationMembershipStore.ListByOrganizationAsync(Acme));
         Assert.Equal(MembershipStatus.Active, member.Status);
         Assert.NotNull(await _factory.UserStore.GetAsync(member.UserId));
+        // The app still has them, and is still on record as having them.
+        Assert.DoesNotContain(_app.Calls, c => c.Path == "DELETE");
+        Assert.Equal("places", Assert.Single(await _factory.UserProvisionStore.GetByUserAsync(member.UserId)).AppId);
     }
 
     [Fact]

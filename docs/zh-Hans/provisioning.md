@@ -226,7 +226,7 @@ Authorize Endpoint
 
 ### 用户已有的应用 {#apps-the-user-already-had}
 
-强制重新预配（`ReprovisionAsync`）会重新运行所有应用，即使用户已有对应的预配记录。补偿绝不会向这样的应用发送 `DELETE`，只发送 `/cancel`：失败的重新预配不能夺走用户当前已有的应用账户。因此 `/cancel` 也必须撤销该事务的 `/confirm`。
+强制重新预配（`ReprovisionAsync`）会重新运行所有应用，即使用户已有对应的预配记录。补偿绝不会向这样的应用发送 `DELETE`，只发送 `/cancel`：失败的重新预配不能夺走用户当前已有的应用账户。因此 `/cancel` 也必须撤销该事务的 `/confirm`。如果在本事务运行期间，另一个事务已在该应用中记录了该用户（同一请求发送了两次），处理方式相同：向应用发送 `/cancel`，记录保留。
 
 ### 已创建用户的回滚 {#rollback-of-a-created-user}
 

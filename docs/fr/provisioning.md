@@ -226,7 +226,7 @@ Un hôte sans application de provisionnement configurée n'a rien de dû et ne v
 
 ### Applications que l'utilisateur avait déjà {#apps-the-user-already-had}
 
-Un reprovisionnement forcé (`ReprovisionAsync`) rejoue chaque application, même là où l'utilisateur a déjà un enregistrement de provisionnement. La compensation n'envoie jamais `DELETE` à une telle application, seulement `/cancel` : un reprovisionnement en échec ne doit pas retirer à l'utilisateur un compte d'application qu'il possède aujourd'hui. `/cancel` doit donc aussi annuler le `/confirm` de cette transaction.
+Un reprovisionnement forcé (`ReprovisionAsync`) rejoue chaque application, même là où l'utilisateur a déjà un enregistrement de provisionnement. La compensation n'envoie jamais `DELETE` à une telle application, seulement `/cancel` : un reprovisionnement en échec ne doit pas retirer à l'utilisateur un compte d'application qu'il possède aujourd'hui. `/cancel` doit donc aussi annuler le `/confirm` de cette transaction. Il en va de même lorsqu'une autre transaction a enregistré l'utilisateur dans l'application pendant que celle-ci s'exécutait (la même requête envoyée deux fois) : l'application reçoit `/cancel` et l'enregistrement reste.
 
 ### Rollback d'un utilisateur créé {#rollback-of-a-created-user}
 

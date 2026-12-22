@@ -226,7 +226,7 @@ Um anfitrião sem nenhuma aplicação de aprovisionamento configurada não tem n
 
 ### Aplicações que o utilizador já tinha {#apps-the-user-already-had}
 
-Um reaprovisionamento forçado (`ReprovisionAsync`) volta a executar todas as aplicações, mesmo onde o utilizador já tem um registo de aprovisionamento. A compensação nunca envia `DELETE` a uma aplicação assim, apenas `/cancel`: um reaprovisionamento falhado não pode retirar uma conta de aplicação que o utilizador tem hoje. Por isso, `/cancel` tem também de anular o `/confirm` dessa transação.
+Um reaprovisionamento forçado (`ReprovisionAsync`) volta a executar todas as aplicações, mesmo onde o utilizador já tem um registo de aprovisionamento. A compensação nunca envia `DELETE` a uma aplicação assim, apenas `/cancel`: um reaprovisionamento falhado não pode retirar uma conta de aplicação que o utilizador tem hoje. Por isso, `/cancel` tem também de anular o `/confirm` dessa transação. O mesmo se aplica quando outra transação registou o utilizador na aplicação enquanto esta decorria (o mesmo pedido enviado duas vezes): a aplicação recebe `/cancel` e o registo mantém-se.
 
 ### Reversão de um utilizador criado {#rollback-of-a-created-user}
 

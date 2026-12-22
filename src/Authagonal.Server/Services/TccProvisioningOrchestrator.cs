@@ -244,7 +244,9 @@ public sealed class TccProvisioningOrchestrator(
                 var notConfirmed = appsToProvision.Skip(i).ToList();
                 var mayHoldAccount = new List<string> { appId };
                 mayHoldAccount.AddRange(Enumerable.Reverse(confirmedApps));
-                await CompensateAsync(user.Id, transactionId, apps, alreadyHad, notConfirmed, mayHoldAccount);
+                await CompensateAsync(user.Id, transactionId, apps,
+                    await WithRecordedSinceAsync(provisionStore, user.Id, alreadyHad, ownStamp: null),
+                    notConfirmed, mayHoldAccount);
 
                 throw new ProvisioningException(appId, "Confirm callback failed", ex);
             }
@@ -272,9 +274,12 @@ public sealed class TccProvisioningOrchestrator(
         var recordsWritten = false;
         var committing = false;
         Action<AuthUser>? unmerge = null;
+        // Read before this transaction writes its own records, which would cover another's.
+        var others = await WithRecordedSinceAsync(provisionStore, user.Id, alreadyHad, ownStamp: null);
+        var stamp = _time.GetUtcNow();
         try
         {
-            await StoreProvisionRecordsAsync(provisionStore, user.Id, confirmedApps, finish);
+            await StoreProvisionRecordsAsync(provisionStore, user.Id, confirmedApps, stamp, finish);
             recordsWritten = true;
             if (merged)
                 unmerge = await PersistMergeAsync(user, admission, finish);
@@ -296,12 +301,13 @@ public sealed class TccProvisioningOrchestrator(
             if (unmerge is not null)
                 await UndoMergeAsync(user.Id, unmerge);
 
-            await CompensateAsync(user.Id, transactionId, apps, alreadyHad,
+            others = await WithRecordedSinceAsync(provisionStore, user.Id, others, stamp);
+            await CompensateAsync(user.Id, transactionId, apps, others,
                 notConfirmed: [], mayHoldAccount: Enumerable.Reverse(confirmedApps).ToList());
 
             // The records this transaction wrote describe accounts that are now deleted (or owed a delete).
-            // An app the user already had keeps its record: its account was never touched.
-            foreach (var appId in confirmedApps.Where(a => !alreadyHad.Contains(a)))
+            // An app the user already had, or that another transaction has recorded them in, keeps its record.
+            foreach (var appId in confirmedApps.Where(a => !others.Contains(a)))
             {
                 try
                 {
@@ -331,7 +337,8 @@ public sealed class TccProvisioningOrchestrator(
     /// <paramref name="mayHoldAccount"/>, leaving provisioning from other transactions alone.
     /// </summary>
     /// <remarks>
-    /// An app in <paramref name="alreadyHad"/> is sent <c>/cancel</c> and never DELETE. Runs on
+    /// An app in <paramref name="alreadyHad"/>, which holds the user from before or by another transaction, is sent
+    /// <c>/cancel</c> and never DELETE. Runs on
     /// <see cref="CancellationToken.None"/>: the request that triggered this has already failed, and a
     /// cancelled compensation leaves app accounts behind — the outcome the rollback exists to prevent.
     /// </remarks>
@@ -468,10 +475,31 @@ public sealed class TccProvisioningOrchestrator(
 
     // ── Internals ─────────────────────────────────────────────────────
 
-    private async Task StoreProvisionRecordsAsync(
-        IUserProvisionStore store, string userId, List<string> appIds, CancellationToken ct)
+    /// <summary>
+    /// <paramref name="had"/> and every app the user is on record in by now, other than by the records stamped
+    /// <paramref name="ownStamp"/>, which are this transaction's. Two admissions of one person can overlap, and the
+    /// app account the second was let in with is not the first's to delete. Never throws: with a store that cannot
+    /// be read the transaction goes by what it knew.
+    /// </summary>
+    private async Task<IReadOnlySet<string>> WithRecordedSinceAsync(
+        IUserProvisionStore store, string userId, IReadOnlySet<string> had, DateTimeOffset? ownStamp)
     {
-        var now = _time.GetUtcNow();
+        var held = new HashSet<string>(had, StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var records = await store.GetByUserAsync(userId, CancellationToken.None);
+            held.UnionWith(records.Where(p => p.ProvisionedAt != ownStamp).Select(p => p.AppId));
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not read the provision records of user {UserId} again", userId);
+        }
+        return held;
+    }
+
+    private async Task StoreProvisionRecordsAsync(
+        IUserProvisionStore store, string userId, List<string> appIds, DateTimeOffset now, CancellationToken ct)
+    {
         foreach (var appId in appIds)
         {
             await store.StoreAsync(new UserProvision

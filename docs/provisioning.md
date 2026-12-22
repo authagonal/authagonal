@@ -225,7 +225,7 @@ A host with no provisioning app configured has nothing owed and sees none of thi
 
 ### Apps the user already had
 
-A forced reprovision (`ReprovisionAsync`) re-runs every app even where the user already has a provision record. Compensation never sends `DELETE` to such an app, only `/cancel`: a failed reprovision must not take away an app account the user has today. So `/cancel` must also undo that transaction's `/confirm`.
+A forced reprovision (`ReprovisionAsync`) re-runs every app even where the user already has a provision record. Compensation never sends `DELETE` to such an app, only `/cancel`: a failed reprovision must not take away an app account the user has today. So `/cancel` must also undo that transaction's `/confirm`. The same holds where another transaction recorded the user in the app while this one ran (the same request sent twice): the app is sent `/cancel`, and the record stays.
 
 ### Rollback of a Created User
 
