@@ -190,6 +190,7 @@ public static class DeviceAuthorizationEndpoint
             IClientStore clientStore,
             IUserStore userStore,
             IScopeRoleGate scopeRoleGate,
+            OrganizationSelector organizationSelector,
             IRateLimiter rateLimiter,
             CancellationToken ct) =>
         {
@@ -227,7 +228,7 @@ public static class DeviceAuthorizationEndpoint
             var subjectId = httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
                 ?? httpContext.User.FindFirst("sub")?.Value;
             var approver = subjectId is null ? null : await userStore.GetAsync(subjectId, ct);
-            var entitled = await scopeRoleGate.FilterAsync(data.Scopes, approver?.Roles, ct);
+            var entitled = await FilterForDeviceAsync(scopeRoleGate, organizationSelector, data.Scopes, approver, client, ct);
 
             return TypedResults.Json(new DeviceInfoResponse
             {
@@ -376,6 +377,7 @@ public static class DeviceAuthorizationEndpoint
             IClientStore clientStore,
             IUserStore userStore,
             IScopeRoleGate scopeRoleGate,
+            OrganizationSelector organizationSelector,
             IRateLimiter rateLimiter,
             IEnumerable<IAuthHook> authHooks,
             CancellationToken ct) =>
@@ -484,7 +486,7 @@ public static class DeviceAuthorizationEndpoint
                         }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 403);
             }
 
-            var entitledScopes = await scopeRoleGate.FilterAsync(data.Scopes, approver?.Roles, ct);
+            var entitledScopes = await FilterForDeviceAsync(scopeRoleGate, organizationSelector, data.Scopes, approver, deviceClient, ct);
             if (entitledScopes.Count == 0)
                 return TypedResults.Json(
                     new ErrorInfoResponse { Error = "access_denied", Message = "You are not entitled to any of the requested scopes" },
@@ -655,6 +657,27 @@ public static class DeviceAuthorizationEndpoint
         }
 
         return new string(buffer, 0, length);
+    }
+
+    /// <summary>
+    /// The role gate for a device approval: the approver's own roles plus, for a client restricted to
+    /// exactly one organisation, the grantable roles of the approver's active membership of it, the roles
+    /// the device-code exchange's token will carry. Found by the same read-only lookup
+    /// <c>/connect/authorize</c> uses, made only when the account's own roles already cost a scope.
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> FilterForDeviceAsync(
+        IScopeRoleGate scopeRoleGate, OrganizationSelector organizationSelector,
+        IEnumerable<string> scopes, AuthUser? approver, OAuthClient? client, CancellationToken ct)
+    {
+        var requested = scopes as IReadOnlyList<string> ?? [.. scopes];
+        var entitled = await scopeRoleGate.FilterAsync(requested, approver?.Roles, ct);
+        if (entitled.Count < requested.Count && approver is not null)
+        {
+            var organizationRoles = await organizationSelector.PeekGrantableRolesAsync(approver, client, null, null, ct);
+            if (organizationRoles.Count > 0)
+                entitled = await scopeRoleGate.FilterAsync(requested, approver.Roles.Concat(organizationRoles), ct);
+        }
+        return entitled;
     }
 
     private static IResult DeviceError(string error, string description) =>

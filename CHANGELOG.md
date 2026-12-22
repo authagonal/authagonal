@@ -45,7 +45,7 @@
   restriction), as it already is at refresh; a missing or `invited` membership that automatic membership will join counts the
   roles the joined row will carry, worked out in memory. The organization roles, `Member`, `Administrator` and `AccountOwner`,
   are held as membership roles with no new role model. An organization inherited from `AuthUser.OrganizationId`
-  contributes none, the device flow selects none, and a host whose scopes name no organization role sees no difference.
+  contributes none, a device client restricted to exactly one organization has that organization's membership roles counted at its approval gates, and a host whose scopes name no organization role sees no difference.
 
 ### Changed
 - **The documentation no longer lists role-gated scopes at authorize, and organization events and audit, as not

@@ -131,6 +131,75 @@ public sealed class OrganizationRoleGateTests
         Assert.Contains("Administrator", r.Roles);
     }
 
+    /// <summary>
+    /// A device client restricted to one organisation: the token exchange selects that organisation, so the
+    /// token carries the member's membership roles, and the approval gates must grant the same scope.
+    /// </summary>
+    private static async Task<(HttpStatusCode Approve, string[] Scopes, string[] Roles)> RunDeviceAsync(
+        string[] membershipRoles, bool approveOnly = false)
+    {
+        await using var f = new AuthagonalTestFactory();
+        var http = f.CreateClient(new() { AllowAutoRedirect = false });
+        await f.SeedTestDataAsync();
+        var user = await f.SeedTestUserAsync();
+        await f.ScopeStore.CreateAsync(new Scope { Name = Staff, AllowedRoles = ["Administrator"] });
+        var dc = (await f.ClientStore.GetAsync(AuthagonalTestFactory.AdminClientId))!;
+        dc.AllowedGrantTypes = ["client_credentials", GrantTypes.DeviceCode];
+        dc.AllowedScopes = ["openid", Staff, StandardScopes.Roles];
+        dc.RestrictedToOrganizationIds = [OrgA];
+        await f.ClientStore.UpsertAsync(dc);
+        f.OrganizationStore.With(OrgA, SlugA, "Acme Corporation");
+        f.OrganizationMembershipStore.With(OrgA, user.Id, MembershipStatus.Active, membershipRoles);
+        var login = await http.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+
+        var codes = await http.PostAsync("/connect/deviceauthorization", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["client_id"] = AuthagonalTestFactory.AdminClientId, ["client_secret"] = AuthagonalTestFactory.AdminClientSecret,
+            ["scope"] = $"openid roles {Staff}",
+        }));
+        Assert.Equal(HttpStatusCode.OK, codes.StatusCode);
+        var cj = await codes.Content.ReadFromJsonAsync<JsonElement>();
+        var info = await http.GetAsync($"/api/auth/device/info?user_code={Uri.EscapeDataString(cj.GetProperty("user_code").GetString()!)}");
+        Assert.Equal(HttpStatusCode.OK, info.StatusCode);
+        var infoScopes = (await info.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("scopes").EnumerateArray().Select(x => x.GetString()!).ToArray();
+
+        var approve = await http.PostAsync("/api/auth/device/approve", new FormUrlEncodedContent(
+            new Dictionary<string, string> { ["user_code"] = cj.GetProperty("user_code").GetString()! }));
+        if (approve.StatusCode != HttpStatusCode.OK) return (approve.StatusCode, infoScopes, []);
+
+        var token = await http.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = GrantTypes.DeviceCode, ["device_code"] = cj.GetProperty("device_code").GetString()!,
+            ["client_id"] = AuthagonalTestFactory.AdminClientId, ["client_secret"] = AuthagonalTestFactory.AdminClientSecret,
+        }));
+        Assert.Equal(HttpStatusCode.OK, token.StatusCode);
+        var body = await token.Content.ReadFromJsonAsync<JsonElement>();
+        var scopes = body.GetProperty("scope").GetString()!.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var roles = new List<string>();
+        foreach (var name in new[] { "id_token", "access_token" })
+            if (body.TryGetProperty(name, out var t) && t.GetString() is { } jwt) roles.AddRange(RolesOf(jwt));
+        return (approve.StatusCode, scopes, [.. infoScopes.Concat(roles).Distinct()]);
+    }
+
+    [Fact]
+    public async Task DeviceClientRestrictedToOneOrganisation_MembershipRole_KeepsTheGatedScope_AtInfoAndApproval()
+    {
+        var (status, scopes, seen) = await RunDeviceAsync(["Administrator"]);
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains(Staff, scopes);
+        Assert.Contains("Administrator", seen);
+        Assert.Contains(Staff, seen); // the info screen offered it too
+    }
+
+    [Fact]
+    public async Task DeviceClientRestrictedToOneOrganisation_MemberRole_StillDropsTheAdministratorScope()
+    {
+        var (status, scopes, _) = await RunDeviceAsync(["Member"]);
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.DoesNotContain(Staff, scopes);
+    }
+
     [Fact]
     public async Task OrganizationParameter_ById_KeepsTheGatedScope()
     {
