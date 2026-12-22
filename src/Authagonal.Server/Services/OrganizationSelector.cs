@@ -280,6 +280,36 @@ public sealed class OrganizationSelector(
         };
     }
 
+    private readonly Dictionary<(string User, string? Account, string? Client, string? Requested, string? Connection), OrganizationSelection> _selectedOnce = new();
+
+    /// <summary>
+    /// <see cref="SelectAsync"/> for an authorize request, made ONCE per selector instance (the
+    /// selector is scoped, so once per request) for the same user, client, requested organisation and
+    /// connection organisation. <c>/connect/authorize</c> needs the answer twice, at the role gate and
+    /// again when the subject is resolved; asking twice could give two answers (a membership changed
+    /// in between) and would run an auto-join twice. Asking once, and using the one answer for both,
+    /// is what keeps the gate and the token from disagreeing. A refusal is not remembered: it is
+    /// thrown to a caller that ends the request.
+    /// </summary>
+    public async Task<OrganizationSelection> SelectOnceAsync(
+        AuthUser user,
+        OAuthClient? client,
+        string? requestedOrganization,
+        string? connectionOrganizationId = null,
+        CancellationToken ct = default)
+    {
+        var key = (user.Id, user.OrganizationId, client?.ClientId, requestedOrganization, connectionOrganizationId);
+        OrganizationSelection? known;
+        lock (_selectedOnce)
+            _selectedOnce.TryGetValue(key, out known);
+        if (known is not null) return known;
+
+        var selection = await SelectAsync(user, client, requestedOrganization, null, ct, connectionOrganizationId);
+        lock (_selectedOnce)
+            _selectedOnce[key] = selection;
+        return selection;
+    }
+
     /// <summary>
     /// The caller-supplied <c>organization</c> parameter: slug first, then id. Used for that parameter
     /// and nothing else — every other source already holds an id (see the remarks on
