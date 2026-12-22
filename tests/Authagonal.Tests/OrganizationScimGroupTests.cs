@@ -774,6 +774,23 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Equal("groups/cancel", _apps.Calls[^1].Phase);
     }
 
+    [Fact]
+    public async Task AWriteThatLandedAndWasAnsweredAsLost_IsConfirmed_NotCancelled()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        _apps.Calls.Clear();
+        _groups.LoseNextAnswer = true;
+
+        await AnswerAsync(PatchAsync(acme, id, Add("bob")));
+
+        Assert.Equal(["ada", "bob"], await InAsync(id));
+        Assert.Equal(["groups/try", "groups/confirm"], _apps.Calls.Select(call => call.Phase));
+        Assert.Equal(["bob"], Ids(_apps.Calls[^1].Body, "addMembers"));
+    }
+
     // ----- doubles -----
 
     private sealed class Registered(List<ProvisioningApp> apps) : IProvisioningAppProvider
@@ -817,6 +834,9 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         /// <summary>Fails the next read of every group there is, which only working the roles out does.</summary>
         public bool FailNextList { get; set; }
 
+        /// <summary>The next conditional write lands and is answered as one that did not.</summary>
+        public bool LoseNextAnswer { get; set; }
+
         /// <summary>Runs once, before the next write.</summary>
         public Func<Task>? BeforeWrite { get; set; }
 
@@ -850,7 +870,12 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         public Task<IReadOnlyList<ScimGroup>> GetGroupsByUserIdAsync(string userId, CancellationToken ct = default) => inner.GetGroupsByUserIdAsync(userId, ct);
         public Task CreateAsync(ScimGroup group, CancellationToken ct = default) => WriteAsync(() => inner.CreateAsync(group, ct));
         public Task UpdateAsync(ScimGroup group, CancellationToken ct = default) => WriteAsync(() => inner.UpdateAsync(group, ct));
-        public Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default) => WriteAsync(() => inner.TryUpdateAsync(group, ct));
+        public async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
+        {
+            var written = await WriteAsync(() => inner.TryUpdateAsync(group, ct));
+            (written, LoseNextAnswer) = (written && !LoseNextAnswer, false);
+            return written;
+        }
         public Task DeleteAsync(string groupId, CancellationToken ct = default) => WriteAsync(() => inner.DeleteAsync(groupId, ct));
     }
 }

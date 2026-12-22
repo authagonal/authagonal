@@ -323,6 +323,27 @@ internal static class ScimStoreScenarios
         Assert.Null(await store.FindByExternalIdAsync("organization:o1", "ext-2"));
     }
 
+    /// <summary>
+    /// A write can land and its answer be lost, and the SDK's own retry of it is then refused as stale.
+    /// </summary>
+    public static async Task AWriteWhoseAnswerWasLostIsOurs(IScimGroupStore store, Action loseNextAnswer)
+    {
+        await store.CreateAsync(Group("lost", "ext-lost-1", "u1"));
+        var read = (await store.GetAsync("lost"))!;
+        read.MemberUserIds.Add("u2");
+        read.ExternalId = "ext-lost-2";
+        read.UpdatedAt = DateTimeOffset.UtcNow;
+        loseNextAnswer();
+
+        Assert.True(await store.TryUpdateAsync(read));
+
+        Assert.Null(await store.FindByExternalIdAsync("organization:o1", "ext-lost-1"));
+        Assert.Equal(["u1", "u2"], (await store.FindByExternalIdAsync("organization:o1", "ext-lost-2"))!.MemberUserIds);
+        // The token is the stored row's, so whoever wrote may write again.
+        read.UpdatedAt = DateTimeOffset.UtcNow;
+        Assert.True(await store.TryUpdateAsync(read));
+    }
+
     /// <summary>A directory sends the members of a large group in batches, several at once.</summary>
     public static async Task RacingGroupWritesLoseNobody(IScimGroupStore store)
     {
@@ -449,12 +470,28 @@ public sealed class OrganizationScimAzureStoreTests(AzuriteFixture azurite)
     private sealed class FailingTableClient(string connectionString, string name, SecondWrite writes)
         : TableClient(connectionString, name)
     {
-        public override Task<Response> UpdateEntityAsync<T>(
+        public bool LoseNextAnswer { get; set; }
+
+        public override async Task<Response> UpdateEntityAsync<T>(
             T entity, ETag ifMatch, TableUpdateMode mode = TableUpdateMode.Merge, CancellationToken cancellationToken = default)
         {
             writes.Count();
-            return base.UpdateEntityAsync(entity, ifMatch, mode, cancellationToken);
+            var response = await base.UpdateEntityAsync(entity, ifMatch, mode, cancellationToken);
+            if (!LoseNextAnswer)
+                return response;
+            LoseNextAnswer = false;
+            throw new RequestFailedException(412, "the SDK's retry found the row changed");
         }
+    }
+
+    [Fact]
+    public async Task AGroupWriteWhoseAnswerWasLost_IsItsOwn()
+    {
+        var p = Prefix();
+        await T($"{p}Groups");
+        var table = new FailingTableClient(azurite.ConnectionString, $"{p}Groups", new SecondWrite());
+        await ScimStoreScenarios.AWriteWhoseAnswerWasLostIsOurs(
+            new TableScimGroupStore(table, await T($"{p}GroupIds"), EnvPartitioner.Live), () => table.LoseNextAnswer = true);
     }
 
     [Fact]
@@ -765,6 +802,7 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
         internal IAmazonDynamoDB Inner { get; set; } = null!;
         internal SecondWrite? Writes { get; set; }
         internal int FailReleases { get; set; }
+        internal bool LoseNextAnswer { get; set; }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
@@ -772,8 +810,32 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
                 Writes?.Count();
             if (args![0] is DeleteItemRequest delete && delete.Key["pk"].S.EndsWith("orgscim") && FailReleases-- > 0)
                 throw new IOException("the store is down");
-            return method.Invoke(Inner, args);
+            var result = method.Invoke(Inner, args);
+            if (!LoseNextAnswer || args[0] is not PutItemRequest { ConditionExpression: not null })
+                return result;
+            LoseNextAnswer = false;
+            return LoseAsync((Task<PutItemResponse>)result!);
         }
+
+        private static async Task<PutItemResponse> LoseAsync(Task<PutItemResponse> written)
+        {
+            await written;
+            throw new ConditionalCheckFailedException("the SDK's retry found the row changed");
+        }
+    }
+
+    [Fact]
+    public async Task AGroupWriteWhoseAnswerWasLost_IsItsOwn()
+    {
+        var p = Prefix();
+        await T($"{p}Groups");
+        await T($"{p}GroupIds");
+        var db = DispatchProxy.Create<IAmazonDynamoDB, FailingDynamo>();
+        ((FailingDynamo)(object)db).Inner = _db;
+        var store = new DynamoScimGroupStore(
+            new DynamoTable(db, $"{p}Groups"), new DynamoTable(db, $"{p}GroupIds"), EnvPartitioner.Live);
+
+        await ScimStoreScenarios.AWriteWhoseAnswerWasLostIsOurs(store, () => ((FailingDynamo)(object)db).LoseNextAnswer = true);
     }
 
     /// <summary>A row the released version wrote carries no version, and its first conditional write gives it one.</summary>

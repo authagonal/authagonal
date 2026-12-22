@@ -99,7 +99,12 @@ public sealed class DynamoScimGroupStore(
         var item = GroupItem(group);
         item.PutN(VersionAttribute, version + 1);
         if (!await groups.UpdateIfVersionAsync(item, existing.ContainsKey(VersionAttribute) ? version : null, ct).ConfigureAwait(false))
-            return false;
+        {
+            // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote.
+            var now = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct).ConfigureAwait(false);
+            if (now is null || now.GetN(VersionAttribute) != version + 1 || !Read(now).IsSameWriteAs(group))
+                return false;
+        }
 
         group.ConcurrencyToken = Token(version + 1);
         await ReindexAsync(Read(existing), group, ct).ConfigureAwait(false);

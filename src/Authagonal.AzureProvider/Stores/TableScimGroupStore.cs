@@ -138,7 +138,10 @@ public sealed class TableScimGroupStore(
         }
         catch (RequestFailedException ex) when (ex.Status is 404 or 412)
         {
-            return false;
+            // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote.
+            if (await FindEntityAsync(group.Id, ct) is not { } now || !now.ToModel(partitioner).IsSameWriteAs(group))
+                return false;
+            group.ConcurrencyToken = now.ETag.ToString();
         }
 
         await ReindexAsync(existing, group, ct);

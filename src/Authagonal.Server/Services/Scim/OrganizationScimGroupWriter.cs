@@ -207,7 +207,7 @@ internal sealed class OrganizationScimGroupWriter(
                     await RefuseTakenAsync(after, CancellationToken.None);
 
                 written = change;
-                if (await TryWriteAsync(change))
+                if (await TryWriteAsync(change) || await LandedAsync(change))
                 {
                     await transaction.ConfirmAsync(change);
                     return change;
@@ -262,6 +262,12 @@ internal sealed class OrganizationScimGroupWriter(
         await groups.DeleteAsync(before.Id, CancellationToken.None);
         return true;
     }
+
+    // A write refused as stale may have been this one: cancelling it would leave the group changed and the apps
+    // told that nothing came of it, and no request sent again would tell them otherwise.
+    private async Task<bool> LandedAsync(OrganizationGroupChange change) =>
+        change is { Before: not null, After: { } after }
+        && await groups.GetAsync(after.Id, CancellationToken.None) is { } now && now.IsSameWriteAs(after);
 
     /// <summary>
     /// Takes one change back, on the group as it is by then: what another request did to it since stays. Its own

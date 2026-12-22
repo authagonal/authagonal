@@ -23,4 +23,14 @@ public sealed class ScimGroup
     /// </remarks>
     [JsonIgnore]
     public string? ConcurrencyToken { get; set; }
+
+    /// <summary>
+    /// Whether this row holds the very write <paramref name="written"/> made: the same group, stamped with the
+    /// same <see cref="UpdatedAt"/>. For a conditional write that was refused, which it also is when it landed,
+    /// its answer was lost and the request was made again.
+    /// </summary>
+    public bool IsSameWriteAs(ScimGroup written) =>
+        written.UpdatedAt is not null && UpdatedAt == written.UpdatedAt
+        && DisplayName == written.DisplayName && ExternalId == written.ExternalId
+        && OrganizationId == written.OrganizationId && MemberUserIds.SequenceEqual(written.MemberUserIds);
 }
