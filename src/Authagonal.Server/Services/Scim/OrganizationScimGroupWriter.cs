@@ -431,8 +431,9 @@ internal sealed class OrganizationScimGroupWriter(
         {
             if (confirmed.After is not { } after)
             {
-                // Every app has heard of the deletion, so the row has nothing left to be kept for.
-                if (await groups.GetAsync(confirmed.Group.Id, CancellationToken.None) is { IsBeingDeleted: true })
+                // Every app has heard of the deletion, so the row has nothing left to be kept for. Nor has one that
+                // a repeat of it, refused meanwhile, made a group again.
+                if (await groups.GetAsync(confirmed.Group.Id, CancellationToken.None) is not null)
                     await groups.DeleteAsync(confirmed.Group.Id, CancellationToken.None);
                 return;
             }

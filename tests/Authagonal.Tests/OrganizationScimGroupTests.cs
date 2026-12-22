@@ -978,6 +978,26 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ADeletionThatIsConfirmed_LeavesTheGroupGone_ThoughARepeatOfItWasRefusedMeanwhile()
+    {
+        App();
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        _apps.OnAsync("seats", "groups/confirm", async () =>
+        {
+            _apps.On("seats", "groups/try", () => FakeApps.Json("""{"approved":false,"reason":"Busy"}"""));
+            await RefusedAsync(acme.DeleteAsync($"{Groups}/{id}"));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        await AnswerAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NoContent);
+
+        Assert.Null(await StoredAsync(id));
+        Assert.Empty(await GivenAsync("ada"));
+    }
+
+    [Fact]
     public async Task ADeletionTheAppsNeverHeardOf_IsToldToThem_WhenItIsSentAgain()
     {
         App();
