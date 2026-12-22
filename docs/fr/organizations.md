@@ -315,7 +315,7 @@ Les rôles à l'échelle du locataire sont **réunis avec** ceux de l'organisati
 
 ### Member, Administrator et AccountOwner {#member-administrator-and-accountowner}
 
-Une application dont les organisations ont des membres ordinaires, des administrateurs et un propriétaire (Drawboard PDF en est une) conserve ces rôles ici, sans modèle de rôles propre : les noms de rôle `Member`, `Administrator` et `AccountOwner` sont écrits dans `OrganizationMembership.Roles` comme n'importe quel autre rôle propre à une organisation, et parviennent au claim `roles` d'un membre qui se connecte pour cette organisation selon les quatre règles ci-dessus.
+Une application dont les organisations ont des membres ordinaires, des administrateurs et un propriétaire conserve ces rôles ici, sans modèle de rôles propre : les noms de rôle `Member`, `Administrator` et `AccountOwner` sont écrits dans `OrganizationMembership.Roles` comme n'importe quel autre rôle propre à une organisation, et parviennent au claim `roles` d'un membre qui se connecte pour cette organisation selon les quatre règles ci-dessus.
 
 ```csharp
 membership.Roles = ["AccountOwner"];

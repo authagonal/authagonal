@@ -314,7 +314,7 @@ Tenant-wide roles are **unioned with**, not replaced by, the organization's: `te
 
 ### Member, Administrator and AccountOwner
 
-An application whose organizations have ordinary members, administrators and an owner (Drawboard PDF is one) holds those roles here, with no role model of their own: the role names `Member`, `Administrator` and `AccountOwner` are written to `OrganizationMembership.Roles` like any other organization-scoped role, and reach the `roles` claim of a member signing in for that organization under the four rules above.
+An application whose organizations have ordinary members, administrators and an owner holds those roles here, with no role model of their own: the role names `Member`, `Administrator` and `AccountOwner` are written to `OrganizationMembership.Roles` like any other organization-scoped role, and reach the `roles` claim of a member signing in for that organization under the four rules above.
 
 ```csharp
 membership.Roles = ["AccountOwner"];

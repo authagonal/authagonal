@@ -315,7 +315,7 @@ Los roles de todo el inquilino se **unen con** los de la organización, no se su
 
 ### Member, Administrator y AccountOwner {#member-administrator-and-accountowner}
 
-Una aplicación cuyas organizaciones tienen miembros corrientes, administradores y un propietario (Drawboard PDF es una) guarda esos roles aquí, sin un modelo de roles propio: los nombres de rol `Member`, `Administrator` y `AccountOwner` se escriben en `OrganizationMembership.Roles` como cualquier otro rol con alcance de organización, y llegan al claim `roles` de un miembro que inicia sesión para esa organización según las cuatro reglas anteriores.
+Una aplicación cuyas organizaciones tienen miembros corrientes, administradores y un propietario guarda esos roles aquí, sin un modelo de roles propio: los nombres de rol `Member`, `Administrator` y `AccountOwner` se escriben en `OrganizationMembership.Roles` como cualquier otro rol con alcance de organización, y llegan al claim `roles` de un miembro que inicia sesión para esa organización según las cuatro reglas anteriores.
 
 ```csharp
 membership.Roles = ["AccountOwner"];

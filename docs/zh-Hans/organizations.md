@@ -315,7 +315,7 @@ membership.Roles = ["Auditor", "Site Manager"];
 
 ### Member、Administrator 和 AccountOwner {#member-administrator-and-accountowner}
 
-组织里有普通成员、管理员和所有者的应用（Drawboard PDF 就是一例）在这里保存这些角色，无需自己的角色模型：角色名 `Member`、`Administrator` 和 `AccountOwner` 与其他组织范围的角色一样写入 `OrganizationMembership.Roles`，并按上述四条规则进入为该组织登录的成员的 `roles` 声明。
+组织里有普通成员、管理员和所有者的应用在这里保存这些角色，无需自己的角色模型：角色名 `Member`、`Administrator` 和 `AccountOwner` 与其他组织范围的角色一样写入 `OrganizationMembership.Roles`，并按上述四条规则进入为该组织登录的成员的 `roles` 声明。
 
 ```csharp
 membership.Roles = ["AccountOwner"];

@@ -315,7 +315,7 @@ Vai trò toàn tenant được **hợp với** vai trò của tổ chức chứ 
 
 ### Member, Administrator và AccountOwner {#member-administrator-and-accountowner}
 
-Một ứng dụng có tổ chức gồm các thành viên thông thường, quản trị viên và một chủ sở hữu (Drawboard PDF là một ví dụ) lưu các vai trò đó tại đây mà không cần mô hình vai trò riêng: các tên vai trò `Member`, `Administrator` và `AccountOwner` được ghi vào `OrganizationMembership.Roles` như mọi vai trò theo phạm vi tổ chức khác, và đi vào claim `roles` của một thành viên đăng nhập cho tổ chức đó theo bốn quy tắc nêu trên.
+Một ứng dụng có tổ chức gồm các thành viên thông thường, quản trị viên và một chủ sở hữu lưu các vai trò đó tại đây mà không cần mô hình vai trò riêng: các tên vai trò `Member`, `Administrator` và `AccountOwner` được ghi vào `OrganizationMembership.Roles` như mọi vai trò theo phạm vi tổ chức khác, và đi vào claim `roles` của một thành viên đăng nhập cho tổ chức đó theo bốn quy tắc nêu trên.
 
 ```csharp
 membership.Roles = ["AccountOwner"];

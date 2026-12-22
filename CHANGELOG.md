@@ -43,7 +43,7 @@
   the token will carry: the account's own roles plus those of the `active` membership of an explicitly selected
   organization (the `organization` parameter, an organization-scoped SSO connection, or a single-entry client
   restriction), as it already is at refresh; a missing or `invited` membership that automatic membership will join counts the
-  roles the joined row will carry, worked out in memory. PDF's organization roles, `Member`, `Administrator` and `AccountOwner`,
+  roles the joined row will carry, worked out in memory. The organization roles, `Member`, `Administrator` and `AccountOwner`,
   are held as membership roles with no new role model. An organization inherited from `AuthUser.OrganizationId`
   contributes none, the device flow selects none, and a host whose scopes name no organization role sees no difference.
 

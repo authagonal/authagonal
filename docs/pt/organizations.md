@@ -315,7 +315,7 @@ As funções de todo o inquilino são **unidas com** as da organização, e não
 
 ### Member, Administrator e AccountOwner {#member-administrator-and-accountowner}
 
-Uma aplicação cujas organizações têm membros comuns, administradores e um proprietário (o Drawboard PDF é uma) guarda essas funções aqui, sem um modelo de funções próprio: os nomes de função `Member`, `Administrator` e `AccountOwner` são escritos em `OrganizationMembership.Roles` como qualquer outra função com âmbito de organização, e chegam ao claim `roles` de um membro que inicia sessão para essa organização segundo as quatro regras acima.
+Uma aplicação cujas organizações têm membros comuns, administradores e um proprietário guarda essas funções aqui, sem um modelo de funções próprio: os nomes de função `Member`, `Administrator` e `AccountOwner` são escritos em `OrganizationMembership.Roles` como qualquer outra função com âmbito de organização, e chegam ao claim `roles` de um membro que inicia sessão para essa organização segundo as quatro regras acima.
 
 ```csharp
 membership.Roles = ["AccountOwner"];

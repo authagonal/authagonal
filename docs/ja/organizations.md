@@ -315,7 +315,7 @@ membership.Roles = ["Auditor", "Site Manager"];
 
 ### Member、Administrator、AccountOwner {#member-administrator-and-accountowner}
 
-組織に一般のメンバー、管理者、所有者がいるアプリケーション(Drawboard PDF がその一例です)は、独自のロールモデルを持たずに、それらのロールをここで保持します。ロール名 `Member`、`Administrator`、`AccountOwner` は、ほかの組織スコープのロールと同じように `OrganizationMembership.Roles` に書き込まれ、上記の 4 つの規則に従って、その組織にサインインするメンバーの `roles` クレームに入ります。
+組織に一般のメンバー、管理者、所有者がいるアプリケーションは、独自のロールモデルを持たずに、それらのロールをここで保持します。ロール名 `Member`、`Administrator`、`AccountOwner` は、ほかの組織スコープのロールと同じように `OrganizationMembership.Roles` に書き込まれ、上記の 4 つの規則に従って、その組織にサインインするメンバーの `roles` クレームに入ります。
 
 ```csharp
 membership.Roles = ["AccountOwner"];

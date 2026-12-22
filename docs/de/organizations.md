@@ -315,7 +315,7 @@ Mandantenweite Rollen werden mit denen der Organisation **vereinigt**, nicht dur
 
 ### Member, Administrator und AccountOwner {#member-administrator-and-accountowner}
 
-Eine Anwendung, deren Organisationen gewöhnliche Mitglieder, Administratoren und einen Eigentümer haben (Drawboard PDF ist eine solche), hält diese Rollen hier, ohne ein eigenes Rollenmodell: Die Rollennamen `Member`, `Administrator` und `AccountOwner` werden wie jede andere organisationsbezogene Rolle in `OrganizationMembership.Roles` geschrieben und gelangen unter den vier obigen Regeln in den Claim `roles` eines Mitglieds, das sich für diese Organisation anmeldet.
+Eine Anwendung, deren Organisationen gewöhnliche Mitglieder, Administratoren und einen Eigentümer haben, hält diese Rollen hier, ohne ein eigenes Rollenmodell: Die Rollennamen `Member`, `Administrator` und `AccountOwner` werden wie jede andere organisationsbezogene Rolle in `OrganizationMembership.Roles` geschrieben und gelangen unter den vier obigen Regeln in den Claim `roles` eines Mitglieds, das sich für diese Organisation anmeldet.
 
 ```csharp
 membership.Roles = ["AccountOwner"];
