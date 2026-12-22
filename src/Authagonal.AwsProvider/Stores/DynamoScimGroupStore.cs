@@ -137,7 +137,8 @@ public sealed class DynamoScimGroupStore(
     private async IAsyncEnumerable<ScimGroup> ScanGroupsAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
         var (filter, values) = DynamoClientStore.ConfigScanFilter(partitioner, GroupSk);
-        await foreach (var item in groups.ScanAsync(filter, values, ct).ConfigureAwait(false))
+        // The group roles are worked out from this straight after a group is written, and have to see that write.
+        await foreach (var item in groups.ScanAsync(filter, values, ct, consistentRead: true).ConfigureAwait(false))
             yield return Read(item);
     }
 

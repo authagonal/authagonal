@@ -377,10 +377,15 @@ public sealed class DynamoTable(IAmazonDynamoDB db, string name)
     /// Full-table scan, for the handful of low-frequency "list all in env" admin operations whose
     /// Azure counterparts also scan (they range over PartitionKey, which DynamoDB cannot key-query).
     /// </summary>
+    /// <param name="consistentRead">
+    /// Request a strongly-consistent read, as for <see cref="QueryAsync"/>: a Scan too is eventually consistent
+    /// unless asked, and may miss what was written just before it.
+    /// </param>
     public async IAsyncEnumerable<Dictionary<string, AttributeValue>> ScanAsync(
         string? filterExpression = null,
         IReadOnlyDictionary<string, AttributeValue>? values = null,
-        [EnumeratorCancellation] CancellationToken ct = default)
+        [EnumeratorCancellation] CancellationToken ct = default,
+        bool consistentRead = false)
     {
         Dictionary<string, AttributeValue>? startKey = null;
         do
@@ -391,6 +396,7 @@ public sealed class DynamoTable(IAmazonDynamoDB db, string name)
                 FilterExpression = filterExpression,
                 ExpressionAttributeValues = values is null ? null : new Dictionary<string, AttributeValue>(values),
                 ExclusiveStartKey = startKey,
+                ConsistentRead = consistentRead,
             }, ct).ConfigureAwait(false);
 
             foreach (var item in resp.Items ?? []) yield return item;

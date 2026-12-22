@@ -43,7 +43,8 @@ public sealed class DynamoOrganizationMembershipStore(
     public async Task<IReadOnlyList<OrganizationMembership>> ListByOrganizationAsync(string organizationId, CancellationToken ct = default)
     {
         var results = new List<OrganizationMembership>();
-        await foreach (var item in orgMembers.QueryAsync(OrgPk(organizationId), ct: ct).ConfigureAwait(false))
+        // Consistently: group roles are compared with these rows straight after members are written.
+        await foreach (var item in orgMembers.QueryAsync(OrgPk(organizationId), consistentRead: true, ct: ct).ConfigureAwait(false))
             results.Add(Read(item));
         return results;
     }
