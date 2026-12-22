@@ -201,6 +201,7 @@ Os conjuntos são guardados no arranque, antes dos clientes.
 
 - Um conjunto que a secção indica tem o documento substituído, pelo que uma edição feita a esse conjunto pela API de administração dura até ao próximo arranque.
 - Um conjunto que a secção não indica fica como está. Remover uma entrada não elimina o conjunto guardado.
+- No .NET 9, cuja configuração não distingue `null` de uma cadeia vazia, uma cadeia vazia em qualquer ponto de `Branding` é lida como `null`, tal como uma lista vazia, pelo que um campo com qualquer uma delas herda. Para aí substituir um campo por nada, use a API de administração. No .NET 10, `""` e `[]` são guardados tal como escritos.
 - Uma entrada com um nome inválido, sem `Branding` ou com um valor do tipo errado é registada como erro e ignorada. O servidor arranca.
 - Um cliente que indica um conjunto que não existe é guardado com um aviso. O conjunto pode ser criado mais tarde.
 - Um anfitrião que não regista nenhum `IBrandingSetStore` ignora a secção, com um aviso.

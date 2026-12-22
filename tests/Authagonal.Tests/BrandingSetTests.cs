@@ -378,13 +378,17 @@ public sealed class BrandingSetSeedTests
         return services.BuildServiceProvider();
     }
 
-    private async Task SeedSetsAsync(IConfiguration configuration, bool withStore = true)
+    private async Task SeedSetsAsync(IConfiguration configuration, bool withStore = true, bool? emptyIsNull = null)
     {
         await using var services = Services(withStore);
         using var factory = LoggerFactory.Create(b => b.AddProvider(_log));
-        await new BrandingSetSeedService(
-            services.GetRequiredService<IServiceScopeFactory>(), configuration, factory.CreateLogger<BrandingSetSeedService>())
-            .StartAsync(CancellationToken.None);
+        var seeder = new BrandingSetSeedService(
+            services.GetRequiredService<IServiceScopeFactory>(), configuration, factory.CreateLogger<BrandingSetSeedService>());
+        if (emptyIsNull is { } empty)
+            seeder = new BrandingSetSeedService(
+                services.GetRequiredService<IServiceScopeFactory>(), configuration, factory.CreateLogger<BrandingSetSeedService>())
+            { EmptyIsNull = empty };
+        await seeder.StartAsync(CancellationToken.None);
     }
 
     private async Task SeedClientsAsync(IConfiguration configuration)
@@ -443,6 +447,28 @@ public sealed class BrandingSetSeedTests
         Assert.Equal("[]", document.RootElement.GetProperty("languages").GetRawText());
         Assert.Equal("", document.RootElement.GetProperty("appName").GetString());
         Assert.Equal("""["a","b"]""", document.RootElement.GetProperty("flavour").GetProperty("list").GetRawText());
+        Assert.Empty(Errors);
+    }
+
+    [Fact]
+    public async Task OnNet9_AnEmptyValueInheritsWhateverItsKind()
+    {
+        // What .NET 9's JSON provider gives for null.
+        await SeedSetsAsync(Keys(
+            ("BrandingSets:0:Name", "reader"),
+            ("BrandingSets:0:Branding:appName", "Reader"),
+            ("BrandingSets:0:Branding:logoUrl", ""),
+            ("BrandingSets:0:Branding:languages", ""),
+            ("BrandingSets:0:Branding:showForgotPassword", ""),
+            ("BrandingSets:0:Branding:flavour", ""),
+            ("BrandingSets:1:Name", "nothing"),
+            ("BrandingSets:1:Branding", "")),
+            emptyIsNull: true);
+
+        Assert.Equal(
+            """{"appName":"Reader","flavour":null,"languages":null,"logoUrl":null,"showForgotPassword":null}""",
+            await Stored("reader"));
+        Assert.Equal("{}", await Stored("nothing"));
         Assert.Empty(Errors);
     }
 

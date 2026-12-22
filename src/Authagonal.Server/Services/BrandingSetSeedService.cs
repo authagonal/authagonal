@@ -18,6 +18,17 @@ public sealed class BrandingSetSeedService(
     IConfiguration configuration,
     ILogger<BrandingSetSeedService> logger) : IHostedService
 {
+    /// <summary>
+    /// Whether an empty scalar in the section means null, as it has to on .NET 9, whose JSON provider gives
+    /// <c>null</c> as an empty string. .NET 10 keeps the two apart.
+    /// </summary>
+    internal bool EmptyIsNull { get; init; } =
+#if NET9_0
+        true;
+#else
+        false;
+#endif
+
     public async Task StartAsync(CancellationToken ct)
     {
         var entries = configuration.GetSection("BrandingSets").GetChildren().ToList();
@@ -77,7 +88,7 @@ public sealed class BrandingSetSeedService(
     public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
 
     /// <summary>The entry's <c>Branding</c> as a JSON document, or null when the entry has none.</summary>
-    private static string? ReadBranding(IConfigurationSection entry)
+    private string? ReadBranding(IConfigurationSection entry)
     {
         // Asked of the children, because an empty object binds as a key with no value and no children.
         var branding = entry.GetChildren().FirstOrDefault(c => c.Key.Equals("Branding", StringComparison.OrdinalIgnoreCase));
@@ -85,7 +96,7 @@ public sealed class BrandingSetSeedService(
 
         var fields = branding.GetChildren().ToList();
         if (fields.Count == 0)
-            return branding.Value is null ? "{}" : JsonValue.Create(branding.Value).ToJsonString();
+            return ScalarOf(branding) is { } scalar ? JsonValue.Create(scalar).ToJsonString() : "{}";
         if (IsArray(fields))
             return ToNode(branding)!.ToJsonString();
 
@@ -105,25 +116,25 @@ public sealed class BrandingSetSeedService(
     /// A configured value as the kind its key takes. Configuration holds only strings, so the kind has to
     /// come from the key; a value that cannot be that kind is passed through for the check to refuse.
     /// </summary>
-    private static JsonNode? ToNode(IConfigurationSection section, OrganizationBranding.Kind kind)
+    private JsonNode? ToNode(IConfigurationSection section, OrganizationBranding.Kind kind)
     {
         var hasChildren = section.GetChildren().Any();
         if (kind == OrganizationBranding.Kind.Boolean && !hasChildren && bool.TryParse(section.Value, out var flag))
             return JsonValue.Create(flag);
 
         // An empty list in a JSON file arrives as an empty string.
-        if (kind == OrganizationBranding.Kind.Languages && !hasChildren && section.Value is { Length: 0 })
+        if (kind == OrganizationBranding.Kind.Languages && !hasChildren && ScalarOf(section) is { Length: 0 })
             return new JsonArray();
 
         return ToNode(section);
     }
 
     /// <summary>A section whose shape is its own: an array when every child is an index, else an object.</summary>
-    private static JsonNode? ToNode(IConfigurationSection section)
+    private JsonNode? ToNode(IConfigurationSection section)
     {
         var children = section.GetChildren().ToList();
         if (children.Count == 0)
-            return section.Value is null ? null : JsonValue.Create(section.Value);
+            return ScalarOf(section) is { } scalar ? JsonValue.Create(scalar) : null;
 
         if (IsArray(children))
             return new JsonArray(children.Select(ToNode).ToArray());
@@ -133,6 +144,10 @@ public sealed class BrandingSetSeedService(
             node[child.Key] = ToNode(child);
         return node;
     }
+
+    /// <summary>The section's own value, or null when it has none to give.</summary>
+    private string? ScalarOf(IConfigurationSection section) =>
+        EmptyIsNull && section.Value is { Length: 0 } ? null : section.Value;
 
     private static bool IsArray(List<IConfigurationSection> children) =>
         children.All(c => int.TryParse(c.Key, out _));

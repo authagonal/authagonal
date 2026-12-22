@@ -201,6 +201,7 @@ Sets werden beim Start gespeichert, vor den Clients.
 
 - Bei einem Set, das der Abschnitt nennt, wird das Dokument ersetzt; eine über die Admin-API an diesem Set vorgenommene Änderung hält also bis zum nächsten Start.
 - Ein Set, das der Abschnitt nicht nennt, bleibt unangetastet. Das Entfernen eines Eintrags löscht das gespeicherte Set nicht.
+- Unter .NET 9, dessen Konfiguration `null` nicht von einer leeren Zeichenfolge unterscheiden kann, wird eine leere Zeichenfolge an jeder Stelle in `Branding` als `null` gelesen, ebenso eine leere Liste; ein Feld mit einem von beiden erbt also. Um dort ein Feld mit nichts zu überschreiben, verwenden Sie die Admin-API. Unter .NET 10 werden `""` und `[]` wie geschrieben gespeichert.
 - Ein Eintrag mit ungültigem Namen, ohne `Branding` oder mit einem Wert der falschen Art wird als Fehler protokolliert und übersprungen. Der Server startet.
 - Ein Client, der ein nicht existierendes Set nennt, wird mit einer Warnung gespeichert. Das Set kann später angelegt werden.
 - Ein Host, der keinen `IBrandingSetStore` registriert, ignoriert den Abschnitt mit einer Warnung.

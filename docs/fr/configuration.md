@@ -201,6 +201,7 @@ Les jeux sont enregistrés au démarrage, avant les clients.
 
 - Un jeu que la section nomme voit son document remplacé : une modification apportée à ce jeu via l'API d'administration dure donc jusqu'au démarrage suivant.
 - Un jeu que la section ne nomme pas est laissé tel quel. Retirer une entrée ne supprime pas le jeu enregistré.
+- Sous .NET 9, dont la configuration ne distingue pas `null` d'une chaîne vide, une chaîne vide, où qu'elle soit dans `Branding`, est lue comme `null`, de même qu'une liste vide : un champ qui reçoit l'une ou l'autre hérite donc. Pour y remplacer un champ par rien, utilisez l'API d'administration. Sous .NET 10, `""` et `[]` sont enregistrés tels quels.
 - Une entrée avec un nom non valide, sans `Branding` ou avec une valeur d'un type incorrect est journalisée comme erreur et ignorée. Le serveur démarre.
 - Un client qui nomme un jeu inexistant est enregistré avec un avertissement. Le jeu peut être créé plus tard.
 - Un hôte qui n'enregistre aucun `IBrandingSetStore` ignore la section, avec un avertissement.
