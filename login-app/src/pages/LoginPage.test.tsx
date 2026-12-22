@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import i18n from '../i18n';
 import LoginPage from './LoginPage';
-import { getSignInMethods, login, ssoCheck, ApiRequestError } from '../api';
+import { getSignInMethods, login, ssoCheck, passkeyLoginBegin, passkeyLoginComplete, ApiRequestError } from '../api';
 import type { SignInMethodOption } from '../types';
 
 // -------------------------------------------------------------------------------------------------
@@ -40,6 +40,11 @@ vi.mock('../api', () => ({
       this.allowedMethods = apiError.allowedMethods;
     }
   },
+}));
+
+vi.mock('../webauthn', () => ({
+  toRequestOptions: (o: unknown) => o,
+  serializeAssertion: (c: unknown) => c,
 }));
 
 const entra: SignInMethodOption = { id: 'conn-1', type: 'oidc', name: 'Contoso Entra' };
@@ -202,5 +207,29 @@ describe('LoginPage and a refused sign-in', () => {
   it('keeps the generic sentence for any other callback error', async () => {
     await renderAt('?error=oidc_error');
     expect(screen.getByText('Sign-in could not be completed. Please try again.')).toBeTruthy();
+  });
+});
+
+describe('LoginPage and a passkey refused in the autofill flow', () => {
+  afterEach(() => {
+    delete (window as unknown as { PublicKeyCredential?: unknown }).PublicKeyCredential;
+  });
+
+  it('shows the refusal, naming the allowed methods, when the rule leaves passkeys out', async () => {
+    (window as unknown as { PublicKeyCredential: unknown }).PublicKeyCredential = {
+      isConditionalMediationAvailable: () => Promise.resolve(true),
+    };
+    Object.defineProperty(navigator, 'credentials', {
+      configurable: true,
+      value: { get: vi.fn().mockResolvedValue({ id: 'cred' }) },
+    });
+    vi.mocked(passkeyLoginBegin).mockResolvedValue({ challengeId: 'c1', options: {} } as never);
+    vi.mocked(passkeyLoginComplete).mockRejectedValue(new ApiRequestError({
+      error: 'sign_in_method_not_allowed',
+      allowedMethods: [entra],
+    }));
+    await renderAt();
+
+    expect(await screen.findByText('Your organization requires you to sign in with Contoso Entra.')).toBeTruthy();
   });
 });

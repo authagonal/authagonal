@@ -223,8 +223,10 @@ export default function LoginPage() {
 
         await passkeyLoginComplete(challengeId, serializeAssertion(credential));
         window.location.href = await resolveRedirect(returnUrl, continueDestination);
-      } catch {
-        // No passkey, user ignored the autofill, aborted, or SSO-routed — normal password login continues.
+      } catch (err) {
+        // A rule refusal of the passkey (403) is shown, as the explicit button shows it. Anything else —
+        // no passkey, user ignored the autofill, aborted, or SSO-routed — leaves normal password login.
+        if (err instanceof ApiRequestError && !ac.signal.aborted) showRefusal(err);
       }
     })();
     return () => ac.abort();
