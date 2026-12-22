@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Amazon.DynamoDBv2.Model;
 using Authagonal.AwsProvider.Dynamo;
@@ -18,6 +19,12 @@ public sealed class DynamoScimGroupStore(
 {
     private const string GroupSk = "group";
     private const string GroupLookupSk = "group-lookup";
+
+    /// <summary>
+    /// The version the conditional write compares. A group made, or last written, by a release that had none
+    /// carries no attribute, which is itself the version its next write has to find.
+    /// </summary>
+    private const string VersionAttribute = "_v";
 
     public async Task<ScimGroup?> GetAsync(string groupId, CancellationToken ct = default)
     {
@@ -60,16 +67,47 @@ public sealed class DynamoScimGroupStore(
 
     public async Task UpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
-        var existing = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct).ConfigureAwait(false);
-        if (existing is null)
+        // The last writer wins here, but it still has to move the version on, or a conditional write that read
+        // the group before this one would find the version it expects and erase it. Losing the version to
+        // another writer is another write landing, so going round again always follows somebody's progress.
+        while (true)
         {
-            await CreateAsync(group, ct).ConfigureAwait(false);
-            return;
+            var existing = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct).ConfigureAwait(false);
+            if (existing is null)
+            {
+                await CreateAsync(group, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (await PutOverAsync(group, existing, ct).ConfigureAwait(false))
+                return;
         }
+    }
 
-        var old = Read(existing);
-        await groups.PutAsync(GroupItem(group), ct).ConfigureAwait(false);
+    public async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        var existing = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct).ConfigureAwait(false);
+        return existing is not null
+            && Token(existing.GetN(VersionAttribute)) == group.ConcurrencyToken
+            && await PutOverAsync(group, existing, ct).ConfigureAwait(false);
+    }
 
+    private async Task<bool> PutOverAsync(
+        ScimGroup group, Dictionary<string, AttributeValue> existing, CancellationToken ct)
+    {
+        var version = existing.GetN(VersionAttribute);
+        var item = GroupItem(group);
+        item.PutN(VersionAttribute, version + 1);
+        if (!await groups.UpdateIfVersionAsync(item, existing.ContainsKey(VersionAttribute) ? version : null, ct).ConfigureAwait(false))
+            return false;
+
+        group.ConcurrencyToken = Token(version + 1);
+        await ReindexAsync(Read(existing), group, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task ReindexAsync(ScimGroup old, ScimGroup group, CancellationToken ct)
+    {
         // Drop a stale external-id index entry if the (org, externalId) pair changed.
         if (!string.IsNullOrEmpty(old.ExternalId) && !string.IsNullOrEmpty(old.OrganizationId) &&
             (!string.Equals(old.ExternalId, group.ExternalId, StringComparison.Ordinal) ||
@@ -125,5 +163,11 @@ public sealed class DynamoScimGroupStore(
     }
 
     private static ScimGroup Read(Dictionary<string, AttributeValue> item)
-        => JsonSerializer.Deserialize(item.GetStr("data"), AwsJsonContext.Default.ScimGroup)!;
+    {
+        var group = JsonSerializer.Deserialize(item.GetStr("data"), AwsJsonContext.Default.ScimGroup)!;
+        group.ConcurrencyToken = Token(item.GetN(VersionAttribute));
+        return group;
+    }
+
+    private static string Token(long version) => version.ToString(CultureInfo.InvariantCulture);
 }

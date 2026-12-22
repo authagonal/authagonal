@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Authagonal.Core.Models;
@@ -70,9 +71,26 @@ public sealed class SqlScimGroupStore(
             return;
         }
 
-        var old = Read(existing);
         await groups.PutAsync(GroupRow(group), ct).ConfigureAwait(false);
+        await ReindexAsync(Read(existing), group, ct).ConfigureAwait(false);
+    }
 
+    public async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        var existing = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct: ct).ConfigureAwait(false);
+        if (existing is null || Token(existing.Version) != group.ConcurrencyToken
+            || !await groups.UpdateIfVersionAsync(GroupRow(group), existing.Version, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        group.ConcurrencyToken = Token(existing.Version + 1);
+        await ReindexAsync(Read(existing), group, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task ReindexAsync(ScimGroup old, ScimGroup group, CancellationToken ct)
+    {
         // Drop a stale external-id index entry if the (org, externalId) pair changed.
         if (!string.IsNullOrEmpty(old.ExternalId) && !string.IsNullOrEmpty(old.OrganizationId) &&
             (!string.Equals(old.ExternalId, group.ExternalId, StringComparison.Ordinal) ||
@@ -127,5 +145,11 @@ public sealed class SqlScimGroupStore(
     }
 
     private static ScimGroup Read(SqlRow row)
-        => JsonSerializer.Deserialize(row.DataOrEmpty, SqlJsonContext.Default.ScimGroup)!;
+    {
+        var group = JsonSerializer.Deserialize(row.DataOrEmpty, SqlJsonContext.Default.ScimGroup)!;
+        group.ConcurrencyToken = Token(row.Version);
+        return group;
+    }
+
+    private static string Token(long version) => version.ToString(CultureInfo.InvariantCulture);
 }

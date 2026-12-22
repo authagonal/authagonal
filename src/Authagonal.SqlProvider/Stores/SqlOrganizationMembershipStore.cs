@@ -64,6 +64,39 @@ public sealed class SqlOrganizationMembershipStore(
         }
     }
 
+    public async Task<bool> SetGroupRolesAsync(
+        string organizationId, string userId, IReadOnlyList<string> groupRoles, DateTimeOffset updatedAt,
+        CancellationToken ct = default)
+    {
+        // The forward row is the membership; the reverse one follows it, each from what it holds itself.
+        if (!await SetAsync(members, "OrganizationMembers", OrgPk(partitioner, organizationId), userId).ConfigureAwait(false))
+            return false;
+        await SetAsync(userMemberships, "UserMemberships", UserPk(partitioner, userId), organizationId).ConfigureAwait(false);
+        return true;
+
+        async Task<bool> SetAsync(SqlTable table, string logicalTable, string pk, string sk)
+        {
+            // Losing the version is another write landing, so going round again always follows somebody's progress.
+            while (await table.GetAsync(pk, sk, ct: ct).ConfigureAwait(false) is { } row)
+            {
+                var membership = Read(row);
+                membership.GroupRoles = [.. groupRoles];
+                membership.UpdatedAt = updatedAt;
+                var next = new SqlRow(pk, sk)
+                {
+                    Data = JsonSerializer.Serialize(membership, SqlJsonContext.Default.OrganizationMembership),
+                };
+                if (!await table.UpdateIfVersionAsync(next, row.Version, ct).ConfigureAwait(false))
+                    continue;
+
+                if (tombstones is not null)
+                    await tombstones.WriteUpsertAsync(logicalTable, pk, sk, ct).ConfigureAwait(false);
+                return true;
+            }
+            return false;
+        }
+    }
+
     public async Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default)
     {
         var orgPk = OrgPk(partitioner, organizationId);

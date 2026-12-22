@@ -84,7 +84,8 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         UpdatedAt = UpdatedAt,
     };
 
-    private static string? Pack(List<string> roles) =>
+    /// <summary>The roles as the row holds them: no value when there are none.</summary>
+    public static string? Pack(List<string> roles) =>
         roles.Count == 0 ? null : JsonSerializer.Serialize(roles, AzureJsonContext.Default.ListString);
 
     private static List<string> Unpack(string? packed) =>

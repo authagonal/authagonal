@@ -103,6 +103,20 @@ internal sealed class EventingOrganizationMembershipStore(IOrganizationMembershi
             ct);
     }
 
+    // Forwarded explicitly: the interface's default would write the whole row, losing a provider's narrower write.
+    public async Task<bool> SetGroupRolesAsync(
+        string organizationId, string userId, IReadOnlyList<string> groupRoles, DateTimeOffset updatedAt,
+        CancellationToken ct = default)
+    {
+        var there = false;
+        await recorder.WriteMembershipAsync(
+            organizationId, userId,
+            c => inner.GetAsync(organizationId, userId, c),
+            async c => there = await inner.SetGroupRolesAsync(organizationId, userId, groupRoles, updatedAt, c).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
+        return there;
+    }
+
     public Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default) =>
         recorder.WriteMembershipAsync(
             organizationId, userId,

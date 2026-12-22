@@ -53,6 +53,7 @@ public sealed class ScimGroupEntity : ITableEntity
             : JsonSerializer.Deserialize(MemberUserIdsJson, AzureJsonContext.Default.ListString) ?? [],
         CreatedAt = CreatedAt,
         UpdatedAt = UpdatedAt,
+        ConcurrencyToken = ETag.ToString(),
     };
 
     /// <summary>ExternalId index entity: PK="{orgId}|{externalId}", RK="group-lookup".</summary>

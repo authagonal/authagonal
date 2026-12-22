@@ -921,7 +921,16 @@ public sealed class InMemoryScimGroupStore : IScimGroupStore
         MemberUserIds = [.. g.MemberUserIds],
         CreatedAt = g.CreatedAt,
         UpdatedAt = g.UpdatedAt,
+        ConcurrencyToken = g.ConcurrencyToken,
     };
+
+    /// <summary>What is stored: a copy at a version no reader has seen yet.</summary>
+    private static ScimGroup Store(ScimGroup g)
+    {
+        var stored = Detach(g)!;
+        stored.ConcurrencyToken = Guid.NewGuid().ToString("N");
+        return stored;
+    }
 
     public Task<ScimGroup?> GetAsync(string groupId, CancellationToken ct = default)
         => Task.FromResult(Detach(_groups.GetValueOrDefault(groupId)));
@@ -960,14 +969,27 @@ public sealed class InMemoryScimGroupStore : IScimGroupStore
 
     public Task CreateAsync(ScimGroup group, CancellationToken ct = default)
     {
-        _groups[group.Id] = Detach(group)!;
+        _groups[group.Id] = Store(group);
         return Task.CompletedTask;
     }
 
     public Task UpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
-        _groups[group.Id] = Detach(group)!;
+        _groups[group.Id] = Store(group);
         return Task.CompletedTask;
+    }
+
+    public Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        var next = Store(group);
+        if (!_groups.TryGetValue(group.Id, out var current) || current.ConcurrencyToken != group.ConcurrencyToken
+            || !_groups.TryUpdate(group.Id, next, current))
+        {
+            return Task.FromResult(false);
+        }
+
+        group.ConcurrencyToken = next.ConcurrencyToken;
+        return Task.FromResult(true);
     }
 
     public Task DeleteAsync(string groupId, CancellationToken ct = default)

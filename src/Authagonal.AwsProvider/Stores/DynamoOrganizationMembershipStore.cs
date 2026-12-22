@@ -69,6 +69,39 @@ public sealed class DynamoOrganizationMembershipStore(
         }
     }
 
+    public async Task<bool> SetGroupRolesAsync(
+        string organizationId, string userId, IReadOnlyList<string> groupRoles, DateTimeOffset updatedAt,
+        CancellationToken ct = default)
+    {
+        // The forward row is the membership; the reverse one follows it, each from what it holds itself.
+        if (!await SetAsync(orgMembers, "OrganizationMembers", OrgPk(organizationId), userId).ConfigureAwait(false))
+            return false;
+        await SetAsync(userMemberships, "UserMemberships", UserPk(userId), organizationId).ConfigureAwait(false);
+        return true;
+
+        async Task<bool> SetAsync(DynamoTable table, string logicalTable, string pk, string sk)
+        {
+            // These rows carry no version, and need none: the document itself is what the write must find
+            // unchanged. Losing it is another write landing, so going round again follows somebody's progress.
+            while (await table.GetAsync(pk, sk, ct).ConfigureAwait(false) is { } stored)
+            {
+                var membership = Read(stored);
+                membership.GroupRoles = [.. groupRoles];
+                membership.UpdatedAt = updatedAt;
+                var next = Dyn.Item(pk, sk);
+                next.PutS("data", JsonSerializer.Serialize(membership, AwsJsonContext.Default.OrganizationMembership));
+                if (!await table.PutIfAttrsEqualAsync(
+                        next, new Dictionary<string, string> { ["data"] = stored.GetStr("data") }, ct).ConfigureAwait(false))
+                    continue;
+
+                if (tombstones is not null)
+                    await tombstones.WriteUpsertAsync(logicalTable, pk, sk, ct).ConfigureAwait(false);
+                return true;
+            }
+            return false;
+        }
+    }
+
     public async Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default)
     {
         var orgPk = OrgPk(organizationId);

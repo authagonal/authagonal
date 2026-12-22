@@ -93,6 +93,49 @@ public sealed class TableOrganizationMembershipStore(
             await changeWriter.WriteUpsertAsync("UserMemberships", userRow.PartitionKey, userRow.RowKey, ct);
     }
 
+    public async Task<bool> SetGroupRolesAsync(
+        string organizationId, string userId, IReadOnlyList<string> groupRoles, DateTimeOffset updatedAt,
+        CancellationToken ct = default)
+    {
+        var packed = OrganizationMembershipEntity.Pack([.. groupRoles]);
+        var orgPk = partitioner.PK(OrganizationMembershipEntity.OrgPartition(organizationId));
+        var userPk = partitioner.PK(OrganizationMembershipEntity.UserPartition(userId));
+
+        // The forward row is the membership; the reverse one follows it, each from what it holds itself.
+        if (!await SetAsync(organizationMembersTable, "OrganizationMembers", orgPk, userId))
+            return false;
+        await SetAsync(userMembershipsTable, "UserMemberships", userPk, organizationId);
+        return true;
+
+        async Task<bool> SetAsync(TableClient table, string logicalTable, string pk, string rk)
+        {
+            while (true)
+            {
+                try
+                {
+                    // Replaced rather than merged, because a merge cannot take a value away.
+                    OrganizationMembershipEntity row = await table.GetEntityAsync<OrganizationMembershipEntity>(pk, rk, cancellationToken: ct);
+                    row.GroupRolesJson = packed;
+                    row.UpdatedAt = updatedAt;
+                    await table.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, ct);
+                }
+                catch (RequestFailedException ex) when (ex.Status == 404)
+                {
+                    return false;
+                }
+                catch (RequestFailedException ex) when (ex.Status == 412)
+                {
+                    // Another write landed, so going round again always follows somebody's progress.
+                    continue;
+                }
+
+                if (changeWriter is not null)
+                    await changeWriter.WriteUpsertAsync(logicalTable, pk, rk, ct);
+                return true;
+            }
+        }
+    }
+
     public async Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default)
     {
         var orgPk = partitioner.PK(OrganizationMembershipEntity.OrgPartition(organizationId));

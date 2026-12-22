@@ -21,8 +21,9 @@ namespace Authagonal.Tests;
 
 /// <summary>
 /// An organisation's SCIM settings, the one-organisation-per-tenant rule and the organisation-scoped token
-/// flag, the membership's SCIM link and group roles and an app's ReceiveGroups on the stores: the same scenarios on Azure Table Storage (Azurite), SQL (SQLite and PostgreSQL)
-/// and DynamoDB (DynamoDB Local).
+/// flag, the membership's SCIM link and group roles, a group's conditional write and an app's ReceiveGroups on
+/// the stores: the same scenarios on Azure Table Storage (Azurite), SQL (SQLite and PostgreSQL) and DynamoDB
+/// (DynamoDB Local).
 /// </summary>
 internal static class ScimStoreScenarios
 {
@@ -178,6 +179,127 @@ internal static class ScimStoreScenarios
         }
     }
 
+    /// <summary>Writing the roles somebody's groups give them touches nothing else of the membership.</summary>
+    public static async Task GroupRolesAlone(IOrganizationMembershipStore store)
+    {
+        var member = Membership("u1");
+        member.Status = MembershipStatus.Suspended;
+        member.Scim = new() { ExternalId = "ext-1" };
+        await store.UpsertAsync(member);
+        var at = new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero);
+
+        foreach (var roles in new string[][] { ["Lead", "Reviewer"], [] })
+        {
+            Assert.True(await store.SetGroupRolesAsync("o1", "u1", roles, at));
+            foreach (var read in new[] { (await store.GetAsync("o1", "u1"))!, (await store.ListByUserAsync("u1")).Single() })
+            {
+                Assert.Equal(roles, read.GroupRoles);
+                Assert.Equal(at, read.UpdatedAt);
+                Assert.Equal(["Member"], read.Roles);
+                Assert.Equal(MembershipStatus.Suspended, read.Status);
+                Assert.Equal("ext-1", read.Scim!.ExternalId);
+            }
+        }
+
+        // Somebody who has left is not brought back by it.
+        await store.DeleteAsync("o1", "u1");
+        Assert.False(await store.SetGroupRolesAsync("o1", "u1", ["Reviewer"], at));
+        Assert.Null(await store.GetAsync("o1", "u1"));
+        Assert.Empty(await store.ListByUserAsync("u1"));
+    }
+
+    /// <summary>Neither writer reads what the other then loses.</summary>
+    public static async Task GroupRolesBesideAnotherWriter(IOrganizationMembershipStore store)
+    {
+        for (var round = 0; round < 5; round++)
+        {
+            var id = $"race-{round}";
+            await store.UpsertAsync(Membership(id));
+            var suspended = Membership(id);
+            suspended.Status = MembershipStatus.Suspended;
+
+            await Task.WhenAll(
+                Task.Run(() => store.UpsertAsync(suspended)),
+                Task.Run(() => store.SetGroupRolesAsync("o1", id, ["Reviewer"], DateTimeOffset.UtcNow)));
+
+            Assert.Equal(MembershipStatus.Suspended, (await store.GetAsync("o1", id))!.Status);
+        }
+    }
+
+    private static ScimGroup Group(string id, string? externalId, params string[] members) => new()
+    {
+        Id = id,
+        DisplayName = "Reviewers",
+        ExternalId = externalId,
+        OrganizationId = "organization:o1",
+        MemberUserIds = [.. members],
+        CreatedAt = DateTimeOffset.UtcNow,
+    };
+
+    public static async Task GroupConditionalWrite(IScimGroupStore store)
+    {
+        await store.CreateAsync(Group("g1", "ext-1", "u1"));
+        var first = (await store.GetAsync("g1"))!;
+        var second = (await store.GetAsync("g1"))!;
+        // A page of a list is read to be written too.
+        var listed = (await store.ListAsync("organization:o1", 1, 10)).Groups.Single();
+        var found = (await store.FindByExternalIdAsync("organization:o1", "ext-1"))!;
+        var held = (await store.GetGroupsByUserIdAsync("u1")).Single();
+
+        first.MemberUserIds.Add("u2");
+        first.ExternalId = "ext-2";
+        Assert.True(await store.TryUpdateAsync(first));
+        Assert.Null(await store.FindByExternalIdAsync("organization:o1", "ext-1"));
+        Assert.Equal(["u1", "u2"], (await store.FindByExternalIdAsync("organization:o1", "ext-2"))!.MemberUserIds);
+
+        // Whoever read before that writes nothing.
+        foreach (var stale in new[] { second, listed, found, held })
+        {
+            stale.DisplayName = "Stale";
+            Assert.False(await store.TryUpdateAsync(stale));
+        }
+        Assert.Equal("Reviewers", (await store.GetAsync("g1"))!.DisplayName);
+        Assert.Null(await store.FindByExternalIdAsync("organization:o1", "ext-1"));
+
+        // Whoever wrote may write again.
+        first.MemberUserIds.Remove("u1");
+        Assert.True(await store.TryUpdateAsync(first));
+        Assert.Equal(["u2"], (await store.GetAsync("g1"))!.MemberUserIds);
+
+        // The write that asks nothing still outdates an earlier read.
+        var before = (await store.GetAsync("g1"))!;
+        await store.UpdateAsync(Group("g1", "ext-2", "u3"));
+        Assert.False(await store.TryUpdateAsync(before));
+        Assert.Equal(["u3"], (await store.GetAsync("g1"))!.MemberUserIds);
+
+        // A deleted group is not brought back.
+        var last = (await store.GetAsync("g1"))!;
+        await store.DeleteAsync("g1");
+        Assert.False(await store.TryUpdateAsync(last));
+        Assert.Null(await store.GetAsync("g1"));
+        Assert.Null(await store.FindByExternalIdAsync("organization:o1", "ext-2"));
+    }
+
+    /// <summary>A directory sends the members of a large group in batches, several at once.</summary>
+    public static async Task RacingGroupWritesLoseNobody(IScimGroupStore store)
+    {
+        await store.CreateAsync(Group("g1", null));
+        var ids = Enumerable.Range(0, 8).Select(n => $"u{n}").ToArray();
+
+        await Task.WhenAll(ids.Select(id => Task.Run(async () =>
+        {
+            ScimGroup group;
+            do
+            {
+                group = (await store.GetAsync("g1"))!;
+                group.MemberUserIds.Add(id);
+            }
+            while (!await store.TryUpdateAsync(group));
+        })));
+
+        Assert.Equal(ids, (await store.GetAsync("g1"))!.MemberUserIds.Order(StringComparer.Ordinal));
+    }
+
     public static async Task AppReceiveGroups(IProvisioningAppStore store)
     {
         var app = new ProvisioningAppConfig { AppId = "a1", Name = "Seats", CallbackUrl = "https://seats.test", ReceiveGroups = true };
@@ -258,6 +380,24 @@ public sealed class OrganizationScimAzureStoreTests(AzuriteFixture azurite)
     }
 
     [Fact]
+    public async Task GroupRoles_AreWrittenAlone()
+    {
+        var p = Prefix();
+        var store = new TableOrganizationMembershipStore(await T($"{p}Members"), await T($"{p}UserOrgs"), EnvPartitioner.Live);
+        await ScimStoreScenarios.GroupRolesAlone(store);
+        await ScimStoreScenarios.GroupRolesBesideAnotherWriter(store);
+    }
+
+    [Fact]
+    public async Task Groups_AreWrittenOnlyAsTheyWereRead()
+    {
+        var p = Prefix();
+        var store = new TableScimGroupStore(await T($"{p}Groups"), await T($"{p}GroupIds"), EnvPartitioner.Live);
+        await ScimStoreScenarios.GroupConditionalWrite(store);
+        await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
+    }
+
+    [Fact]
     public async Task ReceiveGroups_RoundTrips() => await ScimStoreScenarios.AppReceiveGroups(
         new TableProvisioningAppStore(await T($"{Prefix()}Apps"), EnvPartitioner.Live));
 }
@@ -310,6 +450,25 @@ public abstract class OrganizationScimSqlStoreTestsBase
         await using var s = CreateSource();
         await ScimStoreScenarios.MembershipLinkAndGroupRoles(new SqlOrganizationMembershipStore(
             await T(s, "OrganizationMembers"), await T(s, "UserMemberships"), EnvPartitioner.Live));
+    }
+
+    [Fact]
+    public async Task GroupRoles_AreWrittenAlone()
+    {
+        await using var s = CreateSource();
+        var store = new SqlOrganizationMembershipStore(
+            await T(s, "OrganizationMembers"), await T(s, "UserMemberships"), EnvPartitioner.Live);
+        await ScimStoreScenarios.GroupRolesAlone(store);
+        await ScimStoreScenarios.GroupRolesBesideAnotherWriter(store);
+    }
+
+    [Fact]
+    public async Task Groups_AreWrittenOnlyAsTheyWereRead()
+    {
+        await using var s = CreateSource();
+        var store = new SqlScimGroupStore(await T(s, "ScimGroups"), await T(s, "ScimGroupExternalIds"), EnvPartitioner.Live);
+        await ScimStoreScenarios.GroupConditionalWrite(store);
+        await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
     }
 
     [Fact]
@@ -384,6 +543,47 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
         var p = Prefix();
         await ScimStoreScenarios.MembershipLinkAndGroupRoles(
             new DynamoOrganizationMembershipStore(await T($"{p}Members"), await T($"{p}UserOrgs"), EnvPartitioner.Live));
+    }
+
+    [Fact]
+    public async Task GroupRoles_AreWrittenAlone()
+    {
+        var p = Prefix();
+        var store = new DynamoOrganizationMembershipStore(await T($"{p}Members"), await T($"{p}UserOrgs"), EnvPartitioner.Live);
+        await ScimStoreScenarios.GroupRolesAlone(store);
+        await ScimStoreScenarios.GroupRolesBesideAnotherWriter(store);
+    }
+
+    [Fact]
+    public async Task Groups_AreWrittenOnlyAsTheyWereRead()
+    {
+        var p = Prefix();
+        var store = new DynamoScimGroupStore(await T($"{p}Groups"), await T($"{p}GroupIds"), EnvPartitioner.Live);
+        await ScimStoreScenarios.GroupConditionalWrite(store);
+        await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
+    }
+
+    /// <summary>A row the released version wrote carries no version, and its first conditional write gives it one.</summary>
+    [Fact]
+    public async Task AGroupFromBeforeTheVersion_IsWrittenOnlyAsItWasRead()
+    {
+        var p = Prefix();
+        var table = await T($"{p}Groups");
+        var store = new DynamoScimGroupStore(table, await T($"{p}GroupIds"), EnvPartitioner.Live);
+        await store.CreateAsync(new ScimGroup
+        {
+            Id = "g1", DisplayName = "Reviewers", OrganizationId = "client", MemberUserIds = ["u1"], CreatedAt = DateTimeOffset.UtcNow,
+        });
+        Assert.False((await table.GetAsync(EnvPartitioner.Live.PK("g1"), "group"))!.ContainsKey("_v"));
+
+        var first = (await store.GetAsync("g1"))!;
+        var second = (await store.GetAsync("g1"))!;
+        first.MemberUserIds.Add("u2");
+        second.MemberUserIds.Add("u3");
+
+        Assert.True(await store.TryUpdateAsync(first));
+        Assert.False(await store.TryUpdateAsync(second));
+        Assert.Equal(["u1", "u2"], (await store.GetAsync("g1"))!.MemberUserIds);
     }
 
     [Fact]

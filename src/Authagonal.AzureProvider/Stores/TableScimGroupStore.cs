@@ -116,46 +116,74 @@ public sealed class TableScimGroupStore(
     public async Task UpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
         // Fetch existing to check if externalId changed
-        try
-        {
-            var existing = await scimGroupsTable.GetEntityAsync<ScimGroupEntity>(
-                partitioner.PK(group.Id), ScimGroupEntity.GroupRowKey, cancellationToken: ct);
-
-            var oldExternalId = existing.Value.ExternalId;
-            var oldOrgId = existing.Value.OrganizationId;
-
-            var entity = ScimGroupEntity.FromModel(group);
-            entity.PartitionKey = partitioner.PK(entity.PartitionKey);
-            await scimGroupsTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
-
-            // Update external ID index if changed
-            if (!string.IsNullOrEmpty(oldExternalId) && !string.IsNullOrEmpty(oldOrgId))
-            {
-                if (!string.Equals(oldExternalId, group.ExternalId, StringComparison.Ordinal) ||
-                    !string.Equals(oldOrgId, group.OrganizationId, StringComparison.Ordinal))
-                {
-                    var oldIndexPk = partitioner.PK($"{oldOrgId}|{oldExternalId}");
-                    if (tombstoneWriter is not null)
-                        await tombstoneWriter.WriteAsync("ScimGroupExternalIds", oldIndexPk, ScimGroupEntity.GroupLookupRowKey, ct);
-                    try
-                    {
-                        await scimGroupExternalIdsTable.DeleteEntityAsync(
-                            oldIndexPk, ScimGroupEntity.GroupLookupRowKey, cancellationToken: ct);
-                    }
-                    catch (RequestFailedException ex) when (ex.Status == 404) { }
-                }
-            }
-
-            if (!string.IsNullOrEmpty(group.ExternalId) && !string.IsNullOrEmpty(group.OrganizationId))
-            {
-                var indexEntity = ScimGroupEntity.CreateExternalIdIndex(group.OrganizationId, group.ExternalId, group.Id);
-                indexEntity.PartitionKey = partitioner.PK(indexEntity.PartitionKey);
-                await scimGroupExternalIdsTable.UpsertEntityAsync(indexEntity, TableUpdateMode.Replace, ct);
-            }
-        }
-        catch (RequestFailedException ex) when (ex.Status == 404)
+        if (await FindEntityAsync(group.Id, ct) is not { } existing)
         {
             await CreateAsync(group, ct);
+            return;
+        }
+
+        await scimGroupsTable.UpsertEntityAsync(ToEntity(group), TableUpdateMode.Replace, ct);
+        await ReindexAsync(existing, group, ct);
+    }
+
+    public async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        if (await FindEntityAsync(group.Id, ct) is not { } existing || existing.ETag.ToString() != group.ConcurrencyToken)
+            return false;
+
+        try
+        {
+            var response = await scimGroupsTable.UpdateEntityAsync(ToEntity(group), existing.ETag, TableUpdateMode.Replace, ct);
+            group.ConcurrencyToken = response.Headers.ETag?.ToString();
+        }
+        catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+        {
+            return false;
+        }
+
+        await ReindexAsync(existing, group, ct);
+        return true;
+    }
+
+    private async Task<ScimGroupEntity?> FindEntityAsync(string groupId, CancellationToken ct)
+    {
+        var found = await scimGroupsTable.GetEntityIfExistsAsync<ScimGroupEntity>(
+            partitioner.PK(groupId), ScimGroupEntity.GroupRowKey, cancellationToken: ct);
+        return found.HasValue ? found.Value : null;
+    }
+
+    private ScimGroupEntity ToEntity(ScimGroup group)
+    {
+        var entity = ScimGroupEntity.FromModel(group);
+        entity.PartitionKey = partitioner.PK(entity.PartitionKey);
+        return entity;
+    }
+
+    private async Task ReindexAsync(ScimGroupEntity old, ScimGroup group, CancellationToken ct)
+    {
+        // Update external ID index if changed
+        if (!string.IsNullOrEmpty(old.ExternalId) && !string.IsNullOrEmpty(old.OrganizationId))
+        {
+            if (!string.Equals(old.ExternalId, group.ExternalId, StringComparison.Ordinal) ||
+                !string.Equals(old.OrganizationId, group.OrganizationId, StringComparison.Ordinal))
+            {
+                var oldIndexPk = partitioner.PK($"{old.OrganizationId}|{old.ExternalId}");
+                if (tombstoneWriter is not null)
+                    await tombstoneWriter.WriteAsync("ScimGroupExternalIds", oldIndexPk, ScimGroupEntity.GroupLookupRowKey, ct);
+                try
+                {
+                    await scimGroupExternalIdsTable.DeleteEntityAsync(
+                        oldIndexPk, ScimGroupEntity.GroupLookupRowKey, cancellationToken: ct);
+                }
+                catch (RequestFailedException ex) when (ex.Status == 404) { }
+            }
+        }
+
+        if (!string.IsNullOrEmpty(group.ExternalId) && !string.IsNullOrEmpty(group.OrganizationId))
+        {
+            var indexEntity = ScimGroupEntity.CreateExternalIdIndex(group.OrganizationId, group.ExternalId, group.Id);
+            indexEntity.PartitionKey = partitioner.PK(indexEntity.PartitionKey);
+            await scimGroupExternalIdsTable.UpsertEntityAsync(indexEntity, TableUpdateMode.Replace, ct);
         }
     }
 
