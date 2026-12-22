@@ -114,7 +114,11 @@ internal sealed class OrganizationScimGroupWriter(
         {
             try
             {
-                return new OrganizationGroupChange(await FindAsync(organization, id, judgeCt), null);
+                var group = await FindAsync(organization, id, judgeCt, deleting: true);
+                // A deletion an earlier request did not finish is told as it was then.
+                if (group.Unconfirmed is { Deleted: true } pending)
+                    group.ExternalId = pending.ExternalId;
+                return new OrganizationGroupChange(group, null);
             }
             catch (ScimRefusal)
             {
@@ -124,8 +128,9 @@ internal sealed class OrganizationScimGroupWriter(
             }
         }, ct);
 
-    private async Task<ScimGroup> FindAsync(Organization organization, string id, CancellationToken ct) =>
+    private async Task<ScimGroup> FindAsync(Organization organization, string id, CancellationToken ct, bool deleting = false) =>
         await groups.GetAsync(id, ct) is { } group && group.OrganizationId == ScimClaims.OwnerKeyOf(organization.Id)
+            && (deleting || !group.IsBeingDeleted)
             ? group
             : throw new ScimRefusal(404, "invalidValue", $"Group '{id}' not found");
 
@@ -218,6 +223,13 @@ internal sealed class OrganizationScimGroupWriter(
     /// <returns>Whether there was anything to withdraw.</returns>
     private async Task<bool> WithdrawAsync(Organization organization, OrganizationGroupChange change, IReadOnlySet<string>? refused)
     {
+        if (change is { After: null, Before: { IsBeingDeleted: true } deleted })
+        {
+            await UndeleteAsync(deleted);
+            await RefreshRolesAsync(organization);
+            return true;
+        }
+
         if (change is not { Resumed: { } resumed, Before: { } before, After: { } after })
             return false;
 
@@ -262,6 +274,31 @@ internal sealed class OrganizationScimGroupWriter(
         return true;
     }
 
+    // The deletion an earlier request wrote has been refused, so the group is as it was before it.
+    private async Task UndeleteAsync(ScimGroup view)
+    {
+        try
+        {
+            for (var attempt = 1; attempt <= MaxWrites; attempt++)
+            {
+                if (await groups.GetAsync(view.Id, CancellationToken.None) is not { IsBeingDeleted: true } row)
+                    return;
+                var before = OrganizationGroupChange.Copy(view);
+                before.Unconfirmed = null;
+                await RestoreAsync(row, before);
+                row.UpdatedAt = DateTimeOffset.UtcNow;
+                if (await groups.TryUpdateAsync(row, CancellationToken.None))
+                    return;
+            }
+            throw new InvalidOperationException($"Group {view.Id} kept changing while its refused deletion was being withdrawn.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not withdraw the refused deletion of SCIM group {GroupId}", view.Id);
+            throw ScimRefusal.Unavailable();
+        }
+    }
+
     private async Task<List<string>> MembersStillAsync(Organization organization, IReadOnlyList<string> userIds)
     {
         var gone = Ids(await StrangersAsync(organization, userIds, CancellationToken.None));
@@ -298,13 +335,19 @@ internal sealed class OrganizationScimGroupWriter(
                     await RefuseTakenAsync(after, CancellationToken.None);
 
                 written = change;
-                if (change.After is { } marked)
+                // A group being deleted is kept until the apps have confirmed, where there are any to.
+                var row = change.After ?? (transaction.Asked.Count == 0 ? null : BeingDeleted(change.Before!));
+                if (row is not null)
                 {
-                    marked.Unconfirmed = transaction.Asked.Count == 0 ? null : change.Unconfirmed();
-                    if (marked.Unconfirmed is { } mark)
+                    row.Unconfirmed = transaction.Asked.Count == 0 ? null : change.Unconfirmed();
+                    if (row.Unconfirmed is { } mark)
+                    {
                         mark.Owner = transaction.Id;
+                        if (change.After is null)
+                            (mark.Deleted, mark.ExternalId) = (true, change.Before!.ExternalId);
+                    }
                 }
-                if (await TryWriteAsync(change) || await LandedAsync(change))
+                if (await TryWriteAsync(change, row) || await LandedAsync(row))
                 {
                     await transaction.ConfirmAsync(change);
                     if (transaction.Asked.Count > 0)
@@ -340,8 +383,17 @@ internal sealed class OrganizationScimGroupWriter(
         }
     }
 
+    private static ScimGroup BeingDeleted(ScimGroup before)
+    {
+        var row = OrganizationGroupChange.Copy(before);
+        row.ExternalId = null;
+        return row;
+    }
+
     /// <summary>One write of the group, or false when it is no longer the one the change was decided on.</summary>
-    private async Task<bool> TryWriteAsync(OrganizationGroupChange change)
+    /// <param name="change">The change.</param>
+    /// <param name="row">What it writes, or null when it removes the row.</param>
+    private async Task<bool> TryWriteAsync(OrganizationGroupChange change, ScimGroup? row)
     {
         if (change.Before is not { } before)
         {
@@ -349,10 +401,10 @@ internal sealed class OrganizationScimGroupWriter(
             return true;
         }
 
-        if (change.After is { } after)
+        if (row is not null)
         {
-            after.UpdatedAt = DateTimeOffset.UtcNow;
-            return await groups.TryUpdateAsync(after, CancellationToken.None);
+            row.UpdatedAt = DateTimeOffset.UtcNow;
+            return await groups.TryUpdateAsync(row, CancellationToken.None);
         }
 
         // No store deletes a row only as it was read, so it is looked at once more.
@@ -364,19 +416,24 @@ internal sealed class OrganizationScimGroupWriter(
 
     // A write refused as stale may have been this one: cancelling it would leave the group changed and the apps
     // told that nothing came of it, and no request sent again would tell them otherwise.
-    private async Task<bool> LandedAsync(OrganizationGroupChange change) =>
-        change is { Before: not null, After: { } after }
-        && await groups.GetAsync(after.Id, CancellationToken.None) is { } now && now.IsSameWriteAs(after);
+    private async Task<bool> LandedAsync(ScimGroup? row) =>
+        row is { UpdatedAt: not null }
+        && await groups.GetAsync(row.Id, CancellationToken.None) is { } now && now.IsSameWriteAs(row);
 
     // Takes what the apps have now had confirmed off the group's mark. A failure leaves it there, which only has
     // the apps told once more: it is no reason to take back what they were told.
     private async Task SettleAsync(OrganizationGroupChange confirmed)
     {
-        if (confirmed.After is not { } after)
-            return;
-
         try
         {
+            if (confirmed.After is not { } after)
+            {
+                // Every app has heard of the deletion, so the row has nothing left to be kept for.
+                if (await groups.GetAsync(confirmed.Group.Id, CancellationToken.None) is { IsBeingDeleted: true })
+                    await groups.DeleteAsync(confirmed.Group.Id, CancellationToken.None);
+                return;
+            }
+
             for (var attempt = 1; attempt <= MaxWrites; attempt++)
             {
                 if (await groups.GetAsync(after.Id, CancellationToken.None) is not { Unconfirmed: { } pending } group)
@@ -395,7 +452,7 @@ internal sealed class OrganizationScimGroupWriter(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Could not record that SCIM group {GroupId} was confirmed", after.Id);
+            logger.LogWarning(ex, "Could not record that SCIM group {GroupId} was confirmed", confirmed.Group.Id);
         }
     }
 
@@ -427,14 +484,25 @@ internal sealed class OrganizationScimGroupWriter(
             {
                 if (await groups.GetAsync(id, CancellationToken.None) is not { } group)
                 {
-                    // Deleted: by this change, or by another request since, and then it stays so.
-                    if (change.After is null)
+                    // Deleted: by this change, or by another request since, and then it stays so. One whose apps
+                    // were asked keeps its row, so another request has finished it.
+                    if (change.After is null && owner is null)
                         await groups.CreateAsync(before, CancellationToken.None);
                     return;
                 }
 
-                if (owner is not null && change.After is not null && group.Unconfirmed?.Owner != owner)
+                if (owner is not null && group.Unconfirmed?.Owner != owner)
                     return;
+
+                if (change.After is null && owner is not null)
+                {
+                    if (before.IsBeingDeleted)
+                        // Deleted before this request came: it goes back to the one that did it.
+                        group.Unconfirmed!.Owner = before.Unconfirmed!.Owner;
+                    else
+                        await RestoreAsync(group, before);
+                    group.UpdatedAt = DateTimeOffset.UtcNow;
+                }
 
                 // A deletion that failed can have left the group and taken its external id, which a write restores.
                 if (change.After is { } after)
@@ -460,6 +528,18 @@ internal sealed class OrganizationScimGroupWriter(
         {
             logger.LogError(ex, "Could not put back SCIM group {GroupId} after a failed change", id);
         }
+    }
+
+    // A group being deleted is made a group again, with the external id and the mark it had. Who left the
+    // organisation meanwhile has left it too.
+    private async Task RestoreAsync(ScimGroup row, ScimGroup before)
+    {
+        row.ExternalId = before.ExternalId;
+        row.Unconfirmed = OrganizationGroupChange.Copy(before).Unconfirmed;
+        // Another group may have been made under the external id meanwhile, and keeps it.
+        if (row.ExternalId is { } externalId
+            && await groups.FindByExternalIdAsync(row.OrganizationId!, externalId, CancellationToken.None) is { } other && other.Id != row.Id)
+            row.ExternalId = null;
     }
 
     // Puts the mark back to what it was before the change for those the change touched. True when that altered it.

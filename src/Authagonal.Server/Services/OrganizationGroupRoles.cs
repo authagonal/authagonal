@@ -69,7 +69,7 @@ public sealed class OrganizationGroupRoles(
                 var given = Given(
                     map.Count == 0
                         ? []
-                        : (await groups.GetGroupsByUserIdAsync(userId, ct)).Where(group => group.OrganizationId == ownerKey),
+                        : (await groups.GetGroupsByUserIdAsync(userId, ct)).Where(group => group.OrganizationId == ownerKey && !group.IsBeingDeleted),
                     map);
                 held = given.TryGetValue(userId, out var some) ? [.. some] : [];
                 return given;
@@ -90,7 +90,7 @@ public sealed class OrganizationGroupRoles(
                 async map => Given(
                     map.Count == 0
                         ? []
-                        : (await groups.ListAsync(ScimClaims.OwnerKeyOf(organizationId), 1, int.MaxValue, ct)).Groups,
+                        : (await groups.ListAsync(ScimClaims.OwnerKeyOf(organizationId), 1, int.MaxValue, ct)).Groups.Where(group => !group.IsBeingDeleted),
                     map),
                 () => memberships.ListByOrganizationAsync(organizationId, ct),
                 ct);

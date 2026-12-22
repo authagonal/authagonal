@@ -954,6 +954,71 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Null((await StoredAsync(id))!.Unconfirmed);
     }
 
+    [Fact]
+    public async Task ADeleteRepeatedWhileTheFirstConfirmFails_LeavesTheGroupGone()
+    {
+        App();
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        var first = true;
+        _apps.OnAsync("seats", "groups/confirm", async () =>
+        {
+            if (!first)
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            first = false;
+            await AnswerAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NoContent);
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        });
+
+        await RefusedAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.ServiceUnavailable, null);
+
+        Assert.Null(await StoredAsync(id));
+        Assert.Empty(await GivenAsync("ada"));
+    }
+
+    [Fact]
+    public async Task ADeletionTheAppsNeverHeardOf_IsToldToThem_WhenItIsSentAgain()
+    {
+        App();
+        var acme = await DirectoryAsync(groupRoles: Gives(("Reviewers", "Reviewer")));
+        Members("ada");
+        var id = (await AnswerAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Created)).GetProperty("id").GetString()!;
+        await KeepUnconfirmedAsync(() => acme.DeleteAsync($"{Groups}/{id}"));
+
+        // To the directory it is gone, and gives nothing.
+        await AnswerAsync(acme.GetAsync($"{Groups}/{id}"), HttpStatusCode.NotFound);
+        await AnswerAsync(PatchAsync(acme, id, Add("ada")), HttpStatusCode.NotFound);
+        Assert.Equal(0, (await AnswerAsync(acme.GetAsync(Groups))).GetProperty("totalResults").GetInt32());
+        Assert.Equal(0, (await AnswerAsync(acme.GetAsync($"{Groups}?filter=displayName eq \"Reviewers\""))).GetProperty("totalResults").GetInt32());
+
+        await AnswerAsync(acme.DeleteAsync($"{Groups}/{id}"), HttpStatusCode.NoContent);
+
+        Assert.Equal(["groups/try", "groups/confirm"], _apps.Calls.Select(call => call.Phase));
+        Assert.All(_apps.Calls, call => Assert.Equal(("delete", "ext-1"),
+            (call.Body.GetProperty("change").GetString(), call.Body.GetProperty("group").GetProperty("externalId").GetString())));
+        Assert.All(_apps.Calls, call => Assert.Equal(["ada"], Ids(call.Body, "removeMembers")));
+        Assert.Null(await StoredAsync(id));
+        Assert.Empty(await GivenAsync("ada"));
+    }
+
+    [Fact]
+    public async Task AKeptDeletionTheAppsThenRefuse_BringsTheGroupBack()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada");
+        var id = (await AnswerAsync(acme.PostAsJsonAsync(Groups, Body("Reviewers", "ext-1", "ada")), HttpStatusCode.Created)).GetProperty("id").GetString()!;
+        await KeepUnconfirmedAsync(() => acme.DeleteAsync($"{Groups}/{id}"));
+        _apps.On("seats", "groups/try", () => FakeApps.Json("""{"approved":false,"reason":"Keep it"}"""));
+
+        Assert.Contains("Keep it", await RefusedAsync(acme.DeleteAsync($"{Groups}/{id}")));
+
+        await AnswerAsync(acme.GetAsync($"{Groups}/{id}"));
+        Assert.Equal(("ext-1", null), ((await StoredAsync(id))!.ExternalId, (await StoredAsync(id))!.Unconfirmed));
+        Assert.Equal(["ada"], await InAsync(id));
+    }
+
     // ----- doubles -----
 
     private sealed class Registered(List<ProvisioningApp> apps) : IProvisioningAppProvider

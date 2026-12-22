@@ -26,6 +26,7 @@ internal static class OrganizationGroups
         IReadOnlyList<ScimGroup> groups, string userId, string? organizationId,
         IOrganizationMembershipStore? memberships, CancellationToken ct)
     {
+        groups = [.. groups.Where(group => !group.IsBeingDeleted)];
         if (!groups.Any(group => ScimClaims.IsOrganizationKey(group.OrganizationId)))
             return groups;
 

@@ -205,6 +205,13 @@ public static class ScimGroupEndpoints
         if (filterExpression is null)
         {
             var (page, total) = await groupStore.ListAsync(clientId, start, pageSize, ct);
+            // A group being deleted is not there to see. Only an organisation's can be, and one in an organisation's
+            // whole list moves every page after it, so then the pages are cut from the list without it.
+            if (ScimClaims.IsOrganizationKey(clientId))
+            {
+                var there = (await groupStore.ListAsync(clientId, 1, int.MaxValue, ct)).Groups.Where(g => !g.IsBeingDeleted).ToList();
+                (page, total) = (there.Skip(start - 1).Take(pageSize).ToList(), there.Count);
+            }
             var pageResources = page.Select(g => ScimGroupResource.FromGroup(g, baseUrl)).ToList();
             var nextStart = start + pageResources.Count;
             return ScimResults.Success(new ScimListResponse<object>
@@ -246,7 +253,7 @@ public static class ScimGroupEndpoints
             foreach (var group in groups)
             {
                 var resource = ScimGroupResource.FromGroup(group, baseUrl);
-                if (!ScimFilterEvaluator.Matches(filterExpression, resource))
+                if (group.IsBeingDeleted || !ScimFilterEvaluator.Matches(filterExpression, resource))
                     continue;
                 matched++;
                 if (matched > skip && matches.Count < pageSize)
@@ -299,7 +306,7 @@ public static class ScimGroupEndpoints
             return ScimResults.Error(429, "tooMany", "Too many SCIM requests. Please try again later.");
 
         var group = await groupStore.GetAsync(id, ct);
-        if (group is null || !OwnedByCaller(group, httpContext))
+        if (group is null || group.IsBeingDeleted || !OwnedByCaller(group, httpContext))
             return ScimResults.NotFound($"Group '{id}' not found");
 
         var baseUrl = GetBaseUrl(tenantContext);

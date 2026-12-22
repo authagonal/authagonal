@@ -19,6 +19,13 @@ public sealed class ScimGroup
     public ScimGroupUnconfirmed? Unconfirmed { get; set; }
 
     /// <summary>
+    /// Whether the organisation's directory has deleted the group and not every provisioning app has confirmed it
+    /// yet. The row is kept so that the deletion sent again finishes it, and is otherwise as good as gone.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsBeingDeleted => Unconfirmed is { Deleted: true };
+
+    /// <summary>
     /// The version of the stored row this instance was read at, in the store's own form. Set by the store on
     /// every read and by a successful <c>IScimGroupStore.TryUpdateAsync</c>, and null on an instance the caller
     /// built itself.
@@ -58,4 +65,12 @@ public sealed class ScimGroupUnconfirmed
     /// its change back: a later one has taken the whole up.
     /// </summary>
     public string? Owner { get; set; }
+
+    /// <summary>Whether the group is being deleted (<see cref="ScimGroup.IsBeingDeleted"/>).</summary>
+    public bool Deleted { get; set; }
+
+    /// <summary>
+    /// The external id of a group being deleted. It is off the group meanwhile, so that another may be made under it.
+    /// </summary>
+    public string? ExternalId { get; set; }
 }
