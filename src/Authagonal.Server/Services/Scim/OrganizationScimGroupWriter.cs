@@ -217,7 +217,11 @@ internal sealed class OrganizationScimGroupWriter(
 
                 written = change;
                 if (change.After is { } marked)
+                {
                     marked.Unconfirmed = transaction.Asked.Count == 0 ? null : change.Unconfirmed();
+                    if (marked.Unconfirmed is { } mark)
+                        mark.Owner = transaction.Id;
+                }
                 if (await TryWriteAsync(change) || await LandedAsync(change))
                 {
                     await transaction.ConfirmAsync(change);
@@ -240,7 +244,7 @@ internal sealed class OrganizationScimGroupWriter(
         catch (Exception ex)
         {
             if (written is not null)
-                await PutBackAsync(written);
+                await PutBackAsync(written, transaction.Asked.Count == 0 ? null : transaction.Id);
             await transaction.CancelAsync();
             if (written is null && ex is ScimRefusal)
                 throw;
@@ -317,7 +321,12 @@ internal sealed class OrganizationScimGroupWriter(
     /// Takes one change back, on the group as it is by then: what another request did to it since stays. Its own
     /// failure is logged, and the first one is what the request is answered with.
     /// </summary>
-    private async Task PutBackAsync(OrganizationGroupChange change)
+    /// <param name="change">The change as written.</param>
+    /// <param name="owner">
+    /// The transaction it was written under, when apps were asked. The change is taken back only while the group's
+    /// mark is still that one's: otherwise it was never written, or a later request has taken it up.
+    /// </param>
+    private async Task PutBackAsync(OrganizationGroupChange change, string? owner)
     {
         var id = change.Group.Id;
         // Only what this request wrote: what it was telling the apps of for an earlier one stays, and stays marked.
@@ -327,7 +336,8 @@ internal sealed class OrganizationScimGroupWriter(
         {
             if (change.Before is not { } before)
             {
-                await groups.DeleteAsync(id, CancellationToken.None);
+                if (owner is null || await groups.GetAsync(id, CancellationToken.None) is { Unconfirmed.Owner: var holder } && holder == owner)
+                    await groups.DeleteAsync(id, CancellationToken.None);
                 return;
             }
 
@@ -340,6 +350,9 @@ internal sealed class OrganizationScimGroupWriter(
                         await groups.CreateAsync(before, CancellationToken.None);
                     return;
                 }
+
+                if (owner is not null && change.After is not null && group.Unconfirmed?.Owner != owner)
+                    return;
 
                 // A deletion that failed can have left the group and taken its external id, which a write restores.
                 if (change.After is { } after)
@@ -375,6 +388,9 @@ internal sealed class OrganizationScimGroupWriter(
 
         var earlier = before.Unconfirmed;
         var altered = pending.AddedUserIds.RemoveAll(touched.Contains) + pending.RemovedUserIds.RemoveAll(touched.Contains) > 0;
+        // What was taken up from an earlier request is that one's again.
+        if (pending.Owner != earlier?.Owner)
+            (pending.Owner, altered) = (earlier?.Owner, true);
         pending.AddedUserIds.AddRange((earlier?.AddedUserIds ?? []).Where(touched.Contains));
         pending.RemovedUserIds.AddRange((earlier?.RemovedUserIds ?? []).Where(touched.Contains));
         if (OrganizationGroupChange.SameNames(group, before) && pending.Renamed != (earlier?.Renamed ?? false))

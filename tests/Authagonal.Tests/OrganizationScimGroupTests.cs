@@ -745,7 +745,7 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task WhatAnotherRequestDid_StaysWhenAChangeIsTakenBack()
+    public async Task WhatAnotherRequestConfirmed_StaysWhenAChangeIsTakenBack()
     {
         App();
         var acme = await DirectoryAsync();
@@ -763,9 +763,10 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
 
         await RefusedAsync(PatchAsync(acme, id, Rename("Leads"), Add("bob"), Remove("ada")), HttpStatusCode.ServiceUnavailable, null);
 
+        // The other request told the apps of the first one's change with its own, and was answered 200 for both.
         var group = (await StoredAsync(id))!;
-        Assert.Equal("Reviewers", group.DisplayName);
-        Assert.Equal(["ada", "cyd"], group.MemberUserIds.Order(StringComparer.Ordinal));
+        Assert.Equal("Leads", group.DisplayName);
+        Assert.Equal(["bob", "cyd"], group.MemberUserIds.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -847,6 +848,55 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
 
         Assert.Equal(["groups/try", "groups/confirm"], _apps.Calls.Select(call => call.Phase));
         Assert.All(_apps.Calls, call => Assert.Equal(["bob", "cyd"], Ids(call.Body, "addMembers").Order(StringComparer.Ordinal)));
+        Assert.Null((await StoredAsync(id))!.Unconfirmed);
+    }
+
+    [Fact]
+    public async Task WhenTheLaterRequestFailsToo_BothAreTakenBack()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        var first = true;
+        _apps.OnAsync("seats", "groups/confirm", async () =>
+        {
+            if (first)
+            {
+                first = false;
+                await RefusedAsync(PatchAsync(acme, id, Add("cyd")), HttpStatusCode.ServiceUnavailable, null);
+            }
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        });
+
+        await RefusedAsync(PatchAsync(acme, id, Add("bob")), HttpStatusCode.ServiceUnavailable, null);
+
+        Assert.Equal(["ada"], await InAsync(id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepeatThatSucceeds_IsNotUndone_WhenTheFirstConfirmFails(bool removal)
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob");
+        var id = await MakeAsync(acme, "Reviewers", removal ? ["ada", "bob"] : ["ada"]);
+        var change = removal ? Remove("bob") : Add("bob");
+        var first = true;
+        _apps.OnAsync("seats", "groups/confirm", async () =>
+        {
+            if (!first)
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            first = false;
+            await AnswerAsync(PatchAsync(acme, id, change));
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        });
+
+        await RefusedAsync(PatchAsync(acme, id, change), HttpStatusCode.ServiceUnavailable, null);
+
+        Assert.Equal(!removal, (await InAsync(id)).Contains("bob"));
         Assert.Null((await StoredAsync(id))!.Unconfirmed);
     }
 

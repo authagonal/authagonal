@@ -927,6 +927,7 @@ public sealed class InMemoryScimGroupStore : IScimGroupStore
             AddedUserIds = [.. pending.AddedUserIds],
             RemovedUserIds = [.. pending.RemovedUserIds],
             Renamed = pending.Renamed,
+            Owner = pending.Owner,
         },
     };
 

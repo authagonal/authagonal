@@ -111,6 +111,7 @@ internal sealed class OrganizationGroupChange
             AddedUserIds = [.. pending.AddedUserIds],
             RemovedUserIds = [.. pending.RemovedUserIds],
             Renamed = pending.Renamed,
+            Owner = pending.Owner,
         },
     };
 

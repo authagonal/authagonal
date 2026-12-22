@@ -123,6 +123,9 @@ internal sealed class OrganizationGroupCallbacks(
         // Who may still be refused: only somebody the apps were asked about, and each of them once.
         private readonly HashSet<string> _open = new([.. change.Added, .. change.Removed], StringComparer.Ordinal);
 
+        /// <summary>What the apps know the change by.</summary>
+        internal string Id => _id;
+
         /// <summary>The apps a cancel has to reach: every one that was asked and did not refuse.</summary>
         internal List<ProvisioningApp> Asked { get; } = [];
 

@@ -52,4 +52,10 @@ public sealed class ScimGroupUnconfirmed
 
     /// <summary>Whether the group was made, or its name or external id changed.</summary>
     public bool Renamed { get; set; }
+
+    /// <summary>
+    /// The transaction that last wrote the group with this mark, and so has all of it to tell. Only it may take
+    /// its change back: a later one has taken the whole up.
+    /// </summary>
+    public string? Owner { get; set; }
 }
