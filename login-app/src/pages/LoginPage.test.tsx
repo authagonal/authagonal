@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import i18n from '../i18n';
 import LoginPage from './LoginPage';
+import { BrandingContext, brandingDefaults } from '../branding';
 import { getSignInMethods, login, ssoCheck, passkeyLoginBegin, passkeyLoginComplete, ApiRequestError } from '../api';
 import type { SignInMethodOption } from '../types';
 
@@ -324,5 +325,43 @@ describe('LoginPage and the passkey autofill across lookups and the passkey butt
 
     fireEvent.click(screen.getByText('Sign in with a passkey'));
     await waitFor(() => expect(autofillRequests()).toBe(2));
+  });
+});
+
+describe('LoginPage\'s links keep the sign-in the page belongs to', () => {
+  const RETURN_URL = '/connect/authorize?client_id=reader&state=s';
+
+  /** The path and decoded parameters of the link a person would follow. */
+  function target(name: string) {
+    const url = new URL(screen.getByRole('link', { name }).getAttribute('href')!, 'http://localhost');
+    return { path: url.pathname, params: Object.fromEntries(url.searchParams) };
+  }
+
+  async function renderLinks(params: Record<string, string>) {
+    render(
+      <BrandingContext.Provider value={{ ...brandingDefaults, showRegistration: true, showForgotPassword: true }}>
+        <MemoryRouter initialEntries={[`/?${new URLSearchParams(params)}`]}>
+          <LoginPage />
+        </MemoryRouter>
+      </BrandingContext.Provider>,
+    );
+    await screen.findByText('Continue with Contoso Entra');
+    await checkEmail('ann@free.example');
+  }
+
+  it.each<[string, Record<string, string>]>([
+    ['neither parameter', {}],
+    ['a returnUrl', { returnUrl: RETURN_URL }],
+    ['a continue_client', { continue_client: 'reader' }],
+    ['both', { returnUrl: RETURN_URL, continue_client: 'reader' }],
+  ])('on the way to register and to a forgotten password, with %s', async (_case, carried) => {
+    await renderLinks(carried);
+    expect(target('Create one')).toEqual({ path: '/register', params: carried });
+    expect(target('Forgot password?')).toEqual({ path: '/forgot-password', params: carried });
+  });
+
+  it('gives the forgotten-password page no returnUrl it would not use itself, and still the client', async () => {
+    await renderLinks({ returnUrl: 'https://elsewhere.example/cb', continue_client: 'reader' });
+    expect(target('Forgot password?')).toEqual({ path: '/forgot-password', params: { continue_client: 'reader' } });
   });
 });

@@ -182,9 +182,12 @@ export default function DevicePage() {
     // navigation, so it has to carry the router's basename. A bare "/device" resolves outside
     // basename="/login", where no route matches and the user_code is dropped. useHref applies the
     // basename, so this stays correct if the app is ever mounted somewhere else.
-    const returnUrl = userCode
-      ? `${devicePath}?user_code=${encodeURIComponent(userCode)}`
-      : devicePath;
+    // The client the device's link named stays with it, so the sign-in page wears that client's branding.
+    const query: string[] = [];
+    if (userCode) query.push(`user_code=${encodeURIComponent(userCode)}`);
+    const clientId = searchParams.get('client_id');
+    if (clientId) query.push(`client_id=${encodeURIComponent(clientId)}`);
+    const returnUrl = query.length ? `${devicePath}?${query.join('&')}` : devicePath;
 
     return (
       <div className="text-center">

@@ -13,6 +13,7 @@ import { Alert } from '@/components/ui/alert';
 import { CardTitle, CardFooter } from '@/components/ui/card';
 import { resolveRedirect } from '@/lib/returnUrl';
 import { signInRefusalMessage } from '@/lib/signInRefusal';
+import { signInPath } from '@/lib/signInPath';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
@@ -21,6 +22,7 @@ export default function RegisterPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const returnUrl = searchParams.get('returnUrl') || '';
+  const continueClient = searchParams.get('continue_client') || '';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -61,6 +63,7 @@ export default function RegisterPage() {
       // skip the check-your-email notice — they can sign straight in.
       const params = new URLSearchParams();
       if (returnUrl) params.set('returnUrl', returnUrl);
+      if (continueClient) params.set('continue_client', continueClient);
       params.set('login_hint', email);
       if (!result.emailVerified) params.set('message', 'registration_success');
       navigate(`/?${params.toString()}`);
@@ -114,9 +117,7 @@ export default function RegisterPage() {
 
   // basename is /login, so the login page is app-relative "/" — NOT "/login", which resolves to
   // /login/login, matches no route, and falls through to the catch-all Navigate that DROPS returnUrl.
-  const loginLink = returnUrl
-    ? `/?returnUrl=${encodeURIComponent(returnUrl)}`
-    : '/';
+  const loginLink = signInPath('/', returnUrl, continueClient);
 
   return (
     <div>

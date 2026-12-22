@@ -81,3 +81,20 @@ describe('MFA challenge: the recovery-code field', () => {
     expect(input).toBeTruthy();
   });
 });
+
+describe('MFA challenge: the way back to sign in', () => {
+  it.each<[string, Record<string, string>]>([
+    ['neither parameter', {}],
+    ['a returnUrl', { returnUrl: '/connect/authorize?client_id=reader&state=s' }],
+    ['a continue_client', { continue_client: 'reader' }],
+    ['both', { returnUrl: '/connect/authorize?client_id=reader&state=s', continue_client: 'reader' }],
+  ])('keeps the sign-in it came from, with %s', (_case, carried) => {
+    render(
+      <MemoryRouter initialEntries={[`/mfa-challenge?${new URLSearchParams({ challengeId: 'abc', ...carried })}`]}>
+        <MfaChallengePage />
+      </MemoryRouter>,
+    );
+    const href = screen.getByRole('link', { name: 'backToSignIn' }).getAttribute('href')!;
+    expect(Object.fromEntries(new URL(href, 'http://localhost').searchParams)).toEqual(carried);
+  });
+});

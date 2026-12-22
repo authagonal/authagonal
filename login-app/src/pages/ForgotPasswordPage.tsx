@@ -9,11 +9,13 @@ import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/alert';
 import { CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { signInRefusalMessage } from '@/lib/signInRefusal';
+import { signInPath } from '@/lib/signInPath';
 
 export default function ForgotPasswordPage() {
   const { t, i18n } = useTranslation();
   const [searchParams] = useSearchParams();
   const returnUrl = searchParams.get('returnUrl') || '';
+  const continueClient = searchParams.get('continue_client') || '';
 
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
@@ -32,9 +34,7 @@ export default function ForgotPasswordPage() {
 
   // basename is /login, so the login page is app-relative "/" — NOT "/login", which resolves to
   // /login/login, matches no route, and falls through to the catch-all Navigate that DROPS returnUrl.
-  const loginLink = returnUrl
-    ? `/?returnUrl=${encodeURIComponent(returnUrl)}`
-    : '/';
+  const loginLink = signInPath('/', returnUrl, continueClient);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

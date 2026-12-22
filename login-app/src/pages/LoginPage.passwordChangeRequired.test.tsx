@@ -49,9 +49,9 @@ function Where() {
   return <div data-testid="where">{loc.pathname}{loc.search}</div>;
 }
 
-async function signIn() {
+async function signIn(search = '') {
   render(
-    <MemoryRouter initialEntries={['/']}>
+    <MemoryRouter initialEntries={[`/${search}`]}>
       <Routes>
         <Route path="/" element={<LoginPage />} />
         <Route path="/reset-password" element={<Where />} />
@@ -88,6 +88,18 @@ describe('a password_change_required answer', () => {
     expect(url.pathname).toBe('/reset-password');
     expect(url.searchParams.get('p')).toBe(TOKEN);
     expect(url.searchParams.get('reason')).toBe('password_change_required');
+  });
+
+  it('takes the sign-in the user was making to the reset page', async () => {
+    await answerWith('password_change_required', { resetToken: TOKEN });
+    const returnUrl = '/connect/authorize?client_id=reader&state=s';
+    await signIn(`?${new URLSearchParams({ returnUrl, continue_client: 'reader' })}`);
+
+    const where = await screen.findByTestId('where');
+    const url = new URL(where.textContent!, 'http://localhost');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      p: TOKEN, reason: 'password_change_required', returnUrl, continue_client: 'reader',
+    });
   });
 
   it('shows the reason in the reset page', async () => {

@@ -41,6 +41,7 @@ export default function MfaSetupPage() {
   const mfaSetupToken =
     (location.state as { setupToken?: string } | null)?.setupToken ?? readMfaSetupToken();
   const returnUrl = searchParams.get('returnUrl') || '';
+  const continueClient = searchParams.get('continue_client') || '';
   const backUrl = searchParams.get('backUrl') || '';
   const [enabled, setEnabled] = useState(false);
   const [methods, setMethods] = useState<MfaMethod[]>([]);
@@ -98,7 +99,7 @@ export default function MfaSetupPage() {
   // The enrolment stood and its setup token is spent, but a user flagged to change their password gets
   // no session: the answer carries a reset token, so go to the reset page instead.
   function goToPasswordReset(err: unknown): boolean {
-    const resetPath = passwordChangeResetPath(err);
+    const resetPath = passwordChangeResetPath(err, returnUrl, continueClient);
     if (!resetPath) return false;
     forgetMfaSetupToken();
     navigate(resetPath);

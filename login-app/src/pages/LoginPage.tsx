@@ -17,6 +17,7 @@ import { KeyRound, LogIn } from 'lucide-react';
 import { CardTitle, CardFooter } from '@/components/ui/card';
 import { resolveRedirect, isSameOriginPath } from '@/lib/returnUrl';
 import { passwordChangeResetPath } from '@/lib/passwordChange';
+import { signInPath } from '@/lib/signInPath';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
@@ -262,6 +263,7 @@ export default function LoginPage() {
         const params = new URLSearchParams({
           challengeId: result.challengeId,
           ...(returnUrl ? { returnUrl } : {}),
+          ...(continueClient ? { continue_client: continueClient } : {}),
           ...(result.methods ? { methods: result.methods.join(',') } : {}),
           ...(result.webAuthn ? { webAuthn: JSON.stringify(result.webAuthn) } : {}),
         });
@@ -279,9 +281,7 @@ export default function LoginPage() {
         // history state does not survive F5 and losing it would strand the user mid-enrolment. Same-origin
         // and tab-scoped, and MfaSetupPage clears it when enrolment completes.
         rememberMfaSetupToken(result.setupToken);
-        const params = new URLSearchParams(returnUrl ? { returnUrl } : {});
-        const query = params.toString();
-        navigate(`/mfa-setup${query ? `?${query}` : ''}`, {
+        navigate(signInPath('/mfa-setup', returnUrl, continueClient), {
           state: { setupToken: result.setupToken },
         });
         return;
@@ -303,7 +303,7 @@ export default function LoginPage() {
     } catch (err) {
       // A user flagged to change their password gets no session: the answer carries a reset token, and
       // the reset page says why they are there.
-      const resetPath = passwordChangeResetPath(err);
+      const resetPath = passwordChangeResetPath(err, returnUrl, continueClient);
       if (resetPath) {
         navigate(resetPath);
         return;
@@ -362,9 +362,8 @@ export default function LoginPage() {
     }
   }
 
-  const forgotPasswordLink = returnUrl && isSameOriginPath(returnUrl)
-    ? `/forgot-password?returnUrl=${encodeURIComponent(returnUrl)}`
-    : '/forgot-password';
+  const forgotPasswordLink = signInPath(
+    '/forgot-password', returnUrl && isSameOriginPath(returnUrl) ? returnUrl : '', continueClient);
 
   // A rule holds the checked address: only the methods it allows are offered (the lookup lists them, connections
   // first, then the passkey, then password). With no rule, or no answer, everything is offered as before.
@@ -425,7 +424,7 @@ export default function LoginPage() {
         </p>
         <Button
           className="mb-3"
-          onClick={() => navigate(`/mfa-setup?returnUrl=${encodeURIComponent(mfaPrompt.returnUrl || '/')}`)}
+          onClick={() => navigate(signInPath('/mfa-setup', mfaPrompt.returnUrl || '/', continueClient))}
         >
           {t('mfaPromptSetup')}
         </Button>
@@ -629,7 +628,7 @@ export default function LoginPage() {
         <CardFooter className="mt-4">
           <span className="text-sm text-gray-500 dark:text-gray-400">
             {t('noAccount')}{' '}
-            <Link to={returnUrl ? `/register?returnUrl=${encodeURIComponent(returnUrl)}` : '/register'} className="text-sm font-medium text-primary hover:underline no-underline">
+            <Link to={signInPath('/register', returnUrl, continueClient)} className="text-sm font-medium text-primary hover:underline no-underline">
               {t('createAccount')}
             </Link>
           </span>
