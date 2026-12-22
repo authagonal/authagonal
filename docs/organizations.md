@@ -503,20 +503,20 @@ Refusals the endpoints already made once the organization is chosen (no membersh
 
 ### Organization branding
 
-`Organization.BrandingJson` is merged field by field over the tenant's branding by `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)`. It returns a new `JsonObject` and does not change its input. The rules:
+`Organization.BrandingJson` is merged field by field over the branding beneath it by `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)`. On a login page that is the tenant's branding, with the client's [branding set](branding#branding-sets) over it when the page has one. It returns a new `JsonObject` and does not change its input. The rules:
 
-- A key that is null or absent inherits the tenant's value.
+- A key that is null or absent inherits the value beneath.
 - Unknown keys are ignored. Keys match case-insensitively.
-- A value of the wrong JSON kind for its key keeps the tenant's value for that key only.
-- `languages` replaces the tenant's list; it is not merged.
-- A `BrandingJson` that is malformed, or is not a JSON object, gives the tenant's branding.
-- `showRegistration` cannot be set by an organization; it always keeps the tenant's value.
+- A value of the wrong JSON kind for its key keeps the value beneath for that key only.
+- `languages` replaces the list beneath; it is not merged.
+- A `BrandingJson` that is malformed, or is not a JSON object, changes nothing.
+- `showRegistration` cannot be set by an organization; it always keeps the value beneath.
 
 The keys an organization may set are the login app's branding options (see [Branding](branding)) and the five email colours (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### The login boot payload
 
-`LoginBootPayloadBuilder` makes one login-page resolution and returns `{ branding, providers, organization }`: the merged branding (the tenant's when no organization resolved), the provider list for that organization, and `organization` as `{ id, slug, name }` or `null`. `MapAuthagonalLoginFallback()` serves the login app's `index.html` with that payload inlined as `<script type="application/json" id="authagonal-boot">` just before `</head>`; the standalone server calls it. See [Branding](branding#organisation-name).
+`LoginBootPayloadBuilder` makes one login-page resolution and returns `{ branding, providers, organization }`: the merged branding (the tenant's, then the client's [branding set](branding#branding-sets), then the organization's), the provider list for that organization, and `organization` as `{ id, slug, name }` or `null`. `MapAuthagonalLoginFallback()` serves the login app's `index.html` with that payload inlined as `<script type="application/json" id="authagonal-boot">` just before `</head>`; the standalone server calls it. See [Branding](branding#organisation-name).
 
 ## The claims
 

@@ -378,6 +378,7 @@ Notes:
 - **Secret hashes are never returned.** `clientSecretHashes` is stripped from every response (list, get, create, update). On update, omitting `clientSecretHashes` preserves the stored secret; supplying new hashes rotates it.
 - **The admin scope cannot be granted to a client.** Requesting `AdminApi:Scope` (default `authagonal-admin`) in `allowedScopes` returns `403 forbidden_scope`, no client may hold the admin scope, otherwise a `client_credentials` client could mint admin tokens indefinitely.
 - Adding scopes the caller is not permitted to grant returns `403`.
+- **`brandingSet`** names the [branding set](#branding-sets) the client's login pages wear. On `PUT`, leaving it out keeps the stored value, and `null` or `""` clears it. A name that is no set is refused with `400 invalid_request`. That is checked only when the request sends the field, so a client whose set was deleted can still be edited. A `PUT` that sends the whole record back sends the field too.
 
 ## Scopes
 
@@ -404,6 +405,53 @@ Content-Type: application/json
 ```
 
 Returns `201` on create (`409` if the scope already exists), the scope JSON on get/update, and `204` on delete.
+
+## Branding Sets
+
+Manage [branding sets](branding#branding-sets) at runtime. All routes require the `IdentityAdmin` policy. A change shows on the next login page served.
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+A set comes back as:
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| Route | Success | Errors |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`, the set | `404` |
+| `POST /` | `201`, the set, with a `Location` header | `400 invalid_request`, `409 branding_set_exists` |
+| `PUT /{name}` | `200`, the set | `404`, `400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` is 1 to 64 ASCII letters, digits, `-`, `_` and `.`, starting with a letter or digit, and is case-sensitive.
+- `branding` is a JSON object in [`branding.json`'s shape](branding#options). `PUT` takes `{ "branding": { ... } }` and replaces the whole document.
+- `400 invalid_request` is for a bad name, a `branding` that is not an object, or a known key with a value of the wrong kind, when `error_description` names the key. Other keys are kept and have no effect.
+- A set can be deleted while clients name it. Their pages fall back to the tenant's branding.
+- A host that registers no `IBrandingSetStore` answers `501 not_supported` on all five routes, and refuses a client's `brandingSet` with `400 invalid_request`.
 
 ## Provisioning Apps
 

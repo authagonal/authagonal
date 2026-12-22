@@ -159,6 +159,51 @@ Seeding is **additive and idempotent**. It never removes a role or revokes a mem
 not the system of record for who holds what, so a role granted through the admin API survives the
 next restart.
 
+## Branding Sets
+
+Define [branding sets](branding#branding-sets) in the `BrandingSets` array. A client names one with `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Field | Description |
+|---|---|
+| `Name` | 1 to 64 ASCII letters, digits, `-`, `_` and `.`, starting with a letter or digit. Case-sensitive |
+| `Branding` | The set's branding, in [`branding.json`'s shape](branding#options). A value in quotes, such as `"true"`, is read as the kind its key takes |
+
+In environment variables:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__BrandingSet=reader
+```
+
+Sets are stored at start, before clients are.
+
+- A set the section names has its document replaced, so an edit made through the admin API to that set lasts until the next start.
+- A set the section does not name is left alone. Removing an entry does not delete the stored set.
+- An entry with a bad name, no `Branding`, or a value of the wrong kind is logged as an error and skipped. The server starts.
+- A client that names a set which does not exist is stored with a warning. The set can be made later.
+- A host that registers no `IBrandingSetStore` ignores the section, with a warning.
+
 ## Clients
 
 Clients are defined in the `Clients` array and seeded on startup. Each client can have:
@@ -206,6 +251,7 @@ Notes on the fields (from `ClientSeedService.ClientSeedConfig`):
 - **`BackChannelLogoutUri`**: where back-channel logout tokens are POSTed; see [Back-Channel Logout](#back-channel-logout).
 - **`RestrictedToOrganizationIds`**: organisation ids the client may be used with. Empty means unrestricted; a single entry also selects that organisation for a request that names none (see [Organizations](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`**: feed the `/api/auth/apps` list and the login screen's continue-to-app button.
+- **`BrandingSet`**: the name of the [branding set](#branding-sets) this client's login pages wear. Leaving the key out keeps the stored value; `null` or `""` clears it.
 - **Not seedable.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, client JWKS and the front-channel logout fields have no key in the seed shape, so config cannot set them. Unknown keys are ignored without a warning.
 - A seed whose scopes or audiences break the reserved-scope or audience rules is refused with an error log and skipped.
 

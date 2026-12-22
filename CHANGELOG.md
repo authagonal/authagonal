@@ -113,6 +113,13 @@
   `"verified": true`, which stamps `VerifiedAt` at once on a new claim or an existing unverified one, for a host that
   holds its own proof or is carrying verified domains in from another system; another organization's domain is still
   `409 domain_taken`. `OrganizationOperations.AddDomainAsync` takes an optional `verified`.
+- **Branding sets: a client can wear its own login pages.** A host defines named sets in a `BrandingSets`
+  configuration section or through `/api/v1/branding-sets`, and each client names at most one (`brandingSet`). A
+  person signing in to that client sees the tenant's branding, then the set, then the organization's, field by field.
+  Emails keep the tenant's branding. Off until a set is configured and a client names it. The store,
+  `IBrandingSetStore`, is optional: the Azure, AWS and SQL providers register one, and a host whose own provider
+  registers none starts and serves as before. The new table is `BrandingSets`, one of the backup tool's default tables;
+  a host that provisions DynamoDB tables itself needs it. See [Branding](docs/branding.md#branding-sets).
 
 ### Changed
 - **A failed Try sends `/cancel` to every app already tried.** The app whose Try was refused, failed or timed out is
@@ -131,8 +138,19 @@
 - **The documentation no longer lists role-gated scopes at authorize, and organization events and audit, as not
   supported.** `docs/organizations.md`, `docs/admin-api.md` and `docs/extensibility.md`, and their translations, describe
   the roles, the events, `AuditEntry` and the events route above.
+- **Emailed links and their landings keep the sign-in, on every host, with branding sets or without.** The
+  password-reset link adds `returnUrl` when it is a path on this server or a URL of the issuer's origin of at most 2048
+  characters, and otherwise `continue_client` when the sign-in names a client. Every `/login` address a confirm-email
+  link leads to, failed ones included, adds the `continue_client` and `returnUrl` its token names. The login app keeps
+  them, and the device page's `client_id`, on its own links.
+- **A cancelled external sign-in keeps its `returnUrl`.** When an OIDC provider answers with an error and the `state`
+  matches the browser's cookie, the state is consumed and the `/login` landing adds the sign-in's `returnUrl`.
+- **`verification_uri_complete` names the client when the client has a branding set**, as `client_id`, and `/device`
+  passes it on to the login app. Other clients' URIs are unchanged.
 
 ### Fixed
+- **A passwordless claim's confirmation link keeps its client and `returnUrl`.** The link's credential binding was read
+  as the client, and the client as the `returnUrl`, so the page after confirming led to neither.
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
   logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when
   the users pass failed (for example an `IsBlocked` column of a type that cannot be read as a flag) the run still wrote

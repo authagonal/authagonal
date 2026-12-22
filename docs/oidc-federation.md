@@ -103,7 +103,7 @@ When `AllowedDomains` is specified (in config or via the create API), SSO domain
 | Endpoint | Description |
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Initiates OIDC login. Generates PKCE + state + nonce, derives the upstream scope and passthrough params from `returnUrl`, redirects to the IdP's authorization endpoint (`loginHint`, when present, is sent upstream as `login_hint`). `404` for an unknown connection. |
-| `GET /oidc/callback` | Handles the IdP callback. Exchanges the code for tokens, validates the id_token, captures every non-protocol claim onto the cookie as `federated:*`, creates/signs in the user. |
+| `GET /oidc/callback` | Handles the IdP callback. Exchanges the code for tokens, validates the id_token, captures every non-protocol claim onto the cookie as `federated:*`, creates/signs in the user. When the IdP answers with an error (a cancelled sign-in, say), the browser lands on `/login?error=oidc_error&error_description=...`. If the `state` matches the browser's state cookie, it is consumed and the sign-in's `returnUrl` is added to that address. |
 
 ## Scope and claim flow-through
 

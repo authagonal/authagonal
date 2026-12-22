@@ -113,7 +113,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Confirms the user's email address using the token from the verification email. `GET` is the clickable email link, it redirects to `/login?email_confirmed=1` (plus a `continue_client` parameter when the registration originated from an OAuth flow). `POST` is the programmatic path and returns JSON (the token may also be supplied in a JSON body as `{ "token": "..." }`); the response includes an optional `appLink` ("continue to app" target).
+Confirms the user's email address using the token from the verification email. `GET` is the clickable email link: it shows a one-click page and changes nothing. The page's button `POST`s the token, and the browser is redirected to `/login?email_confirmed=1`. A program that calls `POST` gets JSON (the token may also be supplied in a JSON body as `{ "token": "..." }`); the response includes an optional `appLink` ("continue to app" target).
+
+When the registration came from a sign-in, every `/login` address the browser is led to keeps it: `continue_client` names the client and `returnUrl` holds the request to return to, each when the registration had one. That covers the success redirect, the `error=` redirects and the sign-in link on the one-click page's expired and already-confirmed answers.
 
 ### Providers
 
@@ -163,6 +165,14 @@ Content-Type: application/json
 ```
 
 Always returns `200` (anti-enumeration). If the user exists, sends a reset email.
+
+The optional `returnUrl` query parameter (`POST /api/auth/forgot-password?returnUrl=...`) is the sign-in the person is leaving. The default login UI sends it. The reset link carries it on:
+
+| The `returnUrl` sent | The reset link adds |
+|---|---|
+| A path on this server, or an absolute URL of the issuer's origin, at most 2048 characters | `&returnUrl=...` |
+| Any other that names a `client_id` | `&continue_client=...` |
+| Anything else, or none | Nothing |
 
 If the address's organization [sign-in rule](organizations#sign-in-rules) leaves out password, the request is refused instead with the `403` of [Sign-in Rule Refusals](#sign-in-rule-refusals), and no email is sent. The refusal is the domain's, so it still says nothing about whether the account exists.
 
@@ -490,6 +500,8 @@ Returns a device code, user code, and verification URI:
 }
 ```
 
+When the client names a [branding set](branding#branding-sets), `verification_uri_complete` also ends in `&client_id=...`, so the login pages can wear that set. `GET /device` passes `user_code` and `client_id` on to the login app's `/device` page. `verification_uri` never carries a client.
+
 `expires_in` comes from the client's `DeviceCodeLifetimeSeconds` (default 300). The device displays the `verification_uri` and `user_code` to the user, then polls the token endpoint with the `device_code`, no faster than `interval` seconds apart, or the token endpoint answers `slow_down` (RFC 8628 §3.5). While the user hasn't approved yet the token endpoint returns `authorization_pending`. The user visits the verification URI, logs in, and enters the user code to approve.
 
 ### Show the Request Before Approving
@@ -715,7 +727,9 @@ The default SPA (`login-app/`) is one implementation of this API. To build your 
 1. Serve your UI at the paths `/login`, `/forgot-password`, `/reset-password`, `/consent`, `/device`
 2. The authorize endpoint redirects unauthenticated users to `/login?returnUrl={encoded-authorize-url}`
 3. After successful login (cookie set), redirect the user to the `returnUrl`
-4. Password reset links use `{Issuer}/login/reset-password?p={token}` (the login SPA is mounted under `/login`)
+4. Password reset links use `{Issuer}/login/reset-password?p={token}` (the login SPA is mounted under `/login`), followed by `&returnUrl=...` or `&continue_client=...` when the request came with a sign-in (see [Forgot Password](#forgot-password)). Keep it on your links back to sign in and to ask again
+5. Keep `returnUrl`, `continue_client` and the device page's `client_id` on your own links, including the `returnUrl` you send a signed-out person to sign in with. [Branding sets](branding#how-a-page-finds-its-client) find the client by them
+6. An OIDC provider's error on return lands on `/login?error=oidc_error&error_description=...`, with the sign-in's `returnUrl` when it had one
 
 Your UI must be served from the **same origin** as the API because:
 - Cookie auth uses `SameSite=Lax` + `HttpOnly`

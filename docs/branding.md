@@ -21,6 +21,8 @@ On startup, the SPA fetches `/branding.json`. If the file doesn't exist or is un
 - The "Powered by Authagonal" footer
 - Custom CSS for deeper styling
 
+A host with several apps can give an OAuth client its own look with a [branding set](#branding-sets).
+
 ## Organisation Name
 
 On a multi-tenant host that resolves an organisation for the request (e.g. a custom domain pinned
@@ -44,7 +46,7 @@ to one customer), the `authagonal-boot` payload can carry a third member alongsi
 `organization` is `null` (or the member is absent) when the request resolved to no organisation:
 a single-tenant deployment, or one with no custom-domain pin for this host. The library resolves the organisation for an anonymous, pre-authentication request itself, in the order set out in [Organizations](organizations#organizations-on-the-login-page): an authoritative host pin first, then the authorize request's organisation, then a single-entry client restriction. A host with its own pre-auth resolution (Authagonal Cloud pins one per custom domain) sets that pin through `ITenantContext` (`OrganizationId` with `OrganizationIdIsAuthoritative`), which `LoginBootPayloadBuilder.BuildAsync` resolves through `PreAuthOrganizationResolver`, or builds a `LoginBootPayload` record itself and passes it to `LoginBootPayloadBuilder.InjectIntoShell`. `BuildAsync` takes no organization argument.
 
-When `organization.name` is present and differs from `branding.appName` (case-insensitive, trimmed,
+When `organization.name` is present and differs from `branding.appName`, read after any [branding set](#branding-sets) and organisation branding are merged (case-insensitive, trimmed,
 so an organisation named the same as the tenant does not produce "Acme / Signing in to Acme"),
 the login card renders a subtitle under the heading: "Signing in to {name}"
 (`data-testid="login-org-name"`, i18n key `login.signingInTo`). It is rendered once, by the shared
@@ -55,7 +57,7 @@ and account) shows it identically. Nothing renders, and the header keeps its nor
 
 ## Organisation Branding
 
-When the request resolves to an organisation, that organisation's `BrandingJson` is merged field by field over the tenant's branding, and the result is the `branding` member of the boot payload. A null or absent field inherits the tenant's value, unknown keys are ignored, a value of the wrong kind keeps the tenant's value for that key, `languages` replaces the tenant's list, and a malformed document gives the tenant's branding unchanged. An organisation cannot set `showRegistration`. The rules are in [Organizations](organizations#organization-branding) (`OrganizationBranding.Merge`).
+When the request resolves to an organisation, that organisation's `BrandingJson` is merged field by field over the branding beneath it: the tenant's, with the client's [branding set](#branding-sets) over it when the page has one. The result is the `branding` member of the boot payload. A null or absent field inherits the value beneath, unknown keys are ignored, a value of the wrong kind keeps the value beneath for that key, `languages` replaces the list beneath, and a malformed document changes nothing. An organisation cannot set `showRegistration`. The rules are in [Organizations](organizations#organization-branding) (`OrganizationBranding.Merge`).
 
 The standalone server builds the boot payload with `LoginBootPayloadBuilder` for the login routes (`/login`, `/accept-invite` and the other SPA routes; the bare `/` is served as the plain `index.html` with no payload, so it shows no organization), and `MapAuthagonalLoginFallback()` inlines it as `<script type="application/json" id="authagonal-boot">` just before `</head>`. `branding.json` is re-read on every request, so an edit to the mounted file applies at once; an absent or malformed file is treated as `{}` (with a warning for a malformed one). If anything fails, the plain `index.html` is served and the SPA fetches `/branding.json` as before.
 
@@ -65,7 +67,113 @@ The standalone server builds the boot payload with `LoginBootPayloadBuilder` for
 
 The subject is the localized invite title and the app name, the body names the organization, and every value is HTML-encoded. A plain invite (no organization) uses the defaults and names the sender (`Email:SenderName`, else `Authagonal`).
 
-A host with its own `IEmailService` is unaffected. The interface's default `SendUserInviteEmailAsync` sends the password-reset email with the accept link; override it to send an invitation that wears your own branding. The page the link opens, `/accept-invite`, is part of the login app and takes the tenant's `branding.json` like every other page, with the organization named by its `organization` parameter merged over it ([above](#organisation-branding)).
+A host with its own `IEmailService` is unaffected. The interface's default `SendUserInviteEmailAsync` sends the password-reset email with the accept link; override it to send an invitation that wears your own branding. The page the link opens, `/accept-invite`, is part of the login app and takes the tenant's `branding.json`, with the organization named by its `organization` parameter merged over it ([above](#organisation-branding)). The built-in link names no client, so the page has no [branding set](#branding-sets).
+
+## Branding Sets
+
+A branding set is a named set of login-page branding. A host defines the sets it needs, and each OAuth client names at most one. Many clients can share a set. A person signing in to a client that names a set sees the login pages in it.
+
+Nothing changes until a set exists and a client names it. Emails always keep the tenant's branding.
+
+### Define a set and name it
+
+A set has a name and a branding document in `branding.json`'s own shape. Define sets in [configuration](configuration#branding-sets) or through the [admin API](admin-api#branding-sets). A client names its set in `BrandingSet` (configuration) or `brandingSet` (admin API):
+
+```json
+{
+  "BrandingSets": [
+    { "Name": "reader", "Branding": { "appName": "Reader", "primaryColor": "#0f766e" } },
+    { "Name": "planner", "Branding": { "appName": "Planner", "primaryColor": "#7c3aed" } }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" },
+    { "ClientId": "planner-web", "BrandingSet": "planner" }
+  ]
+}
+```
+
+A name is 1 to 64 ASCII letters, digits, `-`, `_` and `.`, starting with a letter or digit. Names are case-sensitive: `reader` and `Reader` are two sets. Dynamic client registration cannot give a client a set.
+
+### The three layers
+
+A page's branding is built field by field, in this order:
+
+1. the tenant's branding (`branding.json`);
+2. then the client's set;
+3. then the [organisation's](#organisation-branding).
+
+A later layer wins for each field it sets. A null or absent field inherits. `languages` replaces the whole list.
+
+For example:
+
+| Field | Tenant | Set `reader` | Organisation | The page shows |
+|---|---|---|---|---|
+| `appName` | `Acme Corp` | `Reader` | | `Reader` |
+| `primaryColor` | `#1a56db` | `#0f766e` | | `#0f766e` |
+| `logoUrl` | `/branding/acme.svg` | `/branding/reader.svg` | `/branding/widgets.svg` | `/branding/widgets.svg` |
+| `supportEmail` | `help@acme.com` | | | `help@acme.com` |
+
+The "Signing in to {organisation}" line follows its [usual rule](#organisation-name), read against the merged `appName`, here `Reader`.
+
+### What a set may set
+
+A set may set every field `branding.json` may, the 19 in [Options](#options):
+
+`appName`, `logoUrl`, `primaryColor`, `supportEmail`, `showForgotPassword`, `showRegistration`, `customCssUrl`, `welcomeTitle`, `welcomeSubtitle`, `languages`, `poweredBy`, `darkMode`, `lightBg`, `lightCardBg`, `darkBg`, `darkCardBg`, `darkPrimaryColor`, `lightLogoBg`, `darkLogoBg`.
+
+That includes `showRegistration`, which an organisation still cannot set. Any other key is kept with the set and has no effect. The email colours are among them.
+
+### How a page finds its client
+
+A login page reads its client from its own address. It uses the first of these that is there:
+
+1. the `client_id` in its `returnUrl`;
+2. its own `client_id` parameter (a device's sign-in);
+3. its `continue_client` parameter (a link from an email).
+
+The first one there decides. If that client is unknown, disabled or names no set, the page has no set, and the next one is not tried. The organisation is found as it is without sets.
+
+A set is not private: anyone who knows a client id can open a login page that wears its set.
+
+The set reaches the page in the `authagonal-boot` payload. The standalone server sends it on every login route except the bare `/`. A host that serves the login app itself needs that payload, from `LoginBootPayloadBuilder`, to show sets.
+
+### Which pages keep the client
+
+The sign-in's client stays with it on:
+
+- the sign-in, register and forgotten-password pages, and the links between them;
+- the MFA challenge and setup pages, and the consent page;
+- the password-reset link sent by email. The reset page keeps the sign-in on its links to sign in and to ask again;
+- the `/login` addresses a confirm-email link leads to, failed ones included, and the sign-in link on its own small page;
+- the return from an external sign-in, including an OIDC provider's error such as a cancelled sign-in;
+- a device's `verification_uri_complete`. It carries `client_id` when the client names a set, and the device page keeps it through sign-in.
+
+These are not branded by the client:
+
+- a device code typed at `verification_uri`. That person has named no client, and looking the code up before sign-in would let anyone test codes;
+- the agent-consent page, unless its `returnUrl` names a client. The id in its path is the agent, not the app;
+- `/account` and `/grants` opened by themselves;
+- the small server page a confirm-email link opens, which has no branding;
+- a host that serves the login app without the boot payload.
+
+### When a set cannot be had
+
+A set never stops a page. The page is served with the tenant's branding, or the organisation's, when:
+
+- the client is unknown or disabled, or names no set;
+- the client names a set that does not exist. The log has a warning that names the set;
+- a store fails, or has not answered within two seconds. The log has a warning.
+
+A value of the wrong kind inside a set keeps the value beneath it for that field, with a warning that names the set.
+
+The set store, `IBrandingSetStore` (`Authagonal.Core.Stores`), is optional. The Azure, AWS and SQL providers register one, and their client stores keep the set's name. A host with its own provider that wants sets registers that interface, and keeps `OAuthClient.BrandingSet` in its client store. A host whose own provider registers none starts and serves as before: pages have no set, the admin routes answer `501`, and the `BrandingSets` section is ignored with a warning.
+
+### Undo it
+
+- **One client.** Send `"brandingSet": ""` or `null` in a `PUT` to the [client](admin-api#clients). In configuration, set `"BrandingSet": ""`; removing the key keeps the stored value.
+- **One set.** `DELETE /api/v1/branding-sets/{name}`. Clients that name it keep the name and fall back to the tenant's branding. A new set with that name applies to them again. Remove it from the `BrandingSets` section too, or it returns at the next start.
+
+A change through the admin API shows on the next page served, with no restart.
 
 ## Configuration
 
