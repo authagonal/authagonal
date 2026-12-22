@@ -213,7 +213,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `PollInterval` | 2 秒 | ディスパッチャーが処理待ちを調べる間隔 |
 | `RetryInitialDelay` | 1 秒 | シンクが例外をスローしたイベントが再び渡されるまでの待ち時間。同じイベントが失敗するたびに 2 倍になります |
 | `RetryMaxDelay` | 5 分 | 1 つのイベントに対する試行の間隔の上限 |
-| `Retention` | 30 日 | 配信済みのイベントが消去されるまで保持される期間 |
+| `Retention` | 30 日 | 配信済みのイベントが、その `OccurredAt` から数えて消去されるまで保持される期間 |
 
 ### イベント {#the-event}
 
@@ -235,14 +235,14 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `Type` | 発生する場合 | 持つもの |
 |---|---|---|
 | `organization.created` | 組織が作成されたとき | 変更後の `Organization` |
-| `organization.updated` | 組織のフィールドが変わったとき、またはドメインが追加されたとき | 変更後の `Organization` |
+| `organization.updated` | 組織のフィールドが変わったとき、ドメインが追加されたとき、またはドメインのフィールドが変わったとき（`VerifiedAt` の検証解除や再スタンプを含む） | 変更後の `Organization` |
 | `organization.deleted` | 組織が削除されたとき | 削除前の `Organization` |
 | `organization.member.invited` | メンバーシップが `invited` になったとき(未存在、`active`、`suspended` から) | 変更後の `Membership` |
 | `organization.member.joined` | メンバーシップが `active` になったとき(未存在、`invited`、`suspended` から) | 変更後の `Membership` |
 | `organization.member.suspended` | メンバーシップが `suspended` になったとき | 変更後の `Membership` |
 | `organization.member.removed` | メンバーシップが削除されたとき | 削除前の `Membership` |
 | `organization.member.roles_changed` | メンバーシップのロールの集合が変わり、状態は変わらないとき | 変更後の `Membership` |
-| `organization.domain.verified` | ドメインの `VerifiedAt` が null から値に変わったとき | 変更後の `Organization` と、検証済みの `Domain` |
+| `organization.domain.verified` | ドメインの `VerifiedAt` が null から値に変わったとき、または検証済みのドメインが追加されたとき（`organization.updated` も発火します） | 変更後の `Organization` と、検証済みの `Domain` |
 | `organization.domain.removed` | ドメインが組織から削除されたとき | 変更後の `Organization` と、削除前の `Domain`(変更後の状態はありません) |
 
 これらはイベントの種類です。監査アクションではありません。`organization.domain_verified` はドメインの検証が書き込む監査行であり、`organization.domain.verified` はイベントです。
@@ -290,7 +290,7 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
 
 ### 組織のイベントを読み取る {#reading-an-organizations-events}
 
-`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` は、組織の記録済みイベントを新しい順に(コミットされた順の逆で、`OccurredAt` や `Version` では並べません)、`{ "items": [...], "nextCursor": "..." }` として返します。[メンバーの一覧](admin-api#list-members)と同じ方式でページ分割され、同じ管理者の認可の下にあります。イベントが有効でない場合は `404` を返します。[Admin API](admin-api#list-organization-events)を参照してください。
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` は、組織の記録済みイベントを新しい順に(コミットされた順の逆で、`OccurredAt` や `Version` では並べません)、`{ "items": [...], "nextCursor": "..." }` として返します。[メンバーの一覧](admin-api#list-members)と同じ方式でページ分割され、同じ管理者の認可の下にあります。イベントが有効でない場合は `404` を返します。[Admin API](admin-api#list-organization-events)を参照してください。イベントが有効でないときの `404` は、エラー `organization_events_not_enabled` を返します。削除された組織のイベントは、消去されるまで新しい順に読み取れます。`organization_not_found` を返すのは、組織もカーソルもイベントもない id だけです。
 
 ## 組織スコープのロール {#organization-scoped-roles}
 
@@ -325,7 +325,7 @@ membership.Roles = ["AccountOwner"];
 
 ### 認可時のロール制限付きスコープ {#role-gated-scopes-at-authorize}
 
-`Scope.AllowedRoles` を持つスコープは、そのいずれかのロールを持つユーザーにのみ付与されます。`/connect/authorize` では、コードのトークンが `roles` に載せるロールに対してこの制限が適用されます。つまり、アカウント自身のロールに、**明示的に選択された**組織(`organization` パラメーター、組織スコープの SSO 接続、またはちょうど 1 つの組織に制限されたクライアント。[優先順位](#precedence)を参照)の `active` なメンバーシップのロールを加えたものです。したがって、`Administrator` または `AccountOwner` に制限されたスコープは、リフレッシュ時と同じように、認可時にも、選択された組織でそのロールを持つメンバーに付与されます。同じ 4 つの規則が適用されます。`AuthUser.OrganizationId` から引き継がれた組織は何も寄与せず、招待中または停止中のメンバーも何も寄与せず、無効化された組織やクライアントが使用できない組織も何も寄与せず、予約済みプレフィックスを持つロールは取り除かれます。
+`Scope.AllowedRoles` を持つスコープは、そのいずれかのロールを持つユーザーにのみ付与されます。`/connect/authorize` では、コードのトークンが `roles` に載せるロールに対してこの制限が適用されます。つまり、アカウント自身のロールに、**明示的に選択された**組織(`organization` パラメーター、組織スコープの SSO 接続、またはちょうど 1 つの組織に制限されたクライアント。[優先順位](#precedence)を参照)の `active` なメンバーシップのロールを加えたものです。したがって、`Administrator` または `AccountOwner` に制限されたスコープは、リフレッシュ時と同じように、認可時にも、選択された組織でそのロールを持つメンバーに付与されます。同じ 4 つの規則が適用されます。`AuthUser.OrganizationId` から引き継がれた組織は何も寄与せず、招待中または停止中のメンバーも何も寄与せず、無効化された組織やクライアントが使用できない組織も何も寄与せず、予約済みプレフィックスを持つロールは取り除かれます。2 番目の規則には 1 つ例外があります。[自動メンバーシップ](#verified-domains-and-automatic-membership)がサブジェクト解決時に参加させるユーザーの、存在しない、または `invited` のメンバーシップは、参加後の行が持つロール（行がなければなし、招待済みなら提示されたロール）を数えます。これはメモリ上で計算され、書き込まれないため、ゲートとトークンが食い違うことはありません。
 
 この参照は読み取りだけを行います。アカウント自身のロールだけでは、要求されたスコープが 1 つ以上失われる場合にだけ実行されるため、スコープに組織のロールを挙げていないホストは、余計な読み取りをせず、違いも見えません。書き込み、拒否、例外のスローは決して行いません。自動メンバーシップと各種の拒否は、これまでどおりサブジェクトの解決の時点に残ります。それでもユーザーに資格がないスコープは除外され、要求されたスコープが 1 つも残らなければ `access_denied` で拒否されます。[デバイスフロー](#device-flow)は組織を選択しないため、その制限は変わりません。
 

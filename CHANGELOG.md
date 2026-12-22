@@ -30,7 +30,9 @@
   `Authagonal.Server` has an in-memory default. The tables are created when events are first used, never at
   registration, so a host that does not turn events on gets no new table.
 - **`GET /api/v1/organizations/{id}/events?cursor=&limit=`.** The organization's recorded events, newest first, as a
-  page `{ items, nextCursor }` paged like the members listing, behind the admin policy; `404` when events are not turned on.
+  page `{ items, nextCursor }` paged like the members listing, behind the admin policy; `404` with `organization_events_not_enabled`
+  when events are not turned on. A deleted organization's events stay readable until they are purged, and
+  `organization_not_found` answers only for an id with no organization, no cursor and no events.
 - **`AuditEntry` and `OrganizationId` on audit rows.** `IAuditLogger` gains a default member
   `LogAsync(AuditEntry entry, CancellationToken ct = default)` that forwards to the six-parameter `LogAsync`
   unchanged. `AuditEntry` carries `Actor`, `Action`, `EntityType`, `EntityId`, `Detail` and `OrganizationId`, and every
@@ -40,7 +42,8 @@
 - **Roles at authorize.** A scope gated by `Scope.AllowedRoles` is now checked at `/connect/authorize` against the roles
   the token will carry: the account's own roles plus those of the `active` membership of an explicitly selected
   organization (the `organization` parameter, an organization-scoped SSO connection, or a single-entry client
-  restriction), as it already is at refresh. PDF's organization roles, `Member`, `Administrator` and `AccountOwner`,
+  restriction), as it already is at refresh; a missing or `invited` membership that automatic membership will join counts the
+  roles the joined row will carry, worked out in memory. PDF's organization roles, `Member`, `Administrator` and `AccountOwner`,
   are held as membership roles with no new role model. An organization inherited from `AuthUser.OrganizationId`
   contributes none, the device flow selects none, and a host whose scopes name no organization role sees no difference.
 

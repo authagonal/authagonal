@@ -212,7 +212,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `PollInterval` | 2 seconds | How often the dispatcher looks for work |
 | `RetryInitialDelay` | 1 second | The wait before an event the sink threw on is offered again; each further failure of the same event doubles it |
 | `RetryMaxDelay` | 5 minutes | The longest wait between attempts at one event |
-| `Retention` | 30 days | How long a delivered event is kept before it is purged |
+| `Retention` | 30 days | How long a delivered event is kept, counted from its `OccurredAt`, before it is purged |
 
 ### The event
 
@@ -234,14 +234,14 @@ A **subject** is an organization (by its id) or a membership (by organization id
 | `Type` | Fired when | Carries |
 |---|---|---|
 | `organization.created` | an organization is created | `Organization` after the change |
-| `organization.updated` | a field of the organization changes, or a domain is added | `Organization` after the change |
+| `organization.updated` | a field of the organization changes, a domain is added, or a domain's fields change (an un-verified or re-stamped `VerifiedAt` included) | `Organization` after the change |
 | `organization.deleted` | an organization is deleted | `Organization` as it was |
 | `organization.member.invited` | a membership becomes `invited` (from none, `active` or `suspended`) | `Membership` after the change |
 | `organization.member.joined` | a membership becomes `active` (from none, `invited` or `suspended`) | `Membership` after the change |
 | `organization.member.suspended` | a membership becomes `suspended` | `Membership` after the change |
 | `organization.member.removed` | a membership is deleted | `Membership` as it was before the removal |
 | `organization.member.roles_changed` | a membership's set of roles changes and its status does not | `Membership` after the change |
-| `organization.domain.verified` | a domain's `VerifiedAt` goes from null to set | `Organization` after the change, and `Domain` as verified |
+| `organization.domain.verified` | a domain's `VerifiedAt` goes from null to set, or a domain is added already verified (`organization.updated` fires too) | `Organization` after the change, and `Domain` as verified |
 | `organization.domain.removed` | a domain is removed from the organization | `Organization` after the change, and `Domain` as it was (there is no state after) |
 
 These are the event types. They are not the audit actions: `organization.domain_verified` is the audit row a domain verification writes, `organization.domain.verified` is the event.
@@ -289,7 +289,7 @@ Each provider keeps events in its own store, implementing `IOrganizationEventSto
 
 ### Reading an organization's events
 
-`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` answers an organization's recorded events, newest first (the reverse of the order they were committed in, never ordered by `OccurredAt` or `Version`), as `{ "items": [...], "nextCursor": "..." }`, paged as [List Members](admin-api#list-members) is and behind the same admin authorization. It answers `404` when events are not turned on. See [Admin API](admin-api#list-organization-events).
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` answers an organization's recorded events, newest first (the reverse of the order they were committed in, never ordered by `OccurredAt` or `Version`), as `{ "items": [...], "nextCursor": "..." }`, paged as [List Members](admin-api#list-members) is and behind the same admin authorization. It answers `404` when events are not turned on. See [Admin API](admin-api#list-organization-events). The `404` for events that are not turned on carries the error `organization_events_not_enabled`. A deleted organization's events stay readable, newest first, until they are purged; `organization_not_found` is answered only for an id with no organization, no cursor and no events.
 
 ## Organization-scoped roles
 
@@ -324,7 +324,7 @@ The library gives the three names no meaning of its own: it does not check them,
 
 ### Role-gated scopes at authorize
 
-A scope with `Scope.AllowedRoles` is granted only to a user who holds one of them. At `/connect/authorize` the gate is applied to the roles the code's token will carry in `roles`: the account's own roles, plus the roles of the `active` membership of an **explicitly selected** organization (the `organization` parameter, an organization-scoped SSO connection, or a client restricted to exactly one organization; see [Precedence](#precedence)). A scope gated to `Administrator` or `AccountOwner` is therefore granted at authorize to a member holding it in the selected organization, as it already is at refresh. The same four rules apply: an organization inherited from `AuthUser.OrganizationId` contributes none, an invited or suspended member contributes none, a disabled organization or one the client may not use contributes none, and a reserved-prefix role is stripped.
+A scope with `Scope.AllowedRoles` is granted only to a user who holds one of them. At `/connect/authorize` the gate is applied to the roles the code's token will carry in `roles`: the account's own roles, plus the roles of the `active` membership of an **explicitly selected** organization (the `organization` parameter, an organization-scoped SSO connection, or a client restricted to exactly one organization; see [Precedence](#precedence)). A scope gated to `Administrator` or `AccountOwner` is therefore granted at authorize to a member holding it in the selected organization, as it already is at refresh. The same four rules apply: an organization inherited from `AuthUser.OrganizationId` contributes none, an invited or suspended member contributes none, a disabled organization or one the client may not use contributes none, and a reserved-prefix role is stripped. The second rule has one exception: a missing or `invited` membership of a user whom [automatic membership](#verified-domains-and-automatic-membership) will join at subject resolution counts the roles the joined row will carry (none for a missing row, the offered roles of an invited one), worked out in memory and never written, so the gate and the token cannot disagree.
 
 The lookup only reads. It runs only when the account's own roles already cost a requested scope, so a host whose scopes name no organization role reads nothing more and sees no difference. It never writes, refuses or throws: automatic membership and every refusal stay where they were, at subject resolution. A scope the user is still not entitled to is dropped, or the request is refused with `access_denied` if no requested scope survives. The [device flow](#device-flow) selects no organization, so its gates are unchanged.
 

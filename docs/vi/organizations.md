@@ -213,7 +213,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `PollInterval` | 2 giây | Tần suất dispatcher tìm việc |
 | `RetryInitialDelay` | 1 giây | Thời gian chờ trước khi một sự kiện mà sink đã ném ngoại lệ được đưa lại; mỗi lần thất bại tiếp theo của cùng sự kiện nhân đôi thời gian này |
 | `RetryMaxDelay` | 5 phút | Thời gian chờ dài nhất giữa các lần thử với một sự kiện |
-| `Retention` | 30 ngày | Thời gian một sự kiện đã chuyển được giữ trước khi bị dọn |
+| `Retention` | 30 ngày | Thời gian một sự kiện đã chuyển được giữ, tính từ `OccurredAt` của nó, trước khi bị dọn |
 
 ### Sự kiện {#the-event}
 
@@ -235,14 +235,14 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `Type` | Kích hoạt khi | Mang |
 |---|---|---|
 | `organization.created` | một tổ chức được tạo | `Organization` sau thay đổi |
-| `organization.updated` | một trường của tổ chức thay đổi, hoặc một miền được thêm | `Organization` sau thay đổi |
+| `organization.updated` | một trường của tổ chức thay đổi, một miền được thêm, hoặc các trường của một miền thay đổi (kể cả `VerifiedAt` bị hủy xác minh hoặc đóng dấu lại) | `Organization` sau thay đổi |
 | `organization.deleted` | một tổ chức bị xóa | `Organization` như trước đó |
 | `organization.member.invited` | một tư cách thành viên trở thành `invited` (từ chưa có, `active` hoặc `suspended`) | `Membership` sau thay đổi |
 | `organization.member.joined` | một tư cách thành viên trở thành `active` (từ chưa có, `invited` hoặc `suspended`) | `Membership` sau thay đổi |
 | `organization.member.suspended` | một tư cách thành viên trở thành `suspended` | `Membership` sau thay đổi |
 | `organization.member.removed` | một tư cách thành viên bị xóa | `Membership` như trước khi bị gỡ |
 | `organization.member.roles_changed` | tập vai trò của một tư cách thành viên thay đổi còn trạng thái thì không | `Membership` sau thay đổi |
-| `organization.domain.verified` | `VerifiedAt` của một miền đổi từ null sang có giá trị | `Organization` sau thay đổi, và `Domain` như đã xác minh |
+| `organization.domain.verified` | `VerifiedAt` của một miền đổi từ null sang có giá trị, hoặc một miền được thêm vào đã được xác minh (`organization.updated` cũng được kích hoạt) | `Organization` sau thay đổi, và `Domain` như đã xác minh |
 | `organization.domain.removed` | một miền bị gỡ khỏi tổ chức | `Organization` sau thay đổi, và `Domain` như trước đó (không có trạng thái sau) |
 
 Đây là các loại sự kiện. Chúng không phải các action audit: `organization.domain_verified` là dòng audit do việc xác minh miền ghi, còn `organization.domain.verified` là sự kiện.
@@ -290,7 +290,7 @@ Mỗi provider giữ sự kiện trong store riêng của mình, triển khai `I
 
 ### Đọc các sự kiện của một tổ chức {#reading-an-organizations-events}
 
-`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` trả về các sự kiện đã ghi của một tổ chức, mới nhất trước (ngược với thứ tự chúng được chốt, không bao giờ sắp theo `OccurredAt` hay `Version`), dưới dạng `{ "items": [...], "nextCursor": "..." }`, phân trang như [Liệt kê thành viên](admin-api#list-members) và sau cùng cơ chế ủy quyền admin. Nó trả `404` khi sự kiện chưa được bật. Xem [Admin API](admin-api#list-organization-events).
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` trả về các sự kiện đã ghi của một tổ chức, mới nhất trước (ngược với thứ tự chúng được chốt, không bao giờ sắp theo `OccurredAt` hay `Version`), dưới dạng `{ "items": [...], "nextCursor": "..." }`, phân trang như [Liệt kê thành viên](admin-api#list-members) và sau cùng cơ chế ủy quyền admin. Nó trả `404` khi sự kiện chưa được bật. Xem [Admin API](admin-api#list-organization-events). Mã `404` khi sự kiện chưa được bật mang lỗi `organization_events_not_enabled`. Sự kiện của một tổ chức đã bị xóa vẫn đọc được, mới nhất trước, cho đến khi chúng bị dọn; `organization_not_found` chỉ được trả về cho một id không có tổ chức, không có cursor và không có sự kiện.
 
 ## Vai trò theo phạm vi tổ chức {#organization-scoped-roles}
 
@@ -325,7 +325,7 @@ Thư viện không gán ý nghĩa riêng nào cho ba tên này: nó không kiể
 
 ### Scope giới hạn theo vai trò tại authorize {#role-gated-scopes-at-authorize}
 
-Một scope có `Scope.AllowedRoles` chỉ được cấp cho người dùng giữ một trong các vai trò đó. Tại `/connect/authorize`, phép kiểm tra được áp dụng với các vai trò mà token của code sẽ mang trong `roles`: vai trò riêng của tài khoản, cộng với vai trò của tư cách thành viên `active` trong một tổ chức **được chọn tường minh** (tham số `organization`, một kết nối SSO theo phạm vi tổ chức, hoặc một client bị giới hạn đúng một tổ chức; xem [Thứ tự ưu tiên](#precedence)). Vì vậy, một scope được giới hạn cho `Administrator` hoặc `AccountOwner` được cấp tại authorize cho thành viên giữ vai trò đó trong tổ chức đã chọn, như tại refresh vốn đã vậy. Bốn quy tắc như trên được áp dụng: tổ chức thừa hưởng từ `AuthUser.OrganizationId` không đóng góp vai trò nào, thành viên đang được mời hoặc bị tạm ngưng không đóng góp vai trò nào, tổ chức bị vô hiệu hóa hoặc tổ chức mà client không được dùng không đóng góp vai trò nào, và vai trò có tiền tố dành riêng sẽ bị loại bỏ.
+Một scope có `Scope.AllowedRoles` chỉ được cấp cho người dùng giữ một trong các vai trò đó. Tại `/connect/authorize`, phép kiểm tra được áp dụng với các vai trò mà token của code sẽ mang trong `roles`: vai trò riêng của tài khoản, cộng với vai trò của tư cách thành viên `active` trong một tổ chức **được chọn tường minh** (tham số `organization`, một kết nối SSO theo phạm vi tổ chức, hoặc một client bị giới hạn đúng một tổ chức; xem [Thứ tự ưu tiên](#precedence)). Vì vậy, một scope được giới hạn cho `Administrator` hoặc `AccountOwner` được cấp tại authorize cho thành viên giữ vai trò đó trong tổ chức đã chọn, như tại refresh vốn đã vậy. Bốn quy tắc như trên được áp dụng: tổ chức thừa hưởng từ `AuthUser.OrganizationId` không đóng góp vai trò nào, thành viên đang được mời hoặc bị tạm ngưng không đóng góp vai trò nào, tổ chức bị vô hiệu hóa hoặc tổ chức mà client không được dùng không đóng góp vai trò nào, và vai trò có tiền tố dành riêng sẽ bị loại bỏ. Quy tắc thứ hai có một ngoại lệ: một tư cách thành viên bị thiếu hoặc `invited` của người dùng mà [tư cách thành viên tự động](#verified-domains-and-automatic-membership) sẽ cho tham gia khi phân giải chủ thể sẽ tính các vai trò mà dòng đã tham gia sẽ mang (không có nếu thiếu dòng, các vai trò được mời nếu đang được mời), tính trong bộ nhớ và không bao giờ ghi, nên kiểm tra và token không thể lệch nhau.
 
 Việc tra cứu chỉ đọc. Nó chỉ chạy khi các vai trò riêng của tài khoản đã khiến mất một scope được yêu cầu, nên một host mà các scope không nêu vai trò tổ chức nào sẽ không đọc thêm gì và không thấy khác biệt. Nó không bao giờ ghi, từ chối hay ném ngoại lệ: tư cách thành viên tự động và mọi lần từ chối vẫn ở nơi chúng vốn có, tức bước phân giải chủ thể. Một scope mà người dùng vẫn chưa đủ điều kiện sẽ bị loại bỏ, hoặc yêu cầu bị từ chối với `access_denied` nếu không còn scope được yêu cầu nào. [Device flow](#device-flow) không chọn tổ chức nào, nên các phép kiểm tra của nó không thay đổi.
 

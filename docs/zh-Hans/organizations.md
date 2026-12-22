@@ -213,7 +213,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `PollInterval` | 2 秒 | 分发器查找待处理工作的频率 |
 | `RetryInitialDelay` | 1 秒 | 接收器对某个事件抛出异常后，再次提供该事件之前的等待时间；同一事件每再失败一次就翻倍 |
 | `RetryMaxDelay` | 5 分钟 | 对同一事件两次尝试之间的最长等待时间 |
-| `Retention` | 30 天 | 已送达的事件在被清除之前保留多久 |
+| `Retention` | 30 天 | 已送达的事件自其 `OccurredAt` 起保留多久，之后才被清除 |
 
 ### 事件 {#the-event}
 
@@ -235,14 +235,14 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `Type` | 触发时机 | 携带 |
 |---|---|---|
 | `organization.created` | 创建组织时 | 变更后的 `Organization` |
-| `organization.updated` | 组织的某个字段变化，或添加了域名时 | 变更后的 `Organization` |
+| `organization.updated` | 组织的某个字段变化、添加了域名，或域名的字段变化时（包括被取消验证或重新盖章的 `VerifiedAt`） | 变更后的 `Organization` |
 | `organization.deleted` | 删除组织时 | 删除前的 `Organization` |
 | `organization.member.invited` | 成员资格变为 `invited`（来自不存在、`active` 或 `suspended`）时 | 变更后的 `Membership` |
 | `organization.member.joined` | 成员资格变为 `active`（来自不存在、`invited` 或 `suspended`）时 | 变更后的 `Membership` |
 | `organization.member.suspended` | 成员资格变为 `suspended` 时 | 变更后的 `Membership` |
 | `organization.member.removed` | 删除成员资格时 | 移除之前的 `Membership` |
 | `organization.member.roles_changed` | 成员资格的角色集合变化而状态不变时 | 变更后的 `Membership` |
-| `organization.domain.verified` | 域名的 `VerifiedAt` 从 null 变为有值时 | 变更后的 `Organization`，以及已验证的 `Domain` |
+| `organization.domain.verified` | 域名的 `VerifiedAt` 从 null 变为有值，或添加了已验证的域名时（同时也触发 `organization.updated`） | 变更后的 `Organization`，以及已验证的 `Domain` |
 | `organization.domain.removed` | 从组织中移除域名时 | 变更后的 `Organization`，以及移除之前的 `Domain`（之后没有状态） |
 
 这些是事件类型，不是审计操作：`organization.domain_verified` 是域名验证写入的审计行，`organization.domain.verified` 是事件。
@@ -290,7 +290,7 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
 
 ### 读取组织的事件 {#reading-an-organizations-events}
 
-`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` 返回组织已记录的事件，最新的在前（与提交顺序相反，从不按 `OccurredAt` 或 `Version` 排序），形式为 `{ "items": [...], "nextCursor": "..." }`，分页方式与[列出成员](admin-api#list-members)相同，受同一管理员授权保护。未启用事件时返回 `404`。参见 [Admin API](admin-api#list-organization-events)。
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` 返回组织已记录的事件，最新的在前（与提交顺序相反，从不按 `OccurredAt` 或 `Version` 排序），形式为 `{ "items": [...], "nextCursor": "..." }`，分页方式与[列出成员](admin-api#list-members)相同，受同一管理员授权保护。未启用事件时返回 `404`。参见 [Admin API](admin-api#list-organization-events)。未启用事件时的 `404` 携带错误 `organization_events_not_enabled`。已删除组织的事件在被清除之前仍可读取，最新的在前；只有既没有组织、没有游标也没有事件的 id 才返回 `organization_not_found`。
 
 ## 组织范围的角色 {#organization-scoped-roles}
 
@@ -325,7 +325,7 @@ membership.Roles = ["AccountOwner"];
 
 ### 授权时受角色限制的作用域 {#role-gated-scopes-at-authorize}
 
-带有 `Scope.AllowedRoles` 的作用域只授予持有其中某个角色的用户。在 `/connect/authorize` 上，检查依据该授权码的令牌将在 `roles` 中携带的角色进行：账户自身的角色，加上**被显式选中**的组织（`organization` 参数、组织范围的 SSO 连接，或恰好限制为一个组织的客户端；参见[优先级](#precedence)）中 `active` 成员资格的角色。因此，限制为 `Administrator` 或 `AccountOwner` 的作用域，在授权时会授予在所选组织中持有该角色的成员，与刷新时已有的做法一致。同样适用上述四条规则：从 `AuthUser.OrganizationId` 继承而来的组织不贡献任何角色，受邀或已暂停的成员不贡献任何角色，已禁用的组织或客户端不能使用的组织不贡献任何角色，带保留前缀的角色会被去除。
+带有 `Scope.AllowedRoles` 的作用域只授予持有其中某个角色的用户。在 `/connect/authorize` 上，检查依据该授权码的令牌将在 `roles` 中携带的角色进行：账户自身的角色，加上**被显式选中**的组织（`organization` 参数、组织范围的 SSO 连接，或恰好限制为一个组织的客户端；参见[优先级](#precedence)）中 `active` 成员资格的角色。因此，限制为 `Administrator` 或 `AccountOwner` 的作用域，在授权时会授予在所选组织中持有该角色的成员，与刷新时已有的做法一致。同样适用上述四条规则：从 `AuthUser.OrganizationId` 继承而来的组织不贡献任何角色，受邀或已暂停的成员不贡献任何角色，已禁用的组织或客户端不能使用的组织不贡献任何角色，带保留前缀的角色会被去除。第二条规则有一个例外：对于[自动成员资格](#verified-domains-and-automatic-membership)将在主体解析时让其加入的用户，缺失或 `invited` 的成员资格，计入加入后那一行将携带的角色（缺失的行没有，受邀的行为被提供的角色），这些角色在内存中计算且从不写入，因此检查与令牌不会不一致。
 
 这次查询只读。只有当账户自身的角色已经使某个请求的作用域落空时才会执行，因此作用域中没有列出任何组织角色的主机不会多读任何内容，也看不到差别。它从不写入、拒绝或抛出异常：自动成员资格和各种拒绝仍保留在原处，即主体解析阶段。用户仍无资格获得的作用域会被丢弃；如果所请求的作用域无一保留，则以 `access_denied` 拒绝该请求。[设备流程](#device-flow)不选择任何组织，因此其检查不变。
 

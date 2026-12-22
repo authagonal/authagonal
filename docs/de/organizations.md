@@ -213,7 +213,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `PollInterval` | 2 Sekunden | Wie oft der Dispatcher nach Arbeit sucht |
 | `RetryInitialDelay` | 1 Sekunde | Die Wartezeit, bevor ein Ereignis, bei dem die Senke geworfen hat, erneut angeboten wird; jeder weitere Fehlschlag desselben Ereignisses verdoppelt sie |
 | `RetryMaxDelay` | 5 Minuten | Die längste Wartezeit zwischen Versuchen für ein Ereignis |
-| `Retention` | 30 Tage | Wie lange ein zugestelltes Ereignis aufbewahrt wird, bevor es bereinigt wird |
+| `Retention` | 30 Tage | Wie lange ein zugestelltes Ereignis aufbewahrt wird, gerechnet ab seinem `OccurredAt`, bevor es bereinigt wird |
 
 ### Das Ereignis {#the-event}
 
@@ -235,14 +235,14 @@ Ein **Subjekt** ist eine Organisation (über ihre ID) oder eine Mitgliedschaft (
 | `Type` | Ausgelöst, wenn | Trägt |
 |---|---|---|
 | `organization.created` | eine Organisation angelegt wird | `Organization` nach der Änderung |
-| `organization.updated` | ein Feld der Organisation sich ändert oder eine Domain hinzukommt | `Organization` nach der Änderung |
+| `organization.updated` | ein Feld der Organisation sich ändert, eine Domain hinzukommt oder sich Felder einer Domain ändern (auch eine aufgehobene oder neu gestempelte `VerifiedAt`) | `Organization` nach der Änderung |
 | `organization.deleted` | eine Organisation gelöscht wird | `Organization` wie sie war |
 | `organization.member.invited` | eine Mitgliedschaft `invited` wird (aus nicht vorhanden, `active` oder `suspended`) | `Membership` nach der Änderung |
 | `organization.member.joined` | eine Mitgliedschaft `active` wird (aus nicht vorhanden, `invited` oder `suspended`) | `Membership` nach der Änderung |
 | `organization.member.suspended` | eine Mitgliedschaft `suspended` wird | `Membership` nach der Änderung |
 | `organization.member.removed` | eine Mitgliedschaft gelöscht wird | `Membership` wie sie vor dem Entfernen war |
 | `organization.member.roles_changed` | sich die Rollenmenge einer Mitgliedschaft ändert und ihr Status nicht | `Membership` nach der Änderung |
-| `organization.domain.verified` | `VerifiedAt` einer Domain von null auf einen Wert wechselt | `Organization` nach der Änderung und `Domain` als verifiziert |
+| `organization.domain.verified` | `VerifiedAt` einer Domain von null auf einen Wert wechselt oder eine Domain bereits verifiziert hinzukommt (dann wird auch `organization.updated` ausgelöst) | `Organization` nach der Änderung und `Domain` als verifiziert |
 | `organization.domain.removed` | eine Domain aus der Organisation entfernt wird | `Organization` nach der Änderung und `Domain` wie sie war (einen Zustand danach gibt es nicht) |
 
 Das sind die Ereignistypen. Es sind nicht die Audit-Aktionen: `organization.domain_verified` ist die Audit-Zeile, die eine Domain-Verifizierung schreibt, `organization.domain.verified` ist das Ereignis.
@@ -290,7 +290,7 @@ Jeder Provider bewahrt Ereignisse in seinem eigenen Store auf und implementiert 
 
 ### Die Ereignisse einer Organisation lesen {#reading-an-organizations-events}
 
-`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` beantwortet die aufgezeichneten Ereignisse einer Organisation, neueste zuerst (die Umkehrung der Reihenfolge, in der sie festgeschrieben wurden, nie nach `OccurredAt` oder `Version` geordnet), als `{ "items": [...], "nextCursor": "..." }`, paginiert wie [Mitglieder auflisten](admin-api#list-members) und mit derselben Admin-Autorisierung. Sie antwortet mit `404`, wenn Ereignisse nicht aktiviert sind. Siehe [Admin-API](admin-api#list-organization-events).
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` beantwortet die aufgezeichneten Ereignisse einer Organisation, neueste zuerst (die Umkehrung der Reihenfolge, in der sie festgeschrieben wurden, nie nach `OccurredAt` oder `Version` geordnet), als `{ "items": [...], "nextCursor": "..." }`, paginiert wie [Mitglieder auflisten](admin-api#list-members) und mit derselben Admin-Autorisierung. Sie antwortet mit `404`, wenn Ereignisse nicht aktiviert sind. Siehe [Admin-API](admin-api#list-organization-events). Das `404` bei nicht aktivierten Ereignissen trägt den Fehler `organization_events_not_enabled`. Die Ereignisse einer gelöschten Organisation bleiben lesbar, neueste zuerst, bis sie bereinigt werden; `organization_not_found` wird nur für eine Id ohne Organisation, ohne Cursor und ohne Ereignisse geliefert.
 
 ## Organisationsbezogene Rollen {#organization-scoped-roles}
 
@@ -325,7 +325,7 @@ Die Bibliothek gibt den drei Namen keine eigene Bedeutung: Sie prüft sie nicht,
 
 ### Rollengebundene Scopes bei der Autorisierung {#role-gated-scopes-at-authorize}
 
-Ein Scope mit `Scope.AllowedRoles` wird nur einem Benutzer gewährt, der eine dieser Rollen hält. An `/connect/authorize` wird die Prüfung gegen die Rollen angewendet, die das Token des Codes im Claim `roles` tragen wird: die eigenen Rollen des Kontos plus die Rollen der `active`-Mitgliedschaft einer **explizit ausgewählten** Organisation (der Parameter `organization`, eine organisationsbezogene SSO-Verbindung oder ein Client, der auf genau eine Organisation beschränkt ist; siehe [Rangfolge](#precedence)). Ein an `Administrator` oder `AccountOwner` gebundener Scope wird bei der Autorisierung daher einem Mitglied gewährt, das die Rolle in der ausgewählten Organisation hält, wie es beim Refresh schon der Fall ist. Es gelten dieselben vier Regeln: Eine über `AuthUser.OrganizationId` geerbte Organisation steuert keine Rollen bei, ein eingeladenes oder gesperrtes Mitglied steuert keine bei, eine deaktivierte Organisation oder eine, die der Client nicht nutzen darf, steuert keine bei, und eine Rolle mit reserviertem Präfix wird entfernt.
+Ein Scope mit `Scope.AllowedRoles` wird nur einem Benutzer gewährt, der eine dieser Rollen hält. An `/connect/authorize` wird die Prüfung gegen die Rollen angewendet, die das Token des Codes im Claim `roles` tragen wird: die eigenen Rollen des Kontos plus die Rollen der `active`-Mitgliedschaft einer **explizit ausgewählten** Organisation (der Parameter `organization`, eine organisationsbezogene SSO-Verbindung oder ein Client, der auf genau eine Organisation beschränkt ist; siehe [Rangfolge](#precedence)). Ein an `Administrator` oder `AccountOwner` gebundener Scope wird bei der Autorisierung daher einem Mitglied gewährt, das die Rolle in der ausgewählten Organisation hält, wie es beim Refresh schon der Fall ist. Es gelten dieselben vier Regeln: Eine über `AuthUser.OrganizationId` geerbte Organisation steuert keine Rollen bei, ein eingeladenes oder gesperrtes Mitglied steuert keine bei, eine deaktivierte Organisation oder eine, die der Client nicht nutzen darf, steuert keine bei, und eine Rolle mit reserviertem Präfix wird entfernt. Die zweite Regel hat eine Ausnahme: Eine fehlende oder `invited`-Mitgliedschaft eines Benutzers, den die [automatische Mitgliedschaft](#verified-domains-and-automatic-membership) bei der Subjektauflösung aufnehmen wird, zählt die Rollen, die die beigetretene Zeile tragen wird (keine bei fehlender Zeile, die angebotenen Rollen bei einer eingeladenen), im Speicher berechnet und nie geschrieben, sodass Gate und Token nicht voneinander abweichen können.
 
 Die Abfrage liest nur. Sie läuft nur, wenn die eigenen Rollen des Kontos bereits einen angeforderten Scope kosten; ein Host, dessen Scopes keine Organisationsrolle nennen, liest also nichts zusätzlich und sieht keinen Unterschied. Sie schreibt, lehnt ab und wirft nie: Die automatische Mitgliedschaft und jede Ablehnung bleiben dort, wo sie waren, bei der Auflösung des Subjekts. Ein Scope, auf den der Benutzer weiterhin keinen Anspruch hat, wird verworfen, oder die Anfrage wird mit `access_denied` abgelehnt, wenn kein angeforderter Scope übrig bleibt. Der [Device Flow](#device-flow) wählt keine Organisation aus, seine Prüfungen bleiben unverändert.
 

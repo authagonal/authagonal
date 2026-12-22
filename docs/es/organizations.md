@@ -213,7 +213,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `PollInterval` | 2 segundos | Cada cuánto busca trabajo el despachador |
 | `RetryInitialDelay` | 1 segundo | La espera antes de volver a ofrecer un evento en el que el receptor lanzó una excepción; cada nuevo fallo del mismo evento la duplica |
 | `RetryMaxDelay` | 5 minutos | La espera más larga entre intentos con un evento |
-| `Retention` | 30 días | Cuánto se conserva un evento entregado antes de depurarlo |
+| `Retention` | 30 días | Cuánto se conserva un evento entregado, contado desde su `OccurredAt`, antes de depurarlo |
 
 ### El evento {#the-event}
 
@@ -235,14 +235,14 @@ Un **sujeto** es una organización (por su id) o una pertenencia (por id de orga
 | `Type` | Se dispara cuando | Lleva |
 |---|---|---|
 | `organization.created` | se crea una organización | `Organization` tras el cambio |
-| `organization.updated` | cambia un campo de la organización o se añade un dominio | `Organization` tras el cambio |
+| `organization.updated` | cambia un campo de la organización, se añade un dominio o cambian los campos de un dominio (incluido un `VerifiedAt` anulado o re-sellado) | `Organization` tras el cambio |
 | `organization.deleted` | se elimina una organización | `Organization` tal como era |
 | `organization.member.invited` | una pertenencia pasa a `invited` (desde inexistente, `active` o `suspended`) | `Membership` tras el cambio |
 | `organization.member.joined` | una pertenencia pasa a `active` (desde inexistente, `invited` o `suspended`) | `Membership` tras el cambio |
 | `organization.member.suspended` | una pertenencia pasa a `suspended` | `Membership` tras el cambio |
 | `organization.member.removed` | se elimina una pertenencia | `Membership` tal como era antes de la eliminación |
 | `organization.member.roles_changed` | cambia el conjunto de roles de una pertenencia y no su estado | `Membership` tras el cambio |
-| `organization.domain.verified` | `VerifiedAt` de un dominio pasa de null a tener valor | `Organization` tras el cambio y `Domain` verificado |
+| `organization.domain.verified` | `VerifiedAt` de un dominio pasa de null a tener valor, o se añade un dominio ya verificado (también se dispara `organization.updated`) | `Organization` tras el cambio y `Domain` verificado |
 | `organization.domain.removed` | se quita un dominio de la organización | `Organization` tras el cambio y `Domain` tal como era (no hay estado posterior) |
 
 Estos son los tipos de evento. No son las acciones de auditoría: `organization.domain_verified` es la fila de auditoría que escribe la verificación de un dominio, y `organization.domain.verified` es el evento.
@@ -290,7 +290,7 @@ Cada proveedor guarda los eventos en su propio almacén, implementando `IOrganiz
 
 ### Leer los eventos de una organización {#reading-an-organizations-events}
 
-`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` responde con los eventos registrados de una organización, del más reciente al más antiguo (el orden inverso al de su confirmación, sin ordenar nunca por `OccurredAt` ni por `Version`), como `{ "items": [...], "nextCursor": "..." }`, paginados como [Listar miembros](admin-api#list-members) y con la misma autorización de administración. Responde `404` cuando los eventos no están activados. Véase [API de administración](admin-api#list-organization-events).
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` responde con los eventos registrados de una organización, del más reciente al más antiguo (el orden inverso al de su confirmación, sin ordenar nunca por `OccurredAt` ni por `Version`), como `{ "items": [...], "nextCursor": "..." }`, paginados como [Listar miembros](admin-api#list-members) y con la misma autorización de administración. Responde `404` cuando los eventos no están activados. Véase [API de administración](admin-api#list-organization-events). El `404` cuando los eventos no están activados lleva el error `organization_events_not_enabled`. Los eventos de una organización eliminada siguen siendo legibles, los más recientes primero, hasta que se depuran; `organization_not_found` solo se devuelve para un id sin organización, sin cursor y sin eventos.
 
 ## Roles con alcance de organización {#organization-scoped-roles}
 
@@ -325,7 +325,7 @@ La biblioteca no da ningún significado propio a los tres nombres: no los compru
 
 ### Ámbitos restringidos por rol en la autorización {#role-gated-scopes-at-authorize}
 
-Un ámbito con `Scope.AllowedRoles` solo se concede a un usuario que tenga uno de esos roles. En `/connect/authorize` el control se aplica a los roles que llevará en `roles` el token del código: los roles propios de la cuenta, más los de la pertenencia `active` de una organización **seleccionada explícitamente** (el parámetro `organization`, una conexión SSO con alcance de organización o un cliente restringido a exactamente una organización; véase [Precedencia](#precedence)). Un ámbito restringido a `Administrator` o `AccountOwner` se concede, por tanto, en la autorización a un miembro que lo tenga en la organización seleccionada, como ya ocurre en la actualización. Se aplican las mismas cuatro reglas: una organización heredada de `AuthUser.OrganizationId` no aporta ninguno, un miembro invitado o suspendido no aporta ninguno, una organización deshabilitada o que el cliente no puede usar no aporta ninguno, y un rol con prefijo reservado se elimina.
+Un ámbito con `Scope.AllowedRoles` solo se concede a un usuario que tenga uno de esos roles. En `/connect/authorize` el control se aplica a los roles que llevará en `roles` el token del código: los roles propios de la cuenta, más los de la pertenencia `active` de una organización **seleccionada explícitamente** (el parámetro `organization`, una conexión SSO con alcance de organización o un cliente restringido a exactamente una organización; véase [Precedencia](#precedence)). Un ámbito restringido a `Administrator` o `AccountOwner` se concede, por tanto, en la autorización a un miembro que lo tenga en la organización seleccionada, como ya ocurre en la actualización. Se aplican las mismas cuatro reglas: una organización heredada de `AuthUser.OrganizationId` no aporta ninguno, un miembro invitado o suspendido no aporta ninguno, una organización deshabilitada o que el cliente no puede usar no aporta ninguno, y un rol con prefijo reservado se elimina. La segunda regla tiene una excepción: una pertenencia ausente o `invited` de un usuario al que la [pertenencia automática](#verified-domains-and-automatic-membership) unirá en la resolución del sujeto cuenta los roles que llevará la fila ya unida (ninguno si la fila falta, los roles ofrecidos si estaba invitado), calculados en memoria y nunca escritos, de modo que la comprobación y el token no pueden discrepar.
 
 La consulta solo lee. Se ejecuta únicamente cuando los roles propios de la cuenta ya cuestan un ámbito solicitado, de modo que un host cuyos ámbitos no nombran ningún rol de organización no lee nada más y no ve ninguna diferencia. Nunca escribe, rechaza ni lanza excepciones: la pertenencia automática y cada rechazo siguen donde estaban, en la resolución del sujeto. Un ámbito al que el usuario sigue sin tener derecho se descarta, o la solicitud se rechaza con `access_denied` si no sobrevive ningún ámbito solicitado. El [flujo de dispositivo](#device-flow) no selecciona ninguna organización, así que sus controles no cambian.
 

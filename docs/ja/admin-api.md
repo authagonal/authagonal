@@ -668,12 +668,12 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
 ```
 
-組織の記録済みの[組織イベント](organizations#organization-events)を、イベントのページとして**新しい順に**返します。これはイベントストアへのコミットと配信の順の逆で、`occurredAt` や `version` では並べません。[メンバーの一覧](#list-members)と同じ方式でページ分割され(`limit` は 1~200 に制限され、既定は 50。応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null)、同じ管理者の認可の下にあります。要素は `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }` で、`type` は 10 種類のイベント(`organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed`)のいずれかであり、`organization`、`membership`、`domain` は種類に応じて設定されます。配信済みのイベントは `OrganizationEventOptions.Retention`(既定は 30 日)の間保持され、未配信のイベントは配信されるまで保持されます。
+組織の記録済みの[組織イベント](organizations#organization-events)を、イベントのページとして**新しい順に**返します。これはイベントストアへのコミットと配信の順の逆で、`occurredAt` や `version` では並べません。[メンバーの一覧](#list-members)と同じ方式でページ分割され(`limit` は 1~200 に制限され、既定は 50。応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null)、同じ管理者の認可の下にあります。要素は `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }` で、`type` は 10 種類のイベント(`organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed`)のいずれかであり、`organization`、`membership`、`domain` は種類に応じて設定されます。配信済みのイベントは `OrganizationEventOptions.Retention`(既定は 30 日)の間保持され、未配信のイベントは配信されるまで保持されます。削除された組織も、消去されるまでは記録されたイベントを返します（配信済みのイベントは `occurredAt` から `Retention` 後に消えます）。最初（新しい順）は `organization.deleted` イベントです。`organization_not_found` を返すのは、組織もカーソルもイベントもない id だけです。`organization`、`membership`、`domain` は、その種類が設定しないときは `null` で、そのフィールドは Admin API の他の部分と同じ camelCase の名前を使います。
 
 | ステータス | `error` | 条件 |
 |---|---|---|
-| 404 | `organization_not_found` | その組織がない |
-| 404 | (なし) | 組織イベントが有効でない: ホストが `AddAuthagonalOrganizationEvents` を呼び出していない |
+| 404 | `organization_not_found` | その組織がなく、リクエストにカーソルがなく、その id に記録されたイベントもない |
+| 404 | `organization_events_not_enabled` | 組織イベントが有効でない: ホストが `AddAuthagonalOrganizationEvents` を呼び出していない |
 | 400 | `invalid_cursor` | 一覧が発行していないカーソル |
 
 ### 組織のバックフィル {#backfill-organizations}
