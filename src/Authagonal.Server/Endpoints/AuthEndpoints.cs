@@ -1603,7 +1603,13 @@ public static class AuthEndpoints
         if (request.FirstName is not null) user.FirstName = request.FirstName.Trim();
         if (request.LastName is not null) user.LastName = request.LastName.Trim();
         if (request.CompanyName is not null) user.CompanyName = request.CompanyName.Trim();
-        if (request.Phone is not null) user.Phone = request.Phone.Trim();
+        if (request.Phone is not null)
+        {
+            var phone = request.Phone.Trim();
+            // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
+            if (!string.Equals(user.Phone, phone, StringComparison.Ordinal)) user.PhoneNumberConfirmed = false;
+            user.Phone = phone;
+        }
         if (request.Locale is not null)
         {
             var loc = NormalizeLocale(request.Locale);

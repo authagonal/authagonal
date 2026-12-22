@@ -217,6 +217,28 @@ public sealed class AdminEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task UpdateUser_ChangedPhone_ClearsPhoneNumberConfirmed_AndSameNumberKeepsIt()
+    {
+        SetAdminAuth();
+        var user = await _factory.SeedTestUserAsync(email: "phone-admin@example.com");
+        user.Phone = "+61400000001";
+        user.PhoneNumberConfirmed = true; // as a Duende migration carries it
+        await _factory.UserStore.UpdateAsync(user);
+
+        // The same number again changes nothing about what was confirmed.
+        var same = await _client.PutAsJsonAsync("/api/v1/profile/", new { userId = user.Id, phone = "+61400000001" });
+        Assert.Equal(HttpStatusCode.OK, same.StatusCode);
+        Assert.True((await same.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("phoneNumberConfirmed").GetBoolean());
+
+        var response = await _client.PutAsJsonAsync("/api/v1/profile/", new { userId = user.Id, phone = "+61400000002" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("+61400000002", json.GetProperty("phone").GetString());
+        Assert.False(json.GetProperty("phoneNumberConfirmed").GetBoolean(), "a new number was never confirmed");
+        Assert.False((await _factory.UserStore.GetAsync(user.Id))!.PhoneNumberConfirmed);
+    }
+
+    [Fact]
     public async Task UpdateUser_OrgChange_InvalidatesTokens()
     {
         SetAdminAuth();

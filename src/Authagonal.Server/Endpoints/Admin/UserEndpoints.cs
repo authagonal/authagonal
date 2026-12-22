@@ -468,7 +468,12 @@ public static class UserEndpoints
         if (request.FirstName is not null) user.FirstName = request.FirstName;
         if (request.LastName is not null) user.LastName = request.LastName;
         if (request.CompanyName is not null) user.CompanyName = request.CompanyName;
-        if (request.Phone is not null) user.Phone = request.Phone;
+        if (request.Phone is not null)
+        {
+            // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
+            if (!string.Equals(user.Phone, request.Phone, StringComparison.Ordinal)) user.PhoneNumberConfirmed = false;
+            user.Phone = request.Phone;
+        }
         if (request.Locale is not null) user.Locale = request.Locale;
         if (request.OrganizationId is not null) user.OrganizationId = request.OrganizationId;
 

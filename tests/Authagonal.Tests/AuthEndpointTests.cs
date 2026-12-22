@@ -202,6 +202,36 @@ public sealed class AuthEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SelfServiceProfileUpdate_ChangedPhone_ClearsPhoneNumberConfirmed()
+    {
+        var user = await _factory.SeedTestUserAsync();
+        user.Phone = "+61400000001";
+        user.PhoneNumberConfirmed = true; // as a Duende migration carries it
+        await _factory.UserStore.UpdateAsync(user);
+
+        var login = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var cookie = string.Join("; ", login.Headers.GetValues("Set-Cookie").Select(c => c.Split(';')[0]));
+
+        async Task<HttpResponseMessage> Patch(string phone)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Patch, "/api/auth/profile") { Content = JsonContent.Create(new { phone }) };
+            request.Headers.Add("Cookie", cookie);
+            request.Headers.Add("Origin", AuthagonalTestFactory.TestIssuer);
+            request.Headers.Add("Sec-Fetch-Site", "same-origin");
+            return await _client.SendAsync(request);
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await Patch("+61400000001")).StatusCode);
+        Assert.True((await _factory.UserStore.GetAsync(user.Id))!.PhoneNumberConfirmed, "the same number stays confirmed");
+
+        Assert.Equal(HttpStatusCode.OK, (await Patch("+61400000002")).StatusCode);
+        var after = await _factory.UserStore.GetAsync(user.Id);
+        Assert.Equal("+61400000002", after!.Phone);
+        Assert.False(after.PhoneNumberConfirmed, "a new number was never confirmed");
+    }
+
+    [Fact]
     public async Task Login_FlaggedUser_WrongPassword_IsAnInvalidCredentialsAnswerWithNoToken()
     {
         var user = await SeedFlaggedUserAsync();
