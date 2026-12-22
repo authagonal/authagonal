@@ -73,7 +73,7 @@ A host with its own `IEmailService` is unaffected. The interface's default `Send
 
 A branding set is a named set of login-page branding. A host defines the sets it needs, and each OAuth client names at most one. Many clients can share a set. A person signing in to a client that names a set sees the login pages in it.
 
-Nothing changes until a set exists and a client names it. Emails always keep the tenant's branding.
+No page looks different until a set exists and a client names it. A set changes no email.
 
 ### Define a set and name it
 
@@ -171,7 +171,7 @@ The set store, `IBrandingSetStore` (`Authagonal.Core.Stores`), is optional. The 
 
 ### Undo it
 
-- **One client.** Send `"brandingSet": ""` or `null` in a `PUT` to the [client](admin-api#clients). In configuration, set `"BrandingSet": ""`; removing the key keeps the stored value.
+- **One client.** Send `"brandingSet": ""` or `null` in a `PUT` to the [client](admin-api#clients). In configuration, set `"BrandingSet": ""`; removing the key keeps the stored value. A `Clients` entry in configuration that names a set puts it back at the next start, so change it there too.
 - **One set.** `DELETE /api/v1/branding-sets/{name}`. Clients that name it keep the name and fall back to the tenant's branding. A new set with that name applies to them again. Remove it from the `BrandingSets` section too, or it returns at the next start.
 
 A change through the admin API shows on the next page served, with no restart.

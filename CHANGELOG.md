@@ -116,7 +116,7 @@
 - **Branding sets: a client can wear its own login pages.** A host defines named sets in a `BrandingSets`
   configuration section or through `/api/v1/branding-sets`, and each client names at most one (`brandingSet`). A
   person signing in to that client sees the tenant's branding, then the set, then the organization's, field by field.
-  Emails keep the tenant's branding. Off until a set is configured and a client names it. The store,
+  A set changes no email. Off until a set is configured and a client names it. The store,
   `IBrandingSetStore`, is optional: the Azure, AWS and SQL providers register one, and a host whose own provider
   registers none starts and serves as before. The new table is `BrandingSets`, one of the backup tool's default tables;
   a host that provisions DynamoDB tables itself needs it. See [Branding](docs/branding.md#branding-sets).

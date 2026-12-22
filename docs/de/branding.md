@@ -76,7 +76,7 @@ Ein Host mit eigenem `IEmailService` ist nicht betroffen. Das standardmäßige `
 
 Ein Branding-Set ist ein benannter Satz von Branding-Einstellungen für die Anmeldeseiten. Ein Host legt die Sets an, die er braucht, und jeder OAuth-Client nennt höchstens eines. Viele Clients können sich ein Set teilen. Wer sich bei einem Client anmeldet, der ein Set nennt, sieht die Anmeldeseiten in diesem Set.
 
-Nichts ändert sich, solange es kein Set gibt und kein Client eines nennt. E-Mails behalten immer das Branding des Mandanten.
+Keine Seite sieht anders aus, solange es kein Set gibt und kein Client eines nennt. Ein Set ändert keine E-Mail.
 
 ### Ein Set anlegen und benennen {#define-a-set-and-name-it}
 
@@ -174,7 +174,7 @@ Der Set-Speicher, `IBrandingSetStore` (`Authagonal.Core.Stores`), ist optional. 
 
 ### Rückgängig machen {#undo-it}
 
-- **Ein Client.** Senden Sie `"brandingSet": ""` oder `null` in einem `PUT` an den [Client](admin-api#clients). In der Konfiguration setzen Sie `"BrandingSet": ""`; wird der Schlüssel entfernt, bleibt der gespeicherte Wert erhalten.
+- **Ein Client.** Senden Sie `"brandingSet": ""` oder `null` in einem `PUT` an den [Client](admin-api#clients). In der Konfiguration setzen Sie `"BrandingSet": ""`; wird der Schlüssel entfernt, bleibt der gespeicherte Wert erhalten. Ein Eintrag unter `Clients` in der Konfiguration, der ein Set nennt, setzt es beim nächsten Start wieder ein; ändern Sie es also auch dort.
 - **Ein Set.** `DELETE /api/v1/branding-sets/{name}`. Clients, die es nennen, behalten den Namen und fallen auf das Branding des Mandanten zurück. Ein neues Set mit diesem Namen gilt wieder für sie. Entfernen Sie es auch aus dem Abschnitt `BrandingSets`, sonst kehrt es beim nächsten Start zurück.
 
 Eine Änderung über die Admin-API zeigt sich auf der nächsten ausgelieferten Seite, ohne Neustart.

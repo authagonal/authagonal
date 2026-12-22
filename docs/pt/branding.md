@@ -73,7 +73,7 @@ Um host com o próprio `IEmailService` não é afetado. O `SendUserInviteEmailAs
 
 Um conjunto de personalização é um conjunto com nome de personalização visual das páginas de início de sessão. Um anfitrião define os conjuntos de que precisa, e cada cliente OAuth indica no máximo um. Muitos clientes podem partilhar um conjunto. Quem inicia sessão num cliente que indica um conjunto vê as páginas de início de sessão com ele.
 
-Nada muda até existir um conjunto e um cliente o indicar. Os e-mails mantêm sempre a personalização visual do inquilino.
+Nenhuma página muda de aspeto até existir um conjunto e um cliente o indicar. Um conjunto não altera nenhum e-mail.
 
 ### Definir um conjunto e indicá-lo {#define-a-set-and-name-it}
 
@@ -171,7 +171,7 @@ O armazenamento de conjuntos, `IBrandingSetStore` (`Authagonal.Core.Stores`), é
 
 ### Anular {#undo-it}
 
-- **Um cliente.** Envie `"brandingSet": ""` ou `null` num `PUT` ao [cliente](admin-api#clients). Na configuração, defina `"BrandingSet": ""`; remover a chave mantém o valor guardado.
+- **Um cliente.** Envie `"brandingSet": ""` ou `null` num `PUT` ao [cliente](admin-api#clients). Na configuração, defina `"BrandingSet": ""`; remover a chave mantém o valor guardado. Uma entrada `Clients` na configuração que indique um conjunto volta a colocá-lo no próximo arranque, por isso altere-a também aí.
 - **Um conjunto.** `DELETE /api/v1/branding-sets/{name}`. Os clientes que o indicam mantêm o nome e voltam à personalização do inquilino. Um novo conjunto com esse nome volta a aplicar-se-lhes. Remova-o também da secção `BrandingSets`, ou regressa no próximo arranque.
 
 Uma alteração feita pela API de administração aparece na página seguinte que for servida, sem reiniciar.

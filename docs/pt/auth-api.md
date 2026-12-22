@@ -730,7 +730,7 @@ A SPA predefinida (`login-app/`) é uma implementação desta API. Para construi
 3. Depois de um início de sessão bem-sucedido (cookie definido), redirecione o utilizador para o `returnUrl`
 4. As ligações de reposição da palavra-passe utilizam `{Issuer}/login/reset-password?p={token}` (a SPA de início de sessão está montada em `/login`), seguido de `&returnUrl=...` ou `&continue_client=...` quando o pedido veio com um início de sessão (ver [Palavra-passe esquecida](#forgot-password)). Mantenha-o nas suas ligações para voltar ao início de sessão e para pedir de novo
 5. Mantenha `returnUrl`, `continue_client` e o `client_id` da página de dispositivo nas suas próprias ligações, incluindo o `returnUrl` com que envia uma pessoa sem sessão iniciar sessão. Os [conjuntos de personalização](branding#how-a-page-finds-its-client) encontram o cliente através deles
-6. O erro de um fornecedor OIDC no regresso chega a `/login?error=oidc_error&error_description=...`, com o `returnUrl` do início de sessão quando o havia
+6. O erro de um fornecedor OIDC no regresso chega a `/login?error=oidc_error&error_description=...`, com o `returnUrl` do início de sessão quando o havia e o `state` devolvido corresponde ao cookie do navegador
 
 A sua interface tem de ser servida a partir da **mesma origem** que a API, porque:
 - A autenticação por cookie utiliza `SameSite=Lax` + `HttpOnly`

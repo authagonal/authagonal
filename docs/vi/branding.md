@@ -74,7 +74,7 @@ Host có `IEmailService` riêng không bị ảnh hưởng. `SendUserInviteEmail
 
 Bộ thương hiệu là một tập thiết lập thương hiệu có tên cho các trang đăng nhập. Host định nghĩa những bộ mình cần, và mỗi client OAuth nêu tên nhiều nhất một bộ. Nhiều client có thể dùng chung một bộ. Người đăng nhập vào một client có nêu tên một bộ sẽ thấy các trang đăng nhập theo bộ đó.
 
-Không có gì thay đổi cho đến khi có một bộ và một client nêu tên nó. Email luôn giữ thương hiệu của tenant.
+Không trang nào đổi giao diện cho đến khi có một bộ và một client nêu tên nó. Bộ thương hiệu không thay đổi email nào.
 
 ### Định nghĩa một bộ và nêu tên nó {#define-a-set-and-name-it}
 
@@ -172,7 +172,7 @@ Store của các bộ, `IBrandingSetStore` (`Authagonal.Core.Stores`), là tùy 
 
 ### Hoàn tác {#undo-it}
 
-- **Một client.** Gửi `"brandingSet": ""` hoặc `null` trong một `PUT` tới [client](admin-api#clients). Trong cấu hình, đặt `"BrandingSet": ""`; xóa khóa thì giá trị đã lưu được giữ nguyên.
+- **Một client.** Gửi `"brandingSet": ""` hoặc `null` trong một `PUT` tới [client](admin-api#clients). Trong cấu hình, đặt `"BrandingSet": ""`; xóa khóa thì giá trị đã lưu được giữ nguyên. Một mục `Clients` trong cấu hình có nêu tên một bộ sẽ đặt lại bộ đó ở lần khởi động sau, nên hãy sửa cả ở đó.
 - **Một bộ.** `DELETE /api/v1/branding-sets/{name}`. Các client nêu tên nó vẫn giữ tên đó và quay về thương hiệu của tenant. Một bộ mới cùng tên sẽ lại áp dụng cho chúng. Hãy xóa nó cả khỏi phần `BrandingSets`, nếu không nó sẽ quay lại ở lần khởi động sau.
 
 Thay đổi qua admin API có hiệu lực ở trang được phục vụ kế tiếp, không cần khởi động lại.

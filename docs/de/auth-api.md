@@ -730,7 +730,7 @@ Die Standard-SPA (`login-app/`) ist eine Implementierung dieser API. So bauen Si
 3. Leiten Sie den Benutzer nach erfolgreicher Anmeldung (Cookie gesetzt) zur `returnUrl` weiter
 4. Links zum Zurücksetzen des Passworts verwenden `{Issuer}/login/reset-password?p={token}` (die Login-SPA ist unter `/login` eingehängt), gefolgt von `&returnUrl=...` oder `&continue_client=...`, wenn die Anforderung mit einer Anmeldung kam (siehe [Passwort vergessen](#forgot-password)). Behalten Sie das auf Ihren Links zurück zur Anmeldung und zum erneuten Anfordern bei
 5. Behalten Sie `returnUrl`, `continue_client` und die `client_id` der Geräteseite auf Ihren eigenen Links bei, auch in der `returnUrl`, mit der Sie eine abgemeldete Person zur Anmeldung schicken. [Branding-Sets](branding#how-a-page-finds-its-client) finden den Client daran
-6. Der Fehler eines OIDC-Providers bei der Rückkehr landet auf `/login?error=oidc_error&error_description=...`, mit der `returnUrl` der Anmeldung, wenn sie eine hatte
+6. Der Fehler eines OIDC-Providers bei der Rückkehr landet auf `/login?error=oidc_error&error_description=...`, mit der `returnUrl` der Anmeldung, wenn sie eine hatte und der zurückgegebene `state` mit dem Cookie des Browsers übereinstimmt
 
 Ihre UI muss vom **selben Origin** wie die API ausgeliefert werden, weil:
 - die Cookie-Authentifizierung `SameSite=Lax` + `HttpOnly` verwendet

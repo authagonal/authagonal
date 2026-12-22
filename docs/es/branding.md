@@ -75,7 +75,7 @@ Un host con su propio `IEmailService` no se ve afectado. El `SendUserInviteEmail
 
 Un conjunto de marca es un conjunto con nombre de personalización de marca para las páginas de inicio de sesión. Un host define los conjuntos que necesita, y cada cliente OAuth nombra como máximo uno. Muchos clientes pueden compartir un conjunto. Quien inicia sesión en un cliente que nombra un conjunto ve las páginas de inicio de sesión con él.
 
-Nada cambia hasta que existe un conjunto y un cliente lo nombra. Los correos conservan siempre la personalización de marca del inquilino.
+Ninguna página se ve distinta hasta que existe un conjunto y un cliente lo nombra. Un conjunto no cambia ningún correo.
 
 ### Definir un conjunto y nombrarlo {#define-a-set-and-name-it}
 
@@ -173,7 +173,7 @@ El almacén de conjuntos, `IBrandingSetStore` (`Authagonal.Core.Stores`), es opc
 
 ### Deshacerlo {#undo-it}
 
-- **Un cliente.** Envíe `"brandingSet": ""` o `null` en un `PUT` al [cliente](admin-api#clients). En la configuración, establezca `"BrandingSet": ""`; quitar la clave conserva el valor guardado.
+- **Un cliente.** Envíe `"brandingSet": ""` o `null` en un `PUT` al [cliente](admin-api#clients). En la configuración, establezca `"BrandingSet": ""`; quitar la clave conserva el valor guardado. Una entrada de `Clients` en la configuración que nombre un conjunto lo vuelve a poner en el siguiente arranque, así que cámbiela también allí.
 - **Un conjunto.** `DELETE /api/v1/branding-sets/{name}`. Los clientes que lo nombran conservan el nombre y vuelven a la personalización de marca del inquilino. Un conjunto nuevo con ese nombre se les vuelve a aplicar. Quítelo también de la sección `BrandingSets`, o volverá en el siguiente arranque.
 
 Un cambio hecho mediante la API de administración se ve en la siguiente página servida, sin reiniciar.

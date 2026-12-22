@@ -64,7 +64,7 @@ Un hôte doté de son propre `IEmailService` n'est pas concerné. Le `SendUserIn
 
 Un jeu de personnalisation est un ensemble nommé de réglages de marque pour les pages de connexion. Un hôte définit les jeux dont il a besoin, et chaque client OAuth en nomme au plus un. Plusieurs clients peuvent partager un jeu. Une personne qui se connecte à un client qui nomme un jeu voit les pages de connexion avec ce jeu.
 
-Rien ne change tant qu'aucun jeu n'existe et qu'aucun client n'en nomme un. Les e-mails conservent toujours la personnalisation du locataire.
+Aucune page ne change d'apparence tant qu'aucun jeu n'existe et qu'aucun client n'en nomme un. Un jeu ne modifie aucun e-mail.
 
 ### Définir un jeu et le nommer {#define-a-set-and-name-it}
 
@@ -162,7 +162,7 @@ Le magasin de jeux, `IBrandingSetStore` (`Authagonal.Core.Stores`), est facultat
 
 ### Revenir en arrière {#undo-it}
 
-- **Un client.** Envoyez `"brandingSet": ""` ou `null` dans un `PUT` sur le [client](admin-api#clients). Dans la configuration, définissez `"BrandingSet": ""` ; retirer la clé conserve la valeur enregistrée.
+- **Un client.** Envoyez `"brandingSet": ""` ou `null` dans un `PUT` sur le [client](admin-api#clients). Dans la configuration, définissez `"BrandingSet": ""` ; retirer la clé conserve la valeur enregistrée. Une entrée `Clients` de la configuration qui nomme un jeu le remet au démarrage suivant : modifiez-la donc aussi.
 - **Un jeu.** `DELETE /api/v1/branding-sets/{name}`. Les clients qui le nomment conservent le nom et reviennent à la personnalisation du locataire. Un nouveau jeu portant ce nom s'applique de nouveau à eux. Retirez-le aussi de la section `BrandingSets`, sinon il revient au démarrage suivant.
 
 Une modification faite via l'API d'administration apparaît sur la page suivante servie, sans redémarrage.

@@ -730,7 +730,7 @@ GET /.well-known/openid-configuration/jwks
 3. 登录成功（Cookie 已设置）后，将用户重定向到 `returnUrl`
 4. 密码重置链接使用 `{Issuer}/login/reset-password?p={token}`（登录 SPA 挂载在 `/login` 之下）；当请求来自某次登录时，其后跟有 `&returnUrl=...` 或 `&continue_client=...`（参见[忘记密码](#forgot-password)）。在返回登录和重新申请的链接上保留它
 5. 在你自己的链接上保留 `returnUrl`、`continue_client` 和设备页面的 `client_id`，包括让未登录用户去登录时使用的 `returnUrl`。[品牌配置集](branding#how-a-page-finds-its-client)依靠它们确定客户端
-6. 返回时，OIDC 提供方的错误会到达 `/login?error=oidc_error&error_description=...`；如果这次登录带有 `returnUrl`，也会一并附上
+6. 返回时，OIDC 提供方的错误会到达 `/login?error=oidc_error&error_description=...`；如果这次登录带有 `returnUrl`，且返回的 `state` 与浏览器的 Cookie 匹配，也会一并附上
 
 你的界面必须与 API 位于**同一来源**，因为：
 - Cookie 身份验证使用 `SameSite=Lax` + `HttpOnly`

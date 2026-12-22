@@ -730,7 +730,7 @@ La SPA par défaut (`login-app/`) est une implémentation de cette API. Pour con
 3. Après une connexion réussie (cookie défini), redirigez l'utilisateur vers `returnUrl`
 4. Les liens de réinitialisation du mot de passe utilisent `{Issuer}/login/reset-password?p={token}` (la SPA de connexion est montée sous `/login`), suivi de `&returnUrl=...` ou `&continue_client=...` lorsque la demande est arrivée avec une connexion (voir [Mot de passe oublié](#forgot-password)). Conservez-le sur vos liens pour revenir à la connexion et pour redemander un lien
 5. Conservez `returnUrl`, `continue_client` et le `client_id` de la page d'appareil sur vos propres liens, y compris le `returnUrl` avec lequel vous envoyez se connecter une personne déconnectée. Les [jeux de personnalisation](branding#how-a-page-finds-its-client) trouvent le client grâce à eux
-6. Au retour, l'erreur d'un fournisseur OIDC aboutit sur `/login?error=oidc_error&error_description=...`, avec le `returnUrl` de la connexion lorsqu'elle en avait un
+6. Au retour, l'erreur d'un fournisseur OIDC aboutit sur `/login?error=oidc_error&error_description=...`, avec le `returnUrl` de la connexion lorsqu'elle en avait un et que le `state` renvoyé correspond au cookie du navigateur
 
 Votre interface doit être servie depuis la **même origine** que l'API, car :
 - l'authentification par cookie utilise `SameSite=Lax` + `HttpOnly`

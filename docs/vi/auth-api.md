@@ -730,7 +730,7 @@ SPA mặc định (`login-app/`) là một bản cài đặt của API này. Đ�
 3. Sau khi đăng nhập thành công (cookie đã được đặt), chuyển hướng người dùng tới `returnUrl`
 4. Liên kết đặt lại mật khẩu dùng `{Issuer}/login/reset-password?p={token}` (SPA đăng nhập được gắn dưới `/login`), theo sau là `&returnUrl=...` hoặc `&continue_client=...` khi yêu cầu đến kèm một lần đăng nhập (xem [Quên mật khẩu](#forgot-password)). Hãy giữ nó trên các liên kết quay lại đăng nhập và yêu cầu lại của bạn
 5. Giữ `returnUrl`, `continue_client` và `client_id` của trang thiết bị trên các liên kết của riêng bạn, kể cả `returnUrl` mà bạn dùng khi đưa một người chưa đăng nhập đi đăng nhập. [Bộ thương hiệu](branding#how-a-page-finds-its-client) tìm client dựa vào chúng
-6. Lỗi mà nhà cung cấp OIDC trả về khi quay lại sẽ đến `/login?error=oidc_error&error_description=...`, kèm `returnUrl` của lần đăng nhập nếu có
+6. Lỗi mà nhà cung cấp OIDC trả về khi quay lại sẽ đến `/login?error=oidc_error&error_description=...`, kèm `returnUrl` của lần đăng nhập nếu có và `state` được trả về khớp với cookie của trình duyệt
 
 Giao diện của bạn phải được phục vụ từ **cùng origin** với API vì:
 - Xác thực bằng cookie dùng `SameSite=Lax` + `HttpOnly`

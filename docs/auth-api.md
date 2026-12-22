@@ -729,7 +729,7 @@ The default SPA (`login-app/`) is one implementation of this API. To build your 
 3. After successful login (cookie set), redirect the user to the `returnUrl`
 4. Password reset links use `{Issuer}/login/reset-password?p={token}` (the login SPA is mounted under `/login`), followed by `&returnUrl=...` or `&continue_client=...` when the request came with a sign-in (see [Forgot Password](#forgot-password)). Keep it on your links back to sign in and to ask again
 5. Keep `returnUrl`, `continue_client` and the device page's `client_id` on your own links, including the `returnUrl` you send a signed-out person to sign in with. [Branding sets](branding#how-a-page-finds-its-client) find the client by them
-6. An OIDC provider's error on return lands on `/login?error=oidc_error&error_description=...`, with the sign-in's `returnUrl` when it had one
+6. An OIDC provider's error on return lands on `/login?error=oidc_error&error_description=...`, with the sign-in's `returnUrl` when it had one and the returned `state` matches the browser's cookie
 
 Your UI must be served from the **same origin** as the API because:
 - Cookie auth uses `SameSite=Lax` + `HttpOnly`

@@ -730,7 +730,7 @@ GET /.well-known/openid-configuration/jwks
 3. ログインに成功したら (Cookie が設定されたら)、ユーザーを `returnUrl` にリダイレクトします
 4. パスワードのリセットリンクは `{Issuer}/login/reset-password?p={token}` を使います (ログイン SPA は `/login` の下にマウントされています)。要求がサインインを伴っていた場合は、後ろに `&returnUrl=...` または `&continue_client=...` が付きます ([パスワードを忘れた場合](#forgot-password)を参照)。サインインに戻るリンクと再要求のリンクでもこれを保持してください
 5. `returnUrl`、`continue_client`、デバイスページの `client_id` を、独自のリンクでも保持してください。サインアウトしている人をサインインに送る際の `returnUrl` も同様です。[ブランディングセット](branding#how-a-page-finds-its-client)は、これらによってクライアントを特定します
-6. 戻り時の OIDC プロバイダーのエラーは `/login?error=oidc_error&error_description=...` に到達します。サインインに `returnUrl` があった場合はそれも付きます
+6. 戻り時の OIDC プロバイダーのエラーは `/login?error=oidc_error&error_description=...` に到達します。サインインに `returnUrl` があり、返された `state` がブラウザーの Cookie と一致する場合は、それも付きます
 
 UI は API と**同一オリジン**から提供する必要があります。理由は次のとおりです。
 - Cookie 認証は `SameSite=Lax` + `HttpOnly` を使います
