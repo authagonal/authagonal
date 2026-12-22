@@ -67,8 +67,8 @@ public sealed class LoginBootPayloadBuilder(
 
     /// <summary>
     /// The longest a page waits for its client's set, the client read and the set read together. The set's
-    /// own, and well inside what the caller allows the whole payload: a store that hangs here must cost the
-    /// page its set and nothing else.
+    /// own, and well inside what the caller allows the whole payload, so that a store that hangs here costs
+    /// the page its set and this wait.
     /// </summary>
     private static readonly TimeSpan BrandingSetTimeout = TimeSpan.FromSeconds(2);
 
@@ -87,23 +87,23 @@ public sealed class LoginBootPayloadBuilder(
     /// The resolver never throws: a store that cannot answer resolves to no organisation. The provider
     /// list reads the stores directly, so a store that is down throws from here; the caller serves the
     /// plain document. Looking up the set never throws and never takes over two seconds: a page whose set
-    /// cannot be had is served without one.
+    /// cannot be had is served without one. The set is looked up after everything else, so its reads overlap
+    /// none of the page's; only a look-up given up on can still be running when this returns.
     /// </remarks>
     public async Task<LoginBootPayload> BuildAsync(
         HttpRequest request, JsonObject tenantBranding, string? turnstileSiteKey, CancellationToken cancellationToken)
     {
-        // Overlapped with the reads the page has always made, not added to them: this sits on the login
-        // page's first-paint path, and a set that takes its whole two seconds must not push the rest past
-        // the time the caller allows.
-        var findingSet = FindBrandingSetAsync(ClientOf(request), cancellationToken);
-
         var organization = await organizations.ResolveForLoginPageAsync(request, cancellationToken);
 
         var providers = await AuthEndpoints.BuildProvidersResponseAsync(
             oidcStore, samlStore, turnstileSiteKey, cancellationToken, organization?.Id);
 
+        // Last, and on its own. The organisation's resolution reads the client store too, and a host's store
+        // need not allow two reads at once in one request: overlapped, the set's read could cost the page its
+        // organisation, even for a client with no set. It stays in the request's scope, not one of its own,
+        // because a host's scoped stores may depend on what its middleware put there.
         var branding = tenantBranding;
-        if (await findingSet is { } set)
+        if (await FindBrandingSetAsync(ClientOf(request), cancellationToken) is { } set)
             branding = OrganizationBranding.Merge(branding, set, logger);
         if (organization is not null)
             branding = OrganizationBranding.Merge(branding, organization, logger);
@@ -147,8 +147,14 @@ public sealed class LoginBootPayloadBuilder(
         {
             // On another thread, and waited for rather than trusted to stop: a store may block before its
             // first await (SQLite's driver answers synchronously) or ignore its token.
-            return await Task.Run(() => ReadBrandingSetAsync(clients, brandingSets, clientId, bound.Token), bound.Token)
-                .WaitAsync(bound.Token);
+            var reading = Task.Run(() => ReadBrandingSetAsync(clients, brandingSets, clientId, bound.Token), bound.Token);
+            // A read given up on may still fail, and nobody else is left to look at that failure.
+            _ = reading.ContinueWith(
+                static failed => _ = failed.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            return await reading.WaitAsync(bound.Token);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -177,6 +183,8 @@ public sealed class LoginBootPayloadBuilder(
             || string.IsNullOrWhiteSpace(client.BrandingSet))
             return null;
 
+        // A client read that comes back late finds the page served and, it may be, its stores disposed.
+        ct.ThrowIfCancellationRequested();
         var set = await setStore.GetAsync(client.BrandingSet, ct);
         if (set is null)
             logger.LogWarning(

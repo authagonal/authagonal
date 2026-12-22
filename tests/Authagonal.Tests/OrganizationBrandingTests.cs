@@ -1719,6 +1719,133 @@ public class OrganizationBrandingTests
     }
 
     /// <summary>
+    /// A client store like one over a single database context: a read that begins while another is open is
+    /// refused. The first read is held open until a second begins, or long enough that one which was going to
+    /// has, so that an overlap is seen however the two are scheduled.
+    /// </summary>
+    private sealed class OneReadAtATimeClientStore(OAuthClient client) : IClientStore
+    {
+        private readonly TaskCompletionSource _overlapped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _open;
+        private int _reads;
+
+        public async Task<OAuthClient?> GetAsync(string clientId, CancellationToken ct = default)
+        {
+            var open = Interlocked.Increment(ref _open);
+            try
+            {
+                if (open > 1)
+                {
+                    _overlapped.TrySetResult();
+                    throw new InvalidOperationException("A second read began while one was open.");
+                }
+
+                // Only the first: a later one is the set's, which has two seconds for everything.
+                if (Interlocked.Increment(ref _reads) == 1)
+                    await Task.WhenAny(_overlapped.Task, Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None));
+                return clientId == client.ClientId ? client : null;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _open);
+            }
+        }
+
+        public Task<IReadOnlyList<OAuthClient>> GetAllAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task UpsertAsync(OAuthClient c, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task DeleteAsync(string clientId, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// The organisation's resolution and the set's look-up both read the client. A host's store need not allow
+    /// two reads at once, so the page must not make them, whether or not the client turns out to have a set.
+    /// </summary>
+    [Theory]
+    [InlineData("reader-set", "Reader")]
+    [InlineData(null, "Acme")]
+    public async Task BootPayload_WithAClientStoreThatRefusesOverlappingReads_IsBrandedAndQuiet(
+        string? brandingSet, string appName)
+    {
+        var client = ClientWithSet("reader", brandingSet);
+        client.RestrictedToOrganizationIds = ["Org_7fA2"];
+        var logger = new WarningLogger();
+
+        var boot = await BootPayloadAsync(
+            "acme.authagonal.test", AuthorizeReturn("client_id=reader"),
+            new StubOrganizationStore().Add(SeededOrganization("""{"supportEmail":"eu@acme.com"}""")),
+            clients: new OneReadAtATimeClientStore(client), sets: AppSets(), logger: logger);
+
+        Assert.Equal("eu@acme.com", boot.GetProperty("branding").GetProperty("supportEmail").GetString());
+        Assert.Equal(appName, boot.GetProperty("branding").GetProperty("appName").GetString());
+        Assert.Empty(logger.Warnings);
+    }
+
+    /// <summary>A look-up given up on still ends, and a failure then must not be left for the finalizer to report.</summary>
+    [Fact]
+    public async Task BootPayload_WhenTheSetStoreFailsAfterTheBound_LeavesNoUnobservedException()
+    {
+        var fault = new InvalidOperationException("the set store failed late");
+        var served = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sets = new StubBrandingSetStore(async (_, _) =>
+        {
+            await served.Task;
+            failing.SetResult();
+            throw fault;
+        });
+
+        // Other tests run beside this one, so only this fault is counted.
+        var unobserved = 0;
+        EventHandler<UnobservedTaskExceptionEventArgs> count = (_, e) =>
+        {
+            if (e.Exception.Flatten().InnerExceptions.Contains(fault))
+                Interlocked.Increment(ref unobserved);
+        };
+        TaskScheduler.UnobservedTaskException += count;
+        try
+        {
+            Assert.Contains("within 2 seconds", Assert.Single(await AssertServedWithoutTheSetAsync(AppClients(), sets)));
+            served.SetResult();
+            await failing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // The fault has to reach the abandoned task, and that task to be finalized.
+            for (var i = 0; i < 20 && Volatile.Read(ref unobserved) == 0; i++)
+            {
+                await Task.Delay(100);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= count;
+        }
+
+        Assert.Equal(0, unobserved);
+    }
+
+    /// <summary>By then the page has been served and the request's stores may have been disposed with it.</summary>
+    [Fact]
+    public async Task BootPayload_WhenTheClientReadComesBackAfterTheBound_NeverAsksForTheSet()
+    {
+        var read = new TaskCompletionSource<OAuthClient?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = 0;
+        var sets = new StubBrandingSetStore((_, _) =>
+        {
+            Interlocked.Increment(ref asked);
+            return Task.FromResult<BrandingSet?>(null);
+        });
+
+        Assert.Contains("within 2 seconds", Assert.Single(
+            await AssertServedWithoutTheSetAsync(new FaultyClientStore(_ => read.Task), sets)));
+        read.SetResult(ClientWithSet("reader", "reader-set"));
+        for (var i = 0; i < 10 && Volatile.Read(ref asked) == 0; i++)
+            await Task.Delay(100);
+
+        Assert.Equal(0, asked);
+    }
+
+    /// <summary>
     /// A host that registers the stores gets sets from the builder it already resolves, with nothing of its own
     /// to change; the document it hands in is the one a set goes over, and is left as it was.
     /// </summary>
