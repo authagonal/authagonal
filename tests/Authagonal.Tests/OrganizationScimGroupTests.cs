@@ -1039,6 +1039,47 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Equal(["ada"], await InAsync(id));
     }
 
+    [Fact]
+    public async Task ARefusalOfSomethingElse_LeavesWhoeverWasAddedAndAnsweredFor()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        _apps.On("seats", "groups/confirm", () =>
+        {
+            // Bob's add is answered 200, but the mark stays.
+            _groups.FailNextWrite = Failure.BeforeStoring;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        await AnswerAsync(PatchAsync(acme, id, Add("bob")));
+        _apps.Answers.Clear();
+        _apps.On("seats", "groups/try", () => FakeApps.Json("""{"approved":false,"reason":"No room for cyd"}"""));
+
+        await RefusedAsync(PatchAsync(acme, id, Add("cyd")));
+
+        Assert.Equal(["ada", "bob"], (await InAsync(id)).Order());
+    }
+
+    [Fact]
+    public async Task ARefusalWhileAnAddIsBeingConfirmed_LeavesThatAdd()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        _apps.OnAsync("seats", "groups/confirm", async () =>
+        {
+            _apps.On("seats", "groups/try", () => FakeApps.Json("""{"approved":false,"reason":"No room for cyd"}"""));
+            await RefusedAsync(PatchAsync(acme, id, Add("cyd")));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        await AnswerAsync(PatchAsync(acme, id, Add("bob")));
+
+        Assert.Equal(["ada", "bob"], (await InAsync(id)).Order());
+    }
+
     // ----- doubles -----
 
     private sealed class Registered(List<ProvisioningApp> apps) : IProvisioningAppProvider

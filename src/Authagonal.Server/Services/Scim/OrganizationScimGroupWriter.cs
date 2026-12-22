@@ -160,8 +160,11 @@ internal sealed class OrganizationScimGroupWriter(
                 }
                 catch (ScimRefusal refusal) when (refusal.Status == 400)
                 {
-                    // Refused whole, and so whatever of it an earlier request wrote too.
-                    await WithdrawAsync(organization, change, null);
+                    // Refused whole. Where the request changes something of its own, that may be all the refusal is
+                    // about, so what an earlier one wrote is withdrawn only when nothing else was asked. A
+                    // deletion is all an earlier one's or has nothing to withdraw.
+                    if (change.After is null || change.OnlyTellsAgain)
+                        await WithdrawAsync(organization, change, null);
                     throw;
                 }
                 refused.AddRange(transaction.Refused);

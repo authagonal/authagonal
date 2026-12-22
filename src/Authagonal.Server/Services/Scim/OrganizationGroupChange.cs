@@ -49,6 +49,13 @@ internal sealed class OrganizationGroupChange
         && Resumed is not { Renamed: true };
 
     /// <summary>
+    /// Whether the request itself changes nothing in the group, so that all the apps are asked is what was never
+    /// confirmed.
+    /// </summary>
+    internal bool OnlyTellsAgain =>
+        Before is not null && After is not null && SameNames(Before, After) && Members(Before).SetEquals(Members(After));
+
+    /// <summary>
     /// This change, together with the telling of whatever of the group was never confirmed: a request that changes
     /// something else is the apps' only other chance to hear of it.
     /// </summary>
