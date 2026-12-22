@@ -104,7 +104,7 @@ Lorsque `AllowedDomains` est indiqué (dans la configuration ou via l'API de cr�
 | Point de terminaison | Description |
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Lance la connexion OIDC. Génère PKCE + state + nonce, dérive le scope amont et les paramètres transmis à partir de `returnUrl`, puis redirige vers le point de terminaison d'autorisation de l'IdP (`loginHint`, lorsqu'il est présent, est envoyé en amont sous la forme `login_hint`). `404` pour une connexion inconnue. |
-| `GET /oidc/callback` | Traite le rappel de l'IdP. Échange le code contre des jetons, valide l'id_token, enregistre chaque revendication hors protocole dans le cookie sous la forme `federated:*`, puis crée ou connecte l'utilisateur. |
+| `GET /oidc/callback` | Traite le rappel de l'IdP. Échange le code contre des jetons, valide l'id_token, enregistre chaque revendication hors protocole dans le cookie sous la forme `federated:*`, puis crée ou connecte l'utilisateur. Lorsque l'IdP répond par une erreur (une connexion annulée, par exemple), le navigateur aboutit sur `/login?error=oidc_error&error_description=...`. Si le `state` correspond au cookie d'état du navigateur, il est consommé et le `returnUrl` de la connexion est ajouté à cette adresse. |
 
 ## Transmission des scopes et des revendications {#scope-and-claim-flow-through}
 

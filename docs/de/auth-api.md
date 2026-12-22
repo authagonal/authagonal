@@ -114,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Bestätigt die E-Mail-Adresse des Benutzers mit dem Token aus der Verifizierungs-E-Mail. `GET` ist der anklickbare Link in der E-Mail; er leitet auf `/login?email_confirmed=1` weiter (zuzüglich eines Parameters `continue_client`, wenn die Registrierung aus einem OAuth-Ablauf stammt). `POST` ist der programmatische Weg und liefert JSON (das Token kann auch in einem JSON-Body als `{ "token": "..." }` übergeben werden); die Antwort enthält einen optionalen `appLink` (Ziel für „Weiter zur App“).
+Bestätigt die E-Mail-Adresse des Benutzers mit dem Token aus der Verifizierungs-E-Mail. `GET` ist der anklickbare Link in der E-Mail: Er zeigt eine Ein-Klick-Seite und ändert nichts. Die Schaltfläche der Seite sendet das Token per `POST`, und der Browser wird auf `/login?email_confirmed=1` weitergeleitet. Ein Programm, das `POST` aufruft, erhält JSON (das Token kann auch in einem JSON-Body als `{ "token": "..." }` übergeben werden); die Antwort enthält einen optionalen `appLink` (Ziel für „Weiter zur App“).
+
+Stammte die Registrierung aus einer Anmeldung, behält jede `/login`-Adresse, zu der der Browser geführt wird, diese Anmeldung: `continue_client` nennt den Client und `returnUrl` enthält die Anfrage, zu der zurückzukehren ist, jeweils sofern die Registrierung eine Angabe dazu hatte. Das gilt für die Weiterleitung bei Erfolg, die `error=`-Weiterleitungen und den Anmeldelink in den Antworten „abgelaufen“ und „bereits bestätigt“ der Ein-Klick-Seite.
 
 ### Provider {#providers}
 
@@ -164,6 +166,14 @@ Content-Type: application/json
 ```
 
 Liefert immer `200` (Schutz vor Aufzählung). Existiert der Benutzer, wird eine E-Mail zum Zurücksetzen gesendet.
+
+Der optionale Query-Parameter `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) ist die Anmeldung, die die Person gerade verlässt. Die Standard-Login-UI sendet ihn. Der Link zum Zurücksetzen führt ihn weiter:
+
+| Die gesendete `returnUrl` | Der Link zum Zurücksetzen ergänzt |
+|---|---|
+| Ein Pfad auf diesem Server oder eine absolute URL des Origins des Issuers, höchstens 2048 Zeichen | `&returnUrl=...` |
+| Jede andere, die eine `client_id` nennt | `&continue_client=...` |
+| Alles andere oder keine | Nichts |
 
 Schließt die [Anmelderegel](organizations#sign-in-rules) der Organisation der Adresse das Passwort aus, wird die Anfrage stattdessen mit dem `403` aus [Ablehnungen durch Anmelderegeln](#sign-in-rule-refusals) abgelehnt, und es wird keine E-Mail gesendet. Die Ablehnung gilt der Domain und verrät daher weiterhin nichts darüber, ob das Konto existiert.
 
@@ -491,6 +501,8 @@ Liefert einen Gerätecode, einen Benutzercode und eine Verifizierungs-URI:
 }
 ```
 
+Nennt der Client ein [Branding-Set](branding#branding-sets), endet `verification_uri_complete` zusätzlich auf `&client_id=...`, damit die Anmeldeseiten dieses Set tragen können. `GET /device` reicht `user_code` und `client_id` an die `/device`-Seite der Login-App weiter. `verification_uri` enthält nie einen Client.
+
 `expires_in` stammt aus dem `DeviceCodeLifetimeSeconds` des Clients (Standard 300). Das Gerät zeigt dem Benutzer die `verification_uri` und den `user_code` an und fragt dann den Token-Endpunkt mit dem `device_code` ab, nicht häufiger als im Abstand von `interval` Sekunden, sonst antwortet der Token-Endpunkt mit `slow_down` (RFC 8628 §3.5). Solange der Benutzer noch nicht zugestimmt hat, liefert der Token-Endpunkt `authorization_pending`. Der Benutzer ruft die Verifizierungs-URI auf, meldet sich an und gibt den Benutzercode ein, um zuzustimmen.
 
 ### Die Anfrage vor der Zustimmung anzeigen {#show-the-request-before-approving}
@@ -716,7 +728,9 @@ Die Standard-SPA (`login-app/`) ist eine Implementierung dieser API. So bauen Si
 1. Stellen Sie Ihre UI unter den Pfaden `/login`, `/forgot-password`, `/reset-password`, `/consent`, `/device` bereit
 2. Der Autorisierungsendpunkt leitet nicht authentifizierte Benutzer auf `/login?returnUrl={encoded-authorize-url}` weiter
 3. Leiten Sie den Benutzer nach erfolgreicher Anmeldung (Cookie gesetzt) zur `returnUrl` weiter
-4. Links zum Zurücksetzen des Passworts verwenden `{Issuer}/login/reset-password?p={token}` (die Login-SPA ist unter `/login` eingehängt)
+4. Links zum Zurücksetzen des Passworts verwenden `{Issuer}/login/reset-password?p={token}` (die Login-SPA ist unter `/login` eingehängt), gefolgt von `&returnUrl=...` oder `&continue_client=...`, wenn die Anforderung mit einer Anmeldung kam (siehe [Passwort vergessen](#forgot-password)). Behalten Sie das auf Ihren Links zurück zur Anmeldung und zum erneuten Anfordern bei
+5. Behalten Sie `returnUrl`, `continue_client` und die `client_id` der Geräteseite auf Ihren eigenen Links bei, auch in der `returnUrl`, mit der Sie eine abgemeldete Person zur Anmeldung schicken. [Branding-Sets](branding#how-a-page-finds-its-client) finden den Client daran
+6. Der Fehler eines OIDC-Providers bei der Rückkehr landet auf `/login?error=oidc_error&error_description=...`, mit der `returnUrl` der Anmeldung, wenn sie eine hatte
 
 Ihre UI muss vom **selben Origin** wie die API ausgeliefert werden, weil:
 - die Cookie-Authentifizierung `SameSite=Lax` + `HttpOnly` verwendet

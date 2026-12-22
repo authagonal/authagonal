@@ -22,6 +22,8 @@ No arranque, a SPA obtém `/branding.json`. Se o ficheiro não existir ou estive
 - O rodapé "Com tecnologia da Authagonal"
 - CSS personalizado para um estilo mais aprofundado
 
+Um anfitrião com várias aplicações pode dar a um cliente OAuth o seu próprio aspeto com um [conjunto de personalização](#branding-sets).
+
 ## Nome da organização {#organisation-name}
 
 Num anfitrião multi-inquilino que resolve uma organização para o pedido (por exemplo, um domínio personalizado associado
@@ -45,7 +47,7 @@ a um cliente), o payload `authagonal-boot` pode transportar um terceiro membro, 
 `organization` é `null` (ou o membro está ausente) quando o pedido não resolveu nenhuma organização:
 uma implementação de inquilino único, ou uma sem associação de domínio personalizado para este anfitrião. A biblioteca resolve, ela própria, a organização de um pedido anónimo anterior à autenticação, pela ordem descrita em [Organizações](organizations#organizations-on-the-login-page): primeiro uma associação de anfitrião com autoridade, depois a organização do pedido de autorização e, por fim, uma restrição de cliente com uma única entrada. Um anfitrião com a sua própria resolução anterior à autenticação (o Authagonal Cloud associa uma por domínio personalizado) define essa associação através do `ITenantContext` (`OrganizationId` com `OrganizationIdIsAuthoritative`), que o `LoginBootPayloadBuilder.BuildAsync` resolve através do `PreAuthOrganizationResolver`, ou constrói ele próprio um registo `LoginBootPayload` e passa-o ao `LoginBootPayloadBuilder.InjectIntoShell`. O `BuildAsync` não recebe nenhum argumento de organização.
 
-Quando `organization.name` está presente e difere de `branding.appName` (sem distinção entre maiúsculas e minúsculas e
+Quando `organization.name` está presente e difere de `branding.appName`, lido depois de fundidos o [conjunto de personalização](#branding-sets) e a personalização visual da organização, quando existem (sem distinção entre maiúsculas e minúsculas e
 ignorando espaços nas extremidades, para que uma organização com o mesmo nome do inquilino não produza "Acme / A entrar em Acme"), o cartão de início de sessão apresenta um subtítulo sob o título: "A entrar em {name}"
 (`data-testid="login-org-name"`, chave i18n `login.signingInTo`). É apresentado uma única vez, pelo cabeçalho partilhado
 `AuthLayout`, pelo que todas as rotas montadas através dele (início de sessão, registo, recuperação/reposição da
@@ -55,7 +57,7 @@ o espaçamento normal, quando `organization` está ausente, é `null` ou o seu n
 
 ## Personalização visual da organização {#organisation-branding}
 
-Quando o pedido se resolve numa organização, o `BrandingJson` dessa organização é fundido campo a campo sobre a personalização visual do inquilino, e o resultado é o membro `branding` do payload de arranque. Um campo nulo ou ausente herda o valor do inquilino, as chaves desconhecidas são ignoradas, um valor do tipo errado mantém o valor do inquilino para essa chave, `languages` substitui a lista do inquilino, e um documento malformado dá a personalização visual do inquilino sem alterações. Uma organização não pode definir `showRegistration`. As regras estão em [Organizações](organizations#organization-branding) (`OrganizationBranding.Merge`).
+Quando o pedido se resolve numa organização, o `BrandingJson` dessa organização é fundido campo a campo sobre a personalização visual que está por baixo: a do inquilino, com o [conjunto de personalização](#branding-sets) do cliente por cima quando a página tem um. O resultado é o membro `branding` do payload de arranque. Um campo nulo ou ausente herda o valor por baixo, as chaves desconhecidas são ignoradas, um valor do tipo errado mantém o valor por baixo para essa chave, `languages` substitui a lista por baixo, e um documento malformado não altera nada. Uma organização não pode definir `showRegistration`. As regras estão em [Organizações](organizations#organization-branding) (`OrganizationBranding.Merge`).
 
 O servidor autónomo constrói o payload de arranque com o `LoginBootPayloadBuilder` para as rotas de início de sessão (`/login`, `/accept-invite` e as restantes rotas da SPA; a raiz `/` é servida como o `index.html` simples, sem payload, pelo que não mostra nenhuma organização), e o `MapAuthagonalLoginFallback()` incorpora-o como `<script type="application/json" id="authagonal-boot">` mesmo antes de `</head>`. O `branding.json` é lido de novo em cada pedido, pelo que uma edição ao ficheiro montado se aplica de imediato; um ficheiro ausente ou malformado é tratado como `{}` (com um aviso se estiver malformado). Se algo falhar, é servido o `index.html` simples e a SPA obtém `/branding.json` como antes.
 
@@ -65,7 +67,114 @@ O servidor autónomo constrói o payload de arranque com o `LoginBootPayloadBuil
 
 O assunto é o título localizado do convite e o nome do aplicativo, o corpo nomeia a organização e cada valor é codificado em HTML. Um convite simples (sem organização) usa os padrões e nomeia o remetente (`Email:SenderName`, senão `Authagonal`).
 
-Um host com o próprio `IEmailService` não é afetado. O `SendUserInviteEmailAsync` padrão da interface envia o e-mail de redefinição de senha com o link de aceitação; sobrescreva-o para enviar um convite com a sua própria marca. A página que o link abre, `/accept-invite`, faz parte do aplicativo de login e usa o `branding.json` do tenant como qualquer outra página, com a organização que o seu parâmetro `organization` nomeia fundida por cima ([acima](#organisation-branding)).
+Um host com o próprio `IEmailService` não é afetado. O `SendUserInviteEmailAsync` padrão da interface envia o e-mail de redefinição de senha com o link de aceitação; sobrescreva-o para enviar um convite com a sua própria marca. A página que o link abre, `/accept-invite`, faz parte do aplicativo de login e usa o `branding.json` do tenant, com a organização que o seu parâmetro `organization` nomeia fundida por cima ([acima](#organisation-branding)). O link integrado não nomeia nenhum cliente, por isso a página não tem [conjunto de personalização](#branding-sets).
+
+## Conjuntos de personalização {#branding-sets}
+
+Um conjunto de personalização é um conjunto com nome de personalização visual das páginas de início de sessão. Um anfitrião define os conjuntos de que precisa, e cada cliente OAuth indica no máximo um. Muitos clientes podem partilhar um conjunto. Quem inicia sessão num cliente que indica um conjunto vê as páginas de início de sessão com ele.
+
+Nada muda até existir um conjunto e um cliente o indicar. Os e-mails mantêm sempre a personalização visual do inquilino.
+
+### Definir um conjunto e indicá-lo {#define-a-set-and-name-it}
+
+Um conjunto tem um nome e um documento de personalização com o mesmo formato do `branding.json`. Defina os conjuntos na [configuração](configuration#branding-sets) ou através da [API de administração](admin-api#branding-sets). Um cliente indica o seu conjunto em `BrandingSet` (configuração) ou `brandingSet` (API de administração):
+
+```json
+{
+  "BrandingSets": [
+    { "Name": "reader", "Branding": { "appName": "Reader", "primaryColor": "#0f766e" } },
+    { "Name": "planner", "Branding": { "appName": "Planner", "primaryColor": "#7c3aed" } }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" },
+    { "ClientId": "planner-web", "BrandingSet": "planner" }
+  ]
+}
+```
+
+Um nome tem de 1 a 64 letras ASCII, dígitos, `-`, `_` e `.`, e começa por uma letra ou um dígito. Os nomes distinguem maiúsculas de minúsculas: `reader` e `Reader` são dois conjuntos. O registo dinâmico de clientes não pode dar um conjunto a um cliente.
+
+### As três camadas {#the-three-layers}
+
+A personalização visual de uma página é construída campo a campo, por esta ordem:
+
+1. a personalização do inquilino (`branding.json`);
+2. depois, o conjunto do cliente;
+3. depois, a da [organização](#organisation-branding).
+
+Uma camada posterior ganha em cada campo que define. Um campo nulo ou ausente herda. `languages` substitui a lista inteira.
+
+Por exemplo:
+
+| Campo | Inquilino | Conjunto `reader` | Organização | A página mostra |
+|---|---|---|---|---|
+| `appName` | `Acme Corp` | `Reader` | | `Reader` |
+| `primaryColor` | `#1a56db` | `#0f766e` | | `#0f766e` |
+| `logoUrl` | `/branding/acme.svg` | `/branding/reader.svg` | `/branding/widgets.svg` | `/branding/widgets.svg` |
+| `supportEmail` | `help@acme.com` | | | `help@acme.com` |
+
+A linha "A entrar em {organisation}" segue a sua [regra habitual](#organisation-name), comparada com o `appName` fundido, aqui `Reader`.
+
+### O que um conjunto pode definir {#what-a-set-may-set}
+
+Um conjunto pode definir todos os campos que o `branding.json` pode, os 19 das [Opções](#options):
+
+`appName`, `logoUrl`, `primaryColor`, `supportEmail`, `showForgotPassword`, `showRegistration`, `customCssUrl`, `welcomeTitle`, `welcomeSubtitle`, `languages`, `poweredBy`, `darkMode`, `lightBg`, `lightCardBg`, `darkBg`, `darkCardBg`, `darkPrimaryColor`, `lightLogoBg`, `darkLogoBg`.
+
+Isso inclui `showRegistration`, que uma organização continua a não poder definir. Qualquer outra chave é guardada com o conjunto e não tem efeito. As cores do e-mail estão entre elas.
+
+### Como uma página encontra o seu cliente {#how-a-page-finds-its-client}
+
+Uma página de início de sessão lê o cliente do seu próprio endereço. Usa o primeiro destes que estiver presente:
+
+1. o `client_id` no seu `returnUrl`;
+2. o seu próprio parâmetro `client_id` (o início de sessão de um dispositivo);
+3. o seu parâmetro `continue_client` (uma ligação de um e-mail).
+
+O primeiro que estiver presente decide. Se esse cliente for desconhecido, estiver desativado ou não indicar nenhum conjunto, a página não tem conjunto e o seguinte não é tentado. A organização é determinada como sem conjuntos.
+
+Um conjunto não é privado: quem conhecer o identificador de um cliente pode abrir uma página de início de sessão com o conjunto dele.
+
+O conjunto chega à página no payload `authagonal-boot`. O servidor autónomo envia-o em todas as rotas de início de sessão exceto a raiz `/`. Um anfitrião que sirva ele próprio a aplicação de início de sessão precisa desse payload, do `LoginBootPayloadBuilder`, para mostrar conjuntos.
+
+### Que páginas mantêm o cliente {#which-pages-keep-the-client}
+
+O cliente do início de sessão acompanha-o em:
+
+- as páginas de início de sessão, registo e palavra-passe esquecida, e as ligações entre elas;
+- as páginas de desafio e de configuração de MFA, e a página de consentimento;
+- a ligação de reposição da palavra-passe enviada por e-mail. A página de reposição mantém o início de sessão nas suas ligações para iniciar sessão e para pedir de novo;
+- os endereços `/login` para onde leva uma ligação de confirmação de e-mail, incluindo os de falha, e a ligação de início de sessão na sua própria página pequena;
+- o regresso de um início de sessão externo, incluindo o erro de um fornecedor OIDC, como um início de sessão cancelado;
+- o `verification_uri_complete` de um dispositivo. Leva `client_id` quando o cliente indica um conjunto, e a página de dispositivo mantém-no durante o início de sessão.
+
+Estas não recebem a personalização do cliente:
+
+- um código de dispositivo escrito em `verification_uri`. Essa pessoa não indicou nenhum cliente, e procurar o código antes do início de sessão permitiria a qualquer um testar códigos;
+- uma reposição da palavra-passe pedida numa página que só tem `continue_client`. A ligação enviada por e-mail leva um `returnUrl`, e essa página não tem nenhum;
+- a página de consentimento de agentes, a menos que o seu `returnUrl` indique um cliente. O identificador no caminho é o do agente, não o da aplicação;
+- `/account` e `/grants` abertas sozinhas;
+- a pequena página do servidor que uma ligação de confirmação de e-mail abre, que não tem personalização;
+- um anfitrião que sirva a aplicação de início de sessão sem o payload de arranque.
+
+### Quando um conjunto não pode ser obtido {#when-a-set-cannot-be-had}
+
+Um conjunto nunca impede uma página. A página é servida com a personalização do inquilino, ou a da organização, quando:
+
+- o cliente é desconhecido ou está desativado, ou não indica nenhum conjunto;
+- o cliente indica um conjunto que não existe. O registo tem um aviso que indica o conjunto;
+- um armazenamento falha, ou não respondeu em dois segundos. O registo tem um aviso.
+
+Um valor do tipo errado dentro de um conjunto mantém o valor por baixo para esse campo, com um aviso que indica o conjunto.
+
+O armazenamento de conjuntos, `IBrandingSetStore` (`Authagonal.Core.Stores`), é opcional. Os fornecedores Azure, AWS e SQL registam um, e os seus armazenamentos de clientes guardam o nome do conjunto. Um anfitrião com o seu próprio fornecedor que queira conjuntos regista essa interface e guarda `OAuthClient.BrandingSet` no seu armazenamento de clientes. Um anfitrião cujo próprio fornecedor não registe nenhum arranca e serve como antes: as páginas não têm conjunto, as rotas de administração respondem `501` e a secção `BrandingSets` é ignorada com um aviso.
+
+### Anular {#undo-it}
+
+- **Um cliente.** Envie `"brandingSet": ""` ou `null` num `PUT` ao [cliente](admin-api#clients). Na configuração, defina `"BrandingSet": ""`; remover a chave mantém o valor guardado.
+- **Um conjunto.** `DELETE /api/v1/branding-sets/{name}`. Os clientes que o indicam mantêm o nome e voltam à personalização do inquilino. Um novo conjunto com esse nome volta a aplicar-se-lhes. Remova-o também da secção `BrandingSets`, ou regressa no próximo arranque.
+
+Uma alteração feita pela API de administração aparece na página seguinte que for servida, sem reiniciar.
 
 ## Configuração {#configuration}
 

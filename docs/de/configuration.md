@@ -160,6 +160,51 @@ Das Anlegen ist **additiv und idempotent**. Es entfernt nie eine Rolle und entzi
 nicht das maßgebliche System dafür, wer was innehat; eine über die Admin-API gewährte Rolle übersteht also den
 nächsten Neustart.
 
+## Branding-Sets {#branding-sets}
+
+Legen Sie [Branding-Sets](branding#branding-sets) im Array `BrandingSets` an. Ein Client nennt eines mit `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Feld | Beschreibung |
+|---|---|
+| `Name` | 1 bis 64 ASCII-Buchstaben, Ziffern, `-`, `_` und `.`, beginnend mit einem Buchstaben oder einer Ziffer. Groß-/Kleinschreibung wird unterschieden |
+| `Branding` | Das Branding des Sets, in der [Form von `branding.json`](branding#options). Ein Wert in Anführungszeichen, etwa `"true"`, wird als die Art gelesen, die sein Schlüssel verlangt |
+
+Als Umgebungsvariablen:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__BrandingSet=reader
+```
+
+Sets werden beim Start gespeichert, vor den Clients.
+
+- Bei einem Set, das der Abschnitt nennt, wird das Dokument ersetzt; eine über die Admin-API an diesem Set vorgenommene Änderung hält also bis zum nächsten Start.
+- Ein Set, das der Abschnitt nicht nennt, bleibt unangetastet. Das Entfernen eines Eintrags löscht das gespeicherte Set nicht.
+- Ein Eintrag mit ungültigem Namen, ohne `Branding` oder mit einem Wert der falschen Art wird als Fehler protokolliert und übersprungen. Der Server startet.
+- Ein Client, der ein nicht existierendes Set nennt, wird mit einer Warnung gespeichert. Das Set kann später angelegt werden.
+- Ein Host, der keinen `IBrandingSetStore` registriert, ignoriert den Abschnitt mit einer Warnung.
+
 ## Clients {#clients}
 
 Clients werden im Array `Clients` definiert und beim Start angelegt. Jeder Client kann Folgendes haben:
@@ -207,6 +252,7 @@ Hinweise zu den Feldern (aus `ClientSeedService.ClientSeedConfig`):
 - **`BackChannelLogoutUri`**: wohin Back-Channel-Logout-Tokens per POST gesendet werden; siehe [Back-Channel-Logout](#back-channel-logout).
 - **`RestrictedToOrganizationIds`**: IDs der Organisationen, mit denen der Client verwendet werden darf. Leer bedeutet uneingeschränkt; ein einzelner Eintrag wählt diese Organisation außerdem für eine Anfrage aus, die keine nennt (siehe [Organisationen](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`**: speisen die Liste von `/api/auth/apps` und die Schaltfläche „Weiter zur App“ des Anmeldebildschirms.
+- **`BrandingSet`**: der Name des [Branding-Sets](#branding-sets), das die Anmeldeseiten dieses Clients tragen. Wird der Schlüssel weggelassen, bleibt der gespeicherte Wert erhalten; `null` oder `""` löscht ihn.
 - **Nicht über die Seed-Konfiguration setzbar.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, Client-JWKS und die Felder für den Front-Channel-Logout haben in der Form der Seed-Konfiguration keinen Schlüssel, die Konfiguration kann sie also nicht setzen. Unbekannte Schlüssel werden ohne Warnung ignoriert.
 - Ein Seed-Eintrag, dessen Scopes oder Audiences gegen die Regeln für reservierte Scopes oder Audiences verstoßen, wird mit einem Fehlerlog abgelehnt und übersprungen.
 

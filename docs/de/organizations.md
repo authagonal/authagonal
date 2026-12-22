@@ -504,20 +504,20 @@ Ablehnungen, die die Endpunkte nach der Wahl der Organisation ohnehin aussprache
 
 ### Organisations-Branding {#organization-branding}
 
-`Organization.BrandingJson` wird von `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` Feld für Feld über das Branding des Mandanten gelegt. Die Methode gibt ein neues `JsonObject` zurück und verändert ihre Eingabe nicht. Die Regeln:
+`Organization.BrandingJson` wird von `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` Feld für Feld über das darunterliegende Branding gelegt. Auf einer Anmeldeseite ist das das Branding des Mandanten, darüber das [Branding-Set](branding#branding-sets) des Clients, wenn die Seite eines hat. Die Methode gibt ein neues `JsonObject` zurück und verändert ihre Eingabe nicht. Die Regeln:
 
-- Ein Schlüssel, der null ist oder fehlt, erbt den Wert des Mandanten.
+- Ein Schlüssel, der null ist oder fehlt, erbt den darunterliegenden Wert.
 - Unbekannte Schlüssel werden ignoriert. Schlüssel werden ohne Beachtung der Groß-/Kleinschreibung zugeordnet.
-- Ein Wert mit der falschen JSON-Art für seinen Schlüssel behält nur für diesen Schlüssel den Wert des Mandanten.
-- `languages` ersetzt die Liste des Mandanten; sie wird nicht zusammengeführt.
-- Ein `BrandingJson`, das fehlerhaft oder kein JSON-Objekt ist, ergibt das Branding des Mandanten.
-- `showRegistration` kann von einer Organisation nicht gesetzt werden; es behält immer den Wert des Mandanten.
+- Ein Wert mit der falschen JSON-Art für seinen Schlüssel behält nur für diesen Schlüssel den darunterliegenden Wert.
+- `languages` ersetzt die darunterliegende Liste; sie wird nicht zusammengeführt.
+- Ein `BrandingJson`, das fehlerhaft oder kein JSON-Objekt ist, ändert nichts.
+- `showRegistration` kann von einer Organisation nicht gesetzt werden; es behält immer den darunterliegenden Wert.
 
 Eine Organisation darf die Branding-Optionen der Login-App setzen (siehe [Branding](branding)) sowie die fünf E-Mail-Farben (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### Die Boot-Nutzlast der Anmeldeseite {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` führt eine Auflösung für die Anmeldeseite durch und liefert `{ branding, providers, organization }`: das zusammengeführte Branding (das des Mandanten, wenn keine Organisation aufgelöst wurde), die Anbieterliste dieser Organisation und `organization` als `{ id, slug, name }` oder `null`. `MapAuthagonalLoginFallback()` liefert die `index.html` der Login-App mit dieser Nutzlast aus, eingebettet als `<script type="application/json" id="authagonal-boot">` unmittelbar vor `</head>`; der eigenständige Server ruft sie auf. Siehe [Branding](branding#organisation-name).
+`LoginBootPayloadBuilder` führt eine Auflösung für die Anmeldeseite durch und liefert `{ branding, providers, organization }`: das zusammengeführte Branding (das des Mandanten, dann das [Branding-Set](branding#branding-sets) des Clients, dann das der Organisation), die Anbieterliste dieser Organisation und `organization` als `{ id, slug, name }` oder `null`. `MapAuthagonalLoginFallback()` liefert die `index.html` der Login-App mit dieser Nutzlast aus, eingebettet als `<script type="application/json" id="authagonal-boot">` unmittelbar vor `</head>`; der eigenständige Server ruft sie auf. Siehe [Branding](branding#organisation-name).
 
 ## Die Claims {#the-claims}
 

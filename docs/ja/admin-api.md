@@ -360,6 +360,7 @@ Content-Type: application/json
 - **シークレットのハッシュは決して返されません。** `clientSecretHashes` はすべてのレスポンス (一覧、取得、作成、更新) から取り除かれます。更新時に `clientSecretHashes` を省略すると、保存済みのシークレットは保持されます。新しいハッシュを指定すると、シークレットがローテーションされます。
 - **管理スコープはクライアントに付与できません。** `allowedScopes` で `AdminApi:Scope` (既定値 `authagonal-admin`) を要求すると `403 forbidden_scope` が返されます。管理スコープを持てるクライアントはありません。そうでなければ、`client_credentials` クライアントが管理トークンを無期限に発行できてしまいます。
 - 呼び出し側が付与を許可されていないスコープを追加すると、`403` が返されます。
+- **`brandingSet`** は、クライアントのログインページに適用する[ブランディングセット](#branding-sets)を指定します。`PUT` では、省略すると保存された値が維持され、`null` または `""` で解除されます。どのセットでもない名前は `400 invalid_request` で拒否されます。この確認はリクエストがこのフィールドを送った場合にだけ行われるため、セットが削除されたクライアントも引き続き編集できます。レコード全体を送り返す `PUT` は、このフィールドも送ることになります。
 
 ## スコープ {#scopes}
 
@@ -386,6 +387,53 @@ Content-Type: application/json
 ```
 
 作成時は `201` (スコープが既に存在する場合は `409`)、取得/更新時はスコープの JSON、削除時は `204` を返します。
+
+## ブランディングセット {#branding-sets}
+
+[ブランディングセット](branding#branding-sets)を実行時に管理します。すべてのルートで `IdentityAdmin` ポリシーが必要です。変更は、次に配信されるログインページに反映されます。
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+セットは次の形で返されます。
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| ルート | 成功 | エラー |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`、セット | `404` |
+| `POST /` | `201`、セット (`Location` ヘッダー付き) | `400 invalid_request`、`409 branding_set_exists` |
+| `PUT /{name}` | `200`、セット | `404`、`400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` は 1 から 64 文字の ASCII の英字、数字、`-`、`_`、`.` で、英字か数字で始まり、大文字と小文字を区別します。
+- `branding` は [`branding.json` の形式](branding#options)の JSON オブジェクトです。`PUT` は `{ "branding": { ... } }` を受け取り、ドキュメント全体を置き換えます。
+- `400 invalid_request` は、名前が不正、`branding` がオブジェクトでない、または既知のキーの値の種類が誤っている場合に返されます。最後の場合は `error_description` がキーを示します。その他のキーは保持されますが、効果はありません。
+- セットは、クライアントが指定している間でも削除できます。それらのページはテナントのブランディングに戻ります。
+- `IBrandingSetStore` を登録しないホストは、5 つすべてのルートで `501 not_supported` を返し、クライアントの `brandingSet` を `400 invalid_request` で拒否します。
 
 ## プロビジョニングアプリ {#provisioning-apps}
 

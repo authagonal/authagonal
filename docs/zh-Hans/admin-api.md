@@ -379,6 +379,7 @@ Content-Type: application/json
 - **永远不返回密钥哈希。**`clientSecretHashes` 会从每个响应中剥离（列表、获取、创建、更新）。更新时，省略 `clientSecretHashes` 会保留已存储的密钥；提供新的哈希则会轮换密钥。
 - **管理作用域不能授予客户端。**在 `allowedScopes` 中请求 `AdminApi:Scope`（默认 `authagonal-admin`）会返回 `403 forbidden_scope`。任何客户端都不得持有管理作用域，否则 `client_credentials` 客户端就能无限期地签发管理令牌。
 - 添加调用方无权授予的作用域会返回 `403`。
+- **`brandingSet`** 指定客户端登录页面所使用的[品牌配置集](#branding-sets)。在 `PUT` 中省略它会保留已存储的值，`null` 或 `""` 会清除它。不对应任何配置集的名称会以 `400 invalid_request` 拒绝。仅当请求发送了该字段时才做此检查，因此配置集已被删除的客户端仍可编辑。将整条记录发回的 `PUT` 也会发送该字段。
 
 ## 作用域 {#scopes}
 
@@ -405,6 +406,53 @@ Content-Type: application/json
 ```
 
 创建时返回 `201`（如果作用域已存在则返回 `409`），获取/更新时返回作用域 JSON，删除时返回 `204`。
+
+## 品牌配置集 {#branding-sets}
+
+在运行时管理[品牌配置集](branding#branding-sets)。所有路由都要求 `IdentityAdmin` 策略。更改会在下一次提供的登录页面上显现。
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+配置集按如下形式返回：
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| 路由 | 成功 | 错误 |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`，该配置集 | `404` |
+| `POST /` | `201`，该配置集，带 `Location` 标头 | `400 invalid_request`、`409 branding_set_exists` |
+| `PUT /{name}` | `200`，该配置集 | `404`、`400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` 由 1 到 64 个 ASCII 字母、数字、`-`、`_` 和 `.` 组成，以字母或数字开头，区分大小写。
+- `branding` 是一个采用 [`branding.json` 结构](branding#options)的 JSON 对象。`PUT` 接收 `{ "branding": { ... } }` 并替换整个文档。
+- `400 invalid_request` 用于名称无效、`branding` 不是对象，或已知键的值类型错误的情况，后一种情况下 `error_description` 会指明该键。其他键会被保存，但不产生任何效果。
+- 即使有客户端指定某个配置集，也可以删除它。这些客户端的页面回退到租户的品牌配置。
+- 未注册 `IBrandingSetStore` 的宿主在全部五个路由上返回 `501 not_supported`，并以 `400 invalid_request` 拒绝客户端的 `brandingSet`。
 
 ## 预配应用 {#provisioning-apps}
 

@@ -160,6 +160,51 @@ La carga desde la configuración es **aditiva e idempotente**. Nunca elimina un 
 no es la fuente de verdad sobre quién tiene qué, así que un rol concedido mediante la API de administración sobrevive al
 siguiente reinicio.
 
+## Conjuntos de marca {#branding-sets}
+
+Defina [conjuntos de marca](branding#branding-sets) en el array `BrandingSets`. Un cliente nombra uno con `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Campo | Descripción |
+|---|---|
+| `Name` | De 1 a 64 letras ASCII, dígitos, `-`, `_` y `.`, empezando por una letra o un dígito. Distingue mayúsculas de minúsculas |
+| `Branding` | La personalización de marca del conjunto, con la [forma de `branding.json`](branding#options). Un valor entre comillas, como `"true"`, se lee como el tipo que admite su clave |
+
+En variables de entorno:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__BrandingSet=reader
+```
+
+Los conjuntos se guardan al arrancar, antes que los clientes.
+
+- A un conjunto que la sección nombra se le sustituye el documento, así que una edición hecha a ese conjunto mediante la API de administración dura hasta el siguiente arranque.
+- Un conjunto que la sección no nombra se deja como está. Quitar una entrada no elimina el conjunto guardado.
+- Una entrada con un nombre no válido, sin `Branding` o con un valor del tipo equivocado se registra como error y se omite. El servidor arranca.
+- Un cliente que nombra un conjunto que no existe se guarda con una advertencia. El conjunto puede crearse más tarde.
+- Un host que no registra ningún `IBrandingSetStore` ignora la sección, con una advertencia.
+
 ## Clientes {#clients}
 
 Los clientes se definen en la matriz `Clients` y se cargan al iniciar. Cada cliente puede tener:
@@ -207,6 +252,7 @@ Notas sobre los campos (de `ClientSeedService.ClientSeedConfig`):
 - **`BackChannelLogoutUri`**: adonde se envían por POST los tokens de cierre de sesión por back-channel; consulte [Cierre de sesión por back-channel](#back-channel-logout).
 - **`RestrictedToOrganizationIds`**: ids de las organizaciones con las que se puede usar el cliente. Vacío significa sin restricción; una sola entrada además selecciona esa organización para una solicitud que no nombre ninguna (consulte [Organizaciones](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`**: alimentan la lista de `/api/auth/apps` y el botón de continuar a la aplicación de la pantalla de inicio de sesión.
+- **`BrandingSet`**: el nombre del [conjunto de marca](#branding-sets) que visten las páginas de inicio de sesión de este cliente. Omitir la clave conserva el valor guardado; `null` o `""` lo borra.
 - **No se pueden cargar desde la configuración.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, el JWKS del cliente y los campos de cierre de sesión por front-channel no tienen clave en el formato de configuración, así que la configuración no puede establecerlos. Las claves desconocidas se ignoran sin advertencia.
 - Una entrada cuyos ámbitos o audiencias incumplan las reglas de ámbitos reservados o de audiencias se rechaza con un registro de error y se omite.
 

@@ -160,6 +160,51 @@ A inicialização é **aditiva e idempotente**. Nunca remove uma função nem re
 não é a fonte de verdade sobre quem detém o quê, pelo que uma função concedida através da API de administração sobrevive ao
 reinício seguinte.
 
+## Conjuntos de personalização {#branding-sets}
+
+Defina [conjuntos de personalização](branding#branding-sets) no array `BrandingSets`. Um cliente indica um com `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Campo | Descrição |
+|---|---|
+| `Name` | De 1 a 64 letras ASCII, dígitos, `-`, `_` e `.`, começando por uma letra ou um dígito. Distingue maiúsculas de minúsculas |
+| `Branding` | A personalização do conjunto, no [formato do `branding.json`](branding#options). Um valor entre aspas, como `"true"`, é lido como o tipo que a sua chave aceita |
+
+Em variáveis de ambiente:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__BrandingSet=reader
+```
+
+Os conjuntos são guardados no arranque, antes dos clientes.
+
+- Um conjunto que a secção indica tem o documento substituído, pelo que uma edição feita a esse conjunto pela API de administração dura até ao próximo arranque.
+- Um conjunto que a secção não indica fica como está. Remover uma entrada não elimina o conjunto guardado.
+- Uma entrada com um nome inválido, sem `Branding` ou com um valor do tipo errado é registada como erro e ignorada. O servidor arranca.
+- Um cliente que indica um conjunto que não existe é guardado com um aviso. O conjunto pode ser criado mais tarde.
+- Um anfitrião que não regista nenhum `IBrandingSetStore` ignora a secção, com um aviso.
+
 ## Clientes {#clients}
 
 Os clientes são definidos na matriz `Clients` e inicializados no arranque. Cada cliente pode ter:
@@ -207,6 +252,7 @@ Notas sobre os campos (de `ClientSeedService.ClientSeedConfig`):
 - **`BackChannelLogoutUri`**: para onde são enviados por POST os tokens de back-channel logout; consulte [Back-Channel Logout](#back-channel-logout).
 - **`RestrictedToOrganizationIds`**: ids das organizações com que o cliente pode ser utilizado. Vazio significa sem restrições; uma única entrada também seleciona essa organização num pedido que não indique nenhuma (consulte [Organizações](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`**: alimentam a lista `/api/auth/apps` e o botão de continuar para a aplicação do ecrã de início de sessão.
+- **`BrandingSet`**: o nome do [conjunto de personalização](#branding-sets) que as páginas de início de sessão deste cliente usam. Omitir a chave mantém o valor guardado; `null` ou `""` limpa-o.
 - **Não inicializáveis.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, o JWKS do cliente e os campos de front-channel logout não têm chave no formato de inicialização, pelo que a configuração não os consegue definir. As chaves desconhecidas são ignoradas sem aviso.
 - Uma inicialização cujos âmbitos ou audiências violem as regras de âmbitos reservados ou de audiências é recusada com um registo de erro e ignorada.
 

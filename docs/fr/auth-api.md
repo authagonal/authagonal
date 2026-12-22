@@ -114,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Confirme l'adresse e-mail de l'utilisateur à l'aide du jeton contenu dans l'e-mail de vérification. `GET` correspond au lien cliquable de l'e-mail et redirige vers `/login?email_confirmed=1` (avec un paramètre `continue_client` lorsque l'inscription provenait d'un flux OAuth). `POST` est le chemin programmatique et renvoie du JSON (le jeton peut aussi être fourni dans un corps JSON sous la forme `{ "token": "..." }`) ; la réponse comporte un `appLink` facultatif (cible « continuer vers l'application »).
+Confirme l'adresse e-mail de l'utilisateur à l'aide du jeton contenu dans l'e-mail de vérification. `GET` correspond au lien cliquable de l'e-mail : il affiche une page à un clic et ne change rien. Le bouton de la page envoie le jeton par `POST`, et le navigateur est redirigé vers `/login?email_confirmed=1`. Un programme qui appelle `POST` reçoit du JSON (le jeton peut aussi être fourni dans un corps JSON sous la forme `{ "token": "..." }`) ; la réponse comporte un `appLink` facultatif (cible « continuer vers l'application »).
+
+Lorsque l'inscription provenait d'une connexion, toutes les adresses `/login` vers lesquelles le navigateur est conduit la conservent : `continue_client` nomme le client et `returnUrl` contient la demande à laquelle revenir, chacun lorsque l'inscription en avait un. Cela couvre la redirection de succès, les redirections `error=` et le lien de connexion des réponses « expiré » et « déjà confirmé » de la page à un clic.
 
 ### Fournisseurs {#providers}
 
@@ -164,6 +166,14 @@ Content-Type: application/json
 ```
 
 Renvoie toujours `200` (protection contre l'énumération). Si l'utilisateur existe, un e-mail de réinitialisation lui est envoyé.
+
+Le paramètre de requête facultatif `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) est la connexion que la personne est en train de quitter. L'interface de connexion par défaut l'envoie. Le lien de réinitialisation la reporte :
+
+| Le `returnUrl` envoyé | Le lien de réinitialisation ajoute |
+|---|---|
+| Un chemin sur ce serveur, ou une URL absolue de l'origine de l'émetteur, de 2048 caractères au plus | `&returnUrl=...` |
+| Tout autre qui nomme un `client_id` | `&continue_client=...` |
+| Toute autre valeur, ou aucune | Rien |
 
 Si la [règle de connexion](organizations#sign-in-rules) de l'organisation de l'adresse exclut le mot de passe, la demande est refusée avec le `403` de [Refus des règles de connexion](#sign-in-rule-refusals), et aucun e-mail n'est envoyé. Le refus porte sur le domaine et ne révèle donc toujours rien sur l'existence du compte.
 
@@ -491,6 +501,8 @@ Renvoie un code d'appareil, un code utilisateur et une URI de vérification :
 }
 ```
 
+Lorsque le client nomme un [jeu de personnalisation](branding#branding-sets), `verification_uri_complete` se termine en plus par `&client_id=...`, afin que les pages de connexion puissent porter ce jeu. `GET /device` transmet `user_code` et `client_id` à la page `/device` de l'application de connexion. `verification_uri` ne porte jamais de client.
+
 `expires_in` provient de la `DeviceCodeLifetimeSeconds` du client (300 par défaut). L'appareil affiche `verification_uri` et `user_code` à l'utilisateur, puis interroge l'endpoint de jeton avec `device_code`, sans descendre sous `interval` secondes entre deux appels, faute de quoi l'endpoint de jeton répond `slow_down` (RFC 8628 §3.5). Tant que l'utilisateur n'a pas approuvé, l'endpoint de jeton renvoie `authorization_pending`. L'utilisateur se rend sur l'URI de vérification, se connecte et saisit le code utilisateur pour approuver.
 
 ### Afficher la requête avant l'approbation {#show-the-request-before-approving}
@@ -716,7 +728,9 @@ La SPA par défaut (`login-app/`) est une implémentation de cette API. Pour con
 1. Servez votre interface aux chemins `/login`, `/forgot-password`, `/reset-password`, `/consent`, `/device`
 2. L'endpoint d'autorisation redirige les utilisateurs non authentifiés vers `/login?returnUrl={encoded-authorize-url}`
 3. Après une connexion réussie (cookie défini), redirigez l'utilisateur vers `returnUrl`
-4. Les liens de réinitialisation du mot de passe utilisent `{Issuer}/login/reset-password?p={token}` (la SPA de connexion est montée sous `/login`)
+4. Les liens de réinitialisation du mot de passe utilisent `{Issuer}/login/reset-password?p={token}` (la SPA de connexion est montée sous `/login`), suivi de `&returnUrl=...` ou `&continue_client=...` lorsque la demande est arrivée avec une connexion (voir [Mot de passe oublié](#forgot-password)). Conservez-le sur vos liens pour revenir à la connexion et pour redemander un lien
+5. Conservez `returnUrl`, `continue_client` et le `client_id` de la page d'appareil sur vos propres liens, y compris le `returnUrl` avec lequel vous envoyez se connecter une personne déconnectée. Les [jeux de personnalisation](branding#how-a-page-finds-its-client) trouvent le client grâce à eux
+6. Au retour, l'erreur d'un fournisseur OIDC aboutit sur `/login?error=oidc_error&error_description=...`, avec le `returnUrl` de la connexion lorsqu'elle en avait un
 
 Votre interface doit être servie depuis la **même origine** que l'API, car :
 - l'authentification par cookie utilise `SameSite=Lax` + `HttpOnly`

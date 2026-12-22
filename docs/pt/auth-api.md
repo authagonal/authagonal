@@ -114,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Confirma o endereço de email do utilizador com o token do email de verificação. `GET` é a hiperligação clicável do email e redireciona para `/login?email_confirmed=1` (com um parâmetro `continue_client` quando o registo teve origem num fluxo OAuth). `POST` é o caminho programático e devolve JSON (o token também pode ser enviado num corpo JSON como `{ "token": "..." }`); a resposta inclui um `appLink` opcional (destino "continuar para a aplicação").
+Confirma o endereço de email do utilizador com o token do email de verificação. `GET` é a hiperligação clicável do email: apresenta uma página de um só clique e não altera nada. O botão da página envia o token por `POST`, e o navegador é redirecionado para `/login?email_confirmed=1`. Um programa que chame `POST` recebe JSON (o token também pode ser enviado num corpo JSON como `{ "token": "..." }`); a resposta inclui um `appLink` opcional (destino "continuar para a aplicação").
+
+Quando o registo veio de um início de sessão, todos os endereços `/login` para onde o navegador é levado mantêm-no: `continue_client` indica o cliente e `returnUrl` contém o pedido ao qual regressar, cada um quando o registo o tinha. Isso abrange o redirecionamento de sucesso, os redirecionamentos com `error=` e a hiperligação de início de sessão nas respostas de expirado e de já confirmado da página de um só clique.
 
 ### Fornecedores {#providers}
 
@@ -164,6 +166,14 @@ Content-Type: application/json
 ```
 
 Devolve sempre `200` (proteção contra enumeração). Se o utilizador existir, envia um email de reposição.
+
+O parâmetro de consulta opcional `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) é o início de sessão que a pessoa está a deixar. A interface de início de sessão predefinida envia-o. A ligação de reposição leva-o consigo:
+
+| O `returnUrl` enviado | A ligação de reposição acrescenta |
+|---|---|
+| Um caminho neste servidor, ou um URL absoluto da origem do emissor, com 2048 caracteres no máximo | `&returnUrl=...` |
+| Qualquer outro que indique um `client_id` | `&continue_client=...` |
+| Qualquer outra coisa, ou nada | Nada |
 
 Se a [regra de login](organizations#sign-in-rules) da organização do endereço exclui a senha, a solicitação é recusada com o `403` de [Recusas por regras de login](#sign-in-rule-refusals), e nenhum e-mail é enviado. A recusa é sobre o domínio, então continua sem revelar nada sobre se a conta existe.
 
@@ -491,6 +501,8 @@ Devolve um código de dispositivo, um código de utilizador e um URI de verifica
 }
 ```
 
+Quando o cliente indica um [conjunto de personalização](branding#branding-sets), `verification_uri_complete` termina também em `&client_id=...`, para que as páginas de início de sessão possam usar esse conjunto. `GET /device` passa `user_code` e `client_id` à página `/device` da aplicação de início de sessão. `verification_uri` nunca leva um cliente.
+
 `expires_in` provém do `DeviceCodeLifetimeSeconds` do cliente (predefinição 300). O dispositivo apresenta ao utilizador o `verification_uri` e o `user_code` e depois consulta periodicamente o endpoint de token com o `device_code`, com um intervalo nunca inferior a `interval` segundos, caso contrário o endpoint de token responde `slow_down` (RFC 8628 §3.5). Enquanto o utilizador ainda não tiver aprovado, o endpoint de token devolve `authorization_pending`. O utilizador visita o URI de verificação, inicia sessão e introduz o código de utilizador para aprovar.
 
 ### Mostrar o pedido antes de aprovar {#show-the-request-before-approving}
@@ -716,7 +728,9 @@ A SPA predefinida (`login-app/`) é uma implementação desta API. Para construi
 1. Sirva a sua interface nos caminhos `/login`, `/forgot-password`, `/reset-password`, `/consent`, `/device`
 2. O endpoint de autorização redireciona os utilizadores não autenticados para `/login?returnUrl={encoded-authorize-url}`
 3. Depois de um início de sessão bem-sucedido (cookie definido), redirecione o utilizador para o `returnUrl`
-4. As ligações de reposição da palavra-passe utilizam `{Issuer}/login/reset-password?p={token}` (a SPA de início de sessão está montada em `/login`)
+4. As ligações de reposição da palavra-passe utilizam `{Issuer}/login/reset-password?p={token}` (a SPA de início de sessão está montada em `/login`), seguido de `&returnUrl=...` ou `&continue_client=...` quando o pedido veio com um início de sessão (ver [Palavra-passe esquecida](#forgot-password)). Mantenha-o nas suas ligações para voltar ao início de sessão e para pedir de novo
+5. Mantenha `returnUrl`, `continue_client` e o `client_id` da página de dispositivo nas suas próprias ligações, incluindo o `returnUrl` com que envia uma pessoa sem sessão iniciar sessão. Os [conjuntos de personalização](branding#how-a-page-finds-its-client) encontram o cliente através deles
+6. O erro de um fornecedor OIDC no regresso chega a `/login?error=oidc_error&error_description=...`, com o `returnUrl` do início de sessão quando o havia
 
 A sua interface tem de ser servida a partir da **mesma origem** que a API, porque:
 - A autenticação por cookie utiliza `SameSite=Lax` + `HttpOnly`

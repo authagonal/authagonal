@@ -22,6 +22,8 @@ locale: zh-Hans
 - “由 Authagonal 提供技术支持”页脚
 - 用于更深入定制样式的自定义 CSS
 
+拥有多个应用的宿主可以用[品牌配置集](#branding-sets)为某个 OAuth 客户端设置独有的外观。
+
 ## 组织名称 {#organisation-name}
 
 在会为请求解析出组织的多租户宿主上（例如绑定到某个客户的自定义域名），`authagonal-boot` 载荷可以在 `branding` 和 `providers` 之外携带第三个成员：
@@ -42,11 +44,11 @@ locale: zh-Hans
 
 当请求没有解析出任何组织时（单租户部署，或该主机名没有绑定自定义域名的部署），`organization` 为 `null`（或该成员不存在）。本库自身会为匿名的、认证前的请求解析组织，顺序见[组织](organizations#organizations-on-the-login-page)：先是具有权威性的宿主绑定，然后是授权请求的组织，再然后是只含一个条目的客户端限制。拥有自己的认证前解析机制的宿主（Authagonal Cloud 按自定义域名绑定组织）可以通过 `ITenantContext`（`OrganizationId` 加上 `OrganizationIdIsAuthoritative`）设置该绑定，`LoginBootPayloadBuilder.BuildAsync` 会通过 `PreAuthOrganizationResolver` 解析它；或者自行构建一个 `LoginBootPayload` 记录，并将其传给 `LoginBootPayloadBuilder.InjectIntoShell`。`BuildAsync` 不接受组织参数。
 
-当 `organization.name` 存在且与 `branding.appName` 不同时（比较时忽略大小写并去除首尾空白，因此与租户同名的组织不会显示成“Acme / 正在登录 Acme”），登录卡片会在标题下方渲染一行副标题：“正在登录 {name}”（`data-testid="login-org-name"`，i18n 键 `login.signingInTo`）。它只由共享的 `AuthLayout` 页眉渲染一次，因此所有通过它挂载的路由（登录、注册、忘记/重置密码、MFA 质询和设置页面、设备页面、同意和智能体同意、授权以及账户页面）都会以相同方式显示它。当 `organization` 不存在、为 `null` 或其名称与 `branding.appName` 相同时，不会渲染任何内容，页眉保持正常间距。
+当 `organization.name` 存在且与 `branding.appName`（在合并任何[品牌配置集](#branding-sets)和组织品牌配置之后读取）不同时（比较时忽略大小写并去除首尾空白，因此与租户同名的组织不会显示成“Acme / 正在登录 Acme”），登录卡片会在标题下方渲染一行副标题：“正在登录 {name}”（`data-testid="login-org-name"`，i18n 键 `login.signingInTo`）。它只由共享的 `AuthLayout` 页眉渲染一次，因此所有通过它挂载的路由（登录、注册、忘记/重置密码、MFA 质询和设置页面、设备页面、同意和智能体同意、授权以及账户页面）都会以相同方式显示它。当 `organization` 不存在、为 `null` 或其名称与 `branding.appName` 相同时，不会渲染任何内容，页眉保持正常间距。
 
 ## 组织品牌配置 {#organisation-branding}
 
-当请求解析到某个组织时，该组织的 `BrandingJson` 会逐字段合并到租户的品牌配置之上，结果就是启动载荷的 `branding` 成员。为 null 或缺失的字段继承租户的值，未知的键被忽略，类型错误的值对该键保留租户的值，`languages` 替换租户的列表，格式错误的文档则原样得到租户的品牌配置。组织无法设置 `showRegistration`。规则见[组织](organizations#organization-branding)（`OrganizationBranding.Merge`）。
+当请求解析到某个组织时，该组织的 `BrandingJson` 会逐字段合并到其下层的品牌配置之上：即租户的品牌配置，若页面带有客户端的[品牌配置集](#branding-sets)，则再叠加该配置集。结果就是启动载荷的 `branding` 成员。为 null 或缺失的字段继承下层的值，未知的键被忽略，类型错误的值对该键保留下层的值，`languages` 替换下层的列表，格式错误的文档则不做任何更改。组织无法设置 `showRegistration`。规则见[组织](organizations#organization-branding)（`OrganizationBranding.Merge`）。
 
 独立服务器为登录路由（`/login`、`/accept-invite` 以及其他 SPA 路由）用 `LoginBootPayloadBuilder` 构建启动载荷（裸根路径 `/` 以不带载荷的普通 `index.html` 提供，因此不显示组织），并由 `MapAuthagonalLoginFallback()` 将其以 `<script type="application/json" id="authagonal-boot">` 的形式内联在 `</head>` 之前。`branding.json` 在每个请求时都会重新读取，因此对已挂载文件的修改会立即生效；缺失或格式错误的文件按 `{}` 处理（格式错误时会有一条警告）。任何环节失败时，都会提供普通的 `index.html`，SPA 与以往一样获取 `/branding.json`。
 
@@ -56,7 +58,114 @@ locale: zh-Hans
 
 主题是本地化的邀请标题和应用名称,正文写明组织名称,所有值都经过 HTML 编码。简单邀请(无组织)使用默认值,并写明发件人(`Email:SenderName`,否则为 `Authagonal`)。
 
-拥有自己 `IEmailService` 的主机不受影响。接口默认的 `SendUserInviteEmailAsync` 发送带有接受链接的密码重置邮件;重写它即可发送带有你自己品牌的邀请。链接打开的页面 `/accept-invite` 属于登录应用,与其他页面一样使用租户的 `branding.json`,并在其上合并其 `organization` 参数所指组织的品牌配置([上文](#organisation-branding))。
+拥有自己 `IEmailService` 的主机不受影响。接口默认的 `SendUserInviteEmailAsync` 发送带有接受链接的密码重置邮件;重写它即可发送带有你自己品牌的邀请。链接打开的页面 `/accept-invite` 属于登录应用,使用租户的 `branding.json`,并在其上合并其 `organization` 参数所指组织的品牌配置([上文](#organisation-branding))。内置链接不指定客户端,因此该页面没有[品牌配置集](#branding-sets)。
+
+## 品牌配置集 {#branding-sets}
+
+品牌配置集是一组带名称的登录页面品牌配置。宿主定义所需的配置集，每个 OAuth 客户端最多指定一个。多个客户端可以共用一个配置集。登录某个指定了配置集的客户端时，用户看到的登录页面使用该配置集。
+
+在配置集存在且有客户端指定它之前，不会有任何变化。电子邮件始终使用租户的品牌配置。
+
+### 定义配置集并指定它 {#define-a-set-and-name-it}
+
+配置集包含一个名称和一份结构与 `branding.json` 相同的品牌配置文档。可以在[配置](configuration#branding-sets)中或通过[管理 API](admin-api#branding-sets) 定义配置集。客户端在 `BrandingSet`（配置）或 `brandingSet`（管理 API）中指定其配置集：
+
+```json
+{
+  "BrandingSets": [
+    { "Name": "reader", "Branding": { "appName": "Reader", "primaryColor": "#0f766e" } },
+    { "Name": "planner", "Branding": { "appName": "Planner", "primaryColor": "#7c3aed" } }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" },
+    { "ClientId": "planner-web", "BrandingSet": "planner" }
+  ]
+}
+```
+
+名称由 1 到 64 个 ASCII 字母、数字、`-`、`_` 和 `.` 组成，以字母或数字开头。名称区分大小写：`reader` 和 `Reader` 是两个配置集。动态客户端注册无法为客户端指定配置集。
+
+### 三个层次 {#the-three-layers}
+
+页面的品牌配置按以下顺序逐字段构建：
+
+1. 租户的品牌配置（`branding.json`）；
+2. 然后是客户端的配置集；
+3. 然后是[组织](#organisation-branding)的品牌配置。
+
+对于后面的层次所设置的每个字段，以后面的层次为准。为 null 或缺失的字段则继承。`languages` 替换整个列表。
+
+例如：
+
+| 字段 | 租户 | 配置集 `reader` | 组织 | 页面显示 |
+|---|---|---|---|---|
+| `appName` | `Acme Corp` | `Reader` | | `Reader` |
+| `primaryColor` | `#1a56db` | `#0f766e` | | `#0f766e` |
+| `logoUrl` | `/branding/acme.svg` | `/branding/reader.svg` | `/branding/widgets.svg` | `/branding/widgets.svg` |
+| `supportEmail` | `help@acme.com` | | | `help@acme.com` |
+
+“正在登录 {organisation}”这一行遵循其[通常规则](#organisation-name)，与合并后的 `appName` 比较，此处为 `Reader`。
+
+### 配置集可以设置什么 {#what-a-set-may-set}
+
+`branding.json` 能设置的每个字段，配置集都能设置，即[选项](#options)中的 19 个：
+
+`appName`、`logoUrl`、`primaryColor`、`supportEmail`、`showForgotPassword`、`showRegistration`、`customCssUrl`、`welcomeTitle`、`welcomeSubtitle`、`languages`、`poweredBy`、`darkMode`、`lightBg`、`lightCardBg`、`darkBg`、`darkCardBg`、`darkPrimaryColor`、`lightLogoBg`、`darkLogoBg`。
+
+其中包括组织仍然无法设置的 `showRegistration`。任何其他键都会随配置集一起保存，但不产生任何效果。电子邮件颜色即属于这类键。
+
+### 页面如何确定其客户端 {#how-a-page-finds-its-client}
+
+登录页面从它自己的地址中读取客户端。它使用以下各项中第一个存在的项：
+
+1. 其 `returnUrl` 中的 `client_id`；
+2. 它自己的 `client_id` 参数（设备登录）；
+3. 它的 `continue_client` 参数（来自邮件的链接）。
+
+第一个存在的项起决定作用。如果该客户端未知、已禁用或未指定配置集，页面就没有配置集，并且不会再尝试下一项。组织的确定方式与没有配置集时相同。
+
+配置集不是私密的：任何知道客户端 ID 的人都可以打开一个使用其配置集的登录页面。
+
+配置集通过 `authagonal-boot` 载荷到达页面。独立服务器在除裸根路径 `/` 之外的所有登录路由上发送该载荷。自行提供登录应用的宿主需要由 `LoginBootPayloadBuilder` 生成的这一载荷，才能显示配置集。
+
+### 哪些页面保留客户端 {#which-pages-keep-the-client}
+
+登录所属的客户端在以下位置始终保留：
+
+- 登录、注册和忘记密码页面，以及它们之间的链接；
+- MFA 质询和设置页面，以及同意页面；
+- 通过邮件发送的密码重置链接。重置页面在其登录链接和重新申请链接上保留这次登录；
+- 邮箱确认链接所指向的 `/login` 地址（包括失败的情况），以及它自己那个小页面上的登录链接；
+- 从外部登录返回时，包括 OIDC 提供方的错误（例如取消登录）；
+- 设备的 `verification_uri_complete`。当客户端指定了配置集时，它带有 `client_id`，设备页面会在整个登录过程中保留它。
+
+以下情况不使用客户端的品牌配置：
+
+- 在 `verification_uri` 上手动输入的设备代码。该用户没有指定任何客户端，而在登录前查询代码会让任何人都能试探代码；
+- 在只带有 `continue_client` 的页面上申请的密码重置。邮件中的链接沿用的是 `returnUrl`，而该页面没有；
+- 智能体同意页面，除非其 `returnUrl` 指定了客户端。其路径中的 ID 是智能体，而不是应用；
+- 单独打开的 `/account` 和 `/grants`；
+- 邮箱确认链接打开的小型服务器页面，它没有品牌配置；
+- 不带启动载荷提供登录应用的宿主。
+
+### 无法取得配置集时 {#when-a-set-cannot-be-had}
+
+配置集永远不会阻止页面显示。在以下情况下，页面使用租户或组织的品牌配置提供：
+
+- 客户端未知或已禁用，或未指定配置集；
+- 客户端指定了一个不存在的配置集。日志中有一条指明该配置集的警告；
+- 某个存储失败，或两秒内没有响应。日志中有一条警告。
+
+配置集内类型错误的值，对该字段保留下层的值，并记录一条指明该配置集的警告。
+
+配置集存储 `IBrandingSetStore`（`Authagonal.Core.Stores`）是可选的。Azure、AWS 和 SQL 提供程序会注册一个，它们的客户端存储会保留配置集名称。使用自有提供程序且需要配置集的宿主，应注册该接口，并在其客户端存储中保留 `OAuthClient.BrandingSet`。自有提供程序未注册该接口的宿主照常启动和提供服务：页面没有配置集，管理路由返回 `501`，`BrandingSets` 配置节会被忽略并记录警告。
+
+### 撤销 {#undo-it}
+
+- **单个客户端。** 在对该[客户端](admin-api#clients)的 `PUT` 中发送 `"brandingSet": ""` 或 `null`。在配置中，设置 `"BrandingSet": ""`；删除该键则保留已存储的值。
+- **单个配置集。** `DELETE /api/v1/branding-sets/{name}`。指定它的客户端保留该名称，并回退到租户的品牌配置。同名的新配置集会重新应用到这些客户端。还要将它从 `BrandingSets` 配置节中删除，否则它会在下次启动时重新出现。
+
+通过管理 API 所做的更改会在下一次提供的页面上显现，无需重启。
 
 ## 配置 {#configuration}
 

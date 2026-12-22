@@ -114,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-使用验证邮件中的令牌确认用户的邮箱地址。`GET` 是邮件中可点击的链接，它会重定向到 `/login?email_confirmed=1`（当注册源自 OAuth 流程时，还会附加 `continue_client` 参数）。`POST` 是程序化路径，返回 JSON（令牌也可以在 JSON 正文中以 `{ "token": "..." }` 的形式提供）；响应包含一个可选的 `appLink`（“继续前往应用”的目标）。
+使用验证邮件中的令牌确认用户的邮箱地址。`GET` 是邮件中可点击的链接：它显示一个一键页面，不做任何更改。页面上的按钮以 `POST` 提交令牌，浏览器随后被重定向到 `/login?email_confirmed=1`。调用 `POST` 的程序会收到 JSON（令牌也可以在 JSON 正文中以 `{ "token": "..." }` 的形式提供）；响应包含一个可选的 `appLink`（“继续前往应用”的目标）。
+
+当注册来自某次登录时，浏览器被引导到的每个 `/login` 地址都会保留它：`continue_client` 指明客户端，`returnUrl` 保存要返回的请求，注册时有哪一项就带哪一项。这涵盖成功重定向、`error=` 重定向，以及一键页面的“已过期”和“已确认”响应上的登录链接。
 
 ### 提供方 {#providers}
 
@@ -164,6 +166,14 @@ Content-Type: application/json
 ```
 
 始终返回 `200`（防止枚举）。如果用户存在，则发送重置邮件。
+
+可选的查询参数 `returnUrl`（`POST /api/auth/forgot-password?returnUrl=...`）是用户正在离开的那次登录。默认登录界面会发送它。重置链接会将其沿用下去：
+
+| 发送的 `returnUrl` | 重置链接附加 |
+|---|---|
+| 本服务器上的路径，或颁发者来源的绝对 URL，最多 2048 个字符 | `&returnUrl=...` |
+| 其他指定了 `client_id` 的值 | `&continue_client=...` |
+| 其他任何值，或未提供 | 不附加任何内容 |
 
 如果该地址所属组织的[登录规则](organizations#sign-in-rules)排除了密码,请求会以[登录规则的拒绝](#sign-in-rule-refusals)中的 `403` 被拒绝,并且不发送任何邮件。拒绝针对的是域名,因此仍然不会泄露账户是否存在。
 
@@ -491,6 +501,8 @@ client_id=my-cli&scope=openid+profile
 }
 ```
 
+当客户端指定了[品牌配置集](branding#branding-sets)时，`verification_uri_complete` 末尾还会带有 `&client_id=...`，以便登录页面使用该配置集。`GET /device` 将 `user_code` 和 `client_id` 传递给登录应用的 `/device` 页面。`verification_uri` 从不携带客户端。
+
 `expires_in` 来自客户端的 `DeviceCodeLifetimeSeconds`（默认 300）。设备向用户显示 `verification_uri` 和 `user_code`，然后使用 `device_code` 轮询令牌端点，间隔不得短于 `interval` 秒，否则令牌端点会返回 `slow_down`（RFC 8628 §3.5）。在用户尚未批准时，令牌端点返回 `authorization_pending`。用户访问验证 URI、登录，并输入用户代码以批准。
 
 ### 批准前显示请求内容 {#show-the-request-before-approving}
@@ -716,7 +728,9 @@ GET /.well-known/openid-configuration/jwks
 1. 在路径 `/login`、`/forgot-password`、`/reset-password`、`/consent`、`/device` 上提供你的界面
 2. 授权端点会将未通过身份验证的用户重定向到 `/login?returnUrl={encoded-authorize-url}`
 3. 登录成功（Cookie 已设置）后，将用户重定向到 `returnUrl`
-4. 密码重置链接使用 `{Issuer}/login/reset-password?p={token}`（登录 SPA 挂载在 `/login` 之下）
+4. 密码重置链接使用 `{Issuer}/login/reset-password?p={token}`（登录 SPA 挂载在 `/login` 之下）；当请求来自某次登录时，其后跟有 `&returnUrl=...` 或 `&continue_client=...`（参见[忘记密码](#forgot-password)）。在返回登录和重新申请的链接上保留它
+5. 在你自己的链接上保留 `returnUrl`、`continue_client` 和设备页面的 `client_id`，包括让未登录用户去登录时使用的 `returnUrl`。[品牌配置集](branding#how-a-page-finds-its-client)依靠它们确定客户端
+6. 返回时，OIDC 提供方的错误会到达 `/login?error=oidc_error&error_description=...`；如果这次登录带有 `returnUrl`，也会一并附上
 
 你的界面必须与 API 位于**同一来源**，因为：
 - Cookie 身份验证使用 `SameSite=Lax` + `HttpOnly`

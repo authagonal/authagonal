@@ -66,14 +66,14 @@ curl -X POST https://auth.example.com/api/auth/register \
 GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 ```
 
-这个 `GET` 只会渲染一个一键确认页面（这样获取该 URL 的邮件扫描器和链接预取程序就不会消耗令牌）。**按下该页面上的按钮**会提交 `POST /api/auth/confirm-email`，正是这一步提升暂存的凭据并运行升级。同一个 `POST` 也接受以查询参数或 JSON 正文（`{ "token": "..." }`）传递的令牌；JSON 调用方会收到 `{ "message": "Email confirmed successfully.", "appLink": ... }`，而页面上的表单提交则会重定向到 `/login?email_confirmed=1`。之后，用户使用新密码正常登录。
+这个 `GET` 只会渲染一个一键确认页面（这样获取该 URL 的邮件扫描器和链接预取程序就不会消耗令牌）。**按下该页面上的按钮**会提交 `POST /api/auth/confirm-email`，正是这一步提升暂存的凭据并运行升级。同一个 `POST` 也接受以查询参数或 JSON 正文（`{ "token": "..." }`）传递的令牌；JSON 调用方会收到 `{ "message": "Email confirmed successfully.", "appLink": ... }`，而页面上的表单提交则会重定向到 `/login?email_confirmed=1`，若注册时带有 `continue_client` 和 `returnUrl`，也会一并带上。之后，用户使用新密码正常登录。
 
 ### 服务器所做的工作 {#what-the-server-does}
 
 1. **注册**：由于账户存在且没有密码，该请求被视为认领。所选密码会被哈希后写入 `PendingPasswordHash`（处于惰性状态，没有任何认证路径会读取它），名字、姓氏以及白名单中的 `customAttributes` 会暂存到 `PendingClaimJson` 中。与此同时，账户的安全戳会被轮换，这会使收件箱中已有的任何验证链接失效。除此之外，账户**不会**被修改。即使账户的电子邮件已经由其原始流程确认过，也仍然会发送验证邮件：先前的证明属于*另一个*行为方，而认领需要它自己的证明。该链接携带一个 `pc=` 摘要，对应为其暂存的凭据。
 2. **确认**：确认就是所有权证明。服务器检查该链接是否绑定到*当前*暂存的凭据，应用暂存的个人资料/属性，运行 **`ReprovisionAsync`**（见下一节），然后将 `PendingPasswordHash` 提升为 `PasswordHash`，并再次轮换安全戳。如果预配拒绝了这次升级，暂存的凭据和个人资料会被丢弃，账户仍然保持无密码且可再次认领，因此不会留下任何不完整的状态。
 
-如果在第一次认领确认之前又提交了第二次认领，第二次会替换暂存的凭据，第一个链接随即失效：确认它会得到 `claim_superseded`（JSON `400`，或者从确认页面重定向到 `/login?error=claim_superseded`）。没有 `pc=` 摘要的链接（例如来自管理员“发送验证邮件”操作的链接）在有凭据暂存时也会以同样的方式失败。在这两种情况下，用户都需要再次注册以获取新链接。
+如果在第一次认领确认之前又提交了第二次认领，第二次会替换暂存的凭据，第一个链接随即失效：确认它会得到 `claim_superseded`（JSON `400`，或者从确认页面重定向到 `/login?error=claim_superseded`，带有同样的两个参数）。没有 `pc=` 摘要的链接（例如来自管理员“发送验证邮件”操作的链接）在有凭据暂存时也会以同样的方式失败。在这两种情况下，用户都需要再次注册以获取新链接。
 
 用户 ID 永远不会改变，因此访客的项目访问权限、SCIM 关联、组成员资格等等，都会在升级后保留。
 

@@ -379,6 +379,7 @@ Lưu ý:
 - **Hash của secret không bao giờ được trả về.** `clientSecretHashes` bị loại khỏi mọi phản hồi (list, get, create, update). Khi cập nhật, bỏ trống `clientSecretHashes` sẽ giữ nguyên secret đã lưu; cung cấp hash mới sẽ xoay vòng nó.
 - **Không thể cấp scope quản trị cho một client.** Yêu cầu `AdminApi:Scope` (mặc định `authagonal-admin`) trong `allowedScopes` trả `403 forbidden_scope`, không client nào được giữ scope quản trị, nếu không một client `client_credentials` có thể tạo admin token vô thời hạn.
 - Thêm các scope mà bên gọi không được phép cấp sẽ trả `403`.
+- **`brandingSet`** nêu tên [bộ thương hiệu](#branding-sets) mà các trang đăng nhập của client mang. Với `PUT`, bỏ trường này thì giá trị đã lưu được giữ, còn `null` hoặc `""` sẽ xóa giá trị. Tên không thuộc bộ nào bị từ chối với `400 invalid_request`. Việc kiểm tra chỉ diễn ra khi request gửi trường này, nên một client có bộ đã bị xóa vẫn sửa được. Một `PUT` gửi lại toàn bộ bản ghi thì cũng gửi trường này.
 
 ## Scope {#scopes}
 
@@ -405,6 +406,53 @@ Content-Type: application/json
 ```
 
 Trả `201` khi tạo (`409` nếu scope đã tồn tại), JSON của scope khi get/update, và `204` khi xóa.
+
+## Bộ thương hiệu {#branding-sets}
+
+Quản lý các [bộ thương hiệu](branding#branding-sets) khi đang chạy. Mọi route yêu cầu policy `IdentityAdmin`. Thay đổi có hiệu lực ở trang đăng nhập được phục vụ kế tiếp.
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+Một bộ được trả về như sau:
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| Route | Thành công | Lỗi |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`, bộ | `404` |
+| `POST /` | `201`, bộ, kèm header `Location` | `400 invalid_request`, `409 branding_set_exists` |
+| `PUT /{name}` | `200`, bộ | `404`, `400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` gồm 1 đến 64 chữ cái ASCII, chữ số, `-`, `_` và `.`, bắt đầu bằng chữ cái hoặc chữ số, và phân biệt hoa thường.
+- `branding` là một đối tượng JSON theo [cấu trúc của `branding.json`](branding#options). `PUT` nhận `{ "branding": { ... } }` và thay thế toàn bộ tài liệu.
+- `400 invalid_request` dành cho tên không hợp lệ, `branding` không phải đối tượng, hoặc một khóa đã biết có giá trị sai kiểu, khi đó `error_description` nêu tên khóa. Các khóa khác được lưu và không có tác dụng.
+- Có thể xóa một bộ khi vẫn còn client nêu tên nó. Các trang của chúng quay về thương hiệu của tenant.
+- Host không đăng ký `IBrandingSetStore` nào sẽ trả `501 not_supported` trên cả năm route, và từ chối `brandingSet` của client với `400 invalid_request`.
 
 ## Ứng dụng cấp phát {#provisioning-apps}
 

@@ -22,6 +22,8 @@ Beim Start ruft die SPA `/branding.json` ab. Fehlt die Datei oder ist sie nicht 
 - die Fußzeile "Bereitgestellt von Authagonal"
 - eigenes CSS für weitergehende Gestaltung
 
+Ein Host mit mehreren Apps kann einem OAuth-Client mit einem [Branding-Set](#branding-sets) ein eigenes Aussehen geben.
+
 ## Name der Organisation {#organisation-name}
 
 Auf einem mandantenfähigen Host, der für den Request eine Organisation ermittelt (zum Beispiel eine
@@ -46,7 +48,7 @@ neben `branding` und `providers` ein drittes Element enthalten:
 wurde: bei einer Bereitstellung mit nur einem Mandanten oder wenn für diesen Host keine benutzerdefinierte
 Domain einer Organisation zugeordnet ist. Die Bibliothek ermittelt die Organisation für einen anonymen Request vor der Authentifizierung selbst, in der Reihenfolge, die unter [Organisationen](organizations#organizations-on-the-login-page) beschrieben ist: zuerst eine maßgebliche Host-Zuordnung, dann die Organisation der Autorisierungsanfrage, dann eine Client-Beschränkung mit einem einzigen Eintrag. Ein Host mit eigener Auflösung vor der Authentifizierung (Authagonal Cloud ordnet je benutzerdefinierter Domain eine zu) setzt diese Zuordnung über `ITenantContext` (`OrganizationId` zusammen mit `OrganizationIdIsAuthoritative`), die `LoginBootPayloadBuilder.BuildAsync` über `PreAuthOrganizationResolver` auflöst, oder erstellt selbst einen `LoginBootPayload`-Record und übergibt ihn an `LoginBootPayloadBuilder.InjectIntoShell`. `BuildAsync` nimmt kein Organisationsargument entgegen.
 
-Ist `organization.name` vorhanden und weicht es von `branding.appName` ab (ohne Beachtung von Groß- und
+Ist `organization.name` vorhanden und weicht es von `branding.appName` ab, gelesen nach dem Zusammenführen eines etwaigen [Branding-Sets](#branding-sets) und des Organisations-Brandings (ohne Beachtung von Groß- und
 Kleinschreibung und nach Entfernen von Leerzeichen am Rand, damit eine Organisation mit demselben Namen wie
 der Mandant nicht "Acme / Anmeldung bei Acme" ergibt), zeigt die Login-Karte unter der Überschrift einen
 Untertitel an: "Anmeldung bei {name}" (`data-testid="login-org-name"`, i18n-Schlüssel `login.signingInTo`).
@@ -58,7 +60,7 @@ identisch anzeigt. Nichts wird gerendert, und die Kopfzeile behält ihre normale
 
 ## Organisations-Branding {#organisation-branding}
 
-Wird der Request einer Organisation zugeordnet, wird deren `BrandingJson` Feld für Feld über das Branding des Mandanten gelegt; das Ergebnis ist das Element `branding` der Boot-Payload. Ein Feld, das null ist oder fehlt, erbt den Wert des Mandanten, unbekannte Schlüssel werden ignoriert, ein Wert der falschen Art behält für diesen Schlüssel den Wert des Mandanten, `languages` ersetzt die Liste des Mandanten, und ein fehlerhaftes Dokument ergibt unverändert das Branding des Mandanten. Eine Organisation kann `showRegistration` nicht setzen. Die Regeln stehen unter [Organisationen](organizations#organization-branding) (`OrganizationBranding.Merge`).
+Wird der Request einer Organisation zugeordnet, wird deren `BrandingJson` Feld für Feld über das darunterliegende Branding gelegt: das des Mandanten und darüber das [Branding-Set](#branding-sets) des Clients, wenn die Seite eines hat. Das Ergebnis ist das Element `branding` der Boot-Payload. Ein Feld, das null ist oder fehlt, erbt den darunterliegenden Wert, unbekannte Schlüssel werden ignoriert, ein Wert der falschen Art behält für diesen Schlüssel den darunterliegenden Wert, `languages` ersetzt die darunterliegende Liste, und ein fehlerhaftes Dokument ändert nichts. Eine Organisation kann `showRegistration` nicht setzen. Die Regeln stehen unter [Organisationen](organizations#organization-branding) (`OrganizationBranding.Merge`).
 
 Der eigenständige Server erstellt die Boot-Payload mit `LoginBootPayloadBuilder` für die Login-Routen (`/login`, `/accept-invite` und die übrigen SPA-Routen; das nackte `/` wird als einfache `index.html` ohne Payload ausgeliefert und zeigt daher keine Organisation), und `MapAuthagonalLoginFallback()` bettet sie als `<script type="application/json" id="authagonal-boot">` unmittelbar vor `</head>` ein. `branding.json` wird bei jedem Request neu gelesen; eine Änderung an der eingebundenen Datei wirkt also sofort. Eine fehlende oder fehlerhafte Datei wird wie `{}` behandelt (bei einer fehlerhaften mit einer Warnung). Schlägt irgendetwas fehl, wird die einfache `index.html` ausgeliefert, und die SPA lädt `/branding.json` wie bisher.
 
@@ -68,7 +70,114 @@ Der eigenständige Server erstellt die Boot-Payload mit `LoginBootPayloadBuilder
 
 Der Betreff besteht aus dem lokalisierten Einladungstitel und dem Anwendungsnamen, der Text nennt die Organisation, und jeder Wert wird HTML-kodiert. Eine einfache Einladung (ohne Organisation) verwendet die Standardwerte und nennt den Absender (`Email:SenderName`, sonst `Authagonal`).
 
-Ein Host mit eigenem `IEmailService` ist nicht betroffen. Das standardmäßige `SendUserInviteEmailAsync` der Schnittstelle sendet die Passwort-zurücksetzen-E-Mail mit dem Annahme-Link; überschreiben Sie es, um eine Einladung mit eigenem Branding zu versenden. Die Seite, die der Link öffnet, `/accept-invite`, gehört zur Login-App und übernimmt das `branding.json` des Mandanten wie jede andere Seite, mit dem Branding der Organisation, die ihr Parameter `organization` nennt, darübergelegt ([oben](#organisation-branding)).
+Ein Host mit eigenem `IEmailService` ist nicht betroffen. Das standardmäßige `SendUserInviteEmailAsync` der Schnittstelle sendet die Passwort-zurücksetzen-E-Mail mit dem Annahme-Link; überschreiben Sie es, um eine Einladung mit eigenem Branding zu versenden. Die Seite, die der Link öffnet, `/accept-invite`, gehört zur Login-App und übernimmt das `branding.json` des Mandanten, mit dem Branding der Organisation, die ihr Parameter `organization` nennt, darübergelegt ([oben](#organisation-branding)). Der eingebaute Link nennt keinen Client, die Seite hat also kein [Branding-Set](#branding-sets).
+
+## Branding-Sets {#branding-sets}
+
+Ein Branding-Set ist ein benannter Satz von Branding-Einstellungen für die Anmeldeseiten. Ein Host legt die Sets an, die er braucht, und jeder OAuth-Client nennt höchstens eines. Viele Clients können sich ein Set teilen. Wer sich bei einem Client anmeldet, der ein Set nennt, sieht die Anmeldeseiten in diesem Set.
+
+Nichts ändert sich, solange es kein Set gibt und kein Client eines nennt. E-Mails behalten immer das Branding des Mandanten.
+
+### Ein Set anlegen und benennen {#define-a-set-and-name-it}
+
+Ein Set hat einen Namen und ein Branding-Dokument in der Form von `branding.json`. Legen Sie Sets in der [Konfiguration](configuration#branding-sets) oder über die [Admin-API](admin-api#branding-sets) an. Ein Client nennt sein Set in `BrandingSet` (Konfiguration) oder `brandingSet` (Admin-API):
+
+```json
+{
+  "BrandingSets": [
+    { "Name": "reader", "Branding": { "appName": "Reader", "primaryColor": "#0f766e" } },
+    { "Name": "planner", "Branding": { "appName": "Planner", "primaryColor": "#7c3aed" } }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" },
+    { "ClientId": "planner-web", "BrandingSet": "planner" }
+  ]
+}
+```
+
+Ein Name besteht aus 1 bis 64 ASCII-Buchstaben, Ziffern, `-`, `_` und `.` und beginnt mit einem Buchstaben oder einer Ziffer. Bei Namen wird zwischen Groß- und Kleinschreibung unterschieden: `reader` und `Reader` sind zwei Sets. Die dynamische Client-Registrierung kann einem Client kein Set geben.
+
+### Die drei Ebenen {#the-three-layers}
+
+Das Branding einer Seite wird Feld für Feld in dieser Reihenfolge aufgebaut:
+
+1. das Branding des Mandanten (`branding.json`);
+2. dann das Set des Clients;
+3. dann das der [Organisation](#organisation-branding).
+
+Eine spätere Ebene gewinnt bei jedem Feld, das sie setzt. Ein Feld, das null ist oder fehlt, erbt. `languages` ersetzt die ganze Liste.
+
+Zum Beispiel:
+
+| Feld | Mandant | Set `reader` | Organisation | Die Seite zeigt |
+|---|---|---|---|---|
+| `appName` | `Acme Corp` | `Reader` | | `Reader` |
+| `primaryColor` | `#1a56db` | `#0f766e` | | `#0f766e` |
+| `logoUrl` | `/branding/acme.svg` | `/branding/reader.svg` | `/branding/widgets.svg` | `/branding/widgets.svg` |
+| `supportEmail` | `help@acme.com` | | | `help@acme.com` |
+
+Die Zeile "Anmeldung bei {organisation}" folgt ihrer [üblichen Regel](#organisation-name), verglichen mit dem zusammengeführten `appName`, hier `Reader`.
+
+### Was ein Set setzen darf {#what-a-set-may-set}
+
+Ein Set darf jedes Feld setzen, das auch `branding.json` setzen darf, die 19 unter [Optionen](#options):
+
+`appName`, `logoUrl`, `primaryColor`, `supportEmail`, `showForgotPassword`, `showRegistration`, `customCssUrl`, `welcomeTitle`, `welcomeSubtitle`, `languages`, `poweredBy`, `darkMode`, `lightBg`, `lightCardBg`, `darkBg`, `darkCardBg`, `darkPrimaryColor`, `lightLogoBg`, `darkLogoBg`.
+
+Dazu gehört `showRegistration`, das eine Organisation weiterhin nicht setzen kann. Jeder andere Schlüssel wird mit dem Set gespeichert und hat keine Wirkung. Die E-Mail-Farben gehören dazu.
+
+### Wie eine Seite ihren Client findet {#how-a-page-finds-its-client}
+
+Eine Anmeldeseite liest ihren Client aus ihrer eigenen Adresse. Sie verwendet die erste dieser Angaben, die vorhanden ist:
+
+1. die `client_id` in ihrer `returnUrl`;
+2. ihren eigenen Parameter `client_id` (die Anmeldung eines Geräts);
+3. ihren Parameter `continue_client` (ein Link aus einer E-Mail).
+
+Die erste vorhandene Angabe entscheidet. Ist dieser Client unbekannt, deaktiviert oder nennt er kein Set, hat die Seite kein Set, und die nächste Angabe wird nicht versucht. Die Organisation wird so ermittelt wie ohne Sets.
+
+Ein Set ist nicht privat: Wer eine Client-ID kennt, kann eine Anmeldeseite öffnen, die dessen Set trägt.
+
+Das Set erreicht die Seite in der Payload `authagonal-boot`. Der eigenständige Server sendet sie auf jeder Login-Route außer dem nackten `/`. Ein Host, der die Login-App selbst ausliefert, braucht diese Payload aus `LoginBootPayloadBuilder`, um Sets anzuzeigen.
+
+### Welche Seiten den Client behalten {#which-pages-keep-the-client}
+
+Der Client der Anmeldung bleibt erhalten auf:
+
+- den Seiten für Anmeldung, Registrierung und vergessenes Passwort und den Links zwischen ihnen;
+- den Seiten für MFA-Abfrage und MFA-Einrichtung und der Zustimmungsseite;
+- dem per E-Mail gesendeten Link zum Zurücksetzen des Passworts. Die Seite zum Zurücksetzen behält die Anmeldung auf ihren Links zum Anmelden und zum erneuten Anfordern;
+- den `/login`-Adressen, zu denen ein Link zur E-Mail-Bestätigung führt, auch den fehlgeschlagenen, und dem Anmeldelink auf dessen eigener kleiner Seite;
+- der Rückkehr von einer externen Anmeldung, auch beim Fehler eines OIDC-Providers, etwa einer abgebrochenen Anmeldung;
+- der `verification_uri_complete` eines Geräts. Sie enthält `client_id`, wenn der Client ein Set nennt, und die Geräteseite behält sie während der Anmeldung.
+
+Diese erhalten das Branding des Clients nicht:
+
+- ein Gerätecode, der unter `verification_uri` eingetippt wird. Diese Person hat keinen Client genannt, und den Code vor der Anmeldung nachzuschlagen, würde jedem erlauben, Codes durchzuprobieren;
+- ein Zurücksetzen des Passworts, das auf einer Seite angefordert wird, die nur `continue_client` hat. Der per E-Mail gesendete Link führt eine `returnUrl` weiter, und diese Seite hat keine;
+- die Seite zur Agenten-Zustimmung, sofern ihre `returnUrl` keinen Client nennt. Die ID in ihrem Pfad ist der Agent, nicht die App;
+- `/account` und `/grants`, wenn sie für sich geöffnet werden;
+- die kleine Serverseite, die ein Link zur E-Mail-Bestätigung öffnet und die kein Branding hat;
+- ein Host, der die Login-App ohne die Boot-Payload ausliefert.
+
+### Wenn ein Set nicht verfügbar ist {#when-a-set-cannot-be-had}
+
+Ein Set verhindert nie eine Seite. Die Seite wird mit dem Branding des Mandanten oder der Organisation ausgeliefert, wenn:
+
+- der Client unbekannt oder deaktiviert ist oder kein Set nennt;
+- der Client ein Set nennt, das nicht existiert. Das Log enthält eine Warnung, die das Set nennt;
+- ein Speicher ausfällt oder nicht innerhalb von zwei Sekunden geantwortet hat. Das Log enthält eine Warnung.
+
+Ein Wert der falschen Art in einem Set behält für dieses Feld den darunterliegenden Wert, mit einer Warnung, die das Set nennt.
+
+Der Set-Speicher, `IBrandingSetStore` (`Authagonal.Core.Stores`), ist optional. Die Provider für Azure, AWS und SQL registrieren einen, und ihre Client-Speicher behalten den Namen des Sets. Ein Host mit eigenem Provider, der Sets haben möchte, registriert diese Schnittstelle und behält `OAuthClient.BrandingSet` in seinem Client-Speicher. Ein Host, dessen eigener Provider keinen registriert, startet und arbeitet wie bisher: Die Seiten haben kein Set, die Admin-Routen antworten mit `501`, und der Abschnitt `BrandingSets` wird mit einer Warnung ignoriert.
+
+### Rückgängig machen {#undo-it}
+
+- **Ein Client.** Senden Sie `"brandingSet": ""` oder `null` in einem `PUT` an den [Client](admin-api#clients). In der Konfiguration setzen Sie `"BrandingSet": ""`; wird der Schlüssel entfernt, bleibt der gespeicherte Wert erhalten.
+- **Ein Set.** `DELETE /api/v1/branding-sets/{name}`. Clients, die es nennen, behalten den Namen und fallen auf das Branding des Mandanten zurück. Ein neues Set mit diesem Namen gilt wieder für sie. Entfernen Sie es auch aus dem Abschnitt `BrandingSets`, sonst kehrt es beim nächsten Start zurück.
+
+Eine Änderung über die Admin-API zeigt sich auf der nächsten ausgelieferten Seite, ohne Neustart.
 
 ## Konfiguration {#configuration}
 

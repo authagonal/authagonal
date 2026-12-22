@@ -94,7 +94,8 @@ URL abrufen, das Token nicht verbrauchen). Erst **der Klick auf die Schaltfläch
 `POST /api/auth/confirm-email` und hebt den hinterlegten Berechtigungsnachweis an bzw. führt das Upgrade aus. Dasselbe
 `POST` akzeptiert das Token auch als Query-Parameter oder im JSON-Body (`{ "token": "..." }`); ein JSON-Aufrufer
 erhält `{ "message": "Email confirmed successfully.", "appLink": ... }`, während das Formular-POST der Seite auf
-`/login?email_confirmed=1` weiterleitet. Danach meldet sich der Benutzer ganz normal mit seinem neuen Passwort an.
+`/login?email_confirmed=1` weiterleitet, mit `continue_client` und `returnUrl` der Registrierung, wenn sie diese hatte.
+Danach meldet sich der Benutzer ganz normal mit seinem neuen Passwort an.
 
 ### Was der Server tut {#what-the-server-does}
 
@@ -115,7 +116,7 @@ erhält `{ "message": "Email confirmed successfully.", "appLink": ... }`, währe
 
 Wird eine zweite Übernahme eingereicht, bevor die erste bestätigt ist, ersetzt sie den hinterlegten
 Berechtigungsnachweis, und der erste Link funktioniert nicht mehr: Seine Bestätigung liefert `claim_superseded`
-(JSON `400` bzw. von der Bestätigungsseite eine Weiterleitung auf `/login?error=claim_superseded`). Ein Link ohne
+(JSON `400` bzw. von der Bestätigungsseite eine Weiterleitung auf `/login?error=claim_superseded`, mit denselben zwei Parametern). Ein Link ohne
 `pc=`-Digest, etwa aus der Admin-Aktion "Bestätigungs-E-Mail senden", scheitert auf dieselbe Weise, solange ein
 Berechtigungsnachweis hinterlegt ist. In beiden Fällen fordert der Benutzer durch eine erneute Registrierung einen
 neuen Link an.

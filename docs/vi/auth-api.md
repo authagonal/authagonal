@@ -114,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Xác nhận địa chỉ email của người dùng bằng token trong email xác minh. `GET` là liên kết bấm được trong email, nó chuyển hướng tới `/login?email_confirmed=1` (cộng thêm tham số `continue_client` khi việc đăng ký bắt nguồn từ một luồng OAuth). `POST` là đường dành cho chương trình và trả về JSON (token cũng có thể được gửi trong body JSON dưới dạng `{ "token": "..." }`); phản hồi có thể kèm một `appLink` tùy chọn (đích "tiếp tục tới ứng dụng").
+Xác nhận địa chỉ email của người dùng bằng token trong email xác minh. `GET` là liên kết bấm được trong email: nó hiển thị một trang một-cú-bấm và không thay đổi gì. Nút trên trang gửi token bằng `POST`, và trình duyệt được chuyển hướng tới `/login?email_confirmed=1`. Chương trình gọi `POST` nhận JSON (token cũng có thể được gửi trong body JSON dưới dạng `{ "token": "..." }`); phản hồi có thể kèm một `appLink` tùy chọn (đích "tiếp tục tới ứng dụng").
+
+Khi việc đăng ký bắt nguồn từ một lần đăng nhập, mọi địa chỉ `/login` mà trình duyệt được dẫn tới đều giữ lần đăng nhập đó: `continue_client` nêu client và `returnUrl` chứa request cần quay lại, mỗi tham số có mặt khi lần đăng ký có giá trị đó. Điều này áp dụng cho chuyển hướng thành công, các chuyển hướng `error=` và liên kết đăng nhập trên các phản hồi đã hết hạn và đã xác nhận của trang một-cú-bấm.
 
 ### Provider {#providers}
 
@@ -164,6 +166,14 @@ Content-Type: application/json
 ```
 
 Luôn trả về `200` (chống dò tìm tài khoản). Nếu người dùng tồn tại, một email đặt lại mật khẩu sẽ được gửi.
+
+Tham số query tùy chọn `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) là lần đăng nhập mà người dùng đang rời đi. Giao diện đăng nhập mặc định gửi tham số này. Liên kết đặt lại mang nó theo:
+
+| `returnUrl` được gửi | Liên kết đặt lại thêm |
+|---|---|
+| Một đường dẫn trên máy chủ này, hoặc URL tuyệt đối thuộc origin của issuer, tối đa 2048 ký tự | `&returnUrl=...` |
+| Giá trị khác bất kỳ có nêu `client_id` | `&continue_client=...` |
+| Giá trị khác nữa, hoặc không có | Không thêm gì |
 
 Nếu [quy tắc đăng nhập](organizations#sign-in-rules) của tổ chức chứa địa chỉ loại mật khẩu, yêu cầu bị từ chối với `403` ở [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals), và không có email nào được gửi. Lời từ chối dựa trên miền, nên vẫn không tiết lộ gì về việc tài khoản có tồn tại hay không.
 
@@ -491,6 +501,8 @@ Trả về một device code, một user code, và một verification URI:
 }
 ```
 
+Khi client nêu tên một [bộ thương hiệu](branding#branding-sets), `verification_uri_complete` còn kết thúc bằng `&client_id=...`, để các trang đăng nhập mang được bộ đó. `GET /device` chuyển `user_code` và `client_id` tiếp tới trang `/device` của ứng dụng đăng nhập. `verification_uri` không bao giờ mang client.
+
 `expires_in` lấy từ `DeviceCodeLifetimeSeconds` của client (mặc định 300). Thiết bị hiển thị `verification_uri` và `user_code` cho người dùng, rồi thăm dò token endpoint với `device_code`, không nhanh hơn mỗi `interval` giây một lần, nếu không token endpoint sẽ trả lời `slow_down` (RFC 8628 §3.5). Khi người dùng chưa chấp thuận, token endpoint trả về `authorization_pending`. Người dùng truy cập verification URI, đăng nhập, và nhập user code để chấp thuận.
 
 ### Hiển thị request trước khi chấp thuận {#show-the-request-before-approving}
@@ -716,7 +728,9 @@ SPA mặc định (`login-app/`) là một bản cài đặt của API này. Đ�
 1. Phục vụ giao diện của bạn tại các đường dẫn `/login`, `/forgot-password`, `/reset-password`, `/consent`, `/device`
 2. Authorize endpoint chuyển hướng người dùng chưa xác thực tới `/login?returnUrl={encoded-authorize-url}`
 3. Sau khi đăng nhập thành công (cookie đã được đặt), chuyển hướng người dùng tới `returnUrl`
-4. Liên kết đặt lại mật khẩu dùng `{Issuer}/login/reset-password?p={token}` (SPA đăng nhập được gắn dưới `/login`)
+4. Liên kết đặt lại mật khẩu dùng `{Issuer}/login/reset-password?p={token}` (SPA đăng nhập được gắn dưới `/login`), theo sau là `&returnUrl=...` hoặc `&continue_client=...` khi yêu cầu đến kèm một lần đăng nhập (xem [Quên mật khẩu](#forgot-password)). Hãy giữ nó trên các liên kết quay lại đăng nhập và yêu cầu lại của bạn
+5. Giữ `returnUrl`, `continue_client` và `client_id` của trang thiết bị trên các liên kết của riêng bạn, kể cả `returnUrl` mà bạn dùng khi đưa một người chưa đăng nhập đi đăng nhập. [Bộ thương hiệu](branding#how-a-page-finds-its-client) tìm client dựa vào chúng
+6. Lỗi mà nhà cung cấp OIDC trả về khi quay lại sẽ đến `/login?error=oidc_error&error_description=...`, kèm `returnUrl` của lần đăng nhập nếu có
 
 Giao diện của bạn phải được phục vụ từ **cùng origin** với API vì:
 - Xác thực bằng cookie dùng `SameSite=Lax` + `HttpOnly`

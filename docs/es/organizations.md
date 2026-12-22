@@ -504,20 +504,20 @@ Los rechazos que los endpoints ya hacían una vez elegida la organización (sin 
 
 ### Personalización de marca de la organización {#organization-branding}
 
-`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` combina campo a campo `Organization.BrandingJson` sobre la personalización de marca del inquilino. Devuelve un nuevo `JsonObject` y no modifica su entrada. Las reglas:
+`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` combina campo a campo `Organization.BrandingJson` sobre la personalización de marca que hay debajo. En una página de inicio de sesión es la del inquilino, con el [conjunto de marca](branding#branding-sets) del cliente encima cuando la página tiene uno. Devuelve un nuevo `JsonObject` y no modifica su entrada. Las reglas:
 
-- Una clave nula o ausente hereda el valor del inquilino.
+- Una clave nula o ausente hereda el valor de debajo.
 - Las claves desconocidas se ignoran. Las claves se comparan sin distinguir mayúsculas de minúsculas.
-- Un valor del tipo JSON equivocado para su clave conserva el valor del inquilino solo para esa clave.
-- `languages` sustituye la lista del inquilino; no se combina.
-- Un `BrandingJson` mal formado, o que no es un objeto JSON, da la personalización de marca del inquilino.
-- Una organización no puede establecer `showRegistration`; conserva siempre el valor del inquilino.
+- Un valor del tipo JSON equivocado para su clave conserva el valor de debajo solo para esa clave.
+- `languages` sustituye la lista de debajo; no se combina.
+- Un `BrandingJson` mal formado, o que no es un objeto JSON, no cambia nada.
+- Una organización no puede establecer `showRegistration`; conserva siempre el valor de debajo.
 
 Las claves que una organización puede establecer son las opciones de personalización de la aplicación de inicio de sesión (véase [Personalización de marca](branding)) y los cinco colores de correo (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### La carga de arranque del inicio de sesión {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` hace una resolución para la página de inicio de sesión y devuelve `{ branding, providers, organization }`: la personalización de marca combinada (la del inquilino si no se resolvió ninguna organización), la lista de proveedores de esa organización y `organization` como `{ id, slug, name }` o `null`. `MapAuthagonalLoginFallback()` sirve el `index.html` de la aplicación de inicio de sesión con esa carga incorporada como `<script type="application/json" id="authagonal-boot">` justo antes de `</head>`; el servidor independiente la invoca. Véase [Personalización de marca](branding#organisation-name).
+`LoginBootPayloadBuilder` hace una resolución para la página de inicio de sesión y devuelve `{ branding, providers, organization }`: la personalización de marca combinada (la del inquilino, después el [conjunto de marca](branding#branding-sets) del cliente y después la de la organización), la lista de proveedores de esa organización y `organization` como `{ id, slug, name }` o `null`. `MapAuthagonalLoginFallback()` sirve el `index.html` de la aplicación de inicio de sesión con esa carga incorporada como `<script type="application/json" id="authagonal-boot">` justo antes de `</head>`; el servidor independiente la invoca. Véase [Personalización de marca](branding#organisation-name).
 
 ## Los claims {#the-claims}
 

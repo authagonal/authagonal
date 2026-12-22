@@ -379,6 +379,7 @@ Remarques :
 - **Les hachages de secret ne sont jamais renvoyés.** `clientSecretHashes` est retiré de chaque réponse (liste, lecture, création, modification). À la modification, omettre `clientSecretHashes` conserve le secret enregistré ; fournir de nouveaux hachages le remplace.
 - **Le scope d'administration ne peut pas être accordé à un client.** Demander `AdminApi:Scope` (par défaut `authagonal-admin`) dans `allowedScopes` renvoie `403 forbidden_scope` : aucun client ne peut détenir le scope d'administration, faute de quoi un client `client_credentials` pourrait émettre des jetons d'administration indéfiniment.
 - Ajouter des scopes que l'appelant n'est pas autorisé à accorder renvoie `403`.
+- **`brandingSet`** nomme le [jeu de personnalisation](#branding-sets) que portent les pages de connexion du client. Avec `PUT`, l'omettre conserve la valeur enregistrée, et `null` ou `""` l'efface. Un nom qui ne désigne aucun jeu est refusé avec `400 invalid_request`. Cela n'est vérifié que lorsque la requête envoie le champ : un client dont le jeu a été supprimé peut donc encore être modifié. Un `PUT` qui renvoie l'enregistrement entier envoie aussi le champ.
 
 ## Scopes {#scopes}
 
@@ -405,6 +406,53 @@ Content-Type: application/json
 ```
 
 Renvoie `201` à la création (`409` si le scope existe déjà), le JSON du scope à la lecture et à la modification, et `204` à la suppression.
+
+## Jeux de personnalisation {#branding-sets}
+
+Gérez les [jeux de personnalisation](branding#branding-sets) à l'exécution. Toutes les routes exigent la stratégie `IdentityAdmin`. Une modification apparaît sur la page de connexion suivante servie.
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+Un jeu est renvoyé ainsi :
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| Route | Succès | Erreurs |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`, le jeu | `404` |
+| `POST /` | `201`, le jeu, avec un en-tête `Location` | `400 invalid_request`, `409 branding_set_exists` |
+| `PUT /{name}` | `200`, le jeu | `404`, `400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` compte de 1 à 64 lettres ASCII, chiffres, `-`, `_` et `.`, commence par une lettre ou un chiffre, et est sensible à la casse.
+- `branding` est un objet JSON de la [forme de `branding.json`](branding#options). `PUT` reçoit `{ "branding": { ... } }` et remplace le document entier.
+- `400 invalid_request` sanctionne un nom non valide, un `branding` qui n'est pas un objet, ou une clé connue avec une valeur d'un type incorrect, auquel cas `error_description` nomme la clé. Les autres clés sont conservées et n'ont aucun effet.
+- Un jeu peut être supprimé alors que des clients le nomment. Leurs pages reviennent à la personnalisation du locataire.
+- Un hôte qui n'enregistre aucun `IBrandingSetStore` répond `501 not_supported` sur les cinq routes, et refuse le `brandingSet` d'un client avec `400 invalid_request`.
 
 ## Applications de provisionnement {#provisioning-apps}
 

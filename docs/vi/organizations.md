@@ -504,20 +504,20 @@ Những từ chối mà các endpoint vốn đã đưa ra sau khi tổ chức đ
 
 ### Thương hiệu tổ chức {#organization-branding}
 
-`Organization.BrandingJson` được `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` trộn theo từng trường đè lên thương hiệu của tenant. Hàm trả về một `JsonObject` mới và không thay đổi đầu vào. Các quy tắc:
+`Organization.BrandingJson` được `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` trộn theo từng trường đè lên thương hiệu nằm bên dưới. Trên trang đăng nhập, đó là thương hiệu của tenant, với [bộ thương hiệu](branding#branding-sets) của client đè lên trên khi trang có bộ đó. Hàm trả về một `JsonObject` mới và không thay đổi đầu vào. Các quy tắc:
 
-- Khóa null hoặc không có sẽ kế thừa giá trị của tenant.
+- Khóa null hoặc không có sẽ kế thừa giá trị bên dưới.
 - Khóa không xác định bị bỏ qua. Khóa được so khớp không phân biệt hoa thường.
-- Giá trị sai kiểu JSON cho khóa của nó giữ giá trị của tenant, chỉ cho khóa đó.
-- `languages` thay thế danh sách của tenant; nó không được trộn.
-- `BrandingJson` sai định dạng, hoặc không phải một đối tượng JSON, cho ra thương hiệu của tenant.
-- Tổ chức không thể đặt `showRegistration`; nó luôn giữ giá trị của tenant.
+- Giá trị sai kiểu JSON cho khóa của nó giữ giá trị bên dưới, chỉ cho khóa đó.
+- `languages` thay thế danh sách bên dưới; nó không được trộn.
+- `BrandingJson` sai định dạng, hoặc không phải một đối tượng JSON, không thay đổi gì.
+- Tổ chức không thể đặt `showRegistration`; nó luôn giữ giá trị bên dưới.
 
 Các khóa mà tổ chức có thể đặt là các tùy chọn thương hiệu của ứng dụng đăng nhập (xem [Thương hiệu](branding)) và năm màu email (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### Boot payload của trang đăng nhập {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` thực hiện một lần phân giải cho trang đăng nhập và trả về `{ branding, providers, organization }`: thương hiệu đã trộn (của tenant nếu không phân giải được tổ chức nào), danh sách nhà cung cấp của tổ chức đó, và `organization` dưới dạng `{ id, slug, name }` hoặc `null`. `MapAuthagonalLoginFallback()` phục vụ `index.html` của ứng dụng đăng nhập với payload đó được nhúng dưới dạng `<script type="application/json" id="authagonal-boot">` ngay trước `</head>`; máy chủ độc lập gọi hàm này. Xem [Thương hiệu](branding#organisation-name).
+`LoginBootPayloadBuilder` thực hiện một lần phân giải cho trang đăng nhập và trả về `{ branding, providers, organization }`: thương hiệu đã trộn (của tenant, rồi [bộ thương hiệu](branding#branding-sets) của client, rồi của tổ chức), danh sách nhà cung cấp của tổ chức đó, và `organization` dưới dạng `{ id, slug, name }` hoặc `null`. `MapAuthagonalLoginFallback()` phục vụ `index.html` của ứng dụng đăng nhập với payload đó được nhúng dưới dạng `<script type="application/json" id="authagonal-boot">` ngay trước `</head>`; máy chủ độc lập gọi hàm này. Xem [Thương hiệu](branding#organisation-name).
 
 ## Các claim {#the-claims}
 

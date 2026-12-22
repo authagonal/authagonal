@@ -504,20 +504,20 @@ As recusas que os endpoints já faziam depois de a organização ser escolhida (
 
 ### Personalização visual da organização {#organization-branding}
 
-`Organization.BrandingJson` é fundido campo a campo sobre a personalização visual do inquilino por `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)`. Devolve um novo `JsonObject` e não altera a sua entrada. As regras:
+`Organization.BrandingJson` é fundido campo a campo sobre a personalização visual que está por baixo por `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)`. Numa página de início de sessão é a do inquilino, com o [conjunto de personalização](branding#branding-sets) do cliente por cima quando a página tem um. Devolve um novo `JsonObject` e não altera a sua entrada. As regras:
 
-- Uma chave nula ou ausente herda o valor do inquilino.
+- Uma chave nula ou ausente herda o valor por baixo.
 - As chaves desconhecidas são ignoradas. As chaves são comparadas sem distinguir maiúsculas de minúsculas.
-- Um valor do tipo JSON errado para a sua chave mantém o valor do inquilino apenas para essa chave.
-- `languages` substitui a lista do inquilino; não é fundida.
-- Um `BrandingJson` malformado, ou que não seja um objeto JSON, dá a personalização visual do inquilino.
-- Uma organização não pode definir `showRegistration`; mantém sempre o valor do inquilino.
+- Um valor do tipo JSON errado para a sua chave mantém o valor por baixo apenas para essa chave.
+- `languages` substitui a lista por baixo; não é fundida.
+- Um `BrandingJson` malformado, ou que não seja um objeto JSON, não altera nada.
+- Uma organização não pode definir `showRegistration`; mantém sempre o valor por baixo.
 
 As chaves que uma organização pode definir são as opções de personalização visual da aplicação de início de sessão (ver [Personalização visual](branding)) e as cinco cores do e-mail (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### O payload de arranque do início de sessão {#the-login-boot-payload}
 
-O `LoginBootPayloadBuilder` faz uma resolução para a página de início de sessão e devolve `{ branding, providers, organization }`: a personalização visual fundida (a do inquilino se nenhuma organização foi resolvida), a lista de fornecedores dessa organização e `organization` como `{ id, slug, name }` ou `null`. O `MapAuthagonalLoginFallback()` serve o `index.html` da aplicação de início de sessão com esse payload incorporado como `<script type="application/json" id="authagonal-boot">` mesmo antes de `</head>`; o servidor autónomo chama-o. Ver [Personalização visual](branding#organisation-name).
+O `LoginBootPayloadBuilder` faz uma resolução para a página de início de sessão e devolve `{ branding, providers, organization }`: a personalização visual fundida (a do inquilino, depois o [conjunto de personalização](branding#branding-sets) do cliente e depois a da organização), a lista de fornecedores dessa organização e `organization` como `{ id, slug, name }` ou `null`. O `MapAuthagonalLoginFallback()` serve o `index.html` da aplicação de início de sessão com esse payload incorporado como `<script type="application/json" id="authagonal-boot">` mesmo antes de `</head>`; o servidor autónomo chama-o. Ver [Personalização visual](branding#organisation-name).
 
 ## As claims {#the-claims}
 

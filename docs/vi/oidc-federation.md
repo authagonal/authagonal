@@ -104,7 +104,7 @@ Khi `AllowedDomains` được chỉ định (trong cấu hình hoặc qua API t�
 | Endpoint | Mô tả |
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Bắt đầu đăng nhập OIDC. Tạo PKCE + state + nonce, suy ra scope upstream và các tham số chuyển tiếp từ `returnUrl`, chuyển hướng tới authorization endpoint của IdP (`loginHint`, nếu có, được gửi lên upstream dưới dạng `login_hint`). `404` với kết nối không xác định. |
-| `GET /oidc/callback` | Xử lý callback từ IdP. Đổi code lấy token, xác thực id_token, ghi mọi claim không thuộc giao thức lên cookie dưới dạng `federated:*`, tạo/đăng nhập người dùng. |
+| `GET /oidc/callback` | Xử lý callback từ IdP. Đổi code lấy token, xác thực id_token, ghi mọi claim không thuộc giao thức lên cookie dưới dạng `federated:*`, tạo/đăng nhập người dùng. Khi IdP trả lời bằng một lỗi (chẳng hạn đăng nhập bị hủy), trình duyệt đến `/login?error=oidc_error&error_description=...`. Nếu `state` khớp với cookie state của trình duyệt, nó được tiêu thụ và `returnUrl` của lần đăng nhập được thêm vào địa chỉ đó. |
 
 ## Luồng scope và claim đi qua {#scope-and-claim-flow-through}
 

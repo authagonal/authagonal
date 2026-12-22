@@ -379,6 +379,7 @@ Notas:
 - **Os hashes dos segredos nunca são devolvidos.** `clientSecretHashes` é removido de todas as respostas (listar, obter, criar, atualizar). Na atualização, omitir `clientSecretHashes` preserva o segredo guardado; fornecer novos hashes roda-o.
 - **O âmbito de administração não pode ser concedido a um cliente.** Pedir `AdminApi:Scope` (predefinição `authagonal-admin`) em `allowedScopes` devolve `403 forbidden_scope`; nenhum cliente pode deter o âmbito de administração, caso contrário um cliente `client_credentials` poderia emitir tokens de administração indefinidamente.
 - Adicionar âmbitos que quem chama não tem permissão para conceder devolve `403`.
+- **`brandingSet`** indica o [conjunto de personalização](#branding-sets) que as páginas de início de sessão do cliente usam. Num `PUT`, omiti-lo mantém o valor guardado, e `null` ou `""` limpa-o. Um nome que não seja de nenhum conjunto é recusado com `400 invalid_request`. Isso só é verificado quando o pedido envia o campo, pelo que um cliente cujo conjunto foi eliminado ainda pode ser editado. Um `PUT` que devolve o registo inteiro também envia o campo.
 
 ## Âmbitos {#scopes}
 
@@ -405,6 +406,53 @@ Content-Type: application/json
 ```
 
 Devolve `201` na criação (`409` se o âmbito já existir), o JSON do âmbito em obter/atualizar e `204` na eliminação.
+
+## Conjuntos de personalização {#branding-sets}
+
+Faça a gestão dos [conjuntos de personalização](branding#branding-sets) em tempo de execução. Todas as rotas exigem a política `IdentityAdmin`. Uma alteração aparece na página de início de sessão seguinte que for servida.
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+Um conjunto é devolvido assim:
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| Rota | Sucesso | Erros |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`, o conjunto | `404` |
+| `POST /` | `201`, o conjunto, com um cabeçalho `Location` | `400 invalid_request`, `409 branding_set_exists` |
+| `PUT /{name}` | `200`, o conjunto | `404`, `400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` tem de 1 a 64 letras ASCII, dígitos, `-`, `_` e `.`, começa por uma letra ou um dígito e distingue maiúsculas de minúsculas.
+- `branding` é um objeto JSON no [formato do `branding.json`](branding#options). `PUT` recebe `{ "branding": { ... } }` e substitui o documento inteiro.
+- `400 invalid_request` é para um nome inválido, um `branding` que não é um objeto, ou uma chave conhecida com um valor do tipo errado, caso em que `error_description` indica a chave. As outras chaves são guardadas e não têm efeito.
+- Um conjunto pode ser eliminado enquanto há clientes que o indicam. As páginas deles voltam à personalização do inquilino.
+- Um anfitrião que não regista nenhum `IBrandingSetStore` responde `501 not_supported` nas cinco rotas e recusa o `brandingSet` de um cliente com `400 invalid_request`.
 
 ## Aplicações de aprovisionamento {#provisioning-apps}
 

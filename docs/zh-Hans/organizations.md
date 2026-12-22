@@ -504,20 +504,20 @@ Cache-Control: no-store
 
 ### 组织品牌配置 {#organization-branding}
 
-`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` 将 `Organization.BrandingJson` 逐字段合并到租户的品牌配置之上。它返回一个新的 `JsonObject`，不会修改其输入。规则如下：
+`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` 将 `Organization.BrandingJson` 逐字段合并到其下层的品牌配置之上。在登录页面上，下层是租户的品牌配置，若页面带有客户端的[品牌配置集](branding#branding-sets)，则再叠加该配置集。它返回一个新的 `JsonObject`，不会修改其输入。规则如下：
 
-- 为 null 或缺失的键继承租户的值。
+- 为 null 或缺失的键继承下层的值。
 - 未知的键会被忽略。键的匹配不区分大小写。
-- 某个键的值 JSON 类型错误时，仅该键保留租户的值。
-- `languages` 会替换租户的列表，而不是合并。
-- 格式错误或不是 JSON 对象的 `BrandingJson` 会得到租户的品牌配置。
-- 组织无法设置 `showRegistration`；它始终保留租户的值。
+- 某个键的值 JSON 类型错误时，仅该键保留下层的值。
+- `languages` 会替换下层的列表，而不是合并。
+- 格式错误或不是 JSON 对象的 `BrandingJson` 不做任何更改。
+- 组织无法设置 `showRegistration`；它始终保留下层的值。
 
 组织可以设置的键是登录应用的品牌配置选项（参见[品牌定制](branding)）以及五个电子邮件颜色（`emailBg`、`emailHeaderColor`、`emailCardBg`、`emailFooterColor`、`emailLogoBg`）。
 
 ### 登录启动载荷 {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` 为登录页面执行一次解析并返回 `{ branding, providers, organization }`：合并后的品牌配置（未解析出组织时为租户的品牌配置）、该组织的提供商列表，以及形如 `{ id, slug, name }` 或 `null` 的 `organization`。`MapAuthagonalLoginFallback()` 提供登录应用的 `index.html`，并将该载荷以 `<script type="application/json" id="authagonal-boot">` 的形式内联在 `</head>` 之前；独立服务器会调用它。参见[品牌定制](branding#organisation-name)。
+`LoginBootPayloadBuilder` 为登录页面执行一次解析并返回 `{ branding, providers, organization }`：合并后的品牌配置（先是租户的，再是客户端的[品牌配置集](branding#branding-sets)，最后是组织的）、该组织的提供商列表，以及形如 `{ id, slug, name }` 或 `null` 的 `organization`。`MapAuthagonalLoginFallback()` 提供登录应用的 `index.html`，并将该载荷以 `<script type="application/json" id="authagonal-boot">` 的形式内联在 `</head>` 之前；独立服务器会调用它。参见[品牌定制](branding#organisation-name)。
 
 ## 声明 {#the-claims}
 

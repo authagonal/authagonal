@@ -101,7 +101,7 @@ env:
 
 备份工具默认包含所有 Authagonal 表（`BackupDefaults.Tables`）：
 
-`Users`、`UserEmails`、`UserFirstNames`、`UserLastNames`、`UserLogins`、`UserExternalIds`、`UserEmailDomains`、`UserEmailLocalPrefixes`、`UserOrganizations`、`Clients`、`Grants`、`GrantsBySubject`、`GrantsByExpiry`、`SigningKeys`、`SsoDomains`、`SamlProviders`、`OidcProviders`、`UpstreamRefreshTokens`、`UserProvisions`、`OwedCompensations`、`MfaCredentials`、`MfaChallenges`、`MfaWebAuthnIndex`、`ScimTokens`、`ScimGroups`、`ScimGroupExternalIds`、`ScimGroupRoleMappings`、`Roles`、`UserRoles`、`Scopes`、`AgentProfiles`、`ProvisioningApps`、`Organizations`、`OrganizationSlugs`、`OrganizationMembers`、`UserMemberships`、`OrganizationEvents`
+`Users`、`UserEmails`、`UserFirstNames`、`UserLastNames`、`UserLogins`、`UserExternalIds`、`UserEmailDomains`、`UserEmailLocalPrefixes`、`UserOrganizations`、`Clients`、`Grants`、`GrantsBySubject`、`GrantsByExpiry`、`SigningKeys`、`SsoDomains`、`SamlProviders`、`OidcProviders`、`UpstreamRefreshTokens`、`UserProvisions`、`OwedCompensations`、`MfaCredentials`、`MfaChallenges`、`MfaWebAuthnIndex`、`ScimTokens`、`ScimGroups`、`ScimGroupExternalIds`、`ScimGroupRoleMappings`、`Roles`、`UserRoles`、`Scopes`、`BrandingSets`、`AgentProfiles`、`ProvisioningApps`、`Organizations`、`OrganizationSlugs`、`OrganizationMembers`、`UserMemberships`、`OrganizationEvents`
 
 `OwedCompensations` 保存着一次失败的[预配](provisioning#compensating-deletes-and-owed-deletes)事务仍欠下游应用的补偿删除。它不属于由变更日志捕获的表（`BackupDefaults.ChangeLoggedTables`，见下文）。
 

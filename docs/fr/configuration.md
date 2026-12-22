@@ -160,6 +160,51 @@ L'initialisation est **additive et idempotente**. Elle ne supprime jamais un rô
 n'est pas la source de vérité sur qui détient quoi, de sorte qu'un rôle accordé via l'API d'administration survit au
 redémarrage suivant.
 
+## Jeux de personnalisation {#branding-sets}
+
+Définissez des [jeux de personnalisation](branding#branding-sets) dans le tableau `BrandingSets`. Un client en nomme un avec `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Champ | Description |
+|---|---|
+| `Name` | De 1 à 64 lettres ASCII, chiffres, `-`, `_` et `.`, commençant par une lettre ou un chiffre. Sensible à la casse |
+| `Branding` | La personnalisation du jeu, de la [forme de `branding.json`](branding#options). Une valeur entre guillemets, comme `"true"`, est lue comme le type qu'attend sa clé |
+
+En variables d'environnement :
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__BrandingSet=reader
+```
+
+Les jeux sont enregistrés au démarrage, avant les clients.
+
+- Un jeu que la section nomme voit son document remplacé : une modification apportée à ce jeu via l'API d'administration dure donc jusqu'au démarrage suivant.
+- Un jeu que la section ne nomme pas est laissé tel quel. Retirer une entrée ne supprime pas le jeu enregistré.
+- Une entrée avec un nom non valide, sans `Branding` ou avec une valeur d'un type incorrect est journalisée comme erreur et ignorée. Le serveur démarre.
+- Un client qui nomme un jeu inexistant est enregistré avec un avertissement. Le jeu peut être créé plus tard.
+- Un hôte qui n'enregistre aucun `IBrandingSetStore` ignore la section, avec un avertissement.
+
 ## Clients {#clients}
 
 Les clients sont définis dans le tableau `Clients` et initialisés au démarrage. Chaque client peut avoir :
@@ -207,6 +252,7 @@ Remarques sur les champs (d'après `ClientSeedService.ClientSeedConfig`) :
 - **`BackChannelLogoutUri`** : l'adresse à laquelle les jetons de déconnexion back-channel sont envoyés par POST ; voir [Déconnexion back-channel](#back-channel-logout).
 - **`RestrictedToOrganizationIds`** : les identifiants des organisations avec lesquelles le client peut être utilisé. Vide signifie sans restriction ; une entrée unique sélectionne aussi cette organisation pour une requête qui n'en désigne aucune (voir [Organisations](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`** : alimentent la liste `/api/auth/apps` et le bouton « continuer vers l'application » de l'écran de connexion.
+- **`BrandingSet`** : le nom du [jeu de personnalisation](#branding-sets) que portent les pages de connexion de ce client. Omettre la clé conserve la valeur enregistrée ; `null` ou `""` l'efface.
 - **Non initialisables.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, le JWKS du client et les champs de déconnexion front-channel n'ont pas de clé dans le format d'initialisation : la configuration ne peut donc pas les définir. Les clés inconnues sont ignorées sans avertissement.
 - Une initialisation dont les scopes ou les audiences enfreignent les règles des scopes réservés ou des audiences est refusée avec un journal d'erreur et ignorée.
 

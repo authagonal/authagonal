@@ -504,20 +504,20 @@ Les refus que les points de terminaison opposaient déjà une fois l'organisatio
 
 ### Personnalisation par organisation {#organization-branding}
 
-`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` fusionne champ par champ `Organization.BrandingJson` avec la personnalisation du locataire. Elle renvoie un nouveau `JsonObject` et ne modifie pas son entrée. Les règles :
+`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` fusionne champ par champ `Organization.BrandingJson` avec la personnalisation située en dessous. Sur une page de connexion, c'est celle du locataire, surmontée du [jeu de personnalisation](branding#branding-sets) du client lorsque la page en a un. Elle renvoie un nouveau `JsonObject` et ne modifie pas son entrée. Les règles :
 
-- Une clé nulle ou absente hérite de la valeur du locataire.
+- Une clé nulle ou absente hérite de la valeur en dessous.
 - Les clés inconnues sont ignorées. Les clés sont comparées sans distinction de casse.
-- Une valeur d'un type JSON incorrect pour sa clé conserve la valeur du locataire pour cette seule clé.
-- `languages` remplace la liste du locataire ; elle n'est pas fusionnée.
-- Un `BrandingJson` mal formé, ou qui n'est pas un objet JSON, donne la personnalisation du locataire.
-- Une organisation ne peut pas définir `showRegistration` ; il conserve toujours la valeur du locataire.
+- Une valeur d'un type JSON incorrect pour sa clé conserve la valeur en dessous pour cette seule clé.
+- `languages` remplace la liste en dessous ; elle n'est pas fusionnée.
+- Un `BrandingJson` mal formé, ou qui n'est pas un objet JSON, ne change rien.
+- Une organisation ne peut pas définir `showRegistration` ; il conserve toujours la valeur en dessous.
 
 Les clés qu'une organisation peut définir sont les options de personnalisation de l'application de connexion (voir [Personnalisation](branding)) et les cinq couleurs d'e-mail (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### La charge utile d'amorçage de la connexion {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` effectue une résolution pour la page de connexion et renvoie `{ branding, providers, organization }` : la personnalisation fusionnée (celle du locataire si aucune organisation n'a été résolue), la liste des fournisseurs de cette organisation, et `organization` sous la forme `{ id, slug, name }` ou `null`. `MapAuthagonalLoginFallback()` sert l'`index.html` de l'application de connexion avec cette charge utile intégrée sous la forme `<script type="application/json" id="authagonal-boot">` juste avant `</head>` ; le serveur autonome l'appelle. Voir [Personnalisation](branding#organisation-name).
+`LoginBootPayloadBuilder` effectue une résolution pour la page de connexion et renvoie `{ branding, providers, organization }` : la personnalisation fusionnée (celle du locataire, puis le [jeu de personnalisation](branding#branding-sets) du client, puis celle de l'organisation), la liste des fournisseurs de cette organisation, et `organization` sous la forme `{ id, slug, name }` ou `null`. `MapAuthagonalLoginFallback()` sert l'`index.html` de l'application de connexion avec cette charge utile intégrée sous la forme `<script type="application/json" id="authagonal-boot">` juste avant `</head>` ; le serveur autonome l'appelle. Voir [Personnalisation](branding#organisation-name).
 
 ## Les revendications {#the-claims}
 

@@ -157,6 +157,51 @@ Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 
 
 预置是**增量且幂等的**。它从不删除角色，也从不撤销成员资格：配置并不是“谁拥有什么”的权威记录，因此通过管理 API 授予的角色在下次重启后依然存在。
 
+## 品牌配置集 {#branding-sets}
+
+在 `BrandingSets` 数组中定义[品牌配置集](branding#branding-sets)。客户端用 `BrandingSet` 指定其中一个。
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `Name` | 1 到 64 个 ASCII 字母、数字、`-`、`_` 和 `.`，以字母或数字开头。区分大小写 |
+| `Branding` | 配置集的品牌配置，采用 [`branding.json` 的结构](branding#options)。带引号的值（例如 `"true"`）按其键所接受的类型读取 |
+
+用环境变量表示：
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__BrandingSet=reader
+```
+
+配置集在启动时存储，先于客户端。
+
+- 配置节中指定的配置集，其文档会被替换，因此通过管理 API 对该配置集所做的编辑只保留到下次启动。
+- 配置节中未指定的配置集保持不变。删除某个条目不会删除已存储的配置集。
+- 名称无效、没有 `Branding` 或值类型错误的条目会记录为错误并跳过。服务器照常启动。
+- 指定了不存在的配置集的客户端会被存储，并记录警告。该配置集可以稍后创建。
+- 未注册 `IBrandingSetStore` 的宿主会忽略该配置节，并记录警告。
+
 ## 客户端 {#clients}
 
 客户端在 `Clients` 数组中定义，并在启动时预置。每个客户端可以包含：
@@ -204,6 +249,7 @@ Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 
 - **`BackChannelLogoutUri`**：后端通道注销令牌被 POST 到的地址；参见[后端通道注销](#back-channel-logout)。
 - **`RestrictedToOrganizationIds`**：该客户端可以搭配使用的组织 ID。为空表示不受限制；只含一个条目时，还会为未指定任何组织的请求选中该组织（参见[组织](organizations)）。
 - **`InitiateLoginUri`、`ClientUri`、`IsDefaultApplication`**：为 `/api/auth/apps` 列表以及登录界面上的“继续前往应用”按钮提供数据。
+- **`BrandingSet`**：此客户端的登录页面所使用的[品牌配置集](#branding-sets)的名称。省略该键会保留已存储的值；`null` 或 `""` 会清除它。
 - **不可预置。**`RequireConsent`、`ProvisioningApps`、`RequirePushedAuthorizationRequests`、客户端 JWKS 以及前端通道注销相关字段在预置配置的结构中没有对应的键，因此无法通过配置设置。未知的键会被忽略，且不会产生警告。
 - 如果预置配置的作用域或受众违反了保留作用域规则或受众规则，它会被拒绝，记录错误日志并被跳过。
 

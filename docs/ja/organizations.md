@@ -504,20 +504,20 @@ Cache-Control: no-store
 
 ### 組織のブランディング {#organization-branding}
 
-`Organization.BrandingJson` は、`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` によって、テナントのブランディングの上にフィールド単位でマージされます。新しい `JsonObject` を返し、入力は変更しません。ルールは次のとおりです。
+`Organization.BrandingJson` は、`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` によって、下にあるブランディングの上にフィールド単位でマージされます。ログインページでは、それはテナントのブランディングと、ページにあればその上に重ねたクライアントの[ブランディングセット](branding#branding-sets)です。新しい `JsonObject` を返し、入力は変更しません。ルールは次のとおりです。
 
-- null または存在しないキーは、テナントの値を継承します。
+- null または存在しないキーは、下の値を継承します。
 - 不明なキーは無視されます。キーは大文字小文字を区別せずに照合されます。
-- キーに対して JSON の種類が誤っている値は、そのキーに限ってテナントの値が維持されます。
-- `languages` はテナントのリストを置き換えます。マージはされません。
-- 不正な形式、または JSON オブジェクトではない `BrandingJson` は、テナントのブランディングになります。
-- `showRegistration` は組織では設定できません。常にテナントの値が維持されます。
+- キーに対して JSON の種類が誤っている値は、そのキーに限って下の値が維持されます。
+- `languages` は下のリストを置き換えます。マージはされません。
+- 不正な形式、または JSON オブジェクトではない `BrandingJson` は、何も変更しません。
+- `showRegistration` は組織では設定できません。常に下の値が維持されます。
 
 組織が設定できるキーは、ログインアプリのブランディングオプション ([ブランディング](branding)を参照) と、5 つのメールの色 (`emailBg`、`emailHeaderColor`、`emailCardBg`、`emailFooterColor`、`emailLogoBg`) です。
 
 ### ログインのブートペイロード {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` はログインページ向けの解決を 1 回行い、`{ branding, providers, organization }` を返します。マージ済みのブランディング (組織が解決されなかった場合はテナントのもの)、その組織のプロバイダー一覧、そして `{ id, slug, name }` または `null` としての `organization` です。`MapAuthagonalLoginFallback()` は、このペイロードを `<script type="application/json" id="authagonal-boot">` として `</head>` の直前にインラインで埋め込んだログインアプリの `index.html` を返します。スタンドアロンサーバーはこれを呼び出します。[ブランディング](branding#organisation-name)を参照してください。
+`LoginBootPayloadBuilder` はログインページ向けの解決を 1 回行い、`{ branding, providers, organization }` を返します。マージ済みのブランディング (テナントのもの、次にクライアントの[ブランディングセット](branding#branding-sets)、次に組織のもの)、その組織のプロバイダー一覧、そして `{ id, slug, name }` または `null` としての `organization` です。`MapAuthagonalLoginFallback()` は、このペイロードを `<script type="application/json" id="authagonal-boot">` として `</head>` の直前にインラインで埋め込んだログインアプリの `index.html` を返します。スタンドアロンサーバーはこれを呼び出します。[ブランディング](branding#organisation-name)を参照してください。
 
 ## クレーム {#the-claims}
 

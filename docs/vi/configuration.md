@@ -160,6 +160,51 @@ Việc nạp sẵn là **chỉ cộng thêm và lũy đẳng**. Nó không bao g
 không phải là nguồn dữ liệu gốc về việc ai nắm giữ gì, nên một vai trò được cấp qua admin API vẫn còn sau
 lần khởi động lại tiếp theo.
 
+## Bộ thương hiệu {#branding-sets}
+
+Định nghĩa các [bộ thương hiệu](branding#branding-sets) trong mảng `BrandingSets`. Client nêu tên một bộ bằng `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Trường | Mô tả |
+|---|---|
+| `Name` | 1 đến 64 chữ cái ASCII, chữ số, `-`, `_` và `.`, bắt đầu bằng chữ cái hoặc chữ số. Phân biệt hoa thường |
+| `Branding` | Thương hiệu của bộ, theo [cấu trúc của `branding.json`](branding#options). Giá trị đặt trong dấu nháy, chẳng hạn `"true"`, được đọc theo kiểu mà khóa của nó nhận |
+
+Bằng biến môi trường:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__BrandingSet=reader
+```
+
+Các bộ được lưu lúc khởi động, trước các client.
+
+- Bộ mà phần cấu hình nêu tên bị thay thế tài liệu, nên chỉnh sửa qua admin API đối với bộ đó chỉ tồn tại đến lần khởi động sau.
+- Bộ mà phần cấu hình không nêu tên được để nguyên. Xóa một mục không xóa bộ đã lưu.
+- Mục có tên không hợp lệ, không có `Branding`, hoặc có giá trị sai kiểu được ghi log lỗi và bị bỏ qua. Máy chủ vẫn khởi động.
+- Client nêu tên một bộ không tồn tại được lưu kèm cảnh báo. Bộ đó có thể được tạo sau.
+- Host không đăng ký `IBrandingSetStore` nào sẽ bỏ qua phần này, kèm cảnh báo.
+
 ## Client {#clients}
 
 Client được định nghĩa trong mảng `Clients` và được nạp sẵn lúc khởi động. Mỗi client có thể có:
@@ -207,6 +252,7 @@ Ghi chú về các trường (từ `ClientSeedService.ClientSeedConfig`):
 - **`BackChannelLogoutUri`**: nơi logout token back-channel được POST tới; xem [Đăng xuất back-channel](#back-channel-logout).
 - **`RestrictedToOrganizationIds`**: các id tổ chức mà client có thể được dùng cùng. Rỗng nghĩa là không giới hạn; một mục duy nhất còn chọn luôn tổ chức đó cho một request không nêu tổ chức nào (xem [Tổ chức](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`**: cung cấp dữ liệu cho danh sách `/api/auth/apps` và nút tiếp tục tới ứng dụng trên màn hình đăng nhập.
+- **`BrandingSet`**: tên [bộ thương hiệu](#branding-sets) mà các trang đăng nhập của client này mang. Bỏ khóa này thì giá trị đã lưu được giữ; `null` hoặc `""` sẽ xóa giá trị.
 - **Không nạp sẵn được.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, JWKS của client và các trường đăng xuất front-channel không có khóa trong cấu trúc dữ liệu nạp sẵn, nên cấu hình không thể đặt chúng. Các khóa không xác định bị bỏ qua mà không có cảnh báo.
 - Một dữ liệu nạp sẵn có scope hoặc audience vi phạm quy tắc scope dành riêng hoặc quy tắc audience sẽ bị từ chối kèm một log lỗi và bị bỏ qua.
 

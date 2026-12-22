@@ -158,6 +158,51 @@ Azure Table Storage には TTL がないため、Azure バックエンドでは�
 初期投入は**追加のみで冪等**です。ロールを削除したり、メンバーシップを取り消したりすることは決してありません。
 構成は誰が何を持っているかの記録のシステムではないため、管理 API を通じて付与されたロールは、次の再起動後も残ります。
 
+## ブランディングセット {#branding-sets}
+
+[ブランディングセット](branding#branding-sets)は `BrandingSets` 配列で定義します。クライアントは `BrandingSet` で 1 つを指定します。
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| フィールド | 説明 |
+|---|---|
+| `Name` | 1 から 64 文字の ASCII の英字、数字、`-`、`_`、`.`。英字か数字で始まります。大文字と小文字を区別します |
+| `Branding` | セットのブランディング。[`branding.json` の形式](branding#options)です。`"true"` のような引用符で囲んだ値は、そのキーが取る種類として読み取られます |
+
+環境変数の場合:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__BrandingSet=reader
+```
+
+セットは起動時に、クライアントより先に保存されます。
+
+- セクションが指定するセットはドキュメントが置き換えられるため、管理 API でそのセットに加えた編集は次の起動まで有効です。
+- セクションが指定しないセットはそのまま残ります。エントリを削除しても、保存されたセットは削除されません。
+- 名前が不正、`Branding` がない、または値の種類が誤っているエントリは、エラーとしてログに記録され、スキップされます。サーバーは起動します。
+- 存在しないセットを指定するクライアントは、警告とともに保存されます。セットは後から作成できます。
+- `IBrandingSetStore` を登録しないホストは、このセクションを警告とともに無視します。
+
 ## クライアント {#clients}
 
 クライアントは `Clients` 配列で定義し、起動時に初期投入されます。各クライアントは次の項目を持てます。
@@ -205,6 +250,7 @@ Azure Table Storage には TTL がないため、Azure バックエンドでは�
 - **`BackChannelLogoutUri`**: バックチャネルログアウトトークンを POST する先です。[バックチャネルログアウト](#back-channel-logout) を参照してください。
 - **`RestrictedToOrganizationIds`**: そのクライアントを使える組織の ID です。空の場合は制限なしです。エントリが 1 つの場合は、組織を何も指定していないリクエストに対してその組織を選択することも兼ねます ([組織](organizations) を参照)。
 - **`InitiateLoginUri`、`ClientUri`、`IsDefaultApplication`**: `/api/auth/apps` の一覧と、ログイン画面の「アプリに進む」ボタンに使われます。
+- **`BrandingSet`**: このクライアントのログインページに適用する[ブランディングセット](#branding-sets)の名前です。キーを省略すると保存された値が維持され、`null` または `""` で解除されます。
 - **初期投入できないもの。** `RequireConsent`、`ProvisioningApps`、`RequirePushedAuthorizationRequests`、クライアントの JWKS、フロントチャネルログアウトのフィールドは、初期投入のデータの形式にキーがないため、構成では設定できません。不明なキーは警告なしに無視されます。
 - スコープやオーディエンスが予約済みスコープのルールやオーディエンスのルールに違反している初期投入のデータは、エラーのログとともに拒否され、スキップされます。
 

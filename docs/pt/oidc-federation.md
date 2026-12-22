@@ -104,7 +104,7 @@ Quando `AllowedDomains` é especificado (na configuração ou através da API de
 | Endpoint | Descrição |
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Inicia o início de sessão OIDC. Gera PKCE + state + nonce, deriva o âmbito a montante e os parâmetros reencaminhados a partir de `returnUrl` e redireciona para o endpoint de autorização do IdP (`loginHint`, quando presente, é enviado a montante como `login_hint`). `404` para uma ligação desconhecida. |
-| `GET /oidc/callback` | Trata o callback do IdP. Troca o código por tokens, valida o id_token, guarda todas as claims que não são de protocolo no cookie como `federated:*` e cria o utilizador ou inicia-lhe a sessão. |
+| `GET /oidc/callback` | Trata o callback do IdP. Troca o código por tokens, valida o id_token, guarda todas as claims que não são de protocolo no cookie como `federated:*` e cria o utilizador ou inicia-lhe a sessão. Quando o IdP responde com um erro (um início de sessão cancelado, por exemplo), o navegador chega a `/login?error=oidc_error&error_description=...`. Se o `state` corresponder ao cookie de estado do navegador, é consumido e o `returnUrl` do início de sessão é acrescentado a esse endereço. |
 
 ## Propagação de âmbitos e claims {#scope-and-claim-flow-through}
 

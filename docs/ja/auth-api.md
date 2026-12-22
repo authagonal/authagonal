@@ -114,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-確認メールに含まれるトークンを使って、ユーザーのメールアドレスを確認します。`GET` はメール内のクリック可能なリンクで、`/login?email_confirmed=1` にリダイレクトします (登録が OAuth フローから始まった場合は `continue_client` パラメーターも付きます)。`POST` はプログラムから使う経路で、JSON を返します (トークンは JSON 本文の `{ "token": "..." }` として渡すこともできます)。レスポンスには省略可能な `appLink` (「アプリに戻る」の遷移先) が含まれます。
+確認メールに含まれるトークンを使って、ユーザーのメールアドレスを確認します。`GET` はメール内のクリック可能なリンクで、ワンクリックのページを表示するだけで、何も変更しません。ページのボタンがトークンを `POST` し、ブラウザーは `/login?email_confirmed=1` にリダイレクトされます。`POST` を呼び出すプログラムは JSON を受け取ります (トークンは JSON 本文の `{ "token": "..." }` として渡すこともできます)。レスポンスには省略可能な `appLink` (「アプリに戻る」の遷移先) が含まれます。
+
+登録がサインインから始まった場合、ブラウザーが案内されるすべての `/login` アドレスがそのサインインを保持します。`continue_client` がクライアントを示し、`returnUrl` が戻り先のリクエストを持ちます。いずれも、登録時にそれがあった場合に付きます。対象は、成功時のリダイレクト、`error=` のリダイレクト、ワンクリックページの期限切れと確認済みの応答にあるサインインリンクです。
 
 ### プロバイダー {#providers}
 
@@ -164,6 +166,14 @@ Content-Type: application/json
 ```
 
 常に `200` を返します (列挙対策)。ユーザーが存在する場合は、リセット用のメールを送信します。
+
+省略可能なクエリパラメーター `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) は、その人が離れようとしているサインインです。既定のログイン UI はこれを送ります。リセットリンクはこれを引き継ぎます。
+
+| 送られた `returnUrl` | リセットリンクに追加されるもの |
+|---|---|
+| このサーバー上のパス、または発行者のオリジンの絶対 URL で、2048 文字以内 | `&returnUrl=...` |
+| それ以外で `client_id` を指定するもの | `&continue_client=...` |
+| その他のもの、またはなし | 何も追加しません |
 
 アドレスの組織の[サインインルール](organizations#sign-in-rules)がパスワードを除外している場合、リクエストは[サインインルールによる拒否](#sign-in-rule-refusals)の `403` で拒否され、メールは送信されません。拒否はドメインに対するものなので、アカウントが存在するかどうかについては引き続き何も明かしません。
 
@@ -491,6 +501,8 @@ client_id=my-cli&scope=openid+profile
 }
 ```
 
+クライアントが[ブランディングセット](branding#branding-sets)を指定している場合、ログインページがそのセットを適用できるように、`verification_uri_complete` の末尾には `&client_id=...` も付きます。`GET /device` は `user_code` と `client_id` をログインアプリの `/device` ページに引き渡します。`verification_uri` にクライアントが含まれることはありません。
+
 `expires_in` はクライアントの `DeviceCodeLifetimeSeconds` (既定は 300) から取得されます。デバイスは `verification_uri` と `user_code` をユーザーに表示し、`device_code` を使ってトークンエンドポイントをポーリングします。ポーリングの間隔は `interval` 秒以上空ける必要があり、それより短いとトークンエンドポイントは `slow_down` を返します (RFC 8628 §3.5)。ユーザーがまだ承認していない間、トークンエンドポイントは `authorization_pending` を返します。ユーザーは検証 URI にアクセスしてログインし、ユーザーコードを入力して承認します。
 
 ### 承認前にリクエストを表示する {#show-the-request-before-approving}
@@ -716,7 +728,9 @@ GET /.well-known/openid-configuration/jwks
 1. UI を `/login`、`/forgot-password`、`/reset-password`、`/consent`、`/device` の各パスで提供します
 2. 認可エンドポイントは、認証されていないユーザーを `/login?returnUrl={encoded-authorize-url}` にリダイレクトします
 3. ログインに成功したら (Cookie が設定されたら)、ユーザーを `returnUrl` にリダイレクトします
-4. パスワードのリセットリンクは `{Issuer}/login/reset-password?p={token}` を使います (ログイン SPA は `/login` の下にマウントされています)
+4. パスワードのリセットリンクは `{Issuer}/login/reset-password?p={token}` を使います (ログイン SPA は `/login` の下にマウントされています)。要求がサインインを伴っていた場合は、後ろに `&returnUrl=...` または `&continue_client=...` が付きます ([パスワードを忘れた場合](#forgot-password)を参照)。サインインに戻るリンクと再要求のリンクでもこれを保持してください
+5. `returnUrl`、`continue_client`、デバイスページの `client_id` を、独自のリンクでも保持してください。サインアウトしている人をサインインに送る際の `returnUrl` も同様です。[ブランディングセット](branding#how-a-page-finds-its-client)は、これらによってクライアントを特定します
+6. 戻り時の OIDC プロバイダーのエラーは `/login?error=oidc_error&error_description=...` に到達します。サインインに `returnUrl` があった場合はそれも付きます
 
 UI は API と**同一オリジン**から提供する必要があります。理由は次のとおりです。
 - Cookie 認証は `SameSite=Lax` + `HttpOnly` を使います
