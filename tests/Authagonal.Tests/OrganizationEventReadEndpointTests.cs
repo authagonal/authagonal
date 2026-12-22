@@ -166,6 +166,37 @@ public sealed class OrganizationEventReadEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TheListedEvents_CarryTheStoredModelsFieldNames_NotTheAdminApisDtoNames()
+    {
+        await BootAsync(events: true);
+        var org = await CreateOrgAsync("events-names");
+        var add = await AdminAsync(HttpMethod.Post, $"/api/v1/organizations/{org}/domains", new { domain = "names.test" });
+        Assert.Equal(HttpStatusCode.Created, add.StatusCode);
+        var claim = await JsonAsync(add);
+        _factory.TxtResolver.Publish(claim.GetProperty("recordName").GetString()!, claim.GetProperty("recordValue").GetString()!);
+        Assert.Equal(HttpStatusCode.OK,
+            (await AdminAsync(HttpMethod.Post, $"/api/v1/organizations/{org}/domains/names.test/verify")).StatusCode);
+        await _log!.WaitForCountAsync(org, 3);
+
+        var page = await JsonAsync(await AdminAsync(HttpMethod.Get, $"/api/v1/organizations/{org}/events"));
+
+        var created = page.GetProperty("items").EnumerateArray()
+            .Single(e => e.GetProperty("type").GetString() == "organization.created");
+        var organization = created.GetProperty("organization");
+        Assert.Equal("Name events-names", organization.GetProperty("displayName").GetString());
+        Assert.False(organization.TryGetProperty("name", out _));
+
+        var verified = page.GetProperty("items").EnumerateArray()
+            .Single(e => e.GetProperty("type").GetString() == "organization.domain.verified");
+        var domain = verified.GetProperty("domain");
+        Assert.Equal("names.test", domain.GetProperty("domain").GetString());
+        Assert.False(string.IsNullOrEmpty(domain.GetProperty("verificationToken").GetString()));
+        Assert.NotEqual(JsonValueKind.Null, domain.GetProperty("createdAt").ValueKind);
+        Assert.NotEqual(JsonValueKind.Null, domain.GetProperty("verifiedAt").ValueKind);
+        Assert.False(domain.TryGetProperty("verified", out _));
+    }
+
+    [Fact]
     public async Task AnotherOrganisationsEvents_AreNotListed()
     {
         await BootAsync(events: true);
