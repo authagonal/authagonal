@@ -805,35 +805,6 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
 
     // ----- failures and repeats -----
 
-    [Fact]
-    public async Task AnAppThatRefuses_LeavesNothing()
-    {
-        CloseAccounts();
-        var directory = await DirectoryAsync();
-        var known = await SeedAccountAsync("known@acme.test", closed: true);
-        var member = await SeedAccountAsync("member@acme.test", Acme, closed: true, status: MembershipStatus.Suspended);
-        _factory.Provisioning.OnProvision = _ => throw new ProvisioningException("app", "internal words");
-
-        foreach (var request in new[]
-                 {
-                     directory.PostAsJsonAsync(Users, new { userName = "new@acme.test", active = true }),
-                     directory.PostAsJsonAsync(Users, new { userName = "known@acme.test", active = true }),
-                     PatchAsync(directory, member.Id, Replace("active", true), Replace("name.givenName", "Ada")),
-                 })
-        {
-            var refused = await OkAsync(request, HttpStatusCode.BadRequest);
-            Assert.DoesNotContain("internal words", refused.GetProperty("detail").GetString());
-        }
-
-        Assert.Null(await _factory.UserStore.FindByEmailAsync("new@acme.test"));
-        Assert.Null(await RowAsync(known.Id));
-        Assert.False((await AccountAsync(known.Id)).IsActive);
-        Assert.Equal(MembershipStatus.Suspended, (await RowAsync(member.Id))!.Status);
-        Assert.Equal((false, "Given"), ((await AccountAsync(member.Id)).IsActive, (await AccountAsync(member.Id)).FirstName));
-        Assert.Single(await _factory.OrganizationMembershipStore.ListByOrganizationAsync(Acme));
-        Assert.Empty(_factory.AuthHook.UserCreations);
-    }
-
     [Theory]
     [InlineData("create")]
     [InlineData("open")]
@@ -847,7 +818,10 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
             : await SeedAccountAsync("ada@acme.test", Acme, closed: what == "open", status: what == "open" ? MembershipStatus.Suspended : MembershipStatus.Active);
         _members!.FailWrites = 1;
 
-        Assert.Equal(HttpStatusCode.InternalServerError, (await SendAsync()).StatusCode);
+        // Letting somebody in is undone and sent again; the others stand as far as they got.
+        Assert.Equal(
+            what is "create" or "open" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.InternalServerError,
+            (await SendAsync()).StatusCode);
 
         if (what == "create")
             Assert.Null(await _factory.UserStore.FindByEmailAsync("ada@acme.test"));

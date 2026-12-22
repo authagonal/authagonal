@@ -144,6 +144,8 @@ internal static class OrganizationScimUserEndpoints
                 Makes = makes,
             };
             await writer.SaveAsync(write, ct);
+            // It is done whether or not the one who asked is still there, so it is told and recorded all the same.
+            ct = CancellationToken.None;
 
             var hooks = http.RequestServices.GetServices<IAuthHook>();
             var audit = http.RequestServices.GetRequiredService<IAuditLogger>();
@@ -199,6 +201,8 @@ internal static class OrganizationScimUserEndpoints
                 Membership = row,
             };
             await http.RequestServices.GetRequiredService<OrganizationScimWriter>().SaveAsync(write, ct);
+            // It is done whether or not the one who asked is still there, so it is told and recorded all the same.
+            ct = CancellationToken.None;
 
             if (write.AccountChanged)
                 await http.RequestServices.GetServices<IAuthHook>()

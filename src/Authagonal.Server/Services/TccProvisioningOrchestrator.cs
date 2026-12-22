@@ -36,8 +36,14 @@ namespace Authagonal.Server.Services;
 /// account the user has today.
 /// </para>
 /// <para>
+/// <b>An admission to an organisation</b> (<see cref="ProvisionOrganizationMemberAsync"/>) is a forced reprovision
+/// whose last step is the caller's own write, after the confirms and the records. That write failing is a failure
+/// after the confirms like any other.
+/// </para>
+/// <para>
 /// Every failure inside provisioning, a store read before the first Try included, reaches the caller as a
-/// <see cref="ProvisioningException"/>, so the caller's rollback runs.
+/// <see cref="ProvisioningException"/>, so the caller's rollback runs. The one exception is what an admission's own
+/// write throws, which is the caller's and reaches it as it was thrown.
 /// </para>
 /// </remarks>
 /// <param name="allowlist">
@@ -88,7 +94,17 @@ public sealed class TccProvisioningOrchestrator(
     public Task ReprovisionAsync(AuthUser user, CancellationToken ct = default)
         => ProvisionAllAsync(user, forceReprovision: true, ct);
 
-    private async Task ProvisionAllAsync(AuthUser user, bool forceReprovision, CancellationToken ct)
+    public Task ProvisionOrganizationMemberAsync(
+        AuthUser user, string organizationId, Func<CancellationToken, Task> commit, CancellationToken ct = default)
+        => ProvisionAllAsync(user, forceReprovision: true, ct, new Admission(organizationId, commit));
+
+    /// <summary>What a transaction that admits somebody to an organisation adds to a forced reprovision.</summary>
+    /// <param name="OrganizationId">The organisation the apps are asked about, whichever one the user carries.</param>
+    /// <param name="Commit">The caller's own write, the last step of the transaction.</param>
+    private sealed record Admission(string OrganizationId, Func<CancellationToken, Task> Commit);
+
+    private async Task ProvisionAllAsync(
+        AuthUser user, bool forceReprovision, CancellationToken ct, Admission? admission = null)
     {
         IReadOnlyList<ProvisioningApp> provisioningApps;
         try
@@ -101,7 +117,12 @@ public sealed class TccProvisioningOrchestrator(
         }
 
         // No provisioning app configured: nothing is called, nothing is read, nothing is owed.
-        if (provisioningApps.Count == 0) return;
+        if (provisioningApps.Count == 0)
+        {
+            if (admission is not null)
+                await admission.Commit(ct);
+            return;
+        }
 
         var appIds = provisioningApps.Select(a => a.AppId).ToList();
         // Resolved app configs are threaded through the call chain — never stored thread-static,
@@ -111,7 +132,7 @@ public sealed class TccProvisioningOrchestrator(
             a => new AppConfig(a.CallbackUrl, a.ApiKey, a.TryTimeoutSeconds),
             StringComparer.OrdinalIgnoreCase);
 
-        await ProvisionInternalAsync(user, appIds, resolved, ct, forceReprovision);
+        await ProvisionInternalAsync(user, appIds, resolved, ct, forceReprovision, admission);
     }
 
     public Task ProvisionAsync(AuthUser user, IReadOnlyList<string> requiredAppIds, CancellationToken ct = default)
@@ -120,7 +141,7 @@ public sealed class TccProvisioningOrchestrator(
     private async Task ProvisionInternalAsync(
         AuthUser user, IReadOnlyList<string> requiredAppIds,
         IReadOnlyDictionary<string, AppConfig>? resolvedApps, CancellationToken ct,
-        bool forceReprovision = false)
+        bool forceReprovision = false, Admission? admission = null)
     {
         if (requiredAppIds.Count == 0)
             return;
@@ -173,7 +194,7 @@ public sealed class TccProvisioningOrchestrator(
             Exception? failure = null;
             try
             {
-                var result = await TryAsync(apps[appId], transactionId, user, ct);
+                var result = await TryAsync(apps[appId], transactionId, user, admission, ct);
                 // TryAsync merges the response into `user` in place; record that so phase 3 knows
                 // there is something to persist.
                 merged = true;
@@ -194,7 +215,7 @@ public sealed class TccProvisioningOrchestrator(
             // or timed out — a timed-out Try in particular may well have finished on the app's side.
             await CancelAllAsync(apps, [.. succeededTries, appId], transactionId);
             throw failure is null
-                ? new ProvisioningException(appId, refusal)
+                ? new ProvisioningException(appId, refusal) { Refused = true }
                 : new ProvisioningException(appId, "Try callback failed", failure);
         }
 
@@ -251,20 +272,37 @@ public sealed class TccProvisioningOrchestrator(
         //
         // Either write failing is a failure of the transaction: the apps hold accounts the records do not
         // describe, or accounts built on values the user will never carry. Every confirmed app is deleted.
+        //
+        // An admission's own write comes last, so that nothing can fail once somebody has been let in. From here
+        // it no longer matters whether the one who asked is still waiting: every app has said yes and holds a
+        // place, and to finish is as good an end as to undo, without a write cut off half way.
+        var finish = admission is null ? ct : CancellationToken.None;
         var recordsWritten = false;
+        var committing = false;
+        Action<AuthUser>? unmerge = null;
         try
         {
-            await StoreProvisionRecordsAsync(provisionStore, user.Id, confirmedApps, ct);
+            await StoreProvisionRecordsAsync(provisionStore, user.Id, confirmedApps, finish);
             recordsWritten = true;
             if (merged)
-                await PersistMergeAsync(user, ct);
+                unmerge = await PersistMergeAsync(user, admission, finish);
+            if (admission is not null)
+            {
+                committing = true;
+                await admission.Commit(finish);
+            }
         }
         catch (Exception ex)
         {
-            var what = recordsWritten ? "persisting the provisioning merge" : "writing the provision records";
+            var what = committing ? "admitting the user to the organization"
+                : recordsWritten ? "persisting the provisioning merge"
+                : "writing the provision records";
             logger.LogError(ex,
                 "Provisioning failed after the confirms ({What}) for user {UserId}, transaction {TransactionId}. " +
                 "Deleting the user from every confirmed app.", what, user.Id, transactionId);
+
+            if (unmerge is not null)
+                await UndoMergeAsync(user.Id, unmerge);
 
             await CompensateAsync(user.Id, transactionId, apps, alreadyHad,
                 notConfirmed: [], mayHoldAccount: Enumerable.Reverse(confirmedApps).ToList());
@@ -285,6 +323,8 @@ public sealed class TccProvisioningOrchestrator(
                 }
             }
 
+            if (committing)
+                throw;
             throw new ProvisioningException(string.Join(",", confirmedApps),
                 recordsWritten ? "Persisting the provisioning merge failed" : "Writing the provision records failed", ex);
         }
@@ -452,7 +492,7 @@ public sealed class TccProvisioningOrchestrator(
     }
 
     private async Task<TryResponse> TryAsync(
-        AppConfig app, string transactionId, AuthUser user, CancellationToken ct)
+        AppConfig app, string transactionId, AuthUser user, Admission? admission, CancellationToken ct)
     {
         var url = app.CallbackUrl.TrimEnd('/') + "/try";
         var payload = new TryRequest
@@ -462,15 +502,21 @@ public sealed class TccProvisioningOrchestrator(
             Email = user.Email,
             FirstName = user.FirstName,
             LastName = user.LastName,
-            OrganizationId = user.OrganizationId,
+            OrganizationId = admission?.OrganizationId ?? user.OrganizationId,
             CustomAttributes = user.CustomAttributes.Count > 0
                 ? new Dictionary<string, string>(user.CustomAttributes)
                 : null
         };
 
         var timeout = TimeSpan.FromSeconds(app.TryTimeoutSeconds ?? DefaultTryTimeoutSeconds);
-        var response = await PostAsync<TryResponse>(app, url, payload, timeout, ct)
+        var response = await PostAsync<TryResponse>(app, url, payload, timeout, readable: admission is not null, ct)
             ?? new TryResponse { Approved = true };
+
+        // An admission is to an organisation the app was told, so there is none for it to give. An app that only
+        // repeats the id would otherwise make somebody else's account that organisation's own, which is more than
+        // letting its holder in.
+        if (admission is not null)
+            response = response with { OrganizationId = null };
 
         if (response.Approved)
             MergeIntoUser(user, response);
@@ -488,31 +534,35 @@ public sealed class TccProvisioningOrchestrator(
     /// effort, logged and swallowed, which left the user in every app with a profile none of them agreed to.
     /// A host with no user store in scope, or a user not in it, has nothing to persist.
     /// </remarks>
-    private async Task PersistMergeAsync(AuthUser user, CancellationToken ct)
+    /// <returns>What takes each merged value off the stored user again, or null when nothing was written.</returns>
+    private async Task<Action<AuthUser>?> PersistMergeAsync(AuthUser user, Admission? admission, CancellationToken ct)
     {
         var userStore = TryGetUserStore();
-        if (userStore is null) return;
+        if (userStore is null) return null;
 
         // Re-read and re-apply rather than writing the in-hand instance: it was loaded before the
         // provisioning round-trips, and overwriting the row wholesale would clobber anything
         // written in between (a login stamp, a lockout reset).
         var current = await userStore.GetAsync(user.Id, ct);
-        if (current is null) return;
+        if (current is null) return null;
 
-        var changed = false;
+        Action<AuthUser>? undo = null;
 
-        if (!string.IsNullOrWhiteSpace(user.OrganizationId)
+        // Not on an admission, whose apps assign none: what is in hand is what the row held before they were asked.
+        if (admission is null
+            && !string.IsNullOrWhiteSpace(user.OrganizationId)
             && !string.Equals(current.OrganizationId, user.OrganizationId, StringComparison.Ordinal))
         {
+            var before = current.OrganizationId;
+            undo += row => row.OrganizationId = before;
             current.OrganizationId = user.OrganizationId;
-            changed = true;
         }
 
         // Only the vouch direction: a downstream app may confirm an address, never un-confirm one.
         if (user.EmailConfirmed && !current.EmailConfirmed)
         {
+            undo += row => row.EmailConfirmed = false;
             current.EmailConfirmed = true;
-            changed = true;
         }
 
         foreach (var (key, value) in user.CustomAttributes)
@@ -520,11 +570,13 @@ public sealed class TccProvisioningOrchestrator(
             if (current.CustomAttributes.TryGetValue(key, out var existing)
                 && string.Equals(existing, value, StringComparison.Ordinal))
                 continue;
+            undo += existing is null
+                ? row => row.CustomAttributes.Remove(key)
+                : row => row.CustomAttributes[key] = existing;
             current.CustomAttributes[key] = value;
-            changed = true;
         }
 
-        if (!changed) return;
+        if (undo is null) return null;
 
         current.UpdatedAt = DateTimeOffset.UtcNow;
         await userStore.UpdateAsync(current, ct);
@@ -545,6 +597,29 @@ public sealed class TccProvisioningOrchestrator(
         user.OrganizationId = current.OrganizationId;
         user.EmailConfirmed = current.EmailConfirmed;
         user.CustomAttributes = current.CustomAttributes;
+        return undo;
+    }
+
+    /// <summary>
+    /// Takes the merged values off the stored user again, when the admission they came with was not made. Never
+    /// throws: the caller is reporting the failure that made this necessary.
+    /// </summary>
+    private async Task UndoMergeAsync(string userId, Action<AuthUser> undo)
+    {
+        try
+        {
+            if (TryGetUserStore() is not { } userStore
+                || await userStore.GetAsync(userId, CancellationToken.None) is not { } row)
+                return;
+            undo(row);
+            row.UpdatedAt = DateTimeOffset.UtcNow;
+            await userStore.UpdateAsync(row, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex,
+                "Could not take the values the provisioning apps gave off user {UserId} after their admission failed", userId);
+        }
     }
 
     private static void MergeIntoUser(AuthUser user, TryResponse response)
@@ -647,7 +722,7 @@ public sealed class TccProvisioningOrchestrator(
 
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Provisioning payloads are polymorphic external contracts")]
     private async Task<T?> PostAsync<T>(
-        AppConfig app, string url, object payload, TimeSpan timeout, CancellationToken ct) where T : class
+        AppConfig app, string url, object payload, TimeSpan timeout, bool readable, CancellationToken ct) where T : class
     {
         using var response = await SendPostAsync(app, url, payload, timeout, ct);
         var body = await response.Content.ReadAsStringAsync(ct);
@@ -656,8 +731,11 @@ public sealed class TccProvisioningOrchestrator(
             throw new HttpRequestException(
                 $"Provisioning callback failed: HTTP {(int)response.StatusCode} — {body}");
 
+        // An empty answer says nothing against the user. A body that is there and cannot be read says nothing at
+        // all, a proxy's error page for one: where a place is being asked for (`readable`) that is no agreement.
+        if (string.IsNullOrWhiteSpace(body)) return null;
         try { return JsonSerializer.Deserialize<T>(body, JsonOptions); }
-        catch (JsonException) { return null; }
+        catch (JsonException) when (!readable) { return null; }
     }
 
     private async Task PostAsync(

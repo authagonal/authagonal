@@ -53,6 +53,12 @@ internal sealed class OrganizationScimWrite
     /// <summary>Whether an account that already existed was written.</summary>
     internal bool AccountChanged { get; set; }
 
+    /// <summary>
+    /// Whether this write made the membership, or may have: one that failed can still have landed. False where
+    /// another request made it first.
+    /// </summary>
+    internal bool MadeMembership { get; set; }
+
     /// <summary>Puts back, on a fresh copy of the account, each thing this write changed on it.</summary>
     internal List<Action<AuthUser>> Undo { get; } = [];
 }
@@ -71,7 +77,8 @@ internal sealed class OrganizationScimWrite
 /// </para>
 /// <para>
 /// The account is written before the membership. No store writes both at once, so a request can fail between the
-/// two; the directory then sends it again, and every step here does nothing when it is already done.
+/// two; the directory then sends it again, and every step here does nothing when it is already done. A write that
+/// lets somebody in is put back instead, because the apps are then told that the person is not coming.
 /// </para>
 /// </remarks>
 internal sealed class OrganizationScimWriter(
@@ -126,33 +133,46 @@ internal sealed class OrganizationScimWriter(
 
     /// <summary>
     /// The one way a write that adds a person or changes one is carried out. Where it lets somebody in, the host's
-    /// apps are asked first and nothing is written until they have agreed; the account of somebody new is made
+    /// apps are asked first and nothing is written until they have all agreed; the account of somebody new is made
     /// before, because the apps are asked about it by id, and removed again if anything after it fails.
     /// </summary>
-    /// <exception cref="ScimRefusal">The write is refused, by an app or by the rows as they are now.</exception>
+    /// <exception cref="ScimRefusal">
+    /// The write is refused: by an app, in its own words; or by the rows as they are now; or, for any other reason
+    /// somebody could not be let in, to be sent again.
+    /// </exception>
     internal async Task SaveAsync(OrganizationScimWrite write, CancellationToken ct)
     {
         var letsIn = await LetsInAsync(write, ct);
-        if (write.Makes)
-            await MakeAccountAsync(write, ct);
+        if (letsIn && write.Verb != OrganizationScimVerb.Create)
+            await RefuseBeforeAskingAsync(write, ct);
 
         try
         {
-            if (letsIn)
-                await provisioning.ProvisionAsync(write.Account, ct);
-            await CommitAsync(write, putBack: letsIn && !write.Makes, ct);
-        }
-        catch (Exception ex) when (write.Makes || ex is ProvisioningException)
-        {
             if (write.Makes)
-                await RollBackAsync(write);
-            if (ex is not ProvisioningException)
+                await MakeAccountAsync(write, ct);
+            if (letsIn)
+                await provisioning.ProvisionOrganizationMemberAsync(
+                    write.Account, write.Organization.Id, commitCt => CommitAsync(write, admitted: true, commitCt), ct);
+            else
+                await CommitAsync(write, admitted: false, ct);
+        }
+        catch (Exception ex) when (write.Makes || letsIn)
+        {
+            var undone = !write.Makes || await RollBackAsync(write);
+            if (!letsIn || (undone && ex is ScimRefusal))
                 throw;
 
-            logger.LogWarning(ex, "Provisioning rejected SCIM user {UserId}", write.Account.Id);
-            // The app's own words are for the host, so the directory is told only where to look.
-            throw ScimRefusal.Invalid(
-                "The directory rejected this user. Check the request against the provisioning rules for this client.");
+            if (undone && ex is ProvisioningException { Refused: true } refused)
+            {
+                logger.LogWarning(ex, "Provisioning app {AppId} refused SCIM user {UserId} in organization {OrganizationId}",
+                    refused.AppId, write.Account.Id, write.Organization.Id);
+                throw ScimRefusal.Invalid(string.IsNullOrWhiteSpace(refused.Reason) ? "The user was refused." : refused.Reason);
+            }
+
+            // What went wrong is for the host to read: it can name an app, its address or what it answered.
+            logger.LogError(ex, "SCIM user {UserId} could not be let into organization {OrganizationId}",
+                write.Account.Id, write.Organization.Id);
+            throw ScimRefusal.Unavailable();
         }
     }
 
@@ -164,7 +184,7 @@ internal sealed class OrganizationScimWriter(
     /// </summary>
     internal async Task RemoveAsync(OrganizationScimWrite write, CancellationToken ct)
     {
-        await SaveAccountAsync(write, ct);
+        await SaveAccountAsync(write, admitted: false, ct);
 
         var organizationId = write.Organization.Id;
         if (groups is not null)
@@ -219,48 +239,89 @@ internal sealed class OrganizationScimWriter(
         }
     }
 
-    private async Task RollBackAsync(OrganizationScimWrite write)
+    // An address the request may not have is found out on a copy of the account, and not by the write once the apps
+    // have made room for somebody who then does not come.
+    private async Task RefuseBeforeAskingAsync(OrganizationScimWrite write, CancellationToken ct)
     {
+        if (await users.GetAsync(write.Account.Id, ct) is { } copy)
+            await EditProfileAsync(write, copy, ct);
+        write.Undo.Clear();
+    }
+
+    /// <summary>
+    /// Removes the account this write made, and the membership if it made that. An account that another request has
+    /// made a member of since stays: a directory that got no answer in time asks again while the apps are still
+    /// being asked, and that request finds the account and is judged by itself.
+    /// </summary>
+    /// <returns>Whether nothing of this write is left.</returns>
+    private async Task<bool> RollBackAsync(OrganizationScimWrite write)
+    {
+        var (organizationId, userId) = (write.Organization.Id, write.Account.Id);
         try
         {
-            // Whether or not this request got as far as writing it: a second request for the same person may have
-            // joined them to the account while the apps were being asked.
-            await memberships.DeleteAsync(write.Organization.Id, write.Account.Id, CancellationToken.None);
+            try
+            {
+                if (write.MadeMembership)
+                    await memberships.DeleteAsync(organizationId, userId, CancellationToken.None);
+            }
+            finally
+            {
+                var others = (await memberships.ListByUserAsync(userId, CancellationToken.None))
+                    .Where(m => !write.MadeMembership || m.OrganizationId != organizationId);
+                if (!others.Any())
+                    await ProvisioningRollback.RollBackAsync(write.Account, users, provisions);
+            }
+            return true;
         }
-        finally
+        catch (Exception ex)
         {
-            await ProvisioningRollback.RollBackAsync(write.Account, users, provisions);
+            logger.LogError(ex, "Could not remove the account {UserId} after a failed SCIM create in organization {OrganizationId}",
+                userId, organizationId);
+            return false;
         }
     }
 
-    private async Task CommitAsync(OrganizationScimWrite write, bool putBack, CancellationToken ct)
+    /// <summary>Writes what the request asks for: the account, then the membership.</summary>
+    /// <param name="write">The write.</param>
+    /// <param name="admitted">
+    /// Whether the apps have agreed to let the person in. Then whatever this wrote is put back when it fails, so
+    /// that nobody is in who was not admitted; and without it, this lets nobody in.
+    /// </param>
+    /// <param name="ct">Cancels the write.</param>
+    private async Task CommitAsync(OrganizationScimWrite write, bool admitted, CancellationToken ct)
     {
         OrganizationMembership? before = null;
-        var membershipTried = false;
         try
         {
             if (!write.Makes)
-                await SaveAccountAsync(write, ct);
+                await SaveAccountAsync(write, admitted, ct);
 
             // Read again, whatever it was when the request was judged: asking the apps takes seconds.
             var row = await memberships.GetAsync(write.Organization.Id, write.Account.Id, ct);
             if (row is null && write.Verb != OrganizationScimVerb.Create)
                 throw ScimRefusal.NotFound(write.Account.Id);
-            if (row?.Scim is not null && write is { Verb: OrganizationScimVerb.Create, Makes: false })
+            // Unless it is this same request, sent again before it was answered: both of them are then answered
+            // with the one member they made.
+            if (row?.Scim is { } link && write is { Verb: OrganizationScimVerb.Create, Makes: false }
+                && !(string.Equals(link.UserName, write.Request.UserName, StringComparison.OrdinalIgnoreCase)
+                    && link.ExternalId == write.Request.ExternalId.Value))
                 throw ScimRefusal.Taken("This user is already provisioned to the organization");
 
             var next = Edited(write, row);
+            // Suspended or removed since the request was judged, so that what let nobody in would now.
+            if (!admitted && next?.Status == MembershipStatus.Active && row?.Status != MembershipStatus.Active)
+                throw ScimRefusal.Unavailable();
             write.Membership = next ?? row;
             if (next is null)
                 return;
 
             before = row;
-            membershipTried = true;
+            write.MadeMembership = row is null;
             await memberships.UpsertAsync(next, ct);
         }
-        catch when (putBack)
+        catch when (admitted && !write.Makes)
         {
-            await PutBackAsync(write, before, membershipTried);
+            await PutBackAsync(write, before);
             throw;
         }
     }
@@ -269,14 +330,15 @@ internal sealed class OrganizationScimWriter(
     /// Undoes a half-made admission, so that nobody is let in who was not admitted. Its own failures are logged
     /// and the first failure is the one reported: the directory sends the request again either way.
     /// </summary>
-    private async Task PutBackAsync(OrganizationScimWrite write, OrganizationMembership? before, bool membershipTried)
+    /// <param name="write">The write.</param>
+    /// <param name="before">The membership it was about to replace, or null when it made one or got no further.</param>
+    private async Task PutBackAsync(OrganizationScimWrite write, OrganizationMembership? before)
     {
         try
         {
-            // A failed write may still have landed.
-            if (membershipTried && before is not null)
+            if (before is not null)
                 await memberships.UpsertAsync(before, CancellationToken.None);
-            else if (membershipTried)
+            else if (write.MadeMembership)
                 await memberships.DeleteAsync(write.Organization.Id, write.Account.Id, CancellationToken.None);
         }
         catch (Exception ex)
@@ -287,12 +349,22 @@ internal sealed class OrganizationScimWriter(
 
         try
         {
-            if (write.Undo.Count > 0 && await users.GetAsync(write.Account.Id, CancellationToken.None) is { } account)
+            for (var attempt = 1; write.Undo.Count > 0; attempt++)
             {
+                if (await users.GetAsync(write.Account.Id, CancellationToken.None) is not { } account)
+                    return;
                 foreach (var undo in write.Undo)
                     undo(account);
                 account.UpdatedAt = DateTimeOffset.UtcNow;
-                await users.UpdateAsync(account, CancellationToken.None);
+                try
+                {
+                    await users.UpdateAsync(account, CancellationToken.None);
+                    return;
+                }
+                catch (InvalidOperationException) when (attempt < MaxAttempts)
+                {
+                    // Written by somebody else since it was read.
+                }
             }
         }
         catch (Exception ex)
@@ -303,17 +375,22 @@ internal sealed class OrganizationScimWriter(
     }
 
     /// <summary>Writes what of the request reaches the account, and ends its sessions when it is closed.</summary>
-    private async Task SaveAccountAsync(OrganizationScimWrite write, CancellationToken ct)
+    private async Task SaveAccountAsync(OrganizationScimWrite write, bool admitted, CancellationToken ct)
     {
         var closes = false;
         for (var attempt = 1; ; attempt++)
         {
-            write.Account = await users.GetAsync(write.Account.Id, ct) ?? throw ScimRefusal.NotFound(write.Account.Id);
+            // A create finds nobody only when the request that made the account has just taken it back.
+            write.Account = await users.GetAsync(write.Account.Id, ct)
+                ?? throw (write.Verb == OrganizationScimVerb.Create ? ScimRefusal.Unavailable() : ScimRefusal.NotFound(write.Account.Id));
             write.Undo.Clear();
 
             // Judged on the account as it is, before this request gives it another address.
             var turns = await TurnsAccountAsync(write, write.Account, ct);
             closes = turns && write.Request.Active is false;
+            // Closed since the request was judged.
+            if (turns && !closes && !write.Account.IsActive && !admitted)
+                throw ScimRefusal.Unavailable();
 
             if (write.Verb != OrganizationScimVerb.Delete)
                 await EditProfileAsync(write, write.Account, ct);

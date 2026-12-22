@@ -199,6 +199,18 @@ public sealed class TestProvisioningOrchestrator : IProvisioningOrchestrator
     public Task ReprovisionAsync(Core.Models.AuthUser user, CancellationToken ct = default)
         => DuringReprovision?.Invoke(user) ?? Task.CompletedTask;
 
+    /// <summary>The organisation each admission asked about, in order; the user is in <see cref="Provisioned"/> too.</summary>
+    public List<string> AdmittedTo { get; } = [];
+
+    /// <summary>Runs <see cref="OnProvision"/> where a downstream app would be asked, then the caller's write.</summary>
+    public async Task ProvisionOrganizationMemberAsync(
+        Core.Models.AuthUser user, string organizationId, Func<CancellationToken, Task> commit, CancellationToken ct = default)
+    {
+        AdmittedTo.Add(organizationId);
+        await ProvisionAsync(user, ct);
+        await commit(ct);
+    }
+
     public Task DeprovisionAllAsync(string userId, CancellationToken ct = default)
         => Task.CompletedTask;
 }

@@ -64,6 +64,7 @@ public class TccProvisioningOrchestratorTests
         /// <summary>1-based number of the StoreAsync call that throws; 0 = none.</summary>
         public int FailStoreCall { get; init; }
         public int Reads { get; private set; }
+        public Action? OnStore { get; init; }
         private int _stores;
 
         public Task<IReadOnlyList<UserProvision>> GetByUserAsync(string userId, CancellationToken ct = default)
@@ -75,9 +76,13 @@ public class TccProvisioningOrchestratorTests
         }
 
         public Task StoreAsync(UserProvision provision, CancellationToken ct = default)
-            => ++_stores == FailStoreCall
+        {
+            OnStore?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            return ++_stores == FailStoreCall
                 ? throw new InvalidOperationException("provision store write failed")
                 : inner.StoreAsync(provision, ct);
+        }
 
         public Task RemoveAsync(string userId, string appId, CancellationToken ct = default) => inner.RemoveAsync(userId, appId, ct);
         public Task RemoveAllByUserAsync(string userId, CancellationToken ct = default) => inner.RemoveAllByUserAsync(userId, ct);
@@ -706,6 +711,205 @@ public class TccProvisioningOrchestratorTests
         Assert.Contains("app3:/users/user-1", CallSequence);
         Assert.Equal("app1", Assert.Single(await _provisions.GetByUserAsync("user-1")).AppId);
         await AssertNothingOwed();
+    }
+
+    // ── Admission to an organisation ─────────────────────────────────
+
+    private Task Had(string appId) => _provisions.StoreAsync(
+        new UserProvision { UserId = "user-1", AppId = appId, ProvisionedAt = DateTimeOffset.UtcNow.AddDays(-30) });
+
+    private async Task<InMemoryUserStore> StoredAsync(AuthUser user)
+    {
+        var users = new InMemoryUserStore();
+        await users.CreateAsync(user);
+        _userStore = users;
+        return users;
+    }
+
+    [Fact]
+    public async Task Admission_AsksEveryAppAboutThatOrganisation_AndCommitsLast()
+    {
+        // app1 has the person already, and they carry another organisation: it is asked all the same, about this one.
+        await Had("app1");
+        var user = User();
+        user.OrganizationId = "org-other";
+        var records = 0;
+
+        await NewOrchestrator(App("app1"), App("app2")).ProvisionOrganizationMemberAsync(user, "org-1", async _ =>
+        {
+            _handler.Calls.Add(new Call("commit", "", null, ""));
+            records = (await _provisions.GetByUserAsync("user-1")).Count;
+        });
+
+        Assert.Equal(["app1:/try", "app2:/try", "app1:/confirm", "app2:/confirm", "commit:"], CallSequence);
+        Assert.All(_handler.Calls.Take(2), c => Assert.Contains("\"organizationId\":\"org-1\"", c.Body));
+        Assert.Equal("org-other", user.OrganizationId);
+        Assert.Equal(2, records);
+    }
+
+    [Fact]
+    public async Task Admission_WithNoApps_OnlyCommits()
+    {
+        _provisionStore = new FaultyProvisionStore(_provisions) { FailReads = true };
+        using var caller = new CancellationTokenSource();
+        CancellationToken? committed = null;
+
+        await NewOrchestrator().ProvisionOrganizationMemberAsync(
+            User(), "org-1", ct => { committed = ct; return Task.CompletedTask; }, caller.Token);
+
+        Assert.Equal(caller.Token, committed);
+        Assert.Empty(_handler.Calls);
+    }
+
+    [Fact]
+    public async Task OnlyAnAppThatAnswersNo_IsARefusal()
+    {
+        async Task<ProvisioningException> FailsAsync()
+        {
+            var orchestrator = NewOrchestrator(App("app1"));
+            var admission = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionOrganizationMemberAsync(
+                User(), "org-1", _ => throw new InvalidOperationException("committed all the same")));
+            var plain = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+            Assert.Equal(plain.Refused, admission.Refused);
+            return admission;
+        }
+
+        _handler.Responders["app1:/try"] = () => Json("""{"approved":false,"reason":"no places left"}""");
+        var refused = await FailsAsync();
+        Assert.True(refused.Refused);
+        Assert.Equal("no places left", refused.Reason);
+
+        // The same words from an app that fails, and an app that agrees and then does not confirm.
+        _handler.Responders["app1:/try"] = () => Json("""{"approved":false,"reason":"no places left"}""", HttpStatusCode.InternalServerError);
+        Assert.False((await FailsAsync()).Refused);
+        _handler.Responders.Remove("app1:/try");
+        _handler.Responders["app1:/confirm"] = () => Status(HttpStatusCode.InternalServerError);
+        Assert.False((await FailsAsync()).Refused);
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+    }
+
+    [Fact]
+    public async Task AnAnswerThatCannotBeRead_IsNoAgreementToAnAdmission_AndStaysOneElsewhere()
+    {
+        _handler.Responders["app1:/try"] = () => Json("<html>Signed out</html>");
+        var orchestrator = NewOrchestrator(App("app1"));
+
+        var ex = await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionOrganizationMemberAsync(
+            User(), "org-1", _ => throw new InvalidOperationException("committed all the same")));
+
+        Assert.False(ex.Refused);
+        Assert.Equal(["app1:/try", "app1:/cancel"], CallSequence);
+
+        await orchestrator.ProvisionAsync(User());
+        Assert.Equal("app1", Assert.Single(await _provisions.GetByUserAsync("user-1")).AppId);
+    }
+
+    [Fact]
+    public async Task Admission_MergesWhatTheAppsAnswer_ExceptAnOrganisation()
+    {
+        // An app that repeats the organisation it was asked about must not make the account that organisation's.
+        var users = await StoredAsync(User());
+        _handler.Responders["app1:/try"] = () => Json(
+            """{"approved":true,"organizationId":"org-1","emailVerified":true,"customAttributes":{"plan":"basic"}}""");
+        var user = User();
+
+        await NewOrchestrator(App("app1")).ProvisionOrganizationMemberAsync(user, "org-1", _ => Task.CompletedTask);
+
+        var stored = (await users.GetAsync("user-1"))!;
+        Assert.Null(stored.OrganizationId);
+        Assert.Null(user.OrganizationId);
+        Assert.True(stored.EmailConfirmed);
+        Assert.Equal("basic", stored.CustomAttributes["plan"]);
+    }
+
+    [Fact]
+    public async Task ACommitThatFails_IsUndoneInTheApps_AndTheAccountIsAsItWas()
+    {
+        await Had("app1");
+        var held = User();
+        held.CustomAttributes["plan"] = "free";
+        var users = await StoredAsync(held);
+        _handler.Responders["app1:/try"] = () => Json("""{"emailVerified":true,"customAttributes":{"plan":"basic","team":"red"}}""");
+        var failure = new IOException("the store is down");
+        AuthUser? during = null;
+
+        var thrown = await Assert.ThrowsAsync<IOException>(() => NewOrchestrator(App("app1"), App("app2"))
+            .ProvisionOrganizationMemberAsync(User(), "org-1", async _ =>
+            {
+                during = await users.GetAsync("user-1");
+                throw failure;
+            }));
+
+        Assert.Same(failure, thrown);
+        // app1 had the person before and is told to let go of this admission alone; app2 has them from it.
+        Assert.Equal(
+            ["app1:/try", "app2:/try", "app1:/confirm", "app2:/confirm", "app1:/cancel", "app2:/users/user-1"], CallSequence);
+        Assert.Equal("app1", Assert.Single(await _provisions.GetByUserAsync("user-1")).AppId);
+        Assert.Equal((true, "basic"), (during!.EmailConfirmed, during.CustomAttributes["plan"]));
+        var after = (await users.GetAsync("user-1"))!;
+        Assert.False(after.EmailConfirmed);
+        Assert.Equal(new Dictionary<string, string> { ["plan"] = "free" }, after.CustomAttributes);
+        await AssertNothingOwed();
+    }
+
+    [Theory]
+    [InlineData("app1:/try")]
+    [InlineData("app2:/try")]
+    [InlineData("app1:/confirm")]
+    public async Task ACallerThatGoesAway_BeforeEveryAppHasConfirmed_LeavesNothing(string during)
+    {
+        using var caller = new CancellationTokenSource();
+        _handler.Responders[during] = () =>
+        {
+            caller.Cancel();
+            return Status(HttpStatusCode.OK);
+        };
+        var committed = false;
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => NewOrchestrator(App("app1"), App("app2")).ProvisionOrganizationMemberAsync(
+            User(), "org-1", _ => { committed = true; return Task.CompletedTask; }, caller.Token));
+
+        Assert.False(committed);
+        // Every app that may hold something is told: a cancel before its confirm, a delete after it.
+        foreach (var app in _handler.Calls.Select(c => c.AppId).Distinct().ToList())
+            Assert.Contains(CallSequence, c => c == $"{app}:/cancel" || c == $"{app}:/users/user-1");
+        Assert.Empty(await _provisions.GetByUserAsync("user-1"));
+        await AssertNothingOwed();
+    }
+
+    [Fact]
+    public async Task ACallerThatGoesAway_AfterTheLastConfirm_IsAdmittedAllTheSame()
+    {
+        using var caller = new CancellationTokenSource();
+        _provisionStore = new FaultyProvisionStore(_provisions) { OnStore = caller.Cancel };
+        CancellationToken? committed = null;
+
+        await NewOrchestrator(App("app1")).ProvisionOrganizationMemberAsync(
+            User(), "org-1", ct => { committed = ct; return Task.CompletedTask; }, caller.Token);
+
+        Assert.False(committed!.Value.CanBeCanceled);
+        Assert.Equal(["app1:/try", "app1:/confirm"], CallSequence);
+        Assert.Single(await _provisions.GetByUserAsync("user-1"));
+    }
+
+    /// <summary>An orchestrator written before there were admissions.</summary>
+    private sealed class OlderOrchestrator(List<string> calls) : IProvisioningOrchestrator
+    {
+        public Task ProvisionAsync(AuthUser user, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ProvisionAsync(AuthUser user, IReadOnlyList<string> requiredAppIds, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task DeprovisionAllAsync(string userId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ReprovisionAsync(AuthUser user, CancellationToken ct = default) { calls.Add("reprovision"); return Task.CompletedTask; }
+    }
+
+    [Fact]
+    public async Task AnOrchestratorWithoutAdmissions_Reprovisions_ThenCommits()
+    {
+        var calls = new List<string>();
+        IProvisioningOrchestrator orchestrator = new OlderOrchestrator(calls);
+
+        await orchestrator.ProvisionOrganizationMemberAsync(User(), "org-1", _ => { calls.Add("commit"); return Task.CompletedTask; });
+
+        Assert.Equal(["reprovision", "commit"], calls);
     }
 
     [Fact]

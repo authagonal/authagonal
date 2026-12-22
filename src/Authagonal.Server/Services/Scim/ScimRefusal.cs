@@ -15,4 +15,11 @@ internal sealed class ScimRefusal(int status, string? scimType, string detail) :
     internal static ScimRefusal Taken(string detail) => new(409, "uniqueness", detail);
 
     internal static ScimRefusal NotFound(string userId) => new(404, "invalidValue", $"User '{userId}' not found");
+
+    /// <summary>
+    /// Not done, for a reason that may have passed by the next time: a directory keeps a 503 and sends the request
+    /// again, where it reports a 400. One wording for every cause, because the causes are the host's.
+    /// </summary>
+    internal static ScimRefusal Unavailable() =>
+        new(503, null, "The request could not be completed. Send it again later.");
 }
