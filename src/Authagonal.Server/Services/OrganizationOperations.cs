@@ -111,7 +111,7 @@ public sealed partial class OrganizationOperations(
             return OperationResult<OrganizationDto>.Conflict("slug_taken");
         }
 
-        await audit.LogAsync(actor, "organization.created", "organization", org.Id, org.Slug, ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.created", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDto>.Ok(OrganizationDto.From(org));
     }
@@ -169,7 +169,7 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
 
         await orgStore.UpsertAsync(org, ct);
-        await audit.LogAsync(actor, "organization.updated", "organization", org.Id, org.Slug, ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.updated", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDto>.Ok(OrganizationDto.From(org));
     }
@@ -189,7 +189,7 @@ public sealed partial class OrganizationOperations(
             await membershipStore.DeleteAsync(id, membership.UserId, ct);
 
         await orgStore.DeleteAsync(id, ct);
-        await audit.LogAsync(actor, "organization.deleted", "organization", id, org.Slug, ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.deleted", "organization", id, org.Slug, OrganizationId: id), ct);
 
         return OperationResult<bool>.Ok(true);
     }
@@ -268,7 +268,7 @@ public sealed partial class OrganizationOperations(
         };
 
         await membershipStore.UpsertAsync(membership, ct);
-        await audit.LogAsync(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(MembershipDto.From(membership, user));
     }
@@ -301,7 +301,7 @@ public sealed partial class OrganizationOperations(
 
         membership.UpdatedAt = DateTimeOffset.UtcNow;
         await membershipStore.UpsertAsync(membership, ct);
-        await audit.LogAsync(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(
             MembershipDto.From(membership, await userStore.GetAsync(userId, ct)));
@@ -315,7 +315,7 @@ public sealed partial class OrganizationOperations(
             return OperationResult<bool>.NotFound("membership_not_found");
 
         await membershipStore.DeleteAsync(organizationId, userId, ct);
-        await audit.LogAsync(actor, "organization.member.removed", "organization", organizationId, $"user={userId}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.removed", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
 
         return OperationResult<bool>.Ok(true);
     }
@@ -386,7 +386,7 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
 
-        await audit.LogAsync(actor, "organization.domain_added", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_added", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
     }
@@ -434,7 +434,7 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
 
-        await audit.LogAsync(actor, "organization.domain_verified", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
     }
@@ -455,7 +455,7 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
 
-        await audit.LogAsync(actor, "organization.domain_removed", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_removed", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
 
         return OperationResult<bool>.Ok(true);
     }

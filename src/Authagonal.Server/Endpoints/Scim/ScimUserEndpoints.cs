@@ -486,8 +486,9 @@ public static class ScimUserEndpoints
                 JoinedAt = joinedAt,
                 CreatedAt = joinedAt,
             }, ct);
-            await audit.LogAsync(
-                ScimActor.Of(httpContext), "scim.organization_member_added", "organization", organization.Id, user.Id, ct);
+            await audit.LogAsync(new AuditEntry(
+                ScimActor.Of(httpContext), "scim.organization_member_added", "organization", organization.Id, user.Id,
+                OrganizationId: organization.Id), ct);
         }
 
         logger.LogInformation("SCIM user created: {UserId} ({Email}) by client {ClientId}", user.Id, email, clientId);
