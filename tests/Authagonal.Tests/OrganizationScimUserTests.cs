@@ -1082,6 +1082,22 @@ public sealed class OrganizationScimRolesTests
     }
 
     [Fact]
+    public void TheDefault_IsGivenAfterTheLastEdit_WhichEverOrderTheyComeIn()
+    {
+        var mapping = new OrganizationScimRoles(
+            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["OrgAdmin"] = ["Administrator"],
+                ["User"] = ["Member"],
+            },
+            defaultRole: "Member");
+        ScimRoleEdit remove = new(ScimRoleEditKind.Remove, ["User"]), add = new(ScimRoleEditKind.Add, ["OrgAdmin"]);
+
+        Assert.Equal(["Administrator"], mapping.Apply(["Member"], [remove, add], _ => { }));
+        Assert.Equal(["Administrator"], mapping.Apply(["Member"], [add, remove], _ => { }));
+    }
+
+    [Fact]
     public void Shown_IsTheMapsOwnNames_WithoutOneAnotherCovers()
     {
         Assert.Equal(["Lead"], Mapping.Shown(["Reviewer", "Editor", "Owner"]));

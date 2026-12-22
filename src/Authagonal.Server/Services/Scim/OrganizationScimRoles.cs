@@ -94,10 +94,10 @@ internal sealed class OrganizationScimRoles
             }
 
             roles.AddRange(named.Where(role => !roles.Contains(role, StringComparer.Ordinal)));
-            roles = WithDefault(roles);
         }
 
-        return roles;
+        // Once, when every edit is made: a later one may give the role an earlier one left the member without.
+        return WithDefault(roles);
     }
 
     /// <summary><paramref name="held"/>, with the default role added when it has no managed one.</summary>
