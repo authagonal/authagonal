@@ -182,5 +182,13 @@
   "invite.successTitle": "Todo listo",
   "invite.successMessage": "Tu contraseña está establecida. Ya puedes iniciar sesión.",
   "invite.invalidTitle": "Invitación no válida",
-  "invite.invalidMessage": "Este enlace de invitación no es válido o ha caducado. Pide a quien te invitó que te envíe uno nuevo."
+  "invite.invalidMessage": "Este enlace de invitación no es válido o ha caducado. Pide a quien te invitó que te envíe uno nuevo.",
+  "signInMethodsLimited": "Su organización limita las formas de iniciar sesión. Para esta dirección de correo electrónico solo están disponibles los métodos siguientes.",
+  "signInMethodNotAllowed": "Su organización exige que inicie sesión con {{methods}}.",
+  "signInMethodAnyAllowed": "un método que su organización permite",
+  "signInMethodPassword": "su correo electrónico y contraseña",
+  "signInMethodPasskey": "una passkey",
+  "signInAccountNotManaged": "Su organización exige que inicie sesión con la cuenta propia de su organización.",
+  "signInWithPasskey": "Iniciar sesión con una passkey",
+  "errorPasskeyFailed": "No se pudo completar el inicio de sesión con passkey. Por favor, inténtelo de nuevo."
 }

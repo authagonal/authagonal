@@ -182,5 +182,13 @@
   "invite.successTitle": "Tudo pronto",
   "invite.successMessage": "Sua senha foi definida. Você já pode entrar.",
   "invite.invalidTitle": "Convite inválido",
-  "invite.invalidMessage": "Este link de convite é inválido ou expirou. Peça a quem o convidou para enviar um novo."
+  "invite.invalidMessage": "Este link de convite é inválido ou expirou. Peça a quem o convidou para enviar um novo.",
+  "signInMethodsLimited": "A sua organização limita as formas de iniciar sessão. Para este endereço de email, apenas os métodos abaixo estão disponíveis.",
+  "signInMethodNotAllowed": "A sua organização exige que inicie sessão com {{methods}}.",
+  "signInMethodAnyAllowed": "um método que a sua organização permite",
+  "signInMethodPassword": "o seu email e palavra-passe",
+  "signInMethodPasskey": "uma passkey",
+  "signInAccountNotManaged": "A sua organização exige que inicie sessão com a conta própria da sua organização.",
+  "signInWithPasskey": "Iniciar sessão com uma passkey",
+  "errorPasskeyFailed": "Não foi possível concluir o início de sessão com passkey. Tente novamente."
 }

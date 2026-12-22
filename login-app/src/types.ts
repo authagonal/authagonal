@@ -11,6 +11,8 @@ export interface ApiError {
   redirectUrl?: string;
   /** On `password_change_required`: the single-use reset token that lets the user set a new password. */
   resetToken?: string;
+  /** A sign-in rule's refusal (403): the methods the organization allows, as the lookup lists them. */
+  allowedMethods?: SignInMethodOption[];
 }
 
 export interface SessionResponse {
@@ -34,6 +36,21 @@ export interface SsoCheckResponse {
   providerType?: string;
   connectionId?: string;
   redirectUrl?: string;
+}
+
+/** One method an organization's sign-in rule allows (GET /api/auth/sign-in-methods, and a refusal's allowedMethods). */
+export interface SignInMethodOption {
+  /** `password`, `passkey`, or a connection id. */
+  id: string;
+  type: 'password' | 'passkey' | 'oidc' | 'saml';
+  /** A connection's display name; `Passkey` or `Email and password` (English) for the other two. */
+  name: string;
+}
+
+/** The sign-in-methods lookup's answer; `restricted: false` carries no methods and means "show what you show today". */
+export interface SignInMethodsResponse {
+  restricted: boolean;
+  methods: SignInMethodOption[];
 }
 
 export interface ExternalProvider {

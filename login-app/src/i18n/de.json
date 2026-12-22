@@ -182,5 +182,13 @@
   "invite.successTitle": "Alles erledigt",
   "invite.successMessage": "Ihr Passwort ist gesetzt. Sie können sich jetzt anmelden.",
   "invite.invalidTitle": "Einladung ungültig",
-  "invite.invalidMessage": "Dieser Einladungslink ist ungültig oder abgelaufen. Bitten Sie die Person, die Sie eingeladen hat, einen neuen zu senden."
+  "invite.invalidMessage": "Dieser Einladungslink ist ungültig oder abgelaufen. Bitten Sie die Person, die Sie eingeladen hat, einen neuen zu senden.",
+  "signInMethodsLimited": "Ihre Organisation schränkt ein, wie Sie sich anmelden können. Für diese E-Mail-Adresse stehen nur die unten aufgeführten Methoden zur Verfügung.",
+  "signInMethodNotAllowed": "Ihre Organisation verlangt die Anmeldung mit {{methods}}.",
+  "signInMethodAnyAllowed": "einer Methode, die Ihre Organisation zulässt",
+  "signInMethodPassword": "Ihrer E-Mail-Adresse und Ihrem Passwort",
+  "signInMethodPasskey": "einem Passkey",
+  "signInAccountNotManaged": "Ihre Organisation verlangt, dass Sie sich mit dem eigenen Konto Ihrer Organisation anmelden.",
+  "signInWithPasskey": "Mit einem Passkey anmelden",
+  "errorPasskeyFailed": "Die Anmeldung mit dem Passkey konnte nicht abgeschlossen werden. Bitte versuchen Sie es erneut."
 }

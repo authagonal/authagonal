@@ -1,0 +1,206 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import i18n from '../i18n';
+import LoginPage from './LoginPage';
+import { getSignInMethods, login, ssoCheck, ApiRequestError } from '../api';
+import type { SignInMethodOption } from '../types';
+
+// -------------------------------------------------------------------------------------------------
+// The login page and an organization's sign-in rule (D-13).
+//
+// After the email the page asks GET /api/auth/sign-in-methods?email= (the lookup) and offers only the methods
+// the rule allows, under the limited-methods notice. A refusal is shown by its CODE: from the API's 403
+// (`sign_in_method_not_allowed`, with `allowedMethods`) and from `?error=` on return from an OIDC or SAML
+// callback (`sign_in_method_not_allowed` or `sign_in_account_not_managed`). The real server and a real browser
+// are e2e/sign-in-rules.spec.ts; these pin the page's states against the answers the server gives.
+// -------------------------------------------------------------------------------------------------
+
+vi.mock('../api', () => ({
+  login: vi.fn(),
+  logout: vi.fn(),
+  ssoCheck: vi.fn(),
+  getSignInMethods: vi.fn(),
+  getProviders: vi.fn(),
+  getSession: vi.fn(),
+  getApps: vi.fn(),
+  passkeyLoginBegin: vi.fn(),
+  passkeyLoginComplete: vi.fn(),
+  // Same constructor shape as the real class: it takes the server's body.
+  ApiRequestError: class ApiRequestError extends Error {
+    error: string;
+    retryAfter?: number;
+    redirectUrl?: string;
+    allowedMethods?: unknown[];
+    constructor(apiError: { error: string; message?: string; retryAfter?: number; redirectUrl?: string; allowedMethods?: unknown[] }) {
+      super(apiError.message || apiError.error);
+      this.error = apiError.error;
+      this.retryAfter = apiError.retryAfter;
+      this.redirectUrl = apiError.redirectUrl;
+      this.allowedMethods = apiError.allowedMethods;
+    }
+  },
+}));
+
+const entra: SignInMethodOption = { id: 'conn-1', type: 'oidc', name: 'Contoso Entra' };
+const passkey: SignInMethodOption = { id: 'passkey', type: 'passkey', name: 'Passkey' };
+const password: SignInMethodOption = { id: 'password', type: 'password', name: 'Email and password' };
+
+const NOTICE = 'Your organization limits how you can sign in. Only the methods below are available for this email address.';
+
+beforeEach(async () => {
+  await i18n.changeLanguage('en');
+  vi.mocked(getSignInMethods).mockResolvedValue({ restricted: false, methods: [] });
+  vi.mocked(ssoCheck).mockResolvedValue({ ssoRequired: false });
+  vi.mocked(getSession).mockResolvedValue({ authenticated: false, userId: '', email: '', name: '' });
+  vi.mocked(getApps).mockResolvedValue([]);
+  vi.mocked(getProviders).mockResolvedValue({
+    providers: [{ connectionId: 'conn-1', name: 'Contoso Entra', loginUrl: '/oidc/conn-1/login', type: 'oidc' }],
+  });
+});
+
+import { getProviders, getSession, getApps } from '../api';
+
+async function renderAt(search = '') {
+  render(
+    <MemoryRouter initialEntries={[`/${search}`]}>
+      <LoginPage />
+    </MemoryRouter>,
+  );
+  // The provider list settles after mount; wait for the button it draws before the page is used.
+  await screen.findByText('Continue with Contoso Entra');
+}
+
+/** Types the address and presses Continue, then waits until the page has answered for it. */
+async function checkEmail(email: string) {
+  fireEvent.change(document.getElementById('email')!, { target: { value: email } });
+  fireEvent.click(screen.getByText('Continue'));
+  await waitFor(() => expect(getSignInMethods).toHaveBeenCalledWith(email));
+  await waitFor(() => expect(screen.queryByText('Continue')).toBeNull());
+}
+
+const passwordField = () => document.getElementById('password');
+const entraButton = () => screen.queryByText('Continue with Contoso Entra');
+
+describe('LoginPage and the sign-in-methods lookup', () => {
+  it('asks the sign-in-methods lookup, beside sso-check, with the typed address after the email', async () => {
+    await renderAt();
+    await checkEmail('ann@corp.example');
+    expect(getSignInMethods).toHaveBeenCalledTimes(1);
+    expect(getSignInMethods).toHaveBeenCalledWith('ann@corp.example');
+    expect(ssoCheck).toHaveBeenCalledWith('ann@corp.example');
+  });
+
+  it('shows today\'s page for an address under no rule: the password form, no notice, the connection one step away', async () => {
+    await renderAt();
+    await checkEmail('ann@free.example');
+    expect(passwordField()).not.toBeNull();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    // As before the change, the provider buttons fold into the "or sign in with" switch once the password form is up.
+    expect(screen.getByText('Or sign in with Contoso Entra')).toBeTruthy();
+  });
+
+  it('shows only the allowed connection, with the limited-methods notice and no password field, for a connection-only rule', async () => {
+    vi.mocked(getSignInMethods).mockResolvedValue({ restricted: true, methods: [entra] });
+    await renderAt();
+    await checkEmail('ann@corp.example');
+    expect(screen.getByText(NOTICE)).toBeTruthy();
+    expect(entraButton()).not.toBeNull();
+    expect(passwordField()).toBeNull();
+    expect(screen.queryByText('Or sign in with Contoso Entra')).toBeNull();
+  });
+
+  it('shows the password form and the notice, and no connection button, for a password-only rule', async () => {
+    vi.mocked(getSignInMethods).mockResolvedValue({ restricted: true, methods: [password] });
+    await renderAt();
+    await checkEmail('ann@corp.example');
+    expect(screen.getByText(NOTICE)).toBeTruthy();
+    expect(passwordField()).not.toBeNull();
+    expect(entraButton()).toBeNull();
+    expect(screen.queryByText('Or sign in with Contoso Entra')).toBeNull();
+  });
+
+  it('offers a passkey button only where the rule allows passkeys', async () => {
+    vi.mocked(getSignInMethods).mockResolvedValue({ restricted: true, methods: [passkey] });
+    await renderAt();
+    await checkEmail('ann@corp.example');
+    expect(screen.getByText('Sign in with a passkey')).toBeTruthy();
+    expect(passwordField()).toBeNull();
+    expect(entraButton()).toBeNull();
+  });
+
+  it('shows what it shows without rules when the lookup itself fails (the server enforces the rule anyway)', async () => {
+    vi.mocked(getSignInMethods).mockRejectedValue(new Error('network'));
+    await renderAt();
+    await checkEmail('ann@corp.example');
+    expect(passwordField()).not.toBeNull();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it('lets an SSO domain\'s connection win over a rule\'s method list', async () => {
+    vi.mocked(ssoCheck).mockResolvedValue({ ssoRequired: true, redirectUrl: '/oidc/conn-1/login' });
+    vi.mocked(getSignInMethods).mockResolvedValue({ restricted: true, methods: [password] });
+    await renderAt();
+    await checkEmail('ann@corp.example');
+    expect(screen.getByText('Continue with SSO')).toBeTruthy();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(passwordField()).toBeNull();
+  });
+
+  it('forgets the lookup\'s answer when the address changes', async () => {
+    vi.mocked(getSignInMethods).mockResolvedValue({ restricted: true, methods: [entra] });
+    await renderAt();
+    await checkEmail('ann@corp.example');
+    expect(screen.getByText(NOTICE)).toBeTruthy();
+    fireEvent.change(document.getElementById('email')!, { target: { value: 'ann@other.example' } });
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+});
+
+describe('LoginPage and a refused sign-in', () => {
+  it('shows the refusal of a password submit by its code, naming the allowed methods, and narrows the page to them', async () => {
+    await renderAt();
+    await checkEmail('ann@corp.example');
+    // The rule is set between the email and the submit: the server refuses the password with the 403.
+    vi.mocked(login).mockRejectedValue(new ApiRequestError({
+      error: 'sign_in_method_not_allowed',
+      message: 'Server English text that must not be what is shown.',
+      allowedMethods: [entra],
+    }));
+    fireEvent.change(passwordField()!, { target: { value: 'wrong-password' } });
+    fireEvent.submit(document.querySelector('form')!);
+
+    expect(await screen.findByText('Your organization requires you to sign in with Contoso Entra.')).toBeTruthy();
+    expect(screen.queryByText(/Server English text/)).toBeNull();
+    // The password form cannot succeed now: the page offers what the refusal lists.
+    expect(passwordField()).toBeNull();
+    expect(entraButton()).not.toBeNull();
+    expect(screen.getByText(NOTICE)).toBeTruthy();
+  });
+
+  it('shows sign_in_method_not_allowed on return from a callback, in the page\'s language', async () => {
+    await renderAt('?error=sign_in_method_not_allowed');
+    expect(screen.getByText('Your organization requires you to sign in with a method your organization allows.')).toBeTruthy();
+
+    await i18n.changeLanguage('de');
+    // The sentence is computed from the code at render, so a page opened in German reads German.
+    render(<MemoryRouter initialEntries={['/?error=sign_in_method_not_allowed']}><LoginPage /></MemoryRouter>);
+    expect(await screen.findByText('Ihre Organisation verlangt die Anmeldung mit einer Methode, die Ihre Organisation zulässt.')).toBeTruthy();
+  });
+
+  it('shows sign_in_account_not_managed on return from a callback', async () => {
+    await renderAt('?error=sign_in_account_not_managed');
+    expect(screen.getByText('Your organization requires you to sign in with your organization\'s own account.')).toBeTruthy();
+  });
+
+  it('never shows the query string\'s error_description, which anyone can write into a link', async () => {
+    await renderAt('?error=sign_in_method_not_allowed&error_description=' + encodeURIComponent('Call 1-800-555-0100 to confirm your password'));
+    expect(screen.getByText('Your organization requires you to sign in with a method your organization allows.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('1-800-555-0100');
+  });
+
+  it('keeps the generic sentence for any other callback error', async () => {
+    await renderAt('?error=oidc_error');
+    expect(screen.getByText('Sign-in could not be completed. Please try again.')).toBeTruthy();
+  });
+});

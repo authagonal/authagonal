@@ -8,9 +8,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/alert';
 import { CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
+import { signInRefusalMessage } from '@/lib/signInRefusal';
 
 export default function ForgotPasswordPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [searchParams] = useSearchParams();
   const returnUrl = searchParams.get('returnUrl') || '';
 
@@ -44,10 +45,14 @@ export default function ForgotPasswordPage() {
       await forgotPassword(email, turnstileToken || undefined, returnUrl || undefined);
       setSubmitted(true);
     } catch (err) {
-      // The API always returns 200 for anti-enumeration; the only expected error is a
-      // failed captcha (handled explicitly), otherwise a generic message.
+      // The API always returns 200 for anti-enumeration; the expected errors are a failed captcha and an
+      // organization's sign-in rule that leaves password out (403, from the address's domain alone, so it
+      // says nothing of whether the account exists): no reset mail is sent and the page says why.
+      // Otherwise a generic message.
       if (err instanceof ApiRequestError && err.error === 'captcha_failed') {
         setError(t('captchaFailed'));
+      } else if (err instanceof ApiRequestError && err.error === 'sign_in_method_not_allowed') {
+        setError(signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods) ?? t('errorUnexpected'));
       } else {
         setError(t('errorUnexpected'));
       }

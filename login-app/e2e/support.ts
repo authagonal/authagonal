@@ -62,7 +62,7 @@ export interface Invite {
 }
 
 /** What a test made on the server, removed again by `cleanup`. */
-const made: { orgs: string[]; users: string[] } = { orgs: [], users: [] };
+const made: { orgs: string[]; users: string[]; connections: string[] } = { orgs: [], users: [], connections: [] };
 
 /**
  * Invites a new user through the admin API and returns the link the invitation email carries. The link
@@ -95,10 +95,62 @@ export async function invite(tag: string, withOrganization: boolean, orgName?: s
   return { userId: i.json.userId as string, orgId, orgSlug, path: u.pathname + u.search, token: u.searchParams.get('p')! };
 }
 
-/** Removes the organisations and users the test made. */
+/** Removes the organisations, users and connections the test made. */
 export async function cleanup(): Promise<void> {
   for (const o of made.orgs.splice(0)) await admin('DELETE', `/api/v1/organizations/${o}`);
   for (const u of made.users.splice(0)) await admin('DELETE', `/api/v1/profile/${u}`);
+  for (const c of made.connections.splice(0)) await admin('DELETE', `/api/v1/oidc/connections/${c}`);
+}
+
+// ---- organisations, verified domains, sign-in rules and connections ----------------------------------
+
+/** A short suffix that is new on every call, so a domain or name left by an earlier run can never collide. */
+export function unique(): string {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+/**
+ * Makes a tenant-level OIDC connection and returns its id and display name. The login page lists it as a
+ * button. Its metadata host is never fetched until a sign-in with it starts, which these flows do not do.
+ */
+export async function makeConnection(tag: string, registrationDomains?: string[]): Promise<{ id: string; name: string }> {
+  const name = `${PREFIX}${tag}-${unique()}`;
+  const r = await admin('POST', '/api/v1/oidc/connections', {
+    connectionName: name,
+    metadataLocation: 'https://idp.sign-in-rules-e2e.test/.well-known/openid-configuration',
+    clientId: 'e2e-client',
+    clientSecret: 'e2e-secret',
+    allowedDomains: [],
+    jitProvisioningEnabled: true,
+    registrationDomains,
+  });
+  if (r.status !== 201) throw new Error(`create OIDC connection: ${r.status} ${JSON.stringify(r.json)}`);
+  made.connections.push(r.json.connectionId as string);
+  return { id: r.json.connectionId as string, name };
+}
+
+/**
+ * Makes an organisation that holds one verified domain, optionally with a sign-in rule that allows
+ * `methods` (`password`, `passkey`, connection ids), and returns the organisation, the domain and an
+ * address on it.
+ */
+export async function makeOrganizationWithDomain(tag: string, methods?: string[]): Promise<{ orgId: string; domain: string; email: string }> {
+  const suffix = unique();
+  const o = await admin('POST', '/api/v1/organizations', { slug: `${PREFIX}${tag}-${suffix}`, name: `${PREFIX}${tag}-${suffix}` });
+  if (o.status !== 201) throw new Error(`create organisation: ${o.status} ${JSON.stringify(o.json)}`);
+  const orgId = o.json.id as string;
+  made.orgs.push(orgId);
+  const domain = `${tag}-${suffix}.sign-in-rules-e2e.test`;
+  const d = await admin('POST', `/api/v1/organizations/${orgId}/domains`, { domain, verified: true });
+  if (d.status !== 201) throw new Error(`add verified domain: ${d.status} ${JSON.stringify(d.json)}`);
+  if (methods) await setSignInRule(orgId, methods);
+  return { orgId, domain, email: `someone@${domain}` };
+}
+
+/** Puts an organisation's sign-in rule: the methods it allows, with no tenant or hosted-domain pins. */
+export async function setSignInRule(orgId: string, methods: string[]): Promise<void> {
+  const r = await admin('PUT', `/api/v1/organizations/${orgId}/sign-in-rules`, { methods, tenantPins: {}, hostedDomainPins: [] });
+  if (r.status !== 200) throw new Error(`put sign-in rule: ${r.status} ${JSON.stringify(r.json)}`);
 }
 
 // ---- expiring a real invite's grant ------------------------------------------------------------
