@@ -105,6 +105,21 @@ public sealed class BrandingSetAdminEndpointTests : BrandingSetHostTests
         Assert.Equal(2, (await Factory.BrandingSetStore.ListAsync()).Count);
     }
 
+    [Fact]
+    public async Task ACreateThatLosesToAnotherIsAConflict_AndLeavesTheOtherAlone()
+    {
+        await SendAsync(HttpMethod.Post, Sets, Body("reader", """{"appName":"first"}"""));
+        Factory.BrandingSetStore.StaleReads = 1;
+
+        var second = await SendAsync(HttpMethod.Post, Sets, Body("reader", """{"appName":"second"}"""));
+
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Equal("branding_set_exists", (await JsonOf(second)).GetProperty("error").GetString());
+        Factory.BrandingSetStore.StaleReads = 0;
+        Assert.Equal("""{"appName":"first"}""", (await Factory.BrandingSetStore.GetAsync("reader"))!.BrandingJson);
+        Assert.Single(Factory.AuditLog.Entries, e => e.EntityId == "reader");
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("a reader")]
@@ -510,6 +525,20 @@ public sealed class BrandingSetSeedTests
         Assert.Equal(before, reader.CreatedAt);
         Assert.True(reader.UpdatedAt > before);
         Assert.Equal("""{"appName":"Planner"}""", await Stored("planner"));
+    }
+
+    [Fact]
+    public async Task ASetAnotherReplicaCreatesFirstIsUpdated()
+    {
+        var before = DateTimeOffset.UtcNow.AddDays(-1);
+        await _sets.CreateAsync(new BrandingSet { Name = "reader", BrandingJson = """{"appName":"old"}""", CreatedAt = before, UpdatedAt = before });
+        _sets.StaleReads = 1;
+
+        await SeedSetsAsync(Keys(("BrandingSets:0:Name", "reader"), ("BrandingSets:0:Branding:appName", "new")));
+
+        var reader = (await _sets.GetAsync("reader"))!;
+        Assert.Equal("""{"appName":"new"}""", reader.BrandingJson);
+        Assert.Equal(before, reader.CreatedAt);
     }
 
     [Fact]

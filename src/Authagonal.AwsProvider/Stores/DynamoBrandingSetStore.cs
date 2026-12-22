@@ -28,8 +28,8 @@ public sealed class DynamoBrandingSetStore(DynamoTable table, EnvPartitioner par
         return sets;
     }
 
-    public Task CreateAsync(BrandingSet set, CancellationToken ct = default) => Write(set, ct);
-    public Task UpdateAsync(BrandingSet set, CancellationToken ct = default) => Write(set, ct);
+    public Task<bool> CreateAsync(BrandingSet set, CancellationToken ct = default) => table.PutIfAbsentAsync(ItemOf(set), ct);
+    public Task UpdateAsync(BrandingSet set, CancellationToken ct = default) => table.PutAsync(ItemOf(set), ct);
 
     public async Task DeleteAsync(string name, CancellationToken ct = default)
     {
@@ -40,11 +40,11 @@ public sealed class DynamoBrandingSetStore(DynamoTable table, EnvPartitioner par
         if (old is not null && tombstones is not null) await tombstones.WriteAsync("BrandingSets", pk, name, ct).ConfigureAwait(false);
     }
 
-    private Task Write(BrandingSet set, CancellationToken ct)
+    private Dictionary<string, AttributeValue> ItemOf(BrandingSet set)
     {
         var item = Dyn.Item(partitioner.PK(Partition), set.Name);
         item.PutS("data", JsonSerializer.Serialize(set, AwsJsonContext.Default.BrandingSet));
-        return table.PutAsync(item, ct);
+        return item;
     }
 
     private static BrandingSet Read(Dictionary<string, AttributeValue> item)

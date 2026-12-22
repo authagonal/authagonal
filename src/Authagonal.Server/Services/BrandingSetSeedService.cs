@@ -81,10 +81,16 @@ public sealed class BrandingSetSeedService(
                 UpdatedAt = now,
             };
 
-            if (existing is null)
-                await store.CreateAsync(set, ct);
-            else
+            // A create that loses means another replica made the set since the read, so it is replaced.
+            if (existing is null && !await store.CreateAsync(set, ct))
+            {
+                set.CreatedAt = (await store.GetAsync(name!, ct))?.CreatedAt ?? now;
                 await store.UpdateAsync(set, ct);
+            }
+            else if (existing is not null)
+            {
+                await store.UpdateAsync(set, ct);
+            }
             logger.LogInformation("Seeded branding set {Name}", name);
         }
     }

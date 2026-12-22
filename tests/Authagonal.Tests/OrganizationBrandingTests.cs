@@ -1374,7 +1374,7 @@ public class OrganizationBrandingTests
 
         public Task<BrandingSet?> GetAsync(string name, CancellationToken ct = default) => get(name, ct);
         public Task<IReadOnlyList<BrandingSet>> ListAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task CreateAsync(BrandingSet set, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<bool> CreateAsync(BrandingSet set, CancellationToken ct = default) => throw new NotSupportedException();
         public Task UpdateAsync(BrandingSet set, CancellationToken ct = default) => throw new NotSupportedException();
         public Task DeleteAsync(string name, CancellationToken ct = default) => throw new NotSupportedException();
     }

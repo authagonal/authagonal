@@ -1018,18 +1018,25 @@ public sealed class InMemoryBrandingSetStore : IBrandingSetStore
     // Ordinal, as every shipped store compares set names.
     private readonly ConcurrentDictionary<string, BrandingSet> _sets = new(StringComparer.Ordinal);
 
+    /// <summary>How many of the next reads miss, as a read does that another writer's create overtakes.</summary>
+    public int StaleReads { get; set; }
+
     public Task<BrandingSet?> GetAsync(string name, CancellationToken ct = default)
-        => Task.FromResult(_sets.GetValueOrDefault(name));
+    {
+        if (StaleReads > 0)
+        {
+            StaleReads--;
+            return Task.FromResult<BrandingSet?>(null);
+        }
+
+        return Task.FromResult(_sets.GetValueOrDefault(name));
+    }
 
     public Task<IReadOnlyList<BrandingSet>> ListAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<BrandingSet>>(_sets.Values.OrderBy(s => s.Name, StringComparer.Ordinal).ToList());
 
-    public Task CreateAsync(BrandingSet set, CancellationToken ct = default)
-    {
-        if (!_sets.TryAdd(set.Name, set))
-            throw new InvalidOperationException($"Branding set '{set.Name}' already exists");
-        return Task.CompletedTask;
-    }
+    public Task<bool> CreateAsync(BrandingSet set, CancellationToken ct = default)
+        => Task.FromResult(_sets.TryAdd(set.Name, set));
 
     public Task UpdateAsync(BrandingSet set, CancellationToken ct = default)
     {

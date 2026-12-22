@@ -69,13 +69,13 @@ public static class BrandingSetEndpoints
         if (BrandingSetRules.RejectBranding(branding) is { } badBranding)
             return Invalid(badBranding);
 
-        if (await store.GetAsync(name!, ct) is not null)
-            return TypedResults.Json(new ErrorInfoResponse { Error = "branding_set_exists", ErrorDescription = $"Branding set '{name}' already exists" }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 409);
-
         var now = DateTimeOffset.UtcNow;
         var set = new BrandingSet { Name = name!, BrandingJson = branding.GetRawText(), CreatedAt = now, UpdatedAt = now };
 
-        await store.CreateAsync(set, ct);
+        // The store decides, not a read before it: two creates at once would both pass the read.
+        if (!await store.CreateAsync(set, ct))
+            return TypedResults.Json(new ErrorInfoResponse { Error = "branding_set_exists", ErrorDescription = $"Branding set '{name}' already exists" }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 409);
+
         await audit.LogAsync(AdminActor.Of(http), "branding_set.created", "branding_set", set.Name, null, ct);
 
         return Results.Created($"/api/v1/branding-sets/{set.Name}", ToResponse(set));

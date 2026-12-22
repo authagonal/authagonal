@@ -27,8 +27,11 @@ internal static class BrandingSetStoreContract
         const string document = """{"appName":"Reader","showRegistration":false,"welcomeTitle":{"fr":"Bienvenue"}}""";
 
         Assert.Null(await store.GetAsync("reader"));
-        await store.CreateAsync(new BrandingSet { Name = "reader", BrandingJson = document, CreatedAt = at, UpdatedAt = at });
+        Assert.True(await store.CreateAsync(new BrandingSet { Name = "reader", BrandingJson = document, CreatedAt = at, UpdatedAt = at }));
         await store.CreateAsync(new BrandingSet { Name = "Reader", BrandingJson = "{}", CreatedAt = at, UpdatedAt = at });
+
+        // A second create of a name leaves the set that is there.
+        Assert.False(await store.CreateAsync(new BrandingSet { Name = "reader", BrandingJson = "{}", CreatedAt = at.AddHours(1), UpdatedAt = at.AddHours(1) }));
 
         var read = (await store.GetAsync("reader"))!;
         Assert.Equal(("reader", document, at, at), (read.Name, read.BrandingJson, read.CreatedAt, read.UpdatedAt));

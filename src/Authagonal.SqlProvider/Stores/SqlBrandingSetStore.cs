@@ -27,8 +27,8 @@ public sealed class SqlBrandingSetStore(SqlTable table, EnvPartitioner partition
         return sets;
     }
 
-    public Task CreateAsync(BrandingSet set, CancellationToken ct = default) => Write(set, ct);
-    public Task UpdateAsync(BrandingSet set, CancellationToken ct = default) => Write(set, ct);
+    public Task<bool> CreateAsync(BrandingSet set, CancellationToken ct = default) => table.PutIfAbsentAsync(RowOf(set), ct);
+    public Task UpdateAsync(BrandingSet set, CancellationToken ct = default) => table.PutAsync(RowOf(set), ct);
 
     public async Task DeleteAsync(string name, CancellationToken ct = default)
     {
@@ -40,14 +40,10 @@ public sealed class SqlBrandingSetStore(SqlTable table, EnvPartitioner partition
             await tombstones.WriteAsync("BrandingSets", pk, name, ct).ConfigureAwait(false);
     }
 
-    private Task Write(BrandingSet set, CancellationToken ct)
+    private SqlRow RowOf(BrandingSet set) => new(partitioner.PK(Partition), set.Name)
     {
-        var row = new SqlRow(partitioner.PK(Partition), set.Name)
-        {
-            Data = JsonSerializer.Serialize(set, SqlJsonContext.Default.BrandingSet),
-        };
-        return table.PutAsync(row, ct);
-    }
+        Data = JsonSerializer.Serialize(set, SqlJsonContext.Default.BrandingSet),
+    };
 
     private static BrandingSet Read(SqlRow row)
         => JsonSerializer.Deserialize(row.DataOrEmpty, SqlJsonContext.Default.BrandingSet)!;

@@ -38,11 +38,19 @@ public sealed class TableBrandingSetStore(TableClient brandingSetsTable, EnvPart
         return sets;
     }
 
-    public async Task CreateAsync(BrandingSet set, CancellationToken ct = default)
+    public async Task<bool> CreateAsync(BrandingSet set, CancellationToken ct = default)
     {
         var entity = BrandingSetEntity.FromModel(set);
         entity.PartitionKey = partitioner.PK(entity.PartitionKey);
-        await brandingSetsTable.AddEntityAsync(entity, ct);
+        try
+        {
+            await brandingSetsTable.AddEntityAsync(entity, ct);
+            return true;
+        }
+        catch (RequestFailedException ex) when (ex.Status == 409)
+        {
+            return false;
+        }
     }
 
     public async Task UpdateAsync(BrandingSet set, CancellationToken ct = default)
