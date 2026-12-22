@@ -28,7 +28,9 @@ public sealed partial class OrganizationOperations(
     ILogger<OrganizationOperations> logger,
     SignInRuleSnapshots? signInRuleSnapshots = null,
     ITenantContext? tenantContext = null,
-    IScimGroupStore? groupStore = null)
+    IScimGroupStore? groupStore = null,
+    IScimTokenStore? tokenStore = null,
+    IClientStore? clientStore = null)
 {
     /// <summary>
     /// Discards this tenant's snapshot of the organisations' sign-in rules on this process
@@ -42,6 +44,8 @@ public sealed partial class OrganizationOperations(
 
     /// <summary>Page size when the caller names none.</summary>
     public const int DefaultPageSize = 50;
+
+    private const int GroupDeletionPageSize = 100;
 
     internal const string InvalidCursorMessage =
         "The cursor is not one this listing issued. Start again without a cursor, then pass each page's nextCursor unchanged.";
@@ -189,24 +193,73 @@ public sealed partial class OrganizationOperations(
     }
 
     /// <summary>
-    /// Deletes an organisation and every membership pointing at it, memberships first: the store does not
-    /// cascade, and a half-deleted organisation that still has members is recoverable where orphaned
-    /// memberships are not.
+    /// Deletes an organisation with every membership pointing at it and the SCIM groups it owns, and revokes the
+    /// SCIM tokens confined to it. The stores do not cascade, so the organisation's own row goes last: a deletion
+    /// that failed half way still finds it, and sent again finishes, where rows left behind an organisation that
+    /// is gone are not recoverable.
     /// </summary>
+    /// <remarks>
+    /// The host's apps are not asked about the groups: they are told of the deletion by the organisation's own
+    /// event. A token that only tags its users with the organisation is another credential's business and stays.
+    /// </remarks>
     public async Task<OperationResult<bool>> DeleteAsync(string id, string actor, CancellationToken ct)
     {
         var org = await orgStore.GetAsync(id, ct);
         if (org is null)
             return OperationResult<bool>.NotFound("organization_not_found");
 
+        // The credentials first, so that a directory stops writing into what is being emptied.
+        await RevokeScopedTokensAsync(id, actor, ct);
         foreach (var membership in await membershipStore.ListByOrganizationAsync(id, ct))
             await membershipStore.DeleteAsync(id, membership.UserId, ct);
+        await DeleteGroupsAsync(id, ct);
 
         await orgStore.DeleteAsync(id, ct);
         DropSignInRuleSnapshot();
         await audit.LogAsync(new AuditEntry(actor, "organization.deleted", "organization", id, org.Slug, OrganizationId: id), ct);
 
         return OperationResult<bool>.Ok(true);
+    }
+
+    // A token store finds by hash or by client alone, so the organisation's tokens are found through the clients.
+    // A client since deleted takes its tokens out of reach, and they no longer authenticate: the client is gone.
+    private async Task RevokeScopedTokensAsync(string organizationId, string actor, CancellationToken ct)
+    {
+        if (tokenStore is null || clientStore is null)
+            return;
+
+        foreach (var client in await clientStore.GetAllAsync(ct))
+        {
+            foreach (var token in await tokenStore.GetByClientAsync(client.ClientId, ct))
+            {
+                if (!token.OrganizationScoped || token.IsRevoked || token.OrganizationId != organizationId)
+                    continue;
+
+                await tokenStore.RevokeAsync(token.TokenId, token.ClientId, ct);
+                await audit.LogAsync(new AuditEntry(actor, "scim_token.revoked", "scim_token", token.TokenId, token.ClientId,
+                    OrganizationId: organizationId), ct);
+            }
+        }
+    }
+
+    private async Task DeleteGroupsAsync(string organizationId, CancellationToken ct)
+    {
+        if (groupStore is null)
+            return;
+
+        var ownerKey = ScimClaims.OwnerKeyOf(organizationId);
+        var deleted = new HashSet<string>(StringComparer.Ordinal);
+        while (true)
+        {
+            // The first page each time, because every deletion moves the rest up. A store that still lists what
+            // it deleted ends the loop rather than holding it.
+            var (page, _) = await groupStore.ListAsync(ownerKey, 1, GroupDeletionPageSize, ct);
+            var found = page.Where(group => deleted.Add(group.Id)).ToList();
+            if (found.Count == 0)
+                return;
+            foreach (var group in found)
+                await groupStore.DeleteAsync(group.Id, ct);
+        }
     }
 
     /// <summary>
