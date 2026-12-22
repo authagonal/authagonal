@@ -175,7 +175,7 @@ public sealed class OrganizationAdminEndpointTests : IAsyncLifetime
             new[]
             {
                 "allowAutoMembership", "brandingJson", "createdAt", "domains", "enabled", "id", "metadata", "name",
-                "requireMembershipForTokens", "slug", "updatedAt",
+                "requireMembershipForTokens", "signInRules", "slug", "updatedAt",
             },
             Keys(json));
         Assert.Equal(JsonValueKind.Null, json.GetProperty("brandingJson").ValueKind);

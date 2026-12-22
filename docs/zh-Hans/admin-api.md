@@ -69,7 +69,7 @@ GET /api/v1/profile/{userId}
 “他们忘记了密码”和“他们从来没有密码，而是通过 SSO 登录”这两种情况，
 而这两种情况需要的建议恰恰相反。
 
-返回用户详情，包括外部登录关联。
+返回用户详情，包括外部登录关联。`phone` 附带 `phoneNumberConfirmed`，表示该手机号是否已确认（由 [Duende 迁移](migration)从源的 `PhoneNumberConfirmed` 列带过来；其他所有用户均为 `false`）。它不是令牌或 userinfo 的声明：不会输出 `phone_number_verified`。
 
 ### 用户是否存在 {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` 是必需的；其他字段都是可选的，只更新提供了的字段。
+`userId` 是必需的；其他字段都是可选的，只更新提供了的字段。响应会在其他资料字段之外带上用户的 `phone` 和 `phoneNumberConfirmed`。
 
 `isActive` 用于停用或重新激活账户。`emailConfirmed`（也接受 `emailVerified`）
 会在不发送验证邮件的情况下将地址标记为已确认，适用于已通过其他方式确认
@@ -136,7 +136,7 @@ Content-Type: application/json
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-在邮箱和姓名索引上进行前缀搜索。返回 `{ "users": [ ... ] }`。
+在邮箱和姓名索引上进行前缀搜索。返回 `{ "users": [ ... ] }`。每个用户都带有 `phone` 和 `phoneNumberConfirmed`，[按邮箱获取用户](#get-user-by-email)和[列出用户](#list-users)中的用户也是如此。
 
 ### 按邮箱获取用户 {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 基于游标分页的目录列表；将返回的 `continuationToken` 传回以获取下一页，
 当它为 null 时停止。之所以使用游标而不是偏移量，是因为存储按令牌分页：使用偏移量
-会让每一页都从头重新扫描。
+会让每一页都从头重新扫描。页面中的每个用户都带有 `phone` 和 `phoneNumberConfirmed`。
 
 ### 哪些用户存在 {#which-users-exist}
 
@@ -336,6 +336,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 ```
 
 创建时需要 `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl`。可选：`iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId`（含义与上文 SAML 连接上的相同）。客户端密钥在存储时受到保护，并且永远不会被返回。参见 [OIDC 联合](oidc-federation)。
+
+**租户级**的 SAML 或 OIDC 连接还接受 `registrationDomains`,即邮箱域名列表:注册时,属于其中之一(或其子域名)的地址会被以 `409 sso_required` 引导到该连接,其中的 `redirectUrl` 带着该地址作为 `loginHint`。这样 `["acme.com", "acme.co.uk"]` 之类的策略就成了配置。每一项都会去除首尾空白、转为小写并去重,并且必须是单纯的域名(`400 invalid_domain`)。它在创建时设置,更新时若给出则替换(省略则保持不变),并以 `registrationDomains` 读回。组织自己的连接不能带有它:`400 invalid_request`。与 `allowedDomains` 不同,它绝不会拒绝密码登录;见[注册域名](organizations#registration-domains)。
 
 ### SSO 域名 {#sso-domains}
 
@@ -544,7 +546,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 列表使用 `?cursor={cursor}&limit={limit}` 分页:`limit` 限制在 1..200(默认 50),响应为 `{ "items": [...], "nextCursor": "..." }`,最后一页的 `nextCursor` 为 null。请原样传回 `nextCursor`;列表未发出过的游标返回 `400 invalid_cursor`。
 
-组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`。
+组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。
 
 ### 列出组织 {#list-organizations}
 
@@ -625,7 +627,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-通过 `userId`(优先检查)或 `email` 指定一个已有用户。`status` 为 `invited`、`active`(默认)或 `suspended`;`roles` 可选。返回 `201`,带有 `Location` 头和成员关系。
+通过 `userId`(优先检查)或 `email` 指定一个已有用户。`status` 为 `invited`、`active`(默认)或 `suspended`;`roles` 可选。返回 `201`,带有 `Location` 头和成员关系。角色可以是主机使用的任何名称，例如 `Member`、`Administrator` 或 `AccountOwner`；它会进入成员的 `roles` 声明，并通过 `/connect/authorize` 上受角色限制的作用域的检查（参见[授权时受角色限制的作用域](organizations#role-gated-scopes-at-authorize)）。
 
 | 状态 | `error` | 何时 |
 |---|---|---|
@@ -644,7 +646,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-两个字段都是可选的。返回 `200` 和成员关系。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。
+两个字段都是可选的。返回 `200` 和成员关系。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。只更改角色会触发 `organization.member.roles_changed`，更改状态会触发 `organization.member.invited`、`organization.member.joined` 或 `organization.member.suspended`（已启用事件时）。
 
 ### 移除成员 {#remove-member}
 
@@ -664,6 +666,17 @@ Content-Type: application/json
 ```
 
 申领该域名(未验证)。域名会先转为小写并去除空白,且必须是 `acme.com` 这样的简单名称。返回 `201`,带有 `Location` 头和 `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`;请在 `recordName` 处发布值为 `recordValue` 的 TXT 记录(参见[域名验证](organizations#domain-verification))。
+
+若要不经 DNS 证明、立即将域名记为已验证(适用于自己有证明的主机,或从其他系统带入已验证域名的主机),加上 `"verified": true`:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` 会立即设置,无论是新的申领,还是本会得到 `409 domain_exists` 的已有未验证申领;已经验证的域名会原样返回。响应的形式同样是 `201`,带 `verified: true`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领);其详情以 `proof=none` 结尾。
 
 | 状态 | `error` | 何时 |
 |---|---|---|
@@ -687,6 +700,49 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`。成员不受影响。`404 organization_not_found`、`404 domain_not_found`。
+
+### 列出组织事件 {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+组织已记录的[组织事件](organizations#organization-events)，以事件页的形式返回，**最新的在前**：与事件提交到事件存储并送达的顺序相反，从不按 `occurredAt` 或 `version` 排序。分页方式与[列出成员](#list-members)相同（`limit` 限制在 1..200，默认 50；返回 `{ "items": [...], "nextCursor": "..." }`，最后一页的 `nextCursor` 为 null），受同一管理员授权保护。每个条目为 `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`，其中 `type` 是十种事件类型之一（`organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed`），`organization`、`membership` 和 `domain` 按类型设置。已送达的事件保留 `OrganizationEventOptions.Retention`（默认 30 天）；未送达的事件保留到送达为止。已删除的组织在被清除之前仍会返回其已记录的事件，最新的在前，即其 `organization.deleted` 事件最先（已送达的事件在其 `occurredAt` 之后 `Retention` 清除）；只有既没有组织、没有游标也没有事件的 id 才返回 `organization_not_found`。`organization`、`membership` 和 `domain` 在该类型未设置时为 `null`，它们是已存储的模型，以 camelCase 表示，与主机的接收端收到的完全一致，而不是 Admin API 的响应正文：事件的 `organization` 带有 `displayName`，而 `GET /organizations/{id}` 带有 `name`；`domain` 是 `{ "domain", "verificationToken", "createdAt", "verifiedAt" }`，而 Admin API 的域名是 `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`。
+
+| 状态 | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | 没有这个组织，请求不带游标，也没有该 id 的已记录事件 |
+| 404 | `organization_events_not_enabled` | 未启用组织事件：主机没有调用 `AddAuthagonalOrganizationEvents` |
+| 400 | `invalid_cursor` | 列表未曾签发过的游标 |
+
+### 登录规则 {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+组织成员可以使用哪些方式,以及可以来自哪些 Entra 租户和托管域名;规则的作用见[登录规则](organizations#sign-in-rules)。`PUT` 的请求体,以及 `GET` 和 `PUT` 的响应:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` 列出 `password`、`passkey` 和连接 id(租户级或组织自己的);`tenantPins` 把 `methods` 中的某个连接 id 对应到它的 Entra 租户 id;`hostedDomainPins` 列出 `methods` 中的连接 id。两种固定值都是可选的,默认为空。`PUT` 会去除每个值的首尾空白、去掉重复项,并以 `200` 和保存后的规则作答。组织还没有规则时,`GET` 以 `404 sign_in_rules_not_found` 作答(组织自身的 `GET` 则把 `signInRules` 显示为 `null`),`DELETE` 以 `204` 作答并且是幂等的。每次写入都会审计为 `organization.sign_in_rules_set` 或 `organization.sign_in_rules_cleared`,并在处理它的实例上立即生效。
+
+| 状态 | `error` | 何时 |
+|---|---|---|
+| 404 | `organization_not_found` | 没有这个组织 |
+| 400 | `invalid_sign_in_rules` | `PUT` 没有请求体 |
+| 400 | `methods_required` | `methods` 为空 |
+| 400 | `unknown_method` | 某个方式既不是 `password`,也不是 `passkey`,也不是该组织可以使用的连接 |
+| 400 | `invalid_pin` | 某个固定值指向不在 `methods` 中的连接,或不是 OIDC 的连接 |
+| 400 | `invalid_tenant_id` | 某个租户 id 为空,或 `tenantPins` 中的某个连接没有列出任何一个 |
 
 ### 回填组织 {#backfill-organizations}
 

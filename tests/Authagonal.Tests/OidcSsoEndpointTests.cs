@@ -280,6 +280,36 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
         Assert.Contains("challengeId=", location);
     }
 
+    /// <summary>
+    /// An OIDC sign-in is not a password sign-in: a user flagged PasswordChangeRequired still gets a session
+    /// from it. Only the password sign-in is gated.
+    /// </summary>
+    [Fact]
+    public async Task OidcCallback_FlaggedUser_IsNotGated()
+    {
+        var user = await _factory.SeedTestUserAsync(email: _oidcMock.Email);
+        user.PasswordChangeRequired = true;
+        await _factory.UserStore.UpdateAsync(user);
+
+        var loginResponse = await _client.GetAsync($"/oidc/{_connectionId}/login");
+        var qs = HttpUtility.ParseQueryString(new Uri(loginResponse.Headers.Location!.ToString()).Query);
+        _oidcMock.Nonce = qs["nonce"]!;
+        var state = qs["state"]!;
+
+        var cb = await _client.GetAsync($"/oidc/callback?code=test-auth-code&state={Uri.EscapeDataString(state)}");
+
+        Assert.Equal(HttpStatusCode.Redirect, cb.StatusCode);
+        var location = cb.Headers.Location!.ToString();
+        Assert.DoesNotContain("error=", location, StringComparison.Ordinal);
+        Assert.DoesNotContain("password_change_required", location, StringComparison.Ordinal);
+        Assert.True(cb.Headers.Contains("Set-Cookie"), "the OIDC sign-in issues a session");
+
+        var session = await _client.GetAsync("/api/auth/session");
+        Assert.Equal(HttpStatusCode.OK, session.StatusCode);
+        Assert.Equal(user.Id, (await session.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("userId").GetString());
+        Assert.True((await _factory.UserStore.GetAsync(user.Id))!.PasswordChangeRequired, "federation does not clear it");
+    }
+
     [Fact]
     public async Task OidcCallback_MissingStateCookie_RejectedAsLoginCsrf()
     {
@@ -480,5 +510,29 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         var qs = HttpUtility.ParseQueryString(new Uri(response.Headers.Location!.ToString()).Query);
         Assert.Null(qs["link_token"]);
+    }
+
+    /// <summary>
+    /// Provisioning refuses a user the OIDC callback has just created: 400 provisioning_rejected, the user is
+    /// rolled back out of every store, and the same sign-in made again (a fresh login and callback, since the
+    /// state is single-use), once provisioning succeeds, creates the user.
+    /// </summary>
+    [Fact]
+    public async Task OidcCallback_NewUser_ProvisioningFailure_LeavesUserInNoPlace_Answers400_AndRetrySucceeds()
+    {
+        _factory.RefuseAfterARecord();
+
+        var refused = await CompleteCallbackAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal("provisioning_rejected", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        await _factory.AssertUserInNoPlaceAsync(_factory.Provisioning.Provisioned.Single(), _oidcMock.Email);
+
+        _factory.ProvisionSuccessfully();
+        var retry = await CompleteCallbackAsync();
+
+        Assert.Equal(HttpStatusCode.Redirect, retry.StatusCode);
+        Assert.DoesNotContain("error=", retry.Headers.Location!.ToString(), StringComparison.Ordinal);
+        Assert.NotNull(await _factory.UserStore.FindByEmailAsync(_oidcMock.Email));
     }
 }

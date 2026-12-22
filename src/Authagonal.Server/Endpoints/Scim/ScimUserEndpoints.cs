@@ -455,7 +455,7 @@ public static class ScimUserEndpoints
         }
         catch (ProvisioningException ex)
         {
-            await userStore.DeleteAsync(user.Id, ct);
+            await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
             logger.LogWarning(ex, "Provisioning rejected SCIM user {UserId}", user.Id);
             // A SCIM error body, not an ad-hoc one, and with a fixed message. The exception text comes
             // from a downstream provisioning app, so echoing it returned an internal message to an
@@ -486,8 +486,9 @@ public static class ScimUserEndpoints
                 JoinedAt = joinedAt,
                 CreatedAt = joinedAt,
             }, ct);
-            await audit.LogAsync(
-                ScimActor.Of(httpContext), "scim.organization_member_added", "organization", organization.Id, user.Id, ct);
+            await audit.LogAsync(new AuditEntry(
+                ScimActor.Of(httpContext), "scim.organization_member_added", "organization", organization.Id, user.Id,
+                OrganizationId: organization.Id), ct);
         }
 
         logger.LogInformation("SCIM user created: {UserId} ({Email}) by client {ClientId}", user.Id, email, clientId);

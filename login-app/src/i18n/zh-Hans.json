@@ -37,6 +37,7 @@
   "continueToApp": "继续前往{{app}}",
   "invalidLink": "无效链接",
   "invalidOrExpiredLink": "此重置链接无效或已过期。",
+  "passwordChangeRequired": "继续之前，您必须更改密码。请在下方设置新密码。",
   "requestNewResetLink": "请求新的重置链接",
   "passwordNotMeetRequirements": "密码不符合要求",
   "passwordsDoNotMatch": "两次输入的密码不一致",
@@ -181,5 +182,13 @@
   "invite.successTitle": "全部就绪",
   "invite.successMessage": "您的密码已设置。现在即可登录。",
   "invite.invalidTitle": "邀请无效",
-  "invite.invalidMessage": "此邀请链接无效或已过期。请联系邀请您的人重新发送一份。"
+  "invite.invalidMessage": "此邀请链接无效或已过期。请联系邀请您的人重新发送一份。",
+  "signInMethodsLimited": "您的组织限制了登录方式。此电子邮件地址仅可使用下列方式。",
+  "signInMethodNotAllowed": "您的组织要求您使用 {{methods}} 登录。",
+  "signInMethodAnyAllowed": "您的组织允许的方式",
+  "signInMethodPassword": "您的电子邮件和密码",
+  "signInMethodPasskey": "通行密钥",
+  "signInAccountNotManaged": "您的组织要求您使用组织自己的账户登录。",
+  "signInWithPasskey": "使用通行密钥登录",
+  "errorPasskeyFailed": "无法完成通行密钥登录，请重试。"
 }

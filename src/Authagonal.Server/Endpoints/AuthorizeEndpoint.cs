@@ -33,6 +33,9 @@ public static class AuthorizeEndpoint
             // Explicit: an unresolvable service on a GET binds as a body parameter instead, which
             // surfaces as an opaque empty 400 rather than a missing-dependency error.
             [FromServices] IScopeRoleGate scopeRoleGate,
+            [FromServices] OrganizationSelector organizationSelector,
+            [FromServices] IScimGroupRoleMappingStore groupRoleMappingStore,
+            [FromServices] IScimGroupStore scimGroupStore,
             ProtocolAuthorizationCodeService authCodeService,
             ProtocolPushedAuthorizationService parService,
             // Explicit for the same reason as IScopeRoleGate above: unresolvable services on a GET bind
@@ -41,6 +44,8 @@ public static class AuthorizeEndpoint
             // Explicit for the same reason as the two above. Needed for MfaPolicy resolution, which a host
             // may override through IAuthHook.
             [FromServices] IEnumerable<IAuthHook> authHooks,
+            // Explicit for the same reason as the services above.
+            [FromServices] SignInRuleService signInRules,
             ILogger<ProtocolAuthorizationCodeService> logger,
             CancellationToken ct) =>
         {
@@ -150,6 +155,34 @@ public static class AuthorizeEndpoint
                     forceReauth = false;
             }
 
+            // The organisation sign-in rule, again (D-6): a session whose way in the user's organisation no longer
+            // allows is not signed in. Its cookie is signed out, so it stays ended when the rule changes back, and
+            // the request takes the unauthenticated branch below: login_required under prompt=none, else the
+            // login app, with the user's address as the login hint when the request gave none. Read only when
+            // some organisation has a rule, so a host with none reads nothing more than it did before.
+            string? signInRuleLoginHint = null;
+            if (isAuthenticated && !forceReauth && await signInRules.AnyRuleAsync(ct))
+            {
+                var sessionSubjectId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
+                    ?? httpContext.User.FindFirstValue("sub");
+                var sessionUser = string.IsNullOrWhiteSpace(sessionSubjectId)
+                    ? null
+                    : await userStore.GetAsync(sessionSubjectId, ct);
+                if (sessionUser is not null)
+                {
+                    var sessionRule = await signInRules.EvaluateSessionAsync(sessionUser.Email, httpContext.User, ct);
+                    if (!sessionRule.IsAllowed)
+                    {
+                        logger.LogInformation(
+                            "Ending the session of {SubjectId} at authorize for client {ClientId}: its sign-in method is no longer allowed by the sign-in rule of organisation {OrganizationId} ({Error})",
+                            sessionUser.Id, clientId, sessionRule.Rule?.OrganizationId, sessionRule.Error);
+                        await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                        isAuthenticated = false;
+                        signInRuleLoginHint = sessionUser.Email;
+                    }
+                }
+            }
+
             // Check authentication
             if (!isAuthenticated || forceReauth)
             {
@@ -174,12 +207,28 @@ public static class AuthorizeEndpoint
                     ? BuildRelativeUrlWithoutReauthDemands(httpContext.Request)
                     : $"{httpContext.Request.Path}{httpContext.Request.QueryString}";
 
+                // A federated callback that a sign-in rule refused comes back here as error=<code>. There is no
+                // session, so this goes on to the login app; lift the code onto that URL, where the app reads it,
+                // and drop it from the returnUrl so a retry is the original request and not a refused one.
+                string? signInRuleRefusal = null;
+                if (!string.IsNullOrEmpty(httpContext.Request.Query["error"]))
+                {
+                    var returned = httpContext.Request.Query["error"].ToString();
+                    if (returned is SignInRuleService.NotAllowedError or SignInRuleService.NotManagedError)
+                    {
+                        signInRuleRefusal = returned;
+                        authorizeRelativeUrl = WithoutErrorParameters(authorizeRelativeUrl);
+                    }
+                }
+
                 // RP-specified upstream IdP. The hint is an OIDC connection id understood
                 // by the host's federation surface (/oidc/{conn}/login). We don't validate
                 // it here — if it's unknown, that endpoint surfaces a 404 rather than
                 // silently falling back to the login UI.
                 var idpHint = source.Get("idp_hint");
                 var loginHint = source.Get("login_hint");
+                if (string.IsNullOrWhiteSpace(loginHint))
+                    loginHint = signInRuleLoginHint;
 
                 // A failed federation round redirects back to this URL with error params appended. Every
                 // home-realm rule below re-federates without being asked to, so each of them has to notice
@@ -361,6 +410,9 @@ public static class AuthorizeEndpoint
                 if (!string.IsNullOrWhiteSpace(loginHint))
                     loginUrl += $"&login_hint={Uri.EscapeDataString(loginHint)}";
 
+                if (signInRuleRefusal is not null)
+                    loginUrl += $"&error={Uri.EscapeDataString(signInRuleRefusal)}";
+
                 return Results.Redirect(loginUrl);
             }
 
@@ -432,7 +484,37 @@ public static class AuthorizeEndpoint
             // at which the subject is known, and BEFORE consent so the screen never offers a permission
             // this user cannot be granted. Scopes they do not qualify for are dropped, not refused —
             // a client whose staff surface is one scope among several must stay usable by everyone else.
+            //
+            // The gate sees the roles the code's token will carry: the account's own, those a SCIM group mapping
+            // grants, plus those of the
+            // active membership of an organisation EXPLICITLY selected (an organisation-scoped SSO
+            // connection, the `organization` parameter, a single-entry client restriction). The extra
+            // roles come from a read-only lookup, made only when the account's own roles already cost a
+            // scope, so a host with no gated scopes reads nothing more. The lookup never writes, refuses
+            // or throws: the selection proper, with its auto-join and its refusals, stays at subject
+            // resolution below, where it has always been.
             var entitledScopes = await scopeRoleGate.FilterAsync(requestedScopes, authenticatedUser?.Roles, ct);
+            if (entitledScopes.Count < requestedScopes.Length && authenticatedUser is not null)
+            {
+                // Roles a SCIM group mapping grants, which the subject resolver puts in the token's
+                // `roles` beside the account's own.
+                var mappedRoles = new List<string>();
+                var mappings = await groupRoleMappingStore.GetAllAsync(ct);
+                if (mappings.Count > 0)
+                {
+                    var memberGroupIds = (await scimGroupStore.GetGroupsByUserIdAsync(authenticatedUser.Id, ct))
+                        .Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
+                    mappedRoles.AddRange(mappings.Where(m => memberGroupIds.Contains(m.GroupId)).Select(m => m.Role));
+                }
+
+                var organizationRoles = await organizationSelector.PeekGrantableRolesAsync(
+                    authenticatedUser, client, request.Organization,
+                    httpContext.User.FindFirst(CookieSignInHelper.ConnectionOrganizationClaim)?.Value, ct);
+                if (mappedRoles.Count > 0 || organizationRoles.Count > 0)
+                    entitledScopes = await scopeRoleGate.FilterAsync(
+                        requestedScopes, authenticatedUser.Roles.Concat(mappedRoles).Concat(organizationRoles), ct);
+            }
+
             if (entitledScopes.Count < requestedScopes.Length)
             {
                 if (entitledScopes.Count == 0)
@@ -652,6 +734,22 @@ public static class AuthorizeEndpoint
                 qs = qs.Add(kv.Key, v ?? string.Empty);
         }
         return $"{request.Path}{qs}";
+    }
+
+    /// <summary>The URL without its <c>error</c> and <c>error_description</c> parameters, the rest as it was.</summary>
+    private static string WithoutErrorParameters(string relativeUrl)
+    {
+        var at = relativeUrl.IndexOf('?');
+        if (at < 0) return relativeUrl;
+        var kept = relativeUrl[(at + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Where(pair =>
+            {
+                var name = pair.Split('=', 2)[0];
+                return !name.Equals("error", StringComparison.Ordinal)
+                    && !name.Equals("error_description", StringComparison.Ordinal);
+            });
+        var query = string.Join('&', kept);
+        return query.Length == 0 ? relativeUrl[..at] : $"{relativeUrl[..at]}?{query}";
     }
 
     /// <summary>The session's <c>auth_time</c> — when the user last actively authenticated.</summary>

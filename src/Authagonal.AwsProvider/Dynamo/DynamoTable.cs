@@ -116,6 +116,75 @@ public sealed class DynamoTable(IAmazonDynamoDB db, string name)
     }
 
     /// <summary>
+    /// Deletes the item only if every named attribute currently equals its value (one ConditionExpression).
+    /// False when the item is gone or any differs.
+    /// </summary>
+    public async Task<bool> DeleteIfAttrsEqualAsync(
+        string pk, string sk, IReadOnlyDictionary<string, string> expected, CancellationToken ct = default)
+    {
+        try
+        {
+            var (condition, names, values) = AttrsEqual(expected);
+            await db.DeleteItemAsync(new DeleteItemRequest
+            {
+                TableName = name,
+                Key = KeyOf(pk, sk),
+                ConditionExpression = condition,
+                ExpressionAttributeNames = names,
+                ExpressionAttributeValues = values,
+            }, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Replaces the item only if the stored one has every named attribute equal to its value; an item that is
+    /// gone fails the condition too, so it is never brought back. False when the condition fails.
+    /// </summary>
+    public async Task<bool> PutIfAttrsEqualAsync(
+        Dictionary<string, AttributeValue> item, IReadOnlyDictionary<string, string> expected, CancellationToken ct = default)
+    {
+        try
+        {
+            var (condition, names, values) = AttrsEqual(expected);
+            await db.PutItemAsync(new PutItemRequest
+            {
+                TableName = name,
+                Item = item,
+                ConditionExpression = condition,
+                ExpressionAttributeNames = names,
+                ExpressionAttributeValues = values,
+            }, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            return false;
+        }
+    }
+
+    private static (string Condition, Dictionary<string, string> Names, Dictionary<string, AttributeValue> Values) AttrsEqual(
+        IReadOnlyDictionary<string, string> expected)
+    {
+        var names = new Dictionary<string, string>();
+        var values = new Dictionary<string, AttributeValue>();
+        var parts = new List<string>();
+        var i = 0;
+        foreach (var (attribute, value) in expected)
+        {
+            names[$"#a{i}"] = attribute;
+            values[$":v{i}"] = new AttributeValue { S = value };
+            parts.Add($"#a{i} = :v{i}");
+            i++;
+        }
+        return (string.Join(" AND ", parts), names, values);
+    }
+
+    /// <summary>
     /// Writes <paramref name="item"/> only if the stored row still carries <paramref name="expectedVersion"/>
     /// in its <c>_v</c> attribute. Returns false when another writer got there first.
     /// </summary>

@@ -35,6 +35,14 @@ public sealed class ProviderSeedService(
                 continue;
             }
 
+            if (SignInRuleService.IsReservedMethodId(seed.ConnectionId))
+            {
+                logger.LogError(
+                    "Skipping SAML provider seed entry '{ConnectionId}': that id is a sign-in method name a rule's method list already means (password, passkey or the admin-token marker)",
+                    seed.ConnectionId);
+                continue;
+            }
+
             // Read, then merge — do NOT rebuild from the seed.
             //
             // This constructed a brand-new SamlProviderConfig and upserted it, and SamlProviderSeed has no
@@ -65,6 +73,9 @@ public sealed class ProviderSeedService(
                 : throw new InvalidOperationException(
                     $"SAML provider '{seed.ConnectionId}' is missing required MetadataLocation"));
             config.OrganizationId = seed.OrganizationId ?? existing?.OrganizationId;
+            // An organisation's own connection holds no registration domains (the admin API refuses them), so a
+            // connection the seed moves into one gives up what it held as a tenant-level connection.
+            if (config.OrganizationId is not null) config.RegistrationDomains = [];
             config.AllowedDomains = seed.AllowedDomains ?? existing?.AllowedDomains ?? [];
             config.JitProvisioningEnabled = seed.JitProvisioningEnabled;
             config.ChallengeMfaAfterLogin = seed.ChallengeMfaAfterLogin;
@@ -109,6 +120,14 @@ public sealed class ProviderSeedService(
             if (string.IsNullOrWhiteSpace(seed.ConnectionId))
             {
                 logger.LogWarning("Skipping OIDC provider seed entry with missing ConnectionId");
+                continue;
+            }
+
+            if (SignInRuleService.IsReservedMethodId(seed.ConnectionId))
+            {
+                logger.LogError(
+                    "Skipping OIDC provider seed entry '{ConnectionId}': that id is a sign-in method name a rule's method list already means (password, passkey or the admin-token marker)",
+                    seed.ConnectionId);
                 continue;
             }
 
@@ -167,6 +186,11 @@ public sealed class ProviderSeedService(
                 IsExternalConnection = seed.IsExternalConnection,
                 SessionExpClaim = seed.SessionExpClaim,
                 InteractionPath = seed.InteractionPath,
+                // Admin-managed (the seed has no key for it), so an adopted connection keeps its registration domains.
+                // Dropped when the connection belongs to an organisation: the admin API refuses them there.
+                RegistrationDomains = (seed.OrganizationId ?? existingOidc?.OrganizationId) is null
+                    ? existingOidc?.RegistrationDomains ?? []
+                    : [],
                 CreatedAt = existingOidc?.CreatedAt ?? DateTimeOffset.UtcNow,
                 UpdatedAt = existingOidc is null ? null : DateTimeOffset.UtcNow,
             };

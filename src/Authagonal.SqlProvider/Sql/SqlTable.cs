@@ -368,6 +368,55 @@ public sealed class SqlTable(SqlDataSource source, string name)
     }
 
     /// <summary>
+    /// Deletes the row only if every named attribute currently equals its value. False when the row is gone
+    /// or any differs. One statement, so nothing can be recorded between the compare and the delete.
+    /// </summary>
+    public async Task<bool> DeleteIfAttrsEqualAsync(
+        string pk, string sk, IReadOnlyDictionary<string, string> expected, CancellationToken ct = default)
+    {
+        await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"DELETE FROM {_ref} WHERE pk = @pk AND sk = @sk{AttrConditions(cmd, expected)}";
+        Add(cmd, "@pk", pk);
+        Add(cmd, "@sk", sk);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
+    /// <summary>
+    /// Replaces the row only if every named attribute currently equals its value. Never inserts, so a row
+    /// deleted in the meantime is not brought back. False when the row is gone or any differs.
+    /// </summary>
+    public async Task<bool> UpdateIfAttrsEqualAsync(
+        SqlRow row, IReadOnlyDictionary<string, string> expected, CancellationToken ct = default)
+    {
+        await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE {_ref}
+               SET data = @data,
+                   attrs = {source.Dialect.AttrsParameter},
+                   expires_at = @expires,
+                   version = version + 1
+             WHERE pk = @pk AND sk = @sk{AttrConditions(cmd, expected)}
+            """;
+        BindRow(cmd, row);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
+    private string AttrConditions(DbCommand cmd, IReadOnlyDictionary<string, string> expected)
+    {
+        var sb = new StringBuilder();
+        var i = 0;
+        foreach (var (attribute, value) in expected)
+        {
+            var p = $"@ae{i++}";
+            sb.Append($" AND {source.Dialect.AttrExpression(attribute)} = {p}");
+            Add(cmd, p, value);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
     /// Deletes every row whose <c>expires_at</c> has passed. Backs <see cref="SqlExpiryReaper"/> —
     /// neither backend reaps on its own the way DynamoDB TTL does, so without this the transient
     /// tables (SAML replay, OIDC state, MFA challenges) would grow without bound. Returns the count.

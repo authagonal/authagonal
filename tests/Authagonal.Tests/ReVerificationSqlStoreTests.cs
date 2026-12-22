@@ -767,6 +767,7 @@ public sealed class ProvisioningMergeRevisionTests : IAsyncLifetime
     {
         var requestServices = new ServiceCollection()
             .AddSingleton<Authagonal.Core.Stores.IUserProvisionStore>(new InMemoryUserProvisionStore())
+            .AddSingleton<Authagonal.Core.Stores.IOwedCompensationStore>(new InMemoryOwedCompensationStore())
             .AddSingleton<Authagonal.Core.Stores.IUserStore>(_ => BuildUserStoreAsync().GetAwaiter().GetResult())
             .BuildServiceProvider();
 

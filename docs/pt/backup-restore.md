@@ -102,7 +102,9 @@ Cada filtro incremental por `Timestamp` subtrai uma pequena margem de segurança
 
 A ferramenta de cópia de segurança inclui por predefinição todas as tabelas da Authagonal (`BackupDefaults.Tables`):
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` guarda as eliminações de compensação que uma transação de [aprovisionamento](provisioning#compensating-deletes-and-owed-deletes) falhada ainda deve a uma aplicação a jusante. Não é uma das tabelas capturadas pelo registo de alterações (`BackupDefaults.ChangeLoggedTables`, abaixo).
 
 `AgentProfiles`, `UserRoles` e `UpstreamRefreshTokens` estão no conjunto deliberadamente: sem elas, uma implementação restaurada fica, sem que se note, mais fraca do que a que foi copiada (os clientes de agente perdem o seu limite máximo e as verificações de consentimento, as funções estão definidas mas ninguém as detém, os tokens de atualização a montante desaparecem).
 

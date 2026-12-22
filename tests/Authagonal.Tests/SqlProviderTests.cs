@@ -343,6 +343,35 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
     }
 
     /// <summary>
+    /// PasswordChangeRequired and PhoneNumberConfirmed ride in the user's JSON document: set at create they
+    /// read back set, and an update from that read clears both.
+    /// </summary>
+    [Fact]
+    public async Task User_RoundTripsPasswordChangeRequiredAndPhoneNumberConfirmed()
+    {
+        var store = await UserStoreAsync();
+        var user = User("pc1", "flags@acme.com", "Flo", "Flagg");
+        user.PasswordChangeRequired = true;
+        user.PhoneNumberConfirmed = true;
+        await store.CreateAsync(user);
+
+        var read = await store.GetAsync("pc1");
+        Assert.NotNull(read);
+        Assert.True(read!.PasswordChangeRequired);
+        Assert.True(read.PhoneNumberConfirmed);
+
+        read.PasswordChangeRequired = false;
+        read.PhoneNumberConfirmed = false;
+        await store.UpdateAsync(read);
+
+        var cleared = await store.GetAsync("pc1");
+        Assert.NotNull(cleared);
+        Assert.False(cleared!.PasswordChangeRequired);
+        Assert.False(cleared.PhoneNumberConfirmed);
+        Assert.Equal("Flo", cleared.FirstName);
+    }
+
+    /// <summary>
     /// CreateAsync is insert-only. It used to be an upsert on this provider (INSERT … ON CONFLICT DO
     /// UPDATE), so creating a user whose id already existed silently replaced that account's password
     /// hash, roles, MFA flag and email — while the Azure provider failed closed on the same call. The one
@@ -677,10 +706,17 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
 
         await store.StoreChallengeAsync(new MfaChallenge
         {
-            ChallengeId = "ch-1", UserId = "u1",
+            ChallengeId = "ch-1", UserId = "u1", SignInMethod = MfaChallenge.PasswordSignInMethod,
             CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
         });
-        Assert.NotNull(await store.GetChallengeAsync("ch-1"));
+        // The sign-in that made the challenge survives the store; one that recorded none reads as null.
+        Assert.Equal(MfaChallenge.PasswordSignInMethod, (await store.GetChallengeAsync("ch-1"))?.SignInMethod);
+        await store.StoreChallengeAsync(new MfaChallenge
+        {
+            ChallengeId = "ch-none", UserId = "u1",
+            CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+        });
+        Assert.Null((await store.GetChallengeAsync("ch-none"))!.SignInMethod);
 
         var consumed = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => store.ConsumeChallengeAsync("ch-1")));
         Assert.Equal(1, consumed.Count(c => c is not null));
@@ -743,6 +779,24 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
 
         await store.RemoveAsync("u1", "conn", "sess");
         Assert.Null(await store.GetAsync("u1", "conn", "sess"));
+    }
+
+    [Fact]
+    public async Task OwedCompensation_RecordListRemove_AndIsNotAProvisionRecord()
+    {
+        // An env of its own: the Postgres database is shared by the whole collection.
+        var env = new EnvPartitioner("owed" + Guid.NewGuid().ToString("N")[..8]);
+        await OwedCompensationStoreContract.RecordListRemove_AndIsNotAProvisionRecord(
+            new SqlOwedCompensationStore(await T("OwedCompensations"), env),
+            new SqlUserProvisionStore(await T("UserProvisions"), env));
+    }
+
+    [Fact]
+    public async Task OwedCompensation_ConditionalRemoveAndReplace_LeaveANewerDebt()
+    {
+        var env = new EnvPartitioner("owed" + Guid.NewGuid().ToString("N")[..8]);
+        await OwedCompensationStoreContract.ConditionalRemoveAndReplace_LeaveANewerDebt(
+            new SqlOwedCompensationStore(await T("OwedCompensations"), env));
     }
 
     // ── change log, TTL reaper, clustering ───────────────────────────────────────

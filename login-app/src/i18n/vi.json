@@ -37,6 +37,7 @@
   "continueToApp": "Tiếp tục đến {{app}}",
   "invalidLink": "Liên kết không hợp lệ",
   "invalidOrExpiredLink": "Liên kết đặt lại này không hợp lệ hoặc đã hết hạn.",
+  "passwordChangeRequired": "Bạn phải đổi mật khẩu trước khi tiếp tục. Hãy chọn mật khẩu mới bên dưới.",
   "requestNewResetLink": "Yêu cầu liên kết đặt lại mới",
   "passwordNotMeetRequirements": "Mật khẩu không đáp ứng các yêu cầu",
   "passwordsDoNotMatch": "Mật khẩu không khớp",
@@ -181,5 +182,13 @@
   "invite.successTitle": "Bạn đã sẵn sàng",
   "invite.successMessage": "Mật khẩu của bạn đã được thiết lập. Bạn có thể đăng nhập ngay bây giờ.",
   "invite.invalidTitle": "Lời mời không hợp lệ",
-  "invite.invalidMessage": "Liên kết lời mời này không hợp lệ hoặc đã hết hạn. Hãy nhờ người đã mời bạn gửi một liên kết mới."
+  "invite.invalidMessage": "Liên kết lời mời này không hợp lệ hoặc đã hết hạn. Hãy nhờ người đã mời bạn gửi một liên kết mới.",
+  "signInMethodsLimited": "Tổ chức của bạn giới hạn cách bạn có thể đăng nhập. Chỉ các phương thức bên dưới khả dụng cho địa chỉ email này.",
+  "signInMethodNotAllowed": "Tổ chức của bạn yêu cầu bạn đăng nhập bằng {{methods}}.",
+  "signInMethodAnyAllowed": "một phương thức mà tổ chức của bạn cho phép",
+  "signInMethodPassword": "email và mật khẩu của bạn",
+  "signInMethodPasskey": "một passkey",
+  "signInAccountNotManaged": "Tổ chức của bạn yêu cầu bạn đăng nhập bằng tài khoản riêng của tổ chức.",
+  "signInWithPasskey": "Đăng nhập bằng passkey",
+  "errorPasskeyFailed": "Không thể hoàn tất đăng nhập bằng passkey. Vui lòng thử lại."
 }

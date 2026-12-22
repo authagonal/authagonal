@@ -27,6 +27,10 @@ public sealed class MfaChallengeEntity : ITableEntity
     /// which is <see cref="MfaChallengePurpose.Verify"/> — the least-privileged case.</summary>
     public int Purpose { get; set; }
 
+    /// <summary>The sign-in that made the challenge (<see cref="MfaChallenge.SignInMethod"/>). A row written
+    /// before this column existed reads back null, i.e. not from a password sign-in.</summary>
+    public string? SignInMethod { get; set; }
+
     public static MfaChallengeEntity FromModel(MfaChallenge challenge) => new()
     {
         PartitionKey = challenge.ChallengeId,
@@ -40,6 +44,7 @@ public sealed class MfaChallengeEntity : ITableEntity
         IsConsumed = challenge.IsConsumed,
         Attempts = challenge.Attempts,
         Purpose = (int)challenge.Purpose,
+        SignInMethod = challenge.SignInMethod,
     };
 
     /// <remarks>
@@ -61,5 +66,6 @@ public sealed class MfaChallengeEntity : ITableEntity
         IsConsumed = IsConsumed,
         Attempts = Attempts,
         Purpose = (MfaChallengePurpose)Purpose,
+        SignInMethod = SignInMethod,
     };
 }

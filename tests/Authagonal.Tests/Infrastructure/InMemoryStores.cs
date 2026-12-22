@@ -48,6 +48,8 @@ public sealed class InMemoryUserStore : IUserStore
         LastName = u.LastName,
         CompanyName = u.CompanyName,
         Phone = u.Phone,
+        PhoneNumberConfirmed = u.PhoneNumberConfirmed,
+        PasswordChangeRequired = u.PasswordChangeRequired,
         Locale = u.Locale,
         OrganizationId = u.OrganizationId,
         AccessFailedCount = u.AccessFailedCount,
@@ -597,6 +599,65 @@ public sealed class InMemoryUserProvisionStore : IUserProvisionStore
             _provisions.TryRemove(key, out _);
         return Task.CompletedTask;
     }
+}
+
+/// <summary>
+/// Owed compensating deletes, kept apart from <see cref="InMemoryUserProvisionStore"/> as every provider keeps
+/// them. Hands back and keeps detached copies, as a real store does, so a caller that changes a record it
+/// listed changes nothing until it records it.
+/// </summary>
+public sealed class InMemoryOwedCompensationStore : IOwedCompensationStore
+{
+    private readonly ConcurrentDictionary<string, OwedCompensation> _owed = new(); // key: OwedCompensation.KeyFor
+
+    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+    {
+        _owed[OwedCompensation.KeyFor(owed.UserId, owed.AppId)] = Copy(owed);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<OwedCompensation>> ListAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<OwedCompensation>>(_owed.Values.Select(Copy).ToList());
+
+    public Task RemoveAsync(string userId, string appId, CancellationToken ct = default)
+    {
+        _owed.TryRemove(OwedCompensation.KeyFor(userId, appId), out _);
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
+    {
+        lock (_owed)
+        {
+            var key = OwedCompensation.KeyFor(expected.UserId, expected.AppId);
+            if (!_owed.TryGetValue(key, out var cur) || cur.TransactionId != expected.TransactionId || cur.OwedSince != expected.OwedSince)
+                return Task.FromResult(false);
+            return Task.FromResult(_owed.TryRemove(key, out _));
+        }
+    }
+
+    public Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
+    {
+        lock (_owed)
+        {
+            var key = OwedCompensation.KeyFor(expected.UserId, expected.AppId);
+            if (!_owed.TryGetValue(key, out var cur) || cur.TransactionId != expected.TransactionId || cur.OwedSince != expected.OwedSince)
+                return Task.FromResult(false);
+            _owed[key] = Copy(replacement);
+            return Task.FromResult(true);
+        }
+    }
+
+    private static OwedCompensation Copy(OwedCompensation o) => new()
+    {
+        UserId = o.UserId,
+        AppId = o.AppId,
+        TransactionId = o.TransactionId,
+        OwedSince = o.OwedSince,
+        Attempts = o.Attempts,
+        NextAttemptAt = o.NextAttemptAt,
+        LastError = o.LastError,
+    };
 }
 
 public sealed class InMemoryMfaStore : IMfaStore

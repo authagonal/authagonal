@@ -69,10 +69,23 @@ Content-Type: application/json
 | `locked_out` | 423 | 失败尝试次数过多。会包含 `retryAfter`（秒）。 |
 | `account_disabled` | 403 | 账户已停用（仅在密码正确后才会显示） |
 | `email_not_confirmed` | 403 | 邮箱尚未验证（仅在密码正确后才会显示） |
+| `password_change_required` | 403 | 密码正确，但用户必须先修改密码才能获得会话（仅在密码正确且通过任何 MFA 步骤之后才会显示）。响应正文包含一次性重置令牌 `resetToken`。见下文。 |
 | `sso_required` | 409 | 该域名要求使用 SSO。`redirectUrl` 指向 SSO 登录。 |
+| `sign_in_method_not_allowed` | 403 | 用户所在的组织不允许对此邮箱使用密码登录。响应还包含 `allowedMethods`(见[登录规则的拒绝](#sign-in-rule-refusals))。它在密码之前检查,因此错误的密码也会得到这个响应。 |
 | `captcha_failed` | 400 | Turnstile 验证失败（仅在配置了 Turnstile 时出现；此时请求需要携带 `turnstileToken` 字段） |
 | `email_required` | 400 | 邮箱字段为空 |
 | `password_required` | 400 | 密码字段为空 |
+
+**需要修改密码（403）：**被标记为需要修改密码的用户（从 `ChangePassword` 标志已设置的 Duende 源迁移而来的用户，参见[迁移](migration)），通过密码登录不会获得会话。在通过密码以及该用户已有或必须注册的任何 MFA 步骤之后，返回的响应为：
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` 的签发方式与忘记密码邮件中的令牌相同：以 `token` 的形式在 `POST /api/auth/reset-password` 兑换它。默认登录界面会将用户带到 `/reset-password?p={resetToken}&reason=password_change_required`，重置页面会说明他们为何来到这里。重置成功后会设置新密码并清除该要求；之后的登录就是普通登录。`POST /api/auth/mfa/verify`（见下文）以及 TOTP 和 WebAuthn 设置确认在完成密码登录时，也会返回同样的响应。SAML、OIDC 和通行密钥登录不受此限制。
 
 ### 注册账户 {#register}
 
@@ -91,6 +104,8 @@ Content-Type: application/json
 创建新的用户账户并发送验证邮件。返回 `201 { "success": true, "userId": "..." }`。可选字段：`locale`（持久化保存在用户上的 BCP-47 标记）和 `customAttributes`（字符串映射）。
 
 注册有意设计为**不暴露枚举信息**：如果该邮箱已注册，响应同样是中立的 `201`（附带一个一次性的 `userId`），而真正的所有者会收到一封登录/重置通知邮件。注册还按 IP 限流，超出时返回 `429 rate_limited`（时间窗口和上限可通过 `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes` 配置）。
+
+受某个组织的[登录规则](organizations#sign-in-rules)约束、或属于某个连接的 `registrationDomains` 的邮箱地址,会在创建任何东西之前得到答复:恰有一种外部方式被允许时(或该连接拥有这个域名),为 `409 sso_required`,其中的 `redirectUrl` 以 `loginHint` 携带该地址;规则排除密码、又不允许单个连接时,为[登录规则的拒绝](#sign-in-rule-refusals)中的 `403`。它只取决于地址的域名,因此不会泄露账户是否存在。
 
 ### 确认邮箱 {#confirm-email}
 
@@ -150,6 +165,8 @@ Content-Type: application/json
 
 始终返回 `200`（防止枚举）。如果用户存在，则发送重置邮件。
 
+如果该地址所属组织的[登录规则](organizations#sign-in-rules)排除了密码,请求会以[登录规则的拒绝](#sign-in-rule-refusals)中的 `403` 被拒绝,并且不发送任何邮件。拒绝针对的是域名,因此仍然不会泄露账户是否存在。
+
 ### 重置密码 {#reset-password}
 
 ```
@@ -167,6 +184,9 @@ Content-Type: application/json
 | `weak_password` | 不满足强度要求 |
 | `invalid_token` | 令牌格式错误 |
 | `token_expired` | 令牌已过期（默认有效期 60 分钟，可通过 `Auth:PasswordResetExpiryMinutes` 配置） |
+| `sign_in_method_not_allowed` | 已存储用户所在的组织不允许密码(`403`,带 `allowedMethods`)。它在兑换令牌时检查,因此也覆盖规则之前发出的链接,并且令牌不会被消耗。 |
+
+重置成功也会清除用户身上的 `password_change_required` 标志。
 
 ### 会话 {#session}
 
@@ -259,6 +279,53 @@ GET /api/auth/sso-check?email=user@acme.com
 }
 ```
 
+### 登录方式 {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+与 SSO 检查一样是匿名的,并且只根据邮箱的域名读取,因此绝不会说明账户是否存在。它回答组织的[登录规则](organizations#sign-in-rules)允许这个地址使用哪些方式,这样登录应用就只显示这些方式,并附上一条说明组织限制了成员登录方式的提示:
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` 是 `password`、`passkey`、`oidc` 或 `saml`;`id` 是 `password`、`passkey` 或连接的 id,`name` 是连接的显示名称。关于规则不会返回其他任何内容:没有租户 id,没有固定值,也没有组织。没有规则的地址、格式错误的地址和缺失的地址都回答 `{ "restricted": false, "methods": [] }`,登录应用像以前一样显示所有方式。这个查询只是给登录界面的提示。执行并不依赖它,因为每个入口都会自己询问规则。
+
+### 登录规则的拒绝 {#sign-in-rule-refusals}
+
+当组织的[登录规则](organizations#sign-in-rules)拒绝一次登录时,密码登录、无密码登录的完成、注册、忘记密码和重置密码都以 `403` 作答:
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | 含义 |
+|---|---|
+| `sign_in_method_not_allowed` | 该方式不在规则允许的方式之中。`error_description` 列出允许的方式。 |
+| `sign_in_account_not_managed` | 该连接是允许的,但它的令牌并非来自组织固定的 Entra 租户(`tid`)或托管域名(`hd`),或不带该声明。`error_description` 指明应改用的账户。 |
+
+`allowedMethods` 以上面查询的形式列出规则允许的内容:先是连接,然后是通行密钥,然后是密码。`error_description` 是英文的;登录界面应显示它自己对 `error` 的翻译。
+
+OIDC 回调和 SAML ACS 通过重定向拒绝,与它们的其他错误一样:重定向到登录应用,带着携带相同代码和句子的 `?error=` 与 `error_description=`,发生在创建任何用户之前。
+
+已有的会话会依据规则再次检查。在 `/connect/authorize` 处,方式已不再被允许的会话会被登出并送去登录(`prompt=none` 时为 `login_required`),刷新则以 `invalid_grant` 被拒绝但保留授权,因此规则重新通过时会话就回来了。`POST /api/v1/token` 签发的令牌获得豁免。见[会话会被再次检查](organizations#a-session-is-checked-again)。
+
 ### 密码策略 {#password-policy}
 
 ```
@@ -309,7 +376,7 @@ Content-Type: application/json
 }
 ```
 
-验证一个 MFA 质询。成功时设置身份验证 Cookie 并返回用户信息。
+验证一个 MFA 质询。成功时设置身份验证 Cookie 并返回用户信息。如果该质询来自一个被标记为需要修改密码的用户的密码登录，则正确的验证码得到的是 `403 password_change_required` 和一个 `resetToken`（质询被消耗，不会设置 Cookie；参见[登录](#login)）。
 
 **方法：**
 
@@ -351,6 +418,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+当该确认是一个被标记为需要修改密码的用户的密码登录的最后一步时（使用设置令牌完成），注册会保留，设置令牌随即作废，响应为 `403 password_change_required` 和一个 `resetToken`（参见[登录](#login)）。下面的 WebAuthn 确认也是如此。
 
 ### WebAuthn / 通行密钥设置 {#webauthn--passkey-setup}
 
@@ -395,6 +464,8 @@ POST /api/auth/mfa/passwordless/complete
 ```
 
 无需任何预先用户上下文的可发现凭据（常驻通行密钥）登录：`begin` 签发一个 `allowCredentials` 列表为空的断言质询，`complete` 则**根据**所选的通行密钥解析出用户，验证断言并让其登录（会话带有 MFA 标记，因为通行密钥是抗网络钓鱼的强身份验证）。由于在该流程之前没有识别出任何用户，WebAuthn §7.2 第 6 步规定此处身份验证器的用户句柄是必需的：不带用户句柄的断言会被拒绝并返回 `401 user_handle_required`，而用户句柄指向凭据所有者以外账户的断言会被拒绝并返回 `401 credential_not_found`。如果解析出的用户的邮箱域名被路由到 SSO，登录会被拒绝并返回 `409 sso_required` + `redirectUrl`，使本地通行密钥无法绕开强制使用的 IdP。
+
+如果用户所在组织的[登录规则](organizations#sign-in-rules)排除了通行密钥,`complete` 会在 `sso_required` 检查之后,以[登录规则的拒绝](#sign-in-rule-refusals)中的 `403` 被拒绝。通行密钥登录计为 `passkey`。
 
 ## 设备授权（RFC 8628） {#device-authorization-rfc-8628}
 

@@ -16,6 +16,7 @@ Storage can be configured one of two ways, supply **either** `Storage:Connection
 | `Storage:ConnectionString` | `Storage__ConnectionString` | Azure Table Storage connection string with an account key. Suitable for dev / Azurite. |
 | `Storage:TableServiceUri` | `Storage__TableServiceUri` | Managed-identity Table Storage endpoint, e.g. `https://{account}.table.core.windows.net/`. Alternative to `Storage:ConnectionString` and **preferred in production**: authenticates via `DefaultAzureCredential` so no access key ever lands in a secret. The host must grant the workload identity the **Storage Table Data Contributor** role. |
 | `Issuer` | `Issuer` | The public base URL of this server (e.g., `https://auth.example.com`) |
+| `IssuerAliases` | `IssuerAliases` | List of absolute issuer URLs (`IssuerAliases:0`, `IssuerAliases:1`, ...; `IssuerAliases__0` in the environment), e.g. `https://sso.drawboard.com`. Optional; off unless set. A request whose host matches an alias's host (exact host, case-insensitive, port ignored, no wildcards) is answered as that alias's own issuer: discovery `issuer`, every endpoint and `jwks_uri`, the `iss` of every token minted there, and the host's own API bearer scheme; the `Issuer` host is unchanged and signing keys are shared. Startup is refused, naming the entry, if an entry is not an absolute http(s) URL, has a query or fragment, has the `Issuer` host, or repeats another entry's host, or if `IssuerAliases` is a single value instead of a list. A browser signs in once per host: with `Authentication:CookieDomain` set, a cookie set at an alias host outside that domain carries no `Domain` attribute. An alias needs a relative `LoginAppUrl`. External sign-in at an alias returns to `{alias}/oidc/callback`, which must be registered with the provider upstream. The proxy in front of the alias host must preserve the original `Host` header: aliases are matched on the raw request host, and `X-Forwarded-Host` is not read, and any cache in front of discovery must key on the host. |
 
 ## Storage
 
@@ -102,6 +103,7 @@ Startup enforces this from the *resolved* key-ring options, so it applies identi
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID lifetime (replay prevention) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Table Storage health check timeout |
 | `Cache:HealthCheckCacheSeconds` | `5` | How long the `/health` answer is reused before storage is queried again (matches the `Cache-Control: max-age` the endpoint advertises). `0` probes on every request, which re-opens the anonymous amplification the cache closes. |
+| `Cache:SignInRulesCacheSeconds` | `30` | How long this process reuses its snapshot of the organizations' sign-in rules and verified domains before it lists the organizations again. A write this process makes to an organization drops the snapshot at once; another instance's change shows within this many seconds. `0` lists the organizations on every sign-in. See [Sign-in rules](organizations#sign-in-rules). |
 
 ## Background Services
 

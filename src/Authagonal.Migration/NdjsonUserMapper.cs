@@ -53,7 +53,13 @@ internal static class NdjsonUserMapper
         if (record.EmailVerified.HasValue) user.EmailConfirmed = record.EmailVerified.Value;
         if (record.GivenName is not null) user.FirstName = record.GivenName;
         if (record.FamilyName is not null) user.LastName = record.FamilyName;
-        if (record.PhoneNumber is not null) user.Phone = record.PhoneNumber;
+        if (record.PhoneNumber is not null)
+        {
+            // A different number was never confirmed: the admin and self-service updates clear the flag the same way.
+            if (!string.Equals(user.Phone, record.PhoneNumber, StringComparison.Ordinal))
+                user.PhoneNumberConfirmed = false;
+            user.Phone = record.PhoneNumber;
+        }
         if (record.OrganizationId is not null) user.OrganizationId = record.OrganizationId;
         if (record.ExternalId is not null) user.ExternalId = record.ExternalId;
         if (record.Disabled.HasValue) user.IsActive = !record.Disabled.Value;

@@ -240,6 +240,10 @@ public static class AuthagonalExtensions
 
         // Background services that depend on keyed TableClient or singleton stores
         services.AddHostedService<TokenCleanupService>();
+        // Pays the compensating DELETEs a failed provisioning transaction could not make (D-9). Resolves the
+        // provider's IOwedCompensationStore from a scope of its own and stops at once when there is none; with
+        // nothing owed it reads one partition every few minutes and calls nothing.
+        services.AddHostedService<OwedCompensationRetrier>();
         // Grant reconciliation scans the raw grant index tables directly (keyed TableClients), so it's
         // Azure-only; register it only when the Azure backend provided those clients. On other backends,
         // expiry cleanup is handled by TokenCleanupService via IGrantStore.RemoveExpiredAsync.
@@ -332,9 +336,15 @@ public static class AuthagonalExtensions
         // Multi-tenant hosts (e.g. Cloud) register their own scoped ITenantContext
         // before calling AddAuthagonal; TryAdd ensures it is not overwritten.
         // ---------------------------------------------------------------------------
+        //
+        // IssuerAliases (extra hosts this instance answers at, each as its own issuer) is read and checked
+        // here, once: an entry that is wrong stops the host from starting, naming the entry. DefaultTenantContext
+        // answers an alias host as that alias's issuer; the bearer scheme and the session cookie below follow.
+        // Absent or empty, the set is empty and nothing below consults it.
+        var issuerAliases = IssuerAliasSet.Read(configuration);
         services.TryAddSingleton<Authagonal.Core.Services.ITenantContext>(
             sp => new DefaultTenantContext(
-                sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHttpContextAccessor>()));
+                sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHttpContextAccessor>(), issuerAliases));
 
         // ---------------------------------------------------------------------------
         // Password policy
@@ -556,6 +566,14 @@ public static class AuthagonalExtensions
         // Organisation and membership administration (the admin API's /api/v1/organizations and any host
         // surface doing the same job). Scoped for the same reason; TryAdd so a host may substitute it.
         services.TryAddScoped<OrganizationOperations>();
+        // Reading, setting and clearing an organisation's sign-in rules, the same way.
+        services.TryAddScoped<OrganizationSignInRulesOperations>();
+        // Finding the rule that holds an email and judging a sign-in against it: every way in asks it, and the
+        // anonymous /api/auth/sign-in-methods lookup answers from it. Scoped for the stores; it reads the
+        // organisations through a per-process, per-tenant snapshot, a singleton the organisation operations
+        // drop on each write.
+        services.TryAddSingleton<SignInRuleSnapshots>();
+        services.TryAddScoped<SignInRuleService>();
         // Inviting someone by email and resending the invite, the same way: scoped, TryAdd so a host may
         // substitute it. The link the email carries is built by IInviteLinkBuilder, whose default is the
         // issuer's own /accept-invite page; a host serving the accept page elsewhere registers its own.
@@ -751,7 +769,15 @@ public static class AuthagonalExtensions
             // was never applied, so setting it cost the operator origin binding and bought them the
             // domain-scoped cookie they had asked for — strictly worse than leaving it unset.
             if (!string.IsNullOrEmpty(cookieDomain))
+            {
                 options.Cookie.Domain = cookieDomain;
+
+                // An alias host outside the cookie domain gets a cookie of its own, with no Domain: a browser
+                // refuses one whose Domain does not cover the host that set it, and the sign-in would never
+                // stick there. Inside the domain the cookie is as it always was.
+                if (issuerAliases.Count > 0)
+                    options.CookieManager = new CookieDomainScopedCookieManager(new ChunkingCookieManager());
+            }
 
             // __Host- binds the cookie to this exact origin: the browser refuses it unless it is
             // Secure, Path=/ and has no Domain attribute, which means a sibling subdomain — or anything
@@ -910,6 +936,32 @@ public static class AuthagonalExtensions
             };
         })
         .AddScheme<AuthenticationSchemeOptions, ScimBearerAuthenticationHandler>("ScimBearer", null);
+
+        // With IssuerAliases configured, the bearer scheme accepts the issuer of the host the request arrived
+        // at — ITenantContext.Issuer, as userinfo, introspection and revocation already do — rather than the
+        // one Issuer read above at startup: a token minted at an alias host carries the alias's iss and is
+        // accepted there, and a token minted at one host is refused at another, as another issuer's. Every
+        // other rule of the issuer check is the library's own, run against that one expected issuer. With no
+        // aliases nothing here is registered and the scheme is exactly as above.
+        if (issuerAliases.Count > 0)
+        {
+            services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+                .Configure<IHttpContextAccessor>((options, httpContextAccessor) =>
+                {
+                    options.TokenValidationParameters.IssuerValidator = (tokenIssuer, securityToken, parameters) =>
+                    {
+                        var expected = httpContextAccessor.HttpContext?.RequestServices
+                            .GetService<Authagonal.Core.Services.ITenantContext>()?.Issuer
+                            ?? parameters.ValidIssuer;
+
+                        var forThisHost = parameters.Clone();
+                        forThisHost.IssuerValidator = null;
+                        forThisHost.ValidIssuer = expected;
+                        forThisHost.ValidIssuers = null;
+                        return Validators.ValidateIssuer(tokenIssuer, securityToken, forThisHost);
+                    };
+                });
+        }
 
         // ---------------------------------------------------------------------------
         // Authorization

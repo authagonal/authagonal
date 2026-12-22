@@ -31,6 +31,12 @@ public sealed class OrganizationEntity : ITableEntity
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }
 
+    /// <summary>
+    /// <see cref="Organization.SignInRules"/> as JSON. Null when the organisation has no rule, and absent
+    /// on every row written before the property existed; both read back as no rule.
+    /// </summary>
+    public string? SignInRulesJson { get; set; }
+
     /// <summary>Full document: PK="org" (env-prefixed by the store), RK=Id.</summary>
     public static OrganizationEntity FromModel(Organization org) => new()
     {
@@ -50,6 +56,9 @@ public sealed class OrganizationEntity : ITableEntity
         RequireMembershipForTokens = org.RequireMembershipForTokens,
         CreatedAt = org.CreatedAt,
         UpdatedAt = org.UpdatedAt,
+        SignInRulesJson = org.SignInRules is null
+            ? null
+            : JsonSerializer.Serialize(org.SignInRules, AzureJsonContext.Default.OrganizationSignInRules),
     };
 
     public Organization ToModel() => new()
@@ -69,6 +78,9 @@ public sealed class OrganizationEntity : ITableEntity
         RequireMembershipForTokens = RequireMembershipForTokens,
         CreatedAt = CreatedAt,
         UpdatedAt = UpdatedAt,
+        SignInRules = string.IsNullOrEmpty(SignInRulesJson)
+            ? null
+            : JsonSerializer.Deserialize(SignInRulesJson, AzureJsonContext.Default.OrganizationSignInRules),
     };
 
     /// <summary>Slug index entity: PK="orgslug" (env-prefixed by the store), RK=Slug.</summary>

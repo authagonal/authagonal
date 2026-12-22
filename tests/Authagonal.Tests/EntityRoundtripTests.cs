@@ -51,6 +51,36 @@ public class EntityRoundtripTests
     }
 
     [Fact]
+    public void UserEntity_Roundtrip_PreservesPasswordChangeRequiredAndPhoneNumberConfirmed()
+    {
+        var user = new AuthUser
+        {
+            Id = "user-43",
+            Email = "flags@example.com",
+            NormalizedEmail = "FLAGS@EXAMPLE.COM",
+            PasswordChangeRequired = true,
+            PhoneNumberConfirmed = true,
+        };
+
+        var result = UserEntity.FromModel(user).ToModel(EnvPartitioner.Live);
+        Assert.True(result.PasswordChangeRequired);
+        Assert.True(result.PhoneNumberConfirmed);
+
+        // Each flag is its own column: neither stands in for the other.
+        var onlyChange = UserEntity.FromModel(new AuthUser
+        {
+            Id = "user-44", Email = "a@b.com", NormalizedEmail = "A@B.COM", PasswordChangeRequired = true,
+        }).ToModel(EnvPartitioner.Live);
+        Assert.True(onlyChange.PasswordChangeRequired);
+        Assert.False(onlyChange.PhoneNumberConfirmed);
+
+        var neither = UserEntity.FromModel(new AuthUser { Id = "user-45", Email = "a@b.com", NormalizedEmail = "A@B.COM" })
+            .ToModel(EnvPartitioner.Live);
+        Assert.False(neither.PasswordChangeRequired);
+        Assert.False(neither.PhoneNumberConfirmed);
+    }
+
+    [Fact]
     public void UserEntity_FromModel_SetsCorrectKeys()
     {
         var user = new AuthUser

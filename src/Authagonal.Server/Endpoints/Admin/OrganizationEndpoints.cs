@@ -1,3 +1,6 @@
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 
 namespace Authagonal.Server.Endpoints.Admin;
@@ -26,9 +29,13 @@ public static class OrganizationEndpoints
         group.MapPut("/{id}/members/{userId}", UpdateMember);
         group.MapDelete("/{id}/members/{userId}", RemoveMember);
 
+        group.MapGet("/{id}/events", ListEvents);
+
         group.MapPost("/{id}/domains", AddDomain);
         group.MapPost("/{id}/domains/{domain}/verify", VerifyDomain);
         group.MapDelete("/{id}/domains/{domain}", RemoveDomain);
+
+        group.MapOrganizationSignInRuleRoutes();
 
         group.MapPost("/backfill", Backfill);
 
@@ -107,6 +114,43 @@ public static class OrganizationEndpoints
             : OperationResultHttp.Error(result);
     }
 
+    /// <summary>
+    /// The organisation's recorded events, newest first (the reverse of the commit sequence the dispatcher
+    /// delivers in), paged as the members listing is. The route exists only while events are turned on,
+    /// which is whether <see cref="OrganizationEventOptions"/> is registered (D-9); a malformed cursor is
+    /// answered as the members listing answers it. A deleted organisation's events stay readable until
+    /// purged: an organisation that is not found answers 404 only when the request carries no cursor and
+    /// the first page has no items (an id that never had events).
+    /// </summary>
+    private static async Task<IResult> ListEvents(
+        string id, string? cursor, int? limit, IServiceProvider services, CancellationToken ct)
+    {
+        if (services.GetService<OrganizationEventOptions>() is null)
+            return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.NotFound(
+                "organization_events_not_enabled", "Organisation events are not turned on."));
+
+        var found = await services.GetRequiredService<IOrganizationStore>().GetAsync(id, ct) is not null;
+
+        OrganizationEventPage page;
+        try
+        {
+            page = await services.GetRequiredService<IOrganizationEventStore>().ListByOrganizationAsync(
+                id, string.IsNullOrEmpty(cursor) ? null : cursor, limit ?? OrganizationOperations.DefaultPageSize, ct);
+        }
+        catch (ArgumentException)
+        {
+            return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.Invalid(
+                "invalid_cursor", OrganizationOperations.InvalidCursorMessage));
+        }
+
+        if (!found && string.IsNullOrEmpty(cursor) && page.Items.Count == 0)
+            return OperationResultHttp.Error(OperationResult<ResultPage<OrganizationEvent>>.NotFound("organization_not_found"));
+
+        return TypedResults.Json(
+            new ResultPage<OrganizationEvent> { Items = [.. page.Items], NextCursor = page.NextCursor },
+            AuthagonalJsonContext.Default.ResultPageOrganizationEvent);
+    }
+
     private static async Task<IResult> AddMember(
         string id,
         AddMemberRequest request,
@@ -152,7 +196,7 @@ public static class OrganizationEndpoints
         HttpContext http,
         CancellationToken ct)
     {
-        var result = await operations.AddDomainAsync(id, request.Domain, AdminActor.Of(http), ct);
+        var result = await operations.AddDomainAsync(id, request.Domain, AdminActor.Of(http), ct, request.Verified ?? false);
         if (!result.Succeeded)
             return OperationResultHttp.Error(result);
 
@@ -258,6 +302,12 @@ public static class OrganizationEndpoints
         /// <summary>The email domain to claim, e.g. <c>acme.com</c>. Normalised (trimmed, lowercased,
         /// trailing dot dropped) before validation.</summary>
         public string? Domain { get; set; }
+
+        /// <summary>When true the claim is recorded as verified at once, with no DNS proof: for a host that
+        /// holds its own proof of the domain, or is carrying verified domains in from another system. A new
+        /// claim is stamped, and so is an existing unverified one. Admin scope only, like every route of this
+        /// group; a domain another organisation holds is still a 409 <c>domain_taken</c>.</summary>
+        public bool? Verified { get; set; }
     }
 
     /// <summary>Body of <c>POST /api/v1/organizations/backfill</c>; see <see cref="OrganizationOperations.BackfillAsync"/>.</summary>

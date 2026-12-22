@@ -102,7 +102,9 @@ Chaque filtre incrémental sur `Timestamp` retranche une petite marge de sécuri
 
 L'outil de sauvegarde inclut par défaut toutes les tables Authagonal (`BackupDefaults.Tables`) :
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` contient les suppressions de compensation qu'une transaction de [provisionnement](provisioning#compensating-deletes-and-owed-deletes) en échec doit encore à une application en aval. Elle ne fait pas partie des tables capturées par le journal des modifications (`BackupDefaults.ChangeLoggedTables`, plus bas).
 
 `AgentProfiles`, `UserRoles` et `UpstreamRefreshTokens` font délibérément partie de l'ensemble : sans elles, un déploiement restauré serait discrètement plus faible que celui qui a été sauvegardé (les clients agents perdent leur plafond et leurs contrôles de consentement, les rôles sont définis mais personne ne les détient, les jetons de rafraîchissement amont disparaissent).
 

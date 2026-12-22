@@ -87,6 +87,9 @@ public static class SsoEndpoints
         if (await ValidateOrganizationAsync(organizationId, organizations, ct) is { } orgError)
             return orgError;
 
+        if (NormalizeRegistrationDomains(request.RegistrationDomains, organizationId, out var registrationDomains) is { } registrationError)
+            return registrationError;
+
         var connectionId = Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
 
@@ -103,6 +106,7 @@ public static class SsoEndpoints
             AllowUnsolicitedResponses = request.AllowUnsolicitedResponses,
             OrganizationId = organizationId,
             AllowedDomains = request.AllowedDomains ?? [],
+            RegistrationDomains = registrationDomains,
             JitProvisioningEnabled = request.JitProvisioningEnabled,
             ChallengeMfaAfterLogin = request.ChallengeMfaAfterLogin ?? true,
             ProvisioningAttributeParams = request.ProvisioningAttributeParams ?? [],
@@ -138,8 +142,8 @@ public static class SsoEndpoints
             }
         }
 
-        await audit.LogAsync(AdminActor.Of(http), "saml_connection.created", "saml_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "saml_connection.created", "saml_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         return Results.Created($"/api/v1/saml/connections/{connectionId}", config);
     }
@@ -197,6 +201,11 @@ public static class SsoEndpoints
             if (await ValidateDomainsAsync(config.AllowedDomains, connectionId, config.OrganizationId, ssoDomainStore, samlStore, oidcStore, ct) is { } domainError)
                 return domainError;
         }
+        // Registration domains: replaced when supplied; either way, the resulting connection must not be an
+        // organisation's own and carry any (a move into an organisation is refused while it has some).
+        if (NormalizeRegistrationDomains(request.RegistrationDomains ?? config.RegistrationDomains, config.OrganizationId, out var registrationDomains) is { } registrationError)
+            return registrationError;
+        config.RegistrationDomains = registrationDomains;
         if (request.JitProvisioningEnabled.HasValue)
         {
             config.JitProvisioningEnabled = request.JitProvisioningEnabled.Value;
@@ -273,8 +282,8 @@ public static class SsoEndpoints
 
         // Repointing an existing connection — new metadata, or a new domain list — is the same takeover
         // lever as creating one, and cheaper for an attacker because the connection is already trusted.
-        await audit.LogAsync(AdminActor.Of(http), "saml_connection.updated", "saml_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "saml_connection.updated", "saml_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         return Results.Ok(config);
     }
@@ -296,8 +305,8 @@ public static class SsoEndpoints
 
         // Deleting a connection locks every user who signs in through it out of their tenant, so it is a
         // denial-of-service an operator must be able to attribute.
-        await audit.LogAsync(AdminActor.Of(http), "saml_connection.deleted", "saml_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "saml_connection.deleted", "saml_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         return Results.NoContent();
     }
@@ -369,6 +378,9 @@ public static class SsoEndpoints
         if (await ValidateOrganizationAsync(organizationId, organizations, ct) is { } orgError)
             return orgError;
 
+        if (NormalizeRegistrationDomains(request.RegistrationDomains, organizationId, out var registrationDomains) is { } registrationError)
+            return registrationError;
+
         var connectionId = Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
 
@@ -387,6 +399,7 @@ public static class SsoEndpoints
             RedirectUrl = request.RedirectUrl,
             OrganizationId = organizationId,
             AllowedDomains = request.AllowedDomains ?? [],
+            RegistrationDomains = registrationDomains,
             PassthroughParams = request.PassthroughParams ?? [],
             JitProvisioningEnabled = request.JitProvisioningEnabled,
             ChallengeMfaAfterLogin = request.ChallengeMfaAfterLogin ?? true,
@@ -414,8 +427,8 @@ public static class SsoEndpoints
             }
         }
 
-        await audit.LogAsync(AdminActor.Of(http), "oidc_connection.created", "oidc_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "oidc_connection.created", "oidc_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         // Return a copy with the secret stripped — never mutate the stored/returned config itself
         // (some stores hand back the cached instance, which would wipe the real secret).
@@ -450,8 +463,8 @@ public static class SsoEndpoints
         await ssoDomainStore.DeleteByConnectionAsync(connectionId, ct);
         await oidcStore.DeleteAsync(connectionId, ct);
 
-        await audit.LogAsync(AdminActor.Of(http), "oidc_connection.deleted", "oidc_connection", connectionId,
-            DomainDetail(config.ConnectionName, config.AllowedDomains), ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "oidc_connection.deleted", "oidc_connection", connectionId,
+            DomainDetail(config.ConnectionName, config.AllowedDomains), OrganizationId: config.OrganizationId), ct);
 
         return Results.NoContent();
     }
@@ -669,6 +682,30 @@ public static class SsoEndpoints
         return null;
     }
 
+    /// <summary>
+    /// Validates and normalises a tenant-level connection's registration domains (the email domains whose
+    /// owners may register through it): trimmed, lower-cased, de-duplicated, each a bare domain. An
+    /// organisation's own connection carries none, because a domain it registers a person on belongs to
+    /// the tenant, not to one organisation. Null reads as none.
+    /// </summary>
+    private static IResult? NormalizeRegistrationDomains(
+        IEnumerable<string>? raw, string? organizationId, out List<string> normalized)
+    {
+        normalized = [];
+        if (raw is null) return null;
+        foreach (var entry in raw)
+        {
+            var domain = (entry ?? "").Trim().ToLowerInvariant();
+            if (!IsValidDomain(domain))
+                return Results.BadRequest(new { error = "invalid_domain", error_description = $"Invalid registration domain: '{entry}'" });
+            if (!normalized.Contains(domain))
+                normalized.Add(domain);
+        }
+        if (organizationId is not null && normalized.Count > 0)
+            return Results.BadRequest(new { error = "invalid_request", error_description = "RegistrationDomains belong on a tenant-level connection: an organization's own connection cannot carry any." });
+        return null;
+    }
+
     private static bool IsValidDomain(string domain) =>
         domain.Length is > 0 and <= 253
         && domain.Contains('.')
@@ -704,6 +741,10 @@ public static class SsoEndpoints
         /// </summary>
         public string? OrganizationId { get; set; }
         public List<string>? AllowedDomains { get; set; }
+
+        /// <summary>Email domains whose owners may register through this connection (see
+        /// <see cref="SamlProviderConfig.RegistrationDomains"/>). Tenant-level connections only; omitted = none.</summary>
+        public List<string>? RegistrationDomains { get; set; }
 
         /// <summary>
         /// Opt this connection into JIT provisioning (auto-create unknown users on first login).
@@ -746,6 +787,8 @@ public static class SsoEndpoints
         /// </summary>
         public string? OrganizationId { get; set; }
         public List<string>? AllowedDomains { get; set; }
+        /// <summary>Replaces the registration domains (tenant-level connections only); null = leave unchanged.</summary>
+        public List<string>? RegistrationDomains { get; set; }
         public bool? JitProvisioningEnabled { get; set; }
         /// <summary>Still route users through the local MFA challenge after federated login (F42);
         /// null = leave unchanged. False = the tenant trusts the IdP's own MFA.</summary>
@@ -786,6 +829,9 @@ public static class SsoEndpoints
         /// </summary>
         public string? OrganizationId { get; set; }
         public List<string>? AllowedDomains { get; set; }
+        /// <summary>Email domains whose owners may register through this connection (see
+        /// <see cref="OidcProviderConfig.RegistrationDomains"/>). Tenant-level connections only; omitted = none.</summary>
+        public List<string>? RegistrationDomains { get; set; }
         public List<string>? PassthroughParams { get; set; }
         /// <summary>Opt this connection into JIT provisioning (auto-create unknown federated users on
         /// first login). Default false — an unknown assertion is rejected until explicitly enabled.</summary>

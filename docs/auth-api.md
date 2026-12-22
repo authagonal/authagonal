@@ -68,10 +68,23 @@ The client should redirect to an MFA setup page. The setup token authenticates t
 | `locked_out` | 423 | Too many failed attempts. `retryAfter` (seconds) is included. |
 | `account_disabled` | 403 | Account is deactivated (only surfaced after a correct password) |
 | `email_not_confirmed` | 403 | Email not yet verified (only surfaced after a correct password) |
+| `password_change_required` | 403 | The password was right, but the user must change it before they get a session (only surfaced after a correct password and any MFA step). The body carries `resetToken`, a single-use reset token. See below. |
 | `sso_required` | 409 | Domain requires SSO. `redirectUrl` points to the SSO login. |
+| `sign_in_method_not_allowed` | 403 | The user's organization does not allow a password sign-in for this email address. The answer also carries `allowedMethods` (see [Sign-in Rule Refusals](#sign-in-rule-refusals)). Checked before the password, so a wrong password gets it too. |
 | `captcha_failed` | 400 | Turnstile verification failed (only when Turnstile is configured; requests then need a `turnstileToken` field) |
 | `email_required` | 400 | Email field is empty |
 | `password_required` | 400 | Password field is empty |
+
+**Password change required (403):** A user flagged to change their password (a user migrated from a Duende source whose `ChangePassword` flag was set, see [Migration](migration)) is issued no session by a password sign-in. Once the password, and any MFA step the user has or must enrol, are passed, the answer is:
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` is minted the way a forgot-password email's token is: redeem it at `POST /api/auth/reset-password` as `token`. The default login UI sends the user to `/reset-password?p={resetToken}&reason=password_change_required`, where the reset page says why they are there. A successful reset sets the new password and clears the requirement; the next sign-in is an ordinary one. The same answer comes from `POST /api/auth/mfa/verify` (see below) and from the TOTP and WebAuthn setup confirms when they finish a password sign-in. SAML, OIDC and passkey sign-ins are not gated.
 
 ### Register
 
@@ -90,6 +103,8 @@ Content-Type: application/json
 Creates a new user account and sends a verification email. Returns `201 { "success": true, "userId": "..." }`. Optional fields: `locale` (BCP-47 tag persisted on the user) and `customAttributes` (a string map).
 
 Registration is deliberately **enumeration-neutral**: if the email is already registered, the response is the same neutral `201` (with a throwaway `userId`) and the real owner is emailed a sign-in/reset notice instead. Registration is also rate-limited per IP, `429 rate_limited` when exceeded (window and cap configurable via `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes`).
+
+An email under an organization's [sign-in rule](organizations#sign-in-rules), or in a connection's `registrationDomains`, is answered before anything is created: `409 sso_required` with a `redirectUrl` that carries the address as `loginHint` when exactly one external method is allowed (or the connection lists the domain), and the `403` of [Sign-in Rule Refusals](#sign-in-rule-refusals) when the rule leaves out password and allows no single connection. It depends on the address's domain alone, so it says nothing about whether the account exists.
 
 ### Confirm Email
 
@@ -149,6 +164,8 @@ Content-Type: application/json
 
 Always returns `200` (anti-enumeration). If the user exists, sends a reset email.
 
+If the address's organization [sign-in rule](organizations#sign-in-rules) leaves out password, the request is refused instead with the `403` of [Sign-in Rule Refusals](#sign-in-rule-refusals), and no email is sent. The refusal is the domain's, so it still says nothing about whether the account exists.
+
 ### Reset Password
 
 ```
@@ -166,6 +183,9 @@ Content-Type: application/json
 | `weak_password` | Doesn't meet strength requirements |
 | `invalid_token` | Token is malformed |
 | `token_expired` | Token has expired (default 60-minute validity, configurable via `Auth:PasswordResetExpiryMinutes`) |
+| `sign_in_method_not_allowed` | The stored user's organization does not allow a password (`403`, with `allowedMethods`). Asked when the token is redeemed, so a link sent before the rule existed is held too, and the token is not spent. |
+
+A successful reset also clears a `password_change_required` flag on the user.
 
 ### Session
 
@@ -258,6 +278,53 @@ If SSO is not required:
 }
 ```
 
+### Sign-in Methods
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+Anonymous like SSO Check, and read from the email's domain alone, so it never says whether an account exists. It answers which methods an organization's [sign-in rule](organizations#sign-in-rules) lets that address use, so the login app can show only those, with a notice that the organization limits how its people sign in:
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` is `password`, `passkey`, `oidc` or `saml`; `id` is `password`, `passkey` or the connection id, and `name` the connection's display name. Nothing else about the rule is returned: no tenant ids, no pins, no organization. An address under no rule, a malformed one and a missing one answer `{ "restricted": false, "methods": [] }`, and the login app shows every method as before. The lookup is advice for a login UI. Enforcement does not depend on it, because every way in asks the rule itself.
+
+### Sign-in Rule Refusals
+
+When an organization's [sign-in rule](organizations#sign-in-rules) refuses a sign-in, password login, passwordless completion, registration, forgot password and reset password answer `403`:
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | Meaning |
+|---|---|
+| `sign_in_method_not_allowed` | The method is not one the rule allows. `error_description` names the allowed ones. |
+| `sign_in_account_not_managed` | The connection is allowed, but its token is not from the pinned Entra tenant (`tid`) or the organization's hosted domain (`hd`), or carries no such claim. `error_description` names the account to use instead. |
+
+`allowedMethods` lists what the rule allows in the shape of the lookup above: connections first, then the passkey, then password. `error_description` is English, so a login UI should show its own translation of `error`.
+
+The OIDC callback and the SAML ACS refuse by redirect, as their other errors do: to the login app with `?error=` and `error_description=` carrying the same code and sentence, before any user is created.
+
+An existing session is checked against the rule again. At `/connect/authorize` a session whose method is no longer allowed is signed out and sent to sign in (`login_required` under `prompt=none`), and a refresh is refused with `invalid_grant` while the grant is kept, so putting the rule back restores it. A token minted by `POST /api/v1/token` is exempt. See [A session is checked again](organizations#a-session-is-checked-again).
+
 ### Password Policy
 
 ```
@@ -308,7 +375,7 @@ Content-Type: application/json
 }
 ```
 
-Verifies an MFA challenge. On success, sets the auth cookie and returns user info.
+Verifies an MFA challenge. On success, sets the auth cookie and returns user info. If the challenge came from a password sign-in by a user flagged to change their password, a correct code is answered with `403 password_change_required` and a `resetToken` instead (the challenge is consumed and no cookie is set; see [Login](#login)).
 
 **Methods:**
 
@@ -350,6 +417,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+When the confirm is the last step of a password sign-in by a user flagged to change their password (it was made with a setup token), the enrolment stands, the setup token is spent, and the answer is `403 password_change_required` with a `resetToken` (see [Login](#login)). The WebAuthn confirm below does the same.
 
 ### WebAuthn / Passkey Setup
 
@@ -394,6 +463,8 @@ POST /api/auth/mfa/passwordless/complete
 ```
 
 Discoverable-credential (resident passkey) login with no prior user context: `begin` issues an assertion challenge with an empty `allowCredentials` list, and `complete` resolves the user **from** the chosen passkey, verifies the assertion, and signs them in (the session carries the MFA marker, a passkey is phishing-resistant strong auth). Because no user was identified before the ceremony, WebAuthn §7.2 step 6 makes the authenticator's user handle mandatory here: an assertion without one is refused with `401 user_handle_required`, and one naming an account other than the credential's owner with `401 credential_not_found`. If the resolved user's email domain is SSO-routed, the login is refused with `409 sso_required` + `redirectUrl` so a local passkey can't sidestep a forced IdP.
+
+If the user's organization [sign-in rule](organizations#sign-in-rules) leaves out the passkey, `complete` is refused with the `403` of [Sign-in Rule Refusals](#sign-in-rule-refusals), after the `sso_required` check. A passkey sign-in counts as `passkey`.
 
 ## Device Authorization (RFC 8628)
 

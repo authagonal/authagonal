@@ -46,6 +46,63 @@ public class DuendeMappingsTests
         Assert.Equal("Hopper", user.LastName);
     }
 
+    [Theory]
+    [InlineData("Company")]
+    [InlineData("company")]
+    [InlineData("COMPANY")]
+    [InlineData("CoMpAnY")]
+    public void ApplyClaims_FoldsCompanyWhateverItsCase(string claimType)
+    {
+        var user = NewUser();
+        DuendeMappings.ApplyClaims(user, new Dictionary<string, string> { [claimType] = "Analytical Engines" }, overwrite: true);
+
+        Assert.Equal("Analytical Engines", user.CompanyName);
+        Assert.Empty(user.CustomAttributes);
+    }
+
+    [Theory]
+    [InlineData("Industry")]
+    [InlineData("industry")]
+    [InlineData("INDUSTRY")]
+    [InlineData("InDuStRy")]
+    public void ApplyClaims_IndustryComesAcrossAsOneCustomAttributeWhateverItsCase(string claimType)
+    {
+        var user = NewUser();
+        DuendeMappings.ApplyClaims(user, new Dictionary<string, string> { [claimType] = "Software" }, overwrite: true);
+
+        var attribute = Assert.Single(user.CustomAttributes);
+        Assert.Equal(claimType, attribute.Key);
+        Assert.Equal("Software", attribute.Value);
+    }
+
+    [Fact]
+    public void ApplyClaims_TwoSpellingsOfOneTypeAreOneCustomAttributeAndTheLaterWins()
+    {
+        var user = NewUser();
+        // A case-sensitive map can hold both; they are still the one claim, and the later entry is the one kept.
+        DuendeMappings.ApplyClaims(user, new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Industry"] = "Software",
+            ["INDUSTRY"] = "Mining",
+        }, overwrite: true);
+
+        var attribute = Assert.Single(user.CustomAttributes);
+        Assert.Equal("INDUSTRY", attribute.Key);
+        Assert.Equal("Mining", attribute.Value);
+    }
+
+    [Fact]
+    public void ApplyClaims_WithoutOverwriteAnIndustryAlreadyThereInAnyCaseStays()
+    {
+        var user = NewUser();
+        user.CustomAttributes["industry"] = "Existing";
+        DuendeMappings.ApplyClaims(user, new Dictionary<string, string> { ["Industry"] = "Incoming" }, overwrite: false);
+
+        var attribute = Assert.Single(user.CustomAttributes);
+        Assert.Equal("industry", attribute.Key);
+        Assert.Equal("Existing", attribute.Value);
+    }
+
     [Fact]
     public void ApplyClaims_ExcludesEmailClaims()
     {

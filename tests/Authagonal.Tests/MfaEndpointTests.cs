@@ -150,6 +150,155 @@ public class MfaEndpointTests : IAsyncDisposable
         Assert.Equal("test@example.com", verifyJson.GetProperty("email").GetString());
     }
 
+    // -----------------------------------------------------------------------
+    // A user flagged PasswordChangeRequired gets no session from a PASSWORD sign-in, MFA included: the
+    // answer after the code (or the enrolment) is password_change_required plus a reset token.
+    // -----------------------------------------------------------------------
+
+    private async Task<(AuthUser User, byte[] Secret)> SeedFlaggedMfaUserAsync()
+    {
+        await _factory.SeedTestDataAsync();
+        var user = await _factory.SeedTestUserAsync();
+        user.MfaEnabled = true;
+        user.PasswordChangeRequired = true;
+        await _factory.UserStore.UpdateAsync(user);
+        return (user, await EnrollTotpForUser(user.Id));
+    }
+
+    [Fact]
+    public async Task MfaVerify_FlaggedUser_PasswordSignInChallenge_AnswersPasswordChangeRequiredAfterTheCode()
+    {
+        var (user, secret) = await SeedFlaggedMfaUserAsync();
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        // The password sign-in challenges (the flag is not acted on before the code is proved).
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        login.EnsureSuccessStatusCode();
+        var loginJson = await login.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(loginJson.GetProperty("mfaRequired").GetBoolean());
+        var challengeId = loginJson.GetProperty("challengeId").GetString()!;
+        Assert.Equal(MfaChallenge.PasswordSignInMethod, (await _factory.MfaStore.GetChallengeAsync(challengeId))!.SignInMethod);
+
+        // A wrong code is still an ordinary wrong code: no token.
+        var wrong = await client.PostAsJsonAsync("/api/auth/mfa/verify", new { challengeId, method = "totp", code = "000000" });
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, wrong.StatusCode);
+        Assert.False((await wrong.Content.ReadFromJsonAsync<JsonElement>()).TryGetProperty("resetToken", out _));
+
+        var code = _factory.Services.GetRequiredService<TotpService>().GenerateCode(secret);
+        var verify = await client.PostAsJsonAsync("/api/auth/mfa/verify", new { challengeId, method = "totp", code });
+
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, verify.StatusCode);
+        var json = await verify.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("password_change_required", json.GetProperty("error").GetString());
+        var token = json.GetProperty("resetToken").GetString()!;
+        Assert.False(string.IsNullOrWhiteSpace(token));
+        Assert.False(json.TryGetProperty("userId", out _));
+        Assert.False(verify.Headers.Contains("Set-Cookie"), "no session cookie");
+        Assert.NotEqual(System.Net.HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+
+        // The code spent the challenge; the token redeems as a password-reset grant and clears the flag.
+        Assert.Null(await _factory.MfaStore.GetChallengeAsync(challengeId));
+        var reset = await client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "NewPass1234!" });
+        Assert.Equal(System.Net.HttpStatusCode.OK, reset.StatusCode);
+        Assert.False((await _factory.UserStore.GetAsync(user.Id))!.PasswordChangeRequired);
+    }
+
+    [Fact]
+    public async Task MfaEnrolConfirm_FlaggedUser_PasswordSignInChallenge_AnswersPasswordChangeRequired()
+    {
+        await _factory.SeedTestDataAsync();
+        var user = await _factory.SeedTestUserAsync();
+        user.PasswordChangeRequired = true;
+        await _factory.UserStore.UpdateAsync(user);
+        var testClient = await _factory.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId);
+        testClient!.MfaPolicy = MfaPolicy.Required;
+        await _factory.ClientStore.UpsertAsync(testClient);
+
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        // The password sign-in must enrol a first factor before any session.
+        var login = await client.PostAsJsonAsync(
+            $"/api/auth/login?returnUrl=/connect/authorize?client_id={AuthagonalTestFactory.TestClientId}",
+            new { email = "test@example.com", password = "Test1234!" });
+        login.EnsureSuccessStatusCode();
+        var setupChallengeId = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("setupToken").GetString()!;
+        Assert.Equal(MfaChallenge.PasswordSignInMethod, (await _factory.MfaStore.GetChallengeAsync(setupChallengeId))!.SignInMethod);
+
+        // Enrol TOTP on that enrolment token.
+        var setupReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/mfa/totp/setup");
+        setupReq.Headers.Add("X-MFA-Setup-Token", setupChallengeId);
+        var setup = await client.SendAsync(setupReq);
+        setup.EnsureSuccessStatusCode();
+        var setupToken = (await setup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("setupToken").GetString()!;
+        var cred = await _factory.MfaStore.GetCredentialAsync(user.Id, setupToken);
+        var code = _factory.Services.GetRequiredService<TotpService>().GenerateCode(Convert.FromBase64String(cred!.SecretProtected!));
+
+        var confirmReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/mfa/totp/confirm")
+        {
+            Content = JsonContent.Create(new { setupToken, code }),
+        };
+        confirmReq.Headers.Add("X-MFA-Setup-Token", setupChallengeId);
+        var confirm = await client.SendAsync(confirmReq);
+
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, confirm.StatusCode);
+        var json = await confirm.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("password_change_required", json.GetProperty("error").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(json.GetProperty("resetToken").GetString()));
+        // Nothing but the deletion of the spent setup cookie may be set: no session cookie.
+        if (confirm.Headers.TryGetValues("Set-Cookie", out var setCookies))
+            Assert.All(setCookies, c => Assert.Contains("expires=Thu, 01 Jan 1970", c));
+        Assert.NotEqual(System.Net.HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+
+        // The enrolment stands, and its token is spent.
+        Assert.True((await _factory.UserStore.GetAsync(user.Id))!.MfaEnabled);
+        Assert.Null(await _factory.MfaStore.GetChallengeAsync(setupChallengeId));
+    }
+
+    [Fact]
+    public async Task MfaVerify_FlaggedUser_NonPasswordChallenge_IssuesTheSession()
+    {
+        var (user, secret) = await SeedFlaggedMfaUserAsync();
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var (recoveryCodes, recoveryCreds) = _factory.Services.GetRequiredService<RecoveryCodeService>().Generate(user.Id);
+        foreach (var rc in recoveryCreds)
+            await _factory.MfaStore.CreateCredentialAsync(rc);
+
+        // A challenge that did not come from a password sign-in: one stored before the sign-in was recorded
+        // (null), and one a federated sign-in made ("saml").
+        async Task<string> StoreChallengeAsync(string? signInMethod)
+        {
+            var challengeId = Guid.NewGuid().ToString("N");
+            await _factory.MfaStore.StoreChallengeAsync(new MfaChallenge
+            {
+                ChallengeId = challengeId,
+                UserId = user.Id,
+                Purpose = MfaChallengePurpose.Verify,
+                SignInMethod = signInMethod,
+                CreatedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            });
+            return challengeId;
+        }
+
+        var legacy = await StoreChallengeAsync(null);
+        var code = _factory.Services.GetRequiredService<TotpService>().GenerateCode(secret);
+        var first = await client.PostAsJsonAsync("/api/auth/mfa/verify", new { challengeId = legacy, method = "totp", code });
+        await AssertSessionIssuedAsync(first, user.Id);
+
+        var federated = await StoreChallengeAsync("saml");
+        var second = await client.PostAsJsonAsync("/api/auth/mfa/verify", new { challengeId = federated, method = "recovery", code = recoveryCodes[0] });
+        await AssertSessionIssuedAsync(second, user.Id);
+    }
+
+    private static async Task AssertSessionIssuedAsync(HttpResponseMessage verify, string userId)
+    {
+        Assert.Equal(System.Net.HttpStatusCode.OK, verify.StatusCode);
+        var json = await verify.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(userId, json.GetProperty("userId").GetString());
+        Assert.False(json.TryGetProperty("resetToken", out _));
+        Assert.True(verify.Headers.Contains("Set-Cookie"), "a session is issued");
+    }
+
     [Fact]
     public async Task MfaVerify_WrongTotp_Returns401()
     {

@@ -38,6 +38,9 @@ public sealed class SamlProviderEntity : ITableEntity
     /// </summary>
     public string? OrganizationId { get; set; }
     public required string AllowedDomainsJson { get; set; }
+    /// <summary><see cref="SamlProviderConfig.RegistrationDomains"/> as JSON. Null when there are none, and absent on every
+    /// row written before the property existed; both read back as an empty list.</summary>
+    public string? RegistrationDomainsJson { get; set; }
     public string? IconUrl { get; set; }
     /// <summary>
     /// Mirrors <see cref="SamlProviderConfig.DisableJitProvisioning"/>. Nullable
@@ -68,6 +71,9 @@ public sealed class SamlProviderEntity : ITableEntity
         AllowUnsolicitedResponses = config.AllowUnsolicitedResponses,
         OrganizationId = config.OrganizationId,
         AllowedDomainsJson = JsonSerializer.Serialize(config.AllowedDomains, AzureJsonContext.Default.ListString),
+        RegistrationDomainsJson = config.RegistrationDomains.Count > 0
+            ? JsonSerializer.Serialize(config.RegistrationDomains, AzureJsonContext.Default.ListString)
+            : null,
         IconUrl = config.IconUrl,
         DisableJitProvisioning = config.DisableJitProvisioning,
         SkipMfaAfterFederatedLogin = config.SkipMfaAfterFederatedLogin,
@@ -99,6 +105,9 @@ public sealed class SamlProviderEntity : ITableEntity
         AllowUnsolicitedResponses = AllowUnsolicitedResponses,
         OrganizationId = OrganizationId,
         AllowedDomains = JsonSerializer.Deserialize(AllowedDomainsJson, AzureJsonContext.Default.ListString) ?? [],
+        RegistrationDomains = string.IsNullOrEmpty(RegistrationDomainsJson)
+            ? []
+            : JsonSerializer.Deserialize(RegistrationDomainsJson, AzureJsonContext.Default.ListString) ?? [],
         IconUrl = IconUrl,
         DisableJitProvisioning = DisableJitProvisioning ?? false,
         SkipMfaAfterFederatedLogin = SkipMfaAfterFederatedLogin ?? false,

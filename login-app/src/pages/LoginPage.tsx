@@ -1,25 +1,27 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams, Link, useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
-import { login, logout, ssoCheck, getProviders, getSession, getApps, passkeyLoginBegin, passkeyLoginComplete, ApiRequestError } from '../api';
+import { login, logout, ssoCheck, getSignInMethods, getProviders, getSession, getApps, passkeyLoginBegin, passkeyLoginComplete, ApiRequestError } from '../api';
 import { toRequestOptions, serializeAssertion } from '../webauthn';
 import { Turnstile } from '../components/Turnstile';
 import { useBranding } from '../branding';
 import { rememberMfaSetupToken } from '@/lib/mfaSetupToken';
-import type { ExternalProvider } from '../types';
+import type { ExternalProvider, SignInMethodOption, SignInMethodsResponse } from '../types';
+import { signInRefusalMessage, isSignInRefusal } from '@/lib/signInRefusal';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
-import { LogIn } from 'lucide-react';
+import { KeyRound, LogIn } from 'lucide-react';
 import { CardTitle, CardFooter } from '@/components/ui/card';
 import { resolveRedirect, isSameOriginPath } from '@/lib/returnUrl';
+import { passwordChangeResetPath } from '@/lib/passwordChange';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
 export default function LoginPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const branding = useBranding();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -50,7 +52,11 @@ export default function LoginPage() {
   // password at ...". Error codes are a closed set, so they are safe to show and are what the user
   // can actually act on.
   const oidcErrorCode = searchParams.get('error') || '';
-  const oidcError = oidcErrorCode ? t(`oidcError.${oidcErrorCode}`, { defaultValue: t('oidcErrorGeneric') }) : '';
+  // The two sign-in-rule refusals have a sentence of their own (translated from the code, as the API's
+  // refusals are); any other code keeps the generic one.
+  const oidcError = !oidcErrorCode ? ''
+    : isSignInRefusal(oidcErrorCode) ? (signInRefusalMessage(t, i18n.language, oidcErrorCode) ?? '')
+    : t(`oidcError.${oidcErrorCode}`, { defaultValue: t('oidcErrorGeneric') });
   const messageParam = searchParams.get('message') || '';
 
   const [email, setEmail] = useState(loginHint);
@@ -66,6 +72,9 @@ export default function LoginPage() {
   const [ssoInfo, setSsoInfo] = useState<{ redirectUrl: string } | null>(null);
   const [ssoChecked, setSsoChecked] = useState(false);
   const [ssoChecking, setSsoChecking] = useState(false);
+  // The sign-in-methods lookup's answer for the checked email; null until checked, and when the lookup
+  // failed (the server enforces any rule at every way in, so a failed lookup shows today's page).
+  const [signInMethods, setSignInMethods] = useState<SignInMethodsResponse | null>(null);
   const [providers, setProviders] = useState<ExternalProvider[]>([]);
   const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | undefined>(undefined);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
@@ -76,6 +85,12 @@ export default function LoginPage() {
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCheckedEmailRef = useRef('');
+  // Which lookup the page is waiting on: a lookup whose answer arrives after the email moved on is dropped.
+  const lookupSeqRef = useRef(0);
+  // The conditional-mediation passkey prompt that starts on mount, so a rule that leaves passkeys out can stop it.
+  // True while the "Sign in with a passkey" button's own request is out, which takes the place of the autofill's.
+  const [passkeyButtonBusy, setPasskeyButtonBusy] = useState(false);
+  const conditionalPasskeyRef = useRef<AbortController | null>(null);
 
   const performSsoCheck = useCallback(async (emailToCheck: string) => {
     if (!emailToCheck.includes('@') || emailToCheck === lastCheckedEmailRef.current) {
@@ -83,24 +98,25 @@ export default function LoginPage() {
     }
 
     lastCheckedEmailRef.current = emailToCheck;
+    const seq = ++lookupSeqRef.current;
     setSsoChecking(true);
-    setError('');
+    // A refusal that arrived on the URL (?error=) is not cleared here: only the person's own edit or submit does.
 
-    try {
-      const result = await ssoCheck(emailToCheck);
-      if (result.ssoRequired && result.redirectUrl) {
-        setSsoInfo({ redirectUrl: result.redirectUrl });
-      } else {
-        setSsoInfo(null);
-      }
-      setSsoChecked(true);
-    } catch {
-      // If SSO check fails, allow normal login
-      setSsoInfo(null);
-      setSsoChecked(true);
-    } finally {
-      setSsoChecking(false);
-    }
+    // The two lookups answer from the address's domain alone and are independent, so they run together.
+    // If either fails, that part of the page shows what it shows without it: the server enforces SSO and
+    // any sign-in rule at every way in regardless.
+    const [sso, methods] = await Promise.allSettled([ssoCheck(emailToCheck), getSignInMethods(emailToCheck)]);
+    // The address was edited, or another lookup started, while this one was out: its answer is for an email
+    // the page no longer shows, and must not narrow the one it does.
+    if (seq !== lookupSeqRef.current) return;
+    const ssoRedirect = sso.status === 'fulfilled' && sso.value.ssoRequired && sso.value.redirectUrl
+      ? sso.value.redirectUrl
+      : null;
+    setSsoInfo(ssoRedirect ? { redirectUrl: ssoRedirect } : null);
+    // A domain that requires SSO sends the person to its connection, which beats a rule's method list (D-7).
+    setSignInMethods(!ssoRedirect && methods.status === 'fulfilled' && methods.value.restricted ? methods.value : null);
+    setSsoChecked(true);
+    setSsoChecking(false);
   }, []);
 
   // Check for existing session (e.g. after OIDC callback with no returnUrl)
@@ -153,8 +169,14 @@ export default function LoginPage() {
     setEmail(value);
     // Reset SSO state when email changes
     if (value !== lastCheckedEmailRef.current) {
+      // Drops any lookup still out and forgets which address was checked, so coming back to it checks again.
+      lookupSeqRef.current++;
+      lastCheckedEmailRef.current = '';
+      setError('');
+      setSsoChecking(false);
       setSsoChecked(false);
       setSsoInfo(null);
+      setSignInMethods(null);
     }
   }
 
@@ -162,6 +184,22 @@ export default function LoginPage() {
     const url = new URL(`${API_URL}${provider.loginUrl}`, window.location.origin);
     if (returnUrl && isSameOriginPath(returnUrl)) {
       url.searchParams.set('returnUrl', returnUrl);
+    }
+    window.location.href = url.toString();
+  }
+
+  // The sign-in route of a connection the rule allows: the one the lookup names, or the provider list's own
+  // route for it (the same connection) when that is there. The address goes along as the loginHint, as
+  // the SSO redirect does.
+  function handleMethodLogin(method: SignInMethodOption) {
+    const route = providers.find((p) => p.connectionId === method.id)?.loginUrl
+      ?? `/${method.type === 'saml' ? 'saml' : 'oidc'}/${encodeURIComponent(method.id)}/login`;
+    const url = new URL(`${API_URL}${route}`, window.location.origin);
+    if (returnUrl && isSameOriginPath(returnUrl)) {
+      url.searchParams.set('returnUrl', returnUrl);
+    }
+    if (email) {
+      url.searchParams.set('loginHint', email);
     }
     window.location.href = url.toString();
   }
@@ -179,31 +217,37 @@ export default function LoginPage() {
     }
   }
 
-  // Passkey autofill (conditional mediation): if the browser supports it and a passkey exists for this
-  // site, it's offered in the email field's autofill dropdown. Selecting it logs in passwordless. Fully
-  // best-effort — no passkey / user ignores it / aborted / SSO-routed all fall back silently to password.
-  useEffect(() => {
-    const ac = new AbortController();
-    (async () => {
-      try {
-        const pkc = (window as unknown as { PublicKeyCredential?: { isConditionalMediationAvailable?: () => Promise<boolean> } }).PublicKeyCredential;
-        if (!pkc?.isConditionalMediationAvailable || !(await pkc.isConditionalMediationAvailable())) return;
+  // Shows an API answer's sign-in-rule refusal (403 `sign_in_method_not_allowed`) in the page's language,
+  // and narrows the page to the methods the refusal lists, so the person is not left at a form that
+  // cannot succeed. Returns whether `err` was one.
+  function showRefusal(err: ApiRequestError): boolean {
+    const message = signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods);
+    if (message === null) return false;
+    setError(message);
+    if (err.allowedMethods?.length) setSignInMethods({ restricted: true, methods: err.allowedMethods });
+    return true;
+  }
 
-        const { challengeId, options } = await passkeyLoginBegin();
-        const getOptions: CredentialRequestOptions = { publicKey: toRequestOptions(options), signal: ac.signal };
-        (getOptions as { mediation?: string }).mediation = 'conditional';
-        const credential = await navigator.credentials.get(getOptions) as PublicKeyCredential | null;
-        if (!credential || ac.signal.aborted) return;
-
-        await passkeyLoginComplete(challengeId, serializeAssertion(credential));
-        window.location.href = await resolveRedirect(returnUrl, continueDestination);
-      } catch {
-        // No passkey, user ignored the autofill, aborted, or SSO-routed — normal password login continues.
-      }
-    })();
-    return () => ac.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [returnUrl]);
+  // The "Sign in with a passkey" button of a rule that allows passkeys: the same begin and complete the
+  // autofill uses, asked for outright instead of through the email field's dropdown.
+  async function handlePasskeyButton() {
+    setError('');
+    setLoading(true);
+    setPasskeyButtonBusy(true);
+    conditionalPasskeyRef.current?.abort();
+    try {
+      const { challengeId, options } = await passkeyLoginBegin();
+      const credential = await navigator.credentials.get({ publicKey: toRequestOptions(options) }) as PublicKeyCredential | null;
+      if (!credential) return;
+      await passkeyLoginComplete(challengeId, serializeAssertion(credential));
+      window.location.href = await resolveRedirect(returnUrl, continueDestination);
+    } catch (err) {
+      if (!(err instanceof ApiRequestError && showRefusal(err))) setError(t('errorPasskeyFailed'));
+    } finally {
+      setLoading(false);
+      setPasskeyButtonBusy(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -257,6 +301,13 @@ export default function LoginPage() {
       // their own pages, e.g. invite landings). Else the continue destination.
       window.location.href = await resolveRedirect(returnUrl, continueDestination);
     } catch (err) {
+      // A user flagged to change their password gets no session: the answer carries a reset token, and
+      // the reset page says why they are there.
+      const resetPath = passwordChangeResetPath(err);
+      if (resetPath) {
+        navigate(resetPath);
+        return;
+      }
       if (err instanceof ApiRequestError) {
         switch (err.error) {
           case 'invalid_credentials':
@@ -291,6 +342,10 @@ export default function LoginPage() {
           case 'captcha_failed':
             setError(t('captchaFailed'));
             break;
+          case 'sign_in_method_not_allowed':
+          case 'sign_in_account_not_managed':
+            showRefusal(err);
+            break;
           default:
             setError(err.message || t('errorUnexpected'));
         }
@@ -311,7 +366,49 @@ export default function LoginPage() {
     ? `/forgot-password?returnUrl=${encodeURIComponent(returnUrl)}`
     : '/forgot-password';
 
-  const showPasswordField = ssoChecked && !ssoInfo;
+  // A rule holds the checked address: only the methods it allows are offered (the lookup lists them, connections
+  // first, then the passkey, then password). With no rule, or no answer, everything is offered as before.
+  const restricted = ssoChecked && !ssoInfo && !!signInMethods?.restricted;
+  const allowedMethods = restricted ? signInMethods!.methods : [];
+  const passwordAllowed = !restricted || allowedMethods.some((m) => m.type === 'password');
+  const passkeyAllowed = restricted && allowedMethods.some((m) => m.type === 'passkey');
+  const allowedConnections = allowedMethods.filter((m) => m.type === 'oidc' || m.type === 'saml');
+  const showPasswordField = ssoChecked && !ssoInfo && passwordAllowed;
+
+  // A rule that leaves passkeys out also ends the autofill prompt, which would only be refused at completion.
+  const autofillAllowed = !(restricted && !passkeyAllowed);
+
+  // Passkey autofill (conditional mediation): if the browser supports it and a passkey exists for this
+  // site, it's offered in the email field's autofill dropdown. Selecting it logs in passwordless. Fully
+  // best-effort — no passkey / user ignores it / aborted / SSO-routed all fall back silently to password.
+  // It runs whenever passkeys are allowed (no rule, or a rule that lists them) and no other passkey request is
+  // out, so it starts again after a lookup that allows them and after the button's request ends.
+  useEffect(() => {
+    if (!autofillAllowed || passkeyButtonBusy) return;
+    const ac = new AbortController();
+    conditionalPasskeyRef.current = ac;
+    (async () => {
+      try {
+        const pkc = (window as unknown as { PublicKeyCredential?: { isConditionalMediationAvailable?: () => Promise<boolean> } }).PublicKeyCredential;
+        if (!pkc?.isConditionalMediationAvailable || !(await pkc.isConditionalMediationAvailable())) return;
+
+        const { challengeId, options } = await passkeyLoginBegin();
+        const getOptions: CredentialRequestOptions = { publicKey: toRequestOptions(options), signal: ac.signal };
+        (getOptions as { mediation?: string }).mediation = 'conditional';
+        const credential = await navigator.credentials.get(getOptions) as PublicKeyCredential | null;
+        if (!credential || ac.signal.aborted) return;
+
+        await passkeyLoginComplete(challengeId, serializeAssertion(credential));
+        window.location.href = await resolveRedirect(returnUrl, continueDestination);
+      } catch (err) {
+        // A rule refusal of the passkey (403) is shown, as the explicit button shows it. Anything else —
+        // no passkey, user ignored the autofill, aborted, or SSO-routed — leaves normal password login.
+        if (err instanceof ApiRequestError && !ac.signal.aborted) showRefusal(err);
+      }
+    })();
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [returnUrl, autofillAllowed, passkeyButtonBusy]);
 
   if (mfaPrompt) {
     const skipMfa = async () => {
@@ -374,7 +471,7 @@ export default function LoginPage() {
     <div>
       <CardTitle>{t('signIn')}</CardTitle>
 
-      {providers.length > 0 && !showPasswordField && (
+      {providers.length > 0 && !showPasswordField && !restricted && (
         <div className="mb-2">
           {providers.map((p) => (
             <Button
@@ -394,7 +491,7 @@ export default function LoginPage() {
         </div>
       )}
 
-      {providers.length > 0 && showPasswordField && (
+      {providers.length > 0 && showPasswordField && !restricted && (
         <div className="flex items-center gap-3 mb-4 text-gray-600 dark:text-gray-300 text-[13px]">
           <div className="flex-1 h-px bg-gray-200 dark:bg-gray-800" />
           <button
@@ -406,6 +503,10 @@ export default function LoginPage() {
           </button>
           <div className="flex-1 h-px bg-gray-200 dark:bg-gray-800" />
         </div>
+      )}
+
+      {restricted && (
+        <Alert variant="info" data-auth="sign-in-methods-notice">{t('signInMethodsLimited')}</Alert>
       )}
 
       {successMessage && <Alert variant="success">{successMessage}</Alert>}
@@ -454,6 +555,35 @@ export default function LoginPage() {
             <Button variant="secondary" type="button" onClick={handleSsoRedirect}>
               {t('continueWithSso')}
             </Button>
+          </div>
+        )}
+
+        {restricted && (allowedConnections.length > 0 || passkeyAllowed) && (
+          <div className="mb-4" data-auth="allowed-methods">
+            {allowedConnections.map((m) => {
+              const icon = providers.find((p) => p.connectionId === m.id)?.iconUrl;
+              return (
+                <Button
+                  key={m.id}
+                  type="button"
+                  variant="secondary"
+                  className="mb-2"
+                  onClick={() => handleMethodLogin(m)}
+                >
+                  {icon
+                    ? <img src={icon} alt="" width={20} height={20} className="shrink-0 rounded-sm" />
+                    : <LogIn className="h-5 w-5 shrink-0" />}
+                  {t('continueWith', { provider: m.name })}
+                </Button>
+              );
+            })}
+            {passkeyAllowed && (
+              <Button type="button" variant="secondary" className="mb-2" onClick={handlePasskeyButton} disabled={loading}>
+                <KeyRound className="h-5 w-5 shrink-0" />
+                {t('signInWithPasskey')}
+              </Button>
+            )}
+            {passwordAllowed && <Separator label={t('or')} />}
           </div>
         )}
 

@@ -69,10 +69,23 @@ Der Client sollte auf eine Seite zur MFA-Einrichtung weiterleiten. Das Setup-Tok
 | `locked_out` | 423 | Zu viele fehlgeschlagene Versuche. `retryAfter` (Sekunden) ist enthalten. |
 | `account_disabled` | 403 | Das Konto ist deaktiviert (wird nur nach einem korrekten Passwort gemeldet) |
 | `email_not_confirmed` | 403 | Die E-Mail-Adresse ist noch nicht verifiziert (wird nur nach einem korrekten Passwort gemeldet) |
+| `password_change_required` | 403 | Das Passwort war richtig, doch der Benutzer muss es ändern, bevor er eine Sitzung erhält (wird nur nach einem korrekten Passwort und einem eventuellen MFA-Schritt gemeldet). Der Body enthält `resetToken`, ein einmal verwendbares Token zum Zurücksetzen. Siehe unten. |
 | `sso_required` | 409 | Die Domain erfordert SSO. `redirectUrl` verweist auf die SSO-Anmeldung. |
+| `sign_in_method_not_allowed` | 403 | Die Organisation des Benutzers erlaubt für diese E-Mail-Adresse keine Passwort-Anmeldung. Die Antwort enthält zusätzlich `allowedMethods` (siehe [Ablehnungen durch Anmelderegeln](#sign-in-rule-refusals)). Wird vor dem Passwort geprüft, daher erhält es auch ein falsches Passwort. |
 | `captcha_failed` | 400 | Die Turnstile-Verifizierung ist fehlgeschlagen (nur wenn Turnstile konfiguriert ist; Anfragen benötigen dann ein Feld `turnstileToken`) |
 | `email_required` | 400 | Das E-Mail-Feld ist leer |
 | `password_required` | 400 | Das Passwortfeld ist leer |
+
+**Passwortänderung erforderlich (403):** Ein Benutzer, der zur Änderung seines Passworts markiert ist (ein Benutzer, der aus einer Duende-Quelle migriert wurde und bei dem das Flag `ChangePassword` gesetzt war, siehe [Migration](migration)), erhält bei einer Passwortanmeldung keine Sitzung. Sobald das Passwort und ein eventueller MFA-Schritt, den der Benutzer hat oder einrichten muss, durchlaufen sind, lautet die Antwort:
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` wird auf dieselbe Weise ausgestellt wie das Token in der E-Mail zum Zurücksetzen eines vergessenen Passworts: Lösen Sie es als `token` bei `POST /api/auth/reset-password` ein. Die Standard-Login-UI leitet den Benutzer auf `/reset-password?p={resetToken}&reason=password_change_required` weiter, wo die Seite zum Zurücksetzen erklärt, warum er dort ist. Ein erfolgreiches Zurücksetzen setzt das neue Passwort und hebt die Anforderung auf; die nächste Anmeldung verläuft ganz normal. Dieselbe Antwort kommt von `POST /api/auth/mfa/verify` (siehe unten) sowie von den Bestätigungen der TOTP- und WebAuthn-Einrichtung, wenn sie eine Passwortanmeldung abschließen. SAML-, OIDC- und Passkey-Anmeldungen werden nicht gesperrt.
 
 ### Registrieren {#register}
 
@@ -91,6 +104,8 @@ Content-Type: application/json
 Legt ein neues Benutzerkonto an und sendet eine Verifizierungs-E-Mail. Liefert `201 { "success": true, "userId": "..." }`. Optionale Felder: `locale` (BCP-47-Tag, das am Benutzer gespeichert wird) und `customAttributes` (eine String-Map).
 
 Die Registrierung ist bewusst **neutral gegenüber Aufzählung**: Ist die E-Mail-Adresse bereits registriert, ist die Antwort dasselbe neutrale `201` (mit einer Wegwerf-`userId`), und der tatsächliche Inhaber erhält stattdessen per E-Mail einen Hinweis zur Anmeldung bzw. zum Zurücksetzen. Die Registrierung ist außerdem pro IP ratenbegrenzt, bei Überschreitung kommt `429 rate_limited` (Zeitfenster und Obergrenze konfigurierbar über `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes`).
+
+Eine E-Mail-Adresse unter der [Anmelderegel](organizations#sign-in-rules) einer Organisation oder in den `registrationDomains` einer Verbindung wird beantwortet, bevor etwas angelegt wird: `409 sso_required` mit einer `redirectUrl`, die die Adresse als `loginHint` trägt, wenn genau eine externe Methode erlaubt ist (oder die Verbindung die Domain führt), und das `403` aus [Ablehnungen durch Anmelderegeln](#sign-in-rule-refusals), wenn die Regel das Passwort ausschließt und keine einzelne Verbindung erlaubt. Es hängt allein von der Domain der Adresse ab und verrät daher nichts darüber, ob das Konto existiert.
 
 ### E-Mail-Adresse bestätigen {#confirm-email}
 
@@ -150,6 +165,8 @@ Content-Type: application/json
 
 Liefert immer `200` (Schutz vor Aufzählung). Existiert der Benutzer, wird eine E-Mail zum Zurücksetzen gesendet.
 
+Schließt die [Anmelderegel](organizations#sign-in-rules) der Organisation der Adresse das Passwort aus, wird die Anfrage stattdessen mit dem `403` aus [Ablehnungen durch Anmelderegeln](#sign-in-rule-refusals) abgelehnt, und es wird keine E-Mail gesendet. Die Ablehnung gilt der Domain und verrät daher weiterhin nichts darüber, ob das Konto existiert.
+
 ### Passwort zurücksetzen {#reset-password}
 
 ```
@@ -167,6 +184,9 @@ Content-Type: application/json
 | `weak_password` | Erfüllt die Anforderungen an die Passwortstärke nicht |
 | `invalid_token` | Das Token ist fehlerhaft |
 | `token_expired` | Das Token ist abgelaufen (standardmäßig 60 Minuten gültig, konfigurierbar über `Auth:PasswordResetExpiryMinutes`) |
+| `sign_in_method_not_allowed` | Die Organisation des gespeicherten Benutzers erlaubt kein Passwort (`403`, mit `allowedMethods`). Wird bei der Einlösung des Tokens geprüft, daher gilt es auch für einen Link, der vor der Regel verschickt wurde, und das Token wird nicht verbraucht. |
+
+Ein erfolgreiches Zurücksetzen hebt auch ein Flag `password_change_required` am Benutzer auf.
 
 ### Sitzung {#session}
 
@@ -259,6 +279,53 @@ Wenn SSO nicht erforderlich ist:
 }
 ```
 
+### Anmeldemethoden {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+Anonym wie die SSO-Prüfung und allein aus der Domain der E-Mail-Adresse gelesen; sie sagt also nie, ob ein Konto existiert. Sie beantwortet, welche Methoden die [Anmelderegel](organizations#sign-in-rules) einer Organisation dieser Adresse erlaubt, damit die Login-App nur diese anzeigen kann, mit einem Hinweis, dass die Organisation die Anmeldung ihrer Mitglieder einschränkt:
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` ist `password`, `passkey`, `oidc` oder `saml`; `id` ist `password`, `passkey` oder die Verbindungs-ID, und `name` der Anzeigename der Verbindung. Sonst wird nichts über die Regel zurückgegeben: keine Mandanten-IDs, keine Pins, keine Organisation. Eine Adresse ohne Regel, eine fehlerhafte und eine fehlende beantworten `{ "restricted": false, "methods": [] }`, und die Login-App zeigt wie zuvor jede Methode. Die Abfrage ist ein Hinweis für eine Login-Oberfläche. Die Durchsetzung hängt nicht von ihr ab, weil jeder Zugang die Regel selbst fragt.
+
+### Ablehnungen durch Anmelderegeln {#sign-in-rule-refusals}
+
+Wenn die [Anmelderegel](organizations#sign-in-rules) einer Organisation eine Anmeldung ablehnt, antworten Passwort-Login, Abschluss der passwortlosen Anmeldung, Registrierung, Passwort vergessen und Passwort zurücksetzen mit `403`:
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | Bedeutung |
+|---|---|
+| `sign_in_method_not_allowed` | Die Methode gehört nicht zu den von der Regel erlaubten. `error_description` nennt die erlaubten. |
+| `sign_in_account_not_managed` | Die Verbindung ist erlaubt, aber ihr Token stammt nicht aus dem gepinnten Entra-Mandanten (`tid`) oder der gehosteten Domain der Organisation (`hd`) oder trägt keinen solchen Claim. `error_description` nennt das Konto, das stattdessen zu verwenden ist. |
+
+`allowedMethods` listet, was die Regel erlaubt, in der Form der obigen Abfrage: zuerst Verbindungen, dann der Passkey, dann das Passwort. `error_description` ist englisch; eine Login-Oberfläche sollte daher ihre eigene Übersetzung von `error` anzeigen.
+
+Der OIDC-Callback und der SAML-ACS lehnen per Weiterleitung ab, wie bei ihren anderen Fehlern: zur Login-App mit `?error=` und `error_description=`, die denselben Code und Satz tragen, bevor ein Benutzer angelegt wird.
+
+Eine bestehende Sitzung wird erneut gegen die Regel geprüft. Bei `/connect/authorize` wird eine Sitzung, deren Methode nicht mehr erlaubt ist, abgemeldet und zur Anmeldung geschickt (`login_required` bei `prompt=none`), und ein Refresh wird mit `invalid_grant` abgelehnt, während der Grant erhalten bleibt, sodass die Sitzung zurückkehrt, wenn die Regel wieder gilt. Ein Token, das `POST /api/v1/token` ausgestellt hat, ist ausgenommen. Siehe [Eine Sitzung wird erneut geprüft](organizations#a-session-is-checked-again).
+
 ### Passwortrichtlinie {#password-policy}
 
 ```
@@ -309,7 +376,7 @@ Content-Type: application/json
 }
 ```
 
-Verifiziert eine MFA-Abfrage. Bei Erfolg wird das Auth-Cookie gesetzt, und die Benutzerinformationen werden zurückgegeben.
+Verifiziert eine MFA-Abfrage. Bei Erfolg wird das Auth-Cookie gesetzt, und die Benutzerinformationen werden zurückgegeben. Stammt die Abfrage von einer Passwortanmeldung eines Benutzers, der zur Änderung seines Passworts markiert ist, wird ein korrekter Code stattdessen mit `403 password_change_required` und einem `resetToken` beantwortet (die Abfrage wird verbraucht, und es wird kein Cookie gesetzt; siehe [Anmelden](#login)).
 
 **Methoden:**
 
@@ -351,6 +418,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Ist die Bestätigung der letzte Schritt einer Passwortanmeldung eines Benutzers, der zur Änderung seines Passworts markiert ist (sie erfolgte mit einem Setup-Token), bleibt die Einrichtung bestehen, das Setup-Token ist verbraucht, und die Antwort lautet `403 password_change_required` mit einem `resetToken` (siehe [Anmelden](#login)). Die WebAuthn-Bestätigung unten verhält sich genauso.
 
 ### Einrichtung von WebAuthn / Passkeys {#webauthn--passkey-setup}
 
@@ -395,6 +464,8 @@ POST /api/auth/mfa/passwordless/complete
 ```
 
 Anmeldung mit auffindbaren Berechtigungsnachweisen (residente Passkeys) ohne vorherigen Benutzerkontext: `begin` stellt eine Assertion-Abfrage mit leerer `allowCredentials`-Liste aus, und `complete` ermittelt den Benutzer **anhand** des gewählten Passkeys, prüft die Assertion und meldet ihn an (die Sitzung trägt die MFA-Markierung, denn ein Passkey ist eine phishingresistente starke Authentifizierung). Weil vor dem Ablauf kein Benutzer identifiziert wurde, macht WebAuthn §7.2 Schritt 6 das User Handle des Authenticators hier verpflichtend: Eine Assertion ohne User Handle wird mit `401 user_handle_required` abgelehnt, und eine, die ein anderes Konto als den Besitzer des Berechtigungsnachweises nennt, mit `401 credential_not_found`. Wird die E-Mail-Domain des ermittelten Benutzers über SSO geleitet, wird die Anmeldung mit `409 sso_required` + `redirectUrl` abgelehnt, damit ein lokaler Passkey einen erzwungenen IdP nicht umgehen kann.
+
+Schließt die [Anmelderegel](organizations#sign-in-rules) der Organisation des Benutzers den Passkey aus, wird `complete` mit dem `403` aus [Ablehnungen durch Anmelderegeln](#sign-in-rule-refusals) abgelehnt, nach der Prüfung `sso_required`. Eine Passkey-Anmeldung zählt als `passkey`.
 
 ## Geräteautorisierung (RFC 8628) {#device-authorization-rfc-8628}
 

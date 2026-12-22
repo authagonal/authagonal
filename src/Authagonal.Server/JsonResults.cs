@@ -60,6 +60,16 @@ internal sealed class LockedOutError
     public int RetryAfter { get; set; }
 }
 
+/// <summary>A sign-in that proved the password but is refused a session until the password is changed: the
+/// error code and the single-use reset token that redeems at <c>/api/auth/reset-password</c>.</summary>
+internal sealed class PasswordChangeRequiredResponse
+{
+    [JsonPropertyName("error")]
+    public required string Error { get; set; }
+    [JsonPropertyName("resetToken")]
+    public required string ResetToken { get; set; }
+}
+
 internal sealed class RegistrationSuccess
 {
     [JsonPropertyName("success")]

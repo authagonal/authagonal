@@ -37,6 +37,7 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(ApiErrorDetail))]
 [JsonSerializable(typeof(SsoRedirectError))]
 [JsonSerializable(typeof(LockedOutError))]
+[JsonSerializable(typeof(PasswordChangeRequiredResponse))]
 [JsonSerializable(typeof(RegistrationSuccess))]
 [JsonSerializable(typeof(ScimError))]
 // Endpoint response DTOs (trim-safe replacements for anonymous types)
@@ -111,10 +112,13 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(ResultPage<OrganizationDto>))]
 [JsonSerializable(typeof(MembershipDto))]
 [JsonSerializable(typeof(ResultPage<MembershipDto>))]
+[JsonSerializable(typeof(OrganizationEvent))]
+[JsonSerializable(typeof(ResultPage<OrganizationEvent>))]
 [JsonSerializable(typeof(Authagonal.Server.Endpoints.Admin.OrganizationEndpoints.UserOrganizationListResponse))]
 [JsonSerializable(typeof(OrganizationDomainDto))]
 [JsonSerializable(typeof(BackfillResultDto))]
 [JsonSerializable(typeof(OperationErrorResponse))]
+[JsonSerializable(typeof(OrganizationSignInRules))]
 [JsonSerializable(typeof(InvitedUser))]
 [JsonSerializable(typeof(SentResult))]
 // Email

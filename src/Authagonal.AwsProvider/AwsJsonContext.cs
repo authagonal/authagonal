@@ -16,6 +16,7 @@ namespace Authagonal.AwsProvider;
 [JsonSerializable(typeof(Scope))]
 [JsonSerializable(typeof(ProvisioningAppConfig))]
 [JsonSerializable(typeof(UserProvision))]
+[JsonSerializable(typeof(OwedCompensation))]
 [JsonSerializable(typeof(OidcProviderConfig))]
 [JsonSerializable(typeof(SamlProviderConfig))]
 [JsonSerializable(typeof(SsoDomain))]
@@ -28,4 +29,5 @@ namespace Authagonal.AwsProvider;
 [JsonSerializable(typeof(OrganizationMembership))]
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(OrganizationSignInRules))]
 internal partial class AwsJsonContext : JsonSerializerContext;

@@ -83,6 +83,7 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     internal InMemoryProvisioningAppStore ProvisioningAppStore { get; } = new();
     public InMemoryOidcProviderStore OidcProviderStore { get; } = new();
     public InMemoryUserProvisionStore UserProvisionStore { get; } = new();
+    public InMemoryOwedCompensationStore OwedCompensationStore { get; } = new();
     public InMemoryMfaStore MfaStore { get; } = new();
     public InMemoryScimTokenStore ScimTokenStore { get; } = new();
     public InMemoryScimGroupStore ScimGroupStore { get; } = new();
@@ -141,6 +142,14 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     public Action<AuthOptions>? ConfigureAuthOptions { get; set; }
 
     /// <summary>
+    /// Registrations applied right after <c>AddAuthagonalCore</c>, where a host calls what has to come
+    /// after it: the organisation stores above are already registered, so a test turns organisation
+    /// events on here (<c>s =&gt; s.AddAuthagonalOrganizationEvents&lt;TSink&gt;(...)</c>). Set it before the
+    /// host starts.
+    /// </summary>
+    public Action<IServiceCollection>? AfterAuthagonalCore { get; set; }
+
+    /// <summary>
     /// Configuration keys applied to the host before it starts, for settings read straight from
     /// <c>IConfiguration</c> rather than from an options class — <c>ForwardedHeaders:*</c>, for one,
     /// which <c>UseAuthagonal</c> reads at pipeline-composition time.
@@ -154,6 +163,12 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// <see cref="Configuration"/>.
     /// </summary>
     public bool UseDefaultTenantContext { get; set; }
+
+    /// <summary>
+    /// Register no <see cref="IUserProvisionStore"/>, as a host that composes with <c>AddAuthagonalCore</c> and its own
+    /// stores, with no provisioning app, does. Set it before the host starts.
+    /// </summary>
+    public bool OmitUserProvisionStore { get; set; }
 
     private WebApplication? _app;
     private bool _started;
@@ -363,7 +378,9 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         services.AddSingleton<ISsoDomainStore>(SsoDomainStore);
         services.AddSingleton<ISamlProviderStore>(SamlProviderStore);
         services.AddSingleton<IOidcProviderStore>(OidcProviderStore);
-        services.AddSingleton<IUserProvisionStore>(UserProvisionStore);
+        if (!OmitUserProvisionStore)
+            services.AddSingleton<IUserProvisionStore>(UserProvisionStore);
+        services.AddSingleton<IOwedCompensationStore>(OwedCompensationStore);
         // Every provider package registers one, and without it the admin provisioning endpoints cannot be
         // reached at all — minimal-API binding treats the unregistered interface parameter as an inferred
         // body parameter and 400s before the handler. Its absence here is also why the store-backed
@@ -439,6 +456,9 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         // Tests asserts the remainder against a container built from the full AddAuthagonal.
         // ---------------------------------------------------------------------------
         services.AddAuthagonalCore(builder.Configuration);
+
+        // A test's own post-Core registrations (organisation events). Null for every other test.
+        AfterAuthagonalCore?.Invoke(services);
 
         // ---------------------------------------------------------------------------
         // Deliberate deviations, applied AFTER the real registration so they override it. Each one is

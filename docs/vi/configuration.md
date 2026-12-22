@@ -17,6 +17,7 @@ Lưu trữ có thể được cấu hình theo một trong hai cách, cung cấp
 | `Storage:ConnectionString` | `Storage__ConnectionString` | Connection string của Azure Table Storage kèm account key. Phù hợp cho dev / Azurite. |
 | `Storage:TableServiceUri` | `Storage__TableServiceUri` | Endpoint Table Storage dùng managed identity, ví dụ `https://{account}.table.core.windows.net/`. Là lựa chọn thay thế cho `Storage:ConnectionString` và **được ưu tiên trong production**: xác thực qua `DefaultAzureCredential` nên không có access key nào phải nằm trong một secret. Host phải cấp cho workload identity vai trò **Storage Table Data Contributor**. |
 | `Issuer` | `Issuer` | URL gốc công khai của máy chủ này (ví dụ `https://auth.example.com`) |
+| `IssuerAliases` | `IssuerAliases` | Danh sách URL issuer tuyệt đối (`IssuerAliases:0`, `IssuerAliases:1`, ...; `IssuerAliases__0` trong môi trường), ví dụ `https://sso.drawboard.com`. Tùy chọn; tắt nếu không đặt. Yêu cầu có host khớp với host của một alias (host chính xác, không phân biệt hoa thường, bỏ qua cổng, không có ký tự đại diện) được trả lời như issuer riêng của alias đó: `issuer` của discovery, mọi endpoint và `jwks_uri`, `iss` của mọi token được cấp tại đó, và bearer scheme của API tại host đó; host của `Issuer` không đổi và khóa ký dùng chung. Máy chủ từ chối khởi động, nêu tên mục, nếu một mục không phải URL http(s) tuyệt đối, có query hoặc fragment, có host của `Issuer`, hoặc lặp lại host của mục khác, hoặc nếu `IssuerAliases` là một giá trị đơn thay vì danh sách. Trình duyệt đăng nhập một lần cho mỗi host: khi đặt `Authentication:CookieDomain`, cookie được đặt tại host alias nằm ngoài miền đó không mang thuộc tính `Domain`. Alias cần `LoginAppUrl` tương đối. Đăng nhập bên ngoài tại alias quay về `{alias}/oidc/callback`, phải được đăng ký trước với nhà cung cấp. Proxy đứng trước host alias phải giữ nguyên header `Host` gốc: alias được so khớp với host thô của yêu cầu và `X-Forwarded-Host` không được đọc, và mọi cache trước discovery phải phân biệt theo host. |
 
 ## Lưu trữ {#storage}
 
@@ -103,6 +104,7 @@ Lúc khởi động, quy tắc này được áp đặt dựa trên các tùy ch
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Thời gian sống của ID AuthnRequest SAML (chống phát lại) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Thời gian chờ health check của Table Storage |
 | `Cache:HealthCheckCacheSeconds` | `5` | Thời gian câu trả lời của `/health` được dùng lại trước khi truy vấn bộ lưu trữ lần nữa (khớp với `Cache-Control: max-age` mà endpoint công bố). `0` thăm dò ở mọi request, điều này mở lại lỗ hổng khuếch đại ẩn danh mà cơ chế cache đã đóng lại. |
+| `Cache:SignInRulesCacheSeconds` | `30` | Thời gian tiến trình này dùng lại ảnh chụp các quy tắc đăng nhập và miền đã xác minh của các tổ chức trước khi liệt kê lại các tổ chức. Một lần ghi của tiến trình này vào tổ chức sẽ bỏ ảnh chụp ngay lập tức; thay đổi từ một instance khác xuất hiện trong khoảng số giây này. `0` liệt kê các tổ chức ở mỗi lần đăng nhập. Xem [Quy tắc đăng nhập](organizations#sign-in-rules). |
 
 ## Service chạy nền {#background-services}
 

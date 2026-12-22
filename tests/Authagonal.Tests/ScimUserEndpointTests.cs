@@ -495,4 +495,43 @@ public sealed class ScimUserEndpointTests : IAsyncDisposable
 
         Assert.Empty(await _factory.GrantStore.GetBySubjectAsync(id));
     }
+
+    /// <summary>
+    /// Provisioning refuses a SCIM-created user: 400 invalidValue, the user is rolled back out of every store,
+    /// the external id the create indexed is free again, and the same request sent again, once provisioning
+    /// succeeds, creates the user under that external id.
+    /// </summary>
+    [Fact]
+    public async Task CreateUser_ProvisioningFailure_LeavesUserInNoPlace_AndTheExternalIdIndexIsFree_Answers400InvalidValue_AndRetrySucceeds()
+    {
+        await _factory.SeedTestDataAsync();
+        var (clientId, rawToken) = await _factory.SeedScimClientAsync();
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", rawToken);
+        const string email = "scim-rolled-back@example.com";
+        const string externalId = "ext-rolled-back";
+        var body = new
+        {
+            schemas = new[] { "urn:ietf:params:scim:schemas:core:2.0:User" },
+            userName = email,
+            name = new { givenName = "SCIM", familyName = "User" },
+            active = true,
+            externalId,
+        };
+        _factory.RefuseAfterARecord();
+
+        var refused = await client.PostAsJsonAsync("/scim/v2/Users", body);
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal("invalidValue", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("scimType").GetString());
+        await _factory.AssertUserInNoPlaceAsync(_factory.Provisioning.Provisioned.Single(), email, clientId, externalId);
+
+        _factory.ProvisionSuccessfully();
+        var retry = await client.PostAsJsonAsync("/scim/v2/Users", body);
+
+        Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
+        var created = await retry.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(externalId, created.GetProperty("externalId").GetString());
+        Assert.Equal(created.GetProperty("id").GetString(), (await _factory.UserStore.FindByExternalIdAsync(clientId, externalId))!.Id);
+    }
 }

@@ -69,10 +69,23 @@ El cliente debe redirigir a una página de configuración inicial de MFA. El tok
 | `locked_out` | 423 | Demasiados intentos fallidos. Se incluye `retryAfter` (en segundos). |
 | `account_disabled` | 403 | La cuenta está desactivada (solo se indica tras una contraseña correcta) |
 | `email_not_confirmed` | 403 | El correo electrónico aún no se ha verificado (solo se indica tras una contraseña correcta) |
+| `password_change_required` | 403 | La contraseña era correcta, pero el usuario debe cambiarla antes de obtener una sesión (solo se indica tras una contraseña correcta y tras cualquier paso de MFA). El cuerpo incluye `resetToken`, un token de restablecimiento de un solo uso. Véase más abajo. |
 | `sso_required` | 409 | El dominio exige SSO. `redirectUrl` apunta al inicio de sesión de SSO. |
+| `sign_in_method_not_allowed` | 403 | La organización del usuario no permite iniciar sesión con contraseña para este correo. La respuesta incluye además `allowedMethods` (véase [Rechazos por reglas de inicio de sesión](#sign-in-rule-refusals)). Se comprueba antes que la contraseña, así que también lo recibe una contraseña incorrecta. |
 | `captcha_failed` | 400 | La verificación de Turnstile falló (solo cuando Turnstile está configurado; las solicitudes necesitan entonces un campo `turnstileToken`) |
 | `email_required` | 400 | El campo de correo electrónico está vacío |
 | `password_required` | 400 | El campo de contraseña está vacío |
+
+**Cambio de contraseña obligatorio (403):** un inicio de sesión con contraseña no emite ninguna sesión a un usuario marcado para cambiar su contraseña (un usuario migrado desde un origen Duende cuyo indicador `ChangePassword` estaba activado; consulte [Migración](migration)). Una vez superadas la contraseña y cualquier paso de MFA que el usuario tenga o deba registrar, la respuesta es:
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` se genera igual que el token del correo de contraseña olvidada: se canjea en `POST /api/auth/reset-password` como `token`. La interfaz de inicio de sesión predeterminada envía al usuario a `/reset-password?p={resetToken}&reason=password_change_required`, donde la página de restablecimiento explica por qué está allí. Un restablecimiento correcto establece la nueva contraseña y borra el requisito; el siguiente inicio de sesión es uno normal. La misma respuesta la dan `POST /api/auth/mfa/verify` (véase más abajo) y las confirmaciones de configuración inicial de TOTP y WebAuthn cuando terminan un inicio de sesión con contraseña. Los inicios de sesión con SAML, OIDC y passkey no se controlan.
 
 ### Registro {#register}
 
@@ -91,6 +104,8 @@ Content-Type: application/json
 Crea una nueva cuenta de usuario y envía un correo de verificación. Devuelve `201 { "success": true, "userId": "..." }`. Campos opcionales: `locale` (etiqueta BCP-47 que se persiste en el usuario) y `customAttributes` (un mapa de cadenas).
 
 El registro es deliberadamente **neutral frente a la enumeración**: si el correo electrónico ya está registrado, la respuesta es el mismo `201` neutral (con un `userId` desechable) y, en su lugar, se envía a la persona titular real un aviso de inicio de sesión o restablecimiento. El registro también tiene un límite de frecuencia por IP: `429 rate_limited` cuando se supera (la ventana y el límite se configuran mediante `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes`).
+
+Una dirección de correo sujeta a la [regla de inicio de sesión](organizations#sign-in-rules) de una organización o a los `registrationDomains` de una conexión se responde antes de crear nada: `409 sso_required` con una `redirectUrl` que lleva la dirección como `loginHint` cuando se permite exactamente un método externo (o la conexión es dueña del dominio), y el `403` de [Rechazos por reglas de inicio de sesión](#sign-in-rule-refusals) cuando la regla excluye la contraseña y no permite una única conexión. Depende solo del dominio de la dirección, así que no revela nada sobre si la cuenta existe.
 
 ### Confirmar correo electrónico {#confirm-email}
 
@@ -150,6 +165,8 @@ Content-Type: application/json
 
 Siempre devuelve `200` (contra la enumeración). Si el usuario existe, envía un correo de restablecimiento.
 
+Si la [regla de inicio de sesión](organizations#sign-in-rules) de la organización de la dirección excluye la contraseña, la solicitud se rechaza con el `403` de [Rechazos por reglas de inicio de sesión](#sign-in-rule-refusals) y no se envía ningún correo. El rechazo depende del dominio, así que sigue sin revelar nada sobre si la cuenta existe.
+
 ### Restablecer contraseña {#reset-password}
 
 ```
@@ -167,6 +184,9 @@ Content-Type: application/json
 | `weak_password` | No cumple los requisitos de seguridad |
 | `invalid_token` | El token está mal formado |
 | `token_expired` | El token ha caducado (validez predeterminada de 60 minutos, configurable mediante `Auth:PasswordResetExpiryMinutes`) |
+| `sign_in_method_not_allowed` | La organización del usuario almacenado no permite la contraseña (`403`, con `allowedMethods`). Se comprueba al canjear el token, así que también cubre un enlace enviado antes de la regla, y el token no se gasta. |
+
+Un restablecimiento correcto también borra la marca `password_change_required` del usuario.
 
 ### Sesión {#session}
 
@@ -259,6 +279,53 @@ Si no se exige SSO:
 }
 ```
 
+### Métodos de inicio de sesión {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+Anónima como la comprobación de SSO y leída solo a partir del dominio del correo, así que nunca dice si existe una cuenta. Responde qué métodos permite a esa dirección la [regla de inicio de sesión](organizations#sign-in-rules) de una organización, para que la aplicación de inicio de sesión muestre solo esos, con un aviso de que la organización limita cómo inician sesión sus miembros:
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` es `password`, `passkey`, `oidc` o `saml`; `id` es `password`, `passkey` o el id de la conexión, y `name` el nombre visible de la conexión. No se devuelve nada más de la regla: ni ids de inquilino, ni pins, ni la organización. Una dirección sin regla, una mal formada y una ausente responden `{ "restricted": false, "methods": [] }`, y la aplicación de inicio de sesión muestra todos los métodos como antes. La consulta es una pista para una interfaz de inicio de sesión. La aplicación de la regla no depende de ella, porque cada vía de entrada consulta la regla por sí misma.
+
+### Rechazos por reglas de inicio de sesión {#sign-in-rule-refusals}
+
+Cuando la [regla de inicio de sesión](organizations#sign-in-rules) de una organización rechaza un inicio de sesión, el inicio de sesión con contraseña, la finalización del inicio sin contraseña, el registro, el olvido de contraseña y el restablecimiento de contraseña responden `403`:
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | Significado |
+|---|---|
+| `sign_in_method_not_allowed` | El método no está entre los que la regla permite. `error_description` nombra los permitidos. |
+| `sign_in_account_not_managed` | La conexión está permitida, pero su token no procede del inquilino de Entra fijado (`tid`) ni del dominio alojado (`hd`) de la organización, o no lleva esa declaración. `error_description` nombra la cuenta que debe usarse. |
+
+`allowedMethods` enumera lo que permite la regla, con la forma de la consulta anterior: primero las conexiones, luego la passkey, luego la contraseña. `error_description` está en inglés; una interfaz de inicio de sesión debería mostrar su propia traducción de `error`.
+
+La devolución de llamada OIDC y el ACS de SAML rechazan con una redirección, como sus demás errores: a la aplicación de inicio de sesión con `?error=` y `error_description=` que llevan el mismo código y frase, antes de crear ningún usuario.
+
+Una sesión existente se vuelve a comprobar con la regla. En `/connect/authorize`, una sesión cuyo método ya no se permite se cierra y se envía a iniciar sesión (`login_required` con `prompt=none`), y un refresh se rechaza con `invalid_grant` conservando la concesión, así que la sesión vuelve cuando la regla vuelve a aplicarse. Un token emitido por `POST /api/v1/token` queda exento. Véase [Una sesión se vuelve a comprobar](organizations#a-session-is-checked-again).
+
 ### Política de contraseñas {#password-policy}
 
 ```
@@ -309,7 +376,7 @@ Content-Type: application/json
 }
 ```
 
-Verifica una comprobación de MFA. Si tiene éxito, establece la cookie de autenticación y devuelve la información del usuario.
+Verifica una comprobación de MFA. Si tiene éxito, establece la cookie de autenticación y devuelve la información del usuario. Si la comprobación procede de un inicio de sesión con contraseña de un usuario marcado para cambiar su contraseña, un código correcto se responde con `403 password_change_required` y un `resetToken` en su lugar (la comprobación se consume y no se establece ninguna cookie; véase [Inicio de sesión](#login)).
 
 **Métodos:**
 
@@ -351,6 +418,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Cuando la confirmación es el último paso de un inicio de sesión con contraseña de un usuario marcado para cambiar su contraseña (se hizo con un token de configuración inicial), el registro se mantiene, el token de configuración inicial se consume y la respuesta es `403 password_change_required` con un `resetToken` (véase [Inicio de sesión](#login)). La confirmación de WebAuthn que sigue hace lo mismo.
 
 ### Configuración inicial de WebAuthn / passkey {#webauthn--passkey-setup}
 
@@ -395,6 +464,8 @@ POST /api/auth/mfa/passwordless/complete
 ```
 
 Inicio de sesión con credencial detectable (passkey residente) sin contexto previo del usuario: `begin` emite un desafío de aserción con una lista `allowCredentials` vacía, y `complete` resuelve el usuario **a partir de** la passkey elegida, verifica la aserción y le inicia sesión (la sesión lleva el marcador de MFA, ya que una passkey es una autenticación fuerte resistente al phishing). Como no se identificó a ningún usuario antes de la ceremonia, el paso 6 de WebAuthn §7.2 hace aquí obligatorio el identificador de usuario del autenticador: una aserción sin él se rechaza con `401 user_handle_required`, y una que nombre una cuenta distinta de la propietaria de la credencial, con `401 credential_not_found`. Si el dominio de correo electrónico del usuario resuelto se enruta a SSO, el inicio de sesión se rechaza con `409 sso_required` + `redirectUrl`, para que una passkey local no pueda esquivar un IdP obligatorio.
+
+Si la [regla de inicio de sesión](organizations#sign-in-rules) de la organización del usuario excluye la passkey, `complete` se rechaza con el `403` de [Rechazos por reglas de inicio de sesión](#sign-in-rule-refusals), tras la comprobación `sso_required`. Un inicio de sesión con passkey cuenta como `passkey`.
 
 ## Autorización de dispositivos (RFC 8628) {#device-authorization-rfc-8628}
 

@@ -169,6 +169,117 @@ public sealed class SeedAndBudgetPreservationTests : IAsyncLifetime
         Assert.Equal(createdAt.ToUnixTimeSeconds(), after.CreatedAt.ToUnixTimeSeconds());
     }
 
+    /// <summary>
+    /// An OIDC connection an admin gave registration domains keeps them when a seed entry adopts it and the host
+    /// restarts: the seed has no key for them, and rebuilding the row from the seed used to empty them.
+    /// </summary>
+    [Fact]
+    public async Task ReSeedingAnOidcConnectionPreservesItsRegistrationDomains()
+    {
+        const string connectionId = "seeded-oidc";
+        await _factory.OidcProviderStore.UpsertAsync(new OidcProviderConfig
+        {
+            ConnectionId = connectionId,
+            ConnectionName = "Acme",
+            MetadataLocation = "https://idp.test/.well-known/openid-configuration",
+            ClientId = "client",
+            ClientSecret = "x",
+            RegistrationDomains = ["acme.test"],
+            CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+
+        var seeder = new Authagonal.Server.Services.ProviderSeedService(
+            _factory.SamlProviderStore,
+            _factory.OidcProviderStore,
+            _factory.SsoDomainStore,
+            _factory.Services.GetRequiredService<Authagonal.Core.Services.ISecretProvider>(),
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["OidcProviders:0:ConnectionId"] = connectionId,
+                    ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+                    ["OidcProviders:0:ClientId"] = "client",
+                    ["OidcProviders:0:ClientSecret"] = "secret",
+                })
+                .Build(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Authagonal.Server.Services.ProviderSeedService>.Instance);
+
+        await seeder.StartAsync(CancellationToken.None);
+
+        var after = await _factory.OidcProviderStore.GetAsync(connectionId);
+        Assert.NotNull(after);
+        Assert.Equal(["acme.test"], after.RegistrationDomains);
+    }
+
+    private Authagonal.Server.Services.ProviderSeedService SeederFor(Dictionary<string, string?> settings) => new(
+        _factory.SamlProviderStore,
+        _factory.OidcProviderStore,
+        _factory.SsoDomainStore,
+        _factory.Services.GetRequiredService<Authagonal.Core.Services.ISecretProvider>(),
+        new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<Authagonal.Server.Services.ProviderSeedService>.Instance);
+
+    /// <summary>
+    /// A connection id is the sign-in method a session through it carries, in a rule's one list beside the
+    /// built-in names, so a seeded connection may not be called by one of them.
+    /// </summary>
+    [Theory]
+    [InlineData("admin")]
+    [InlineData("password")]
+    [InlineData("passkey")]
+    [InlineData("PassKey")]
+    public async Task AConnectionSeededWithAReservedMethodNameIsNotSeeded(string reserved)
+    {
+        await SeederFor(new()
+        {
+            ["OidcProviders:0:ConnectionId"] = reserved,
+            ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+            ["OidcProviders:0:ClientId"] = "client",
+            ["OidcProviders:0:ClientSecret"] = "secret",
+            ["SamlProviders:0:ConnectionId"] = reserved,
+            ["SamlProviders:0:EntityId"] = "https://idp.test/entity",
+            ["SamlProviders:0:MetadataLocation"] = "https://idp.test/metadata",
+        }).StartAsync(CancellationToken.None);
+
+        Assert.Null(await _factory.OidcProviderStore.GetAsync(reserved));
+        Assert.Null(await _factory.SamlProviderStore.GetAsync(reserved));
+    }
+
+    /// <summary>
+    /// A connection the seed moves into an organisation gives up the registration domains it held as a
+    /// tenant-level one: the admin API refuses an organisation's own connection holding any.
+    /// </summary>
+    [Fact]
+    public async Task SeedingAConnectionIntoAnOrganisationDropsItsRegistrationDomains()
+    {
+        await _factory.OidcProviderStore.UpsertAsync(new OidcProviderConfig
+        {
+            ConnectionId = "moved-oidc", ConnectionName = "Acme", ClientId = "client", ClientSecret = "x",
+            MetadataLocation = "https://idp.test/.well-known/openid-configuration",
+            RegistrationDomains = ["acme.test"], CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+        await _factory.SamlProviderStore.UpsertAsync(new SamlProviderConfig
+        {
+            ConnectionId = "moved-saml", ConnectionName = "Acme", EntityId = "https://idp.test/entity",
+            MetadataLocation = "https://idp.test/metadata",
+            RegistrationDomains = ["acme.test"], CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+
+        await SeederFor(new()
+        {
+            ["OidcProviders:0:ConnectionId"] = "moved-oidc",
+            ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+            ["OidcProviders:0:ClientId"] = "client",
+            ["OidcProviders:0:ClientSecret"] = "secret",
+            ["OidcProviders:0:OrganizationId"] = "org-1",
+            ["SamlProviders:0:ConnectionId"] = "moved-saml",
+            ["SamlProviders:0:OrganizationId"] = "org-1",
+        }).StartAsync(CancellationToken.None);
+
+        Assert.Empty((await _factory.OidcProviderStore.GetAsync("moved-oidc"))!.RegistrationDomains);
+        Assert.Empty((await _factory.SamlProviderStore.GetAsync("moved-saml"))!.RegistrationDomains);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private async Task<HttpResponseMessage> DeviceAuthorizeAsync(string from)

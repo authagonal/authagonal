@@ -25,12 +25,24 @@ public sealed partial class OrganizationOperations(
     IUserStore userStore,
     IAuditLogger audit,
     ITxtResolver txtResolver,
-    ILogger<OrganizationOperations> logger)
+    ILogger<OrganizationOperations> logger,
+    SignInRuleSnapshots? signInRuleSnapshots = null,
+    ITenantContext? tenantContext = null)
 {
+    /// <summary>
+    /// Discards this tenant's snapshot of the organisations' sign-in rules on this process
+    /// (<see cref="SignInRuleSnapshots"/>), so a change to an organisation, its domains or its existence holds at
+    /// the next sign-in rather than when the snapshot ages out. Called after every write that can change which
+    /// rule holds an address; creating an organisation (here and in the backfill) writes one with no rule and no
+    /// verified domain, which changes none. A host that builds these operations without the snapshots (the
+    /// optional parameters) gets the snapshot's age instead.
+    /// </summary>
+    private void DropSignInRuleSnapshot() => signInRuleSnapshots?.Drop(tenantContext);
+
     /// <summary>Page size when the caller names none.</summary>
     public const int DefaultPageSize = 50;
 
-    private const string InvalidCursorMessage =
+    internal const string InvalidCursorMessage =
         "The cursor is not one this listing issued. Start again without a cursor, then pass each page's nextCursor unchanged.";
 
     /// <summary>
@@ -111,7 +123,7 @@ public sealed partial class OrganizationOperations(
             return OperationResult<OrganizationDto>.Conflict("slug_taken");
         }
 
-        await audit.LogAsync(actor, "organization.created", "organization", org.Id, org.Slug, ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.created", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDto>.Ok(OrganizationDto.From(org));
     }
@@ -169,7 +181,8 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
 
         await orgStore.UpsertAsync(org, ct);
-        await audit.LogAsync(actor, "organization.updated", "organization", org.Id, org.Slug, ct);
+        DropSignInRuleSnapshot();
+        await audit.LogAsync(new AuditEntry(actor, "organization.updated", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDto>.Ok(OrganizationDto.From(org));
     }
@@ -189,7 +202,8 @@ public sealed partial class OrganizationOperations(
             await membershipStore.DeleteAsync(id, membership.UserId, ct);
 
         await orgStore.DeleteAsync(id, ct);
-        await audit.LogAsync(actor, "organization.deleted", "organization", id, org.Slug, ct);
+        DropSignInRuleSnapshot();
+        await audit.LogAsync(new AuditEntry(actor, "organization.deleted", "organization", id, org.Slug, OrganizationId: id), ct);
 
         return OperationResult<bool>.Ok(true);
     }
@@ -268,7 +282,7 @@ public sealed partial class OrganizationOperations(
         };
 
         await membershipStore.UpsertAsync(membership, ct);
-        await audit.LogAsync(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(MembershipDto.From(membership, user));
     }
@@ -301,7 +315,7 @@ public sealed partial class OrganizationOperations(
 
         membership.UpdatedAt = DateTimeOffset.UtcNow;
         await membershipStore.UpsertAsync(membership, ct);
-        await audit.LogAsync(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(
             MembershipDto.From(membership, await userStore.GetAsync(userId, ct)));
@@ -315,7 +329,7 @@ public sealed partial class OrganizationOperations(
             return OperationResult<bool>.NotFound("membership_not_found");
 
         await membershipStore.DeleteAsync(organizationId, userId, ct);
-        await audit.LogAsync(actor, "organization.member.removed", "organization", organizationId, $"user={userId}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.removed", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
 
         return OperationResult<bool>.Ok(true);
     }
@@ -353,10 +367,12 @@ public sealed partial class OrganizationOperations(
     /// <summary>
     /// Claims <paramref name="domain"/> for an organisation, unverified, minting the token its proof
     /// record must carry. One domain belongs to at most one organisation, verified or not: otherwise a
-    /// user's email could qualify them for two organisations at once.
+    /// user's email could qualify them for two organisations at once. With <paramref name="verified"/> the
+    /// claim is recorded as verified with no DNS proof, on a new claim and on an existing unverified one; a
+    /// domain another organisation holds is still refused.
     /// </summary>
     public async Task<OperationResult<OrganizationDomainDto>> AddDomainAsync(
-        string organizationId, string? domain, string actor, CancellationToken ct)
+        string organizationId, string? domain, string actor, CancellationToken ct, bool verified = false)
     {
         var org = await orgStore.GetAsync(organizationId, ct);
         if (org is null)
@@ -366,13 +382,32 @@ public sealed partial class OrganizationOperations(
             return OperationResult<OrganizationDomainDto>.Invalid("domain_invalid",
                 "Enter a bare domain such as acme.com: no scheme, path, port, wildcard or @.");
 
-        if (org.Domains.Any(d => d.Domain == normalized))
+        var existing = org.Domains.FirstOrDefault(d => d.Domain == normalized);
+        if (existing is not null && !verified)
             return OperationResult<OrganizationDomainDto>.Conflict("domain_exists",
                 $"{normalized} is already on this organization.");
 
         if (await FindOtherHolderAsync(org.Id, normalized, ct) is { } holder)
             return OperationResult<OrganizationDomainDto>.Conflict("domain_taken",
                 $"{normalized} is already claimed by the organization '{holder.Slug}'. Remove it there first.");
+
+        // verified: the caller says the domain is proven, so the claim is stamped now with no DNS check
+        // (the admin route's `"verified": true`). An existing claim already carrying a stamp is left as it is.
+        if (existing is not null)
+        {
+            if (existing.VerifiedAt is null)
+            {
+                existing.VerifiedAt = DateTimeOffset.UtcNow;
+                org.UpdatedAt = DateTimeOffset.UtcNow;
+                await orgStore.UpsertAsync(org, ct);
+                DropSignInRuleSnapshot();
+
+                await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id,
+                    $"domain={normalized} verified=true proof=none", OrganizationId: org.Id), ct);
+            }
+
+            return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(existing));
+        }
 
         var claim = new OrganizationDomain
         {
@@ -381,12 +416,15 @@ public sealed partial class OrganizationOperations(
             // record tells nobody another's.
             VerificationToken = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)),
             CreatedAt = DateTimeOffset.UtcNow,
+            VerifiedAt = verified ? DateTimeOffset.UtcNow : null,
         };
         org.Domains.Add(claim);
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
 
-        await audit.LogAsync(actor, "organization.domain_added", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_added", "organization", org.Id,
+            verified ? $"domain={normalized} verified=true proof=none" : $"domain={normalized}", OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
     }
@@ -433,8 +471,9 @@ public sealed partial class OrganizationOperations(
         claim.VerifiedAt ??= DateTimeOffset.UtcNow;
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
 
-        await audit.LogAsync(actor, "organization.domain_verified", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
     }
@@ -454,8 +493,9 @@ public sealed partial class OrganizationOperations(
 
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
 
-        await audit.LogAsync(actor, "organization.domain_removed", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_removed", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
 
         return OperationResult<bool>.Ok(true);
     }

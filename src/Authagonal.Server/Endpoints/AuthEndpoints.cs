@@ -53,6 +53,9 @@ public static class AuthEndpoints
         group.MapDelete("/sessions/{sessionId}", RevokeSessionAsync).RequireAuthorization().DisableAntiforgery().RequireOwnOrigin();
         group.MapPost("/sessions/revoke-others", RevokeOtherSessionsAsync).RequireAuthorization().DisableAntiforgery().RequireOwnOrigin();
         group.MapGet("/sso-check", SsoCheckAsync).AllowAnonymous();
+        // Which methods an organisation's sign-in rule allows an address; anonymous like sso-check, and like it
+        // read from the address's domain alone.
+        group.MapGet("/sign-in-methods", SignInMethodsEndpoint.GetAsync).AllowAnonymous();
         group.MapGet("/providers", GetProvidersAsync).AllowAnonymous();
         group.MapGet("/password-policy", GetPasswordPolicy).AllowAnonymous();
 
@@ -66,6 +69,7 @@ public static class AuthEndpoints
         ISsoDomainStore ssoDomainStore,
         IClientStore clientStore,
         IMfaStore mfaStore,
+        IGrantStore grantStore,
         PasswordHasher passwordHasher,
         WebAuthnService webAuthnService,
         TurnstileVerifier turnstile,
@@ -73,6 +77,7 @@ public static class AuthEndpoints
         IOptions<AuthOptions> authOptions,
         ITenantContext tenantContext,
         IRateLimiter rateLimiter,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -131,6 +136,19 @@ public static class AuthEndpoints
 
                 return TypedResults.Json(new SsoRedirectError { Error = "sso_required", RedirectUrl = ssoRedirectUrl }, AuthagonalJsonContext.Default.SsoRedirectError, statusCode: 409);
             }
+        }
+
+        // The organisation sign-in rule of the typed address (D-7): after the SSO-domain answer, which a
+        // routed domain still gets first, and before the password is checked, so a right and a wrong password
+        // get the same refusal. Found by the address's domain alone, so it says nothing of whether an account
+        // exists — the anonymous /api/auth/sign-in-methods lookup answers the same question.
+        var signInRule = await signInRules.EvaluateAsync(request.Email, OrganizationSignInRules.Password, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "Password login refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                signInRule.Rule?.OrganizationId, signInRule.Error);
+            return SignInRuleResults.Refused(signInRule);
         }
 
         // Cloudflare Turnstile (opt-in): gate the password path before the user lookup so a
@@ -305,6 +323,7 @@ public static class AuthEndpoints
                 ClientId = clientId,
                 ReturnUrl = returnUrl,
                 Purpose = MfaChallengePurpose.Verify,
+                SignInMethod = MfaChallenge.PasswordSignInMethod,
                 CreatedAt = DateTimeOffset.UtcNow,
                 ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(authOptions.Value.MfaChallengeExpiryMinutes),
             };
@@ -357,6 +376,7 @@ public static class AuthEndpoints
                 ClientId = clientId,
                 ReturnUrl = returnUrl,
                 Purpose = MfaChallengePurpose.Enrol,
+                SignInMethod = MfaChallenge.PasswordSignInMethod,
                 CreatedAt = DateTimeOffset.UtcNow,
                 ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(authOptions.Value.MfaSetupTokenExpiryMinutes),
             };
@@ -365,6 +385,16 @@ public static class AuthEndpoints
             return TypedResults.Json(new MfaSetupRequiredResponse { SetupToken = setupChallenge.ChallengeId }, AuthagonalJsonContext.Default.MfaSetupRequiredResponse);
         }
 
+        // A user flagged to change their password (a Duende ChangePassword carried across by the migrator) is
+        // issued no session by a password sign-in: the answer is password_change_required with a single-use
+        // reset token, and the reset page sets a new password. This is the one place the password sign-in
+        // would issue its session, so it comes after the password and after any MFA the user has or must
+        // enrol (both returned above, and both gate again when their own step completes). Before the
+        // onUserAuthenticated hook, because no one has been authenticated into a session: the hook is not told
+        // of a sign-in that did not happen.
+        if (user.PasswordChangeRequired)
+            return await PasswordResetTokens.PasswordChangeRequiredAsync(grantStore, user, clientId, authOptions.Value, ct);
+
         // Run the onUserAuthenticated hook BEFORE establishing the session. An enforced hook that
         // rejects the login (throws) must prevent the cookie from ever being issued — previously the
         // cookie was set first, so a rejection 500'd but still left a usable session for any client
@@ -372,7 +402,7 @@ public static class AuthEndpoints
         await authHooks.RunOnUserAuthenticatedAsync(user.Id, user.Email, "password", ct: ct);
 
         // Not rejected — sign cookie (session carries no MFA marker).
-        await CookieSignInHelper.SignInAsync(httpContext, user);
+        await CookieSignInHelper.SignInAsync(httpContext, user, signInMethod: OrganizationSignInRules.Password);
 
         var name = CookieSignInHelper.GetDisplayName(user);
         // The user id, not the address. Every one of these lines carried a full email address, so the
@@ -488,6 +518,7 @@ public static class AuthEndpoints
         IProvisioningOrchestrator provisioning,
         TurnstileVerifier turnstile,
         IOptions<AuthOptions> authOptions,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -548,6 +579,27 @@ public static class AuthEndpoints
         foreach (var c in emailTrimmed)
             if (char.IsWhiteSpace(c) || char.IsControl(c))
                 return JsonResults.Error("invalid_email", "Please enter a valid email address.");
+
+        // The organisation sign-in rule, then the tenant-level connections' registration domains (D-7, D-9):
+        // an address that must not have a password is sent to its one external connection as login's own
+        // sso_required, with the address as the connection's loginHint, or refused as login refuses it. Before
+        // the password's strength is judged, which would not matter, and before the account lookup, so the
+        // answer depends on the address's domain alone and says nothing of whether the account exists.
+        var registration = await signInRules.EvaluateRegistrationAsync(emailTrimmed, ct);
+        if (registration.Connection is { } registrationConnection)
+        {
+            logger.LogInformation(
+                "Registration in domain {Domain} sent to connection {ConnectionId}",
+                LogSafe.Text(EmailDomain.Of(emailTrimmed)), registrationConnection.Id);
+            return SignInRuleResults.SsoRequired(registrationConnection, emailTrimmed.ToLowerInvariant());
+        }
+        if (registration.Refusal is { } registrationRefusal)
+        {
+            logger.LogInformation(
+                "Registration refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                registrationRefusal.Rule?.OrganizationId, registrationRefusal.Error);
+            return SignInRuleResults.Refused(registrationRefusal);
+        }
 
         var (isValid, validationError) = passwordValidator.Validate(request.Password, passwordPolicy);
         if (!isValid)
@@ -657,7 +709,7 @@ public static class AuthEndpoints
             catch (ProvisioningException ex)
             {
                 // Roll back the brand-new account.
-                await userStore.DeleteAsync(user.Id, ct);
+                await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
                 logger.LogWarning(ex, "Provisioning rejected registration for user {UserId}", user.Id);
                 return TypedResults.Json(new ErrorInfoResponse { Error = "provisioning_rejected", Message = ex.Message }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 422);
             }
@@ -1278,6 +1330,7 @@ public static class AuthEndpoints
         TurnstileVerifier turnstile,
         IRateLimiter rateLimiter,
         IOptions<AuthOptions> authOptions,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1313,6 +1366,18 @@ public static class AuthEndpoints
         // Always return success to prevent email enumeration
         if (string.IsNullOrWhiteSpace(request.Email))
             return TypedResults.Json(new SuccessResponse(), AuthagonalJsonContext.Default.SuccessResponse);
+
+        // The typed address's organisation sign-in rule (D-7): a password it does not allow is not reset
+        // either, and no mail is sent. Before the account lookup, so the refusal is the domain's and says
+        // nothing of whether the account exists.
+        var signInRule = await signInRules.EvaluateAsync(request.Email, OrganizationSignInRules.Password, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "Password reset request refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                signInRule.Rule?.OrganizationId, signInRule.Error);
+            return SignInRuleResults.Refused(signInRule);
+        }
 
         var user = await userStore.FindByEmailAsync(request.Email, ct);
         if (user is null)
@@ -1355,28 +1420,11 @@ public static class AuthEndpoints
             return TypedResults.Json(new SuccessResponse(), AuthagonalJsonContext.Default.SuccessResponse);
         }
 
-        // Generate a separate single-use reset token (not the security stamp)
-        var tokenBytes = RandomNumberGenerator.GetBytes(32);
-        var resetToken = Base64UrlEncode(tokenBytes);
-
-        // Store the token hash as a persisted grant (single-use, short expiry)
-        var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(resetToken))).ToLowerInvariant();
-        var expiresAt = DateTimeOffset.UtcNow.AddMinutes(authOptions.Value.PasswordResetExpiryMinutes);
-
-        // Data carries the user id plus, when the forgot form was reached from an authorize flow,
-        // the originating client ("userId||clientId") so the reset-complete page can offer
-        // "continue to {app}". ClientId stays the "auth" marker — grant queries key on it.
+        // Generate a separate single-use reset token (not the security stamp). The data carries the
+        // originating client when the forgot form was reached from an authorize flow, so the reset-complete
+        // page can offer "continue to {app}".
         var flowClientId = ExtractClientIdFromReturnUrl(httpContext.Request.Query["returnUrl"].FirstOrDefault());
-        await grantStore.StoreAsync(new PersistedGrant
-        {
-            Key = tokenHash,
-            Type = "password_reset",
-            SubjectId = user.Id,
-            ClientId = "auth",
-            Data = flowClientId is null ? user.Id : $"{user.Id}||{flowClientId}",
-            CreatedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = expiresAt,
-        }, ct);
+        var resetToken = await PasswordResetTokens.MintAsync(grantStore, user, flowClientId, authOptions.Value, ct);
 
         var issuer = tenantContext.Issuer;
         // The login SPA is mounted under /login (App basename), so the reset page lives at
@@ -1410,6 +1458,7 @@ public static class AuthEndpoints
         TurnstileVerifier turnstile,
         IStringLocalizer<SharedMessages> localizer,
         IEnumerable<IAuthHook> authHooks,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1432,7 +1481,7 @@ public static class AuthEndpoints
         var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Token))).ToLowerInvariant();
         var grant = await grantStore.GetAsync(tokenHash, ct);
 
-        if (grant is null || grant.Type != "password_reset")
+        if (grant is null || grant.Type != PasswordResetTokens.GrantType)
             return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
 
         // Check expiration
@@ -1451,14 +1500,30 @@ public static class AuthEndpoints
 
         // Data is "userId" or "userId||clientId" (the flow's originating client, stamped by
         // ForgotPasswordAsync) — see the grant write for the format rationale.
-        var dataParts = grant.Data.Split("||", 2);
+        var dataParts = grant.Data.Split("||");
         var userId = dataParts[0];
         var flowClientId = dataParts.Length > 1 && !string.IsNullOrWhiteSpace(dataParts[1]) ? dataParts[1] : null;
+        // A token the sign-in gate minted was never mailed, so redeeming it proves the password, not the mailbox.
+        var mailed = !(dataParts.Length > 2 && dataParts[2] == PasswordResetTokens.GateMarker);
         var user = await userStore.GetAsync(userId, ct);
         if (user is null)
         {
             await grantStore.RemoveAsync(tokenHash, ct);
             return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
+        }
+
+        // The stored address's organisation sign-in rule (D-7; the request carries no address): a password
+        // it does not allow is not set, by a reset link or by an invitation, which redeems this route. Asked
+        // at redemption, so a link sent before the rule existed is held by it too. The token is left
+        // unspent: the refusal is the rule's, and the link works again within its lifetime if the rule lets
+        // password back in.
+        var signInRule = await signInRules.EvaluateAsync(user.Email, OrganizationSignInRules.Password, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "Password reset for user {UserId} refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                user.Id, signInRule.Rule?.OrganizationId, signInRule.Error);
+            return SignInRuleResults.Refused(signInRule);
         }
 
         // Delete the grant immediately (single-use)
@@ -1469,11 +1534,15 @@ public static class AuthEndpoints
         user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         user.AccessFailedCount = 0;
         user.LockoutEnd = null;
+        // A reset IS the password change a flagged user (PasswordChangeRequired) was told to make.
+        user.PasswordChangeRequired = false;
         // Completing a reset proves control of the email, so it also confirms an unverified account:
         // the reset link IS a proof-of-control challenge, and we shouldn't dead-end a user who never
         // verified and then forgot their password.
-        var newlyConfirmed = !user.EmailConfirmed;
-        user.EmailConfirmed = true;
+        // Only a token that was mailed is that proof: the gate's own token (see PasswordResetTokens.GateMarker)
+        // leaves the address as it was.
+        var newlyConfirmed = mailed && !user.EmailConfirmed;
+        if (mailed) user.EmailConfirmed = true;
         // Refresh the stored locale from the reset page's UI language (optional, no extra write).
         var resetLocale = NormalizeLocale(request.Locale);
         if (resetLocale is not null) user.Locale = resetLocale;
@@ -1600,7 +1669,13 @@ public static class AuthEndpoints
         if (request.FirstName is not null) user.FirstName = request.FirstName.Trim();
         if (request.LastName is not null) user.LastName = request.LastName.Trim();
         if (request.CompanyName is not null) user.CompanyName = request.CompanyName.Trim();
-        if (request.Phone is not null) user.Phone = request.Phone.Trim();
+        if (request.Phone is not null)
+        {
+            var phone = request.Phone.Trim();
+            // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
+            if (!string.Equals(user.Phone, phone, StringComparison.Ordinal)) user.PhoneNumberConfirmed = false;
+            user.Phone = phone;
+        }
         if (request.Locale is not null)
         {
             var loc = NormalizeLocale(request.Locale);
@@ -1992,14 +2067,6 @@ public static class AuthEndpoints
     private static string StagedCredentialDigest(string pendingPasswordHash) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(pendingPasswordHash)))
             .ToLowerInvariant()[..16];
-
-    private static string Base64UrlEncode(byte[] bytes)
-    {
-        return Convert.ToBase64String(bytes)
-            .TrimEnd('=')
-            .Replace('+', '-')
-            .Replace('/', '_');
-    }
 
     // Auto-confirm a registration's email only when its domain is explicitly allow-listed
     // (Auth:AutoConfirmEmailDomains). Empty list (the default) means every registration must verify.

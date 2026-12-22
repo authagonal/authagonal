@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router';
 import { useTranslation } from 'react-i18next';
+import { signInRefusalMessage } from '@/lib/signInRefusal';
 import { resetPassword, getProviders, ApiRequestError } from '../api';
 import type { PasswordPolicyRule } from '../types';
 import { localizePasswordRules, evaluatePasswordRules } from '../lib/passwordRules';
@@ -23,9 +24,11 @@ const defaultRules: PasswordPolicyRule[] = [
 ];
 
 export default function ResetPasswordPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('p') || '';
+  // Set when a sign-in sent the user here because they must change their password.
+  const passwordChangeRequired = searchParams.get('reason') === 'password_change_required';
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -95,6 +98,10 @@ export default function ResetPasswordPage() {
           case 'captcha_failed':
             setError(t('captchaFailed'));
             break;
+          case 'sign_in_method_not_allowed':
+            // The address's organization leaves password out of its sign-in rule: the reset is refused.
+            setError(signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods) ?? t('errorUnexpected'));
+            break;
           default:
             setError(err.message || t('errorUnexpected'));
         }
@@ -148,6 +155,7 @@ export default function ResetPasswordPage() {
     <div>
       <CardTitle>{t('setNewPassword')}</CardTitle>
 
+      {passwordChangeRequired && <Alert variant="info" data-testid="password-change-required">{t('passwordChangeRequired')}</Alert>}
       {error && <Alert variant="error">{error}</Alert>}
       {validationError && <Alert variant="error">{validationError}</Alert>}
 

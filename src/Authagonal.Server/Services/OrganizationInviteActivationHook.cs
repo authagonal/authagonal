@@ -70,8 +70,8 @@ public sealed class OrganizationInviteActivationHook(
             membership.UpdatedAt = now;
             await memberships.UpsertAsync(membership, ct);
             if (audit is not null)
-                await audit.LogAsync(userId, "organization.member.joined", "organization", membership.OrganizationId,
-                    $"user={userId}", ct);
+                await audit.LogAsync(new AuditEntry(userId, "organization.member.joined", "organization", membership.OrganizationId,
+                    $"user={userId}", OrganizationId: membership.OrganizationId), ct);
         }
     }
 

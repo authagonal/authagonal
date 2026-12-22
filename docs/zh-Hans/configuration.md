@@ -17,6 +17,7 @@ Authagonal 通过 `appsettings.json` 或环境变量进行配置。环境变量�
 | `Storage:ConnectionString` | `Storage__ConnectionString` | 带账户密钥的 Azure Table Storage 连接字符串。适用于开发环境 / Azurite。 |
 | `Storage:TableServiceUri` | `Storage__TableServiceUri` | 使用托管标识的 Table Storage 端点，例如 `https://{account}.table.core.windows.net/`。可替代 `Storage:ConnectionString`，且**在生产环境中首选**：它通过 `DefaultAzureCredential` 进行身份验证，因此任何访问密钥都不会出现在机密中。宿主必须为工作负载标识授予 **Storage Table Data Contributor** 角色。 |
 | `Issuer` | `Issuer` | 本服务器的公开基础 URL（例如 `https://auth.example.com`） |
+| `IssuerAliases` | `IssuerAliases` | 绝对签发者 URL 的列表（`IssuerAliases:0`、`IssuerAliases:1`、...；环境变量中为 `IssuerAliases__0`），例如 `https://sso.drawboard.com`。可选；未设置时关闭。主机与某个别名主机匹配的请求（主机完全一致、不区分大小写、忽略端口、不支持通配符）会以该别名自己的签发者身份应答：discovery 的 `issuer`、所有端点和 `jwks_uri`、在此签发的每个令牌的 `iss`，以及该主机自己的 API bearer 方案；`Issuer` 的主机不变，签名密钥共用。如果某项不是绝对 http(s) URL、带有查询或片段、使用了 `Issuer` 的主机，或与其他项的主机重复，或者 `IssuerAliases` 是单个值而不是列表，则拒绝启动，并指明该项。浏览器按主机各登录一次：设置了 `Authentication:CookieDomain` 时，在该域之外的别名主机上设置的 cookie 不带 `Domain` 属性。别名需要相对的 `LoginAppUrl`。在别名上进行外部登录会返回到 `{alias}/oidc/callback`，必须事先在提供方处注册。别名主机前面的代理必须保留原始 `Host` 头（别名按原始请求主机匹配，不读取 `X-Forwarded-Host`），并且discovery 前面的任何缓存都必须按主机区分。 |
 
 ## 存储 {#storage}
 
@@ -103,6 +104,7 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID 的生命周期（防止重放） |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Table Storage 健康检查超时 |
 | `Cache:HealthCheckCacheSeconds` | `5` | `/health` 的应答在再次查询存储之前被复用的时长（与该端点声明的 `Cache-Control: max-age` 一致）。`0` 表示每个请求都进行探测，这会重新打开该缓存所消除的匿名放大问题。 |
+| `Cache:SignInRulesCacheSeconds` | `30` | 本进程重用其组织登录规则和已验证域名的快照多长时间,之后再次列出组织。本进程对组织的写入会立即丢弃快照;另一个实例的更改会在这个秒数之内显现。`0` 表示每次登录都列出组织。见[登录规则](organizations#sign-in-rules)。 |
 
 ## 后台服务 {#background-services}
 

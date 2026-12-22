@@ -69,10 +69,23 @@ Le client doit rediriger vers une page de configuration de la MFA. Le jeton de c
 | `locked_out` | 423 | Trop de tentatives échouées. `retryAfter` (en secondes) est inclus. |
 | `account_disabled` | 403 | Le compte est désactivé (signalé uniquement après un mot de passe correct) |
 | `email_not_confirmed` | 403 | Adresse e-mail pas encore vérifiée (signalé uniquement après un mot de passe correct) |
+| `password_change_required` | 403 | Le mot de passe était correct, mais l'utilisateur doit le changer avant d'obtenir une session (signalé uniquement après un mot de passe correct et une éventuelle étape MFA). Le corps contient `resetToken`, un jeton de réinitialisation à usage unique. Voir plus bas. |
 | `sso_required` | 409 | Le domaine exige le SSO. `redirectUrl` pointe vers la connexion SSO. |
+| `sign_in_method_not_allowed` | 403 | L'organisation de l'utilisateur n'autorise pas la connexion par mot de passe pour cet e-mail. La réponse inclut en plus `allowedMethods` (voir [Refus des règles de connexion](#sign-in-rule-refusals)). Contrôlé avant le mot de passe, il est donc aussi renvoyé pour un mauvais mot de passe. |
 | `captcha_failed` | 400 | La vérification Turnstile a échoué (uniquement lorsque Turnstile est configuré ; les requêtes doivent alors comporter un champ `turnstileToken`) |
 | `email_required` | 400 | Le champ e-mail est vide |
 | `password_required` | 400 | Le champ mot de passe est vide |
+
+**Changement de mot de passe requis (403) :** un utilisateur marqué comme devant changer son mot de passe (un utilisateur migré depuis une source Duende dont l'indicateur `ChangePassword` était positionné, voir [Migration](migration)) n'obtient aucune session lors d'une connexion par mot de passe. Une fois franchis le mot de passe et toute étape MFA que l'utilisateur possède ou doit configurer, la réponse est :
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` est émis comme le jeton d'un e-mail de mot de passe oublié : échangez-le sur `POST /api/auth/reset-password` en tant que `token`. L'interface de connexion par défaut envoie l'utilisateur vers `/reset-password?p={resetToken}&reason=password_change_required`, où la page de réinitialisation explique pourquoi il s'y trouve. Une réinitialisation réussie définit le nouveau mot de passe et lève l'obligation ; la connexion suivante est tout à fait ordinaire. La même réponse provient de `POST /api/auth/mfa/verify` (voir plus bas) et des confirmations de configuration du TOTP et de WebAuthn lorsqu'elles terminent une connexion par mot de passe. Les connexions SAML, OIDC et par passkey ne sont pas soumises à ce contrôle.
 
 ### Inscription {#register}
 
@@ -91,6 +104,8 @@ Content-Type: application/json
 Crée un compte utilisateur et envoie un e-mail de vérification. Renvoie `201 { "success": true, "userId": "..." }`. Champs facultatifs : `locale` (balise BCP-47 enregistrée sur l'utilisateur) et `customAttributes` (un dictionnaire de chaînes).
 
 L'inscription est délibérément **neutre face à l'énumération** : si l'adresse e-mail est déjà enregistrée, la réponse est le même `201` neutre (avec un `userId` jetable), et le véritable titulaire reçoit à la place un e-mail l'invitant à se connecter ou à réinitialiser son mot de passe. L'inscription est aussi limitée en débit par adresse IP, avec `429 rate_limited` en cas de dépassement (fenêtre et plafond configurables via `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes`).
+
+Une adresse e-mail soumise à la [règle de connexion](organizations#sign-in-rules) d'une organisation ou aux `registrationDomains` d'une connexion reçoit sa réponse avant que rien ne soit créé : `409 sso_required` avec une `redirectUrl` qui porte l'adresse comme `loginHint` quand exactement une méthode externe est permise (ou que la connexion détient le domaine), et le `403` de [Refus des règles de connexion](#sign-in-rule-refusals) quand la règle exclut le mot de passe sans autoriser une seule connexion. Il ne dépend que du domaine de l'adresse et ne révèle donc rien sur l'existence du compte.
 
 ### Confirmer l'adresse e-mail {#confirm-email}
 
@@ -150,6 +165,8 @@ Content-Type: application/json
 
 Renvoie toujours `200` (protection contre l'énumération). Si l'utilisateur existe, un e-mail de réinitialisation lui est envoyé.
 
+Si la [règle de connexion](organizations#sign-in-rules) de l'organisation de l'adresse exclut le mot de passe, la demande est refusée avec le `403` de [Refus des règles de connexion](#sign-in-rule-refusals), et aucun e-mail n'est envoyé. Le refus porte sur le domaine et ne révèle donc toujours rien sur l'existence du compte.
+
 ### Réinitialiser le mot de passe {#reset-password}
 
 ```
@@ -167,6 +184,9 @@ Content-Type: application/json
 | `weak_password` | Ne satisfait pas les exigences de robustesse |
 | `invalid_token` | Le jeton est mal formé |
 | `token_expired` | Le jeton a expiré (validité de 60 minutes par défaut, configurable via `Auth:PasswordResetExpiryMinutes`) |
+| `sign_in_method_not_allowed` | L'organisation de l'utilisateur enregistré n'autorise pas le mot de passe (`403`, avec `allowedMethods`). Contrôlé à l'utilisation du jeton, il couvre donc aussi un lien envoyé avant la règle, et le jeton n'est pas consommé. |
+
+Une réinitialisation réussie efface aussi un indicateur `password_change_required` sur l'utilisateur.
 
 ### Session {#session}
 
@@ -259,6 +279,53 @@ Si le SSO n'est pas exigé :
 }
 ```
 
+### Méthodes de connexion {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+Anonyme comme le contrôle SSO et lue à partir du seul domaine de l'e-mail, elle ne dit donc jamais si un compte existe. Elle répond aux méthodes que la [règle de connexion](organizations#sign-in-rules) d'une organisation permet à cette adresse, pour que l'application de connexion n'affiche que celles-là, avec un avis que l'organisation limite la façon dont ses membres se connectent :
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` vaut `password`, `passkey`, `oidc` ou `saml` ; `id` vaut `password`, `passkey` ou l'identifiant de la connexion, et `name` le nom d'affichage de la connexion. Rien d'autre de la règle n'est renvoyé : ni identifiants de locataire, ni pins, ni organisation. Une adresse sans règle, une adresse mal formée et une adresse absente répondent `{ "restricted": false, "methods": [] }`, et l'application de connexion affiche toutes les méthodes comme avant. La consultation est une indication pour une interface de connexion. L'application de la règle n'en dépend pas, car chaque voie d'entrée interroge la règle elle-même.
+
+### Refus des règles de connexion {#sign-in-rule-refusals}
+
+Quand la [règle de connexion](organizations#sign-in-rules) d'une organisation refuse une connexion, la connexion par mot de passe, la fin de la connexion sans mot de passe, l'inscription, le mot de passe oublié et la réinitialisation du mot de passe répondent `403` :
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | Signification |
+|---|---|
+| `sign_in_method_not_allowed` | La méthode ne fait pas partie de celles que la règle permet. `error_description` nomme celles qui sont permises. |
+| `sign_in_account_not_managed` | La connexion est permise, mais son jeton ne vient pas du locataire Entra épinglé (`tid`) ni du domaine hébergé (`hd`) de l'organisation, ou ne porte pas cette assertion. `error_description` nomme le compte à utiliser à la place. |
+
+`allowedMethods` énumère ce que la règle permet, dans la forme de la consultation ci-dessus : d'abord les connexions, puis la passkey, puis le mot de passe. `error_description` est en anglais ; une interface de connexion devrait donc afficher sa propre traduction de `error`.
+
+Le rappel OIDC et l'ACS SAML refusent par une redirection, comme leurs autres erreurs : vers l'application de connexion avec `?error=` et `error_description=` qui portent le même code et la même phrase, avant la création d'un utilisateur.
+
+Une session existante est contrôlée de nouveau selon la règle. Sur `/connect/authorize`, une session dont la méthode n'est plus permise est déconnectée et envoyée se connecter (`login_required` avec `prompt=none`), et un refresh est refusé avec `invalid_grant` en conservant l'autorisation, la session revient donc quand la règle s'applique de nouveau. Un jeton émis par `POST /api/v1/token` est exempté. Voir [Une session est contrôlée de nouveau](organizations#a-session-is-checked-again).
+
 ### Politique de mot de passe {#password-policy}
 
 ```
@@ -309,7 +376,7 @@ Content-Type: application/json
 }
 ```
 
-Vérifie un défi MFA. En cas de succès, définit le cookie d'authentification et renvoie les informations de l'utilisateur.
+Vérifie un défi MFA. En cas de succès, définit le cookie d'authentification et renvoie les informations de l'utilisateur. Si le défi provient d'une connexion par mot de passe d'un utilisateur marqué comme devant changer son mot de passe, un code correct reçoit à la place la réponse `403 password_change_required` avec un `resetToken` (le défi est consommé et aucun cookie n'est défini ; voir [Connexion](#login)).
 
 **Méthodes :**
 
@@ -351,6 +418,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Lorsque la confirmation est la dernière étape d'une connexion par mot de passe d'un utilisateur marqué comme devant changer son mot de passe (elle a été faite avec un jeton de configuration), l'enrôlement est conservé, le jeton de configuration est consommé, et la réponse est `403 password_change_required` avec un `resetToken` (voir [Connexion](#login)). La confirmation WebAuthn ci-dessous fait de même.
 
 ### Configuration de WebAuthn / des passkeys {#webauthn--passkey-setup}
 
@@ -395,6 +464,8 @@ POST /api/auth/mfa/passwordless/complete
 ```
 
 Connexion par credential découvrable (passkey résidente) sans contexte utilisateur préalable : `begin` émet un défi d'assertion avec une liste `allowCredentials` vide, et `complete` résout l'utilisateur **à partir de** la passkey choisie, vérifie l'assertion et le connecte (la session porte le marqueur MFA, une passkey étant une authentification forte résistante à l'hameçonnage). Comme aucun utilisateur n'a été identifié avant la cérémonie, l'étape 6 du §7.2 de WebAuthn rend ici obligatoire le user handle de l'authentificateur : une assertion qui n'en comporte pas est refusée avec `401 user_handle_required`, et une assertion qui désigne un autre compte que le propriétaire du credential l'est avec `401 credential_not_found`. Si le domaine de messagerie de l'utilisateur résolu est routé vers le SSO, la connexion est refusée avec `409 sso_required` + `redirectUrl`, afin qu'une passkey locale ne puisse pas contourner un IdP imposé.
+
+Si la [règle de connexion](organizations#sign-in-rules) de l'organisation de l'utilisateur exclut la passkey, `complete` est refusé avec le `403` de [Refus des règles de connexion](#sign-in-rule-refusals), après le contrôle `sso_required`. Une connexion par passkey compte comme `passkey`.
 
 ## Autorisation d'appareil (RFC 8628) {#device-authorization-rfc-8628}
 

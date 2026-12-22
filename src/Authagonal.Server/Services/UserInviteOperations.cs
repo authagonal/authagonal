@@ -120,8 +120,8 @@ public sealed class UserInviteOperations(
                 InvitedAt = invitedAt,
                 CreatedAt = invitedAt,
             }, ct);
-            await audit.LogAsync(actor, "organization.member.invited", "organization", organization.Id,
-                $"user={user.Id}", ct);
+            await audit.LogAsync(new AuditEntry(actor, "organization.member.invited", "organization", organization.Id,
+                $"user={user.Id}", OrganizationId: organization.Id), ct);
         }
 
         var token = await MintSetupGrantAsync(user.Id, ct);
@@ -188,7 +188,8 @@ public sealed class UserInviteOperations(
             return OperationResult<SentResult>.Failed("invite_email_failed");
         }
 
-        await audit.LogAsync(actor, "user.invite_resent", "user", user.Id, MaskEmail(user.Email), ct);
+        await audit.LogAsync(new AuditEntry(actor, "user.invite_resent", "user", user.Id, MaskEmail(user.Email),
+            OrganizationId: organization?.Id), ct);
 
         return OperationResult<SentResult>.Ok(new SentResult(true));
     }

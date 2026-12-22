@@ -34,6 +34,7 @@ public static class ServiceCollectionExtensions
     private const string SamlReplayCacheTableName = "SamlReplayCache";
     private const string OidcStateStoreTableName = "OidcStateStore";
     private const string UserProvisionsTableName = "UserProvisions";
+    private const string OwedCompensationsTableName = "OwedCompensations";
     private const string MfaCredentialsTableName = "MfaCredentials";
     private const string MfaChallengesTableName = "MfaChallenges";
     private const string MfaWebAuthnIndexTableName = "MfaWebAuthnIndex";
@@ -53,6 +54,7 @@ public static class ServiceCollectionExtensions
     private const string OrganizationSlugsTableName = "OrganizationSlugs";
     private const string OrganizationMembersTableName = "OrganizationMembers";
     private const string UserMembershipsTableName = "UserMemberships";
+    private const string OrganizationEventsTableName = "OrganizationEvents";
 
     public static IServiceCollection AddTableStorage(this IServiceCollection services, string connectionString, bool nameIndexesEnabled = true)
     {
@@ -109,6 +111,7 @@ public static class ServiceCollectionExtensions
         var samlReplayCache = EnsureTable(serviceClient, SamlReplayCacheTableName);
         var oidcStateStore = EnsureTable(serviceClient, OidcStateStoreTableName);
         var userProvisions = EnsureTable(serviceClient, UserProvisionsTableName);
+        var owedCompensations = EnsureTable(serviceClient, OwedCompensationsTableName);
         var mfaCredentials = EnsureTable(serviceClient, MfaCredentialsTableName);
         var mfaChallenges = EnsureTable(serviceClient, MfaChallengesTableName);
         var mfaWebAuthnIndex = EnsureTable(serviceClient, MfaWebAuthnIndexTableName);
@@ -173,6 +176,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ISamlProviderStore>(new TableSamlProviderStore(samlProviders, live, changeWriter));
         services.TryAddSingleton<IOidcProviderStore>(new TableOidcProviderStore(oidcProviders, live, changeWriter));
         services.TryAddSingleton<IUserProvisionStore>(new TableUserProvisionStore(userProvisions, live, changeWriter));
+        services.TryAddSingleton<IOwedCompensationStore>(new TableOwedCompensationStore(owedCompensations, live, changeWriter));
         services.TryAddSingleton<IMfaStore>(new TableMfaStore(mfaCredentials, mfaChallenges, mfaWebAuthnIndex, live, changeWriter));
         services.TryAddSingleton<IScimTokenStore>(new TableScimTokenStore(scimTokens, live, changeWriter));
         services.TryAddSingleton<IScimGroupStore>(new TableScimGroupStore(scimGroups, scimGroupExternalIds, live, changeWriter));
@@ -188,6 +192,11 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IUpstreamRefreshTokenStore>(sp => new TableUpstreamRefreshTokenStore(upstreamRefreshTokens, live, sp.GetService<IFieldCipher>()));
         services.TryAddSingleton<IOrganizationStore>(new TableOrganizationStore(organizations, organizationSlugs, live, changeWriter));
         services.TryAddSingleton<IOrganizationMembershipStore>(new TableOrganizationMembershipStore(organizationMembers, userMemberships, live, changeWriter));
+        // Registered unconditionally, as the rate-limit counters are, but unlike every table above its table
+        // is NOT ensured here: the store creates it on first use, so a host that never turns organisation
+        // events on gets no new table. GetTableClient does no I/O.
+        services.TryAddSingleton<IOrganizationEventStore>(
+            new TableOrganizationEventStore(serviceClient.GetTableClient(OrganizationEventsTableName), live, changeWriter));
 
         // Register grant table clients as keyed singletons for the reconciliation service.
         services.AddKeyedSingleton("Grants", grants);

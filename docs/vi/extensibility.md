@@ -85,7 +85,8 @@ builder.Services.AddAuthagonal(builder.Configuration);
 | `ITenantContext` | `DefaultTenantContext` (đọc từ `IConfiguration`) | Phân giải tenant cho các bản triển khai đa tenant |
 | `IKeyManager` | `ProtocolKeyManager` (singleton, từ `Authagonal.Protocol`) | Quản lý khóa ký; ghi đè để cô lập khóa theo từng tenant |
 | `IProvisioningAppProvider` | `ConfigProvisioningAppProvider` (scoped) | Phân giải các ứng dụng cấp phát hiện có; ghi đè để phân giải ứng dụng động hoặc theo từng tenant |
-| `IAuditLogger` | `NullAuditLogger` (không làm gì) | Vết audit cho các thay đổi cấu hình và các sự kiện liên quan tới bảo mật |
+| `IAuditLogger` | `NullAuditLogger` (không làm gì) | Vết audit cho các thay đổi cấu hình và các sự kiện liên quan tới bảo mật; `LogAsync(AuditEntry)` mang tổ chức mà một dòng nói đến dưới dạng `OrganizationId` |
+| `IOrganizationEventSink` | không có; đăng ký bằng `AddAuthagonalOrganizationEvents<TSink>()` (scoped), và không có lời gọi đó thì không có gì chạy | Nhận mọi thay đổi đối với tổ chức, tư cách thành viên và miền, được ghi bền vững trước rồi chuyển ít nhất một lần, theo thứ tự |
 | `IClientCredentialsClaimsTransformer` | `NullClientCredentialsClaimsTransformer` (singleton, từ `Authagonal.Protocol`) | Kiểm tra ngữ cảnh do bên gọi cung cấp khi phát hành `client_credentials` và ép claim lên token, hoặc từ chối phát hành |
 | `ITokenExchangeSubjectTransformer` | `NullTokenExchangeSubjectTransformer` (singleton, từ `Authagonal.Protocol`) | Ánh xạ chủ thể cho token exchange RFC 8693; xem [Xác thực cho agent](agentic-auth) |
 | `ITurnstileKeyProvider` | `OptionsTurnstileKeyProvider` (scoped, đọc `TurnstileOptions`) | Sitekey và secret Turnstile nào áp dụng cho request này |
@@ -234,6 +235,56 @@ public sealed class DomainRestrictionHook : IAuthHook
     // ... other methods return Task.CompletedTask
 }
 ```
+
+## IAuditLogger và AuditEntry {#iauditlogger-and-auditentry}
+
+`IAuditLogger` ghi các dòng audit mà thư viện viết cho các thay đổi cấu hình và các sự kiện liên quan tới bảo mật. Thư viện không tự lưu dòng nào: các dòng đi đến nơi logger của bạn gửi chúng.
+
+```csharp
+public interface IAuditLogger
+{
+    Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default);
+
+    // Default member: forwards to the method above unchanged
+    Task LogAsync(AuditEntry entry, CancellationToken ct = default);
+}
+
+public sealed record AuditEntry(string Actor, string Action, string EntityType,
+    string? EntityId = null, string? Detail = null, string? OrganizationId = null);
+```
+
+`AuditEntry` thêm một trường, `OrganizationId`, được đặt trên mọi dòng thư viện ghi về một tổ chức (các action `organization.*`, `scim.organization_member_added`, và các dòng của kết nối SSO và token SCIM của một kết nối hoặc token gắn với tổ chức) và là null trên mọi dòng khác. Một logger chỉ triển khai phương thức sáu tham số vẫn biên dịch được và thấy mọi dòng đúng như trước. Để lưu và đọc các dòng theo tổ chức, hãy ghi đè member `AuditEntry`:
+
+```csharp
+public sealed class SqlAuditLogger(AuditDb db) : IAuditLogger
+{
+    public Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default)
+        => LogAsync(new AuditEntry(actor, action, entityType, entityId, detail), ct);
+
+    public Task LogAsync(AuditEntry entry, CancellationToken ct = default)
+        => db.InsertAsync(entry.Actor, entry.Action, entry.EntityType, entry.EntityId,
+                          entry.Detail, entry.OrganizationId, ct);   // index OrganizationId
+}
+```
+
+Các dòng và dòng nào mang `OrganizationId` được liệt kê trong [Tổ chức → Audit action](organizations#audit-actions).
+
+## IOrganizationEventSink {#iorganizationeventsink}
+
+`IOrganizationEventSink` (`Authagonal.Core.Services`) là cách một host biết về mọi thay đổi đối với một tổ chức, một tư cách thành viên của nó hoặc một miền của nó: mười loại sự kiện `organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified` và `organization.domain.removed`. Khác với thông báo của `IAuthHook`, một sự kiện được ghi vào store riêng của host trước khi được chuyển đi, nên sự cố hay handler bị lỗi không làm mất nó.
+
+```csharp
+public interface IOrganizationEventSink
+{
+    Task DeliverAsync(OrganizationEvent evt, CancellationToken ct);
+}
+```
+
+Bật nó bằng cách đăng ký sink với `AddAuthagonalOrganizationEvents<TSink>(Action<OrganizationEventOptions>? configure = null)`. Khác với các điểm mở rộng khác ở đây, nó được gọi **sau** `AddAuthagonal()` và sau phần đăng ký storage provider, vì nó bọc các store tổ chức đã được đăng ký; nó ném `InvalidOperationException` khi chúng chưa có. Không có lời gọi này thì không có gì được ghi hay phát đi và không bảng nào được tạo.
+
+Sink được phân giải từ một scope mới cho mỗi lượt phát và nhận các sự kiện từng cái một theo thứ tự chốt. Hãy trả về để xác nhận một sự kiện; hãy ném ngoại lệ để cùng sự kiện đó được đưa lại sau một khoảng chờ, các sự kiện sau chờ phía sau nó. Việc chuyển là ít nhất một lần, nên hãy áp dụng mỗi sự kiện theo kiểu idempotent theo `Id` và với mỗi chủ thể giữ trạng thái của `Version` cao nhất. `OrganizationEventOptions` (`PendingTimeout`, `PollInterval`, `RetryInitialDelay`, `RetryMaxDelay`, `Retention`), các trường của sự kiện và phần còn lại của các bảo đảm chuyển phát nằm trong [Tổ chức → Sự kiện tổ chức](organizations#organization-events). Phần lưu trữ riêng của một provider triển khai `IOrganizationEventStore` (`Authagonal.Core.Stores`), đăng ký dưới dạng singleton trước lời gọi.
 
 ## IClientCredentialsClaimsTransformer {#iclientcredentialsclaimstransformer}
 

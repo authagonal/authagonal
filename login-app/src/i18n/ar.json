@@ -37,6 +37,7 @@
   "continueToApp": "المتابعة إلى {{app}}",
   "invalidLink": "رابط غير صالح",
   "invalidOrExpiredLink": "رابط إعادة التعيين هذا غير صالح أو انتهت صلاحيته.",
+  "passwordChangeRequired": "يجب تغيير كلمة المرور الخاصة بك قبل المتابعة. اختر كلمة مرور جديدة أدناه.",
   "requestNewResetLink": "طلب رابط إعادة تعيين جديد",
   "passwordNotMeetRequirements": "كلمة المرور لا تستوفي المتطلبات",
   "passwordsDoNotMatch": "كلمتا المرور غير متطابقتين",
@@ -181,5 +182,13 @@
   "invite.successTitle": "كل شيء جاهز",
   "invite.successMessage": "تم تعيين كلمة مرورك. يمكنك تسجيل الدخول الآن.",
   "invite.invalidTitle": "الدعوة غير صالحة",
-  "invite.invalidMessage": "رابط الدعوة هذا غير صالح أو انتهت صلاحيته. اطلب ممّن دعاك أن يرسل رابطًا جديدًا."
+  "invite.invalidMessage": "رابط الدعوة هذا غير صالح أو انتهت صلاحيته. اطلب ممّن دعاك أن يرسل رابطًا جديدًا.",
+  "signInMethodsLimited": "تحدّ مؤسستك من طرق تسجيل الدخول. تتوفر الطرق التالية فقط لعنوان البريد الإلكتروني هذا.",
+  "signInMethodNotAllowed": "تشترط مؤسستك أن تسجّل الدخول باستخدام ⁨{{methods}}⁩.",
+  "signInMethodAnyAllowed": "طريقة تسمح بها مؤسستك",
+  "signInMethodPassword": "بريدك الإلكتروني وكلمة المرور",
+  "signInMethodPasskey": "مفتاح مرور",
+  "signInAccountNotManaged": "تشترط مؤسستك أن تسجّل الدخول باستخدام حساب مؤسستك الخاص.",
+  "signInWithPasskey": "تسجيل الدخول باستخدام مفتاح مرور",
+  "errorPasskeyFailed": "تعذّر إكمال تسجيل الدخول باستخدام مفتاح المرور. يرجى المحاولة مرة أخرى."
 }

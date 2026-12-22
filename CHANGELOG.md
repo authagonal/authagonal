@@ -2,6 +2,136 @@
 
 ## [Unreleased]
 
+### Added
+- **`IssuerAliases`: one instance answers at extra host names, each as its own issuer.** Apps built for an old sign-in
+  address keep signing in against the same instance: a request at an alias host gets that host as its discovery
+  `issuer`, endpoints, `jwks_uri` and token `iss` (and its own API bearer scheme), while the instance's own `Issuer`
+  host is unchanged. Off until `IssuerAliases` is configured; see the Configuration page for the startup checks, cookie
+  and `LoginAppUrl` rules, and the upstream `{alias}/oidc/callback` registration.
+- **Organization events.** A host turns them on with `services.AddAuthagonalOrganizationEvents<TSink>(configure)`, where
+  `TSink : IOrganizationEventSink` (`Authagonal.Core.Services`, `Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)`).
+  Every change to an organization, a membership or a domain, whatever made it (the admin API, invitations and their
+  activation, auto-membership, organization-scoped sign-in, SCIM, account purge and the operations a host calls), is
+  recorded in the host's own store and then handed to the sink, one event at a time in commit order. The ten types are
+  `organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`,
+  `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`,
+  `organization.member.roles_changed`, `organization.domain.verified` and `organization.domain.removed`
+  (`OrganizationEventTypes`). Each `OrganizationEvent` carries the `OrganizationId`, a unique `Id` that is stable across
+  redelivery, a per-subject `Version` and the subject's state after the change (before it, for the three removals).
+  An event is recorded before it is delivered, delivered only once the change is stored, retried with a backoff until the
+  sink returns, and may be delivered twice, so a consumer applies it by `Id` and keeps the state of the highest `Version`.
+  `OrganizationEventOptions` sets `PendingTimeout` (30 seconds), `PollInterval` (2 seconds), `RetryInitialDelay` (1 second),
+  `RetryMaxDelay` (5 minutes) and `Retention` (30 days). Call it after `AddAuthagonal` (or `AddAuthagonalCore`) and the
+  storage provider's registration: it decorates the organization stores registered at that moment and throws
+  `InvalidOperationException` naming the order when either is missing. Without the call nothing is recorded or
+  dispatched. See [Organizations](docs/organizations.md#organization-events).
+- **`IOrganizationEventStore` on every provider.** `Authagonal.AzureProvider` (tables), `Authagonal.AwsProvider`
+  (DynamoDB) and `Authagonal.SqlProvider` (Postgres and SQLite) each keep events in their own store, and
+  `Authagonal.Server` has an in-memory default. The tables are created when events are first used, never at
+  registration, so a host that does not turn events on gets no new table.
+- **`GET /api/v1/organizations/{id}/events?cursor=&limit=`.** The organization's recorded events, newest first, as a
+  page `{ items, nextCursor }` paged like the members listing, behind the admin policy; `404` with `organization_events_not_enabled`
+  when events are not turned on. A deleted organization's events stay readable until they are purged, and
+  `organization_not_found` answers only for an id with no organization, no cursor and no events.
+- **`AuditEntry` and `OrganizationId` on audit rows.** `IAuditLogger` gains a default member
+  `LogAsync(AuditEntry entry, CancellationToken ct = default)` that forwards to the six-parameter `LogAsync`
+  unchanged. `AuditEntry` carries `Actor`, `Action`, `EntityType`, `EntityId`, `Detail` and `OrganizationId`, and every
+  row the library writes about one organization (the `organization.*` actions, `scim.organization_member_added`, and the
+  SSO connection and SCIM token rows of a connection or token bound to an organization) goes through it with
+  `OrganizationId` set. A logger that does not override the member sees every row as before.
+- **Roles at authorize.** A scope gated by `Scope.AllowedRoles` is now checked at `/connect/authorize` against the roles
+  the token will carry: the account's own roles plus those of the `active` membership of an explicitly selected
+  organization (the `organization` parameter, an organization-scoped SSO connection, or a single-entry client
+  restriction), as it already is at refresh; a missing or `invited` membership that automatic membership will join counts the
+  roles the joined row will carry, worked out in memory. The organization roles, `Member`, `Administrator` and `AccountOwner`,
+  are held as membership roles with no new role model. An organization inherited from `AuthUser.OrganizationId`
+  contributes none, a device client restricted to exactly one organization has that organization's membership roles counted at its approval gates, and a host whose scopes name no organization role sees no difference.
+
+- **A user the Duende source flags `ChangePassword` must change their password at their first password sign-in.** The
+  migrator reads the optional `ChangePassword` column of `AspNetUsers` (a `bit`, or an integer type where non-zero is
+  set; an absent column or a NULL is clear) onto the new `AuthUser.PasswordChangeRequired`, which all three stores keep.
+  A password sign-in by a flagged user issues no session: once the password, and any MFA step the user has or must
+  enrol, are right, the answer is `403` `password_change_required` with a single-use `resetToken`, minted as a
+  forgot-password email's token is, and a successful reset clears the flag. `POST /api/auth/mfa/verify` and the TOTP
+  and WebAuthn setup confirms give the same answer when they finish a password sign-in. SAML, OIDC and passkey sign-ins
+  are not gated, and a host with no flagged user sees no change.
+- **The login app takes a `password_change_required` answer to its reset page.** From the sign-in, MFA challenge and
+  MFA setup pages it goes to `/reset-password?p=<resetToken>&reason=password_change_required`, which says why the user
+  is there, in the new `passwordChangeRequired` string of all eleven locales. Any other failure stays on its own page.
+- **`PhoneNumberConfirmed` comes across in a Duende migration, and the admin API shows it.** The optional column is read
+  as `ChangePassword` is, and the new `AuthUser.PhoneNumberConfirmed` is kept by all three stores. `phoneNumberConfirmed`
+  is returned by the admin API's get, list, search, by-email and update answers, and list and search (and by-email) now
+  return `phone` too. Tokens and userinfo do not change: `phone_number_verified` is not emitted.
+- **The Duende migrator reads every claim type whatever its case.** Claim types compare ignoring case, so `Company`,
+  `company` and `COMPANY` all set the user's company name, and any other claim type, `Industry` for one, comes across
+  as one custom attribute however each row spells it. Claims are read in claim-`Id` order and the last row of a type
+  wins, spelling and value both.
+- **The suite migrates a Duende source whose `DateCreated` is `datetime`, one whose is `datetime2`, and a database
+  with a case-sensitive collation**, each with nothing lost.
+- **Deletes a failed provisioning transaction could not make are owed, and a retrier pays them.** A compensating
+  `DELETE {callback}/users/{id}` the app does not answer `2xx` or `404` is sent once more at once, and if that fails too
+  it is recorded as owed in the new `IOwedCompensationStore` (the `OwedCompensations` table of the Azure, AWS and SQL
+  providers, and one of the backup tool's default tables). `OwedCompensationRetrier`, registered by `AddAuthagonal`,
+  sends it again with a backoff from one minute up to an hour until the app answers, and never gives up. An owed delete
+  is never read as the user being provisioned into that app.
+  A host that composes with `AddAuthagonalCore` and registers no `IOwedCompensationStore` has no way to owe one: a
+  compensating DELETE that fails twice is only logged at Error and dropped, and the app account must be removed by
+  hand. Such a host should register an `IOwedCompensationStore`. A transaction clears the debt owed for a user and
+  app just before it confirms that app, and the retrier re-reads a debt before it sends, removes or reschedules it,
+  so a late retry cannot delete an account a newer transaction made.
+- **Per-organization sign-in rules.** An organization can say which sign-in methods its people may use: `password`,
+  `passkey`, or any tenant-level OIDC or SAML connection or its own (the host's Microsoft, Google and Apple sign-ins
+  are OIDC connections). Microsoft can be pinned to Entra tenant ids (`tenantPins`, against the id_token's `tid`) and
+  Google to the organization's verified domains (`hostedDomainPins`, against `hd`). The rule is `Organization.SignInRules`
+  and is set with `GET`, `PUT` and `DELETE /api/v1/organizations/{id}/sign-in-rules` (400 `methods_required`,
+  `unknown_method`, `invalid_pin` or `invalid_tenant_id` for a malformed one; 404 `sign_in_rules_not_found` when
+  there is none), shown as `signInRules` on the organization, and stored on the Azure, SQL and DynamoDB stores; a row
+  written before reads back with no rule. An address is held by the longest verified domain of an organization that
+  has a rule, whether or not the organization is enabled. A host that configures no sign-in rules behaves exactly as
+  before.
+- **Sign-in rules are enforced at every way in, and say why.** Password login, passwordless passkey completion,
+  registration, forgot password and reset password (which invitation acceptance goes through) answer `403` with
+  `sign_in_method_not_allowed` or `sign_in_account_not_managed`, an English `error_description` naming the allowed
+  methods, and `allowedMethods`; the OIDC callback (with its `tid` and `hd` pins) and the SAML ACS redirect to the
+  login app with `?error=` and `error_description=`, before any user is created. Registration under a rule that
+  allows exactly one external method answers `409 sso_required` toward it, with the address as `loginHint`.
+- **Sessions are checked against the rule again.** A session remembers how it signed in as a `sign_in_method` cookie
+  claim and `OidcSubject.SignInMethod`, neither ever put on a token. At `/connect/authorize` a session whose method is
+  no longer allowed is signed out and sent to sign in (`login_required` under `prompt=none`); a refresh is refused
+  (`OidcRejection.AccessDenied`, the grant kept, so putting the rule back restores the session); approving a device
+  code re-checks the approving session the same way; a token minted by `POST /api/v1/token` is exempt.
+- **`GET /api/auth/sign-in-methods?email=`.** An anonymous lookup, read from the address's domain alone, of the methods
+  a sign-in rule lets an address use: `{ restricted, methods: [{ id, type, name }] }`. The login app uses it to show
+  only those methods, with a notice that the organization limits how its people sign in, and shows each refusal's
+  reason in all eleven locales. `Cache:SignInRulesCacheSeconds` (default `30`) is how long a process reuses its snapshot
+  of the organizations' rules and verified domains.
+- **`RegistrationDomains` on tenant-level connections.** A tenant-level OIDC or SAML connection can list
+  `registrationDomains` (set and read through the connection admin API; 400 on an organization's own connection):
+  an address in one of them, or a subdomain, is sent to that connection at registration with `409 sso_required`, so a
+  default connection by domain is configuration. It never refuses a password sign-in.
+- **A domain can be recorded as verified without a DNS proof.** `POST /api/v1/organizations/{id}/domains` takes
+  `"verified": true`, which stamps `VerifiedAt` at once on a new claim or an existing unverified one, for a host that
+  holds its own proof or is carrying verified domains in from another system; another organization's domain is still
+  `409 domain_taken`. `OrganizationOperations.AddDomainAsync` takes an optional `verified`.
+
+### Changed
+- **A failed Try sends `/cancel` to every app already tried.** The app whose Try was refused, failed or timed out is
+  now cancelled as well as the apps whose Try succeeded: it may have done work before the answer reached us. A
+  `/cancel` that fails is sent once more and then logged, as the app's own expiry of unconfirmed records covers it.
+- **A failed `/confirm` is compensated.** The failing app and every app not yet confirmed are sent `/cancel`, and the
+  failing app and every app confirmed before it are sent `DELETE`. A failure after the confirms, writing the provision
+  records or saving the values the apps merged onto the user (which used to be logged and swallowed), compensates the
+  confirmed apps the same way. An app the user already had a provision record for (a forced reprovision) is sent
+  `/cancel` and never `DELETE`.
+- **The five callers that create a user share one rollback.** Register, admin create, SAML ACS, OIDC callback and SCIM
+  POST now call `ProvisioningRollback.RollBackAsync`, which removes the user's provision records, the SCIM external-id
+  index entry the create set, and the user, on `CancellationToken.None`, so the user ends up in Authagonal and every
+  provisioned app or in none. Each caller keeps its own answer: `422 provisioning_rejected` for register and admin
+  create, `400 provisioning_rejected` for SAML and OIDC, SCIM `400` `invalidValue`.
+- **The documentation no longer lists role-gated scopes at authorize, and organization events and audit, as not
+  supported.** `docs/organizations.md`, `docs/admin-api.md` and `docs/extensibility.md`, and their translations, describe
+  the roles, the events, `AuditEntry` and the events route above.
+
 ### Fixed
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
   logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when

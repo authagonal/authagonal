@@ -85,7 +85,8 @@ builder.Services.AddAuthagonal(builder.Configuration);
 | `ITenantContext` | `DefaultTenantContext` (lit `IConfiguration`) | Résolution du locataire pour les déploiements multi-locataires |
 | `IKeyManager` | `ProtocolKeyManager` (singleton, de `Authagonal.Protocol`) | Gestion des clés de signature ; à remplacer pour isoler les clés par locataire |
 | `IProvisioningAppProvider` | `ConfigProvisioningAppProvider` (scoped) | Résout les applications de provisionnement disponibles ; à remplacer pour une résolution dynamique ou par locataire |
-| `IAuditLogger` | `NullAuditLogger` (sans effet) | Piste d'audit des changements de configuration et des événements relevant de la sécurité |
+| `IAuditLogger` | `NullAuditLogger` (sans effet) | Piste d'audit des changements de configuration et des événements relevant de la sécurité ; `LogAsync(AuditEntry)` porte l'organisation concernée par une ligne sous `OrganizationId` |
+| `IOrganizationEventSink` | aucun ; enregistré avec `AddAuthagonalOrganizationEvents<TSink>()` (scoped), et rien ne s'exécute sans cet appel | Reçoit chaque changement des organisations, appartenances et domaines, enregistré d'abord durablement puis remis au moins une fois, dans l'ordre |
 | `IClientCredentialsClaimsTransformer` | `NullClientCredentialsClaimsTransformer` (singleton, de `Authagonal.Protocol`) | Valide le contexte fourni par l'appelant lors d'une émission `client_credentials` et impose des revendications sur le jeton, ou la refuse |
 | `ITokenExchangeSubjectTransformer` | `NullTokenExchangeSubjectTransformer` (singleton, de `Authagonal.Protocol`) | Correspondance du sujet pour l'échange de jetons RFC 8693 ; voir [Authentification agentique](agentic-auth) |
 | `ITurnstileKeyProvider` | `OptionsTurnstileKeyProvider` (scoped, lit `TurnstileOptions`) | Quelle sitekey et quel secret Turnstile s'appliquent à cette requête |
@@ -234,6 +235,56 @@ public sealed class DomainRestrictionHook : IAuthHook
     // ... other methods return Task.CompletedTask
 }
 ```
+
+## IAuditLogger et AuditEntry {#iauditlogger-and-auditentry}
+
+`IAuditLogger` enregistre les lignes d'audit que la bibliothèque écrit pour les changements de configuration et les événements relevant de la sécurité. La bibliothèque n'en conserve aucune : les lignes vont là où votre logger les envoie.
+
+```csharp
+public interface IAuditLogger
+{
+    Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default);
+
+    // Default member: forwards to the method above unchanged
+    Task LogAsync(AuditEntry entry, CancellationToken ct = default);
+}
+
+public sealed record AuditEntry(string Actor, string Action, string EntityType,
+    string? EntityId = null, string? Detail = null, string? OrganizationId = null);
+```
+
+`AuditEntry` ajoute un champ, `OrganizationId`, renseigné sur chaque ligne que la bibliothèque écrit au sujet d'une organisation (les actions `organization.*`, `scim.organization_member_added`, ainsi que les lignes des connexions SSO et des jetons SCIM d'une connexion ou d'un jeton liés à une organisation) et null sur toute autre ligne. Un logger qui n'implémente que la méthode à six paramètres continue de compiler et voit chaque ligne exactement comme avant. Pour stocker et lire les lignes par organisation, redéfinissez le membre `AuditEntry` :
+
+```csharp
+public sealed class SqlAuditLogger(AuditDb db) : IAuditLogger
+{
+    public Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default)
+        => LogAsync(new AuditEntry(actor, action, entityType, entityId, detail), ct);
+
+    public Task LogAsync(AuditEntry entry, CancellationToken ct = default)
+        => db.InsertAsync(entry.Actor, entry.Action, entry.EntityType, entry.EntityId,
+                          entry.Detail, entry.OrganizationId, ct);   // index OrganizationId
+}
+```
+
+Les lignes, et celles qui portent `OrganizationId`, sont énumérées sous [Organisations → Actions d'audit](organizations#audit-actions).
+
+## IOrganizationEventSink {#iorganizationeventsink}
+
+`IOrganizationEventSink` (`Authagonal.Core.Services`) est le moyen par lequel un hôte apprend chaque changement d'une organisation, de l'une de ses appartenances ou de l'un de ses domaines : les dix types d'événements `organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified` et `organization.domain.removed`. Contrairement à une notification d'`IAuthHook`, un événement est enregistré dans le store propre à l'hôte avant d'être remis ; un plantage ou un gestionnaire défaillant ne le fait donc pas perdre.
+
+```csharp
+public interface IOrganizationEventSink
+{
+    Task DeliverAsync(OrganizationEvent evt, CancellationToken ct);
+}
+```
+
+Activez-le en enregistrant le récepteur avec `AddAuthagonalOrganizationEvents<TSink>(Action<OrganizationEventOptions>? configure = null)`. Contrairement aux autres points d'extension ici, il s'appelle **après** `AddAuthagonal()` et après l'enregistrement du fournisseur de stockage, parce qu'il décore les stores d'organisations déjà enregistrés ; il lève `InvalidOperationException` lorsqu'ils manquent. Sans l'appel, rien n'est enregistré ni distribué et aucune table n'est créée.
+
+Le récepteur est résolu depuis une nouvelle portée à chaque passe de distribution et reçoit les événements un par un dans l'ordre de validation. Revenez pour acquitter un événement ; levez une exception pour que le même événement soit proposé de nouveau après une attente, les événements suivants attendant derrière lui. La remise est au moins une fois : appliquez donc chaque événement de façon idempotente d'après `Id` et conservez pour chaque sujet l'état de la `Version` la plus élevée. `OrganizationEventOptions` (`PendingTimeout`, `PollInterval`, `RetryInitialDelay`, `RetryMaxDelay`, `Retention`), les champs de l'événement et le reste des garanties de remise sont décrits sous [Organisations → Événements d'organisation](organizations#organization-events). Le stockage propre à un fournisseur implémente `IOrganizationEventStore` (`Authagonal.Core.Stores`), enregistré en singleton avant l'appel.
 
 ## IClientCredentialsClaimsTransformer {#iclientcredentialsclaimstransformer}
 

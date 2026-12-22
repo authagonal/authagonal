@@ -415,4 +415,30 @@ public class ProtocolSeedMergeTests
 
         await seeder.StartAsync(CancellationToken.None);
     }
+
+    [Fact]
+    public async Task OrganizationEvent_cursor_from_a_sqlite_page_pages_an_in_memory_store_identically()
+    {
+        await using var source = SqlTestSource.Sqlite();
+        var sql = new Authagonal.SqlProvider.Stores.SqlOrganizationEventStore(source, "OrganizationEvents", EnvPartitioner.Live);
+        var memory = new Authagonal.Server.Services.OrganizationEvents.InMemoryOrganizationEventStore();
+        var org = $"org-{Guid.NewGuid():N}";
+        var ids = Enumerable.Range(0, 5).Select(i => $"ev{i}-{Guid.NewGuid():N}").ToList();
+        foreach (var id in ids)
+        {
+            var evt = () => new OrganizationEvent { Id = id, Type = OrganizationEventTypes.Updated, OrganizationId = org };
+            Assert.True(await sql.CommitAsync(evt()));
+            Assert.True(await memory.CommitAsync(evt()));
+        }
+
+        var sqlPage1 = await sql.ListByOrganizationAsync(org, null, 2);
+        var memPage1 = await memory.ListByOrganizationAsync(org, null, 2);
+        Assert.Equal(memPage1.Items.Select(e => e.Id), sqlPage1.Items.Select(e => e.Id));
+        Assert.NotNull(sqlPage1.NextCursor);
+
+        var memPage2 = await memory.ListByOrganizationAsync(org, sqlPage1.NextCursor, 2);
+        var sqlPage2 = await sql.ListByOrganizationAsync(org, sqlPage1.NextCursor, 2);
+        Assert.Equal(Enumerable.Reverse(ids).Skip(2).Take(2), memPage2.Items.Select(e => e.Id));
+        Assert.Equal(sqlPage2.Items.Select(e => e.Id), memPage2.Items.Select(e => e.Id));
+    }
 }

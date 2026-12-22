@@ -483,4 +483,30 @@ public sealed class NdjsonUserImportEngineTests : IAsyncLifetime
         Assert.Equal(2, report.Imported);
         Assert.Equal(0, report.Failed);
     }
+
+    [Fact]
+    public void ApplyToExisting_ChangedPhone_ClearsPhoneNumberConfirmed_AndSamePhoneKeepsIt()
+    {
+        var existing = new AuthUser
+        {
+            Id = "u1", Email = "a@example.com", NormalizedEmail = "A@EXAMPLE.COM",
+            Phone = "+61400000001", PhoneNumberConfirmed = true,
+        };
+
+        // The same number: still confirmed.
+        NdjsonUserMapper.ApplyToExisting(existing,
+            new NdjsonUserRecord { Email = "a@example.com", PhoneNumber = "+61400000001" }, DateTimeOffset.UtcNow);
+        Assert.True(existing.PhoneNumberConfirmed);
+
+        // A line with no phone: untouched.
+        NdjsonUserMapper.ApplyToExisting(existing,
+            new NdjsonUserRecord { Email = "a@example.com", DisplayName = "x" }, DateTimeOffset.UtcNow);
+        Assert.True(existing.PhoneNumberConfirmed);
+
+        // A different number was never confirmed.
+        NdjsonUserMapper.ApplyToExisting(existing,
+            new NdjsonUserRecord { Email = "a@example.com", PhoneNumber = "+61400000002" }, DateTimeOffset.UtcNow);
+        Assert.Equal("+61400000002", existing.Phone);
+        Assert.False(existing.PhoneNumberConfirmed);
+    }
 }

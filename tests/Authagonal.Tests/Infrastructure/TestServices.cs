@@ -20,6 +20,9 @@ public sealed class TestTenantContext(string issuer) : ITenantContext
     /// what every pre-existing test (and every host that sets only <see cref="OrganizationId"/>) gets.
     /// </summary>
     public bool OrganizationIdIsAuthoritative { get; set; }
+
+    /// <summary>Stands in for a control-plane tenant that lets an unconfirmed user sign in. True by default.</summary>
+    public bool RequireConfirmedEmailForLogin { get; set; } = true;
 }
 
 
@@ -162,16 +165,24 @@ public sealed class TestProvisioningOrchestrator : IProvisioningOrchestrator
     /// <summary>Ids of the users provisioning ran for, so a test can prove it did NOT run.</summary>
     public List<string> Provisioned { get; } = [];
 
-    public Task ProvisionAsync(Core.Models.AuthUser user, CancellationToken ct = default)
+    /// <summary>
+    /// Runs inside <see cref="ProvisionAsync(Core.Models.AuthUser, CancellationToken)"/>, after the user is
+    /// recorded, so a test can make provisioning refuse the way a downstream app's Try does (throw a
+    /// <see cref="ProvisioningException"/>), and leave what a half-run provisioning leaves behind (a provision
+    /// record) for the caller's rollback to clear. Null, the default, provisions nothing and succeeds.
+    /// </summary>
+    public Func<Core.Models.AuthUser, Task>? OnProvision { get; set; }
+
+    public async Task ProvisionAsync(Core.Models.AuthUser user, CancellationToken ct = default)
     {
         Provisioned.Add(user.Id);
-        return Task.CompletedTask;
+        if (OnProvision is not null) await OnProvision(user);
     }
 
-    public Task ProvisionAsync(Core.Models.AuthUser user, IReadOnlyList<string> requiredAppIds, CancellationToken ct = default)
+    public async Task ProvisionAsync(Core.Models.AuthUser user, IReadOnlyList<string> requiredAppIds, CancellationToken ct = default)
     {
         Provisioned.Add(user.Id);
-        return Task.CompletedTask;
+        if (OnProvision is not null) await OnProvision(user);
     }
 
     /// <summary>
@@ -259,6 +270,15 @@ public sealed class RecordingAuditLogger : IAuditLogger
     {
         Entries.Add((actor, action, entityType, entityId, detail));
         return Task.CompletedTask;
+    }
+
+    /// <summary>Every row written through the AuditEntry member, with its organisation; each is also in <see cref="Entries"/>.</summary>
+    public List<AuditEntry> EntryRows { get; } = [];
+
+    public Task LogAsync(AuditEntry entry, CancellationToken ct = default)
+    {
+        EntryRows.Add(entry);
+        return LogAsync(entry.Actor, entry.Action, entry.EntityType, entry.EntityId, entry.Detail, ct);
     }
 
     public bool Has(string action) => Entries.Any(e => e.Action == action);

@@ -34,6 +34,17 @@ public static class BackupDefaults
     /// were in the archive, which is how the omission hid: the inventory the CLI prints described a table the
     /// backup never wrote.</item>
     /// </list>
+    /// <para>
+    /// <c>OrganizationEvents</c> is in the set from the start, not an omission found later. It holds the
+    /// organisation events not yet delivered (the pending entries and the undelivered log rows) and the
+    /// per-subject version counters; a restore that came up without them would lose every committed event
+    /// not yet delivered and restart each subject's versions at 1. The table exists only once organisation
+    /// events are used, so a backup of a deployment that never used them finds it absent and skips it, and a
+    /// restore writes only the tables an archive holds. Its rows are read by a <c>Timestamp</c> scan, not
+    /// through the change-log (it is not in <see cref="ChangeLoggedTables"/>), but its deletes ARE recorded in
+    /// the change-log, which is what stops an incremental restore bringing a delivered event's undelivered
+    /// row back.
+    /// </para>
     /// Kept in sync with the provider's own table set by <c>BackupTableCoverageTests</c> — the list is a claim
     /// about "all data tables" and only a comparison against what is actually created can keep it true.
     /// </remarks>
@@ -47,14 +58,15 @@ public static class BackupDefaults
         "SsoDomains",
         "SamlProviders", "OidcProviders",
         "UpstreamRefreshTokens",
-        "UserProvisions",
+        "UserProvisions", "OwedCompensations",
         "MfaCredentials", "MfaChallenges", "MfaWebAuthnIndex",
         "ScimTokens", "ScimGroups", "ScimGroupExternalIds", "ScimGroupRoleMappings",
         "Roles", "UserRoles",
         "Scopes",
         "AgentProfiles",
         "ProvisioningApps",
-        "Organizations", "OrganizationSlugs", "OrganizationMembers", "UserMemberships"
+        "Organizations", "OrganizationSlugs", "OrganizationMembers", "UserMemberships",
+        "OrganizationEvents"
     ];
 
     /// <summary>
@@ -69,7 +81,7 @@ public static class BackupDefaults
     {
         "UserEmails", "UserFirstNames", "UserLastNames", "UserLogins", "UserExternalIds",
         "UserEmailDomains", "UserEmailLocalPrefixes", "UserOrganizations",
-        "ScimGroupRoleMappings", "ProvisioningApps",
+        "ScimGroupRoleMappings", "ProvisioningApps", "OwedCompensations",
         "Organizations", "OrganizationSlugs", "OrganizationMembers", "UserMemberships",
     };
 

@@ -114,7 +114,8 @@ public static class ScimTokenEndpoints
         // recorded only as an unstructured log line with no actor, so the audit trail — which faithfully
         // records who renamed a client — held nothing about who minted the credential that can rewrite
         // every user in the tenant.
-        await audit.LogAsync(AdminActor.Of(http), "scim_token.created", "scim_token", token.TokenId, token.ClientId, ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "scim_token.created", "scim_token", token.TokenId, token.ClientId,
+            OrganizationId: token.OrganizationId), ct);
 
         logger.LogInformation("SCIM token generated: {TokenId} for client {ClientId}", token.TokenId, token.ClientId);
 
@@ -179,11 +180,15 @@ public static class ScimTokenEndpoints
         if (string.IsNullOrWhiteSpace(clientId))
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = "clientId query parameter is required" }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
+        // Read before revoking, so the audit row can carry the organisation the token is bound to.
+        var token = (await scimTokenStore.GetByClientAsync(clientId, ct)).FirstOrDefault(t => t.TokenId == tokenId);
+
         await scimTokenStore.RevokeAsync(tokenId, clientId, ct);
 
         // Revocation is the other half: cutting a connector's access is exactly the change an operator
         // later has to prove was deliberate rather than an attacker disabling provisioning.
-        await audit.LogAsync(AdminActor.Of(http), "scim_token.revoked", "scim_token", tokenId, clientId, ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "scim_token.revoked", "scim_token", tokenId, clientId,
+            OrganizationId: token?.OrganizationId), ct);
 
         logger.LogInformation("SCIM token revoked: {TokenId} for client {ClientId}", tokenId, clientId);
 

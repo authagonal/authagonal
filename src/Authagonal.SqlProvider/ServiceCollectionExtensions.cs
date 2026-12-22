@@ -45,6 +45,7 @@ public static class ServiceCollectionExtensions
     private const string ProvisioningAppsTable = "ProvisioningApps";
     private const string AgentProfilesTable = "AgentProfiles";
     private const string UserProvisionsTable = "UserProvisions";
+    private const string OwedCompensationsTable = "OwedCompensations";
     private const string OidcProvidersTable = "OidcProviders";
     private const string SamlProvidersTable = "SamlProviders";
     private const string SsoDomainsTable = "SsoDomains";
@@ -62,6 +63,7 @@ public static class ServiceCollectionExtensions
     private const string OrganizationSlugsTable = "OrganizationSlugs";
     private const string OrganizationMembersTable = "OrganizationMembers";
     private const string UserMembershipsTable = "UserMemberships";
+    private const string OrganizationEventsTable = "OrganizationEvents";
 
     // Defaults for the transient SAML-replay / OIDC-state caches (the Azure path reads these from
     // CacheOptions, which lives in Authagonal.Server; for a single-tenant host these defaults match).
@@ -89,7 +91,7 @@ public static class ServiceCollectionExtensions
             ClientsTable, GrantsTable, GrantsBySubjectTable, GrantsByExpiryTable, SigningKeysTable, TombstonesTable,
             UsersTable, UserEmailsTable, UserLoginsTable, UserExternalIdsTable,
             UserEmailDomainsTable, UserEmailLocalPrefixesTable,
-            RolesTable, ScopesTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable,
+            RolesTable, ScopesTable, RevokedTokensTable, ProvisioningAppsTable, AgentProfilesTable, UserProvisionsTable, OwedCompensationsTable,
             OidcProvidersTable, SamlProvidersTable, SsoDomainsTable, UpstreamRefreshTokensTable,
             ScimTokensTable, ScimGroupsTable, ScimGroupExternalIdsTable, ScimGroupRoleMappingsTable,
             MfaCredentialsTable, MfaChallengesTable, MfaWebAuthnIndexTable,
@@ -141,6 +143,7 @@ public static class ServiceCollectionExtensions
             T(ProvisioningAppsTable), live, tombstones, sp.GetService<IFieldCipher>()));
         services.TryAddSingleton<IAgentProfileStore>(new SqlAgentProfileStore(T(AgentProfilesTable), live, tombstones));
         services.TryAddSingleton<IUserProvisionStore>(new SqlUserProvisionStore(T(UserProvisionsTable), live, tombstones));
+        services.TryAddSingleton<IOwedCompensationStore>(new SqlOwedCompensationStore(T(OwedCompensationsTable), live, tombstones));
         services.TryAddSingleton<IOidcProviderStore>(new SqlOidcProviderStore(T(OidcProvidersTable), live, tombstones));
         services.TryAddSingleton<IUpstreamRefreshTokenStore>(sp => new SqlUpstreamRefreshTokenStore(
             T(UpstreamRefreshTokensTable), live, sp.GetService<IFieldCipher>()));
@@ -151,6 +154,11 @@ public static class ServiceCollectionExtensions
             T(OrganizationsTable), T(OrganizationSlugsTable), live, tombstones));
         services.TryAddSingleton<IOrganizationMembershipStore>(new SqlOrganizationMembershipStore(
             T(OrganizationMembersTable), T(UserMembershipsTable), live, tombstones));
+        // Registered unconditionally, as the rate-limit counters are, but its table is NOT in the provisioning
+        // list above: the store creates it on first use, so a host that never turns organisation events on
+        // gets no new table.
+        services.TryAddSingleton<IOrganizationEventStore>(
+            new SqlOrganizationEventStore(source, OrganizationEventsTable, live));
         services.TryAddSingleton<IScimGroupStore>(new SqlScimGroupStore(
             T(ScimGroupsTable), T(ScimGroupExternalIdsTable), live, tombstones));
         services.TryAddSingleton<IScimGroupRoleMappingStore>(new SqlScimGroupRoleMappingStore(T(ScimGroupRoleMappingsTable), live, tombstones));

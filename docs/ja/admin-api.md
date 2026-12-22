@@ -65,7 +65,7 @@ GET /api/v1/profile/{userId}
 
 プロファイルに加えて、サポートコンソールがサインインの問題を診断するのに必要な情報を返します。`emailConfirmed`、`isActive`、`lockoutEnd`、`accessFailedCount`、`roles`、リンクされた `externalLogins`、そして `hasPassword` (有無のみで、ハッシュは決して返しません) です。最後の項目は、「パスワードを忘れた」のか「パスワードを持ったことがなく、SSO でサインインしている」のかを分けるもので、この 2 つに対する助言は正反対になります。
 
-外部ログインのリンクを含むユーザーの詳細を返します。
+外部ログインのリンクを含むユーザーの詳細を返します。`phone` には `phoneNumberConfirmed` が付き、電話番号が確認済みかどうかを示します (ソースの `PhoneNumberConfirmed` 列から [Duende の移行](migration)によって引き継がれます。それ以外のすべてのユーザーでは `false` です)。これはトークンや userinfo のクレームではありません。`phone_number_verified` は出力されません。
 
 ### ユーザーの存在確認 {#user-exists}
 
@@ -109,7 +109,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` は必須で、他のフィールドはすべてオプションです。指定したフィールドだけが更新されます。
+`userId` は必須で、他のフィールドはすべてオプションです。指定したフィールドだけが更新されます。応答には、他のプロファイルのフィールドと並んで、ユーザーの `phone` と `phoneNumberConfirmed` が含まれます。
 
 `isActive` はアカウントを無効化または再有効化します。`emailConfirmed` (`emailVerified` としても受け付けます) は、確認メールを送信せずにアドレスを確認済みにします。所有が別の方法で確認できている場合に使います。
 
@@ -125,7 +125,7 @@ Content-Type: application/json
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-メールアドレスと名前のインデックスに対する前方一致検索です。`{ "users": [ ... ] }` を返します。
+メールアドレスと名前のインデックスに対する前方一致検索です。`{ "users": [ ... ] }` を返します。各ユーザーには `phone` と `phoneNumberConfirmed` が含まれます。[メールアドレスによるユーザーの取得](#get-user-by-email)と[ユーザーの一覧表示](#list-users)のユーザーも同様です。
 
 ### メールアドレスによるユーザーの取得 {#get-user-by-email}
 
@@ -141,7 +141,7 @@ GET /api/v1/profile/by-email?email=jane@example.com
 GET /api/v1/profile?organizationId=&count=100&continuationToken=
 ```
 
-カーソルでページングされるディレクトリの一覧です。次のページを取得するには返された `continuationToken` を渡し、それが null になったら終了します。オフセットではなくカーソルを使うのは、ストアがトークン単位でページングするためです。オフセットでは、ページのたびに最初から再スキャンすることになります。
+カーソルでページングされるディレクトリの一覧です。次のページを取得するには返された `continuationToken` を渡し、それが null になったら終了します。オフセットではなくカーソルを使うのは、ストアがトークン単位でページングするためです。オフセットでは、ページのたびに最初から再スキャンすることになります。ページ内の各ユーザーには `phone` と `phoneNumberConfirmed` が含まれます。
 
 ### 存在するユーザーの判定 {#which-users-exist}
 
@@ -317,6 +317,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 ```
 
 作成には `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl` が必要です。オプション: `iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId` (前述の SAML 接続の場合と同じ意味)。クライアントシークレットは保存時に保護され、返されることはありません。[OIDC フェデレーション](oidc-federation) を参照してください。
+
+**テナントレベル**の SAML または OIDC 接続は `registrationDomains` も受け付けます。これはメールドメインのリストで、登録時にそのいずれか(またはそのサブドメイン)のアドレスは、`409 sso_required` と、アドレスを `loginHint` として運ぶ `redirectUrl` でこの接続へ誘導されます。これにより `["acme.com", "acme.co.uk"]` のようなポリシーが構成になります。各項目は前後の空白が除かれ、小文字にされ、重複が除かれ、ドメイン名だけでなければなりません(`400 invalid_domain`)。作成時に設定し、更新時は指定すれば置き換わり(省略すればそのまま)、`registrationDomains` として読み戻されます。組織専用の接続は持てません。`400 invalid_request` です。`allowedDomains` と違い、パスワードによるサインインを拒否することはありません。[登録ドメイン](organizations#registration-domains)を参照してください。
 
 ### SSO ドメイン {#sso-domains}
 
@@ -506,7 +508,8 @@ GET /api/v1/roles/user/{userId}
 GET /api/v1/roles/{roleName}/users?maxResults=200
 ```
 
-上記の逆 (このロールを誰が持っているか) で、すべてのユーザーを読み取るのではなく、ロールのメンバーシップインデックスから回答します。`{ "roleName": "...", "members": [ { "userId", "email", "firstName", "lastName", "roles" } ] }` を返します。1 つのロールを一覧表示するコンソールは、ほぼ必ずそのメンバーが他に何を持っているかも表示したいので、各メンバーには完全なロールの集合が含まれます。
+上記の逆 (このロールを誰が持っているか) で、すべてのユーザーを読み取るのではなく、ロールのメンバーシップインデックスから回答します。`{ "roleName": "...", "members": [ { "userId", "email", "firstName",
+"lastName", "roles" } ] }` を返します。1 つのロールを一覧表示するコンソールは、ほぼ必ずそのメンバーが他に何を持っているかも表示したいので、各メンバーには完全なロールの集合が含まれます。
 
 存在しないロールには、空のリストではなく `404 role_not_found` を返します。「誰も持っていない」と「ロール名の綴りを間違えている」は別の問題だからです。構成されたストアがロールのメンバーシップのインデックスを作成しない場合は、同じ理由で `501 not_supported` を返します。空のメンバーシップのリストは「誰もこれを管理していない」と読めてしまうからです。
 
@@ -518,7 +521,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 一覧は `?cursor={cursor}&limit={limit}` でページ分割されます。`limit` は 1..200 に制限され(既定は 50)、応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null になります。`nextCursor` はそのまま返してください。一覧が発行していないカーソルは `400 invalid_cursor` です。
 
-組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }` です。
+組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。
 
 ### 組織の一覧 {#list-organizations}
 
@@ -599,7 +602,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-既存のユーザーを `userId`(先に確認されます)または `email` で指定します。`status` は `invited`、`active`(既定)、`suspended` のいずれかで、`roles` は任意です。`Location` ヘッダーとメンバーシップを伴って `201` を返します。
+既存のユーザーを `userId`(先に確認されます)または `email` で指定します。`status` は `invited`、`active`(既定)、`suspended` のいずれかで、`roles` は任意です。`Location` ヘッダーとメンバーシップを伴って `201` を返します。ロールにはホストが使う任意の名前を指定でき、たとえば `Member`、`Administrator`、`AccountOwner` です。ロールはメンバーの `roles` クレームに入り、`/connect/authorize` でのロール制限付きスコープの判定にも通ります([認可時のロール制限付きスコープ](organizations#role-gated-scopes-at-authorize)を参照)。
 
 | ステータス | `error` | 条件 |
 |---|---|---|
@@ -618,7 +621,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-どちらのフィールドも任意です。`200` でメンバーシップを返します。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。
+どちらのフィールドも任意です。`200` でメンバーシップを返します。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。ロールだけを変更すると `organization.member.roles_changed` が、状態を変更すると `organization.member.invited`、`organization.member.joined`、`organization.member.suspended` のいずれかが発生します(イベントが有効な場合)。
 
 ### メンバーの削除 {#remove-member}
 
@@ -638,6 +641,17 @@ Content-Type: application/json
 ```
 
 未検証のままドメインを申請します。ドメインは先に小文字化され、空白が除去され、`acme.com` のような単純な名前である必要があります。`Location` ヘッダーと `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }` を伴って `201` を返します。`recordName` に値 `recordValue` の TXT レコードを公開してください([ドメインの検証](organizations#domain-verification)を参照)。
+
+DNS の証明なしにドメインをただちに検証済みとして登録するには(自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホスト向け)、`"verified": true` を加えます。
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` はその場で設定されます。新しい申請でも、本来なら `409 domain_exists` になる既存の未検証の申請でも同じで、すでに検証済みのドメインはそのまま返されます。応答は同じ `201` の形で、`verified: true` になります。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。
 
 | ステータス | `error` | 条件 |
 |---|---|---|
@@ -661,6 +675,49 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`。メンバーには触れません。`404 organization_not_found`、`404 domain_not_found`。
+
+### 組織イベントの一覧 {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+組織の記録済みの[組織イベント](organizations#organization-events)を、イベントのページとして**新しい順に**返します。これはイベントストアへのコミットと配信の順の逆で、`occurredAt` や `version` では並べません。[メンバーの一覧](#list-members)と同じ方式でページ分割され(`limit` は 1~200 に制限され、既定は 50。応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null)、同じ管理者の認可の下にあります。要素は `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }` で、`type` は 10 種類のイベント(`organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed`)のいずれかであり、`organization`、`membership`、`domain` は種類に応じて設定されます。配信済みのイベントは `OrganizationEventOptions.Retention`(既定は 30 日)の間保持され、未配信のイベントは配信されるまで保持されます。削除された組織も、消去されるまでは記録されたイベントを返します（配信済みのイベントは `occurredAt` から `Retention` 後に消えます）。最初（新しい順）は `organization.deleted` イベントです。`organization_not_found` を返すのは、組織もカーソルもイベントもない id だけです。`organization`、`membership`、`domain` は、その種類が設定しないときは `null` で、これらはホストのシンクが受け取るのと同じ、camelCase の保存済みモデルであり、Admin API の応答本文ではありません。イベントの `organization` は `GET /organizations/{id}` の `name` の代わりに `displayName` を持ち、`domain` は `{ "domain", "verificationToken", "createdAt", "verifiedAt" }` です(Admin API のドメインは `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`)。
+
+| ステータス | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | その組織がなく、リクエストにカーソルがなく、その id に記録されたイベントもない |
+| 404 | `organization_events_not_enabled` | 組織イベントが有効でない: ホストが `AddAuthagonalOrganizationEvents` を呼び出していない |
+| 400 | `invalid_cursor` | 一覧が発行していないカーソル |
+
+### サインインルール {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+組織のメンバーが使える方法と、どの Entra テナントやホスト型ドメインから入れるかを定めます。ルールの働きは[サインインルール](organizations#sign-in-rules)にあります。`PUT` の本文と、`GET` および `PUT` の応答は次のとおりです。
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` は `password`、`passkey`、接続 ID(テナントレベルまたは組織専用)を列挙します。`tenantPins` は `methods` にある接続 ID をその Entra テナント ID に対応付け、`hostedDomainPins` は `methods` にある接続 ID を列挙します。どちらのピンも省略可能で、既定は空です。`PUT` は各値の前後の空白を除き、重複を取り除き、`200` と保存されたルールで応答します。組織にルールがない間、`GET` は `404 sign_in_rules_not_found` で応答します(組織自体の `GET` は `signInRules` を `null` として示します)。`DELETE` は `204` で応答し、冪等です。書き込みはそれぞれ `organization.sign_in_rules_set` または `organization.sign_in_rules_cleared` として監査され、処理したインスタンスではただちに有効になります。
+
+| ステータス | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | そのような組織がない |
+| 400 | `invalid_sign_in_rules` | `PUT` に本文がない |
+| 400 | `methods_required` | `methods` が空 |
+| 400 | `unknown_method` | 方法が `password` でも `passkey` でも、この組織が使える接続でもない |
+| 400 | `invalid_pin` | ピンが `methods` にない接続、または OIDC でない接続を指している |
+| 400 | `invalid_tenant_id` | テナント ID が空、または `tenantPins` の接続が 1 つも挙げていない |
 
 ### 組織のバックフィル {#backfill-organizations}
 

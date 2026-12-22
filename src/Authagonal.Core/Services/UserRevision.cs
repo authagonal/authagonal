@@ -60,6 +60,8 @@ public static class UserRevision
         Add(user.LastName);
         Add(user.CompanyName);
         Add(user.Phone);
+        Add(user.PhoneNumberConfirmed ? "1" : "0");
+        Add(user.PasswordChangeRequired ? "1" : "0");
         Add(user.Locale);
         Add(user.OrganizationId);
         Add(user.AccessFailedCount.ToString(CultureInfo.InvariantCulture));

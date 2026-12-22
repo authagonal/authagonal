@@ -80,6 +80,7 @@ public class DynamoStoreSmokeTests(DynamoFixture dynamo)
             CreatedAt = DateTimeOffset.UtcNow,
             ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
             Attempts = 0,
+            SignInMethod = MfaChallenge.PasswordSignInMethod,
         };
         await store.StoreChallengeAsync(challenge);
 
@@ -89,6 +90,8 @@ public class DynamoStoreSmokeTests(DynamoFixture dynamo)
         peeked!.Attempts++;
         await store.StoreChallengeAsync(peeked);
         Assert.Equal(1, (await store.GetChallengeAsync("ch-1"))?.Attempts);
+        // The sign-in that made the challenge survives the store and the re-store.
+        Assert.Equal(MfaChallenge.PasswordSignInMethod, (await store.GetChallengeAsync("ch-1"))?.SignInMethod);
 
         var consumed = await store.ConsumeChallengeAsync("ch-1");
         Assert.Equal("u1", consumed?.UserId);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
-import { exportMyData, ApiRequestError } from './api';
+import { exportMyData, getSignInMethods, login, ApiRequestError } from './api';
 
 /**
  * The GDPR data export's content-type guard.
@@ -82,5 +82,41 @@ describe('exportMyData', () => {
     const init = fetchMock.mock.calls[0][1] as RequestInit;
     expect((init.headers as Record<string, string>).accept).toBe('application/json');
     expect(init.credentials).toBe('include');
+  });
+});
+
+/**
+ * The sign-in-methods lookup and the sign-in rule's refusal shape (D-8, D-4, D-16).
+ *
+ * `GET /api/auth/sign-in-methods?email=` is the anonymous lookup the login page asks after the email; a
+ * refusal is a 403 `{ error, error_description, allowedMethods }` whose list the page shows. The client has to
+ * encode the address into the query and keep `allowedMethods` on the error it throws.
+ */
+describe('getSignInMethods', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('asks GET /api/auth/sign-in-methods with the address encoded, and returns the answer', async () => {
+    const answer = { restricted: true, methods: [{ id: 'password', type: 'password', name: 'Email and password' }] };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(answer), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getSignInMethods('a+b@corp.example')).resolves.toEqual(answer);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/sign-in-methods?email=a%2Bb%40corp.example');
+  });
+
+  it('keeps allowedMethods on the ApiRequestError of a sign_in_method_not_allowed refusal', async () => {
+    const refusal = {
+      error: 'sign_in_method_not_allowed',
+      error_description: 'Your organization requires you to sign in with Contoso Entra.',
+      allowedMethods: [{ id: 'conn-1', type: 'oidc', name: 'Contoso Entra' }],
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(refusal), { status: 403 })));
+
+    const err = await login('a@corp.example', 'pw').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiRequestError);
+    expect((err as ApiRequestError).error).toBe('sign_in_method_not_allowed');
+    expect((err as ApiRequestError).allowedMethods).toEqual(refusal.allowedMethods);
   });
 });

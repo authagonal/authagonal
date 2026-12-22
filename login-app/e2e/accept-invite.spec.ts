@@ -2,7 +2,7 @@
 // titled with its flow id and a colon (F1: .. F10:). Each makes its own invite through the admin API and
 // follows the link from the email the capture server holds. See playwright.config.ts for the environment.
 import { test, expect, type Page } from '@playwright/test';
-import { admin, cleanup, expireGrant, invite, PREFIX } from './support';
+import { admin, cleanup, expireGrant, invite, makeConnection, makeOrganizationWithDomain, PREFIX } from './support';
 
 const GOOD = 'Passw0rd!x1';
 const INVALID_OR_EXPIRED =
@@ -123,4 +123,14 @@ test('F10: /accept-invite renders outside /login and /login still renders', asyn
   await expect(page.locator('#email')).toBeVisible();
   await expect(content(page).locator('form')).toHaveCount(1);
   await expect(page.locator('#newPassword')).toHaveCount(0);
+});
+
+test('F-SR: an invite to an address whose organization leaves password out shows the refusal sentence, not the raw code', async ({ page }) => {
+  const conn = await makeConnection('fsr');
+  const org = await makeOrganizationWithDomain('fsr', [conn.id]);
+  const inv = await invite('fsr', false, undefined, org.email);
+  await page.goto(inv.path);
+  await submit(page);
+  await expect(content(page)).toContainText(`Your organization requires you to sign in with ${conn.name}.`);
+  await expect(content(page)).not.toContainText('sign_in_method_not_allowed');
 });
