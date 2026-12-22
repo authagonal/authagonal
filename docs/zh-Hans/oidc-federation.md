@@ -104,7 +104,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 | 端点 | 说明 |
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | 发起 OIDC 登录。生成 PKCE + state + nonce，从 `returnUrl` 推导上游作用域和透传参数，重定向到 IdP 的授权端点（如果存在 `loginHint`，会以 `login_hint` 的形式发送给上游）。未知连接返回 `404`。 |
-| `GET /oidc/callback` | 处理 IdP 回调。用授权码兑换令牌，验证 id_token，将每个非协议声明以 `federated:*` 的形式捕获到 Cookie 中，创建用户或让用户登录。当 IdP 返回错误时（例如取消登录），浏览器会到达 `/login?error=oidc_error&error_description=...`。如果 `state` 与浏览器的状态 Cookie 匹配，它会被消费，并将这次登录的 `returnUrl` 添加到该地址。 |
+| `GET /oidc/callback` | 处理 IdP 回调。用授权码兑换令牌，验证 id_token，将每个非协议声明以 `federated:*` 的形式捕获到 Cookie 中，创建用户或让用户登录。当 IdP 返回错误时（例如取消登录），浏览器会到达 `/login?error=oidc_error&error_description=...`。在配置了[品牌配置集](branding#branding-sets)的主机上，如果 `state` 与浏览器的状态 Cookie 匹配，这次登录的 `returnUrl` 会添加到该地址。`state` 不会被消费，因此按“后退”回到提供方并在那里完成，仍可登录。 |
 
 ## 作用域与声明的传递 {#scope-and-claim-flow-through}
 

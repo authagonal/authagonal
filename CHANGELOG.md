@@ -143,8 +143,11 @@
   characters, and otherwise `continue_client` when the sign-in names a client. Every `/login` address a confirm-email
   link leads to, failed ones included, adds the `continue_client` and `returnUrl` its token names. The login app keeps
   them, and the device page's `client_id`, on its own links.
-- **A cancelled external sign-in keeps its `returnUrl`.** When an OIDC provider answers with an error and the `state`
-  matches the browser's cookie, the state is consumed and the `/login` landing adds the sign-in's `returnUrl`.
+- **A cancelled external sign-in keeps its `returnUrl` on a host with branding sets.** When an OIDC provider answers
+  with an error and the `state` matches the browser's cookie, the `/login` landing adds the sign-in's `returnUrl`. The
+  state and the cookie are left as they were, so pressing Back to the provider and completing there still signs in.
+  `IOidcStateStore` gains a default member, `PeekAsync`, which reads a state without consuming it; a store that does not
+  implement it lands without the `returnUrl`. A host with no branding sets lands as before.
 - **`verification_uri_complete` names the client when the client has a branding set**, as `client_id`, and `/device`
   passes it on to the login app. Other clients' URIs are unchanged.
 

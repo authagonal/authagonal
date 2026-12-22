@@ -54,31 +54,48 @@ public sealed class OidcStateStore(TableClient tableClient, IOptions<CacheOption
                 return null;
             }
 
-            // Check age
-            if (entity.TryGetValue("CreatedAt", out var createdAtObj) &&
-                createdAtObj is DateTimeOffset createdAt)
-            {
-                if (DateTimeOffset.UtcNow - createdAt > TimeSpan.FromMinutes(cacheOptions.Value.OidcStateLifetimeMinutes))
-                    return null; // Expired
-            }
-            else
-            {
-                return null; // Missing timestamp -- treat as invalid
-            }
-
-            var connectionId = entity.GetString("ConnectionId");
-            var returnUrl = entity.GetString("ReturnUrl");
-            var codeVerifier = entity.GetString("CodeVerifier");
-            var nonce = entity.GetString("Nonce");
-
-            if (connectionId is null || returnUrl is null || codeVerifier is null || nonce is null)
-                return null;
-
-            return new OidcStateData(connectionId, returnUrl, codeVerifier, nonce);
+            return Read(entity);
         }
         catch (Azure.RequestFailedException ex) when (ex.Status == 404)
         {
             return null; // Not found
         }
+    }
+
+    public async Task<OidcStateData?> PeekAsync(string state, CancellationToken ct = default)
+    {
+        try
+        {
+            return Read((await tableClient.GetEntityAsync<TableEntity>(state, "state", cancellationToken: ct)).Value);
+        }
+        catch (Azure.RequestFailedException ex) when (ex.Status == 404)
+        {
+            return null;
+        }
+    }
+
+    private OidcStateData? Read(TableEntity entity)
+    {
+        // Check age
+        if (entity.TryGetValue("CreatedAt", out var createdAtObj) &&
+            createdAtObj is DateTimeOffset createdAt)
+        {
+            if (DateTimeOffset.UtcNow - createdAt > TimeSpan.FromMinutes(cacheOptions.Value.OidcStateLifetimeMinutes))
+                return null; // Expired
+        }
+        else
+        {
+            return null; // Missing timestamp -- treat as invalid
+        }
+
+        var connectionId = entity.GetString("ConnectionId");
+        var returnUrl = entity.GetString("ReturnUrl");
+        var codeVerifier = entity.GetString("CodeVerifier");
+        var nonce = entity.GetString("Nonce");
+
+        if (connectionId is null || returnUrl is null || codeVerifier is null || nonce is null)
+            return null;
+
+        return new OidcStateData(connectionId, returnUrl, codeVerifier, nonce);
     }
 }

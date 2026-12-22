@@ -1,3 +1,4 @@
+using Amazon.DynamoDBv2.Model;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.Core.Services;
 
@@ -29,13 +30,23 @@ public sealed class DynamoOidcStateStore(DynamoTable table, TimeSpan ttl) : IOid
     public async Task<OidcStateData?> ConsumeAsync(string state, CancellationToken ct = default)
     {
         var old = await table.DeleteIfExistsReturningAsync(state, StateSk, ct).ConfigureAwait(false);
-        if (old is null) return null; // not found / already consumed
-        if (DateTimeOffset.UtcNow - old.GetDate("createdAt") > ttl) return null; // expired
+        return old is null ? null : Read(old); // null: not found / already consumed
+    }
 
-        var connectionId = old.GetS("connectionId");
-        var returnUrl = old.GetS("returnUrl");
-        var codeVerifier = old.GetS("codeVerifier");
-        var nonce = old.GetS("nonce");
+    public async Task<OidcStateData?> PeekAsync(string state, CancellationToken ct = default)
+    {
+        var item = await table.GetAsync(state, StateSk, ct).ConfigureAwait(false);
+        return item is null ? null : Read(item);
+    }
+
+    private OidcStateData? Read(Dictionary<string, AttributeValue> stored)
+    {
+        if (DateTimeOffset.UtcNow - stored.GetDate("createdAt") > ttl) return null; // expired
+
+        var connectionId = stored.GetS("connectionId");
+        var returnUrl = stored.GetS("returnUrl");
+        var codeVerifier = stored.GetS("codeVerifier");
+        var nonce = stored.GetS("nonce");
         if (connectionId is null || returnUrl is null || codeVerifier is null || nonce is null) return null;
 
         return new OidcStateData(connectionId, returnUrl, codeVerifier, nonce);

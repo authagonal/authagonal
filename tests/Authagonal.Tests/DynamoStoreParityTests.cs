@@ -674,8 +674,11 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         var store = new DynamoOidcStateStore(await T("pcOidcState"), TimeSpan.FromMinutes(10));
 
         await store.StoreAsync("state-1", "conn-okta", "/portal/home", "verifier-abc", "nonce-xyz");
-        var data = await store.ConsumeAsync("state-1");
+        var peeked = await store.PeekAsync("state-1");
+        var data = await store.ConsumeAsync("state-1"); // the peek left it
         Assert.NotNull(data);
+        Assert.Equal(data, peeked);
+        Assert.Null(await store.PeekAsync("state-1"));
         Assert.Equal("conn-okta", data!.ConnectionId);
         Assert.Equal("/portal/home", data.ReturnUrl);
         Assert.Equal("verifier-abc", data.CodeVerifier);
@@ -698,6 +701,7 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         await store.StoreAsync("state-old", "conn-a", "/", "v", "n");
         await Task.Delay(200);
 
+        Assert.Null(await store.PeekAsync("state-old"));
         Assert.Null(await store.ConsumeAsync("state-old")); // expired
         Assert.Null(await store.ConsumeAsync("state-old")); // and the row was deleted by the attempt
     }

@@ -990,28 +990,31 @@ public static class OidcEndpoints
     }
 
     /// <summary>
-    /// Ends the sign-in a provider answered with an error, and returns the returnUrl it began with, so a person
-    /// who cancelled there is still signing in to the app they came from. Null when the state is not this
-    /// browser's, which leaves it and the cookie as they were: a state is the sign-in's own to spend, and an
-    /// error sent to another browser must not end it. Null also when it began with no returnUrl.
+    /// The returnUrl of a sign-in its provider answered with an error, so a person who cancelled there is still
+    /// signing in to the app they came from. Reads the state and leaves it and the cookie as they were: pressing
+    /// Back to the provider and completing there finishes the same sign-in. Null when the state is not this
+    /// browser's, when the sign-in began with no returnUrl, and on a host with no branding sets.
     /// </summary>
     private static async Task<string?> ReturnUrlOfRefusedSignInAsync(
         HttpContext httpContext, Authagonal.Core.Services.IOidcStateStore stateStore, string state, ILogger logger,
         CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(state) || !IsBoundToThisBrowser(httpContext, state))
+        var brandingSets = httpContext.RequestServices.GetService<Authagonal.Core.Stores.IBrandingSetStore>();
+        if (brandingSets is null || string.IsNullOrEmpty(state) || !IsBoundToThisBrowser(httpContext, state))
             return null;
 
-        httpContext.Response.Cookies.Delete(StateCookieName, new CookieOptions { Path = "/oidc" });
         try
         {
-            var returnUrl = (await stateStore.ConsumeAsync(state, ct))?.ReturnUrl;
+            if ((await brandingSets.ListAsync(ct)).Count == 0)
+                return null;
+
+            var returnUrl = (await stateStore.PeekAsync(state, ct))?.ReturnUrl;
             return returnUrl == NoReturnUrl ? null : returnUrl;
         }
         catch (Exception ex)
         {
-            // The person is owed the provider's error whether or not the state can be read.
-            logger.LogWarning(ex, "The state of a sign-in its OIDC provider refused could not be read; landing without its returnUrl");
+            // The person is owed the provider's error whether or not the stores can be read.
+            logger.LogWarning(ex, "A sign-in its OIDC provider refused could not be read back; landing without its returnUrl");
             return null;
         }
     }

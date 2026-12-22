@@ -163,7 +163,7 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task OidcCallback_IdpError_KeepsTheSignInItEnded(bool withSet)
+    public async Task OidcCallback_IdpError_CarriesTheSignInOnTheLanding(bool withSet)
     {
         await _factory.NameClientAsync("reader", withSet);
         var state = await LeaveForTheProviderAsync(_client, SignInReturnUrl);
@@ -172,14 +172,24 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
 
         Assert.Equal(Refused(SignInReturnUrl), LoginPageBranding.QueryOf(landing));
         Assert.Equal(withSet ? LoginPageBranding.SetAppName : LoginPageBranding.TenantAppName, await _factory.AppNameAtAsync(landing));
+    }
 
-        // The state is spent: neither this browser nor one holding a copy of the cookie can use it again.
-        var again = await _client.GetAsync($"/oidc/callback?code=test-auth-code&state={Uri.EscapeDataString(state)}");
-        Assert.Equal(HttpStatusCode.BadRequest, again.StatusCode);
-        var copied = _factory.CreateClient(new() { AllowAutoRedirect = false });
-        copied.DefaultRequestHeaders.Add("Cookie", $"oidc_state={state}");
-        var replayed = await copied.GetAsync($"/oidc/callback?code=test-auth-code&state={Uri.EscapeDataString(state)}");
-        Assert.Equal(HttpStatusCode.BadRequest, replayed.StatusCode);
+    /// <summary>Cancel at the provider, press Back to its page, and complete there: the same state comes back.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OidcCallback_CancelledThenCompletedAtTheProvider_SignsIn(bool hostHasSets)
+    {
+        if (hostHasSets) await _factory.NameClientAsync("reader", withSet: true);
+        var state = await LeaveForTheProviderAsync(_client, SignInReturnUrl);
+
+        var landing = await ComeBackRefusedAsync(_client, state);
+        var completed = await _client.GetAsync($"/oidc/callback?code=test-auth-code&state={Uri.EscapeDataString(state)}");
+
+        // A host with no sets lands as it did before branding sets.
+        Assert.Equal(Refused(hostHasSets ? SignInReturnUrl : null), LoginPageBranding.QueryOf(landing));
+        Assert.Equal(HttpStatusCode.Redirect, completed.StatusCode);
+        Assert.Equal(SignInReturnUrl, completed.Headers.Location?.ToString());
     }
 
     /// <summary>
@@ -189,6 +199,7 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
     [Fact]
     public async Task OidcCallback_IdpErrorWithAStateThatIsNotThisBrowsers_LandsAsBefore_AndLeavesTheStateAlone()
     {
+        await _factory.NameClientAsync("reader", withSet: true);
         var state = await LeaveForTheProviderAsync(_client, "/profile?theirs=1");
         var nonce = _oidcMock.Nonce;
         var withoutACookie = _factory.CreateClient(new() { AllowAutoRedirect = false });
@@ -220,6 +231,9 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
 
         public Task<Authagonal.Core.Services.OidcStateData?> ConsumeAsync(string state, CancellationToken ct = default) =>
             throw new InvalidOperationException("state store down");
+
+        public Task<Authagonal.Core.Services.OidcStateData?> PeekAsync(string state, CancellationToken ct = default) =>
+            throw new InvalidOperationException("state store down");
     }
 
     /// <summary>The error is the provider's to give and does not wait on the state store.</summary>
@@ -228,6 +242,7 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
     {
         await using var factory = new AuthagonalTestFactory { WrapOidcStateStore = inner => new UnreadableStateStore(inner) };
         var browser = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await factory.NameClientAsync("reader", withSet: true);
         browser.DefaultRequestHeaders.Add("Cookie", "oidc_state=some-state");
 
         Assert.Equal(Refused(null), LoginPageBranding.QueryOf(await ComeBackRefusedAsync(browser, "some-state")));

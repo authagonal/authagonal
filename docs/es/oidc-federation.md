@@ -104,7 +104,7 @@ Cuando se especifica `AllowedDomains` (en la configuración o mediante la API de
 | Endpoint | Descripción |
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Inicia el inicio de sesión OIDC. Genera PKCE + state + nonce, deriva el ámbito para el IdP de origen y los parámetros de paso directo a partir de `returnUrl` y redirige al endpoint de autorización del IdP (`loginHint`, si está presente, se envía al IdP de origen como `login_hint`). `404` para una conexión desconocida. |
-| `GET /oidc/callback` | Gestiona el callback del IdP. Canjea el código por tokens, valida el id_token, captura en la cookie cada claim que no sea del protocolo como `federated:*` y crea al usuario o inicia su sesión. Cuando el IdP responde con un error (un inicio de sesión cancelado, por ejemplo), el navegador llega a `/login?error=oidc_error&error_description=...`. Si el `state` coincide con la cookie de estado del navegador, se consume y el `returnUrl` del inicio de sesión se añade a esa dirección. |
+| `GET /oidc/callback` | Gestiona el callback del IdP. Canjea el código por tokens, valida el id_token, captura en la cookie cada claim que no sea del protocolo como `federated:*` y crea al usuario o inicia su sesión. Cuando el IdP responde con un error (un inicio de sesión cancelado, por ejemplo), el navegador llega a `/login?error=oidc_error&error_description=...`. En un host con [conjuntos de marca](branding#branding-sets), si el `state` coincide con la cookie de estado del navegador, el `returnUrl` del inicio de sesión se añade a esa dirección. El `state` no se consume, así que volver atrás al proveedor y completar allí el inicio de sesión sigue funcionando. |
 
 ## Paso de ámbitos y claims {#scope-and-claim-flow-through}
 

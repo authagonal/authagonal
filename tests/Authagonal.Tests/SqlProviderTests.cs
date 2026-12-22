@@ -745,10 +745,12 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
         var store = new SqlOidcStateStore(await T("OidcStateStore"), TimeSpan.FromMinutes(10));
         await store.StoreAsync("state-1", "conn-1", "https://app/cb", "verifier", "nonce");
 
+        Assert.Equal("https://app/cb", (await store.PeekAsync("state-1"))?.ReturnUrl);
         var consumed = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => store.ConsumeAsync("state-1")));
         Assert.Equal(1, consumed.Count(c => c is not null));
         Assert.Equal("conn-1", consumed.Single(c => c is not null)!.ConnectionId);
         Assert.Null(await store.ConsumeAsync("state-1"));
+        Assert.Null(await store.PeekAsync("state-1"));
     }
 
     [Fact]

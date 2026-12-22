@@ -28,13 +28,23 @@ public sealed class SqlOidcStateStore(SqlTable table, TimeSpan ttl) : IOidcState
     public async Task<OidcStateData?> ConsumeAsync(string state, CancellationToken ct = default)
     {
         var old = await table.DeleteIfExistsReturningAsync(state, StateSk, ct).ConfigureAwait(false);
-        if (old is null) return null;                                            // not found / already consumed
-        if (DateTimeOffset.UtcNow - old.GetDate("createdAt") > ttl) return null;  // expired
+        return old is null ? null : Read(old); // null: not found / already consumed
+    }
 
-        var connectionId = old.GetS("connectionId");
-        var returnUrl = old.GetS("returnUrl");
-        var codeVerifier = old.GetS("codeVerifier");
-        var nonce = old.GetS("nonce");
+    public async Task<OidcStateData?> PeekAsync(string state, CancellationToken ct = default)
+    {
+        var row = await table.GetAsync(state, StateSk, ct: ct).ConfigureAwait(false);
+        return row is null ? null : Read(row);
+    }
+
+    private OidcStateData? Read(SqlRow stored)
+    {
+        if (DateTimeOffset.UtcNow - stored.GetDate("createdAt") > ttl) return null; // expired
+
+        var connectionId = stored.GetS("connectionId");
+        var returnUrl = stored.GetS("returnUrl");
+        var codeVerifier = stored.GetS("codeVerifier");
+        var nonce = stored.GetS("nonce");
         if (connectionId is null || returnUrl is null || codeVerifier is null || nonce is null) return null;
 
         return new OidcStateData(connectionId, returnUrl, codeVerifier, nonce);
