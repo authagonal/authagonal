@@ -229,7 +229,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-`{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }` を返します。ユーザーがメンバーシップを持つすべての組織が、ステータスにかかわらず含まれます。組織がすでに存在しないメンバーシップは除外されます。
+`{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }` を返します。ユーザーがメンバーシップを持つすべての組織が、ステータスにかかわらず含まれます。`groupRoles` はユーザーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。組織がすでに存在しないメンバーシップは除外されます。
 
 ### ユーザーを招待 {#invite-user}
 
@@ -458,12 +458,14 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
 - `name` と `callbackUrl` は必須です。`callbackUrl` は絶対 `http(s)` URL でなければなりません。
 - `tryTimeoutSeconds` は 5～300 の範囲に収められます。
+- `receiveGroups` を指定すると、アプリに[グループコールバック](provisioning#group-callbacks)が送られます。既定値は `false` で、省略した更新では変更されません。一覧の各アプリに表示されます。
 - **API キーは決して返されません。** レスポンスはキーそのものではなく `hasApiKey` (ブール値) を公開します。更新時に `apiKey` を省略すると変更されず、空文字列ならクリアされ、値を指定すると置き換えられます。
 - 作成には、デプロイメントごとに構成可能なクォータ (`IProvisioningAppQuota`) が適用されます。超過すると `400 provisioning_app_limit` が返されます。一覧のレスポンスには現在の `limit` が含まれます。
 
@@ -570,7 +572,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 一覧は `?cursor={cursor}&limit={limit}` でページ分割されます。`limit` は 1..200 に制限され(既定は 50)、応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null になります。`nextCursor` はそのまま返してください。一覧が発行していないカーソルは `400 invalid_cursor` です。
 
-組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。
+組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。組織の [SCIM 設定](#scim-settings)である `scim` は、設定がない場合は省略され、これも専用のルートでのみ変わります。
 
 ### 組織の一覧 {#list-organizations}
 
@@ -632,7 +634,7 @@ Content-Type: application/json
 DELETE /api/v1/organizations/{id}
 ```
 
-すべてのメンバーシップを削除してから、組織を削除します。`204`、`404 organization_not_found`。
+すべてのメンバーシップを削除してから、組織を削除します。組織を削除すると、その `organization:{orgId}` の SCIM グループも削除され、組織スコープの SCIM トークンも失効します。`204`、`404 organization_not_found`。
 
 ### メンバーの一覧 {#list-members}
 
@@ -640,7 +642,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`404 organization_not_found`、`400 invalid_cursor`。
+ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`roles` はこの API が設定するロールです。`groupRoles` はメンバーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。`scim` は `{ "userName", "externalId", "createdAccount" }` で、組織の[ディレクトリ](scim#members)がそのメンバーをどう呼んでいるかを示し、SCIM がそのメンバーシップに触れたことがない場合は省略されます。`404 organization_not_found`、`400 invalid_cursor`。
 
 ### メンバーの追加 {#add-member}
 
@@ -678,7 +680,7 @@ Content-Type: application/json
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204`、`404 membership_not_found`。
+`204`、`404 membership_not_found`。ユーザーは組織の SCIM グループからも削除されます。[グループコールバック](provisioning#group-callbacks)は送られません。
 
 ### ドメインの追加 {#add-domain}
 
@@ -768,6 +770,38 @@ DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
 | 400 | `invalid_pin` | ピンが `methods` にない接続、または OIDC でない接続を指している |
 | 400 | `invalid_tenant_id` | テナント ID が空、または `tenantPins` の接続が 1 つも挙げていない |
 
+### SCIM 設定 {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+組織の [SCIM ディレクトリ](scim#organization-scoped-scim)に必要なもの、つまり[外部発行者](scim#external-issuers)でのテナントと、ロール名です。`PUT` の本文と、`GET` および `PUT` の応答は次のとおりです。
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+どのメンバーも省略可能で、設定されていないものは応答に含まれません。`issuer` は構成された発行者の `Name` です。`DELETE` は `204` で応答し、冪等です。変更は、すべてのインスタンスで次の SCIM リクエストから適用され、`PUT` と `DELETE` はメンバーのグループロールを計算し直します。書き込みは `organization.scim_settings_set` と `organization.scim_settings_cleared` として監査されます。
+
+| ステータス | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | そのような組織がない |
+| 404 | `scim_settings_not_found` | `GET` で、組織に設定がない |
+| 400 | `invalid_scim_settings` | `PUT` に本文がない、または `roleMap` か `groupRoles` に空の名前がある |
+| 400 | `unknown_issuer` | `issuer` が構成された発行者ではない |
+| 400 | `invalid_tenant_id` | `tenantId` が空 |
+| 400 | `invalid_role` | ロールが空 |
+| 400 | `role_reserved` | ロールが `tenant:` または `platform:` で始まる |
+| 409 | `scim_tenant_taken` | 別の組織がその発行者のテナントを保持している (大文字と小文字を区別せずに比較) |
+
 ### 組織のバックフィル {#backfill-organizations}
 
 ```
@@ -798,13 +832,15 @@ Content-Type: application/json
 
 `organizationId` は任意で、トークンが作成する各ユーザーにタグを付けます([組織](organizations#membership-from-a-scim-token)を参照)。既存の組織を指す必要があり、そうでない場合は `400 unknown_organization` となり、形式が不正な値は `400 invalid_request` になります。
 
+`"organizationScoped": true` を指定すると、トークンはその組織に限定されます。[組織スコープの SCIM](scim#organization-scoped-scim) を参照してください。`organizationId` がない場合は `400 invalid_request` になります。
+
 ### トークンの一覧表示 {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-生のトークンの値を含めずに、トークンのメタデータ (ID、作成日) を返します。
+生のトークンの値を含めずに、トークンのメタデータ (ID、作成日) を返します。各トークンには `organizationScoped` が `true` または `false` で示されます。
 
 ### トークンの失効 {#revoke-token}
 

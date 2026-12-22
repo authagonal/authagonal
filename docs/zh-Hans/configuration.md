@@ -69,7 +69,7 @@ Authagonal 通过 `appsettings.json` 或环境变量进行配置。环境变量�
 | `Auth:AllowedInternalTargets` | *（空）* | 在由**你**提供 URL 的路径上，Authagonal 可以从中获取内容的内部目标：上游 SAML 元数据、上游 OIDC 发现文档、预配回调。为空表示拒绝所有内部地址。参见[出站请求](#outbound-fetches-ssrf-guard)。 |
 | `Auth:AllowOutboundProxy` | `false` | 让这些由运维人员配置的请求经由环境中的 HTTP 代理发送，并接受地址检查无法穿透代理这一事实。永远不适用于客户端注册的 `jwks_uri` 或后端通道注销 URI。参见[出站请求](#outbound-fetches-ssrf-guard)。 |
 | `Auth:AtRestBackfillEnabled` | `false` | 在启动时于集群领导者上运行一次静态数据回填。它会把每个现有的用户行及其由个人资料派生的索引行重写为当前的静态存储方案，这是在已有数据的部署上启用 `IFieldCipher` / `IIndexTokenizer` 的迁移路径（参见[可扩展性](extensibility#pii-field-encryption-ifieldcipher)）。只注册加密器只会加密之后写入的行。它会产生实际的写入量，是幂等的，并且每个进程运行一次，因此在日志报告完整运行一次后请将其关闭。 |
-| `Auth:MaxScimGroupsPerClient` | `5000` | 一个预配客户端最多可拥有的 SCIM 组数量；超过后创建会被拒绝。组存储没有索引，因此一个不受限制的表会让每次令牌签发都为它付出代价。 |
+| `Auth:MaxScimGroupsPerClient` | `5000` | 一个预配客户端，或[组织范围的 SCIM](scim#organization-scoped-scim) 下的一个组织，最多可拥有的 SCIM 组数量；超过后创建会被拒绝。组存储没有索引，因此一个不受限制的表会让每次令牌签发都为它付出代价。 |
 | `Auth:MaxScimGroupMembers` | `10000` | 一个 SCIM 组最多可携带的成员数量；超过后创建、替换和修补都会被拒绝。 |
 
 ## 数据保护 {#data-protection}
@@ -98,7 +98,7 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 | 设置 | 默认值 | 说明 |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | CORS 允许来源的缓存时长 |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC 发现文档的缓存时长 |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC 发现文档的缓存时长，也是 [SCIM 外部颁发者](scim#external-issuers)签名密钥的缓存时长 |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP 元数据的缓存时长 |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC 授权 state 参数的生命周期 |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID 的生命周期（防止重放） |
@@ -349,6 +349,19 @@ Clients__0__BrandingSet=reader
 ```
 
 完整的 TCC 协议规范参见[预配](provisioning)。
+
+`ReceiveGroups`（默认 `false`）还会向应用发送[组回调](provisioning#group-callbacks)。
+
+## SCIM {#scim}
+
+[SCIM](scim) 端点的设置。默认全部关闭或为空。
+
+| 设置 | 默认值 | 说明 |
+|---|---|---|
+| `Scim:ExternalIssuers` | *（空）* | 其自身访问令牌会被接受的身份提供方，以条目列表给出，每个条目含 `Name`、`MetadataAddress`、`Issuer`、`Audiences`、`TenantClaim`、`RequiredClaims` 和 `AllowDelegatedTokens`。参见[外部颁发者](scim#external-issuers)。 |
+| `Scim:DeactivateAccounts` | `false` | 组织范围的 SCIM 还会关闭和开启组织所管理的账户。参见[账户与 `active`](scim#accounts-and-active)。 |
+| `Scim:RoleMap` | *（空）* | 目录的角色名称，以及每个名称授予的组织角色。组织自己的 `roleMap` 会取代它。参见[角色](scim#roles)。 |
+| `Scim:DefaultRole` | `Member` | 目录未指明其他角色的成员所获得的角色。 |
 
 ## MFA 策略 {#mfa-policy}
 
@@ -707,7 +720,7 @@ BFF 的出站客户端和邮件投递。`AuthagonalBffOptions.Upstreams[].Target
 | `POST /api/auth/forgot-password` | 3（`Auth:MaxPasswordResetsPerEmail`） | 1 小时（`Auth:PasswordResetWindowMinutes`） | 目标邮箱 |
 | `POST /api/auth/forgot-password` | 15（`Auth:MaxPasswordResetsPerIp`） | 1 小时（`Auth:PasswordResetWindowMinutes`） | 客户端 IP |
 | `POST /connect/register`（启用时） | 10 | 1 小时 | 客户端 IP |
-| SCIM 端点 | 200 | 1 分钟 | SCIM 客户端 |
+| SCIM 端点 | 200 | 1 分钟 | SCIM 客户端；组织范围的凭据则按组织 |
 
 默认情况下，限流**在每个节点的进程内**执行（基于 `IRateLimiter` 接入点），因此在 N 个实例的情况下，实际上限是所配置值的 N 倍。请把这些限制当作兜底，并在边缘层（WAF / 入口 / CDN）实施权威的全局限制。参见[扩展](scaling#rate-limiting)。
 

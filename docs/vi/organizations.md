@@ -23,8 +23,6 @@ Một `Organization` cho nó một bản ghi: một id mờ bất biến, một 
 
 - **Không có bộ chọn tổ chức.** Một người dùng thuộc nhiều tổ chức, trên một request không nêu tổ chức nào, sẽ nhận `account_selection_required`, một lỗi mà relying party có thể xử lý bằng cách thử lại kèm một tham số. Không có màn hình được host nào yêu cầu họ chọn.
 - **Không có quản trị tổ chức được ủy quyền.** Không có quyền nào cho phép quản trị viên của chính khách hàng quản lý thành viên của họ.
-- **Không có cô lập SCIM theo phạm vi tổ chức.** Một SCIM token gắn với một tổ chức (`ScimToken.OrganizationId`) gắn nhãn cho những người dùng mà nó tạo ra và, khi id đó trỏ tới một tổ chức có thật, biến họ thành thành viên đang hoạt động (xem [Tư cách thành viên từ một SCIM token](#membership-from-a-scim-token)). Các phép kiểm tra quyền sở hữu vẫn dựa trên OAuth client, không dựa trên tổ chức, nên việc gắn quyết định việc gắn nhãn chứ không quyết định quyền truy cập.
-- **Không có nhóm theo phạm vi tổ chức.** Claim `groups` và tư cách thành viên nhóm SCIM vẫn áp dụng trên toàn tenant; chỉ vai trò mới theo phạm vi tổ chức.
 
 ## Tạo một tổ chức {#creating-an-organization}
 
@@ -91,11 +89,13 @@ Nếu chưa có bản ghi, một bản ghi `active` không có vai trò nào s�
 
 Một token SCIM được cấp với `organizationId` sẽ gắn giá trị đó làm `org_id` trên mọi người dùng mà nó tạo. `POST /api/v1/scim/tokens` từ chối bằng `400 unknown_organization` một `organizationId` không trỏ tới tổ chức nào (bằng `400 invalid_request` nếu sai định dạng), giống như một kết nối SSO, nên token cấp qua API quản trị không bao giờ mang nhãn mà không tổ chức nào liệt kê. Khi id trỏ tới một tổ chức, việc tạo cũng ghi một tư cách thành viên `active` không có vai trò và ghi kiểm toán `scim.organization_member_added`. Một token đã mang sẵn id không trỏ tới đâu vẫn chỉ là một nhãn. Chỉ khi tạo: một lần đồng bộ sau đó không gắn nhãn lại hay thêm thành viên. Xem [SCIM](scim#tagging-a-connectors-users-with-an-organization).
 
+Một token như vậy không bị giới hạn trong tổ chức. Một thông tin xác thực [theo phạm vi tổ chức](scim#organization-scoped-scim) thì bị giới hạn, và cấp phát các thành viên cùng nhóm của tổ chức.
+
 ### Liệt kê và xóa {#listing-and-deleting}
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` và `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` trả về một trang (`Items` và một `NextCursor` mờ, là null ở trang cuối). `limit` bị kẹp trong khoảng 1..200 và một cursor sai định dạng sẽ ném `ArgumentException`. Cursor dựa trên keyset, nên một bản ghi được thêm hoặc xóa giữa các lần đọc không bao giờ làm lệch hay lặp lại một trang. Cả hai đều có bản cài đặt mặc định dựa trên các phép liệt kê không phân trang, nên một store tùy chỉnh vẫn biên dịch được; các store Azure Table ghi đè chúng bằng một truy vấn khoảng phía máy chủ.
 
-Xóa một người dùng qua `DELETE /api/v1/profile/{userId}` của admin, `DELETE /scim/v2/Users/{id}` của SCIM hoặc đường thu hồi lại của SCIM cũng xóa mọi tư cách thành viên mà người đó nắm giữ (`AccountArtefactPurge.PurgeAsync` với một `IOrganizationMembershipStore`; overload ba store không xóa tư cách thành viên nào). Host có đường xóa riêng cũng phải truyền membership store vào, nếu không các tổ chức sẽ tiếp tục liệt kê thành viên đã bị xóa.
+Xóa một người dùng qua `DELETE /api/v1/profile/{userId}` của admin, `DELETE /scim/v2/Users/{id}` của SCIM do một token theo phạm vi client gọi, hoặc đường thu hồi lại của SCIM cũng xóa mọi tư cách thành viên mà người đó nắm giữ (`AccountArtefactPurge.PurgeAsync` với một `IOrganizationMembershipStore`; overload ba store không xóa tư cách thành viên nào). Host có đường xóa riêng cũng phải truyền membership store vào, nếu không các tổ chức sẽ tiếp tục liệt kê thành viên đã bị xóa.
 
 ## Quản trị tổ chức qua HTTP {#administering-over-http}
 
@@ -104,11 +104,12 @@ API quản trị (`AdminApi:Enabled`, phạm vi quản trị) quản lý tổ ch
 | Route | Mục đích |
 |---|---|
 | `GET /api/v1/organizations`, `POST /api/v1/organizations` | Liệt kê (có phân trang) và tạo |
-| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Đọc, cập nhật, xóa (thành viên bị xóa cùng) |
+| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Đọc, cập nhật, xóa (thành viên, các nhóm SCIM của tổ chức và các token SCIM theo phạm vi tổ chức của nó bị xóa cùng) |
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | Liệt kê, thêm, đổi trạng thái và vai trò, gỡ |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Đăng ký, chứng minh và giải phóng một miền email |
 | `GET /api/v1/organizations/{id}/events` | Các [sự kiện](#organization-events) đã ghi của tổ chức, mới nhất trước (404 trừ khi sự kiện được bật) |
 | `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Đọc, đặt và xóa quy tắc đăng nhập của tổ chức |
+| `GET /api/v1/organizations/{id}/scim`, `PUT /api/v1/organizations/{id}/scim`, `DELETE /api/v1/organizations/{id}/scim` | Đọc, đặt và xóa [cài đặt SCIM](admin-api#scim-settings) của tổ chức |
 | `POST /api/v1/organizations/backfill` | Biến các giá trị `OrganizationId` cũ thành tổ chức |
 | `GET /api/v1/profile/{userId}/organizations` | Các tổ chức mà một người dùng thuộc về |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Mời ai đó qua email, gửi lại lời mời |
@@ -149,7 +150,7 @@ Email đi qua `IEmailService.SendUserInviteEmailAsync(toEmail, tenantName, accep
 
 ## Gọi các dịch vụ từ mã {#calling-the-services-from-code}
 
-Các endpoint rất mỏng: `OrganizationOperations` và `UserInviteOperations` (`Authagonal.Server.Services`, đăng ký theo scope và `TryAdd`) nắm từng quy tắc, từng mã lỗi và từng dòng kiểm toán, nên một bề mặt riêng của host (một route cổng thông tin, một công cụ) có thể gọi chúng và ghi đúng những dòng đó. `OrganizationOperations` có `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` và `BackfillAsync`; `UserInviteOperations` có `InviteAsync` và `ResendInviteAsync`. Chúng nhận tác nhân kiểm toán dưới dạng chuỗi và không dùng kiểu HTTP nào; ai được gọi chúng (ai được mời vào tổ chức, một lời mời được gửi lại thường xuyên đến đâu) là chính sách của host.
+Các endpoint rất mỏng: `OrganizationOperations` và `UserInviteOperations` (`Authagonal.Server.Services`, đăng ký theo scope và `TryAdd`) nắm từng quy tắc, từng mã lỗi và từng dòng kiểm toán, nên một bề mặt riêng của host (một route cổng thông tin, một công cụ) có thể gọi chúng và ghi đúng những dòng đó. `OrganizationOperations` có `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` và `BackfillAsync`; `UserInviteOperations` có `InviteAsync` và `ResendInviteAsync`. `OrganizationScimOperations` có `GetSettingsAsync`, `SetSettingsAsync` và `ClearSettingsAsync`. Chúng nhận tác nhân kiểm toán dưới dạng chuỗi và không dùng kiểu HTTP nào; ai được gọi chúng (ai được mời vào tổ chức, một lời mời được gửi lại thường xuyên đến đâu) là chính sách của host.
 
 Mỗi hàm trả về `OperationResult<T>`: `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` hoặc `Failed`), `Value`, `Error` (mã), `Message`, `Fields` và `Succeeded`. API quản trị ánh xạ các kết quả sang `400`, `404`, `409` và `502`. Một danh sách trả về `ResultPage<T>` (`Items` và `NextCursor`). `ListUserOrganizationsAsync` và `BackfillAsync` trả về giá trị trực tiếp.
 
@@ -235,14 +236,18 @@ Mỗi lần ghi đi qua `IAuditLogger`, với loại thực thể `organization`
 | `organization.sign_in_rules_set` | một quy tắc đăng nhập được đặt | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
 | `organization.sign_in_rules_cleared` | một quy tắc đăng nhập bị xóa | slug |
 | `organization.backfill` | một backfill không phải chạy thử | `organizationsCreated=<n> membershipsCreated=<n>` |
+| `organization.scim_settings_set` | cài đặt SCIM được đặt | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | cài đặt SCIM bị xóa | slug |
+| `scim.organization_member_added` | một thư mục SCIM thêm một thành viên | `<userId>` |
+| `scim.organization_member_linked` | một thư mục SCIM liên kết một thành viên | `<userId>` |
 | `user.invited` | ai đó được mời | địa chỉ với phần local bị che (`***@acme.com`) |
 | `user.invite_resent` | lời mời được gửi lại | như trên |
 
-Các dòng ở trên đi qua `AuditEntry` (`Authagonal.Core.Services`), vốn mang tổ chức mà một dòng nói đến như một trường riêng: `OrganizationId`. Xem [Dòng audit theo tổ chức](#audit-rows-by-organization).
+Các dòng ở trên đi qua `AuditEntry` (`Authagonal.Core.Services`), vốn mang tổ chức mà một dòng nói đến như một trường riêng: `OrganizationId`. Xem [Dòng audit theo tổ chức](#audit-rows-by-organization). Các dòng `scim.` có thông tin xác thực SCIM là tác nhân, và [SCIM theo phạm vi tổ chức](scim#audit-and-events) ghi thêm nhiều dòng như vậy.
 
 ### Dòng audit theo tổ chức {#audit-rows-by-organization}
 
-`IAuditLogger` có một default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, chuyển tiếp nguyên trạng tới `LogAsync(actor, action, entityType, entityId, detail, ct)` sáu tham số. `AuditEntry` là `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Mọi dòng thư viện ghi về một tổ chức đều đi qua member mới này với `OrganizationId` được đặt: các action `organization.*` ở trên (gồm `organization.member.invited` của lời mời và `organization.member.joined` của bước kích hoạt), `scim.organization_member_added`, và các dòng của kết nối SSO và token SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` và `scim_token.revoked`) của một kết nối hoặc token gắn với tổ chức, trong đó `OrganizationId` là null khi chúng không gắn. Hai dòng không mang tổ chức nào: `organization.backfill`, vốn trải qua nhiều tổ chức, cùng `user.invited`, vốn nói về người dùng (dòng riêng của tổ chức được ghi trong cùng lời gọi). `user.invite_resent` mang id của tổ chức mà lời mời đang chờ thuộc về, và không mang id nào khi không có một tổ chức duy nhất đang chờ.
+`IAuditLogger` có một default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, chuyển tiếp nguyên trạng tới `LogAsync(actor, action, entityType, entityId, detail, ct)` sáu tham số. `AuditEntry` là `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Mọi dòng thư viện ghi về một tổ chức đều đi qua member mới này với `OrganizationId` được đặt: các action `organization.*` ở trên (gồm `organization.member.invited` của lời mời và `organization.member.joined` của bước kích hoạt), dòng `scim.organization_member_added` và các dòng khác của [SCIM theo phạm vi tổ chức](scim#audit-and-events), và các dòng của kết nối SSO và token SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` và `scim_token.revoked`) của một kết nối hoặc token gắn với tổ chức, trong đó `OrganizationId` là null khi chúng không gắn. Hai dòng không mang tổ chức nào: `organization.backfill`, vốn trải qua nhiều tổ chức, cùng `user.invited`, vốn nói về người dùng (dòng riêng của tổ chức được ghi trong cùng lời gọi). `user.invite_resent` mang id của tổ chức mà lời mời đang chờ thuộc về, và không mang id nào khi không có một tổ chức duy nhất đang chờ.
 
 Một logger ghi đè member này có thể lưu và đọc các dòng theo tổ chức; logger chỉ triển khai phương thức sáu tham số nhận mọi dòng đúng như trước, nên một host không đổi gì sẽ không thấy gì thay đổi. Thư viện không tự lưu dòng audit nào, vì vậy việc đọc chúng theo tổ chức là việc của logger của host. Với những gì chính thư viện lưu, xem [Đọc các sự kiện của một tổ chức](#reading-an-organizations-events).
 
@@ -294,7 +299,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `Version` | Phiên bản của chủ thể sau thay đổi: tăng chặt theo từng chủ thể, cho phép có khoảng trống |
 | `OccurredAt` | Thời điểm trạng thái mà sự kiện mang được đọc lại từ store sau lần ghi |
 | `Organization` | Các trường của tổ chức, trên sự kiện `organization.*` và `organization.domain.*` |
-| `Membership` | `UserId`, `Status` và `Roles`, trên sự kiện `organization.member.*` |
+| `Membership` | `UserId`, `Status`, `Roles` và `GroupRoles`, trên sự kiện `organization.member.*`. `EffectiveRoles()` cho ra các vai trò được tính |
 | `Domain` | `Domain` và `VerifiedAt`, trên sự kiện `organization.domain.*` |
 
 **Chủ thể** là một tổ chức (theo id của nó) hoặc một tư cách thành viên (theo id tổ chức và id người dùng). Phiên bản được đếm theo từng chủ thể: các sự kiện của tổ chức dùng chung một bộ đếm, và mỗi thành viên có một bộ đếm riêng.
@@ -308,7 +313,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `organization.member.joined` | một tư cách thành viên trở thành `active` (từ chưa có, `invited` hoặc `suspended`) | `Membership` sau thay đổi |
 | `organization.member.suspended` | một tư cách thành viên trở thành `suspended` | `Membership` sau thay đổi |
 | `organization.member.removed` | một tư cách thành viên bị xóa | `Membership` như trước khi bị gỡ |
-| `organization.member.roles_changed` | tập vai trò của một tư cách thành viên thay đổi còn trạng thái thì không | `Membership` sau thay đổi |
+| `organization.member.roles_changed` | tập vai trò được tính (`EffectiveRoles()`) thay đổi còn trạng thái thì không | `Membership` sau thay đổi |
 | `organization.domain.verified` | `VerifiedAt` của một miền đổi từ null sang có giá trị, hoặc một miền được thêm vào đã được xác minh (`organization.updated` cũng được kích hoạt) | `Organization` sau thay đổi, và `Domain` như đã xác minh |
 | `organization.domain.removed` | một miền bị gỡ khỏi tổ chức | `Organization` sau thay đổi, và `Domain` như trước đó (không có trạng thái sau) |
 
@@ -341,7 +346,7 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
             await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
         case OrganizationEventTypes.MemberJoined:
         case OrganizationEventTypes.MemberRolesChanged:
-            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.Roles, ct); break;
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
         // ...
     }
 }
@@ -367,6 +372,8 @@ Mỗi provider giữ sự kiện trong store riêng của mình, triển khai `I
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` giữ các vai trò mà [nhóm SCIM](scim#groups) của tổ chức mang lại. Nó được giữ riêng, để việc lưu `Roles` không bao giờ biến vai trò của một nhóm thành vĩnh viễn. `EffectiveRoles()` là cả hai gộp lại, và là thứ được tính ở mọi chỗ mục này nói đến vai trò.
+
 Chúng được hợp vào claim `roles` cùng với các vai trò được gán trực tiếp cho người dùng và các vai trò được cấp qua tư cách thành viên nhóm SCIM, dưới cùng phép kiểm tra scope `roles`. Resource server không cần biết một vai trò được cấp trên toàn tenant hay theo từng tổ chức, nhưng **phải** đọc `org_id` cùng với `roles`, vì cùng một tên vai trò giờ mang nghĩa "trong tổ chức này".
 
 Bốn quy tắc giới hạn cơ chế này:
@@ -374,7 +381,7 @@ Bốn quy tắc giới hạn cơ chế này:
 - **Chỉ một tổ chức được chọn tường minh mới đóng góp vai trò**: tổ chức được nêu qua tham số `organization` hoặc qua một giới hạn client chỉ có một mục. Một tổ chức được thừa hưởng từ `AuthUser.OrganizationId` không đóng góp vai trò nào, cùng một sự bất đối xứng như ở phép kiểm tra tư cách thành viên.
 - **Chỉ tư cách thành viên `active` mới đóng góp.** Một thành viên được mời nhưng chưa chấp nhận, hoặc đã bị tạm ngưng, không cấp gì cả, đúng như việc họ không cho phép điều gì.
 - **Vai trò không bao giờ vượt qua ranh giới tổ chức.** Chúng được đọc từ bản ghi thành viên có khóa là tổ chức đã chọn, nên một vai trò nắm giữ ở tổ chức này không thể lọt vào token được phát hành cho tổ chức khác.
-- **Các tiền tố dành riêng bị loại bỏ.** Một vai trò bắt đầu bằng `tenant:` hoặc `platform:` bị loại khi hợp và được ghi log ở mức Warning. Bản ghi thành viên là dữ liệu thuộc phạm vi khách hàng, nên nếu một tư cách thành viên có thể cấp `tenant:admin` thì "có thể quản lý tổ chức của mình" sẽ biến thành "có thể quản trị tenant". Vai trò được gán trực tiếp và ánh xạ nhóm→vai trò của SCIM không bị ảnh hưởng: chúng được người vận hành ghi qua một bề mặt quản trị đã xác thực, và đó là thẩm quyền mà một bản ghi thành viên không có.
+- **Các tiền tố dành riêng bị loại bỏ.** Một vai trò bắt đầu bằng `tenant:` hoặc `platform:` bị loại khi hợp và được ghi log ở mức Warning. Bản ghi thành viên là dữ liệu thuộc phạm vi khách hàng, nên nếu một tư cách thành viên có thể cấp `tenant:admin` thì "có thể quản lý tổ chức của mình" sẽ biến thành "có thể quản trị tenant". Vai trò được gán trực tiếp và các ánh xạ nhóm→vai trò của SCIM trên toàn tenant, vốn không bao giờ đọc các nhóm của một tổ chức, không bị ảnh hưởng: chúng được người vận hành ghi qua một bề mặt quản trị đã xác thực, và đó là thẩm quyền mà một bản ghi thành viên không có.
 
 Vai trò được đọc lại từ bản ghi thành viên ở mỗi lần xoay vòng refresh, nên việc thay đổi chúng sẽ đến được một phiên đang hoạt động ở lần refresh tiếp theo.
 

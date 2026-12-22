@@ -21,7 +21,7 @@ Authagonal は、**Try-Confirm-Cancel (TCC)** パターンを使って下流の�
 | SCIM (`POST /scim/v2/Users`) | アイデンティティプロバイダーによるプロビジョニング |
 | `GET /connect/authorize` | `ProvisioningApps` を持つクライアントを通じた初回の認可 |
 
-すでにプロビジョニング済みのアプリとユーザーの組み合わせは省略されます (`UserProvisions` テーブルで追跡されます)。
+すでにプロビジョニング済みのアプリとユーザーの組み合わせは省略されます (`UserProvisions` テーブルで追跡されます)。SCIM 経由の[組織への受け入れ](#organization-admission)では、すべてのアプリに改めて確認します。
 
 ユーザー作成の経路では、**設定されたすべてのアプリ**にプロビジョニングします。認可エンドポイントは、クライアントの `ProvisioningApps` リストにあるアプリにだけプロビジョニングします。
 
@@ -31,7 +31,8 @@ Authagonal は、**Try-Confirm-Cancel (TCC)** パターンを使って下流の�
 |---|---|
 | 管理者による作成 (`POST /api/v1/profile/`)、セルフサービス登録 | 拒否の理由を含む `422 Unprocessable Entity` |
 | SAML ACS、OIDC コールバック | `400 Bad Request`、`{ "error": "provisioning_rejected", "message": "..." }` |
-| SCIM での作成 | SCIM の `400`、`scimType: invalidValue`、固定のメッセージ付き (下流のアプリのテキストはアイデンティティプロバイダーに返されません) |
+| SCIM での作成、クライアントスコープ | SCIM の `400`、`scimType: invalidValue`、固定のメッセージ付き (下流のアプリのテキストはアイデンティティプロバイダーに返されません) |
+| SCIM、組織スコープ | [組織への受け入れ](#organization-admission)を参照 |
 | パスワードのないアカウントの引き継ぎの確認 | JSON の `400 provisioning_rejected`、またはブラウザでのクリックの場合は `/login?error=provisioning_rejected&error_description=...` へのリダイレクト ([ユーザーのアップグレード](user-upgrade)を参照) |
 | `GET /connect/authorize` | `error=access_denied` を付けてクライアントにリダイレクト |
 
@@ -58,6 +59,8 @@ Authagonal は、**Try-Confirm-Cancel (TCC)** パターンを使って下流の�
 `TryTimeoutSeconds` は任意です (既定値 60)。下流のアプリが Try の間に実際の処理を行う場合は値を大きくしてください。Confirm、Cancel、Deprovision は常に短い固定のタイムアウト (10 秒) を使い、調整はできません。これらは常に軽い処理であるべきです。
 
 `ProvisioningApps` 設定セクションが読み込まれるのは、`IProvisioningAppStore` が登録されていない場合だけです。Azure Table、AWS、SQL の各プロバイダーはそれぞれこれを登録し、その場合ライブラリは代わりにストアからアプリを解決します ([カスタムのアプリ解決](#custom-app-resolution)を参照)。そのため、永続的なプロバイダーを使う場合は、`appsettings.json` ではなく管理 API でアプリを定義してください。
+
+`ReceiveGroups` は任意です (既定値 `false`)。有効にすると、アプリは[グループコールバック](#group-callbacks)も受け取ります。
 
 ### 2. アプリをクライアントに割り当てる {#2-assign-apps-to-clients}
 
@@ -100,14 +103,15 @@ null のフィールド (ユーザーに属性がない場合の `customAttribut
 |---|---|---|
 | `200` | `{ "approved": true }` | ユーザーをプロビジョニングできます。アプリは**保留中**のレコードを作成します。 |
 | `200` | `{ "approved": false, "reason": "..." }` | ユーザーは拒否されます。レコードは作成されません。 |
-| `2xx` | 空または解析できないボディ | 承認として扱われます。 |
+| `2xx` | 空のボディ | 承認として扱われます。 |
+| `2xx` | 解析できないボディ | 承認として扱われます。ただし、[組織への受け入れ](#organization-admission)は除きます。 |
 | 2xx 以外 | 任意 | 失敗として扱われます。 |
 
-`approved` の値を明示的に返してください。ボディを JSON として読み取れないレスポンスは承認として扱われるため、HTML ページを付けて `200` を返すよう誤って設定されたエンドポイントは、すべてのユーザーを承認してしまいます。
+`approved` の値を明示的に返してください。ボディを JSON として読み取れないレスポンスは承認として扱われるため、HTML ページを付けて `200` を返すよう誤って設定されたエンドポイントは、すべてのユーザーを承認してしまいます。[組織への受け入れ](#organization-admission)は例外で、この場合は失敗になります。
 
 `transactionId` は、このプロビジョニングの試行を識別します。アプリはこれを保留中のレコードとともに保存してください。
 
-承認したレスポンスでは、`organizationId`、`customAttributes`、`emailVerified` を返すこともできます。Authagonal はそれらをユーザーにマージします。`organizationId` はユーザーがまだ持っていない場合にのみ適用され (同じトランザクション内の後のアプリには、先に割り当てられた値が見えます)、`customAttributes` のエントリはキーごとにマージされ、`emailVerified: true` はユーザーのメールアドレスを確認済みにします (下流のアプリがすでにアドレスを確認済みの場合に使います。その場合、セルフサービス登録は確認メールを省略します)。`organizationId` と属性はどちらもトークンに載ります (`org_id` クレーム。カスタム属性はスコープの `UserClaims` の設定によります)。マージされた値は、すべてのアプリが確認した時点でユーザーに保存されます。
+承認したレスポンスでは、`organizationId`、`customAttributes`、`emailVerified` を返すこともできます。Authagonal はそれらをユーザーにマージします。`organizationId` はユーザーがまだ持っていない場合にのみ適用され (同じトランザクション内の後のアプリには、先に割り当てられた値が見えます)、`customAttributes` のエントリはキーごとにマージされ、`emailVerified: true` はユーザーのメールアドレスを確認済みにします (下流のアプリがすでにアドレスを確認済みの場合に使います。その場合、セルフサービス登録は確認メールを省略します)。`organizationId` と属性はどちらもトークンに載ります (`org_id` クレーム。カスタム属性はスコープの `UserClaims` の設定によります)。マージされた値は、すべてのアプリが確認した時点でユーザーに保存されます。[組織への受け入れ](#organization-admission)では、`organizationId` は無視されます。
 
 ### フェーズ 2: Confirm {#phase-2-confirm}
 
@@ -130,7 +134,7 @@ Try フェーズで**すべての**アプリが `approved: true` を返した場
 - **いずれかの**アプリの Try が拒否された、失敗した、またはタイムアウトした場合、**Try を試行済みのすべてのアプリに Cancel が送られます**。Try が成功したアプリに加えて、Try が失敗したアプリにも送られます。拒否や失敗が Authagonal に届く前にそのアプリが何らかの処理を行っていた可能性があるためです (特にタイムアウトした Try は、アプリ側では完了していることがあります)。
 - アプリの Confirm が失敗した場合は、失敗したアプリと、まだ確認されていないすべてのアプリに Cancel が送られます ([一部の確認が失敗した場合](#on-partial-confirm-failure)を参照)。
 
-失敗したアプリにも Cancel が送られるため、`transactionId` に対するレコードを持たないアプリに Cancel が届くことがあります。その場合でも `2xx` で応答してください。
+失敗したアプリにも Cancel が送られるため、`transactionId` に対するレコードを持たないアプリに Cancel が届くことがあります。その場合でも `2xx` で応答してください。ユーザーをすでに保持していたアプリには、確認の後にキャンセルが送られることがあります ([ユーザーがすでに持っていたアプリ](#apps-the-user-already-had)を参照)。
 
 **リクエスト:** `POST {CallbackUrl}/cancel`
 
@@ -222,7 +226,7 @@ Authorize Endpoint
 
 ### ユーザーがすでに持っていたアプリ {#apps-the-user-already-had}
 
-強制的な再プロビジョニング (`ReprovisionAsync`) は、ユーザーがすでにプロビジョニングのレコードを持っているアプリも含め、すべてのアプリを再実行します。補償は、そのようなアプリには `DELETE` を送らず、`/cancel` だけを送ります。失敗した再プロビジョニングによって、ユーザーが現在持っているアプリのアカウントを奪ってはならないからです。
+強制的な再プロビジョニング (`ReprovisionAsync`) は、ユーザーがすでにプロビジョニングのレコードを持っているアプリも含め、すべてのアプリを再実行します。補償は、そのようなアプリには `DELETE` を送らず、`/cancel` だけを送ります。失敗した再プロビジョニングによって、ユーザーが現在持っているアプリのアカウントを奪ってはならないからです。そのため、`/cancel` はそのトランザクションの `/confirm` も元に戻さなければなりません。
 
 ### 作成されたユーザーのロールバック {#rollback-of-a-created-user}
 
@@ -234,11 +238,76 @@ Authorize Endpoint
 | 管理者による作成 (`POST /api/v1/profile/`) | `422`、`provisioning_rejected` |
 | SAML ACS | `400`、`provisioning_rejected` |
 | OIDC コールバック | `400`、`provisioning_rejected` |
-| SCIM での作成 (`POST /scim/v2/Users`) | SCIM の `400`、`scimType: invalidValue` |
+| SCIM での作成 (`POST /scim/v2/Users`)、クライアントスコープ | SCIM の `400`、`scimType: invalidValue` |
 
 ロールバックは、作成時にそのユーザーのために作られたものをすべて、次の順序で削除します。ユーザーのプロビジョニングのレコード、作成時に設定された SCIM の外部 ID のインデックスのエントリ (設定するのは SCIM での作成だけです)、そしてユーザー自身です。その後でもう一度送られたリクエストには、最初のリクエストの痕跡が何も残っておらず、成功します。各削除はそれぞれ単独で実行され、リクエストのキャンセルトークンでは実行されないため、クライアントが切断してもユーザーが中途半端に削除された状態で残ることはありません。1 つの削除が失敗しても他の削除は止まらず、すべてを試行した後で失敗がまとめてスローされます。そのため、呼び出し元が、実際には行われなかったロールバックを報告することはありません (その場合、表にある応答は送られません)。未履行の削除はロールバックには含まれません。それらは下流のアプリから行うべき削除がまだ残っていることを表しており、ユーザーより長く存続します。
 
 各呼び出し元は、表にあるとおり自分の応答を保ちます。共有されるのは削除の処理だけです。
+
+## 組織への受け入れ {#organization-admission}
+
+組織の[ディレクトリ](scim#organization-scoped-scim)が誰かを `active` なメンバーにするとき、またはその人の閉鎖されたアカウントを再開するときは、最初にすべてのプロビジョニングのアプリに確認します。氏名、ロール、グループの変更、無効化、`DELETE` では確認しません。
+
+これは他のものと同じトランザクションですが、次の違いがあります。
+
+- 設定されたすべてのアプリに確認します。その人をすでに保持しているアプリにも確認します。
+- `/try` の `organizationId` は、アカウント自身の値が何であれ、参加する組織です。
+- **その組織ですでに数えている人の `/try` は、2 つ目の席を使わずに承認してください。**
+- **`/cancel` は、そのトランザクションの `/try` だけでなく `/confirm` も元に戻さなければなりません。** その人をすでに保持していたアプリには `DELETE` は送られません ([ユーザーがすでに持っていたアプリ](#apps-the-user-already-had)を参照)。
+- ボディを読み取れない `2xx` の応答は、承認ではなく失敗です。空のボディは承認です。
+- 応答の `organizationId` は無視されます。`customAttributes` と `emailVerified` はマージされ、受け入れが失敗した場合は取り除かれます。
+- メンバーシップは、すべてのアプリが確認した後に書き込まれます。その書き込みが失敗した場合、アプリには確認の失敗と同じように補償が行われます。
+
+| 結果 | SCIM の応答 |
+|---|---|
+| アプリが `"approved": false` と応答した | アプリの `reason` を含む `400 invalidValue` |
+| それ以外の失敗 | `503`。リクエストは再送できます |
+
+どちらの場合も、誰も受け入れられず、そのリクエストのために作成されたアカウントは削除されます。
+
+**独自のオーケストレーター。** `IProvisioningOrchestrator.ProvisionOrganizationMemberAsync(user, organizationId, commit, ct)` には、`ReprovisionAsync` を実行してから `commit` を実行する既定の実装があります。既存の実装はそのままコンパイルできますが、そのアプリには組織が伝えられず、`commit` が失敗しても席が確保されたままになります。アプリが席を数える場合は、これをオーバーライドしてください。`commit` は、すべてのアプリが合意した後にのみ実行してください。アプリの理由を含む `400` を返すには、`Refused = true` を指定した `ProvisioningException` をスローしてください。それ以外の失敗は `503` です。
+
+## グループコールバック {#group-callbacks}
+
+`ReceiveGroups` を持つアプリは、ディレクトリが組織の [SCIM グループ](scim#groups)に加える変更のたびに確認を受け、拒否することもできます。クライアントスコープのトークンのグループは送られません。呼び出しは `POST {CallbackUrl}/groups/try`、続いて `/groups/confirm` または `/groups/cancel` で、`Authorization: Bearer {ApiKey}` が付きます。
+
+`Design team` の各メンバーにライセンスプールの席を割り当てるデザインツールは、`/groups/try` で次の内容を受け取ります。
+
+```json
+{
+  "transactionId": "a1b2c3d4...",
+  "organizationId": "org_acme",
+  "change": "upsert",
+  "group": { "id": "group-id", "externalId": "directory-group-id", "displayName": "Design team" },
+  "addMembers": ["user-id-1", "user-id-2"],
+  "removeMembers": []
+}
+```
+
+`change` は `upsert` または `delete` です。グループに `externalId` がない場合は省略されます。削除では、グループのメンバーが `removeMembers` に列挙されます。`/groups/confirm` のボディは同じで、メンバーは書き込まれたとおりになります。`/groups/cancel` のボディは次のとおりです。
+
+```json
+{ "transactionId": "a1b2c3d4...", "organizationId": "org_acme" }
+```
+
+`/groups/try` への応答:
+
+| ステータス | ボディ | 意味 |
+|---|---|---|
+| `2xx` | 空、または `{ "approved": true }` | 合意。 |
+| `2xx` | `{ "approved": false, "reason": "..." }` | 変更は拒否されます。 |
+| `2xx` | `{ "refusedMembers": [{ "userId": "user-id-2", "reason": "No place left" }] }` | これらの人を除いて合意。 |
+| `2xx` | 読み取れないボディ | 失敗。 |
+| 2xx 以外 | 任意 | 失敗。 |
+
+- 順序は、すべてのアプリの `/groups/try`、次にグループの書き込み、次にすべてのアプリの `/groups/confirm` です。
+- 拒否は、ディレクトリに対しては `reason` を含む `400 invalidValue` になります。合意していたアプリには `/groups/cancel` が送られます。
+- `refusedMembers` が考慮されるのは、`addMembers` または `removeMembers` にいる人だけです。`PATCH` では残りの変更が行われてから、応答が `400` になります。`POST`、`PUT`、`DELETE` では変更全体が拒否されます。
+- 失敗した場合、グループは元のままで、応答は `503` です。ディレクトリはリクエストを再送します。`/groups/cancel` は、そのトランザクションの `/groups/try` または `/groups/confirm` を元に戻さなければなりません。
+- アプリに確認している間にグループが変わった場合は、新しい `transactionId` で改めて確認します。3 回繰り返した後の応答は `503` です。
+- `/groups/try` は `TryTimeoutSeconds` の間待ちます。確認とキャンセルは 10 秒待ちます。失敗したキャンセルはもう一度だけ送られるため、確定されていないレコードは自身で有効期限切れにしてください。
+
+組織を離れた人や停止された人は、ここには送られません。通知されるのは[組織イベント](organizations#organization-events)の `organization.member.removed` と `organization.member.suspended` だけです。
 
 ## カスタムのアプリ解決 {#custom-app-resolution}
 
@@ -264,9 +333,9 @@ builder.Services.AddAuthagonal(builder.Configuration);
 
 | ルート | 動作 |
 |---|---|
-| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds" }], "limit": n }`。API キーが返されることは決してなく、返されるのは `hasApiKey` だけです。`limit` はアプリの割り当て上限で、上限がない場合は null です。 |
-| `POST /` | 作成します。`name` と `callbackUrl` は必須で、`apiKey` と `tryTimeoutSeconds` は任意です。12 文字の `appId` が生成されます。割り当て上限を超えると `400 provisioning_app_limit` になります。 |
-| `PUT /{appId}` | `name`、`callbackUrl`、`tryTimeoutSeconds` を置き換えます (`name` と `callbackUrl` はここでも必須です)。`apiKey` を省略するか null にするとキーは変更されず、空文字列にするとキーが消去されます。未知のアプリには `404 app_not_found` を返します。 |
+| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds", "receiveGroups" }], "limit": n }`。API キーが返されることは決してなく、返されるのは `hasApiKey` だけです。`limit` はアプリの割り当て上限で、上限がない場合は null です。 |
+| `POST /` | 作成します。`name` と `callbackUrl` は必須で、`apiKey`、`tryTimeoutSeconds`、`receiveGroups` (既定値 `false`) は任意です。12 文字の `appId` が生成されます。割り当て上限を超えると `400 provisioning_app_limit` になります。 |
+| `PUT /{appId}` | `name`、`callbackUrl`、`tryTimeoutSeconds` を置き換えます (`name` と `callbackUrl` はここでも必須です)。`apiKey` を省略するか null にするとキーは変更されず、空文字列にするとキーが消去されます。`receiveGroups` を省略すると変更されません。未知のアプリには `404 app_not_found` を返します。 |
 | `DELETE /{appId}` | `{ "removed": true }`。 |
 | `POST /{appId}/test` | 固定のテストユーザー (`test-user`、`test@example.com`) で、10 秒のタイムアウト付きの Try をアプリに送信します。`{ "success", "statusCode", "body" }` を返します (ボディは 1000 文字に切り詰められます)。接続の失敗は、エラーのステータスではなく `success: false, statusCode: 0` を返します。 |
 
@@ -274,7 +343,9 @@ builder.Services.AddAuthagonal(builder.Configuration);
 
 ## プロビジョニング解除 {#deprovisioning}
 
-ユーザーが管理 API で削除された場合 (`DELETE /api/v1/profile/{userId}`) や、SCIM でプロビジョニングを解除された場合 (`DELETE /scim/v2/Users/{id}`。ユーザーを無効化する論理削除) は、Authagonal はそのユーザーがプロビジョニングされていた各アプリに対して 10 秒のタイムアウト付きで `DELETE {CallbackUrl}/users/{userId}` を呼び出し、プロビジョニングのレコードを削除します。これはベストエフォートです。失敗はログに出力されますが、削除を妨げることはありません。もう設定されていないアプリは、警告とともに省略されます。
+ユーザーが管理 API で削除された場合 (`DELETE /api/v1/profile/{userId}`) や、クライアントスコープのトークンが SCIM でプロビジョニングを解除した場合 (`DELETE /scim/v2/Users/{id}`。ユーザーを無効化する論理削除) は、Authagonal はそのユーザーがプロビジョニングされていた各アプリに対して 10 秒のタイムアウト付きで `DELETE {CallbackUrl}/users/{userId}` を呼び出し、プロビジョニングのレコードを削除します。これはベストエフォートです。失敗はログに出力されますが、削除を妨げることはありません。もう設定されていないアプリは、警告とともに省略されます。
+
+[組織スコープ](scim#organization-scoped-scim)の SCIM の `DELETE` はアプリを呼び出しません。これはメンバーシップを終了するもので、組織イベント `organization.member.removed` がそれを知らせます。
 
 `IProvisioningOrchestrator` の `ReprovisionAsync` は、ユーザーがすでにプロビジョニングされている場合でも、すべてのアプリに対して Try と Confirm を再実行します。ライブラリがこれを使うのは、パスワードのないアカウントが引き継がれたときです ([ユーザーのアップグレード](user-upgrade)を参照)。単に再ログインしただけで使われることはありません。
 

@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-Renvoie `{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }` : chaque organisation dont l'utilisateur a une appartenance, quel que soit son statut. Une appartenance dont l'organisation n'existe plus est omise.
+Renvoie `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }` : chaque organisation dont l'utilisateur a une appartenance, quel que soit son statut. `groupRoles`, les rôles que donnent les [groupes SCIM](scim#groups) de l'utilisateur, est omis lorsqu'il est vide. Une appartenance dont l'organisation n'existe plus est omise.
 
 ### Inviter un utilisateur {#invite-user}
 
@@ -477,13 +477,15 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
 - `name` et `callbackUrl` sont obligatoires ; `callbackUrl` doit être une URL `http(s)` absolue.
 - `tryTimeoutSeconds` est ramené dans la plage 5 à 300.
 - **La clé d'API n'est jamais renvoyée.** Les réponses exposent `hasApiKey` (un booléen) au lieu de la clé elle-même. À la modification, omettre `apiKey` la laisse inchangée, une chaîne vide l'efface, et une valeur la remplace.
+- `receiveGroups` envoie à l'application les [rappels de groupes](provisioning#group-callbacks). Par défaut `false` ; une modification qui l'omet le laisse inchangé. Chaque application listée l'affiche.
 - La création est soumise à un quota configurable par déploiement (`IProvisioningAppQuota`) ; le dépasser renvoie `400 provisioning_app_limit`. La réponse de liste inclut la `limit` en vigueur.
 
 ### Tester une application de provisionnement {#test-a-provisioning-app}
@@ -595,7 +597,7 @@ Les organisations, leurs membres et leurs domaines de messagerie (voir [Organisa
 
 Les listes sont paginées avec `?cursor={cursor}&limit={limit}` : `limit` est borné à 1..200 (50 par défaut) et la réponse est `{ "items": [...], "nextCursor": "..." }`, `nextCursor` étant nul sur la dernière page. Renvoyez `nextCursor` tel quel ; un curseur que la liste n'a pas émis donne `400 invalid_cursor`.
 
-Une organisation est `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` est la [règle de connexion](#sign-in-rules) de l'organisation, `null` quand il n'y en a aucune ; elle ne change que par ces routes, jamais par une mise à jour.
+Une organisation est `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` est la [règle de connexion](#sign-in-rules) de l'organisation, `null` quand il n'y en a aucune ; elle ne change que par ces routes, jamais par une mise à jour. `scim`, les [paramètres SCIM](#scim-settings) de l'organisation, est omis lorsqu'il n'y en a aucun, et ne change lui aussi que par ses propres routes.
 
 ### Lister les organisations {#list-organizations}
 
@@ -657,7 +659,7 @@ Tous les champs sont facultatifs et ne modifient qu'eux-mêmes : `name`, `brandi
 DELETE /api/v1/organizations/{id}
 ```
 
-Supprime toutes les appartenances, puis l'organisation. `204` ; `404 organization_not_found`.
+Supprime toutes les appartenances, puis l'organisation. La suppression d'une organisation supprime aussi ses groupes SCIM `organization:{orgId}` et révoque ses jetons SCIM limités à l'organisation. `204` ; `404 organization_not_found`.
 
 ### Lister les membres {#list-members}
 
@@ -665,7 +667,7 @@ Supprime toutes les appartenances, puis l'organisation. `204` ; `404 organizatio
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Une page, triée par identifiant d'utilisateur, de `{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }` ; `email` et `name` proviennent de l'enregistrement de l'utilisateur et sont nuls lorsqu'il n'existe plus. `404 organization_not_found`, `400 invalid_cursor`.
+Une page, triée par identifiant d'utilisateur, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` ; `email` et `name` proviennent de l'enregistrement de l'utilisateur et sont nuls lorsqu'il n'existe plus. `roles` sont les rôles que définit cette API. `groupRoles` sont ceux que donnent les [groupes SCIM](scim#groups) du membre, omis lorsqu'il n'y en a pas. `scim` est `{ "userName", "externalId", "createdAccount" }`, le nom que l'[annuaire](scim#members) de l'organisation donne au membre, omis lorsque SCIM n'a jamais touché à l'appartenance. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Ajouter un membre {#add-member}
 
@@ -703,7 +705,7 @@ Les deux champs sont facultatifs. Renvoie `200` avec l'appartenance. `404 member
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204` ; `404 membership_not_found`.
+`204` ; `404 membership_not_found`. L'utilisateur est aussi retiré des groupes SCIM de l'organisation ; aucun [rappel de groupes](provisioning#group-callbacks) n'est envoyé.
 
 ### Ajouter un domaine {#add-domain}
 
@@ -793,6 +795,38 @@ Quelles méthodes les membres d'une organisation peuvent utiliser, et depuis que
 | 400 | `invalid_pin` | un pin nomme une connexion absente de `methods` ou qui n'est pas OIDC |
 | 400 | `invalid_tenant_id` | un identifiant de locataire est vide, ou une connexion de `tenantPins` n'en énumère aucun |
 
+### Paramètres SCIM {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+Ce dont l'[annuaire SCIM](scim#organization-scoped-scim) d'une organisation a besoin : ses locataires chez des [émetteurs externes](scim#external-issuers) et ses noms de rôles. Le corps de `PUT` et la réponse de `GET` et `PUT` :
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+Chaque propriété est facultative, et une propriété non définie est omise de la réponse. `issuer` est le `Name` d'un émetteur configuré. `DELETE` répond `204` et est idempotent. Une modification s'applique à la requête SCIM suivante sur chaque instance, et `PUT` et `DELETE` recalculent les rôles de groupe des membres. Les écritures sont journalisées dans l'audit sous `organization.scim_settings_set` et `organization.scim_settings_cleared`.
+
+| Statut | `error` | Quand |
+|---|---|---|
+| 404 | `organization_not_found` | cette organisation n'existe pas |
+| 404 | `scim_settings_not_found` | `GET`, et l'organisation n'a aucun paramètre |
+| 400 | `invalid_scim_settings` | `PUT` n'a pas de corps, ou un nom vide dans `roleMap` ou `groupRoles` |
+| 400 | `unknown_issuer` | `issuer` n'est pas un émetteur configuré |
+| 400 | `invalid_tenant_id` | un `tenantId` est vide |
+| 400 | `invalid_role` | un rôle est vide |
+| 400 | `role_reserved` | un rôle commence par `tenant:` ou `platform:` |
+| 409 | `scim_tenant_taken` | une autre organisation détient le locataire de cet émetteur (comparaison sans tenir compte de la casse) |
+
 ### Créer des organisations par backfill {#backfill-organizations}
 
 ```
@@ -823,13 +857,15 @@ Content-Type: application/json
 
 `organizationId` est facultatif et étiquette chaque utilisateur créé par le jeton (voir [Organisations](organizations#membership-from-a-scim-token)). Il doit désigner une organisation existante : sinon le résultat est `400 unknown_organization`, et une valeur mal formée donne `400 invalid_request`.
 
+`"organizationScoped": true` limite le jeton à cette organisation : voir [SCIM limité à une organisation](scim#organization-scoped-scim). Sans `organizationId`, la réponse est `400 invalid_request`.
+
 ### Lister les jetons {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-Renvoie les métadonnées des jetons (identifiant, date de création) sans la valeur brute du jeton.
+Renvoie les métadonnées des jetons (identifiant, date de création) sans la valeur brute du jeton. Chaque jeton indique `organizationScoped`, `true` ou `false`.
 
 ### Révoquer un jeton {#revoke-token}
 

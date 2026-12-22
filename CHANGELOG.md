@@ -121,6 +121,32 @@
   registers none starts and serves as before. The new table is `BrandingSets`, one of the backup tool's default tables.
   On DynamoDB it is made when the first set is written, not at startup, so a host with no sets needs no table and no
   permission to make one; a host that provisions its tables itself needs it before it defines a set. See [Branding](docs/branding.md#branding-sets).
+- **Organization-scoped SCIM.** A token made with `organizationScoped: true` and an `organizationId` reads and writes
+  that organization's members and groups only. Every credential of one organization sees the same ones. Deleting an
+  organization also deletes its SCIM groups and revokes its organization-scoped tokens. Nothing is scoped until a
+  host makes such a token or configures an issuer. See `docs/scim.md`.
+- **`Scim:ExternalIssuers`: an identity provider's own access token is accepted,** beside library tokens, and
+  confined to the organization that holds its tenant. Microsoft Entra's v1 tokens are one example. Empty by default.
+  A misspelled key under it stops startup.
+- **`GET`, `PUT` and `DELETE /api/v1/organizations/{id}/scim`** set an organization's SCIM tenants, `roleMap`,
+  `defaultRole` and `groupRoles`. The host's defaults are `Scim:RoleMap` and `Scim:DefaultRole`. A tenant belongs to
+  one organization (`409 scim_tenant_taken`).
+- **A directory manages members, not accounts.** Organization-scoped SCIM lists every member, adds people whose
+  `userName` is in the organization's verified domain, and writes a shared account's name, language and email only
+  where the organization has shown the person is its own. A membership records `userName`, `externalId` and
+  `createdAccount` (`scim`).
+- **`Scim:DeactivateAccounts`** (default off). On, `active: false` and `DELETE` from an organization's directory also
+  close the accounts it manages, and `active: true` opens them.
+- **Apps are asked before SCIM lets somebody into an organization.**
+  `IProvisioningOrchestrator.ProvisionOrganizationMemberAsync` runs Try and Confirm with the organization's id. An
+  app's refusal reaches the directory as `400` with its reason (`ProvisioningException.Refused`). The default member
+  keeps an existing orchestrator compiling, but does not tell the apps the organization.
+- **Group roles.** An organization's SCIM groups can give roles, held as `OrganizationMembership.GroupRoles` beside
+  `Roles`. Both count in tokens, at authorize and in organization events, and the members API returns both.
+- **`ReceiveGroups`: group callbacks.** A provisioning app that sets it receives `/groups/try`, `/groups/confirm`
+  and `/groups/cancel` for an organization's SCIM groups, and can refuse a change or single members.
+- **New store members, each with a default implementation:** `IOrganizationStore.FindByScimTenantAsync`,
+  `IOrganizationMembershipStore.SetGroupRolesAsync` and `IScimGroupStore.TryUpdateAsync`.
 
 ### Changed
 - **A failed Try sends `/cancel` to every app already tried.** The app whose Try was refused, failed or timed out is
@@ -151,6 +177,10 @@
   implement it lands without the `returnUrl`. A host with no branding sets lands as before.
 - **`verification_uri_complete` names the client when the client has a branding set**, as `client_id`, and `/device`
   passes it on to the login app. Other clients' URIs are unchanged.
+- **A store failure while a SCIM token is checked answers `503`** with `Retry-After`, where it was an unhandled
+  `500`.
+- **Two new fields show with nothing configured:** a listed SCIM token has `organizationScoped: false`, and a listed
+  provisioning app has `receiveGroups: false`.
 
 ### Fixed
 - **A passwordless claim's confirmation link keeps its client and `returnUrl`.** The link's credential binding was read

@@ -21,7 +21,7 @@ Die Provisionierung läuft automatisch, sobald ein Benutzer angelegt wird, unabh
 | SCIM (`POST /scim/v2/Users`) | Provisionierung durch den Identity Provider |
 | `GET /connect/authorize` | Erste Autorisierung über einen Client mit `ProvisioningApps` |
 
-Bereits provisionierte Kombinationen aus App und Benutzer werden übersprungen (nachverfolgt in der Tabelle `UserProvisions`).
+Bereits provisionierte Kombinationen aus App und Benutzer werden übersprungen (nachverfolgt in der Tabelle `UserProvisions`). Eine [Zulassung zur Organisation](#organization-admission) über SCIM fragt jede App erneut.
 
 Die Pfade zum Anlegen von Benutzern provisionieren in **jede konfigurierte App**. Der Authorize-Endpunkt provisioniert nur in die Apps der Liste `ProvisioningApps` des Clients.
 
@@ -31,7 +31,8 @@ Die Pfade zum Anlegen von Benutzern provisionieren in **jede konfigurierte App**
 |---|---|
 | Anlegen durch einen Administrator (`POST /api/v1/profile/`), Selbstregistrierung | `422 Unprocessable Entity` mit dem Ablehnungsgrund |
 | SAML ACS, OIDC-Callback | `400 Bad Request`, `{ "error": "provisioning_rejected", "message": "..." }` |
-| Anlegen per SCIM | SCIM-`400`, `scimType: invalidValue`, mit einer festen Meldung (der Text der nachgelagerten App wird nicht an den Identity Provider zurückgegeben) |
+| Anlegen per SCIM, client-bezogen | SCIM-`400`, `scimType: invalidValue`, mit einer festen Meldung (der Text der nachgelagerten App wird nicht an den Identity Provider zurückgegeben) |
+| SCIM, organisationsbezogen | Siehe [Zulassung zur Organisation](#organization-admission) |
 | Bestätigung der Übernahme eines passwortlosen Kontos | `400 provisioning_rejected` als JSON bzw. bei einem Klick im Browser eine Weiterleitung auf `/login?error=provisioning_rejected&error_description=...` (siehe [Upgrade eines Benutzers](user-upgrade)) |
 | `GET /connect/authorize` | Weiterleitung zurück zum Client mit `error=access_denied` |
 
@@ -54,6 +55,8 @@ In `appsettings.json`:
   }
 }
 ```
+
+`ReceiveGroups` ist optional (Standard `false`): Die App erhält dann auch [Gruppen-Callbacks](#group-callbacks).
 
 `TryTimeoutSeconds` ist optional (Standard 60). Erhöhen Sie den Wert, wenn die nachgelagerte App während Try echte Arbeit leistet. Confirm, Cancel und Deprovision verwenden immer ein kurzes festes Timeout (10 Sekunden), das sich nicht einstellen lässt; diese Aufrufe sollten immer günstig sein.
 
@@ -100,14 +103,15 @@ Felder mit dem Wert null (auch `customAttributes`, wenn der Benutzer keine hat) 
 |---|---|---|
 | `200` | `{ "approved": true }` | Der Benutzer kann provisioniert werden. Die App legt einen **ausstehenden** Datensatz an. |
 | `200` | `{ "approved": false, "reason": "..." }` | Der Benutzer wird abgelehnt. Es wird kein Datensatz angelegt. |
-| `2xx` | Leerer oder nicht auswertbarer Body | Wird als Zustimmung behandelt. |
+| `2xx` | Leerer Body | Wird als Zustimmung behandelt. |
+| `2xx` | Nicht auswertbarer Body | Wird als Zustimmung behandelt, außer bei einer [Zulassung zur Organisation](#organization-admission). |
 | Nicht 2xx | Beliebig | Wird als Fehlschlag behandelt. |
 
-Geben Sie einen expliziten `approved`-Wert zurück. Eine Antwort, deren Body sich nicht als JSON lesen lässt, gilt als Zustimmung; ein falsch konfigurierter Endpunkt, der mit `200` und einer HTML-Seite antwortet, stimmt also jedem Benutzer zu.
+Geben Sie einen expliziten `approved`-Wert zurück. Eine Antwort, deren Body sich nicht als JSON lesen lässt, gilt als Zustimmung; ein falsch konfigurierter Endpunkt, der mit `200` und einer HTML-Seite antwortet, stimmt also jedem Benutzer zu. Eine [Zulassung zur Organisation](#organization-admission) ist die Ausnahme: Dort ist das ein Fehlschlag.
 
 Die `transactionId` identifiziert diesen Provisionierungsversuch. Ihre App sollte sie zusammen mit dem ausstehenden Datensatz speichern.
 
-Eine zustimmende Antwort kann außerdem `organizationId`, `customAttributes` und `emailVerified` zurückgeben. Authagonal führt sie mit dem Benutzer zusammen: `organizationId` wird nur übernommen, wenn der Benutzer noch keine hat (spätere Apps in derselben Transaktion sehen die frühere Zuordnung), Einträge in `customAttributes` werden Schlüssel für Schlüssel zusammengeführt, und `emailVerified: true` markiert die E-Mail-Adresse des Benutzers als bestätigt (verwenden Sie das, wenn die nachgelagerte App die Adresse bereits verifiziert hat; die Selbstregistrierung überspringt dann die Bestätigungs-E-Mail). Sowohl `organizationId` als auch die Attribute gelangen in die Tokens (Claim `org_id`; benutzerdefinierte Attribute über die Scope-Konfiguration `UserClaims`). Die zusammengeführten Werte werden am Benutzer gespeichert, sobald jede App bestätigt hat.
+Eine zustimmende Antwort kann außerdem `organizationId`, `customAttributes` und `emailVerified` zurückgeben. Authagonal führt sie mit dem Benutzer zusammen: `organizationId` wird nur übernommen, wenn der Benutzer noch keine hat (spätere Apps in derselben Transaktion sehen die frühere Zuordnung), Einträge in `customAttributes` werden Schlüssel für Schlüssel zusammengeführt, und `emailVerified: true` markiert die E-Mail-Adresse des Benutzers als bestätigt (verwenden Sie das, wenn die nachgelagerte App die Adresse bereits verifiziert hat; die Selbstregistrierung überspringt dann die Bestätigungs-E-Mail). Sowohl `organizationId` als auch die Attribute gelangen in die Tokens (Claim `org_id`; benutzerdefinierte Attribute über die Scope-Konfiguration `UserClaims`). Die zusammengeführten Werte werden am Benutzer gespeichert, sobald jede App bestätigt hat. Bei einer [Zulassung zur Organisation](#organization-admission) wird `organizationId` ignoriert.
 
 ### Phase 2: Confirm {#phase-2-confirm}
 
@@ -130,7 +134,7 @@ Wird aufgerufen, wenn die Transaktion fehlschlägt, um aufzuräumen, was sie hin
 - Wurde das Try **irgendeiner** App abgelehnt, ist es fehlgeschlagen oder hat es das Zeitlimit überschritten, **erhält jede App, die bereits ein Try bekommen hat, ein Cancel**: die Apps, deren Try erfolgreich war, und ebenso die App, deren Try fehlgeschlagen ist, denn sie kann bereits Arbeit geleistet haben, bevor die Ablehnung oder der Fehler Authagonal erreichte (ein Try mit Zeitüberschreitung kann insbesondere auf Seiten der App noch abgeschlossen worden sein).
 - Schlägt das Confirm einer App fehl, erhalten die fehlgeschlagene App und jede noch nicht bestätigte App ein Cancel (siehe [Bei einem teilweise fehlgeschlagenen Confirm](#on-partial-confirm-failure)).
 
-Weil auch die fehlgeschlagene App ein Cancel erhält, kann ein Cancel eine App erreichen, die zur `transactionId` keinen Datensatz hält; beantworten Sie es trotzdem mit `2xx`.
+Weil auch die fehlgeschlagene App ein Cancel erhält, kann ein Cancel eine App erreichen, die zur `transactionId` keinen Datensatz hält; beantworten Sie es trotzdem mit `2xx`. Eine App, die den Benutzer bereits hielt, kann nach ihrem Confirm ein Cancel erhalten (siehe [Apps, die der Benutzer bereits hatte](#apps-the-user-already-had)).
 
 **Request:** `POST {CallbackUrl}/cancel`
 
@@ -222,7 +226,7 @@ Ein Host ohne konfigurierte Provisionierungs-App hat nichts geschuldet und bekom
 
 ### Apps, die der Benutzer bereits hatte {#apps-the-user-already-had}
 
-Eine erzwungene erneute Provisionierung (`ReprovisionAsync`) führt jede App erneut aus, auch dort, wo der Benutzer bereits einen Provisionierungsdatensatz hat. Die Kompensation sendet an eine solche App nie `DELETE`, sondern nur `/cancel`: Eine fehlgeschlagene erneute Provisionierung darf dem Benutzer kein App-Konto wegnehmen, das er heute hat.
+Eine erzwungene erneute Provisionierung (`ReprovisionAsync`) führt jede App erneut aus, auch dort, wo der Benutzer bereits einen Provisionierungsdatensatz hat. Die Kompensation sendet an eine solche App nie `DELETE`, sondern nur `/cancel`: Eine fehlgeschlagene erneute Provisionierung darf dem Benutzer kein App-Konto wegnehmen, das er heute hat. `/cancel` muss deshalb auch das `/confirm` dieser Transaktion rückgängig machen.
 
 ### Rollback eines angelegten Benutzers {#rollback-of-a-created-user}
 
@@ -234,11 +238,76 @@ Die fünf Pfade, die einen Benutzer anlegen und ihn dann provisionieren, rollen 
 | Anlegen durch einen Administrator (`POST /api/v1/profile/`) | `422`, `provisioning_rejected` |
 | SAML ACS | `400`, `provisioning_rejected` |
 | OIDC-Callback | `400`, `provisioning_rejected` |
-| Anlegen per SCIM (`POST /scim/v2/Users`) | SCIM-`400`, `scimType: invalidValue` |
+| Anlegen per SCIM (`POST /scim/v2/Users`), client-bezogen | SCIM-`400`, `scimType: invalidValue` |
 
 Der Rollback entfernt in dieser Reihenfolge alles, was das Anlegen für diesen Benutzer erzeugt hat: die Provisionierungsdatensätze des Benutzers, den Eintrag im Index der externen ID für SCIM, den das Anlegen gesetzt hat (nur das Anlegen per SCIM setzt einen), und den Benutzer. Ein danach erneut gesendeter Request findet nichts vom ersten vor und gelingt. Jedes Entfernen läuft für sich und nie mit dem Abbruch-Token des Requests, sodass ein Client, der auflegt, den Benutzer nicht halb entfernt zurücklassen kann. Schlägt ein Entfernen fehl, hält das die übrigen nicht auf; sind alle versucht worden, werden die Fehler gemeinsam ausgelöst, sodass ein Aufrufer nie einen Rollback meldet, der nicht stattgefunden hat (die Antwort aus der Tabelle wird dann nicht gesendet). Geschuldete Löschungen gehören nicht zum Rollback: Sie beschreiben Löschungen, die bei nachgelagerten Apps noch zu erledigen sind, und überdauern den Benutzer.
 
 Jeder Aufrufer behält seine eigene Antwort, wie in der Tabelle; nur das Entfernen wird gemeinsam genutzt.
+
+## Zulassung zur Organisation {#organization-admission}
+
+Wenn das [Verzeichnis](scim#organization-scoped-scim) einer Organisation jemanden zu einem `active`-Mitglied macht oder sein geschlossenes Konto öffnet, wird zuvor jede Provisionierungs-App gefragt. Änderungen von Name, Rollen oder Gruppen, Deaktivierung und `DELETE` fragen nicht.
+
+Dies ist eine Transaktion wie jede andere, mit diesen Unterschieden:
+
+- Jede konfigurierte App wird gefragt, auch eine, die die Person bereits hält.
+- `organizationId` in `/try` ist die Organisation, der beigetreten wird, unabhängig davon, welche das Konto selbst hat.
+- **Stimmen Sie einem `/try` für jemanden zu, den Sie in dieser Organisation bereits zählen, ohne einen zweiten Platz zu belegen.**
+- **`/cancel` muss sowohl das `/confirm` dieser Transaktion als auch ihr `/try` rückgängig machen.** An eine App, die die Person bereits hielt, wird nie `DELETE` gesendet (siehe [Apps, die der Benutzer bereits hatte](#apps-the-user-already-had)).
+- Eine `2xx`-Antwort mit einem nicht lesbaren Body ist ein Fehlschlag, keine Zustimmung. Ein leerer Body stimmt zu.
+- `organizationId` in der Antwort wird ignoriert. `customAttributes` und `emailVerified` werden zusammengeführt und wieder entfernt, wenn die Zulassung fehlschlägt.
+- Die Mitgliedschaft wird geschrieben, nachdem jede App bestätigt hat. Schlägt dieser Schreibvorgang fehl, werden die Apps wie bei einem fehlgeschlagenen Confirm kompensiert.
+
+| Ergebnis | SCIM-Antwort |
+|---|---|
+| Eine App antwortet mit `"approved": false` | `400 invalidValue`, mit dem `reason` der App |
+| Jeder andere Fehlschlag | `503`; die Anfrage kann erneut gesendet werden |
+
+In beiden Fällen wird niemand hereingelassen, und ein für die Anfrage angelegtes Konto wird entfernt.
+
+**Ihr eigener Orchestrator.** `IProvisioningOrchestrator.ProvisionOrganizationMemberAsync(user, organizationId, commit, ct)` hat eine Standardimplementierung, die `ReprovisionAsync` und dann `commit` ausführt. Eine bestehende Implementierung kompiliert weiterhin, ihre Apps erfahren aber die Organisation nicht und behalten ihren Platz, wenn `commit` fehlschlägt. Überschreiben Sie die Methode, wenn eine App Plätze zählt. Führen Sie `commit` erst aus, nachdem jede App zugestimmt hat. Für ein `400` mit dem Grund der App lösen Sie eine `ProvisioningException` mit `Refused = true` aus; jeder andere Fehlschlag ergibt ein `503`.
+
+## Gruppen-Callbacks {#group-callbacks}
+
+Eine App mit `ReceiveGroups` wird zu jeder Änderung gefragt, die ein Verzeichnis an den [SCIM-Gruppen](scim#groups) einer Organisation vornimmt, und kann sie ablehnen. Die Gruppen client-bezogener Tokens werden nicht gesendet. Die Aufrufe sind `POST {CallbackUrl}/groups/try`, dann `/groups/confirm` oder `/groups/cancel`, mit `Authorization: Bearer {ApiKey}`.
+
+Ein Design-Werkzeug, das jedem Mitglied von `Design team` einen Platz in einem Lizenzpool gibt, erhält dies an `/groups/try`:
+
+```json
+{
+  "transactionId": "a1b2c3d4...",
+  "organizationId": "org_acme",
+  "change": "upsert",
+  "group": { "id": "group-id", "externalId": "directory-group-id", "displayName": "Design team" },
+  "addMembers": ["user-id-1", "user-id-2"],
+  "removeMembers": []
+}
+```
+
+`change` ist `upsert` oder `delete`. `externalId` wird weggelassen, wenn die Gruppe keine hat. Eine Löschung führt die Mitglieder der Gruppe in `removeMembers` auf. `/groups/confirm` hat denselben Body, mit den Mitgliedern so, wie sie geschrieben wurden. `/groups/cancel` hat:
+
+```json
+{ "transactionId": "a1b2c3d4...", "organizationId": "org_acme" }
+```
+
+Antworten auf `/groups/try`:
+
+| Status | Body | Bedeutung |
+|---|---|---|
+| `2xx` | Leer oder `{ "approved": true }` | Zugestimmt. |
+| `2xx` | `{ "approved": false, "reason": "..." }` | Die Änderung wird abgelehnt. |
+| `2xx` | `{ "refusedMembers": [{ "userId": "user-id-2", "reason": "No place left" }] }` | Zugestimmt, außer für diese Personen. |
+| `2xx` | Ein nicht lesbarer Body | Fehlschlag. |
+| Nicht 2xx | Beliebig | Fehlschlag. |
+
+- Die Reihenfolge ist: das `/groups/try` jeder App, dann wird die Gruppe geschrieben, dann das `/groups/confirm` jeder App.
+- Eine Ablehnung ist für das Verzeichnis ein `400 invalidValue` mit dem `reason`. Die Apps, die zugestimmt hatten, erhalten `/groups/cancel`.
+- `refusedMembers` zählt nur für Personen in `addMembers` oder `removeMembers`. Bei `PATCH` wird der Rest der Änderung vorgenommen, und die Antwort ist dann `400`. Bei `POST`, `PUT` und `DELETE` wird die gesamte Änderung abgelehnt.
+- Bei einem Fehlschlag bleibt die Gruppe, wie sie war, und die Antwort ist `503`; das Verzeichnis sendet die Anfrage erneut. `/groups/cancel` muss das `/groups/try` oder `/groups/confirm` dieser Transaktion rückgängig machen.
+- Ändert sich die Gruppe, während die Apps gefragt werden, werden sie mit einer neuen `transactionId` erneut gefragt. Nach drei Runden ist die Antwort `503`.
+- `/groups/try` wartet `TryTimeoutSeconds`; Confirm und Cancel warten 10 Sekunden. Ein fehlgeschlagenes Cancel wird noch einmal gesendet, lassen Sie unbestätigte Datensätze also selbst ablaufen.
+
+Eine Person, die die Organisation verlässt oder gesperrt wird, wird hier nicht gesendet. Die [Organisationsereignisse](organizations#organization-events) `organization.member.removed` und `organization.member.suspended` sind die einzige Benachrichtigung.
 
 ## Eigene Ermittlung der Apps {#custom-app-resolution}
 
@@ -264,9 +333,9 @@ Die im Speicher gehaltenen Apps werden unter `/api/v1/provisioning/apps` verwalt
 
 | Route | Verhalten |
 |---|---|
-| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds" }], "limit": n }`. Der API-Schlüssel wird nie zurückgegeben, nur `hasApiKey`. `limit` ist das App-Kontingent, null, wenn es keines gibt. |
-| `POST /` | Anlegen. `name` und `callbackUrl` sind Pflicht; `apiKey` und `tryTimeoutSeconds` sind optional. Es wird eine `appId` mit 12 Zeichen erzeugt. Bei überschrittenem Kontingent `400 provisioning_app_limit`. |
-| `PUT /{appId}` | Ersetzt `name`, `callbackUrl` und `tryTimeoutSeconds` (`name` und `callbackUrl` sind wieder Pflicht). Ein weggelassenes oder auf null gesetztes `apiKey` lässt den Schlüssel unverändert; eine leere Zeichenfolge löscht ihn. `404 app_not_found` bei einer unbekannten App. |
+| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds", "receiveGroups" }], "limit": n }`. Der API-Schlüssel wird nie zurückgegeben, nur `hasApiKey`. `limit` ist das App-Kontingent, null, wenn es keines gibt. |
+| `POST /` | Anlegen. `name` und `callbackUrl` sind Pflicht; `apiKey`, `tryTimeoutSeconds` und `receiveGroups` (Standard `false`) sind optional. Es wird eine `appId` mit 12 Zeichen erzeugt. Bei überschrittenem Kontingent `400 provisioning_app_limit`. |
+| `PUT /{appId}` | Ersetzt `name`, `callbackUrl` und `tryTimeoutSeconds` (`name` und `callbackUrl` sind wieder Pflicht). Ein weggelassenes oder auf null gesetztes `apiKey` lässt den Schlüssel unverändert; eine leere Zeichenfolge löscht ihn. Ein weggelassenes `receiveGroups` lässt den Wert unverändert. `404 app_not_found` bei einer unbekannten App. |
 | `DELETE /{appId}` | `{ "removed": true }`. |
 | `POST /{appId}/test` | Sendet ein Try mit einem festen Testbenutzer (`test-user`, `test@example.com`) an die App, mit einem Timeout von 10 Sekunden. Gibt `{ "success", "statusCode", "body" }` zurück (Body auf 1000 Zeichen gekürzt). Verbindungsfehler liefern `success: false, statusCode: 0` statt eines Fehlerstatus. |
 
@@ -274,7 +343,9 @@ Die im Speicher gehaltenen Apps werden unter `/api/v1/provisioning/apps` verwalt
 
 ## Deprovisionierung {#deprovisioning}
 
-Wird ein Benutzer über die Admin-API gelöscht (`DELETE /api/v1/profile/{userId}`) oder per SCIM deprovisioniert (`DELETE /scim/v2/Users/{id}`, ein Soft Delete, der den Benutzer deaktiviert), ruft Authagonal bei jeder App, in die der Benutzer provisioniert wurde, `DELETE {CallbackUrl}/users/{userId}` mit einem Timeout von 10 Sekunden auf und entfernt den Provisionierungsdatensatz. Das erfolgt nach bestem Bemühen: Fehlschläge werden protokolliert, blockieren das Löschen aber nicht. Eine App, die nicht mehr konfiguriert ist, wird mit einer Warnung übersprungen.
+Wird ein Benutzer über die Admin-API gelöscht (`DELETE /api/v1/profile/{userId}`) oder per SCIM durch ein client-bezogenes Token deprovisioniert (`DELETE /scim/v2/Users/{id}`, ein Soft Delete, der den Benutzer deaktiviert), ruft Authagonal bei jeder App, in die der Benutzer provisioniert wurde, `DELETE {CallbackUrl}/users/{userId}` mit einem Timeout von 10 Sekunden auf und entfernt den Provisionierungsdatensatz. Das erfolgt nach bestem Bemühen: Fehlschläge werden protokolliert, blockieren das Löschen aber nicht. Eine App, die nicht mehr konfiguriert ist, wird mit einer Warnung übersprungen.
+
+Ein [organisationsbezogenes](scim#organization-scoped-scim) SCIM-`DELETE` ruft keine App auf: Es beendet eine Mitgliedschaft, und das Organisationsereignis `organization.member.removed` teilt das mit.
 
 `ReprovisionAsync` an `IProvisioningOrchestrator` führt Try und Confirm für jede App erneut aus, auch dort, wo der Benutzer bereits provisioniert ist. Die Bibliothek verwendet es, wenn ein passwortloses Konto übernommen wird (siehe [Upgrade eines Benutzers](user-upgrade)); ein einfacher erneuter Login tut das nie.
 

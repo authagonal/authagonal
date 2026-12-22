@@ -69,7 +69,7 @@ Der Speicher lässt sich auf zwei Arten konfigurieren: Geben Sie **entweder** `S
 | `Auth:AllowedInternalTargets` | *(leer)* | Interne Ziele, von denen Authagonal auf den Pfaden abrufen darf, auf denen **Sie** die URL angegeben haben: Upstream-SAML-Metadaten, Upstream-OIDC-Discovery, Provisionierungs-Callbacks. Leer bedeutet, dass jede interne Adresse abgelehnt wird. Siehe [Ausgehende Abrufe](#outbound-fetches-ssrf-guard). |
 | `Auth:AllowOutboundProxy` | `false` | Leitet genau diese vom Betreiber konfigurierten Abrufe über den Umgebungs-HTTP-Proxy, wobei in Kauf genommen wird, dass die Adressprüfung nicht durch ihn hindurchsehen kann. Gilt nie für eine vom Client registrierte `jwks_uri` oder Back-Channel-Logout-URI. Siehe [Ausgehende Abrufe](#outbound-fetches-ssrf-guard). |
 | `Auth:AtRestBackfillEnabled` | `false` | Führt das Nachfüllen für die Verschlüsselung im Ruhezustand einmal beim Start auf dem Cluster-Leader aus. Es schreibt jede bestehende Benutzerzeile und ihre aus dem Profil abgeleiteten Indexzeilen auf das aktuelle Schema für den Ruhezustand um; das ist der Migrationsweg, um `IFieldCipher` / `IIndexTokenizer` bei einem Deployment zu aktivieren, das bereits Daten hat (siehe [Erweiterbarkeit](extensibility#pii-field-encryption-ifieldcipher)). Die Registrierung einer Chiffre allein verschlüsselt nur danach geschriebene Zeilen. Es erzeugt echtes Schreibvolumen, ist idempotent und läuft einmal pro Prozess; schalten Sie es also ab, sobald das Log einen vollständigen Durchlauf meldet. |
-| `Auth:MaxScimGroupsPerClient` | `5000` | Höchstzahl an SCIM-Gruppen, die ein Provisionierungs-Client besitzen darf; darüber hinaus wird das Anlegen abgelehnt. Die Gruppenspeicherung ist nicht indiziert, eine unbegrenzte Tabelle würde also jede Token-Ausstellung belasten. |
+| `Auth:MaxScimGroupsPerClient` | `5000` | Höchstzahl an SCIM-Gruppen, die ein Provisionierungs-Client, oder eine Organisation unter [organisationsbezogenem SCIM](scim#organization-scoped-scim), besitzen darf; darüber hinaus wird das Anlegen abgelehnt. Die Gruppenspeicherung ist nicht indiziert, eine unbegrenzte Tabelle würde also jede Token-Ausstellung belasten. |
 | `Auth:MaxScimGroupMembers` | `10000` | Höchstzahl an Mitgliedern, die eine SCIM-Gruppe haben darf; darüber hinaus werden Anlegen, Ersetzen und Patch abgelehnt. |
 
 ## Data Protection {#data-protection}
@@ -98,7 +98,7 @@ Der Start setzt dies anhand der *aufgelösten* Optionen für den Schlüsselbund 
 | Einstellung | Standard | Beschreibung |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | Wie lange die zulässigen CORS-Origins zwischengespeichert werden |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | Cache-Dauer für das OIDC-Discovery-Dokument |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | Cache-Dauer für das OIDC-Discovery-Dokument und für die Signaturschlüssel [externer SCIM-Issuer](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Cache-Dauer für die Metadaten von SAML-IdPs |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Lebensdauer des state-Parameters bei der OIDC-Autorisierung |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Lebensdauer der SAML-AuthnRequest-ID (Schutz vor Wiederholung) |
@@ -351,7 +351,20 @@ Definieren Sie nachgelagerte Anwendungen, in die Benutzer provisioniert werden s
 }
 ```
 
+`ReceiveGroups` (Standard `false`) sendet einer App außerdem [Gruppen-Callbacks](provisioning#group-callbacks).
+
 Die vollständige Spezifikation des TCC-Protokolls finden Sie unter [Provisionierung](provisioning).
+
+## SCIM {#scim}
+
+Einstellungen der [SCIM](scim)-Endpunkte. Alle sind standardmäßig aus oder leer.
+
+| Einstellung | Standard | Beschreibung |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(leer)* | Identitätsprovider, deren eigene Access Tokens akzeptiert werden, als Liste von Einträgen mit `Name`, `MetadataAddress`, `Issuer`, `Audiences`, `TenantClaim`, `RequiredClaims` und `AllowDelegatedTokens`. Siehe [Externe Issuer](scim#external-issuers). |
+| `Scim:DeactivateAccounts` | `false` | Organisationsbezogenes SCIM schließt und öffnet auch die Konten, die eine Organisation verwaltet. Siehe [Konten und `active`](scim#accounts-and-active). |
+| `Scim:RoleMap` | *(leer)* | Die Rollennamen des Verzeichnisses, jeweils mit den Organisationsrollen, die er gibt. Die eigene `roleMap` einer Organisation ersetzt sie. Siehe [Rollen](scim#roles). |
+| `Scim:DefaultRole` | `Member` | Die Rolle eines Mitglieds, dessen Verzeichnis keine andere nennt. |
 
 ## MFA-Richtlinie {#mfa-policy}
 
@@ -710,7 +723,7 @@ Eingebaute Ratenbegrenzungen schützen die missbrauchsanfälligen Endpunkte:
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 Stunde (`Auth:PasswordResetWindowMinutes`) | Ziel-E-Mail-Adresse |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 Stunde (`Auth:PasswordResetWindowMinutes`) | Client-IP |
 | `POST /connect/register` (wenn aktiviert) | 10 | 1 Stunde | Client-IP |
-| SCIM-Endpunkte | 200 | 1 Minute | SCIM-Client |
+| SCIM-Endpunkte | 200 | 1 Minute | SCIM-Client, oder Organisation bei einem organisationsbezogenen Berechtigungsnachweis |
 
 Die Grenzen werden standardmäßig **im Prozess pro Knoten** durchgesetzt (hinter der Nahtstelle `IRateLimiter`); bei N Instanzen beträgt die effektive Obergrenze also das N-Fache des konfigurierten Werts. Betrachten Sie sie als Absicherung und setzen Sie die maßgebliche globale Grenze am Edge durch (WAF / Ingress / CDN). Siehe [Skalierung](scaling#rate-limiting).
 

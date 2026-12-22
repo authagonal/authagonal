@@ -68,7 +68,7 @@ Storage can be configured one of two ways, supply **either** `Storage:Connection
 | `Auth:AllowedInternalTargets` | *(empty)* | Internal destinations Authagonal may fetch from on the paths where **you** supplied the URL: upstream SAML metadata, upstream OIDC discovery, provisioning callbacks. Empty means every internal address is refused. See [Outbound fetches](#outbound-fetches-ssrf-guard). |
 | `Auth:AllowOutboundProxy` | `false` | Send those same operator-configured fetches through the ambient HTTP proxy, accepting that the address check cannot see through it. Never applies to a client-registered `jwks_uri` or back-channel logout URI. See [Outbound fetches](#outbound-fetches-ssrf-guard). |
 | `Auth:AtRestBackfillEnabled` | `false` | Run the at-rest backfill once at startup, on the cluster leader. It rewrites every existing user row and its profile-derived index rows to the current at-rest scheme, which is the migration path for enabling `IFieldCipher` / `IIndexTokenizer` on a deployment that already has data (see [Extensibility](extensibility#pii-field-encryption-ifieldcipher)). Registering a cipher alone encrypts only rows written afterwards. It is real write volume, idempotent, and runs once per process, so turn it off once the log reports a complete run. |
-| `Auth:MaxScimGroupsPerClient` | `5000` | Most SCIM groups one provisioning client may own; the create is refused past it. Group storage is unindexed, so an unbounded table would make every token mint pay for it. |
+| `Auth:MaxScimGroupsPerClient` | `5000` | Most SCIM groups one provisioning client, or one organization under [organization-scoped SCIM](scim#organization-scoped-scim), may own; the create is refused past it. Group storage is unindexed, so an unbounded table would make every token mint pay for it. |
 | `Auth:MaxScimGroupMembers` | `10000` | Most members one SCIM group may carry; create, replace and patch are refused past it. |
 
 ## Data Protection
@@ -97,7 +97,7 @@ Startup enforces this from the *resolved* key-ring options, so it applies identi
 | Setting | Default | Description |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | How long CORS allowed origins are cached |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC discovery document cache duration |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC discovery document cache duration, and that of the signing keys of [SCIM external issuers](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP metadata cache duration |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC authorization state parameter lifetime |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID lifetime (replay prevention) |
@@ -350,7 +350,20 @@ Define downstream applications that users should be provisioned into:
 }
 ```
 
+`ReceiveGroups` (default `false`) also sends an app [group callbacks](provisioning#group-callbacks).
+
 See [Provisioning](provisioning) for the full TCC protocol specification.
+
+## SCIM
+
+Settings of the [SCIM](scim) endpoints. All are off or empty by default.
+
+| Setting | Default | Description |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(empty)* | Identity providers whose own access tokens are accepted, as a list of entries with `Name`, `MetadataAddress`, `Issuer`, `Audiences`, `TenantClaim`, `RequiredClaims` and `AllowDelegatedTokens`. See [External issuers](scim#external-issuers). |
+| `Scim:DeactivateAccounts` | `false` | Organization-scoped SCIM also closes and opens the accounts an organization manages. See [Accounts and `active`](scim#accounts-and-active). |
+| `Scim:RoleMap` | *(empty)* | The directory's role names, each with the organization roles it gives. An organization's own `roleMap` replaces it. See [Roles](scim#roles). |
+| `Scim:DefaultRole` | `Member` | The role of a member whose directory names no other. |
 
 ## MFA Policy
 
@@ -709,7 +722,7 @@ Built-in rate limits protect the abuse-prone endpoints:
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 hour (`Auth:PasswordResetWindowMinutes`) | Target email |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 hour (`Auth:PasswordResetWindowMinutes`) | Client IP |
 | `POST /connect/register` (when enabled) | 10 | 1 hour | Client IP |
-| SCIM endpoints | 200 | 1 minute | SCIM client |
+| SCIM endpoints | 200 | 1 minute | SCIM client, or organization for an organization-scoped credential |
 
 Limits are enforced **in-process per node** by default (behind the `IRateLimiter` seam), so with N instances the effective ceiling is N× the configured value. Treat these as a backstop and enforce the authoritative global limit at the edge (WAF / ingress / CDN). See [Scaling](scaling#rate-limiting).
 

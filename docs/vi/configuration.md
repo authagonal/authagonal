@@ -69,7 +69,7 @@ Lưu trữ có thể được cấu hình theo một trong hai cách, cung cấp
 | `Auth:AllowedInternalTargets` | *(rỗng)* | Các đích nội bộ mà Authagonal được phép lấy dữ liệu trên những đường mà **bạn** đã cung cấp URL: metadata SAML phía upstream, OIDC discovery phía upstream, callback cấp phát. Rỗng nghĩa là mọi địa chỉ nội bộ đều bị từ chối. Xem [Truy xuất ra ngoài](#outbound-fetches-ssrf-guard). |
 | `Auth:AllowOutboundProxy` | `false` | Gửi chính những lần truy xuất do người vận hành cấu hình đó qua HTTP proxy của môi trường, chấp nhận rằng phép kiểm tra địa chỉ không nhìn xuyên qua được proxy. Không bao giờ áp dụng cho một `jwks_uri` hay URI đăng xuất back-channel do client đăng ký. Xem [Truy xuất ra ngoài](#outbound-fetches-ssrf-guard). |
 | `Auth:AtRestBackfillEnabled` | `false` | Chạy việc bổ sung dữ liệu khi lưu trữ một lần lúc khởi động, trên leader của cụm. Nó viết lại mọi bản ghi người dùng hiện có và các dòng chỉ mục suy ra từ hồ sơ theo cơ chế lưu trữ hiện tại, đây là đường chuyển đổi để bật `IFieldCipher` / `IIndexTokenizer` trên một bản triển khai đã có dữ liệu (xem [Khả năng mở rộng](extensibility#pii-field-encryption-ifieldcipher)). Chỉ đăng ký một cipher thì chỉ mã hóa các dòng được ghi về sau. Đây là khối lượng ghi thực sự, lũy đẳng, và chạy một lần cho mỗi tiến trình, nên hãy tắt nó khi log báo đã chạy xong hoàn toàn. |
-| `Auth:MaxScimGroupsPerClient` | `5000` | Số nhóm SCIM tối đa mà một client cấp phát có thể sở hữu; thao tác tạo bị từ chối khi vượt quá. Bộ lưu trữ nhóm không có chỉ mục, nên một bảng không giới hạn sẽ khiến mọi lần phát hành token phải trả giá cho nó. |
+| `Auth:MaxScimGroupsPerClient` | `5000` | Số nhóm SCIM tối đa mà một client cấp phát, hoặc một tổ chức theo [SCIM theo phạm vi tổ chức](scim#organization-scoped-scim), có thể sở hữu; thao tác tạo bị từ chối khi vượt quá. Bộ lưu trữ nhóm không có chỉ mục, nên một bảng không giới hạn sẽ khiến mọi lần phát hành token phải trả giá cho nó. |
 | `Auth:MaxScimGroupMembers` | `10000` | Số thành viên tối đa mà một nhóm SCIM có thể chứa; các thao tác tạo, thay thế và patch bị từ chối khi vượt quá. |
 
 ## Data Protection {#data-protection}
@@ -98,7 +98,7 @@ Lúc khởi động, quy tắc này được áp đặt dựa trên các tùy ch
 | Thiết lập | Mặc định | Mô tả |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | Thời gian lưu đệm danh sách origin CORS được phép |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | Thời gian lưu đệm tài liệu OIDC discovery |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | Thời gian lưu đệm tài liệu OIDC discovery, và của các khóa ký của [issuer bên ngoài SCIM](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Thời gian lưu đệm metadata của SAML IdP |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Thời gian sống của tham số state trong ủy quyền OIDC |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Thời gian sống của ID AuthnRequest SAML (chống phát lại) |
@@ -351,7 +351,20 @@ Một trường bạn đặt sẽ ghi đè giá trị đã lưu ở mỗi lần 
 }
 ```
 
+`ReceiveGroups` (mặc định `false`) còn gửi cho ứng dụng [callback nhóm](provisioning#group-callbacks).
+
 Xem [Cấp phát](provisioning) để biết đặc tả đầy đủ của giao thức TCC.
+
+## SCIM {#scim}
+
+Các thiết lập của các endpoint [SCIM](scim). Mặc định tất cả đều tắt hoặc rỗng.
+
+| Thiết lập | Mặc định | Mô tả |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(rỗng)* | Các identity provider mà access token của chính chúng được chấp nhận, dưới dạng danh sách các mục có `Name`, `MetadataAddress`, `Issuer`, `Audiences`, `TenantClaim`, `RequiredClaims` và `AllowDelegatedTokens`. Xem [Issuer bên ngoài](scim#external-issuers). |
+| `Scim:DeactivateAccounts` | `false` | SCIM theo phạm vi tổ chức còn đóng và mở các tài khoản mà tổ chức quản lý. Xem [Tài khoản và `active`](scim#accounts-and-active). |
+| `Scim:RoleMap` | *(rỗng)* | Các tên vai trò của thư mục, mỗi tên kèm các vai trò tổ chức mà nó mang lại. `roleMap` riêng của một tổ chức thay thế nó. Xem [Vai trò](scim#roles). |
+| `Scim:DefaultRole` | `Member` | Vai trò của một thành viên mà thư mục không nêu vai trò nào khác. |
 
 ## Chính sách MFA {#mfa-policy}
 
@@ -710,7 +723,7 @@ Các giới hạn tần suất dựng sẵn bảo vệ những endpoint dễ b�
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 giờ (`Auth:PasswordResetWindowMinutes`) | Email đích |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 giờ (`Auth:PasswordResetWindowMinutes`) | IP của client |
 | `POST /connect/register` (khi được bật) | 10 | 1 giờ | IP của client |
-| Các endpoint SCIM | 200 | 1 phút | Client SCIM |
+| Các endpoint SCIM | 200 | 1 phút | Client SCIM, hoặc tổ chức với thông tin xác thực theo phạm vi tổ chức |
 
 Theo mặc định, các giới hạn được áp đặt **trong tiến trình, theo từng node** (phía sau điểm nối `IRateLimiter`), nên với N instance, mức trần hiệu lực là N lần giá trị đã cấu hình. Hãy coi chúng là lớp chặn dự phòng và áp đặt giới hạn toàn cục chính thức ở biên (WAF / ingress / CDN). Xem [Mở rộng quy mô](scaling#rate-limiting).
 

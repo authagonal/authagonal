@@ -23,8 +23,6 @@ locale: ja
 
 - **組織選択画面はありません。** 複数の組織に所属するユーザーが、どの組織も指定していないリクエストを送ると、`account_selection_required` を受け取ります。これはリライングパーティーがパラメーターを付けて再試行することで対処できるエラーです。ユーザーに選択を求めるホスト型の画面はありません。
 - **組織の管理の委任はありません。** 顧客自身の管理者が自分たちのメンバーを管理できるようにする権限はありません。
-- **組織スコープの SCIM の分離はありません。** 組織に結び付けられた SCIM トークン (`ScimToken.OrganizationId`) は、それが作成するユーザーにタグを付け、ID が実在する組織を指している場合はそのユーザーを有効なメンバーにします ([SCIM トークンによるメンバーシップ](#membership-from-a-scim-token) を参照)。所有権のチェックは引き続き組織ではなく OAuth クライアントをキーとしているため、結び付けが決めるのはタグ付けであり、アクセスではありません。
-- **組織スコープのグループはありません。** `groups` クレームと SCIM グループのメンバーシップはテナント全体のままです。組織スコープになるのはロールだけです。
 
 ## 組織の作成 {#creating-an-organization}
 
@@ -91,11 +89,13 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 `organizationId` 付きで発行された SCIM トークンは、その値を作成する各ユーザーの `org_id` として刻印します。`POST /api/v1/scim/tokens` は、SSO 接続と同様に、どの組織も指さない `organizationId` を `400 unknown_organization` で拒否し(形式が不正なものは `400 invalid_request`)、管理 API で発行したトークンが、どの組織にも載っていないタグを持つことはありません。ID が組織を指す場合、作成時にロールなしの `active` メンバーシップも書き込まれ、`scim.organization_member_added` が監査に記録されます。すでに何も指さない ID を持つトークンは、単なるタグのままです。作成時のみで、その後の同期でタグの付け直しやメンバーの追加は行われません。[SCIM](scim#tagging-a-connectors-users-with-an-organization) を参照してください。
 
+このようなトークンは組織に限定されません。[組織スコープ](scim#organization-scoped-scim)の資格情報は限定され、その組織のメンバーとグループをプロビジョニングします。
+
 ### 一覧表示と削除 {#listing-and-deleting}
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` と `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` は 1 ページ分 (`Items` と不透明な `NextCursor`。最後のページでは null) を返します。`limit` は 1..200 の範囲に収められ、不正な形式のカーソルは `ArgumentException` をスローします。カーソルはキーセットに基づくため、読み取りの合間に行が追加・削除されても、ページがずれたり重複したりすることはありません。どちらにもページングなしの一覧に基づく既定の実装があるため、独自のストアもそのままコンパイルできます。Azure Table のストアは、サーバー側の範囲クエリでこれらをオーバーライドしています。
 
-管理用の `DELETE /api/v1/profile/{userId}`、SCIM の `DELETE /scim/v2/Users/{id}`、または SCIM の再利用の経路でユーザーを削除すると、そのユーザーが持つすべてのメンバーシップも削除されます (`IOrganizationMembershipStore` を伴う `AccountArtefactPurge.PurgeAsync`。ストアを 3 つ取るオーバーロードはメンバーシップを何も消去しません)。独自の削除経路を持つホストもメンバーシップのストアを渡さなければなりません。そうしないと、組織は削除されたメンバーを一覧に表示し続けます。
+管理用の `DELETE /api/v1/profile/{userId}`、クライアントスコープのトークンの SCIM の `DELETE /scim/v2/Users/{id}`、または SCIM の再利用の経路でユーザーを削除すると、そのユーザーが持つすべてのメンバーシップも削除されます (`IOrganizationMembershipStore` を伴う `AccountArtefactPurge.PurgeAsync`。ストアを 3 つ取るオーバーロードはメンバーシップを何も消去しません)。独自の削除経路を持つホストもメンバーシップのストアを渡さなければなりません。そうしないと、組織は削除されたメンバーを一覧に表示し続けます。
 
 ## HTTP で組織を管理する {#administering-over-http}
 
@@ -104,10 +104,11 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 | ルート | 目的 |
 |---|---|
 | `GET /api/v1/organizations`、`POST /api/v1/organizations` | 一覧(ページ分割)と作成 |
-| `GET /api/v1/organizations/{idOrSlug}`、`PUT /api/v1/organizations/{id}`、`DELETE /api/v1/organizations/{id}` | 取得、更新、削除(メンバーも一緒に削除) |
+| `GET /api/v1/organizations/{idOrSlug}`、`PUT /api/v1/organizations/{id}`、`DELETE /api/v1/organizations/{id}` | 取得、更新、削除(メンバー、組織の SCIM グループ、組織スコープの SCIM トークンも一緒に削除) |
 | `GET /api/v1/organizations/{id}/members`、`POST /api/v1/organizations/{id}/members`、`PUT /api/v1/organizations/{id}/members/{userId}`、`DELETE /api/v1/organizations/{id}/members/{userId}` | 一覧、追加、ステータスとロールの変更、削除 |
 | `POST /api/v1/organizations/{id}/domains`、`POST /api/v1/organizations/{id}/domains/{domain}/verify`、`DELETE /api/v1/organizations/{id}/domains/{domain}` | メールドメインの申請、証明、解放 |
 | `GET /api/v1/organizations/{id}/events` | 組織の記録済み[イベント](#organization-events)を新しい順に返す(イベントが有効でない場合は 404) |
+| `GET /api/v1/organizations/{id}/scim`、`PUT /api/v1/organizations/{id}/scim`、`DELETE /api/v1/organizations/{id}/scim` | 組織の [SCIM 設定](admin-api#scim-settings)の取得、設定、削除 |
 | `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | 組織のサインインルールの取得、設定、削除 |
 | `POST /api/v1/organizations/backfill` | 従来の `OrganizationId` の値を組織に変換 |
 | `GET /api/v1/profile/{userId}/organizations` | ユーザーが所属する組織 |
@@ -149,7 +150,7 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 
 ## コードからサービスを呼び出す {#calling-the-services-from-code}
 
-エンドポイントは薄く作られています。`OrganizationOperations` と `UserInviteOperations`(`Authagonal.Server.Services`、スコープ付きで `TryAdd` により登録)がすべてのルール、エラーコード、監査行を担うため、ホスト独自の画面(ポータルのルートやツール)からこれらを呼び出して、同じ行を書き込めます。`OrganizationOperations` には `ListPageAsync`、`GetAsync`、`CreateAsync`、`UpdateAsync`、`DeleteAsync`、`ListMembersPageAsync`、`AddMemberAsync`、`UpdateMemberAsync`、`RemoveMemberAsync`、`AddDomainAsync`、`VerifyDomainAsync`、`RemoveDomainAsync`、`ListUserOrganizationsAsync`、`BackfillAsync` があり、`UserInviteOperations` には `InviteAsync` と `ResendInviteAsync` があります。監査の操作者は文字列として受け取り、HTTP の型は一切使いません。誰がこれらを呼び出せるか(誰が組織に招待できるか、招待をどのくらいの頻度で再送できるか)は、ホストのポリシーです。
+エンドポイントは薄く作られています。`OrganizationOperations` と `UserInviteOperations`(`Authagonal.Server.Services`、スコープ付きで `TryAdd` により登録)がすべてのルール、エラーコード、監査行を担うため、ホスト独自の画面(ポータルのルートやツール)からこれらを呼び出して、同じ行を書き込めます。`OrganizationOperations` には `ListPageAsync`、`GetAsync`、`CreateAsync`、`UpdateAsync`、`DeleteAsync`、`ListMembersPageAsync`、`AddMemberAsync`、`UpdateMemberAsync`、`RemoveMemberAsync`、`AddDomainAsync`、`VerifyDomainAsync`、`RemoveDomainAsync`、`ListUserOrganizationsAsync`、`BackfillAsync` があり、`UserInviteOperations` には `InviteAsync` と `ResendInviteAsync` があります。`OrganizationScimOperations` には `GetSettingsAsync`、`SetSettingsAsync`、`ClearSettingsAsync` があります。監査の操作者は文字列として受け取り、HTTP の型は一切使いません。誰がこれらを呼び出せるか(誰が組織に招待できるか、招待をどのくらいの頻度で再送できるか)は、ホストのポリシーです。
 
 それぞれ `OperationResult<T>` を返します。`Outcome`(`Ok`、`Invalid`、`NotFound`、`Conflict`、`Failed` のいずれか)、`Value`、`Error`(コード)、`Message`、`Fields`、`Succeeded` です。管理 API は結果を `400`、`404`、`409`、`502` に対応付けます。一覧は `ResultPage<T>`(`Items` と `NextCursor`)を返します。`ListUserOrganizationsAsync` と `BackfillAsync` は値をそのまま返します。
 
@@ -234,15 +235,19 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 | `organization.domain_removed` | ドメインが解放されたとき | `domain=<domain>` |
 | `organization.sign_in_rules_set` | サインインルールが設定されたとき | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
 | `organization.sign_in_rules_cleared` | サインインルールが削除されたとき | スラッグ |
+| `organization.scim_settings_set` | SCIM 設定が設定されたとき | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | SCIM 設定が削除されたとき | スラッグ |
+| `scim.organization_member_added` | SCIM ディレクトリがメンバーを追加したとき | `<userId>` |
+| `scim.organization_member_linked` | SCIM ディレクトリがメンバーをリンクしたとき | `<userId>` |
 | `organization.backfill` | ドライランではないバックフィル | `organizationsCreated=<n> membershipsCreated=<n>` |
 | `user.invited` | 誰かが招待されたとき | ローカル部をマスクしたアドレス(`***@acme.com`) |
 | `user.invite_resent` | 招待が再送されたとき | 同上 |
 
-上の行は `AuditEntry`(`Authagonal.Core.Services`)を通します。`AuditEntry` は、その行が対象とする組織を専用のフィールド `OrganizationId` として持ちます。[組織ごとの監査行](#audit-rows-by-organization)を参照してください。
+上の行は `AuditEntry`(`Authagonal.Core.Services`)を通します。`AuditEntry` は、その行が対象とする組織を専用のフィールド `OrganizationId` として持ちます。[組織ごとの監査行](#audit-rows-by-organization)を参照してください。`scim.` の行は SCIM の資格情報が操作者で、[組織スコープの SCIM](scim#audit-and-events) はさらに多くの行を書き込みます。
 
 ### 組織ごとの監査行 {#audit-rows-by-organization}
 
-`IAuditLogger` には既定のインターフェイスメンバー `LogAsync(AuditEntry entry, CancellationToken ct = default)` があり、6 つのパラメーターを取る `LogAsync(actor, action, entityType, entityId, detail, ct)` へそのまま転送します。`AuditEntry` は `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }` です。ライブラリが 1 つの組織について書く監査行はすべて、`OrganizationId` を設定してこの新しいメンバーを通ります。対象は、上の `organization.*` アクション(招待の `organization.member.invited` と有効化の `organization.member.joined` を含みます)、`scim.organization_member_added`、そして組織に結び付けられた接続またはトークンの SSO 接続と SCIM トークンの行(`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.deleted`、`scim_token.created`、`scim_token.revoked`)です。結び付けられていない場合、`OrganizationId` は null です。次の 2 つの行には組織が付きません。多数の組織にまたがる `organization.backfill` と、ユーザーを対象とする `user.invited`(組織自身の行は同じ呼び出しの中で書かれます)です。`user.invite_resent` は保留中の招待の組織の id を持ち、単一の組織が保留中でないときは持ちません。
+`IAuditLogger` には既定のインターフェイスメンバー `LogAsync(AuditEntry entry, CancellationToken ct = default)` があり、6 つのパラメーターを取る `LogAsync(actor, action, entityType, entityId, detail, ct)` へそのまま転送します。`AuditEntry` は `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }` です。ライブラリが 1 つの組織について書く監査行はすべて、`OrganizationId` を設定してこの新しいメンバーを通ります。対象は、上の `organization.*` アクション(招待の `organization.member.invited` と有効化の `organization.member.joined` を含みます)、`scim.organization_member_added` の行と[組織スコープの SCIM](scim#audit-and-events) のその他の行、そして組織に結び付けられた接続またはトークンの SSO 接続と SCIM トークンの行(`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.deleted`、`scim_token.created`、`scim_token.revoked`)です。結び付けられていない場合、`OrganizationId` は null です。次の 2 つの行には組織が付きません。多数の組織にまたがる `organization.backfill` と、ユーザーを対象とする `user.invited`(組織自身の行は同じ呼び出しの中で書かれます)です。`user.invite_resent` は保留中の招待の組織の id を持ち、単一の組織が保留中でないときは持ちません。
 
 このメンバーをオーバーライドしたロガーは、組織ごとに行を保存して読み取れます。6 パラメーターのメソッドだけを実装するロガーには、これまでとまったく同じ形で各行が届くため、何も変更しないホストには何の変化もありません。ライブラリ自身は監査行を保存しないので、組織ごとの読み取りはホストのロガーの役目です。ライブラリ自身が保存するものについては、[組織のイベントを読み取る](#reading-an-organizations-events)を参照してください。
 
@@ -294,7 +299,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `Version` | 変更後のサブジェクトのバージョン。サブジェクトごとに厳密に増加し、欠番があってもかまいません |
 | `OccurredAt` | イベントが持つ状態が、書き込みの後にストアから読み戻された時刻 |
 | `Organization` | 組織のフィールド。`organization.*` と `organization.domain.*` のイベントに付きます |
-| `Membership` | `UserId`、`Status`、`Roles`。`organization.member.*` のイベントに付きます |
+| `Membership` | `UserId`、`Status`、`Roles`、`GroupRoles`。`organization.member.*` のイベントに付きます。有効になるロールは `EffectiveRoles()` が返します |
 | `Domain` | `Domain` と `VerifiedAt`。`organization.domain.*` のイベントに付きます |
 
 **サブジェクト**とは、組織(その ID で特定)またはメンバーシップ(組織 ID とユーザー ID で特定)です。バージョンはサブジェクトごとに数えます。組織のイベントは 1 つのカウンターを共有し、各メンバーのイベントはそれぞれ別のカウンターを持ちます。
@@ -308,7 +313,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `organization.member.joined` | メンバーシップが `active` になったとき(未存在、`invited`、`suspended` から) | 変更後の `Membership` |
 | `organization.member.suspended` | メンバーシップが `suspended` になったとき | 変更後の `Membership` |
 | `organization.member.removed` | メンバーシップが削除されたとき | 削除前の `Membership` |
-| `organization.member.roles_changed` | メンバーシップのロールの集合が変わり、状態は変わらないとき | 変更後の `Membership` |
+| `organization.member.roles_changed` | 有効になるロール (`EffectiveRoles()`) の集合が変わり、状態は変わらないとき | 変更後の `Membership` |
 | `organization.domain.verified` | ドメインの `VerifiedAt` が null から値に変わったとき、または検証済みのドメインが追加されたとき（`organization.updated` も発火します） | 変更後の `Organization` と、検証済みの `Domain` |
 | `organization.domain.removed` | ドメインが組織から削除されたとき | 変更後の `Organization` と、削除前の `Domain`(変更後の状態はありません) |
 
@@ -341,7 +346,7 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
             await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
         case OrganizationEventTypes.MemberJoined:
         case OrganizationEventTypes.MemberRolesChanged:
-            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.Roles, ct); break;
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
         // ...
     }
 }
@@ -367,6 +372,8 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` は、組織の [SCIM グループ](scim#groups)が付与するロールを保持します。`Roles` を保存してもグループのロールが恒久化されないように、別に保持されます。`EffectiveRoles()` はこの 2 つを合わせたもので、この節でロールと言う箇所ではこれが有効になります。
+
 これらは、同じ `roles` スコープによる制限のもとで、ユーザーに直接割り当てられたロールや SCIM グループのメンバーシップによって付与されたロールと合わせて、`roles` クレームに統合されます。リソースサーバーは、ロールがテナント全体で付与されたのか組織ごとに付与されたのかを知る必要はありませんが、`roles` と合わせて `org_id` を読み取る必要は**あります**。同じロール名が、今では「この組織において」という意味を持つからです。
 
 これには 4 つの制約があります。
@@ -374,7 +381,7 @@ membership.Roles = ["Auditor", "Site Manager"];
 - **ロールに寄与するのは、明示的に選択された組織だけです。** `organization` パラメーターまたはエントリが 1 つだけのクライアント制限で指定された組織です。`AuthUser.OrganizationId` から引き継がれた組織は何も寄与しません。メンバーシップによる制限にあるのと同じ非対称性です。
 - **寄与するのは `active` のメンバーシップだけです。** 招待されたもののまだ受諾していないメンバーや停止されたメンバーは、何も認可しないのとまったく同じく、何も付与しません。
 - **ロールが組織をまたぐことはありません。** ロールは選択された組織をキーとするメンバーシップの行から読み取られるため、ある組織で持つロールが別の組織向けに発行されたトークンに届くことはありません。
-- **予約済みのプレフィックスは取り除かれます。** `tenant:` または `platform:` で始まるロールは統合の際に除外され、Warning レベルでログに記録されます。メンバーシップの行は顧客のスコープのデータなので、メンバーシップが `tenant:admin` を付与できると、「自分の組織を管理してよい」が「テナントを管理してよい」に変わってしまいます。直接割り当てられたロールと、SCIM グループからロールへのマッピングは影響を受けません。これらは認証された管理画面を通じてオペレーターが書き込むものであり、それこそがメンバーシップの行が持たない権限だからです。
+- **予約済みのプレフィックスは取り除かれます。** `tenant:` または `platform:` で始まるロールは統合の際に除外され、Warning レベルでログに記録されます。メンバーシップの行は顧客のスコープのデータなので、メンバーシップが `tenant:admin` を付与できると、「自分の組織を管理してよい」が「テナントを管理してよい」に変わってしまいます。直接割り当てられたロールと、テナント全体の SCIM グループからロールへのマッピング (組織のグループを読み取ることはありません) は影響を受けません。これらは認証された管理画面を通じてオペレーターが書き込むものであり、それこそがメンバーシップの行が持たない権限だからです。
 
 ロールはリフレッシュのローテーションのたびにメンバーシップの行から読み直されるため、ロールの変更は、有効なセッションにも次のリフレッシュの時点で反映されます。
 

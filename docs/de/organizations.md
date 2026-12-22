@@ -23,8 +23,6 @@ Eine `Organization` gibt ihr einen Datensatz: eine unveränderliche, opake ID, e
 
 - **Keine Organisationsauswahl.** Ein Benutzer, der mehreren Organisationen angehört, erhält bei einer Anfrage, die keine nennt, `account_selection_required`, einen Fehler, auf den die Relying Party reagieren kann, indem sie es mit einem Parameter erneut versucht. Es gibt keine gehostete Seite, die ihn zur Auswahl auffordert.
 - **Keine delegierte Verwaltung von Organisationen.** Es gibt keine Berechtigung, mit der der eigene Administrator eines Kunden dessen Mitglieder verwalten könnte.
-- **Keine organisationsbezogene SCIM-Isolation.** Ein an eine Organisation gebundenes SCIM-Token (`ScimToken.OrganizationId`) kennzeichnet die Benutzer, die es anlegt, und macht sie, wenn die ID eine reale Organisation bezeichnet, zu aktiven Mitgliedern (siehe [Mitgliedschaft über ein SCIM-Token](#membership-from-a-scim-token)). Die Prüfungen der Zugehörigkeit richten sich weiterhin nach dem OAuth-Client, nicht nach der Organisation; die Bindung entscheidet also über die Kennzeichnung, nicht über den Zugriff.
-- **Keine organisationsbezogenen Gruppen.** Der Claim `groups` und die SCIM-Gruppenmitgliedschaft bleiben mandantenweit; nur Rollen sind organisationsbezogen.
 
 ## Eine Organisation anlegen {#creating-an-organization}
 
@@ -91,11 +89,13 @@ Eine fehlende Zeile wird als `active` ohne Rollen angelegt; eine `invited`-Zeile
 
 Ein mit `organizationId` erzeugtes SCIM-Token stempelt diesen Wert als `org_id` auf jeden Benutzer, den es anlegt. `POST /api/v1/scim/tokens` weist eine `organizationId`, die keine Organisation bezeichnet, mit `400 unknown_organization` ab (eine fehlerhaft geformte mit `400 invalid_request`), genau wie eine SSO-Verbindung; ein über die Admin-API erzeugtes Token trägt also nie eine Kennzeichnung, die keine Organisation auflistet. Bezeichnet die ID eine Organisation, schreibt das Anlegen außerdem eine `active`-Mitgliedschaft ohne Rollen und protokolliert `scim.organization_member_added` im Audit-Log. Ein Token, das bereits eine ID trägt, die nichts bezeichnet, bleibt eine bloße Kennzeichnung. Nur beim Anlegen: Eine spätere Synchronisierung kennzeichnet nicht neu und fügt keine Mitglieder hinzu. Siehe [SCIM](scim#tagging-a-connectors-users-with-an-organization).
 
+Ein solches Token ist nicht auf die Organisation beschränkt. Ein [organisationsbezogener](scim#organization-scoped-scim) Berechtigungsnachweis ist es, und er provisioniert ihre Mitglieder und Gruppen.
+
 ### Auflisten und Löschen {#listing-and-deleting}
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` und `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` liefern eine Seite (`Items` und einen opaken `NextCursor`, auf der letzten Seite null). `limit` wird auf 1..200 begrenzt, und ein fehlerhafter Cursor löst `ArgumentException` aus. Der Cursor ist schlüsselbasiert (Keyset), sodass eine zwischen zwei Lesevorgängen hinzugefügte oder entfernte Zeile nie eine Seite verschiebt oder wiederholt. Beide haben Standardimplementierungen auf Basis der nicht paginierten Auflistungen, sodass ein eigener Store weiterhin kompiliert; die Azure-Table-Stores überschreiben sie mit einer serverseitigen Bereichsabfrage.
 
-Das Löschen eines Benutzers über das Admin-`DELETE /api/v1/profile/{userId}`, SCIM-`DELETE /scim/v2/Users/{id}` oder den SCIM-Reclaim-Pfad löscht auch jede Mitgliedschaft, die er hält (`AccountArtefactPurge.PurgeAsync` mit einem `IOrganizationMembershipStore`; die Überladung mit drei Stores entfernt keine). Ein Host mit eigenem Löschpfad muss den Mitgliedschafts-Store ebenfalls übergeben, sonst listen Organisationen das gelöschte Mitglied weiterhin auf.
+Das Löschen eines Benutzers über das Admin-`DELETE /api/v1/profile/{userId}`, das SCIM-`DELETE /scim/v2/Users/{id}` eines client-bezogenen Tokens oder den SCIM-Reclaim-Pfad löscht auch jede Mitgliedschaft, die er hält (`AccountArtefactPurge.PurgeAsync` mit einem `IOrganizationMembershipStore`; die Überladung mit drei Stores entfernt keine). Ein Host mit eigenem Löschpfad muss den Mitgliedschafts-Store ebenfalls übergeben, sonst listen Organisationen das gelöschte Mitglied weiterhin auf.
 
 ## Organisationen über HTTP verwalten {#administering-over-http}
 
@@ -104,11 +104,12 @@ Die Admin-API (`AdminApi:Enabled`, der Admin-Scope) verwaltet Organisationen, Mi
 | Routen | Zweck |
 |---|---|
 | `GET /api/v1/organizations`, `POST /api/v1/organizations` | Auflisten (paginiert) und Anlegen |
-| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Lesen, Aktualisieren, Löschen (die Mitglieder werden mitgelöscht) |
+| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Lesen, Aktualisieren, Löschen (die Mitglieder, die SCIM-Gruppen der Organisation und ihre organisationsbezogenen SCIM-Tokens werden mitgelöscht) |
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | Auflisten, Hinzufügen, Status und Rollen ändern, Entfernen |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Eine E-Mail-Domain beanspruchen, nachweisen und freigeben |
 | `GET /api/v1/organizations/{id}/events` | Die aufgezeichneten [Ereignisse](#organization-events) der Organisation, neueste zuerst (404, solange Ereignisse nicht aktiviert sind) |
 | `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Die Anmelderegeln der Organisation lesen, setzen und löschen |
+| `GET /api/v1/organizations/{id}/scim`, `PUT /api/v1/organizations/{id}/scim`, `DELETE /api/v1/organizations/{id}/scim` | Die [SCIM-Einstellungen](admin-api#scim-settings) der Organisation lesen, setzen und löschen |
 | `POST /api/v1/organizations/backfill` | Alte `OrganizationId`-Werte in Organisationen überführen |
 | `GET /api/v1/profile/{userId}/organizations` | Die Organisationen, denen ein Benutzer angehört |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Jemanden per E-Mail einladen, die Einladung erneut senden |
@@ -149,7 +150,7 @@ Die Login-App liefert `/accept-invite` im Stammverzeichnis des Hosts aus, außer
 
 ## Die Dienste aus dem Code aufrufen {#calling-the-services-from-code}
 
-Die Endpunkte sind dünn: `OrganizationOperations` und `UserInviteOperations` (`Authagonal.Server.Services`, scoped mit `TryAdd` registriert) besitzen jede Regel, jeden Fehlercode und jede Audit-Zeile, sodass eine eigene Oberfläche des Hosts (eine Portal-Route, ein Werkzeug) sie aufrufen und dieselben Zeilen schreiben kann. `OrganizationOperations` bietet `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` und `BackfillAsync`; `UserInviteOperations` bietet `InviteAsync` und `ResendInviteAsync`. Sie nehmen den Audit-Akteur als Zeichenkette und keinen HTTP-Typ entgegen; wer sie aufrufen darf (wer in eine Organisation einladen darf, wie oft eine Einladung erneut gesendet werden darf), ist Richtlinie des Hosts.
+Die Endpunkte sind dünn: `OrganizationOperations` und `UserInviteOperations` (`Authagonal.Server.Services`, scoped mit `TryAdd` registriert) besitzen jede Regel, jeden Fehlercode und jede Audit-Zeile, sodass eine eigene Oberfläche des Hosts (eine Portal-Route, ein Werkzeug) sie aufrufen und dieselben Zeilen schreiben kann. `OrganizationOperations` bietet `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` und `BackfillAsync`; `UserInviteOperations` bietet `InviteAsync` und `ResendInviteAsync`. `OrganizationScimOperations` bietet `GetSettingsAsync`, `SetSettingsAsync` und `ClearSettingsAsync`. Sie nehmen den Audit-Akteur als Zeichenkette und keinen HTTP-Typ entgegen; wer sie aufrufen darf (wer in eine Organisation einladen darf, wie oft eine Einladung erneut gesendet werden darf), ist Richtlinie des Hosts.
 
 Jede liefert `OperationResult<T>`: `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` oder `Failed`), `Value`, `Error` (der Code), `Message`, `Fields` und `Succeeded`. Die Admin-API bildet die Ergebnisse auf `400`, `404`, `409` und `502` ab. Eine Liste liefert `ResultPage<T>` (`Items` und `NextCursor`). `ListUserOrganizationsAsync` und `BackfillAsync` liefern ihren Wert direkt.
 
@@ -235,14 +236,18 @@ Jeder Schreibvorgang läuft über `IAuditLogger`, mit dem Entitätstyp `organiza
 | `organization.sign_in_rules_set` | eine Anmelderegel wird gesetzt | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
 | `organization.sign_in_rules_cleared` | eine Anmelderegel wird gelöscht | der Slug |
 | `organization.backfill` | ein Backfill, der kein Probelauf ist | `organizationsCreated=<n> membershipsCreated=<n>` |
+| `organization.scim_settings_set` | SCIM-Einstellungen werden gesetzt | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | SCIM-Einstellungen werden gelöscht | der Slug |
+| `scim.organization_member_added` | ein SCIM-Verzeichnis ein Mitglied hinzufügt | `<userId>` |
+| `scim.organization_member_linked` | ein SCIM-Verzeichnis ein Mitglied verknüpft | `<userId>` |
 | `user.invited` | jemand eingeladen wird | die Adresse mit maskiertem lokalem Teil (`***@acme.com`) |
 | `user.invite_resent` | eine Einladung erneut gesendet wird | dasselbe |
 
-Die obigen Zeilen laufen über `AuditEntry` (`Authagonal.Core.Services`), das die Organisation, auf die sich eine Zeile bezieht, als eigenes Feld trägt: `OrganizationId`. Siehe [Audit-Zeilen nach Organisation](#audit-rows-by-organization).
+Die obigen Zeilen laufen über `AuditEntry` (`Authagonal.Core.Services`), das die Organisation, auf die sich eine Zeile bezieht, als eigenes Feld trägt: `OrganizationId`. Siehe [Audit-Zeilen nach Organisation](#audit-rows-by-organization). Die `scim.`-Zeilen haben den SCIM-Berechtigungsnachweis als Akteur, und [organisationsbezogenes SCIM](scim#audit-and-events) schreibt weitere davon.
 
 ### Audit-Zeilen nach Organisation {#audit-rows-by-organization}
 
-`IAuditLogger` hat ein Default-Interface-Member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, das unverändert an das sechsparametrige `LogAsync(actor, action, entityType, entityId, detail, ct)` weiterleitet. `AuditEntry` ist `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Jede Zeile, die die Bibliothek über genau eine Organisation schreibt, läuft über das neue Member mit gesetzter `OrganizationId`: die `organization.*`-Aktionen oben (einschließlich `organization.member.invited` der Einladung und `organization.member.joined` der Aktivierung), `scim.organization_member_added` sowie die Zeilen zu SSO-Verbindungen und SCIM-Tokens (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` und `scim_token.revoked`) einer an eine Organisation gebundenen Verbindung oder eines solchen Tokens; ist sie nicht gebunden, ist `OrganizationId` null. Zwei Zeilen tragen keine: `organization.backfill`, das viele Organisationen umfasst, sowie `user.invited`, das den Benutzer betrifft (die Zeile der Organisation wird im selben Aufruf geschrieben). `user.invite_resent` trägt die Id der Organisation, für die die ausstehende Einladung gilt, und keine, wenn keine einzelne Organisation aussteht.
+`IAuditLogger` hat ein Default-Interface-Member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, das unverändert an das sechsparametrige `LogAsync(actor, action, entityType, entityId, detail, ct)` weiterleitet. `AuditEntry` ist `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Jede Zeile, die die Bibliothek über genau eine Organisation schreibt, läuft über das neue Member mit gesetzter `OrganizationId`: die `organization.*`-Aktionen oben (einschließlich `organization.member.invited` der Einladung und `organization.member.joined` der Aktivierung), die Zeile `scim.organization_member_added` und die übrigen Zeilen des [organisationsbezogenen SCIM](scim#audit-and-events) sowie die Zeilen zu SSO-Verbindungen und SCIM-Tokens (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` und `scim_token.revoked`) einer an eine Organisation gebundenen Verbindung oder eines solchen Tokens; ist sie nicht gebunden, ist `OrganizationId` null. Zwei Zeilen tragen keine: `organization.backfill`, das viele Organisationen umfasst, sowie `user.invited`, das den Benutzer betrifft (die Zeile der Organisation wird im selben Aufruf geschrieben). `user.invite_resent` trägt die Id der Organisation, für die die ausstehende Einladung gilt, und keine, wenn keine einzelne Organisation aussteht.
 
 Ein Logger, der das Member überschreibt, kann Zeilen nach Organisation speichern und lesen; einer, der nur die sechsparametrige Methode implementiert, erhält jede Zeile genau wie zuvor, ein Host, der nichts ändert, sieht also keine Änderung. Die Bibliothek speichert selbst keine Audit-Zeilen, das Lesen nach Organisation ist daher Sache des Loggers des Hosts. Für das, was die Bibliothek selbst speichert, siehe [Die Ereignisse einer Organisation lesen](#reading-an-organizations-events).
 
@@ -294,7 +299,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `Version` | Die Version des Subjekts nach der Änderung: je Subjekt streng aufsteigend, Lücken sind erlaubt |
 | `OccurredAt` | Wann der Zustand, den das Ereignis trägt, nach dem Schreibvorgang aus dem Store zurückgelesen wurde |
 | `Organization` | Die Felder der Organisation, bei `organization.*`- und `organization.domain.*`-Ereignissen |
-| `Membership` | `UserId`, `Status` und `Roles`, bei `organization.member.*`-Ereignissen |
+| `Membership` | `UserId`, `Status`, `Roles` und `GroupRoles`, bei `organization.member.*`-Ereignissen. `EffectiveRoles()` liefert die Rollen, die zählen |
 | `Domain` | `Domain` und `VerifiedAt`, bei `organization.domain.*`-Ereignissen |
 
 Ein **Subjekt** ist eine Organisation (über ihre ID) oder eine Mitgliedschaft (über Organisations-ID und Benutzer-ID). Versionen zählen je Subjekt: Die Ereignisse der Organisation teilen sich einen Zähler, die jedes Mitglieds je einen eigenen.
@@ -308,7 +313,7 @@ Ein **Subjekt** ist eine Organisation (über ihre ID) oder eine Mitgliedschaft (
 | `organization.member.joined` | eine Mitgliedschaft `active` wird (aus nicht vorhanden, `invited` oder `suspended`) | `Membership` nach der Änderung |
 | `organization.member.suspended` | eine Mitgliedschaft `suspended` wird | `Membership` nach der Änderung |
 | `organization.member.removed` | eine Mitgliedschaft gelöscht wird | `Membership` wie sie vor dem Entfernen war |
-| `organization.member.roles_changed` | sich die Rollenmenge einer Mitgliedschaft ändert und ihr Status nicht | `Membership` nach der Änderung |
+| `organization.member.roles_changed` | sich die Menge der Rollen ändert, die zählen (`EffectiveRoles()`), und der Status nicht | `Membership` nach der Änderung |
 | `organization.domain.verified` | `VerifiedAt` einer Domain von null auf einen Wert wechselt oder eine Domain bereits verifiziert hinzukommt (dann wird auch `organization.updated` ausgelöst) | `Organization` nach der Änderung und `Domain` als verifiziert |
 | `organization.domain.removed` | eine Domain aus der Organisation entfernt wird | `Organization` nach der Änderung und `Domain` wie sie war (einen Zustand danach gibt es nicht) |
 
@@ -341,7 +346,7 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
             await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
         case OrganizationEventTypes.MemberJoined:
         case OrganizationEventTypes.MemberRolesChanged:
-            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.Roles, ct); break;
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
         // ...
     }
 }
@@ -367,6 +372,8 @@ Jeder Provider bewahrt Ereignisse in seinem eigenen Store auf und implementiert 
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` enthält die Rollen, die die [SCIM-Gruppen](scim#groups) der Organisation geben. Sie wird getrennt geführt, sodass das Speichern von `Roles` die Rolle einer Gruppe nie dauerhaft macht. `EffectiveRoles()` ist beides zusammen und ist das, was überall zählt, wo dieser Abschnitt von Rollen spricht.
+
 Sie werden im Claim `roles` mit den dem Benutzer direkt zugewiesenen Rollen und den über eine SCIM-Gruppenmitgliedschaft gewährten Rollen vereinigt, unter derselben Prüfung des Scopes `roles`. Ein Resource Server muss nicht wissen, ob eine Rolle mandantenweit oder pro Organisation gewährt wurde, er **muss** aber `org_id` zusammen mit `roles` lesen, denn derselbe Rollenname bedeutet jetzt „in dieser Organisation“.
 
 Vier Regeln begrenzen das:
@@ -374,7 +381,7 @@ Vier Regeln begrenzen das:
 - **Nur eine explizit ausgewählte Organisation steuert Rollen bei**: eine, die über den Parameter `organization` oder eine Client-Beschränkung mit einem einzigen Eintrag benannt wird. Eine über `AuthUser.OrganizationId` geerbte Organisation steuert keine bei, dieselbe Asymmetrie wie bei der Mitgliedschaftsprüfung.
 - **Nur eine `active`-Mitgliedschaft steuert Rollen bei.** Ein eingeladenes, aber nicht angenommenes oder ein gesperrtes Mitglied gewährt nichts, genau wie es nichts autorisiert.
 - **Rollen überschreiten nie Organisationsgrenzen.** Sie werden aus der Mitgliedschaftszeile gelesen, die über die ausgewählte Organisation adressiert ist; eine in einer Organisation gehaltene Rolle kann also kein Token erreichen, das für eine andere ausgestellt wird.
-- **Reservierte Präfixe werden entfernt.** Eine Rolle, die mit `tenant:` oder `platform:` beginnt, wird bei der Vereinigung verworfen und auf Stufe Warning protokolliert. Eine Mitgliedschaftszeile sind kundenbezogene Daten; eine Mitgliedschaft, die `tenant:admin` gewähren könnte, würde aus „darf meine eigene Organisation verwalten“ ein „darf den Mandanten administrieren“ machen. Direkt zugewiesene Rollen und SCIM-Zuordnungen von Gruppen zu Rollen sind nicht betroffen: Diese schreibt ein Betreiber über eine authentifizierte Admin-Oberfläche, und das ist die Befugnis, die eine Mitgliedschaftszeile nicht hat.
+- **Reservierte Präfixe werden entfernt.** Eine Rolle, die mit `tenant:` oder `platform:` beginnt, wird bei der Vereinigung verworfen und auf Stufe Warning protokolliert. Eine Mitgliedschaftszeile sind kundenbezogene Daten; eine Mitgliedschaft, die `tenant:admin` gewähren könnte, würde aus „darf meine eigene Organisation verwalten“ ein „darf den Mandanten administrieren“ machen. Direkt zugewiesene Rollen und die mandantenweiten SCIM-Zuordnungen von Gruppen zu Rollen, die nie die Gruppen einer Organisation lesen, sind nicht betroffen: Diese schreibt ein Betreiber über eine authentifizierte Admin-Oberfläche, und das ist die Befugnis, die eine Mitgliedschaftszeile nicht hat.
 
 Rollen werden bei jeder Refresh-Rotation erneut aus der Mitgliedschaftszeile gelesen; eine Änderung erreicht eine laufende Sitzung also beim nächsten Refresh.
 

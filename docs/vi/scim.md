@@ -14,20 +14,20 @@ Authagonal hỗ trợ SCIM 2.0 (System for Cross-domain Identity Management) đ�
 SCIM là một giao thức cấp phát chiều vào: identity provider của bạn đẩy các thay đổi về người dùng và nhóm tới Authagonal. Nó bổ sung cho cơ chế cấp phát chiều ra TCC (Try-Confirm-Cancel) hiện có, vốn đẩy người dùng tới các ứng dụng downstream.
 
 **Các thao tác được hỗ trợ:**
-- CRUD người dùng (tạo, đọc, cập nhật, xóa bằng cách vô hiệu hóa mềm)
+- CRUD người dùng (tạo, đọc, cập nhật, và xóa: vô hiệu hóa mềm, hoặc gỡ khỏi tổ chức trong [phạm vi tổ chức](#organization-scoped-scim))
 - CRUD nhóm kèm quản lý thành viên
 - Lọc (toán tử `eq` và `co` trên `userName`, `externalId`, `displayName`)
-- Phân trang: dựa trên con trỏ (`cursor`/`nextCursor`) cho cả người dùng lẫn nhóm; `startIndex` vẫn được chấp nhận trên nhóm cho các client hiện có nhưng không được công bố
+- Phân trang: dựa trên con trỏ (`cursor`/`nextCursor`) cho cả người dùng lẫn nhóm; `startIndex` vẫn được chấp nhận trên nhóm, và trên người dùng theo phạm vi tổ chức, nhưng không được công bố
 - PATCH để cập nhật một phần (bao gồm vô hiệu hóa bằng `active=false`)
 - Ánh xạ nhóm sang vai trò, được phân giải tại thời điểm phát hành token
 
 **Không hỗ trợ:** thao tác hàng loạt, sắp xếp, ETag, quản lý mật khẩu qua SCIM.
 
-Mọi tài nguyên đều thuộc phạm vi của SCIM client đã cấp phát chúng: một người dùng hoặc nhóm được tạo bởi client của một SCIM token thì vô hình (404) đối với mọi SCIM client khác.
+Một token được giới hạn trong SCIM client của nó: một người dùng hoặc nhóm được tạo bởi một client thì vô hình (404) đối với mọi client khác. Thay vào đó, một thông tin xác thực [theo phạm vi tổ chức](#organization-scoped-scim) được giới hạn trong một tổ chức.
 
 ## Tạo SCIM token {#generating-a-scim-token}
 
-Các endpoint SCIM được xác thực bằng Bearer token tĩnh. Tạo token qua Admin API:
+Các endpoint SCIM được xác thực bằng Bearer token tĩnh, hoặc bằng token của một [issuer bên ngoài](#external-issuers). Tạo token qua Admin API:
 
 ```http
 POST /api/v1/scim/tokens
@@ -83,13 +83,14 @@ Khi `organizationId` chỉ tới một [tổ chức](organizations) đang tồn 
 > **Gắn tổ chức không phải là cô lập.** Quyền sở hữu được áp dụng theo từng **client**, không theo từng token. Hai token được cấp
 > cho cùng một client là một danh tính với hai secret, và mỗi token đều có thể đọc, đổi tên, vô hiệu hóa và
 > xóa những gì token kia đã tạo. Điều đó không sao khi một bên nắm giữ tất cả. Nếu các connector không tin cậy
-> lẫn nhau, mỗi bên giữ token riêng, hãy cấp cho mỗi connector một client riêng.
+> lẫn nhau, mỗi bên giữ token riêng, hãy cấp cho mỗi connector một client riêng, hoặc đặt cho mỗi token
+> [phạm vi tổ chức](#organization-scoped-scim).
 
 ### Giới hạn những danh tính mà một connector được phép tạo {#bounding-which-identities-a-connector-may-create}
 
 `allowedEmailDomains` là cơ chế kiểm soát duy nhất đối với việc thông tin xác thực SCIM có thể cấp phát **những** người dùng nào. Hãy đặt nó.
 
-Bỏ trống sẽ tạo ra một token không bị giới hạn, và không giới hạn còn rộng hơn bạn tưởng. Người dùng được tạo qua SCIM
+Bỏ trống sẽ tạo ra một token không bị giới hạn, và không giới hạn còn rộng hơn bạn tưởng. Người dùng do một token theo phạm vi client tạo ra
 được ghi với `EmailConfirmed = true` (địa chỉ được coi là đã chứng minh kể từ thời điểm đó), nên một
 connector không bị giới hạn có thể tạo `ceo@some-other-company.example` như một tài khoản đã được xác minh sẵn. Khi chủ sở hữu
 thật sau này đăng nhập qua liên kết, một bản ghi chưa có external login nào sẽ được nhận làm của họ thay vì
@@ -147,7 +148,7 @@ https://your-authagonal-instance/scim/v2
 
 ### Xác thực {#authentication}
 
-Dùng **OAuth Bearer Token** với token đã tạo ở trên.
+Dùng **OAuth Bearer Token** với token đã tạo ở trên, hoặc chấp nhận token của chính identity provider ([Issuer bên ngoài](#external-issuers)).
 
 ### Microsoft Entra ID {#microsoft-entra-id}
 
@@ -182,7 +183,7 @@ Dùng **OAuth Bearer Token** với token đã tạo ở trên.
 | POST | `/scim/v2/Users` | Tạo người dùng |
 | PUT | `/scim/v2/Users/{id}` | Thay thế người dùng |
 | PATCH | `/scim/v2/Users/{id}` | Cập nhật một phần |
-| DELETE | `/scim/v2/Users/{id}` | Tombstone (vô hiệu hóa; GET sau đó trả 404) |
+| DELETE | `/scim/v2/Users/{id}` | Tombstone (vô hiệu hóa; GET sau đó trả 404). Trong phạm vi tổ chức, gỡ thành viên |
 | GET | `/scim/v2/Groups` | Liệt kê/lọc nhóm |
 | GET | `/scim/v2/Groups/{id}` | Lấy một nhóm |
 | POST | `/scim/v2/Groups` | Tạo nhóm |
@@ -195,7 +196,7 @@ Dùng **OAuth Bearer Token** với token đã tạo ở trên.
 
 Mọi endpoint cũng được ánh xạ không kèm đoạn `/v2` (ví dụ `/scim/Users`) cho các identity provider tự nối thêm đường dẫn của riêng chúng. Các endpoint discovery (`ServiceProviderConfig`, `Schemas`, `ResourceTypes`, cùng các base URL trần `/scim/` và `/scim/v2/`, vốn trả về ServiceProviderConfig) là ẩn danh; mọi endpoint còn lại đều yêu cầu SCIM Bearer token.
 
-Các endpoint người dùng và nhóm bị giới hạn tốc độ ở 200 request mỗi phút cho mỗi SCIM client; request vượt mức nhận lỗi SCIM với status `429`.
+Các endpoint người dùng và nhóm bị giới hạn tốc độ ở 200 request mỗi phút cho mỗi SCIM client, hoặc cho mỗi tổ chức trong phạm vi tổ chức; request vượt mức nhận lỗi SCIM với status `429`.
 
 ## Ánh xạ thuộc tính {#attribute-mapping}
 
@@ -254,6 +255,8 @@ người vận hành đặt; hãy dùng `organizationId` trên token thay vào �
 - Mọi grant (refresh token, phiên) đều bị thu hồi khi vô hiệu hóa.
 - Việc thu hồi cấp phát ở các ứng dụng downstream chỉ được kích hoạt bởi `DELETE`; vô hiệu hóa bằng `PATCH` thu hồi grant nhưng không động tới các ứng dụng downstream.
 
+Việc tạo và vô hiệu hóa người dùng ở đây là của token theo phạm vi client. Với loại còn lại, xem [SCIM theo phạm vi tổ chức](#organization-scoped-scim).
+
 ### Lọc {#filtering}
 Hỗ trợ đầy đủ ngữ pháp bộ lọc của RFC 7644 §3.4.2.2.
 
@@ -276,7 +279,7 @@ Ngữ nghĩa tuân theo RFC: so sánh chuỗi không phân biệt hoa thường,
 ### Phân trang {#pagination}
 Danh sách người dùng dùng **phân trang bằng con trỏ**. Mỗi trang của `GET /scim/v2/Users` trả về một thuộc tính `nextCursor` trong phản hồi danh sách; truyền lại nó dưới dạng `?cursor=` để lấy trang tiếp theo. Khi không còn `nextCursor`, danh sách đã đầy đủ. Kích thước trang được điều khiển bởi `count` (mặc định 100, tối đa 200).
 
-Yêu cầu `startIndex` lớn hơn 1 trên endpoint Users sẽ trả lỗi `400` hướng bạn sang phân trang bằng con trỏ; không hỗ trợ phân trang theo offset quá trang đầu tiên. `totalResults` bị **bỏ hoàn toàn** khi còn `nextCursor`, và chỉ mang tổng chính xác ở trang cuối cùng. Nó cố ý không báo kích thước của trang được trả về: một client đồng bộ từng đọc `totalResults`, thấy nó bằng số tài nguyên vừa nhận, rồi kết luận rằng nó đã có toàn bộ thư mục, và thế là âm thầm đọc thiếu dữ liệu của tenant. Hãy điều khiển vòng lặp bằng `nextCursor`, không bao giờ bằng `totalResults`, và coi `totalResults` vắng mặt là "chưa biết", không phải bằng không.
+Với token theo phạm vi client, yêu cầu `startIndex` lớn hơn 1 trên endpoint Users sẽ trả lỗi `400` hướng bạn sang phân trang bằng con trỏ; không hỗ trợ phân trang theo offset quá trang đầu tiên. `totalResults` bị **bỏ hoàn toàn** khi còn `nextCursor`, và chỉ mang tổng chính xác ở trang cuối cùng. Nó cố ý không báo kích thước của trang được trả về: một client đồng bộ từng đọc `totalResults`, thấy nó bằng số tài nguyên vừa nhận, rồi kết luận rằng nó đã có toàn bộ thư mục, và thế là âm thầm đọc thiếu dữ liệu của tenant. Hãy điều khiển vòng lặp bằng `nextCursor`, không bao giờ bằng `totalResults`, và coi `totalResults` vắng mặt là "chưa biết", không phải bằng không.
 
 **Danh sách nhóm cũng được phân trang bằng con trỏ.** `GET /scim/v2/Groups` trả về `nextCursor` ở cả dạng có lọc
 lẫn không lọc; hãy theo nó theo cùng cách. `startIndex` vẫn được chấp nhận trên Groups cho các client đã dùng
@@ -308,9 +311,192 @@ Các ánh xạ được lưu bền vững qua `IScimGroupRoleMappingStore` (đư
 
 Tùy chọn thêm, một client bật `IncludeGroupsInTokens` cũng nhận tên hiển thị các nhóm SCIM của người dùng dưới dạng claim `groups` trong token được phát hành.
 
+## SCIM theo phạm vi tổ chức {#organization-scoped-scim}
+
+Một thông tin xác thực theo phạm vi tổ chức cấp phát cho một [tổ chức](organizations) duy nhất. Người dùng của nó là các thành viên của tổ chức đó, và các nhóm của nó thuộc về tổ chức đó. Ở những phần khác trên trang này, khi hai loại khác nhau, nội dung mô tả token theo phạm vi client.
+
+### Phạm vi {#scope}
+
+| Thông tin xác thực | Cách tạo ra | Bị giới hạn trong |
+|---|---|---|
+| Một token của thư viện có `organizationScoped` | `POST /api/v1/scim/tokens` | `organizationId` của nó |
+| Một token từ một [issuer bên ngoài](#external-issuers) | identity provider ký nó | tổ chức nắm giữ tenant của nó |
+
+```json
+{ "clientId": "your-client-id", "organizationId": "org_acme", "organizationScoped": true }
+```
+
+- `organizationScoped` mà không có `organizationId` là `400 invalid_request`. Một `organizationId` không chỉ tới tổ chức nào là `400 unknown_organization`.
+- Một token chỉ có `organizationId` thì **không** bị giới hạn phạm vi. Nó [gắn nhãn](#tagging-a-connectors-users-with-an-organization) cho những gì nó tạo ra và vẫn sở hữu theo client. Một token được tạo trước khi có `organizationScoped` thì không bị giới hạn phạm vi.
+- Mỗi token được liệt kê đều hiển thị `organizationScoped`.
+
+Cả hai loại thông tin xác thực đều thấy cùng các thành viên và cùng các nhóm của tổ chức mình, và không thấy gì của bất kỳ tổ chức nào khác. Một token theo phạm vi client không bao giờ thấy một tài khoản hay một nhóm do một token theo phạm vi tổ chức tạo ra.
+
+Một token thư viện có giới hạn phạm vi vẫn có `clientId` của nó, nên `allowedEmailDomains` và `Scim:Clients:{clientId}:AllowedEmailDomains` của nó vẫn giới hạn `userName` và `email`: một `POST` nằm ngoài chúng là `400`, và một `PUT` hay `PATCH` không chuyển được địa chỉ ra ngoài chúng. Token của issuer bên ngoài không có giới hạn như vậy.
+
+| Trạng thái | Khi nào |
+|---|---|
+| `401` | token không xác định, đã bị thu hồi hoặc đã hết hạn; client của nó không tồn tại hoặc bị vô hiệu hóa; tổ chức của nó không còn; một token bên ngoài không qua được một phép kiểm tra, hoặc không tổ chức nào nắm giữ tenant của nó |
+| `403` | tổ chức bị vô hiệu hóa |
+| `429` | hơn 200 request trong một phút cho một tổ chức, tính trên mọi thông tin xác thực của nó |
+| `503` | không đọc được khóa của issuer hoặc một kho lưu trữ; `Retry-After: 30` |
+
+### Issuer bên ngoài {#external-issuers}
+
+Một identity provider có thể gửi access token của chính nó thay cho token của thư viện. Liệt kê các issuer mà bạn chấp nhận dưới `Scim:ExternalIssuers`. Cấu hình sau chấp nhận token v1 của Microsoft Entra:
+
+```json
+{
+  "Scim": {
+    "ExternalIssuers": [
+      {
+        "Name": "entra-v1",
+        "MetadataAddress": "https://login.microsoftonline.com/common/.well-known/openid-configuration",
+        "Issuer": "https://sts.windows.net/{tenantid}/",
+        "Audiences": ["api://your-scim-application-id"],
+        "TenantClaim": "tid",
+        "RequiredClaims": { "appid": "the-provisioning-application-id" },
+        "AllowDelegatedTokens": false
+      }
+    ]
+  }
+}
+```
+
+Lấy các giá trị `Audiences` và `appid` từ một token mà thư mục của bạn gửi.
+
+| Khóa | Ý nghĩa |
+|---|---|
+| `Name` | Bắt buộc, duy nhất không phân biệt hoa thường. Cài đặt của một tổ chức gọi issuer bằng tên này. |
+| `MetadataAddress` | Bắt buộc. Địa chỉ `https` của tài liệu metadata OpenID nêu các khóa ký. |
+| `Issuer` | Bắt buộc. Giá trị `iss` được mong đợi, chứa `{tenantid}` đúng một lần. |
+| `Audiences` | Ít nhất một. Token phải mang một trong số đó. |
+| `TenantClaim` | Claim chứa id tenant. Mặc định `tid`. |
+| `RequiredClaims` | Các claim mà token phải mang, mỗi claim với một giá trị duy nhất được phép. |
+| `AllowDelegatedTokens` | Mặc định `false`: token có `scp`, được cấp cho một người đã đăng nhập, bị từ chối. |
+
+Host không khởi động khi có một mục chưa đầy đủ hoặc một khóa viết sai dưới `Scim:ExternalIssuers`.
+
+Một token được chấp nhận khi thỏa mãn tất cả các điều sau:
+
+- nó được ký bằng một trong các khóa của issuer với `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` hoặc `ES512`;
+- nó có `exp`, còn hạn, và mang một trong các `Audiences`;
+- `iss` bằng `Issuer` với claim tenant của chính token đặt vào chỗ `{tenantid}`;
+- nó không có `scp`, trừ khi `AllowDelegatedTokens` được bật;
+- mọi claim trong `RequiredClaims` đều khớp.
+
+Hãy đặt `RequiredClaims`. Nếu không, bất kỳ ứng dụng nào lấy được một token như vậy cho một tenant mà một tổ chức nắm giữ đều được chấp nhận.
+
+Các khóa ký được lưu đệm trong `Cache:OidcDiscoveryCacheMinutes`. Một key id không xác định sẽ khiến chúng được tải lại, tối đa một lần trong 30 giây. Nếu không tải được, các khóa đã lưu đệm tiếp tục được dùng trong tối đa 24 giờ.
+
+### Cài đặt của tổ chức {#organization-settings}
+
+Một tổ chức cho biết những tenant nào là của mình, và các tên trong thư mục của nó ánh xạ sang vai trò ra sao, tại `/api/v1/organizations/{id}/scim` ([Admin API](admin-api#scim-settings) có các route và mã lỗi):
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+Một tenant của một issuer thuộc về một tổ chức. Một thay đổi có hiệu lực ở request SCIM kế tiếp trên mọi instance.
+
+### Thành viên {#members}
+
+- `GET /scim/v2/Users` liệt kê mọi thành viên của tổ chức, bất kể họ gia nhập bằng cách nào. `active` là `true` khi tư cách thành viên ở trạng thái `active` và tài khoản không bị đóng.
+- Tư cách thành viên lưu cách thư mục gọi người đó, trong `scim`: `userName`, `externalId` và `createdAccount` (SCIM đã tạo tài khoản). [API thành viên](admin-api#list-members) hiển thị nó. `userName` trong SCIM là giá trị đó, nếu không có thì là email của tài khoản.
+- `userName eq` khớp giá trị đó, rồi đến email, không phân biệt hoa thường. `externalId eq` khớp chính xác giá trị đó.
+- `startIndex` và `count` hoạt động (mặc định 100, tối đa 200; `count=0` chỉ trả về tổng), và `cursor` cũng vậy. `totalResults` luôn là tổng.
+
+### Thêm người {#adding-people}
+
+`POST /scim/v2/Users` trả `201` khi nó tạo một tài khoản, thêm một tài khoản đã có, hoặc liên kết một thành viên mà thư mục chưa từng nêu tên.
+
+- `userName` là bắt buộc. Tên miền của nó phải là một [tên miền đã xác minh](organizations#verified-domains-and-automatic-membership) của tổ chức này, hoặc một tên miền con chưa được tổ chức nào khác xác minh. Nếu không: `400 invalidValue`.
+- Email của tài khoản là email chính (primary), nếu không có thì là email công việc, nếu không có nữa thì là `userName`.
+- Một tài khoản đã có với email đó sẽ gia nhập. Kết quả là `409 uniqueness` nếu tài khoản không phải thành viên, email của nó không thuộc tên miền của tổ chức này, và nó không được tạo cho tổ chức này.
+- Một thành viên đã được liên kết là `409`. Một `userName` hoặc `externalId` mà một thành viên khác của tổ chức này đang có cũng vậy.
+- Một tài khoản mới có `organizationId` được đặt là tổ chức đó. Email của nó chỉ được xác nhận nếu thuộc tên miền của tổ chức, hoặc một ứng dụng cấp phát trả lời `emailVerified`.
+- Bỏ trống `active` nghĩa là `true` với người đang được thêm. Nó chấp nhận một boolean hoặc các chuỗi `"True"` và `"False"`.
+
+### Thay đổi thông tin người {#changing-people}
+
+`PUT` và `PATCH` trên một người không phải thành viên là `404`.
+
+- `active: false` tạm ngưng tư cách thành viên; `active: true` đưa nó về `active`.
+- `PUT` xóa tên, ngôn ngữ và `externalId` mà nó bỏ trống; `PATCH` giữ nguyên chúng. Không thao tác nào xóa `userName`, và vai trò chỉ thay đổi khi `roles` được gửi.
+- `PATCH` nhận `add`, `replace` và `remove`, có hoặc không có `path`, cùng các path có bộ lọc như `emails[type eq "work"].value`. Xóa `userName` hoặc `active`, hoặc ghi `id`, `meta` hay `groups`, là `400 mutability`.
+- Email chỉ đi theo `userName` mới khi `userName` cũ chính là email.
+- Một `userName`, `externalId` hoặc email mà người khác đang có là `409`.
+
+Một tài khoản có thể thuộc nhiều tổ chức. Tổ chức này chỉ được ghi **tên, ngôn ngữ và email** khi email của tài khoản, và email mới, nằm trong tên miền đã xác minh của nó, hoặc khi SCIM đã tạo tài khoản cho nó và không tổ chức nào khác có người đó. Nếu không, các thay đổi ấy được chấp nhận nhưng không được áp dụng, và phản hồi cho thấy những gì tài khoản đang lưu. `active`, `roles`, `userName` và `externalId` vẫn được áp dụng.
+
+Thư viện không lưu thuộc tính enterprise, địa chỉ, số điện thoại hay ảnh từ SCIM. Chúng, cùng các thuộc tính khác mà thư viện không lưu, được chấp nhận và bỏ qua.
+
+### Tài khoản và `active` {#accounts-and-active}
+
+`Scim:DeactivateAccounts` (mặc định `false`) cho biết thư mục có đóng cả tài khoản hay không:
+
+| Request | Tắt | Bật, với tài khoản do tổ chức quản lý |
+|---|---|---|
+| `active: false` | tạm ngưng tư cách thành viên | đồng thời đóng tài khoản |
+| `DELETE` | xóa tư cách thành viên | đồng thời đóng tài khoản |
+| `active: true`, hoặc một `POST` thêm người đó | đưa tư cách thành viên về `active` | đồng thời mở lại tài khoản đã đóng |
+
+Tài khoản đã đóng không thể đăng nhập, và các phiên cùng grant của nó bị thu hồi. **Một tài khoản đã đóng chặn người đó ở mọi tổ chức.** Tài khoản không bao giờ bị xóa.
+
+**Email** của tài khoản, chứ không phải `userName`, quyết định tổ chức có quản lý nó hay không:
+
+- thuộc tên miền đã xác minh của tổ chức này: được quản lý;
+- thuộc tên miền đã xác minh của tổ chức khác: không được quản lý, bất kể `userName` là gì;
+- không thuộc tên miền đã xác minh nào: chỉ được quản lý nếu tài khoản được tạo cho tổ chức này (`createdAccount`, hoặc `organizationId` của tài khoản). Host nhập (import) người dùng phải đặt một trong hai.
+
+Với tài khoản mà nó không quản lý, tổ chức chỉ thay đổi tư cách thành viên của chính mình, và không thể mở một tài khoản đã đóng. Với tài khoản mà nó quản lý, nó mở lại tài khoản đã đóng bất kể ai đã đóng. Tắt lại thiết lập này không mở lại tài khoản của ai. Token theo phạm vi client không bị nó ảnh hưởng.
+
+`DELETE` cũng gỡ người đó khỏi các nhóm của tổ chức, trả `204`, và là `404` khi lặp lại. Nó không gọi ứng dụng cấp phát nào: ứng dụng biết được việc này qua [sự kiện](organizations#organization-events) `organization.member.removed`. Khi thiết lập này tắt và `AllowAutoMembership` bật, một người đã bị gỡ có email đủ điều kiện sẽ gia nhập lại ở lần đăng nhập kế tiếp. Thành viên bị tạm ngưng thì vẫn ở ngoài.
+
+### Kiểm tra chỗ (seat) {#seat-check}
+
+Khi `active` bật cho một người (một thành viên mới, một người đã được mời hoặc đang bị tạm ngưng, hoặc một tài khoản đã đóng đang được mở lại), mọi ứng dụng cấp phát đều được hỏi trước: [Kết nạp vào tổ chức](provisioning#organization-admission). Một lời từ chối là `400 invalidValue` kèm lý do của ứng dụng. Mọi lỗi khác là `503`, và có thể gửi lại request.
+
+### Vai trò {#roles}
+
+Người dùng theo phạm vi tổ chức có `roles`. Một bản đồ vai trò chuyển các tên của thư mục thành [vai trò tổ chức](organizations#organization-scoped-roles). Host đặt mặc định cho mọi tổ chức:
+
+```json
+{ "Scim": { "RoleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] }, "DefaultRole": "Member" } }
+```
+
+- `roleMap` riêng của một tổ chức thay thế toàn bộ `Scim:RoleMap`. `defaultRole` của nó được ưu tiên trước `Scim:DefaultRole`, và `Member` được dùng khi cả hai đều không được đặt. Tên được so khớp không phân biệt hoa thường. Thư viện không kèm sẵn bản đồ nào.
+- Thư mục chỉ quản lý các vai trò mà bản đồ nêu tên, và vai trò mặc định. Mọi vai trò khác, chẳng hạn `AccountOwner`, không bao giờ được thêm hay gỡ.
+- Một giá trị mà bản đồ không nêu tên sẽ bị bỏ qua và ghi log. Thành viên không còn vai trò được quản lý nào sẽ nhận vai trò mặc định.
+- `roles` trong phản hồi liệt kê các tên trong bản đồ ứng với những vai trò mà người đó nắm giữ.
+
+### Nhóm {#groups}
+
+- Các nhóm thuộc về tổ chức. Mọi thông tin xác thực theo phạm vi tổ chức của nó đều thấy cùng các nhóm; mọi nhóm khác là `404`.
+- Mọi thành viên của một nhóm phải là thành viên của tổ chức. `POST` và `PUT` bị từ chối toàn bộ với `400 invalidValue`, nêu tên từng thành viên bị từ chối. `PATCH` áp dụng những thành viên còn lại, rồi trả `400`.
+- `externalId` là duy nhất trong tổ chức. `Auth:MaxScimGroupsPerClient` là số nhóm tối đa mà một tổ chức có thể có (`403`), và `Auth:MaxScimGroupMembers` cũng được áp dụng.
+- `groupRoles` trong cài đặt của tổ chức ánh xạ `displayName` của một nhóm, không phân biệt hoa thường, sang các vai trò. Chúng được tính như các vai trò khác của thành viên, và được giữ tách riêng khỏi các vai trò đó: xem [Vai trò theo phạm vi tổ chức](organizations#organization-scoped-roles). `roles` của SCIM không hiển thị chúng.
+- [Ánh xạ nhóm sang vai trò](#group-to-role-mapping) trên toàn tenant không bao giờ đọc các nhóm của một tổ chức.
+- Claim `groups` chỉ liệt kê các nhóm của một tổ chức trên token được cấp cho tổ chức đó tới một thành viên `active`.
+- Các ứng dụng có `ReceiveGroups` được hỏi về từng thay đổi: [Callback nhóm](provisioning#group-callbacks).
+- `503` nghĩa là một ứng dụng hoặc một kho lưu trữ đã lỗi. Hãy gửi lại request.
+
+### Kiểm toán và sự kiện {#audit-and-events}
+
+Tác nhân kiểm toán là `scim:{clientId}/token/{tokenId}` với token thư viện và `scim:organization:{orgId}` với token bên ngoài. Các action là `scim.organization_member_added`, `scim.organization_member_linked`, `scim.user_created`, `scim.user_replaced`, `scim.user_patched`, `scim.user_deleted`, `scim.group_created`, `scim.group_replaced`, `scim.group_patched` và `scim.group_deleted`, mỗi action đều kèm id của tổ chức.
+
+`IAuthHook` được báo về một tài khoản mới và một tài khoản bị thay đổi, không bao giờ về một lần xóa. Các thay đổi về tư cách thành viên phát ra [sự kiện tổ chức](organizations#organization-events). Một thay đổi chỉ ở `userName` hoặc `externalId` không phát ra sự kiện nào, và một request bị từ chối cũng vậy.
+
 ## Hạn chế đã biết {#known-limitations}
 
 - **Không có thao tác hàng loạt:** người dùng và nhóm phải được cấp phát từng cái một.
 - **Không sắp xếp:** danh sách người dùng trả về theo thứ tự lưu trữ khi phân trang bằng con trỏ; danh sách nhóm được sắp theo ngày tạo.
 - **Không quản lý mật khẩu:** người dùng được cấp phát qua SCIM chỉ xác thực qua SSO.
 - **Tombstone, không xóa hẳn:** `DELETE` vô hiệu hóa và đánh dấu tombstone cho tài nguyên (một `GET` sau đó trả 404, theo RFC 7644 §3.6) thay vì xóa vĩnh viễn bản ghi người dùng cục bộ. Để xóa hẳn, hãy dùng admin API.
+- **Client id:** đừng bắt đầu một client id bằng `organization:`. Các nhóm của tổ chức được lưu dưới tiền tố đó.
+- **Tạo đồng thời:** hai `POST` cùng một lúc có thể cho hai thành viên của một tổ chức cùng một `externalId`.

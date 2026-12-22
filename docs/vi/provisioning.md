@@ -21,7 +21,7 @@ Việc cấp phát chạy tự động mỗi khi người dùng được tạo, 
 | SCIM (`POST /scim/v2/Users`) | Cấp phát từ identity provider |
 | `GET /connect/authorize` | Lần authorize đầu tiên qua một client có `ProvisioningApps` |
 
-Các tổ hợp ứng dụng/người dùng đã được cấp phát sẽ được bỏ qua (theo dõi trong bảng `UserProvisions`).
+Các tổ hợp ứng dụng/người dùng đã được cấp phát sẽ được bỏ qua (theo dõi trong bảng `UserProvisions`). Một lần [kết nạp vào tổ chức](#organization-admission) qua SCIM sẽ hỏi lại mọi ứng dụng.
 
 Các đường tạo người dùng cấp phát vào **mọi ứng dụng đã cấu hình**. Authorize endpoint chỉ cấp phát vào danh sách `ProvisioningApps` của client.
 
@@ -31,7 +31,8 @@ Các đường tạo người dùng cấp phát vào **mọi ứng dụng đã c
 |---|---|
 | Quản trị viên tạo (`POST /api/v1/profile/`), tự đăng ký | `422 Unprocessable Entity` kèm lý do từ chối |
 | SAML ACS, callback OIDC | `400 Bad Request`, `{ "error": "provisioning_rejected", "message": "..." }` |
-| Tạo qua SCIM | SCIM `400`, `scimType: invalidValue`, với một thông báo cố định (văn bản của ứng dụng downstream không được phản hồi lại cho identity provider) |
+| Tạo qua SCIM, theo phạm vi client | SCIM `400`, `scimType: invalidValue`, với một thông báo cố định (văn bản của ứng dụng downstream không được phản hồi lại cho identity provider) |
+| SCIM, theo phạm vi tổ chức | Xem [Kết nạp vào tổ chức](#organization-admission) |
 | Xác nhận việc nhận lại tài khoản không mật khẩu | `400 provisioning_rejected` dạng JSON, hoặc chuyển hướng tới `/login?error=provisioning_rejected&error_description=...` khi người dùng bấm trên trình duyệt (xem [Nâng cấp người dùng](user-upgrade)) |
 | `GET /connect/authorize` | Chuyển hướng trở lại client với `error=access_denied` |
 
@@ -58,6 +59,8 @@ Trong `appsettings.json`:
 `TryTimeoutSeconds` là tùy chọn (mặc định 60). Hãy tăng nó khi ứng dụng downstream thực hiện công việc thực sự trong pha Try. Confirm, Cancel và Deprovision luôn dùng một thời gian chờ cố định ngắn (10 giây) và không điều chỉnh được; chúng lúc nào cũng nên nhẹ.
 
 Mục cấu hình `ProvisioningApps` chỉ được đọc khi không có `IProvisioningAppStore` nào được đăng ký. Các provider Azure Table, AWS và SQL đều đăng ký một store như vậy, và khi đó thư viện phân giải ứng dụng từ store (xem [Tùy biến cách phân giải ứng dụng](#custom-app-resolution)), nên với một provider lưu trữ bền vững, hãy định nghĩa ứng dụng qua admin API thay vì trong `appsettings.json`.
+
+`ReceiveGroups` là tùy chọn (mặc định `false`): ứng dụng cũng nhận [callback nhóm](#group-callbacks).
 
 ### 2. Gán ứng dụng cho client {#2-assign-apps-to-clients}
 
@@ -100,14 +103,15 @@ Các trường null (bao gồm `customAttributes` khi người dùng không có 
 |---|---|---|
 | `200` | `{ "approved": true }` | Người dùng có thể được cấp phát. Ứng dụng tạo một bản ghi **đang chờ**. |
 | `200` | `{ "approved": false, "reason": "..." }` | Người dùng bị từ chối. Không có bản ghi nào được tạo. |
-| `2xx` | Body rỗng hoặc không phân tích được | Được coi là phê duyệt. |
+| `2xx` | Body rỗng | Được coi là phê duyệt. |
+| `2xx` | Body không phân tích được | Được coi là phê duyệt, trừ khi [kết nạp vào tổ chức](#organization-admission). |
 | Khác 2xx | Bất kỳ | Được coi là thất bại. |
 
-Hãy trả về một giá trị `approved` tường minh. Một response có body không đọc được dưới dạng JSON sẽ được coi là phê duyệt, nên một endpoint cấu hình sai trả `200` kèm một trang HTML sẽ chấp thuận mọi người dùng.
+Hãy trả về một giá trị `approved` tường minh. Một response có body không đọc được dưới dạng JSON sẽ được coi là phê duyệt, nên một endpoint cấu hình sai trả `200` kèm một trang HTML sẽ chấp thuận mọi người dùng. [Kết nạp vào tổ chức](#organization-admission) là ngoại lệ: ở đó đây là một lỗi.
 
 `transactionId` định danh lần thử cấp phát này. Ứng dụng của bạn nên lưu nó cùng với bản ghi đang chờ.
 
-Một response phê duyệt cũng có thể trả về `organizationId`, `customAttributes` và `emailVerified`. Authagonal gộp chúng vào người dùng: `organizationId` chỉ được áp dụng nếu người dùng chưa có (các ứng dụng sau trong cùng giao dịch sẽ thấy giá trị đã gán trước đó), các mục `customAttributes` được gộp theo từng khóa, và `emailVerified: true` đánh dấu email của người dùng là đã xác nhận (dùng khi ứng dụng downstream đã xác minh địa chỉ; khi đó việc tự đăng ký sẽ bỏ qua email xác minh). Cả `organizationId` lẫn các thuộc tính đều được đưa lên token (claim `org_id`; thuộc tính tùy chỉnh qua cấu hình `UserClaims` của scope). Các giá trị đã gộp được lưu vào người dùng khi mọi ứng dụng đều đã confirm.
+Một response phê duyệt cũng có thể trả về `organizationId`, `customAttributes` và `emailVerified`. Authagonal gộp chúng vào người dùng: `organizationId` chỉ được áp dụng nếu người dùng chưa có (các ứng dụng sau trong cùng giao dịch sẽ thấy giá trị đã gán trước đó), các mục `customAttributes` được gộp theo từng khóa, và `emailVerified: true` đánh dấu email của người dùng là đã xác nhận (dùng khi ứng dụng downstream đã xác minh địa chỉ; khi đó việc tự đăng ký sẽ bỏ qua email xác minh). Cả `organizationId` lẫn các thuộc tính đều được đưa lên token (claim `org_id`; thuộc tính tùy chỉnh qua cấu hình `UserClaims` của scope). Các giá trị đã gộp được lưu vào người dùng khi mọi ứng dụng đều đã confirm. Khi [kết nạp vào tổ chức](#organization-admission), `organizationId` bị bỏ qua.
 
 ### Pha 2: Confirm {#phase-2-confirm}
 
@@ -130,7 +134,7 @@ Chỉ được gọi nếu **mọi** ứng dụng đều trả về `approved: t
 - Nếu try của **bất kỳ** ứng dụng nào bị từ chối, thất bại hoặc quá thời gian chờ, **mọi ứng dụng đã được try đều nhận cancel**: cả các ứng dụng có try thành công lẫn ứng dụng có try thất bại, vì nó có thể đã làm một phần việc trước khi lời từ chối hoặc lỗi tới được Authagonal (đặc biệt, một try quá thời gian chờ có thể đã hoàn tất ở phía ứng dụng).
 - Nếu confirm của một ứng dụng thất bại, ứng dụng thất bại và mọi ứng dụng chưa được confirm đều nhận cancel (xem [Khi confirm thất bại một phần](#on-partial-confirm-failure)).
 
-Vì ứng dụng thất bại cũng bị cancel, một cancel có thể tới một ứng dụng không giữ bản ghi nào cho `transactionId`; hãy vẫn trả lời nó bằng `2xx`.
+Vì ứng dụng thất bại cũng bị cancel, một cancel có thể tới một ứng dụng không giữ bản ghi nào cho `transactionId`; hãy vẫn trả lời nó bằng `2xx`. Một ứng dụng đã có người dùng từ trước có thể được gửi cancel sau confirm của nó (xem [Các ứng dụng người dùng đã có từ trước](#apps-the-user-already-had)).
 
 **Request:** `POST {CallbackUrl}/cancel`
 
@@ -222,7 +226,7 @@ Một host không cấu hình ứng dụng cấp phát nào thì không có gì 
 
 ### Các ứng dụng người dùng đã có từ trước {#apps-the-user-already-had}
 
-Một lần cấp phát lại cưỡng bức (`ReprovisionAsync`) chạy lại mọi ứng dụng ngay cả khi người dùng đã có bản ghi cấp phát. Việc bù trừ không bao giờ gửi `DELETE` tới một ứng dụng như vậy, chỉ gửi `/cancel`: một lần cấp phát lại thất bại không được lấy đi tài khoản ứng dụng mà người dùng đang có.
+Một lần cấp phát lại cưỡng bức (`ReprovisionAsync`) chạy lại mọi ứng dụng ngay cả khi người dùng đã có bản ghi cấp phát. Việc bù trừ không bao giờ gửi `DELETE` tới một ứng dụng như vậy, chỉ gửi `/cancel`: một lần cấp phát lại thất bại không được lấy đi tài khoản ứng dụng mà người dùng đang có. Vì vậy `/cancel` cũng phải hoàn tác `/confirm` của giao dịch đó.
 
 ### Quay lui người dùng vừa tạo {#rollback-of-a-created-user}
 
@@ -234,11 +238,76 @@ Năm đường tạo người dùng rồi cấp phát cho họ đều quay lui q
 | Quản trị viên tạo (`POST /api/v1/profile/`) | `422`, `provisioning_rejected` |
 | SAML ACS | `400`, `provisioning_rejected` |
 | Callback OIDC | `400`, `provisioning_rejected` |
-| Tạo qua SCIM (`POST /scim/v2/Users`) | SCIM `400`, `scimType: invalidValue` |
+| Tạo qua SCIM (`POST /scim/v2/Users`), theo phạm vi client | SCIM `400`, `scimType: invalidValue` |
 
 Việc quay lui gỡ mọi thứ mà lần tạo đã tạo ra cho người dùng đó, theo thứ tự này: các bản ghi cấp phát của người dùng, mục chỉ mục external-id của SCIM mà lần tạo đã đặt (chỉ lần tạo qua SCIM mới đặt một mục), và người dùng. Một request gửi lại sau đó không thấy gì của request đầu và thành công. Mỗi lần gỡ chạy riêng, không bao giờ dùng cancellation token của request, nên một client ngắt kết nối không thể để người dùng bị gỡ dở dang. Một lần gỡ thất bại không làm dừng các lần còn lại; khi tất cả đã được thử, các lỗi được ném cùng nhau, nên bên gọi không bao giờ báo một lần quay lui không xảy ra (khi đó câu trả lời trong bảng không được gửi). Các lệnh xóa còn nợ không thuộc phần quay lui: chúng mô tả những lệnh xóa vẫn phải thực hiện từ các ứng dụng downstream và tồn tại lâu hơn người dùng.
 
 Mỗi bên gọi giữ câu trả lời riêng của mình, như trong bảng; chỉ phần gỡ bỏ là dùng chung.
+
+## Kết nạp vào tổ chức {#organization-admission}
+
+Khi [thư mục](scim#organization-scoped-scim) của một tổ chức biến một người thành thành viên `active`, hoặc mở lại tài khoản đã đóng của họ, mọi ứng dụng cấp phát đều được hỏi trước. Các thay đổi về tên, vai trò hay nhóm, việc vô hiệu hóa và `DELETE` thì không hỏi.
+
+Đây là một giao dịch như mọi giao dịch khác, với các khác biệt sau:
+
+- Mọi ứng dụng được cấu hình đều được hỏi, kể cả ứng dụng đã có người đó.
+- `organizationId` trong `/try` là tổ chức đang được gia nhập, bất kể giá trị của chính tài khoản là gì.
+- **Hãy phê duyệt `/try` cho một người mà bạn đã tính trong tổ chức đó, mà không chiếm thêm chỗ thứ hai.**
+- **`/cancel` phải hoàn tác cả `/confirm` lẫn `/try` của giao dịch đó.** Ứng dụng đã có người đó từ trước không bao giờ được gửi `DELETE` (xem [Các ứng dụng người dùng đã có từ trước](#apps-the-user-already-had)).
+- Phản hồi `2xx` có body không đọc được là một lỗi, không phải phê duyệt. Body rỗng là phê duyệt.
+- `organizationId` trong phản hồi bị bỏ qua. `customAttributes` và `emailVerified` được gộp vào, và được gỡ ra lại nếu việc kết nạp thất bại.
+- Bản ghi thành viên được ghi sau khi mọi ứng dụng đã confirm. Nếu lần ghi đó thất bại, các ứng dụng được bù trừ như khi confirm thất bại.
+
+| Kết quả | Phản hồi SCIM |
+|---|---|
+| Một ứng dụng trả lời `"approved": false` | `400 invalidValue`, kèm `reason` của ứng dụng |
+| Mọi lỗi khác | `503`; có thể gửi lại request |
+
+Trong cả hai trường hợp không ai được cho vào, và tài khoản được tạo cho request đó bị xóa.
+
+**Orchestrator của riêng bạn.** `IProvisioningOrchestrator.ProvisionOrganizationMemberAsync(user, organizationId, commit, ct)` có một cài đặt mặc định chạy `ReprovisionAsync` rồi `commit`. Một cài đặt hiện có vẫn biên dịch được, nhưng các ứng dụng của nó không được cho biết tổ chức và vẫn giữ chỗ khi `commit` thất bại. Hãy override nó nếu một ứng dụng đếm số chỗ. Chỉ chạy `commit` sau khi mọi ứng dụng đã đồng ý. Để trả `400` kèm lý do của ứng dụng, hãy ném một `ProvisioningException` với `Refused = true`; mọi lỗi khác là `503`.
+
+## Callback nhóm {#group-callbacks}
+
+Một ứng dụng có `ReceiveGroups` được hỏi về từng thay đổi mà một thư mục thực hiện trên [các nhóm SCIM](scim#groups) của một tổ chức, và có thể từ chối thay đổi đó. Các nhóm của token theo phạm vi client không được gửi. Các lời gọi là `POST {CallbackUrl}/groups/try`, sau đó `/groups/confirm` hoặc `/groups/cancel`, với `Authorization: Bearer {ApiKey}`.
+
+Một công cụ thiết kế cấp cho mỗi thành viên của `Design team` một chỗ trong một nhóm giấy phép sẽ nhận được nội dung sau ở `/groups/try`:
+
+```json
+{
+  "transactionId": "a1b2c3d4...",
+  "organizationId": "org_acme",
+  "change": "upsert",
+  "group": { "id": "group-id", "externalId": "directory-group-id", "displayName": "Design team" },
+  "addMembers": ["user-id-1", "user-id-2"],
+  "removeMembers": []
+}
+```
+
+`change` là `upsert` hoặc `delete`. `externalId` được bỏ ra khi nhóm không có. Một lần xóa liệt kê các thành viên của nhóm trong `removeMembers`. `/groups/confirm` có cùng body, với các thành viên đúng như đã được ghi. `/groups/cancel` có:
+
+```json
+{ "transactionId": "a1b2c3d4...", "organizationId": "org_acme" }
+```
+
+Các phản hồi cho `/groups/try`:
+
+| Status | Body | Ý nghĩa |
+|---|---|---|
+| `2xx` | Rỗng, hoặc `{ "approved": true }` | Đồng ý. |
+| `2xx` | `{ "approved": false, "reason": "..." }` | Thay đổi bị từ chối. |
+| `2xx` | `{ "refusedMembers": [{ "userId": "user-id-2", "reason": "No place left" }] }` | Đồng ý, ngoại trừ những người này. |
+| `2xx` | Body không đọc được | Thất bại. |
+| Không phải 2xx | Bất kỳ | Thất bại. |
+
+- Thứ tự là: `/groups/try` của mọi ứng dụng, rồi nhóm được ghi, rồi `/groups/confirm` của mọi ứng dụng.
+- Một lời từ chối là `400 invalidValue` trả cho thư mục, kèm `reason`. Các ứng dụng đã đồng ý được gửi `/groups/cancel`.
+- `refusedMembers` chỉ có giá trị với những người trong `addMembers` hoặc `removeMembers`. Với `PATCH`, phần còn lại của thay đổi được thực hiện rồi phản hồi là `400`. Với `POST`, `PUT` và `DELETE`, toàn bộ thay đổi bị từ chối.
+- Khi thất bại, nhóm được giữ nguyên như trước và phản hồi là `503`; thư mục gửi lại request. `/groups/cancel` phải hoàn tác `/groups/try` hoặc `/groups/confirm` của giao dịch đó.
+- Nếu nhóm thay đổi trong khi các ứng dụng đang được hỏi, chúng được hỏi lại với một `transactionId` mới. Sau ba vòng, phản hồi là `503`.
+- `/groups/try` chờ trong `TryTimeoutSeconds`; confirm và cancel chờ 10 giây. Một cancel thất bại được gửi thêm một lần, nên bạn hãy tự cho hết hạn các bản ghi chưa được confirm.
+
+Người rời tổ chức hoặc bị tạm ngưng không được gửi tới đây. Các [sự kiện tổ chức](organizations#organization-events) `organization.member.removed` và `organization.member.suspended` là thông báo duy nhất.
 
 ## Tùy biến cách phân giải ứng dụng {#custom-app-resolution}
 
@@ -264,9 +333,9 @@ Các ứng dụng nằm trong store được quản lý tại `/api/v1/provision
 
 | Route | Hành vi |
 |---|---|
-| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds" }], "limit": n }`. API key không bao giờ được trả về, chỉ có `hasApiKey`. `limit` là hạn mức ứng dụng, null khi không có hạn mức. |
-| `POST /` | Tạo mới. `name` và `callbackUrl` là bắt buộc; `apiKey` và `tryTimeoutSeconds` là tùy chọn. Một `appId` dài 12 ký tự được tạo ra. Vượt hạn mức thì trả `400 provisioning_app_limit`. |
-| `PUT /{appId}` | Thay thế `name`, `callbackUrl` và `tryTimeoutSeconds` (cả `name` lẫn `callbackUrl` lại là bắt buộc). `apiKey` bị bỏ trống hoặc null thì khóa được giữ nguyên; một chuỗi rỗng sẽ xóa nó. `404 app_not_found` với ứng dụng không xác định. |
+| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds", "receiveGroups" }], "limit": n }`. API key không bao giờ được trả về, chỉ có `hasApiKey`. `limit` là hạn mức ứng dụng, null khi không có hạn mức. |
+| `POST /` | Tạo mới. `name` và `callbackUrl` là bắt buộc; `apiKey`, `tryTimeoutSeconds` và `receiveGroups` (mặc định `false`) là tùy chọn. Một `appId` dài 12 ký tự được tạo ra. Vượt hạn mức thì trả `400 provisioning_app_limit`. |
+| `PUT /{appId}` | Thay thế `name`, `callbackUrl` và `tryTimeoutSeconds` (cả `name` lẫn `callbackUrl` lại là bắt buộc). `apiKey` bị bỏ trống hoặc null thì khóa được giữ nguyên; một chuỗi rỗng sẽ xóa nó. `receiveGroups` bị bỏ trống thì được giữ nguyên. `404 app_not_found` với ứng dụng không xác định. |
 | `DELETE /{appId}` | `{ "removed": true }`. |
 | `POST /{appId}/test` | Gửi một lời gọi Try với người dùng thử nghiệm cố định (`test-user`, `test@example.com`) tới ứng dụng, với thời gian chờ 10 giây. Trả về `{ "success", "statusCode", "body" }` (body bị cắt còn 1000 ký tự). Lỗi kết nối trả về `success: false, statusCode: 0` thay vì một status lỗi. |
 
@@ -274,7 +343,9 @@ Các ứng dụng nằm trong store được quản lý tại `/api/v1/provision
 
 ## Thu hồi cấp phát {#deprovisioning}
 
-Khi người dùng bị xóa qua admin API (`DELETE /api/v1/profile/{userId}`) hoặc bị thu hồi cấp phát qua SCIM (`DELETE /scim/v2/Users/{id}`, một thao tác xóa mềm làm vô hiệu hóa người dùng), Authagonal gọi `DELETE {CallbackUrl}/users/{userId}` trên từng ứng dụng mà người dùng đã được cấp phát vào, với thời gian chờ 10 giây, và xóa bản ghi cấp phát. Việc này chỉ là cố gắng hết mức: lỗi được ghi log nhưng không chặn việc xóa. Ứng dụng không còn được cấu hình sẽ bị bỏ qua kèm một cảnh báo.
+Khi người dùng bị xóa qua admin API (`DELETE /api/v1/profile/{userId}`) hoặc bị thu hồi cấp phát qua SCIM bởi một token theo phạm vi client (`DELETE /scim/v2/Users/{id}`, một thao tác xóa mềm làm vô hiệu hóa người dùng), Authagonal gọi `DELETE {CallbackUrl}/users/{userId}` trên từng ứng dụng mà người dùng đã được cấp phát vào, với thời gian chờ 10 giây, và xóa bản ghi cấp phát. Việc này chỉ là cố gắng hết mức: lỗi được ghi log nhưng không chặn việc xóa. Ứng dụng không còn được cấu hình sẽ bị bỏ qua kèm một cảnh báo.
+
+Một `DELETE` SCIM [theo phạm vi tổ chức](scim#organization-scoped-scim) không gọi ứng dụng nào: nó kết thúc một tư cách thành viên, và sự kiện tổ chức `organization.member.removed` cho biết điều đó.
 
 `ReprovisionAsync` trên `IProvisioningOrchestrator` chạy lại Try và Confirm cho mọi ứng dụng ngay cả khi người dùng đã được cấp phát. Thư viện dùng nó khi một tài khoản không mật khẩu được nhận lại (xem [Nâng cấp người dùng](user-upgrade)); một lần đăng nhập lại thông thường thì không bao giờ.
 

@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-Trả về `{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }`: mọi tổ chức mà người dùng có tư cách thành viên, ở bất kỳ trạng thái nào. Một tư cách thành viên mà tổ chức không còn tồn tại sẽ bị bỏ qua.
+Trả về `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: mọi tổ chức mà người dùng có tư cách thành viên, ở bất kỳ trạng thái nào. `groupRoles`, tức các vai trò mà [nhóm SCIM](scim#groups) của người dùng mang lại, được bỏ ra khi rỗng. Một tư cách thành viên mà tổ chức không còn tồn tại sẽ bị bỏ qua.
 
 ### Mời người dùng {#invite-user}
 
@@ -477,7 +477,8 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
@@ -485,6 +486,7 @@ Content-Type: application/json
 - `tryTimeoutSeconds` bị kẹp trong khoảng 5–300.
 - **API key không bao giờ được trả về.** Phản hồi chỉ ra `hasApiKey` (một giá trị boolean) thay vì chính khóa. Khi cập nhật, bỏ trống `apiKey` giữ nguyên nó, chuỗi rỗng xóa nó, và một giá trị sẽ thay thế nó.
 - Việc tạo chịu một hạn mức có thể cấu hình cho mỗi bản triển khai (`IProvisioningAppQuota`); vượt hạn mức sẽ trả `400 provisioning_app_limit`. Phản hồi danh sách bao gồm `limit` hiện tại.
+- `receiveGroups` gửi cho ứng dụng [callback nhóm](provisioning#group-callbacks). Mặc định `false`; một lần cập nhật bỏ trống nó thì giữ nguyên giá trị. Mỗi ứng dụng được liệt kê đều hiển thị nó.
 
 ### Kiểm thử ứng dụng cấp phát {#test-a-provisioning-app}
 
@@ -595,7 +597,7 @@ Tổ chức, thành viên và miền email của chúng (xem [Tổ chức](organ
 
 Danh sách được phân trang bằng `?cursor={cursor}&limit={limit}`: `limit` bị giới hạn trong 1..200 (mặc định 50) và phản hồi là `{ "items": [...], "nextCursor": "..." }`, với `nextCursor` là null ở trang cuối. Hãy gửi lại `nextCursor` nguyên vẹn; một cursor mà danh sách không phát ra là `400 invalid_cursor`.
 
-Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật.
+Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật. `scim`, tức [cài đặt SCIM](#scim-settings) của tổ chức, được bỏ ra khi không có, và cũng chỉ thay đổi qua các route riêng của nó.
 
 ### Liệt kê tổ chức {#list-organizations}
 
@@ -657,7 +659,7 @@ Mọi trường đều tùy chọn và chỉ thay đổi chính nó: `name`, `br
 DELETE /api/v1/organizations/{id}
 ```
 
-Xóa mọi tư cách thành viên rồi xóa tổ chức. `204`; `404 organization_not_found`.
+Xóa mọi tư cách thành viên rồi xóa tổ chức. Xóa một tổ chức cũng xóa các nhóm SCIM `organization:{orgId}` của nó và thu hồi các token SCIM theo phạm vi tổ chức của nó. `204`; `404 organization_not_found`.
 
 ### Liệt kê thành viên {#list-members}
 
@@ -665,7 +667,7 @@ Xóa mọi tư cách thành viên rồi xóa tổ chức. `204`; `404 organizati
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `404 organization_not_found`, `400 invalid_cursor`.
+Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `roles` là các vai trò mà API này đặt. `groupRoles` là các vai trò mà [nhóm SCIM](scim#groups) của thành viên mang lại, được bỏ ra khi rỗng. `scim` là `{ "userName", "externalId", "createdAccount" }`, tức cách [thư mục](scim#members) của tổ chức gọi thành viên đó, được bỏ ra khi SCIM chưa từng động đến tư cách thành viên này. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Thêm thành viên {#add-member}
 
@@ -703,7 +705,7 @@ Cả hai trường đều tùy chọn. Trả về `200` cùng tư cách thành v
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204`; `404 membership_not_found`.
+`204`; `404 membership_not_found`. Người dùng cũng bị gỡ khỏi các nhóm SCIM của tổ chức; không có [callback nhóm](provisioning#group-callbacks) nào được gửi.
 
 ### Thêm miền {#add-domain}
 
@@ -793,6 +795,38 @@ Thành viên của một tổ chức được dùng những phương thức nào
 | 400 | `invalid_pin` | một pin nêu tên kết nối không có trong `methods` hoặc không phải OIDC |
 | 400 | `invalid_tenant_id` | một id tenant rỗng, hoặc một kết nối trong `tenantPins` không liệt kê id nào |
 
+### Cài đặt SCIM {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+Những gì [thư mục SCIM](scim#organization-scoped-scim) của một tổ chức cần: các tenant của nó tại [issuer bên ngoài](scim#external-issuers) và các tên vai trò của nó. Nội dung của `PUT` và phản hồi của `GET` và `PUT`:
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+Mọi thành phần đều tùy chọn, và thành phần nào không được đặt thì không có trong phản hồi. `issuer` là `Name` của một issuer đã được cấu hình. `DELETE` trả về `204` và là idempotent. Một thay đổi có hiệu lực ở request SCIM kế tiếp trên mọi instance, và `PUT` cùng `DELETE` tính lại vai trò nhóm của các thành viên. Các lần ghi được kiểm toán là `organization.scim_settings_set` và `organization.scim_settings_cleared`.
+
+| Trạng thái | `error` | Khi nào |
+|---|---|---|
+| 404 | `organization_not_found` | không có tổ chức như vậy |
+| 404 | `scim_settings_not_found` | `GET`, và tổ chức chưa có cài đặt nào |
+| 400 | `invalid_scim_settings` | `PUT` không có nội dung, hoặc có tên rỗng trong `roleMap` hay `groupRoles` |
+| 400 | `unknown_issuer` | `issuer` không phải issuer đã được cấu hình |
+| 400 | `invalid_tenant_id` | một `tenantId` rỗng |
+| 400 | `invalid_role` | một vai trò rỗng |
+| 400 | `role_reserved` | một vai trò bắt đầu bằng `tenant:` hoặc `platform:` |
+| 409 | `scim_tenant_taken` | một tổ chức khác đang nắm giữ tenant đó của issuer đó (so sánh không phân biệt hoa thường) |
+
 ### Tạo tổ chức bằng backfill {#backfill-organizations}
 
 ```
@@ -823,13 +857,15 @@ Content-Type: application/json
 
 `organizationId` là tùy chọn và gắn nhãn cho mọi người dùng mà token tạo ra (xem [Tổ chức](organizations#membership-from-a-scim-token)). Nó phải trỏ tới một tổ chức đã có: nếu không kết quả là `400 unknown_organization`, và giá trị sai định dạng cho `400 invalid_request`.
 
+`"organizationScoped": true` giới hạn token trong tổ chức đó: xem [SCIM theo phạm vi tổ chức](scim#organization-scoped-scim). Không có `organizationId` thì kết quả là `400 invalid_request`.
+
 ### Liệt kê token {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-Trả về metadata của token (ID, ngày tạo) mà không kèm giá trị token thô.
+Trả về metadata của token (ID, ngày tạo) mà không kèm giá trị token thô. Mỗi token đều hiển thị `organizationScoped`, là `true` hoặc `false`.
 
 ### Thu hồi token {#revoke-token}
 

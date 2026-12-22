@@ -22,8 +22,6 @@ An `Organization` gives it a record: an immutable opaque id, an immutable tenant
 
 - **No organization picker.** A user who belongs to several organizations, on a request that names none, gets `account_selection_required`, an error the relying party can act on by retrying with a parameter. There is no hosted screen that asks them to choose.
 - **No delegated organization administration.** There is no permission that lets a customer's own administrator manage their members.
-- **No organization-scoped SCIM isolation.** A SCIM token bound to an organization (`ScimToken.OrganizationId`) tags the users it creates and, when the id names a real organization, makes them active members (see [Membership from a SCIM token](#membership-from-a-scim-token)). Ownership checks still key on the OAuth client, not the organization, so the binding decides tagging, not access.
-- **No organization-scoped groups.** The `groups` claim and SCIM group membership stay tenant-wide; only roles are organization-scoped.
 
 ## Creating an organization
 
@@ -90,11 +88,13 @@ A missing row is created `active` with no roles; an `invited` row is promoted; a
 
 A SCIM token minted with `organizationId` stamps that value as `org_id` on every user it creates. `POST /api/v1/scim/tokens` refuses an `organizationId` that names no organization with `400 unknown_organization` (a malformed one with `400 invalid_request`), the same refusal an SSO connection gets, so a token minted through the admin API never carries a tag no organization lists. When the id names an organization, the create also writes an `active` membership with no roles and audits `scim.organization_member_added`. A token that already carries an id naming nothing stays a bare tag. Creation only: a later sync does not re-tag or add members. See [SCIM](scim#tagging-a-connectors-users-with-an-organization).
 
+Such a token is not confined to the organization. An [organization-scoped](scim#organization-scoped-scim) credential is, and provisions its members and groups.
+
 ### Listing and deleting
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` and `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` return a page (`Items` and an opaque `NextCursor`, null on the last page). `limit` is clamped to 1..200 and a malformed cursor throws `ArgumentException`. The cursor is keyset-based, so a row added or removed between reads never shifts or repeats a page. Both have default implementations over the unpaged listings, so a custom store keeps compiling; the Azure Table stores override them with a server-side range query.
 
-Deleting a user through the admin `DELETE /api/v1/profile/{userId}`, SCIM `DELETE /scim/v2/Users/{id}` or the SCIM reclaim path also deletes every membership they hold (`AccountArtefactPurge.PurgeAsync` with an `IOrganizationMembershipStore`; the three-store overload purges none). A host with its own delete path must pass the membership store too, or organizations keep listing the deleted member.
+Deleting a user through the admin `DELETE /api/v1/profile/{userId}`, a client-scoped token's SCIM `DELETE /scim/v2/Users/{id}` or the SCIM reclaim path also deletes every membership they hold (`AccountArtefactPurge.PurgeAsync` with an `IOrganizationMembershipStore`; the three-store overload purges none). A host with its own delete path must pass the membership store too, or organizations keep listing the deleted member.
 
 ## Administering organizations over HTTP
 
@@ -103,11 +103,12 @@ The admin API (`AdminApi:Enabled`, the admin scope) manages organizations, membe
 | Routes | Purpose |
 |---|---|
 | `GET /api/v1/organizations`, `POST /api/v1/organizations` | List (paged) and create |
-| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Read, update, delete (the members go with it) |
+| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Read, update, delete (the members, the organization's SCIM groups and its organization-scoped SCIM tokens go with it) |
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | List, add, change status and roles, remove |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Claim, prove and release an email domain |
 | `GET /api/v1/organizations/{id}/events` | The organization's recorded [events](#organization-events), newest first (404 unless events are on) |
 | `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Read, set and clear the organization's sign-in rules |
+| `GET /api/v1/organizations/{id}/scim`, `PUT /api/v1/organizations/{id}/scim`, `DELETE /api/v1/organizations/{id}/scim` | Read, set and clear the organization's [SCIM settings](admin-api#scim-settings) |
 | `POST /api/v1/organizations/backfill` | Turn legacy `OrganizationId` values into organizations |
 | `GET /api/v1/profile/{userId}/organizations` | The organizations one user belongs to |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Invite someone by email, send the invitation again |
@@ -148,7 +149,7 @@ The login app serves `/accept-invite` at the host root, outside the `/login` bas
 
 ## Calling the services from code
 
-The endpoints are thin: `OrganizationOperations` and `UserInviteOperations` (`Authagonal.Server.Services`, registered scoped with `TryAdd`) own every rule, error code and audit row, so a host surface of its own (a portal route, a tool) can call them and write the same rows. `OrganizationOperations` has `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` and `BackfillAsync`; `UserInviteOperations` has `InviteAsync` and `ResendInviteAsync`. They take the audit actor as a string and no HTTP type, and who may call them (who may invite into an organization, how often an invite may be resent) is the host's policy.
+The endpoints are thin: `OrganizationOperations` and `UserInviteOperations` (`Authagonal.Server.Services`, registered scoped with `TryAdd`) own every rule, error code and audit row, so a host surface of its own (a portal route, a tool) can call them and write the same rows. `OrganizationOperations` has `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` and `BackfillAsync`; `UserInviteOperations` has `InviteAsync` and `ResendInviteAsync`. `OrganizationScimOperations` has `GetSettingsAsync`, `SetSettingsAsync` and `ClearSettingsAsync`. They take the audit actor as a string and no HTTP type, and who may call them (who may invite into an organization, how often an invite may be resent) is the host's policy.
 
 Each returns `OperationResult<T>`: `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` or `Failed`), `Value`, `Error` (the code), `Message`, `Fields` and `Succeeded`. The admin API maps the outcomes to `400`, `404`, `409` and `502`. A list returns `ResultPage<T>` (`Items` and `NextCursor`). `ListUserOrganizationsAsync` and `BackfillAsync` return their value directly.
 
@@ -234,14 +235,18 @@ Every write goes through `IAuditLogger`, with entity type `organization` (`user`
 | `organization.sign_in_rules_set` | a sign-in rule is set | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
 | `organization.sign_in_rules_cleared` | a sign-in rule is cleared | the slug |
 | `organization.backfill` | a backfill that is not a dry run | `organizationsCreated=<n> membershipsCreated=<n>` |
+| `organization.scim_settings_set` | SCIM settings are set | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | SCIM settings are cleared | the slug |
+| `scim.organization_member_added` | a SCIM directory adds a member | `<userId>` |
+| `scim.organization_member_linked` | a SCIM directory links a member | `<userId>` |
 | `user.invited` | someone is invited | the address with its local part masked (`***@acme.com`) |
 | `user.invite_resent` | an invitation is sent again | the same |
 
-The rows above go through `AuditEntry` (`Authagonal.Core.Services`), which carries the organization a row is about as a field of its own: `OrganizationId`. See [Audit rows by organization](#audit-rows-by-organization).
+The rows above go through `AuditEntry` (`Authagonal.Core.Services`), which carries the organization a row is about as a field of its own: `OrganizationId`. See [Audit rows by organization](#audit-rows-by-organization). The `scim.` rows have the SCIM credential as the actor, and [organization-scoped SCIM](scim#audit-and-events) writes more of them.
 
 ### Audit rows by organization
 
-`IAuditLogger` has a default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, that forwards to the six-parameter `LogAsync(actor, action, entityType, entityId, detail, ct)` unchanged. `AuditEntry` is `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Every row the library writes about one organization goes through the new member with `OrganizationId` set: the `organization.*` actions above (the invitation's `organization.member.invited` and the activation's `organization.member.joined` included), `scim.organization_member_added`, and the SSO connection and SCIM token rows (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` and `scim_token.revoked`) of a connection or token bound to an organization, whose `OrganizationId` is null when it is not. Two rows carry none: `organization.backfill`, which spans many organizations, and `user.invited`, which is about the user (the organization's own row is written in the same call). `user.invite_resent` carries the id of the organization the pending invitation is for, and none when no single organization is pending.
+`IAuditLogger` has a default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, that forwards to the six-parameter `LogAsync(actor, action, entityType, entityId, detail, ct)` unchanged. `AuditEntry` is `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Every row the library writes about one organization goes through the new member with `OrganizationId` set: the `organization.*` actions above (the invitation's `organization.member.invited` and the activation's `organization.member.joined` included), the `scim.organization_member_added` row and the other rows of [organization-scoped SCIM](scim#audit-and-events), and the SSO connection and SCIM token rows (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` and `scim_token.revoked`) of a connection or token bound to an organization, whose `OrganizationId` is null when it is not. Two rows carry none: `organization.backfill`, which spans many organizations, and `user.invited`, which is about the user (the organization's own row is written in the same call). `user.invite_resent` carries the id of the organization the pending invitation is for, and none when no single organization is pending.
 
 A logger that overrides the member can store and read rows by organization; one that implements only the six-parameter method gets every row exactly as before, so a host that changes nothing sees nothing change. The library keeps no audit rows of its own, so reading them by organization is the host's logger's job. For what the library itself stores, see [Reading an organization's events](#reading-an-organizations-events).
 
@@ -293,7 +298,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `Version` | The subject's version after the change: strictly increasing per subject, with gaps allowed |
 | `OccurredAt` | When the state the event carries was read back from the store after the write |
 | `Organization` | The organization's fields, on `organization.*` and `organization.domain.*` events |
-| `Membership` | `UserId`, `Status` and `Roles`, on `organization.member.*` events |
+| `Membership` | `UserId`, `Status`, `Roles` and `GroupRoles`, on `organization.member.*` events. `EffectiveRoles()` gives the roles that count |
 | `Domain` | `Domain` and `VerifiedAt`, on `organization.domain.*` events |
 
 A **subject** is an organization (by its id) or a membership (by organization id and user id). Versions count per subject: the organization's events share one counter, and each member's events another.
@@ -307,7 +312,7 @@ A **subject** is an organization (by its id) or a membership (by organization id
 | `organization.member.joined` | a membership becomes `active` (from none, `invited` or `suspended`) | `Membership` after the change |
 | `organization.member.suspended` | a membership becomes `suspended` | `Membership` after the change |
 | `organization.member.removed` | a membership is deleted | `Membership` as it was before the removal |
-| `organization.member.roles_changed` | a membership's set of roles changes and its status does not | `Membership` after the change |
+| `organization.member.roles_changed` | the set of roles that count (`EffectiveRoles()`) changes and the status does not | `Membership` after the change |
 | `organization.domain.verified` | a domain's `VerifiedAt` goes from null to set, or a domain is added already verified (`organization.updated` fires too) | `Organization` after the change, and `Domain` as verified |
 | `organization.domain.removed` | a domain is removed from the organization | `Organization` after the change, and `Domain` as it was (there is no state after) |
 
@@ -340,7 +345,7 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
             await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
         case OrganizationEventTypes.MemberJoined:
         case OrganizationEventTypes.MemberRolesChanged:
-            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.Roles, ct); break;
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
         // ...
     }
 }
@@ -366,6 +371,8 @@ Each provider keeps events in its own store, implementing `IOrganizationEventSto
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` holds those that the organization's [SCIM groups](scim#groups) give. It is kept apart, so that saving `Roles` never makes a group's role permanent. `EffectiveRoles()` is the two together, and is what counts wherever this section says roles.
+
 They are unioned into the `roles` claim alongside the user's directly-assigned roles and any granted by SCIM group membership, under the same `roles` scope gate. A resource server does not have to know whether a role was granted tenant-wide or per organization, but it **does** have to read `org_id` alongside `roles`, because the same role name now means "in this organization".
 
 Four rules bound it:
@@ -373,7 +380,7 @@ Four rules bound it:
 - **Only an explicitly selected organization contributes roles**: one named by the `organization` parameter or by a single-entry client restriction. An organization inherited from `AuthUser.OrganizationId` contributes none, the same asymmetry the membership gate has.
 - **Only an `active` membership contributes.** An invited-but-unaccepted or suspended member grants nothing, exactly as they authorize nothing.
 - **Roles never cross organizations.** They are read from the membership row keyed by the selected organization, so a role held in one cannot reach a token issued for another.
-- **Reserved prefixes are stripped.** A role beginning `tenant:` or `platform:` is dropped at the union and logged at Warning. A membership row is customer-scoped data, so a membership able to grant `tenant:admin` would turn "may manage my own organization" into "may administer the tenant". Directly-assigned roles and SCIM group→role mappings are unaffected: those are written by an operator through an authenticated admin surface, which is the authority a membership row does not have.
+- **Reserved prefixes are stripped.** A role beginning `tenant:` or `platform:` is dropped at the union and logged at Warning. A membership row is customer-scoped data, so a membership able to grant `tenant:admin` would turn "may manage my own organization" into "may administer the tenant". Directly-assigned roles and the tenant-wide SCIM group→role mappings, which never read an organization's groups, are unaffected: those are written by an operator through an authenticated admin surface, which is the authority a membership row does not have.
 
 Roles are re-read from the membership row on every refresh rotation, so changing them reaches a live session at its next refresh.
 

@@ -20,7 +20,7 @@ Provisioning runs automatically whenever a user is created, regardless of the cr
 | SCIM (`POST /scim/v2/Users`) | Identity provider provisioning |
 | `GET /connect/authorize` | First authorization through a client with `ProvisioningApps` |
 
-Already-provisioned app/user combinations are skipped (tracked in the `UserProvisions` table).
+Already-provisioned app/user combinations are skipped (tracked in the `UserProvisions` table). An [organization admission](#organization-admission) over SCIM asks every app again.
 
 The user-creation paths provision into **every configured app**. The authorize endpoint provisions only into the client's `ProvisioningApps` list.
 
@@ -30,7 +30,8 @@ The user-creation paths provision into **every configured app**. The authorize e
 |---|---|
 | Admin create (`POST /api/v1/profile/`), self-service register | `422 Unprocessable Entity` with the rejection reason |
 | SAML ACS, OIDC callback | `400 Bad Request`, `{ "error": "provisioning_rejected", "message": "..." }` |
-| SCIM create | SCIM `400`, `scimType: invalidValue`, with a fixed message (the downstream app's text is not echoed to the identity provider) |
+| SCIM create, client-scoped | SCIM `400`, `scimType: invalidValue`, with a fixed message (the downstream app's text is not echoed to the identity provider) |
+| SCIM, organization-scoped | See [Organization admission](#organization-admission) |
 | Passwordless account claim confirmation | `400 provisioning_rejected` as JSON, or a redirect to `/login?error=provisioning_rejected&error_description=...` for a browser click (see [User upgrade](user-upgrade)) |
 | `GET /connect/authorize` | Redirect back to the client with `error=access_denied` |
 
@@ -53,6 +54,8 @@ In `appsettings.json`:
   }
 }
 ```
+
+`ReceiveGroups` is optional (default `false`): the app also receives [group callbacks](#group-callbacks).
 
 `TryTimeoutSeconds` is optional (default 60). Raise it when the downstream app does real work during Try. Confirm, Cancel and Deprovision always use a short fixed timeout (10 seconds) and are not tunable; they should always be cheap.
 
@@ -99,14 +102,15 @@ Null fields (including `customAttributes` when the user has none) are omitted fr
 |---|---|---|
 | `200` | `{ "approved": true }` | User can be provisioned. App creates a **pending** record. |
 | `200` | `{ "approved": false, "reason": "..." }` | User is rejected. No record created. |
-| `2xx` | Empty or unparseable body | Treated as approved. |
+| `2xx` | Empty body | Treated as approved. |
+| `2xx` | Unparseable body | Treated as approved, except on an [organization admission](#organization-admission). |
 | Non-2xx | Any | Treated as failure. |
 
-Return an explicit `approved` value. A response whose body cannot be read as JSON is approved, so a misconfigured endpoint that answers `200` with an HTML page approves every user.
+Return an explicit `approved` value. A response whose body cannot be read as JSON is approved, so a misconfigured endpoint that answers `200` with an HTML page approves every user. An [organization admission](#organization-admission) is the exception: there it is a failure.
 
 The `transactionId` identifies this provisioning attempt. Your app should store it alongside the pending record.
 
-An approved response may also return `organizationId`, `customAttributes` and `emailVerified`. Authagonal merges them onto the user: `organizationId` is applied only if the user doesn't already have one (later apps in the same transaction see the earlier assignment), `customAttributes` entries are merged key by key, and `emailVerified: true` marks the user's email as confirmed (use it when the downstream app has already verified the address; self-service registration then skips the verification email). Both `organizationId` and the attributes flow onto tokens (`org_id` claim; custom attributes via scope `UserClaims` configuration). The merged values are saved to the user once every app has confirmed.
+An approved response may also return `organizationId`, `customAttributes` and `emailVerified`. Authagonal merges them onto the user: `organizationId` is applied only if the user doesn't already have one (later apps in the same transaction see the earlier assignment), `customAttributes` entries are merged key by key, and `emailVerified: true` marks the user's email as confirmed (use it when the downstream app has already verified the address; self-service registration then skips the verification email). Both `organizationId` and the attributes flow onto tokens (`org_id` claim; custom attributes via scope `UserClaims` configuration). The merged values are saved to the user once every app has confirmed. On an [organization admission](#organization-admission), `organizationId` is ignored.
 
 ### Phase 2: Confirm
 
@@ -129,7 +133,7 @@ Called when the transaction fails, to clean up what it left:
 - If **any** app's try was rejected, failed or timed out, **every app already tried is sent cancel**: the apps whose try succeeded, and the app whose try failed too, because it may have done work before the refusal or the failure reached Authagonal (a timed-out try in particular may have finished on the app's side).
 - If an app's confirm fails, the failing app and every app not yet confirmed are sent cancel (see [On Partial Confirm Failure](#on-partial-confirm-failure)).
 
-Because the failing app is cancelled too, a cancel can reach an app that holds no record for the `transactionId`; answer it with `2xx` all the same.
+Because the failing app is cancelled too, a cancel can reach an app that holds no record for the `transactionId`; answer it with `2xx` all the same. An app that already held the user can be sent cancel after its confirm (see [Apps the user already had](#apps-the-user-already-had)).
 
 **Request:** `POST {CallbackUrl}/cancel`
 
@@ -221,7 +225,7 @@ A host with no provisioning app configured has nothing owed and sees none of thi
 
 ### Apps the user already had
 
-A forced reprovision (`ReprovisionAsync`) re-runs every app even where the user already has a provision record. Compensation never sends `DELETE` to such an app, only `/cancel`: a failed reprovision must not take away an app account the user has today.
+A forced reprovision (`ReprovisionAsync`) re-runs every app even where the user already has a provision record. Compensation never sends `DELETE` to such an app, only `/cancel`: a failed reprovision must not take away an app account the user has today. So `/cancel` must also undo that transaction's `/confirm`.
 
 ### Rollback of a Created User
 
@@ -233,11 +237,76 @@ The five paths that create a user and then provision them roll back through **on
 | Admin create (`POST /api/v1/profile/`) | `422`, `provisioning_rejected` |
 | SAML ACS | `400`, `provisioning_rejected` |
 | OIDC callback | `400`, `provisioning_rejected` |
-| SCIM create (`POST /scim/v2/Users`) | SCIM `400`, `scimType: invalidValue` |
+| SCIM create (`POST /scim/v2/Users`), client-scoped | SCIM `400`, `scimType: invalidValue` |
 
 The rollback removes everything the create made for that user, in this order: the user's provision records, the SCIM external-id index entry the create set (only a SCIM create sets one), and the user. A request sent again afterwards finds nothing of the first and succeeds. Each removal runs on its own, never on the request's cancellation token, so a client that hangs up cannot leave the user half removed. One removal failing does not stop the others; once all have been tried the failures are thrown together, so a caller never reports a rollback that did not happen (the answer in the table is then not sent). Owed deletes are not part of the rollback: they describe deletes still to be made from downstream apps and outlive the user.
 
 Each caller keeps its own answer, as in the table; only the removal is shared.
+
+## Organization Admission
+
+When an organization's [directory](scim#organization-scoped-scim) makes somebody an `active` member, or opens their closed account, every provisioning app is asked first. Changes of name, roles or groups, deactivation and `DELETE` do not ask.
+
+This is a transaction like any other, with these differences:
+
+- Every configured app is asked, also one that already holds the person.
+- `organizationId` in `/try` is the organization being joined, whatever the account's own is.
+- **Approve a `/try` for somebody you already count in that organization, without taking a second place.**
+- **`/cancel` must undo that transaction's `/confirm` as well as its `/try`.** An app that already held the person is never sent `DELETE` (see [Apps the user already had](#apps-the-user-already-had)).
+- A `2xx` answer with a body that cannot be read is a failure, not an approval. An empty body approves.
+- `organizationId` in the answer is ignored. `customAttributes` and `emailVerified` are merged, and taken off again if the admission fails.
+- The membership is written after every app has confirmed. If that write fails, the apps are compensated as for a failed confirm.
+
+| Outcome | SCIM answer |
+|---|---|
+| An app answers `"approved": false` | `400 invalidValue`, with the app's `reason` |
+| Any other failure | `503`; the request can be sent again |
+
+In both cases nobody is let in, and an account made for the request is removed.
+
+**Your own orchestrator.** `IProvisioningOrchestrator.ProvisionOrganizationMemberAsync(user, organizationId, commit, ct)` has a default that runs `ReprovisionAsync` and then `commit`. An existing implementation keeps compiling, but its apps are not told the organization and keep their place when `commit` fails. Override it if an app counts places. Run `commit` only after every app has agreed. For a `400` with the app's reason, throw a `ProvisioningException` with `Refused = true`; any other failure is a `503`.
+
+## Group Callbacks
+
+An app with `ReceiveGroups` is asked about each change a directory makes to an organization's [SCIM groups](scim#groups), and may refuse it. The groups of client-scoped tokens are not sent. The calls are `POST {CallbackUrl}/groups/try`, then `/groups/confirm` or `/groups/cancel`, with `Authorization: Bearer {ApiKey}`.
+
+A design tool that gives each member of `Design team` a place in a licence pool receives this on `/groups/try`:
+
+```json
+{
+  "transactionId": "a1b2c3d4...",
+  "organizationId": "org_acme",
+  "change": "upsert",
+  "group": { "id": "group-id", "externalId": "directory-group-id", "displayName": "Design team" },
+  "addMembers": ["user-id-1", "user-id-2"],
+  "removeMembers": []
+}
+```
+
+`change` is `upsert` or `delete`. `externalId` is left out when the group has none. A deletion lists the group's members in `removeMembers`. `/groups/confirm` has the same body, with the members as they were written. `/groups/cancel` has:
+
+```json
+{ "transactionId": "a1b2c3d4...", "organizationId": "org_acme" }
+```
+
+Answers to `/groups/try`:
+
+| Status | Body | Meaning |
+|---|---|---|
+| `2xx` | Empty, or `{ "approved": true }` | Agreed. |
+| `2xx` | `{ "approved": false, "reason": "..." }` | The change is refused. |
+| `2xx` | `{ "refusedMembers": [{ "userId": "user-id-2", "reason": "No place left" }] }` | Agreed, except for these people. |
+| `2xx` | A body that cannot be read | Failure. |
+| Non-2xx | Any | Failure. |
+
+- The order is: every app's `/groups/try`, then the group is written, then every app's `/groups/confirm`.
+- A refusal is `400 invalidValue` to the directory, with the `reason`. The apps that had agreed are sent `/groups/cancel`.
+- `refusedMembers` counts only for people in `addMembers` or `removeMembers`. On `PATCH` the rest of the change is made and the answer is then `400`. On `POST`, `PUT` and `DELETE` the whole change is refused.
+- On a failure the group is left as it was and the answer is `503`; the directory sends the request again. `/groups/cancel` must undo that transaction's `/groups/try` or `/groups/confirm`.
+- If the group changes while the apps are asked, they are asked again with a new `transactionId`. After three rounds the answer is `503`.
+- `/groups/try` waits for `TryTimeoutSeconds`; confirm and cancel wait 10 seconds. A failed cancel is sent once more, so expire unconfirmed records yourself.
+
+A person who leaves the organization or is suspended is not sent here. The [organization events](organizations#organization-events) `organization.member.removed` and `organization.member.suspended` are the only notice.
 
 ## Custom App Resolution
 
@@ -263,9 +332,9 @@ Apps held in the store are managed at `/api/v1/provisioning/apps` (policy `Ident
 
 | Route | Behaviour |
 |---|---|
-| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds" }], "limit": n }`. The API key is never returned, only `hasApiKey`. `limit` is the app quota, null when there is none. |
-| `POST /` | Create. `name` and `callbackUrl` are required; `apiKey` and `tryTimeoutSeconds` are optional. A 12-character `appId` is generated. Over the quota, `400 provisioning_app_limit`. |
-| `PUT /{appId}` | Replace `name`, `callbackUrl` and `tryTimeoutSeconds` (both `name` and `callbackUrl` are required again). `apiKey` omitted or null leaves the key unchanged; an empty string clears it. `404 app_not_found` for an unknown app. |
+| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds", "receiveGroups" }], "limit": n }`. The API key is never returned, only `hasApiKey`. `limit` is the app quota, null when there is none. |
+| `POST /` | Create. `name` and `callbackUrl` are required; `apiKey`, `tryTimeoutSeconds` and `receiveGroups` (default `false`) are optional. A 12-character `appId` is generated. Over the quota, `400 provisioning_app_limit`. |
+| `PUT /{appId}` | Replace `name`, `callbackUrl` and `tryTimeoutSeconds` (both `name` and `callbackUrl` are required again). `apiKey` omitted or null leaves the key unchanged; an empty string clears it. `receiveGroups` omitted leaves it unchanged. `404 app_not_found` for an unknown app. |
 | `DELETE /{appId}` | `{ "removed": true }`. |
 | `POST /{appId}/test` | Posts a Try with a fixed test user (`test-user`, `test@example.com`) to the app, with a 10 second timeout. Returns `{ "success", "statusCode", "body" }` (body truncated to 1000 characters). Connection failures return `success: false, statusCode: 0` rather than an error status. |
 
@@ -273,7 +342,9 @@ Apps held in the store are managed at `/api/v1/provisioning/apps` (policy `Ident
 
 ## Deprovisioning
 
-When a user is deleted via the admin API (`DELETE /api/v1/profile/{userId}`) or deprovisioned via SCIM (`DELETE /scim/v2/Users/{id}`, a soft-delete that deactivates the user), Authagonal calls `DELETE {CallbackUrl}/users/{userId}` on each app the user was provisioned into, with a 10 second timeout, and removes the provision record. This is best-effort: failures are logged but don't block the deletion. An app that is no longer configured is skipped with a warning.
+When a user is deleted via the admin API (`DELETE /api/v1/profile/{userId}`) or deprovisioned via SCIM by a client-scoped token (`DELETE /scim/v2/Users/{id}`, a soft-delete that deactivates the user), Authagonal calls `DELETE {CallbackUrl}/users/{userId}` on each app the user was provisioned into, with a 10 second timeout, and removes the provision record. This is best-effort: failures are logged but don't block the deletion. An app that is no longer configured is skipped with a warning.
+
+An [organization-scoped](scim#organization-scoped-scim) SCIM `DELETE` calls no app: it ends a membership, and the organization event `organization.member.removed` says so.
 
 `ReprovisionAsync` on `IProvisioningOrchestrator` re-runs Try and Confirm for every app even where the user is already provisioned. The library uses it when a passwordless account is claimed (see [User upgrade](user-upgrade)); a plain re-login never does.
 

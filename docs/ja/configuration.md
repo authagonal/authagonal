@@ -69,7 +69,7 @@ Authagonal は `appsettings.json` または環境変数で構成します。環�
 | `Auth:AllowedInternalTargets` | *(空)* | **あなた**が URL を指定した経路 (上流の SAML メタデータ、上流の OIDC ディスカバリー、プロビジョニングのコールバック) で、Authagonal が取得を行ってよい内部の宛先。空の場合、すべての内部アドレスが拒否されます。[外部への取得](#outbound-fetches-ssrf-guard) を参照してください。 |
 | `Auth:AllowOutboundProxy` | `false` | オペレーターが構成したそれらの取得を、環境の HTTP プロキシ経由で送信します。アドレスのチェックがプロキシの先を見通せないことを受け入れたうえで使います。クライアントが登録した `jwks_uri` やバックチャネルログアウトの URI には決して適用されません。[外部への取得](#outbound-fetches-ssrf-guard) を参照してください。 |
 | `Auth:AtRestBackfillEnabled` | `false` | 起動時に 1 回、クラスターのリーダーで保存データのバックフィルを実行します。既存のすべてのユーザー行と、プロファイルから導かれるインデックス行を現在の保存時の方式で書き直します。これは、既にデータを持つデプロイメントで `IFieldCipher` / `IIndexTokenizer` を有効にするための移行手段です ([拡張性](extensibility#pii-field-encryption-ifieldcipher) を参照)。暗号を登録しただけでは、その後に書き込まれる行しか暗号化されません。実際に大量の書き込みが発生し、冪等で、プロセスごとに 1 回実行されるため、ログに完了が報告されたらオフにしてください。 |
-| `Auth:MaxScimGroupsPerClient` | `5000` | 1 つのプロビジョニングクライアントが所有できる SCIM グループの最大数。これを超える作成は拒否されます。グループのストレージにはインデックスがないため、テーブルが無制限に大きくなると、トークンの発行のたびにそのコストを払うことになります。 |
+| `Auth:MaxScimGroupsPerClient` | `5000` | 1 つのプロビジョニングクライアント、または[組織スコープの SCIM](scim#organization-scoped-scim) での 1 つの組織が所有できる SCIM グループの最大数。これを超える作成は拒否されます。グループのストレージにはインデックスがないため、テーブルが無制限に大きくなると、トークンの発行のたびにそのコストを払うことになります。 |
 | `Auth:MaxScimGroupMembers` | `10000` | 1 つの SCIM グループが持てるメンバーの最大数。これを超える作成、置換、パッチは拒否されます。 |
 
 ## データ保護 {#data-protection}
@@ -98,7 +98,7 @@ AWS バックエンドでは、S3 クライアントとバケットを `AddAutha
 | 設定 | 既定値 | 説明 |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | CORS で許可されたオリジンをキャッシュする期間 |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC ディスカバリードキュメントのキャッシュ期間 |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC ディスカバリードキュメントのキャッシュ期間。[SCIM の外部発行者](scim#external-issuers)の署名鍵のキャッシュ期間でもあります |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP メタデータのキャッシュ期間 |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC の認可における state パラメーターの有効期間 |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID の有効期間 (リプレイ防止) |
@@ -350,6 +350,19 @@ Clients__0__BrandingSet=reader
 ```
 
 TCC プロトコルの完全な仕様については [プロビジョニング](provisioning) を参照してください。
+
+`ReceiveGroups` (既定値 `false`) を指定すると、アプリに[グループコールバック](provisioning#group-callbacks)も送られます。
+
+## SCIM {#scim}
+
+[SCIM](scim) エンドポイントの設定です。すべて、既定ではオフまたは空です。
+
+| 設定 | 既定値 | 説明 |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(空)* | 自身のアクセストークンが受け付けられる ID プロバイダー。`Name`、`MetadataAddress`、`Issuer`、`Audiences`、`TenantClaim`、`RequiredClaims`、`AllowDelegatedTokens` を持つエントリのリストです。[外部発行者](scim#external-issuers)を参照してください。 |
+| `Scim:DeactivateAccounts` | `false` | 組織スコープの SCIM が、組織の管理するアカウントの閉鎖と再開も行います。[アカウントと `active`](scim#accounts-and-active)を参照してください。 |
+| `Scim:RoleMap` | *(空)* | ディレクトリのロール名と、それぞれが付与する組織ロール。組織独自の `roleMap` がこれを置き換えます。[ロール](scim#roles)を参照してください。 |
+| `Scim:DefaultRole` | `Member` | ディレクトリが他のロールを指定しないメンバーのロール。 |
 
 ## MFA ポリシー {#mfa-policy}
 
@@ -708,7 +721,7 @@ BFF の外向きのクライアントと、メールの配信です。`Authagona
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 時間 (`Auth:PasswordResetWindowMinutes`) | 送信先のメールアドレス |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 時間 (`Auth:PasswordResetWindowMinutes`) | クライアントの IP |
 | `POST /connect/register` (有効な場合) | 10 | 1 時間 | クライアントの IP |
-| SCIM のエンドポイント | 200 | 1 分 | SCIM クライアント |
+| SCIM のエンドポイント | 200 | 1 分 | SCIM クライアント。組織スコープの資格情報では組織 |
 
 既定では、制限は (`IRateLimiter` の拡張点の背後で) **ノードごとにインプロセスで**適用されるため、N 個のインスタンスがある場合、実際の上限は構成された値の N 倍になります。これらは最後の防衛線として扱い、正式なグローバルの制限はエッジ (WAF、イングレス、CDN) で適用してください。[スケーリング](scaling#rate-limiting) を参照してください。
 

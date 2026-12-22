@@ -23,8 +23,6 @@ nav_order: 14
 
 - **没有组织选择器。**属于多个组织的用户，在未指定任何组织的请求上会得到 `account_selection_required`，依赖方可以据此带上参数重试。没有让用户进行选择的托管界面。
 - **没有委派的组织管理。**没有任何权限能让客户自己的管理员管理其成员。
-- **没有按组织隔离的 SCIM。**绑定到组织的 SCIM 令牌（`ScimToken.OrganizationId`）会标记其创建的用户；当该 ID 指向一个真实的组织时，还会使这些用户成为活跃成员（参见[来自 SCIM 令牌的成员资格](#membership-from-a-scim-token)）。所有权检查仍以 OAuth 客户端而不是组织为键，因此该绑定决定的是标记，而不是访问。
-- **没有组织范围的组。**`groups` 声明和 SCIM 组成员资格仍是租户范围的；只有角色是组织范围的。
 
 ## 创建组织 {#creating-an-organization}
 
@@ -91,11 +89,13 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 使用 `organizationId` 签发的 SCIM 令牌会把该值作为 `org_id` 标记在它创建的每个用户上。与 SSO 连接一样,`POST /api/v1/scim/tokens` 会以 `400 unknown_organization` 拒绝不指向任何组织的 `organizationId`(格式错误的则返回 `400 invalid_request`),因此通过管理 API 签发的令牌绝不会带有没有任何组织列出的标签。当该 id 指向某个组织时,创建时还会写入一条无角色的 `active` 成员关系,并记录审计 `scim.organization_member_added`。已经带有不指向任何组织的 id 的令牌仍然只是一个标签。仅在创建时生效:之后的同步不会重新打标签或添加成员。参见 [SCIM](scim#tagging-a-connectors-users-with-an-organization)。
 
+这样的令牌并不限定于该组织。[组织范围](scim#organization-scoped-scim)的凭据则限定于该组织，并预配其成员和组。
+
 ### 列出与删除 {#listing-and-deleting}
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` 和 `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` 返回一页结果（`Items` 和一个不透明的 `NextCursor`，最后一页时为 null）。`limit` 会被限制在 1..200 之间，格式错误的游标会抛出 `ArgumentException`。游标基于键集，因此在两次读取之间添加或删除的行永远不会导致页面错位或重复。两者都有基于不分页列表的默认实现，因此自定义存储仍能编译通过；Azure Table 存储则以服务器端范围查询重写了它们。
 
-通过管理端的 `DELETE /api/v1/profile/{userId}`、SCIM 的 `DELETE /scim/v2/Users/{id}` 或 SCIM 回收路径删除用户时，也会删除该用户持有的每一条成员资格（使用带 `IOrganizationMembershipStore` 的 `AccountArtefactPurge.PurgeAsync`；三存储参数的重载不会清除任何成员资格）。拥有自己删除路径的宿主也必须传入成员资格存储，否则组织会继续列出已删除的成员。
+通过管理端的 `DELETE /api/v1/profile/{userId}`、客户端范围令牌的 SCIM `DELETE /scim/v2/Users/{id}` 或 SCIM 回收路径删除用户时，也会删除该用户持有的每一条成员资格（使用带 `IOrganizationMembershipStore` 的 `AccountArtefactPurge.PurgeAsync`；三存储参数的重载不会清除任何成员资格）。拥有自己删除路径的宿主也必须传入成员资格存储，否则组织会继续列出已删除的成员。
 
 ## 通过 HTTP 管理组织 {#administering-over-http}
 
@@ -104,10 +104,11 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 | 路由 | 用途 |
 |---|---|
 | `GET /api/v1/organizations`、`POST /api/v1/organizations` | 列出(分页)与创建 |
-| `GET /api/v1/organizations/{idOrSlug}`、`PUT /api/v1/organizations/{id}`、`DELETE /api/v1/organizations/{id}` | 读取、更新、删除(成员随之删除) |
+| `GET /api/v1/organizations/{idOrSlug}`、`PUT /api/v1/organizations/{id}`、`DELETE /api/v1/organizations/{id}` | 读取、更新、删除(成员、组织的 SCIM 组及其组织范围的 SCIM 令牌随之删除) |
 | `GET /api/v1/organizations/{id}/members`、`POST /api/v1/organizations/{id}/members`、`PUT /api/v1/organizations/{id}/members/{userId}`、`DELETE /api/v1/organizations/{id}/members/{userId}` | 列出、添加、更改状态和角色、移除 |
 | `POST /api/v1/organizations/{id}/domains`、`POST /api/v1/organizations/{id}/domains/{domain}/verify`、`DELETE /api/v1/organizations/{id}/domains/{domain}` | 申领、证明并释放一个邮箱域名 |
 | `GET /api/v1/organizations/{id}/events` | 组织已记录的[事件](#organization-events)，最新的在前（未启用事件时为 404） |
+| `GET /api/v1/organizations/{id}/scim`、`PUT /api/v1/organizations/{id}/scim`、`DELETE /api/v1/organizations/{id}/scim` | 读取、设置和清除组织的 [SCIM 设置](admin-api#scim-settings) |
 | `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | 读取、设置和清除组织的登录规则 |
 | `POST /api/v1/organizations/backfill` | 把旧的 `OrganizationId` 值转换为组织 |
 | `GET /api/v1/profile/{userId}/organizations` | 某个用户所属的组织 |
@@ -149,7 +150,7 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 ## 在代码中调用服务 {#calling-the-services-from-code}
 
-端点很薄:`OrganizationOperations` 和 `UserInviteOperations`(`Authagonal.Server.Services`,以作用域方式和 `TryAdd` 注册)承载每一条规则、每一个错误码和每一行审计,因此主机自己的界面(门户路由、工具)可以调用它们并写入相同的行。`OrganizationOperations` 提供 `ListPageAsync`、`GetAsync`、`CreateAsync`、`UpdateAsync`、`DeleteAsync`、`ListMembersPageAsync`、`AddMemberAsync`、`UpdateMemberAsync`、`RemoveMemberAsync`、`AddDomainAsync`、`VerifyDomainAsync`、`RemoveDomainAsync`、`ListUserOrganizationsAsync` 和 `BackfillAsync`;`UserInviteOperations` 提供 `InviteAsync` 和 `ResendInviteAsync`。它们以字符串形式接收审计操作者,不使用任何 HTTP 类型;谁可以调用它们(谁可以邀请加入组织、邀请可以多频繁地重新发送)由主机的策略决定。
+端点很薄:`OrganizationOperations` 和 `UserInviteOperations`(`Authagonal.Server.Services`,以作用域方式和 `TryAdd` 注册)承载每一条规则、每一个错误码和每一行审计,因此主机自己的界面(门户路由、工具)可以调用它们并写入相同的行。`OrganizationOperations` 提供 `ListPageAsync`、`GetAsync`、`CreateAsync`、`UpdateAsync`、`DeleteAsync`、`ListMembersPageAsync`、`AddMemberAsync`、`UpdateMemberAsync`、`RemoveMemberAsync`、`AddDomainAsync`、`VerifyDomainAsync`、`RemoveDomainAsync`、`ListUserOrganizationsAsync` 和 `BackfillAsync`;`UserInviteOperations` 提供 `InviteAsync` 和 `ResendInviteAsync`。`OrganizationScimOperations` 提供 `GetSettingsAsync`、`SetSettingsAsync` 和 `ClearSettingsAsync`。它们以字符串形式接收审计操作者,不使用任何 HTTP 类型;谁可以调用它们(谁可以邀请加入组织、邀请可以多频繁地重新发送)由主机的策略决定。
 
 每个方法都返回 `OperationResult<T>`:`Outcome`(`Ok`、`Invalid`、`NotFound`、`Conflict` 或 `Failed`)、`Value`、`Error`(错误码)、`Message`、`Fields` 和 `Succeeded`。管理 API 把结果映射为 `400`、`404`、`409` 和 `502`。列表返回 `ResultPage<T>`(`Items` 和 `NextCursor`)。`ListUserOrganizationsAsync` 和 `BackfillAsync` 直接返回其值。
 
@@ -234,15 +235,19 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 | `organization.domain_removed` | 释放域名 | `domain=<domain>` |
 | `organization.sign_in_rules_set` | 设置了登录规则 | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
 | `organization.sign_in_rules_cleared` | 清除了登录规则 | slug |
+| `organization.scim_settings_set` | 设置了 SCIM 设置 | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | 清除了 SCIM 设置 | slug |
+| `scim.organization_member_added` | SCIM 目录添加了成员 | `<userId>` |
+| `scim.organization_member_linked` | SCIM 目录关联了成员 | `<userId>` |
 | `organization.backfill` | 非试运行的回填 | `organizationsCreated=<n> membershipsCreated=<n>` |
 | `user.invited` | 邀请某人 | 本地部分被遮蔽的地址(`***@acme.com`) |
 | `user.invite_resent` | 重新发送邀请 | 同上 |
 
-上面的各行通过 `AuditEntry`（`Authagonal.Core.Services`）写入，它把某一行所涉及的组织作为独立字段 `OrganizationId` 携带。参见[按组织划分的审计行](#audit-rows-by-organization)。
+上面的各行通过 `AuditEntry`（`Authagonal.Core.Services`）写入，它把某一行所涉及的组织作为独立字段 `OrganizationId` 携带。参见[按组织划分的审计行](#audit-rows-by-organization)。`scim.` 行的操作者是 SCIM 凭据，[组织范围的 SCIM](scim#audit-and-events) 还会写入更多这样的行。
 
 ### 按组织划分的审计行 {#audit-rows-by-organization}
 
-`IAuditLogger` 有一个默认接口成员 `LogAsync(AuditEntry entry, CancellationToken ct = default)`，它原样转发给六个参数的 `LogAsync(actor, action, entityType, entityId, detail, ct)`。`AuditEntry` 为 `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`。库写入的每一条涉及某个组织的审计行，都通过这个新成员写入并设置 `OrganizationId`：上面的 `organization.*` 操作（包括邀请写入的 `organization.member.invited` 和激活写入的 `organization.member.joined`）、`scim.organization_member_added`，以及绑定到某个组织的连接或令牌的 SSO 连接行和 SCIM 令牌行（`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.deleted`、`scim_token.created` 和 `scim_token.revoked`），未绑定时 `OrganizationId` 为 null。有两行不带组织：跨越多个组织的 `organization.backfill`，以及涉及用户本人的 `user.invited`（组织自己的那一行在同一次调用中写入）。`user.invite_resent` 带有待处理邀请所属组织的 id；没有唯一的待处理组织时则不带。
+`IAuditLogger` 有一个默认接口成员 `LogAsync(AuditEntry entry, CancellationToken ct = default)`，它原样转发给六个参数的 `LogAsync(actor, action, entityType, entityId, detail, ct)`。`AuditEntry` 为 `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`。库写入的每一条涉及某个组织的审计行，都通过这个新成员写入并设置 `OrganizationId`：上面的 `organization.*` 操作（包括邀请写入的 `organization.member.invited` 和激活写入的 `organization.member.joined`）、`scim.organization_member_added` 行和[组织范围的 SCIM](scim#audit-and-events) 的其他行，以及绑定到某个组织的连接或令牌的 SSO 连接行和 SCIM 令牌行（`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.deleted`、`scim_token.created` 和 `scim_token.revoked`），未绑定时 `OrganizationId` 为 null。有两行不带组织：跨越多个组织的 `organization.backfill`，以及涉及用户本人的 `user.invited`（组织自己的那一行在同一次调用中写入）。`user.invite_resent` 带有待处理邀请所属组织的 id；没有唯一的待处理组织时则不带。
 
 重写该成员的日志记录器可以按组织存储和读取这些行；只实现六个参数方法的日志记录器，收到的每一行与以前完全相同，所以什么都不改的主机看不到任何变化。库自身不保存审计行，因此按组织读取它们是主机的日志记录器的事。对于库自己存储的内容，参见[读取组织的事件](#reading-an-organizations-events)。
 
@@ -294,7 +299,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `Version` | 变更后主体的版本：对每个主体严格递增，允许有空缺 |
 | `OccurredAt` | 事件所携带的状态在写入之后从存储中读回的时间 |
 | `Organization` | 组织的字段，出现在 `organization.*` 和 `organization.domain.*` 事件上 |
-| `Membership` | `UserId`、`Status` 和 `Roles`，出现在 `organization.member.*` 事件上 |
+| `Membership` | `UserId`、`Status`、`Roles` 和 `GroupRoles`，出现在 `organization.member.*` 事件上。`EffectiveRoles()` 给出实际生效的角色 |
 | `Domain` | `Domain` 和 `VerifiedAt`，出现在 `organization.domain.*` 事件上 |
 
 **主体**是一个组织（以其 id 标识）或一个成员资格（以组织 id 和用户 id 标识）。版本按主体计数：组织的事件共用一个计数器，每个成员的事件各用一个。
@@ -308,7 +313,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `organization.member.joined` | 成员资格变为 `active`（来自不存在、`invited` 或 `suspended`）时 | 变更后的 `Membership` |
 | `organization.member.suspended` | 成员资格变为 `suspended` 时 | 变更后的 `Membership` |
 | `organization.member.removed` | 删除成员资格时 | 移除之前的 `Membership` |
-| `organization.member.roles_changed` | 成员资格的角色集合变化而状态不变时 | 变更后的 `Membership` |
+| `organization.member.roles_changed` | 实际生效的角色集合（`EffectiveRoles()`）变化而状态不变时 | 变更后的 `Membership` |
 | `organization.domain.verified` | 域名的 `VerifiedAt` 从 null 变为有值，或添加了已验证的域名时（同时也触发 `organization.updated`） | 变更后的 `Organization`，以及已验证的 `Domain` |
 | `organization.domain.removed` | 从组织中移除域名时 | 变更后的 `Organization`，以及移除之前的 `Domain`（之后没有状态） |
 
@@ -341,7 +346,7 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
             await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
         case OrganizationEventTypes.MemberJoined:
         case OrganizationEventTypes.MemberRolesChanged:
-            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.Roles, ct); break;
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
         // ...
     }
 }
@@ -367,6 +372,8 @@ public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` 保存组织的 [SCIM 组](scim#groups)授予的角色。它单独保存，因此保存 `Roles` 永远不会让某个组授予的角色变成永久角色。`EffectiveRoles()` 是两者之和，本节中凡提到角色之处，生效的都是它。
+
 它们会与用户直接分配的角色以及通过 SCIM 组成员资格授予的角色一起并入 `roles` 声明，并受同一个 `roles` 作用域限制。资源服务器无需知道某个角色是在租户范围还是按组织授予的，但它**必须**在读取 `roles` 的同时读取 `org_id`，因为同一个角色名称现在的含义是“在这个组织中”。
 
 有四条规则对其加以约束：
@@ -374,7 +381,7 @@ membership.Roles = ["Auditor", "Site Manager"];
 - **只有被显式选中的组织才贡献角色**：即由 `organization` 参数或只含一个条目的客户端限制指定的组织。从 `AuthUser.OrganizationId` 继承而来的组织不贡献任何角色，这与成员资格检查的不对称性相同。
 - **只有 `active` 成员资格才贡献角色。**已邀请但未接受的成员或被暂停的成员不授予任何角色，正如他们不授权任何东西一样。
 - **角色永远不会跨越组织。**角色从以所选组织为键的成员资格行中读取，因此在一个组织中持有的角色不可能出现在为另一个组织签发的令牌中。
-- **保留前缀会被剥离。**以 `tenant:` 或 `platform:` 开头的角色会在合并时被丢弃，并以 Warning 级别记录日志。成员资格行是客户范围的数据，因此一个能够授予 `tenant:admin` 的成员资格，会把“可以管理我自己的组织”变成“可以管理整个租户”。直接分配的角色和 SCIM 组→角色映射不受影响：它们由运维人员通过经过身份验证的管理界面写入，而这正是成员资格行所不具备的权限。
+- **保留前缀会被剥离。**以 `tenant:` 或 `platform:` 开头的角色会在合并时被丢弃，并以 Warning 级别记录日志。成员资格行是客户范围的数据，因此一个能够授予 `tenant:admin` 的成员资格，会把“可以管理我自己的组织”变成“可以管理整个租户”。直接分配的角色和租户级的 SCIM 组→角色映射（它从不读取组织的组）不受影响：它们由运维人员通过经过身份验证的管理界面写入，而这正是成员资格行所不具备的权限。
 
 每次刷新轮换时都会从成员资格行重新读取角色，因此对角色的修改会在下一次刷新时到达活跃会话。
 

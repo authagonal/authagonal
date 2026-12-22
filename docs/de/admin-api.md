@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-Liefert `{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }`: jede Organisation, in der der Benutzer eine Mitgliedschaft hat, unabhängig vom Status. Eine Mitgliedschaft, deren Organisation nicht mehr existiert, wird übersprungen.
+Liefert `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: jede Organisation, in der der Benutzer eine Mitgliedschaft hat, unabhängig vom Status. `groupRoles`, die Rollen, die die [SCIM-Gruppen](scim#groups) des Benutzers geben, wird weggelassen, wenn es leer ist. Eine Mitgliedschaft, deren Organisation nicht mehr existiert, wird übersprungen.
 
 ### Benutzer einladen {#invite-user}
 
@@ -477,12 +477,14 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
 - `name` und `callbackUrl` sind erforderlich; `callbackUrl` muss eine absolute `http(s)`-URL sein.
 - `tryTimeoutSeconds` wird auf den Bereich 5–300 begrenzt.
+- `receiveGroups` sendet der App [Gruppen-Callbacks](provisioning#group-callbacks). Standard `false`; eine Aktualisierung, die es weglässt, lässt es unverändert. Jede aufgelistete App zeigt den Wert.
 - **Der API-Schlüssel wird nie zurückgegeben.** Antworten enthalten statt des Schlüssels `hasApiKey` (einen booleschen Wert). Beim Aktualisieren lässt ein weggelassenes `apiKey` ihn unverändert, eine leere Zeichenkette löscht ihn, und ein Wert ersetzt ihn.
 - Das Anlegen unterliegt einem konfigurierbaren Kontingent pro Deployment (`IProvisioningAppQuota`); bei Überschreitung wird `400 provisioning_app_limit` geliefert. Die Antwort der Auflistung enthält das aktuelle `limit`.
 
@@ -595,7 +597,7 @@ Organisationen, ihre Mitglieder und ihre E-Mail-Domains (was sie bedeuten, steht
 
 Listen sind mit `?cursor={cursor}&limit={limit}` paginiert: `limit` wird auf 1..200 begrenzt (Standard 50), und die Antwort ist `{ "items": [...], "nextCursor": "..." }`, auf der letzten Seite mit `nextCursor` gleich null. Geben Sie `nextCursor` unverändert zurück; ein Cursor, den die Liste nicht ausgegeben hat, ergibt `400 invalid_cursor`.
 
-Eine Organisation ist `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` ist die [Anmelderegel](#sign-in-rules) der Organisation, `null`, wenn es keine gibt; sie ändert sich nur über diese Routen, nie über eine Aktualisierung.
+Eine Organisation ist `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` ist die [Anmelderegel](#sign-in-rules) der Organisation, `null`, wenn es keine gibt; sie ändert sich nur über diese Routen, nie über eine Aktualisierung. `scim`, die [SCIM-Einstellungen](#scim-settings) der Organisation, wird weggelassen, wenn es keine gibt, und ändert sich ebenfalls nur über eigene Routen.
 
 ### Organisationen auflisten {#list-organizations}
 
@@ -657,7 +659,7 @@ Jedes Feld ist optional und ändert nur sich selbst: `name`, `brandingJson`, `en
 DELETE /api/v1/organizations/{id}
 ```
 
-Löscht zuerst alle Mitgliedschaften, dann die Organisation. `204`; `404 organization_not_found`.
+Löscht zuerst alle Mitgliedschaften, dann die Organisation. Das Löschen einer Organisation löscht auch ihre SCIM-Gruppen `organization:{orgId}` und widerruft ihre organisationsbezogenen SCIM-Tokens. `204`; `404 organization_not_found`.
 
 ### Mitglieder auflisten {#list-members}
 
@@ -665,7 +667,7 @@ Löscht zuerst alle Mitgliedschaften, dann die Organisation. `204`; `404 organiz
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Eine Seite, nach Benutzer-ID sortiert, mit `{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }`; `email` und `name` stammen aus dem Benutzerdatensatz und sind null, wenn er nicht mehr existiert. `404 organization_not_found`, `400 invalid_cursor`.
+Eine Seite, nach Benutzer-ID sortiert, mit `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` und `name` stammen aus dem Benutzerdatensatz und sind null, wenn er nicht mehr existiert. `roles` sind die Rollen, die diese API setzt. `groupRoles` sind die, die die [SCIM-Gruppen](scim#groups) des Mitglieds geben; wird weggelassen, wenn leer. `scim` ist `{ "userName", "externalId", "createdAccount" }`, so wie das [Verzeichnis](scim#members) der Organisation das Mitglied nennt; wird weggelassen, wenn SCIM die Mitgliedschaft nie berührt hat. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Mitglied hinzufügen {#add-member}
 
@@ -703,7 +705,7 @@ Beide Felder sind optional. Liefert `200` mit der Mitgliedschaft. `404 membershi
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204`; `404 membership_not_found`.
+`204`; `404 membership_not_found`. Der Benutzer wird außerdem aus den SCIM-Gruppen der Organisation entfernt; es wird kein [Gruppen-Callback](provisioning#group-callbacks) gesendet.
 
 ### Domain hinzufügen {#add-domain}
 
@@ -793,6 +795,38 @@ Welche Methoden die Mitglieder einer Organisation verwenden dürfen und aus welc
 | 400 | `invalid_pin` | ein Pin nennt eine Verbindung, die nicht in `methods` steht oder keine OIDC-Verbindung ist |
 | 400 | `invalid_tenant_id` | eine Mandanten-ID ist leer, oder eine Verbindung in `tenantPins` führt keine auf |
 
+### SCIM-Einstellungen {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+Was das [SCIM-Verzeichnis](scim#organization-scoped-scim) einer Organisation braucht: ihre Mandanten bei [externen Issuern](scim#external-issuers) und ihre Rollennamen. Der Body von `PUT` und die Antwort auf `GET` und `PUT`:
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+Jedes Feld ist optional, und eines, das nicht gesetzt ist, wird in der Antwort weggelassen. `issuer` ist der `Name` eines konfigurierten Issuers. `DELETE` antwortet mit `204` und ist idempotent. Eine Änderung gilt ab der nächsten SCIM-Anfrage auf jeder Instanz, und `PUT` und `DELETE` berechnen die Gruppenrollen der Mitglieder neu. Die Schreibvorgänge werden als `organization.scim_settings_set` und `organization.scim_settings_cleared` im Audit-Log protokolliert.
+
+| Status | `error` | Wann |
+|---|---|---|
+| 404 | `organization_not_found` | keine solche Organisation |
+| 404 | `scim_settings_not_found` | `GET`, und die Organisation hat keine Einstellungen |
+| 400 | `invalid_scim_settings` | `PUT` hat keinen Body, oder einen leeren Namen in `roleMap` oder `groupRoles` |
+| 400 | `unknown_issuer` | `issuer` ist kein konfigurierter Issuer |
+| 400 | `invalid_tenant_id` | eine `tenantId` ist leer |
+| 400 | `invalid_role` | eine Rolle ist leer |
+| 400 | `role_reserved` | eine Rolle beginnt mit `tenant:` oder `platform:` |
+| 409 | `scim_tenant_taken` | eine andere Organisation hält den Mandanten dieses Issuers (ohne Beachtung der Groß- und Kleinschreibung verglichen) |
+
 ### Organisationen per Backfill anlegen {#backfill-organizations}
 
 ```
@@ -823,13 +857,15 @@ Content-Type: application/json
 
 `organizationId` ist optional und kennzeichnet jeden Benutzer, den das Token anlegt (siehe [Organisationen](organizations#membership-from-a-scim-token)). Sie muss eine vorhandene Organisation bezeichnen: Andernfalls ergibt sich `400 unknown_organization`, und ein fehlerhaft geformter Wert ergibt `400 invalid_request`.
 
+`"organizationScoped": true` beschränkt das Token auf diese Organisation: siehe [Organisationsbezogenes SCIM](scim#organization-scoped-scim). Ohne `organizationId` ergibt es `400 invalid_request`.
+
 ### Tokens auflisten {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-Liefert die Metadaten der Tokens (ID, Erstellungsdatum) ohne den Rohwert des Tokens.
+Liefert die Metadaten der Tokens (ID, Erstellungsdatum) ohne den Rohwert des Tokens. Jedes Token zeigt `organizationScoped`, `true` oder `false`.
 
 ### Token widerrufen {#revoke-token}
 

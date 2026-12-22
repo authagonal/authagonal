@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-返回 `{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }`:用户拥有成员关系的每个组织,无论其状态如何。组织已不存在的成员关系会被省略。
+返回 `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`:用户拥有成员关系的每个组织,无论其状态如何。`groupRoles` 是用户的 [SCIM 组](scim#groups)授予的角色,为空时省略。组织已不存在的成员关系会被省略。
 
 ### 邀请用户 {#invite-user}
 
@@ -477,12 +477,14 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
 - `name` 和 `callbackUrl` 是必需的；`callbackUrl` 必须是绝对的 `http(s)` URL。
 - `tryTimeoutSeconds` 会被限制在 5–300 的范围内。
+- `receiveGroups` 使应用收到[组回调](provisioning#group-callbacks)。默认 `false`；省略它的更新会保持不变。列出的每个应用都会显示它。
 - **永远不返回 API 密钥。**响应中公开的是 `hasApiKey`（布尔值），而不是密钥本身。更新时，省略 `apiKey` 会保持不变，空字符串会清除它，提供一个值则会替换它。
 - 创建受一个可按部署配置的配额（`IProvisioningAppQuota`）约束；超出时返回 `400 provisioning_app_limit`。列表响应中包含当前的 `limit`。
 
@@ -595,7 +597,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 列表使用 `?cursor={cursor}&limit={limit}` 分页:`limit` 限制在 1..200(默认 50),响应为 `{ "items": [...], "nextCursor": "..." }`,最后一页的 `nextCursor` 为 null。请原样传回 `nextCursor`;列表未发出过的游标返回 `400 invalid_cursor`。
 
-组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。
+组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。`scim`,即组织的 [SCIM 设置](#scim-settings),在没有设置时省略,也只通过它自己的路由改变。
 
 ### 列出组织 {#list-organizations}
 
@@ -657,7 +659,7 @@ Content-Type: application/json
 DELETE /api/v1/organizations/{id}
 ```
 
-先删除所有成员关系,再删除组织。`204`;`404 organization_not_found`。
+先删除所有成员关系,再删除组织。删除组织还会删除它的 `organization:{orgId}` SCIM 组,并撤销它的组织范围 SCIM 令牌。`204`;`404 organization_not_found`。
 
 ### 列出成员 {#list-members}
 
@@ -665,7 +667,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`404 organization_not_found`、`400 invalid_cursor`。
+按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`roles` 是本 API 设置的角色。`groupRoles` 是成员的 [SCIM 组](scim#groups)授予的角色,为空时省略。`scim` 为 `{ "userName", "externalId", "createdAccount" }`,即组织的[目录](scim#members)对该成员的称呼,当 SCIM 从未触及该成员关系时省略。`404 organization_not_found`、`400 invalid_cursor`。
 
 ### 添加成员 {#add-member}
 
@@ -703,7 +705,7 @@ Content-Type: application/json
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204`;`404 membership_not_found`。
+`204`;`404 membership_not_found`。该用户也会从组织的 SCIM 组中移除;不会发送[组回调](provisioning#group-callbacks)。
 
 ### 添加域名 {#add-domain}
 
@@ -793,6 +795,38 @@ DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
 | 400 | `invalid_pin` | 某个固定值指向不在 `methods` 中的连接,或不是 OIDC 的连接 |
 | 400 | `invalid_tenant_id` | 某个租户 id 为空,或 `tenantPins` 中的某个连接没有列出任何一个 |
 
+### SCIM 设置 {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+组织的 [SCIM 目录](scim#organization-scoped-scim)所需的内容：它在[外部颁发者](scim#external-issuers)处的租户及其角色名称。`PUT` 的正文，以及 `GET` 和 `PUT` 的响应：
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+每个成员都是可选的，未设置的成员不会出现在响应中。`issuer` 是某个已配置颁发者的 `Name`。`DELETE` 以 `204` 作答并且是幂等的。更改在每个实例上从下一个 SCIM 请求起生效，`PUT` 和 `DELETE` 会重新计算成员的组角色。写入分别审计为 `organization.scim_settings_set` 和 `organization.scim_settings_cleared`。
+
+| 状态 | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | 没有这样的组织 |
+| 404 | `scim_settings_not_found` | `GET`，且该组织没有设置 |
+| 400 | `invalid_scim_settings` | `PUT` 没有正文，或 `roleMap` 或 `groupRoles` 中有空名称 |
+| 400 | `unknown_issuer` | `issuer` 不是已配置的颁发者 |
+| 400 | `invalid_tenant_id` | 某个 `tenantId` 为空 |
+| 400 | `invalid_role` | 某个角色为空 |
+| 400 | `role_reserved` | 某个角色以 `tenant:` 或 `platform:` 开头 |
+| 409 | `scim_tenant_taken` | 另一个组织持有该颁发者的这个租户（比较时忽略大小写） |
+
 ### 回填组织 {#backfill-organizations}
 
 ```
@@ -823,13 +857,15 @@ Content-Type: application/json
 
 `organizationId` 是可选的,会给令牌创建的每个用户打上标签(参见[组织](organizations#membership-from-a-scim-token))。它必须指向一个已存在的组织:否则结果为 `400 unknown_organization`,格式错误的值返回 `400 invalid_request`。
 
+`"organizationScoped": true` 把令牌限定在该组织内：参见[组织范围的 SCIM](scim#organization-scoped-scim)。没有 `organizationId` 时返回 `400 invalid_request`。
+
 ### 列出令牌 {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-返回令牌元数据（ID、创建日期），不包含原始令牌值。
+返回令牌元数据（ID、创建日期），不包含原始令牌值。每个令牌都会显示 `organizationScoped`，值为 `true` 或 `false`。
 
 ### 撤销令牌 {#revoke-token}
 

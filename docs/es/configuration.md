@@ -69,7 +69,7 @@ El almacenamiento se puede configurar de dos maneras: indique **o bien** `Storag
 | `Auth:AllowedInternalTargets` | *(vacío)* | Destinos internos de los que Authagonal puede obtener datos en las vías en las que **usted** proporcionó la URL: metadatos SAML del IdP de origen, descubrimiento OIDC del IdP de origen, callbacks de aprovisionamiento. Vacío significa que se rechaza toda dirección interna. Consulte [Solicitudes salientes](#outbound-fetches-ssrf-guard). |
 | `Auth:AllowOutboundProxy` | `false` | Envía esas mismas solicitudes configuradas por el operador a través del proxy HTTP del entorno, aceptando que la comprobación de direcciones no puede ver a través de él. Nunca se aplica a un `jwks_uri` registrado por un cliente ni a un URI de cierre de sesión por back-channel. Consulte [Solicitudes salientes](#outbound-fetches-ssrf-guard). |
 | `Auth:AtRestBackfillEnabled` | `false` | Ejecuta una vez al iniciarse, en el líder del clúster, el relleno retroactivo del cifrado en reposo. Reescribe cada fila de usuario existente y sus filas de índice derivadas del perfil al esquema actual de cifrado en reposo, que es la vía de migración para habilitar `IFieldCipher` / `IIndexTokenizer` en un despliegue que ya tiene datos (consulte [Extensibilidad](extensibility#pii-field-encryption-ifieldcipher)). Registrar solo un cifrador cifra únicamente las filas escritas después. Supone un volumen real de escrituras, es idempotente y se ejecuta una vez por proceso, así que desactívelo cuando el registro indique una ejecución completa. |
-| `Auth:MaxScimGroupsPerClient` | `5000` | Número máximo de grupos SCIM que puede poseer un cliente de aprovisionamiento; por encima de él, la creación se rechaza. El almacenamiento de grupos no está indexado, por lo que una tabla sin límite haría que cada emisión de tokens pagara por ella. |
+| `Auth:MaxScimGroupsPerClient` | `5000` | Número máximo de grupos SCIM que puede poseer un cliente de aprovisionamiento, o una organización con [SCIM con alcance de organización](scim#organization-scoped-scim); por encima de él, la creación se rechaza. El almacenamiento de grupos no está indexado, por lo que una tabla sin límite haría que cada emisión de tokens pagara por ella. |
 | `Auth:MaxScimGroupMembers` | `10000` | Número máximo de miembros que puede tener un grupo SCIM; por encima de él, se rechazan la creación, la sustitución y la modificación parcial. |
 
 ## Data Protection {#data-protection}
@@ -98,7 +98,7 @@ El inicio lo impone a partir de las opciones *resueltas* del conjunto de claves,
 | Ajuste | Predeterminado | Descripción |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | Cuánto tiempo se almacenan en caché los orígenes CORS permitidos |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | Duración de la caché del documento de descubrimiento OIDC |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | Duración de la caché del documento de descubrimiento OIDC, y la de las claves de firma de los [emisores externos de SCIM](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Duración de la caché de los metadatos del IdP SAML |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Duración del parámetro de estado de la autorización OIDC |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Duración del ID de AuthnRequest de SAML (prevención de la reutilización) |
@@ -351,7 +351,20 @@ Defina las aplicaciones descendentes en las que se debe aprovisionar a los usuar
 }
 ```
 
+`ReceiveGroups` (`false` por defecto) además envía a una aplicación [callbacks de grupos](provisioning#group-callbacks).
+
 Consulte [Aprovisionamiento](provisioning) para la especificación completa del protocolo TCC.
+
+## SCIM {#scim}
+
+Ajustes de los endpoints de [SCIM](scim). De forma predeterminada, todos están desactivados o vacíos.
+
+| Ajuste | Predeterminado | Descripción |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(vacío)* | Proveedores de identidad cuyos propios tokens de acceso se aceptan, como una lista de entradas con `Name`, `MetadataAddress`, `Issuer`, `Audiences`, `TenantClaim`, `RequiredClaims` y `AllowDelegatedTokens`. Consulte [Emisores externos](scim#external-issuers). |
+| `Scim:DeactivateAccounts` | `false` | SCIM con alcance de organización también cierra y abre las cuentas que gestiona una organización. Consulte [Cuentas y `active`](scim#accounts-and-active). |
+| `Scim:RoleMap` | *(vacío)* | Los nombres de rol del directorio, cada uno con los roles de organización que da. El `roleMap` propio de una organización lo sustituye. Consulte [Roles](scim#roles). |
+| `Scim:DefaultRole` | `Member` | El rol de un miembro para el que el directorio no indica ningún otro. |
 
 ## Política de MFA {#mfa-policy}
 
@@ -710,7 +723,7 @@ Los límites de frecuencia integrados protegen los endpoints propensos al abuso:
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 hora (`Auth:PasswordResetWindowMinutes`) | Correo electrónico de destino |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 hora (`Auth:PasswordResetWindowMinutes`) | IP del cliente |
 | `POST /connect/register` (cuando está habilitado) | 10 | 1 hora | IP del cliente |
-| Endpoints SCIM | 200 | 1 minuto | Cliente SCIM |
+| Endpoints SCIM | 200 | 1 minuto | Cliente SCIM, u organización en el caso de una credencial con alcance de organización |
 
 Por defecto, los límites se imponen **en proceso, por nodo** (detrás del punto de extensión `IRateLimiter`), de modo que con N instancias el límite efectivo es N veces el valor configurado. Trátelos como una red de seguridad e imponga el límite global de referencia en el perímetro (WAF / ingress / CDN). Consulte [Escalado](scaling#rate-limiting).
 

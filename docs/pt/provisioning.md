@@ -21,7 +21,7 @@ O aprovisionamento é executado automaticamente sempre que um utilizador é cria
 | SCIM (`POST /scim/v2/Users`) | Aprovisionamento pelo fornecedor de identidade |
 | `GET /connect/authorize` | Primeira autorização através de um cliente com `ProvisioningApps` |
 
-As combinações aplicação/utilizador já aprovisionadas são ignoradas (o registo é feito na tabela `UserProvisions`).
+As combinações aplicação/utilizador já aprovisionadas são ignoradas (o registo é feito na tabela `UserProvisions`). Uma [admissão na organização](#organization-admission) por SCIM volta a consultar todas as aplicações.
 
 As vias de criação de utilizadores aprovisionam em **todas as aplicações configuradas**. O endpoint de autorização aprovisiona apenas nas aplicações da lista `ProvisioningApps` do cliente.
 
@@ -31,7 +31,8 @@ As vias de criação de utilizadores aprovisionam em **todas as aplicações con
 |---|---|
 | Criação pelo administrador (`POST /api/v1/profile/`), registo self-service | `422 Unprocessable Entity` com o motivo da rejeição |
 | SAML ACS, callback OIDC | `400 Bad Request`, `{ "error": "provisioning_rejected", "message": "..." }` |
-| Criação por SCIM | SCIM `400`, `scimType: invalidValue`, com uma mensagem fixa (o texto da aplicação a jusante não é repetido para o fornecedor de identidade) |
+| Criação por SCIM, com âmbito de cliente | SCIM `400`, `scimType: invalidValue`, com uma mensagem fixa (o texto da aplicação a jusante não é repetido para o fornecedor de identidade) |
+| SCIM, com âmbito de organização | Consulte [Admissão na organização](#organization-admission) |
 | Confirmação da reivindicação de uma conta sem palavra-passe | `400 provisioning_rejected` em JSON, ou um redirecionamento para `/login?error=provisioning_rejected&error_description=...` no caso de um clique no browser (consulte [Promover um utilizador](user-upgrade)) |
 | `GET /connect/authorize` | Redirecionamento de volta para o cliente com `error=access_denied` |
 
@@ -54,6 +55,8 @@ Em `appsettings.json`:
   }
 }
 ```
+
+`ReceiveGroups` é opcional (predefinição `false`): a aplicação recebe também os [callbacks de grupos](#group-callbacks).
 
 `TryTimeoutSeconds` é opcional (predefinição 60). Aumente-o quando a aplicação a jusante faz trabalho real durante o Try. Confirm, Cancel e Deprovision usam sempre um tempo limite curto e fixo (10 segundos) que não é ajustável; devem ser sempre operações leves.
 
@@ -100,14 +103,15 @@ Os campos nulos (incluindo `customAttributes` quando o utilizador não tem nenhu
 |---|---|---|
 | `200` | `{ "approved": true }` | O utilizador pode ser aprovisionado. A aplicação cria um registo **pendente**. |
 | `200` | `{ "approved": false, "reason": "..." }` | O utilizador é rejeitado. Não é criado nenhum registo. |
-| `2xx` | Corpo vazio ou impossível de interpretar | Tratado como aprovado. |
+| `2xx` | Corpo vazio | Tratado como aprovado. |
+| `2xx` | Corpo impossível de interpretar | Tratado como aprovado, exceto numa [admissão na organização](#organization-admission). |
 | Não 2xx | Qualquer | Tratado como falha. |
 
-Devolva um valor `approved` explícito. Uma resposta cujo corpo não possa ser lido como JSON é aprovada, pelo que um endpoint mal configurado que responda `200` com uma página HTML aprova todos os utilizadores.
+Devolva um valor `approved` explícito. Uma resposta cujo corpo não possa ser lido como JSON é aprovada, pelo que um endpoint mal configurado que responda `200` com uma página HTML aprova todos os utilizadores. Uma [admissão na organização](#organization-admission) é a exceção: aí é uma falha.
 
 O `transactionId` identifica esta tentativa de aprovisionamento. A sua aplicação deve guardá-lo juntamente com o registo pendente.
 
-Uma resposta de aprovação pode também devolver `organizationId`, `customAttributes` e `emailVerified`. O Authagonal funde-os no utilizador: `organizationId` só é aplicado se o utilizador ainda não tiver um (as aplicações seguintes na mesma transação veem a atribuição anterior), as entradas de `customAttributes` são fundidas chave a chave e `emailVerified: true` marca o email do utilizador como confirmado (use-o quando a aplicação a jusante já tiver verificado o endereço; o registo self-service dispensa então o email de verificação). Tanto `organizationId` como os atributos transitam para os tokens (claim `org_id`; atributos personalizados através da configuração `UserClaims` do âmbito). Os valores fundidos são guardados no utilizador depois de todas as aplicações terem confirmado.
+Uma resposta de aprovação pode também devolver `organizationId`, `customAttributes` e `emailVerified`. O Authagonal funde-os no utilizador: `organizationId` só é aplicado se o utilizador ainda não tiver um (as aplicações seguintes na mesma transação veem a atribuição anterior), as entradas de `customAttributes` são fundidas chave a chave e `emailVerified: true` marca o email do utilizador como confirmado (use-o quando a aplicação a jusante já tiver verificado o endereço; o registo self-service dispensa então o email de verificação). Tanto `organizationId` como os atributos transitam para os tokens (claim `org_id`; atributos personalizados através da configuração `UserClaims` do âmbito). Os valores fundidos são guardados no utilizador depois de todas as aplicações terem confirmado. Numa [admissão na organização](#organization-admission), `organizationId` é ignorado.
 
 ### Fase 2: Confirm {#phase-2-confirm}
 
@@ -130,7 +134,7 @@ Chamada quando a transação falha, para limpar o que ela deixou:
 - Se o Try de **alguma** aplicação for rejeitado, falhar ou esgotar o tempo limite, **é enviado Cancel a todas as aplicações já testadas com Try**: as aplicações cujo Try teve êxito e também a aplicação cujo Try falhou, porque pode ter feito trabalho antes de a rejeição ou a falha chegar ao Authagonal (um Try que esgotou o tempo limite, em particular, pode ter terminado do lado da aplicação).
 - Se a confirmação de uma aplicação falhar, é enviado Cancel à aplicação que falhou e a todas as que ainda não foram confirmadas (ver [Em caso de falha parcial da confirmação](#on-partial-confirm-failure)).
 
-Como a aplicação que falhou também é cancelada, um Cancel pode chegar a uma aplicação que não tem nenhum registo para o `transactionId`; responda-lhe na mesma com `2xx`.
+Como a aplicação que falhou também é cancelada, um Cancel pode chegar a uma aplicação que não tem nenhum registo para o `transactionId`; responda-lhe na mesma com `2xx`. Uma aplicação que já detinha o utilizador pode receber um Cancel depois do seu Confirm (consulte [Aplicações que o utilizador já tinha](#apps-the-user-already-had)).
 
 **Pedido:** `POST {CallbackUrl}/cancel`
 
@@ -222,7 +226,7 @@ Um anfitrião sem nenhuma aplicação de aprovisionamento configurada não tem n
 
 ### Aplicações que o utilizador já tinha {#apps-the-user-already-had}
 
-Um reaprovisionamento forçado (`ReprovisionAsync`) volta a executar todas as aplicações, mesmo onde o utilizador já tem um registo de aprovisionamento. A compensação nunca envia `DELETE` a uma aplicação assim, apenas `/cancel`: um reaprovisionamento falhado não pode retirar uma conta de aplicação que o utilizador tem hoje.
+Um reaprovisionamento forçado (`ReprovisionAsync`) volta a executar todas as aplicações, mesmo onde o utilizador já tem um registo de aprovisionamento. A compensação nunca envia `DELETE` a uma aplicação assim, apenas `/cancel`: um reaprovisionamento falhado não pode retirar uma conta de aplicação que o utilizador tem hoje. Por isso, `/cancel` tem também de anular o `/confirm` dessa transação.
 
 ### Reversão de um utilizador criado {#rollback-of-a-created-user}
 
@@ -234,11 +238,76 @@ As cinco vias que criam um utilizador e depois o aprovisionam revertem através 
 | Criação por um administrador (`POST /api/v1/profile/`) | `422`, `provisioning_rejected` |
 | SAML ACS | `400`, `provisioning_rejected` |
 | Callback OIDC | `400`, `provisioning_rejected` |
-| Criação por SCIM (`POST /scim/v2/Users`) | SCIM `400`, `scimType: invalidValue` |
+| Criação por SCIM (`POST /scim/v2/Users`), com âmbito de cliente | SCIM `400`, `scimType: invalidValue` |
 
 A reversão remove tudo o que a criação fez para esse utilizador, por esta ordem: os registos de aprovisionamento do utilizador, a entrada do índice de id externo do SCIM que a criação definiu (só uma criação por SCIM define uma) e o utilizador. Um pedido enviado de novo depois não encontra nada do primeiro e tem êxito. Cada remoção é executada por si, nunca com o token de cancelamento do pedido, pelo que um cliente que desliga não pode deixar o utilizador meio removido. Uma remoção que falha não impede as outras; depois de todas terem sido tentadas, as falhas são lançadas em conjunto, pelo que um chamador nunca comunica uma reversão que não aconteceu (a resposta da tabela não é então enviada). As eliminações em dívida não fazem parte da reversão: descrevem eliminações ainda por fazer em aplicações a jusante e sobrevivem ao utilizador.
 
 Cada via mantém a sua própria resposta, como na tabela; só a remoção é partilhada.
+
+## Admissão na organização {#organization-admission}
+
+Quando o [diretório](scim#organization-scoped-scim) de uma organização torna alguém um membro `active`, ou abre a sua conta fechada, todas as aplicações de aprovisionamento são consultadas primeiro. As alterações de nome, funções ou grupos, a desativação e `DELETE` não consultam.
+
+É uma transação como qualquer outra, com estas diferenças:
+
+- Todas as aplicações configuradas são consultadas, também as que já detêm a pessoa.
+- `organizationId` em `/try` é a organização a que a pessoa está a aderir, seja qual for a da própria conta.
+- **Aprove um `/try` para alguém que já conta nessa organização, sem ocupar um segundo lugar.**
+- **`/cancel` tem de anular o `/confirm` dessa transação, além do seu `/try`.** A uma aplicação que já detinha a pessoa nunca é enviado `DELETE` (consulte [Aplicações que o utilizador já tinha](#apps-the-user-already-had)).
+- Uma resposta `2xx` com um corpo que não pode ser lido é uma falha, não uma aprovação. Um corpo vazio aprova.
+- `organizationId` na resposta é ignorado. `customAttributes` e `emailVerified` são fundidos, e retirados de novo se a admissão falhar.
+- A associação é gravada depois de todas as aplicações terem confirmado. Se essa gravação falhar, as aplicações são compensadas como numa confirmação falhada.
+
+| Resultado | Resposta SCIM |
+|---|---|
+| Uma aplicação responde `"approved": false` | `400 invalidValue`, com o `reason` da aplicação |
+| Qualquer outra falha | `503`; o pedido pode ser enviado de novo |
+
+Em ambos os casos ninguém é admitido, e uma conta criada para o pedido é removida.
+
+**O seu próprio orquestrador.** `IProvisioningOrchestrator.ProvisionOrganizationMemberAsync(user, organizationId, commit, ct)` tem uma implementação predefinida que executa `ReprovisionAsync` e depois `commit`. Uma implementação existente continua a compilar, mas as suas aplicações não são informadas da organização e mantêm o seu lugar quando `commit` falha. Substitua-a se alguma aplicação conta lugares. Execute `commit` apenas depois de todas as aplicações terem concordado. Para um `400` com o motivo da aplicação, lance uma `ProvisioningException` com `Refused = true`; qualquer outra falha é um `503`.
+
+## Callbacks de grupos {#group-callbacks}
+
+Uma aplicação com `ReceiveGroups` é consultada sobre cada alteração que um diretório faz aos [grupos SCIM](scim#groups) de uma organização, e pode recusá-la. Os grupos de tokens com âmbito de cliente não são enviados. As chamadas são `POST {CallbackUrl}/groups/try`, depois `/groups/confirm` ou `/groups/cancel`, com `Authorization: Bearer {ApiKey}`.
+
+Uma ferramenta de design que dá a cada membro de `Design team` um lugar num conjunto de licenças recebe isto em `/groups/try`:
+
+```json
+{
+  "transactionId": "a1b2c3d4...",
+  "organizationId": "org_acme",
+  "change": "upsert",
+  "group": { "id": "group-id", "externalId": "directory-group-id", "displayName": "Design team" },
+  "addMembers": ["user-id-1", "user-id-2"],
+  "removeMembers": []
+}
+```
+
+`change` é `upsert` ou `delete`. `externalId` é omitido quando o grupo não tem nenhum. Uma eliminação lista os membros do grupo em `removeMembers`. `/groups/confirm` tem o mesmo corpo, com os membros tal como foram gravados. `/groups/cancel` tem:
+
+```json
+{ "transactionId": "a1b2c3d4...", "organizationId": "org_acme" }
+```
+
+Respostas a `/groups/try`:
+
+| Estado | Corpo | Significado |
+|---|---|---|
+| `2xx` | Vazio, ou `{ "approved": true }` | Aceite. |
+| `2xx` | `{ "approved": false, "reason": "..." }` | A alteração é recusada. |
+| `2xx` | `{ "refusedMembers": [{ "userId": "user-id-2", "reason": "No place left" }] }` | Aceite, exceto para estas pessoas. |
+| `2xx` | Um corpo que não pode ser lido | Falha. |
+| Não 2xx | Qualquer | Falha. |
+
+- A ordem é: o `/groups/try` de todas as aplicações, depois o grupo é gravado, depois o `/groups/confirm` de todas as aplicações.
+- Uma recusa é `400 invalidValue` para o diretório, com o `reason`. Às aplicações que tinham concordado é enviado `/groups/cancel`.
+- `refusedMembers` só conta para pessoas em `addMembers` ou `removeMembers`. Em `PATCH`, o resto da alteração é feito e a resposta é depois `400`. Em `POST`, `PUT` e `DELETE`, toda a alteração é recusada.
+- Numa falha, o grupo fica como estava e a resposta é `503`; o diretório envia o pedido de novo. `/groups/cancel` tem de anular o `/groups/try` ou o `/groups/confirm` dessa transação.
+- Se o grupo mudar enquanto as aplicações são consultadas, são consultadas de novo com um novo `transactionId`. Após três rondas, a resposta é `503`.
+- `/groups/try` espera `TryTimeoutSeconds`; Confirm e Cancel esperam 10 segundos. Um Cancel falhado é enviado mais uma vez, pelo que deve ser a sua aplicação a expirar os registos não confirmados.
+
+Uma pessoa que sai da organização ou é suspensa não é enviada aqui. Os [eventos de organização](organizations#organization-events) `organization.member.removed` e `organization.member.suspended` são o único aviso.
 
 ## Resolução personalizada de aplicações {#custom-app-resolution}
 
@@ -264,9 +333,9 @@ As aplicações guardadas no armazenamento são geridas em `/api/v1/provisioning
 
 | Rota | Comportamento |
 |---|---|
-| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds" }], "limit": n }`. A chave de API nunca é devolvida, apenas `hasApiKey`. `limit` é a quota de aplicações, nula quando não existe. |
-| `POST /` | Criar. `name` e `callbackUrl` são obrigatórios; `apiKey` e `tryTimeoutSeconds` são opcionais. É gerado um `appId` de 12 caracteres. Acima da quota, `400 provisioning_app_limit`. |
-| `PUT /{appId}` | Substitui `name`, `callbackUrl` e `tryTimeoutSeconds` (`name` e `callbackUrl` voltam a ser obrigatórios). `apiKey` omitido ou nulo deixa a chave inalterada; uma string vazia apaga-a. `404 app_not_found` para uma aplicação desconhecida. |
+| `GET /` | `{ "apps": [{ "appId", "name", "callbackUrl", "hasApiKey", "tryTimeoutSeconds", "receiveGroups" }], "limit": n }`. A chave de API nunca é devolvida, apenas `hasApiKey`. `limit` é a quota de aplicações, nula quando não existe. |
+| `POST /` | Criar. `name` e `callbackUrl` são obrigatórios; `apiKey`, `tryTimeoutSeconds` e `receiveGroups` (predefinição `false`) são opcionais. É gerado um `appId` de 12 caracteres. Acima da quota, `400 provisioning_app_limit`. |
+| `PUT /{appId}` | Substitui `name`, `callbackUrl` e `tryTimeoutSeconds` (`name` e `callbackUrl` voltam a ser obrigatórios). `apiKey` omitido ou nulo deixa a chave inalterada; uma string vazia apaga-a. `receiveGroups` omitido deixa-o inalterado. `404 app_not_found` para uma aplicação desconhecida. |
 | `DELETE /{appId}` | `{ "removed": true }`. |
 | `POST /{appId}/test` | Envia à aplicação um Try com um utilizador de teste fixo (`test-user`, `test@example.com`), com um tempo limite de 10 segundos. Devolve `{ "success", "statusCode", "body" }` (o corpo é truncado a 1000 caracteres). As falhas de ligação devolvem `success: false, statusCode: 0` em vez de um estado de erro. |
 
@@ -274,7 +343,9 @@ As aplicações guardadas no armazenamento são geridas em `/api/v1/provisioning
 
 ## Desaprovisionamento {#deprovisioning}
 
-Quando um utilizador é eliminado através da API de administração (`DELETE /api/v1/profile/{userId}`) ou desaprovisionado através de SCIM (`DELETE /scim/v2/Users/{id}`, uma eliminação lógica que desativa o utilizador), o Authagonal chama `DELETE {CallbackUrl}/users/{userId}` em cada aplicação em que o utilizador foi aprovisionado, com um tempo limite de 10 segundos, e remove o registo de aprovisionamento. Isto é feito na medida do possível: as falhas são registadas mas não bloqueiam a eliminação. Uma aplicação que já não esteja configurada é ignorada com um aviso.
+Quando um utilizador é eliminado através da API de administração (`DELETE /api/v1/profile/{userId}`) ou desaprovisionado através de SCIM por um token com âmbito de cliente (`DELETE /scim/v2/Users/{id}`, uma eliminação lógica que desativa o utilizador), o Authagonal chama `DELETE {CallbackUrl}/users/{userId}` em cada aplicação em que o utilizador foi aprovisionado, com um tempo limite de 10 segundos, e remove o registo de aprovisionamento. Isto é feito na medida do possível: as falhas são registadas mas não bloqueiam a eliminação. Uma aplicação que já não esteja configurada é ignorada com um aviso.
+
+Um `DELETE` SCIM [com âmbito de organização](scim#organization-scoped-scim) não chama nenhuma aplicação: termina uma associação, e o evento de organização `organization.member.removed` assinala-o.
 
 `ReprovisionAsync` em `IProvisioningOrchestrator` volta a executar Try e Confirm para todas as aplicações, mesmo quando o utilizador já está aprovisionado. A biblioteca usa-o quando uma conta sem palavra-passe é reivindicada (consulte [Promover um utilizador](user-upgrade)); um simples novo início de sessão nunca o faz.
 
