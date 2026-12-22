@@ -419,7 +419,8 @@ Um inquilino de um emissor pertence a uma única organização. Uma alteração 
 - O email da conta é o email principal, ou então o email de trabalho, ou então `userName`.
 - Uma conta existente com esse email adere. É `409 uniqueness` se a conta não for membro, o seu email não estiver no domínio desta organização e não tiver sido criada para esta organização.
 - Um membro que já esteja ligado é `409`. O mesmo acontece com um `userName` ou `externalId` que outro membro desta organização tenha.
-- Uma conta nova fica com `organizationId` definido como a organização. O seu email só é confirmado se estiver no domínio da organização, ou se uma aplicação de aprovisionamento responder `emailVerified`.
+- Uma conta nova fica com `organizationId` definido como a organização, a não ser que o seu email esteja no domínio verificado de outra organização. O seu email só é confirmado se estiver no domínio da organização, ou se uma aplicação de aprovisionamento responder `emailVerified`.
+- Este diretório nunca altera o nome nem o email de uma conta no domínio de outra organização, e não pode mover uma conta para um endereço desses. Depois de uma pessoa assim ser eliminada, voltar a adicioná-la dá `409`.
 - `active` omitido significa `true` para quem está a ser adicionado. Aceita um booleano ou as cadeias `"True"` e `"False"`.
 
 ### Alterar pessoas {#changing-people}
@@ -432,7 +433,7 @@ Um inquilino de um emissor pertence a uma única organização. Uma alteração 
 - O email acompanha um novo `userName` apenas quando o `userName` anterior era o email.
 - Um `userName`, `externalId` ou email que outra pessoa tenha é `409`.
 
-Uma conta pode pertencer a várias organizações. Esta só pode escrever o **nome, o idioma e o email** quando o email da conta, e o novo, estão no seu domínio verificado, ou quando o SCIM criou a conta para ela e nenhuma outra organização tem a pessoa. Caso contrário, essas alterações são aceites e não aplicadas, e a resposta mostra o que a conta contém. `active`, `roles`, `userName` e `externalId` continuam a aplicar-se.
+Uma conta pode pertencer a várias organizações. Esta só pode escrever o **nome, o idioma e o email** quando o email da conta, e o novo, estão no seu domínio verificado, ou quando o SCIM criou a conta para ela, nenhum dos dois emails está no domínio verificado de outra organização e nenhuma outra organização tem a pessoa. Caso contrário, essas alterações são aceites e não aplicadas, e a resposta mostra o que a conta contém. `active`, `roles`, `userName` e `externalId` continuam a aplicar-se.
 
 A biblioteca não guarda atributos enterprise, moradas, números de telefone nem fotografia vindos do SCIM. Esses, e outros atributos que não guarda, são aceites e ignorados.
 

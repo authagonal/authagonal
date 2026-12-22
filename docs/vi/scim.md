@@ -419,7 +419,8 @@ Một tenant của một issuer thuộc về một tổ chức. Một thay đổ
 - Email của tài khoản là email chính (primary), nếu không có thì là email công việc, nếu không có nữa thì là `userName`.
 - Một tài khoản đã có với email đó sẽ gia nhập. Kết quả là `409 uniqueness` nếu tài khoản không phải thành viên, email của nó không thuộc tên miền của tổ chức này, và nó không được tạo cho tổ chức này.
 - Một thành viên đã được liên kết là `409`. Một `userName` hoặc `externalId` mà một thành viên khác của tổ chức này đang có cũng vậy.
-- Một tài khoản mới có `organizationId` được đặt là tổ chức đó. Email của nó chỉ được xác nhận nếu thuộc tên miền của tổ chức, hoặc một ứng dụng cấp phát trả lời `emailVerified`.
+- Một tài khoản mới có `organizationId` được đặt là tổ chức đó, trừ khi email của nó thuộc tên miền đã xác minh của một tổ chức khác. Email của nó chỉ được xác nhận nếu thuộc tên miền của tổ chức, hoặc một ứng dụng cấp phát trả lời `emailVerified`.
+- Thư mục này không bao giờ đổi tên hay email của một tài khoản trên tên miền của tổ chức khác, và không thể chuyển một tài khoản sang địa chỉ như vậy. Khi đã xoá một người như thế, thêm lại sẽ là `409`.
 - Bỏ trống `active` nghĩa là `true` với người đang được thêm. Nó chấp nhận một boolean hoặc các chuỗi `"True"` và `"False"`.
 
 ### Thay đổi thông tin người {#changing-people}
@@ -432,7 +433,7 @@ Một tenant của một issuer thuộc về một tổ chức. Một thay đổ
 - Email chỉ đi theo `userName` mới khi `userName` cũ chính là email.
 - Một `userName`, `externalId` hoặc email mà người khác đang có là `409`.
 
-Một tài khoản có thể thuộc nhiều tổ chức. Tổ chức này chỉ được ghi **tên, ngôn ngữ và email** khi email của tài khoản, và email mới, nằm trong tên miền đã xác minh của nó, hoặc khi SCIM đã tạo tài khoản cho nó và không tổ chức nào khác có người đó. Nếu không, các thay đổi ấy được chấp nhận nhưng không được áp dụng, và phản hồi cho thấy những gì tài khoản đang lưu. `active`, `roles`, `userName` và `externalId` vẫn được áp dụng.
+Một tài khoản có thể thuộc nhiều tổ chức. Tổ chức này chỉ được ghi **tên, ngôn ngữ và email** khi email của tài khoản, và email mới, nằm trong tên miền đã xác minh của nó, hoặc khi SCIM đã tạo tài khoản cho nó, không email nào trong hai thuộc tên miền đã xác minh của tổ chức khác và không tổ chức nào khác có người đó. Nếu không, các thay đổi ấy được chấp nhận nhưng không được áp dụng, và phản hồi cho thấy những gì tài khoản đang lưu. `active`, `roles`, `userName` và `externalId` vẫn được áp dụng.
 
 Thư viện không lưu thuộc tính enterprise, địa chỉ, số điện thoại hay ảnh từ SCIM. Chúng, cùng các thuộc tính khác mà thư viện không lưu, được chấp nhận và bỏ qua.
 

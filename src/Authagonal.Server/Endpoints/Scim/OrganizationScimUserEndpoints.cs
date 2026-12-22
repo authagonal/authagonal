@@ -139,12 +139,14 @@ internal static class OrganizationScimUserEndpoints
             await directory.RefuseTakenAsync(userName, request.ExternalId.Value, account?.Id, ct);
 
             var makes = account is null;
+            // An account on another organisation's address is not signed in as this one's by default.
+            var anothers = await writer.IsAnothersAddressAsync(organization, email, ct);
             var write = new OrganizationScimWrite
             {
                 Organization = organization,
                 Verb = OrganizationScimVerb.Create,
                 Request = request,
-                Account = account ?? NewAccount(organization, request, email, holdsEmail),
+                Account = account ?? NewAccount(anothers ? null : organization.Id, request, email, holdsEmail),
                 Membership = row,
                 Makes = makes,
             };
@@ -285,7 +287,7 @@ internal static class OrganizationScimUserEndpoints
     /// membership and the address, and a client's scope must not reach it.
     /// </summary>
     private static AuthUser NewAccount(
-        Organization organization, OrganizationScimUserRequest request, string email, bool holdsEmail) => new()
+        string? organizationId, OrganizationScimUserRequest request, string email, bool holdsEmail) => new()
     {
         Id = Guid.NewGuid().ToString("N"),
         Email = email,
@@ -295,7 +297,7 @@ internal static class OrganizationScimUserEndpoints
         FirstName = request.GivenName.Value ?? request.WholeGivenName,
         LastName = request.FamilyName.Value ?? request.WholeFamilyName,
         Locale = Locales.Normalize(request.Language.Value),
-        OrganizationId = organization.Id,
+        OrganizationId = organizationId,
         IsActive = true,
         LockoutEnabled = true,
         SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),

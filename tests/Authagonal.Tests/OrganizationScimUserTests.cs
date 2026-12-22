@@ -403,6 +403,78 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         Assert.False(account.EmailConfirmed);
     }
 
+    // Labs holds labs.acme.test; nobody holds elsewhere.test.
+    [Theory]
+    [InlineData("lin@labs.acme.test", null)]
+    [InlineData("lin@elsewhere.test", Acme)]
+    public async Task ANewAccount_IsNotTheOrganisations_WhereItsAddressIsAnothersDomain(string email, string? organizationId)
+    {
+        var directory = await DirectoryAsync();
+
+        var made = await OkAsync(directory.PostAsJsonAsync(Users, new
+        {
+            userName = "lin@acme.test",
+            emails = new[] { new { value = email, primary = true } },
+            roles = new[] { new { value = "OrgAdmin" } },
+        }), HttpStatusCode.Created);
+
+        var account = await AccountAsync(made.GetProperty("id").GetString()!);
+        Assert.Equal(email, account.Email);
+        Assert.False(account.EmailConfirmed);
+        Assert.Equal(organizationId, account.OrganizationId);
+        var row = (await RowAsync(account.Id))!;
+        Assert.True(row.Scim!.CreatedAccount);
+        Assert.Equal("lin@acme.test", row.Scim.UserName);
+        Assert.Equal(["Administrator"], row.Roles);
+    }
+
+    [Theory]
+    [InlineData("PATCH", "lin@labs.acme.test", false)]
+    [InlineData("PUT", "lin@labs.acme.test", false)]
+    [InlineData("PATCH", "lin@elsewhere.test", true)]
+    [InlineData("PUT", "lin@elsewhere.test", true)]
+    public async Task AnAccountTheDirectoryMade_IsNotMovedOntoAnothersAddress_AndTheRestApplies(
+        string verb, string email, bool written)
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme, madeFor: Acme,
+            link: new() { UserName = "ada@acme.test", CreatedAccount = true }, roles: ["Member"]);
+        var emails = new[] { new { value = email, primary = true } };
+        var roles = new[] { new { value = "OrgAdmin" } };
+        var name = new { givenName = "New", familyName = "Name" };
+
+        var response = verb == "PUT"
+            ? directory.PutAsJsonAsync($"{Users}/{person.Id}",
+                new { userName = "ada.new@acme.test", externalId = "ext-1", name, emails, roles, active = false })
+            : PatchAsync(directory, person.Id,
+                Replace("userName", "ada.new@acme.test"), Replace("externalId", "ext-1"), Replace("name", name),
+                Replace("emails", emails), Replace("roles", roles), Replace("active", false));
+        await OkAsync(response);
+
+        var account = await AccountAsync(person.Id);
+        Assert.Equal(written ? email : "ada@acme.test", account.Email);
+        Assert.Equal(written ? "New" : "Given", account.FirstName);
+        var row = (await RowAsync(person.Id))!;
+        Assert.Equal(MembershipStatus.Suspended, row.Status);
+        Assert.Equal(["Administrator"], row.Roles);
+        Assert.Equal("ada.new@acme.test", row.Scim!.UserName);
+        Assert.Equal("ext-1", row.Scim.ExternalId);
+    }
+
+    [Theory]
+    [InlineData("lin@labs.acme.test", false)]
+    [InlineData("lin@elsewhere.test", true)]
+    public async Task AnAccountTheDirectoryMade_IsNotRenamed_WhileAnotherHoldsItsAddress(string email, bool written)
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync(email, Acme,
+            link: new() { UserName = "lin@acme.test", CreatedAccount = true });
+
+        await OkAsync(PatchAsync(directory, person.Id, Replace("name.givenName", "New")));
+
+        Assert.Equal(written ? "New" : "Given", (await AccountAsync(person.Id)).FirstName);
+    }
+
     [Theory]
     [InlineData("ada@acme.test", null)]
     [InlineData("ada@elsewhere.test", Acme)]

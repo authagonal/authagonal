@@ -119,6 +119,12 @@ internal sealed class OrganizationScimWriter(
         await signInRules.DomainHolderAsync(email, ct) == organization.Id;
 
     /// <summary>
+    /// Whether <paramref name="email"/> is in a domain another organisation holds. An address nobody holds is not.
+    /// </summary>
+    internal async Task<bool> IsAnothersAddressAsync(Organization organization, string? email, CancellationToken ct) =>
+        await signInRules.DomainHolderAsync(email, ct) is { } holder && holder != organization.Id;
+
+    /// <summary>
     /// Whether the organisation manages the person's account, and so closes and opens it: the account's address
     /// is in its domain; or it is in nobody else's, and the account was made for this organisation.
     /// </summary>
@@ -130,8 +136,8 @@ internal sealed class OrganizationScimWriter(
 
     /// <summary>
     /// Whether the organisation may write the person's name, language and address: the address, and the new one
-    /// if there is one, are in its domain; or its directory made the account and no other organisation has the
-    /// person.
+    /// if there is one, are in its domain; or its directory made the account, neither address is in another
+    /// organisation's domain, and no other organisation has the person.
     /// </summary>
     private async Task<bool> MayWriteProfileAsync(
         OrganizationScimWrite write, AuthUser account, string? newEmail, CancellationToken ct)
@@ -141,6 +147,8 @@ internal sealed class OrganizationScimWriter(
             return true;
 
         return write.Membership?.Scim is { CreatedAccount: true }
+            && !await IsAnothersAddressAsync(write.Organization, account.Email, ct)
+            && !await IsAnothersAddressAsync(write.Organization, newEmail, ct)
             && (await memberships.ListByUserAsync(account.Id, ct)).All(m => m.OrganizationId == write.Organization.Id);
     }
 

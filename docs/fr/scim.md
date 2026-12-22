@@ -419,7 +419,8 @@ Un locataire d'un émetteur appartient à une seule organisation. Une modificati
 - L'adresse e-mail du compte est l'e-mail principal, sinon l'e-mail professionnel, sinon `userName`.
 - Un compte existant avec cette adresse rejoint l'organisation. La réponse est `409 uniqueness` si le compte n'est pas membre, que son adresse n'est pas dans le domaine de cette organisation et qu'il n'a pas été créé pour cette organisation.
 - Un membre déjà relié donne `409`. Il en va de même pour un `userName` ou un `externalId` qu'un autre membre de cette organisation possède.
-- Un nouveau compte a son `organizationId` défini sur l'organisation. Son adresse e-mail n'est confirmée que si elle est dans le domaine de l'organisation, ou si une application de provisionnement répond `emailVerified`.
+- Un nouveau compte a son `organizationId` défini sur l'organisation, sauf si son adresse e-mail est dans le domaine vérifié d'une autre organisation. Son adresse e-mail n'est confirmée que si elle est dans le domaine de l'organisation, ou si une application de provisionnement répond `emailVerified`.
+- Cet annuaire ne modifie jamais le nom ni l'adresse e-mail d'un compte situé sur le domaine d'une autre organisation, et ne peut pas déplacer un compte vers une telle adresse. Une fois une telle personne supprimée, l'ajouter de nouveau donne `409`.
 - `active` omis vaut `true` pour une personne que l'on ajoute. Il accepte un booléen ou les chaînes `"True"` et `"False"`.
 
 ### Modifier des personnes {#changing-people}
@@ -432,7 +433,7 @@ Un locataire d'un émetteur appartient à une seule organisation. Une modificati
 - L'adresse e-mail suit un nouveau `userName` seulement là où l'ancien `userName` était l'adresse e-mail.
 - Un `userName`, un `externalId` ou une adresse e-mail que quelqu'un d'autre possède donne `409`.
 
-Un compte peut appartenir à plusieurs organisations. Celle-ci ne peut écrire le **nom, la langue et l'adresse e-mail** que lorsque l'adresse du compte, ainsi que la nouvelle, sont dans son domaine vérifié, ou lorsque SCIM a créé le compte pour elle et qu'aucune autre organisation n'a cette personne. Sinon, ces modifications sont acceptées sans être appliquées, et la réponse montre ce que contient le compte. `active`, `roles`, `userName` et `externalId` s'appliquent toujours.
+Un compte peut appartenir à plusieurs organisations. Celle-ci ne peut écrire le **nom, la langue et l'adresse e-mail** que lorsque l'adresse du compte, ainsi que la nouvelle, sont dans son domaine vérifié, ou lorsque SCIM a créé le compte pour elle, qu'aucune des deux adresses n'est dans le domaine vérifié d'une autre organisation et qu'aucune autre organisation n'a cette personne. Sinon, ces modifications sont acceptées sans être appliquées, et la réponse montre ce que contient le compte. `active`, `roles`, `userName` et `externalId` s'appliquent toujours.
 
 La bibliothèque ne conserve aucun attribut d'entreprise, ni adresses, numéros de téléphone ou photo provenant de SCIM. Ceux-ci, et les autres attributs qu'elle ne conserve pas, sont acceptés et ignorés.
 

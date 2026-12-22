@@ -418,7 +418,8 @@ One tenant of an issuer belongs to one organization. A change applies to the nex
 - The account's email is the primary email, else the work email, else `userName`.
 - An existing account with that email joins. It is `409 uniqueness` if the account is not a member, its email is not in this organization's domain, and it was not made for this organization.
 - A member who is already linked is `409`. So is a `userName` or `externalId` that another member of this organization has.
-- A new account has `organizationId` set to the organization. Its email is confirmed only if it is in the organization's domain, or a provisioning app answers `emailVerified`.
+- A new account has `organizationId` set to the organization, unless its email is in another organization's verified domain. Its email is confirmed only if it is in the organization's domain, or a provisioning app answers `emailVerified`.
+- An account on another organization's domain never has its name or email changed by this directory, and it cannot move an account onto such an address. Once such a person is deleted, adding them again is `409`.
 - `active` left out means `true` for somebody being added. It accepts a boolean or the strings `"True"` and `"False"`.
 
 ### Changing people
@@ -431,7 +432,7 @@ One tenant of an issuer belongs to one organization. A change applies to the nex
 - The email follows a new `userName` only where the old `userName` was the email.
 - A `userName`, `externalId` or email that somebody else has is `409`.
 
-An account can belong to several organizations. This one may write the **name, language and email** only when the account's email, and the new one, are in its verified domain, or when SCIM made the account for it and no other organization has the person. Otherwise those changes are accepted and not applied, and the answer shows what the account holds. `active`, `roles`, `userName` and `externalId` still apply.
+An account can belong to several organizations. This one may write the **name, language and email** only when the account's email, and the new one, are in its verified domain, or when SCIM made the account for it, neither email is in another organization's verified domain, and no other organization has the person. Otherwise those changes are accepted and not applied, and the answer shows what the account holds. `active`, `roles`, `userName` and `externalId` still apply.
 
 The library holds no enterprise attributes, addresses, phone numbers or photo from SCIM. They, and other attributes it does not hold, are accepted and ignored.
 

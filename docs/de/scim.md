@@ -418,7 +418,8 @@ Ein Mandant eines Issuers gehört zu einer einzigen Organisation. Eine Änderung
 - Die E-Mail-Adresse des Kontos ist die primäre E-Mail-Adresse, andernfalls die geschäftliche, andernfalls `userName`.
 - Ein bestehendes Konto mit dieser E-Mail-Adresse tritt bei. Es ergibt `409 uniqueness`, wenn das Konto kein Mitglied ist, seine E-Mail-Adresse nicht in der Domain dieser Organisation liegt und es nicht für diese Organisation angelegt wurde.
 - Ein bereits verknüpftes Mitglied ergibt `409`. Ebenso ein `userName` oder eine `externalId`, die ein anderes Mitglied dieser Organisation hat.
-- Bei einem neuen Konto ist `organizationId` auf die Organisation gesetzt. Seine E-Mail-Adresse gilt nur dann als bestätigt, wenn sie in der Domain der Organisation liegt oder eine Provisionierungs-App mit `emailVerified` antwortet.
+- Bei einem neuen Konto ist `organizationId` auf die Organisation gesetzt, außer wenn seine E-Mail-Adresse in der verifizierten Domain einer anderen Organisation liegt. Seine E-Mail-Adresse gilt nur dann als bestätigt, wenn sie in der Domain der Organisation liegt oder eine Provisionierungs-App mit `emailVerified` antwortet.
+- Bei einem Konto auf der Domain einer anderen Organisation ändert dieses Verzeichnis nie Namen oder E-Mail-Adresse, und es kann kein Konto auf eine solche Adresse verschieben. Wird eine solche Person gelöscht, ergibt erneutes Hinzufügen `409`.
 - Ein weggelassenes `active` bedeutet `true` für jemanden, der hinzugefügt wird. Es akzeptiert einen booleschen Wert oder die Zeichenketten `"True"` und `"False"`.
 
 ### Personen ändern {#changing-people}
@@ -431,7 +432,7 @@ Ein Mandant eines Issuers gehört zu einer einzigen Organisation. Eine Änderung
 - Die E-Mail-Adresse folgt einem neuen `userName` nur dort, wo der alte `userName` die E-Mail-Adresse war.
 - Ein `userName`, eine `externalId` oder eine E-Mail-Adresse, die jemand anderes hat, ergibt `409`.
 
-Ein Konto kann mehreren Organisationen angehören. Diese Organisation darf **Namen, Sprache und E-Mail-Adresse** nur dann schreiben, wenn die E-Mail-Adresse des Kontos und die neue in ihrer verifizierten Domain liegen oder wenn SCIM das Konto für sie angelegt hat und keine andere Organisation die Person führt. Andernfalls werden diese Änderungen angenommen und nicht angewendet, und die Antwort zeigt, was das Konto enthält. `active`, `roles`, `userName` und `externalId` gelten weiterhin.
+Ein Konto kann mehreren Organisationen angehören. Diese Organisation darf **Namen, Sprache und E-Mail-Adresse** nur dann schreiben, wenn die E-Mail-Adresse des Kontos und die neue in ihrer verifizierten Domain liegen oder wenn SCIM das Konto für sie angelegt hat, keine der beiden Adressen in der verifizierten Domain einer anderen Organisation liegt und keine andere Organisation die Person führt. Andernfalls werden diese Änderungen angenommen und nicht angewendet, und die Antwort zeigt, was das Konto enthält. `active`, `roles`, `userName` und `externalId` gelten weiterhin.
 
 Die Bibliothek speichert aus SCIM keine Enterprise-Attribute, Adressen, Telefonnummern und kein Foto. Diese und andere Attribute, die sie nicht speichert, werden angenommen und ignoriert.
 
