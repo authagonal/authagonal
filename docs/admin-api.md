@@ -68,7 +68,7 @@ Returns the profile plus what a support console needs to diagnose a sign-in prob
 between "they have forgotten their password" and "they have never had one, they sign in with SSO",
 which are opposite pieces of advice.
 
-Returns user details including external login links.
+Returns user details including external login links. `phone` comes with `phoneNumberConfirmed`, whether the phone number is confirmed (carried across by the [Duende migration](migration) from a source's `PhoneNumberConfirmed` column; `false` on every other user). It is not a token or userinfo claim: `phone_number_verified` is not emitted.
 
 ### User Exists
 
@@ -116,7 +116,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` is required; every other field is optional, only provided fields are updated.
+`userId` is required; every other field is optional, only provided fields are updated. The answer carries the user's `phone` and `phoneNumberConfirmed` beside the other profile fields.
 
 `isActive` deactivates or reactivates the account. `emailConfirmed` (accepted as `emailVerified`
 too) marks the address confirmed without sending a verification mail, for when possession has been
@@ -135,7 +135,7 @@ rather than waiting for expiry.
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-Prefix search over the email and name indexes. Returns `{ "users": [ ... ] }`.
+Prefix search over the email and name indexes. Returns `{ "users": [ ... ] }`. Each user carries `phone` and `phoneNumberConfirmed`, as do the users of [Get User by Email](#get-user-by-email) and [List Users](#list-users).
 
 ### Get User by Email
 
@@ -154,7 +154,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 Cursor-paged directory listing; pass the returned `continuationToken` back for the next page, and
 stop when it is null. Cursors rather than offsets because the store pages by token: an offset would
-re-scan from the start every page.
+re-scan from the start every page. Each user in the page carries `phone` and `phoneNumberConfirmed`.
 
 ### Which Users Exist
 

@@ -47,7 +47,48 @@
   are held as membership roles with no new role model. An organization inherited from `AuthUser.OrganizationId`
   contributes none, a device client restricted to exactly one organization has that organization's membership roles counted at its approval gates, and a host whose scopes name no organization role sees no difference.
 
+- **A user the Duende source flags `ChangePassword` must change their password at their first password sign-in.** The
+  migrator reads the optional `ChangePassword` column of `AspNetUsers` (a `bit`, or an integer type where non-zero is
+  set; an absent column or a NULL is clear) onto the new `AuthUser.PasswordChangeRequired`, which all three stores keep.
+  A password sign-in by a flagged user issues no session: once the password, and any MFA step the user has or must
+  enrol, are right, the answer is `403` `password_change_required` with a single-use `resetToken`, minted as a
+  forgot-password email's token is, and a successful reset clears the flag. `POST /api/auth/mfa/verify` and the TOTP
+  and WebAuthn setup confirms give the same answer when they finish a password sign-in. SAML, OIDC and passkey sign-ins
+  are not gated, and a host with no flagged user sees no change.
+- **The login app takes a `password_change_required` answer to its reset page.** From the sign-in, MFA challenge and
+  MFA setup pages it goes to `/reset-password?p=<resetToken>&reason=password_change_required`, which says why the user
+  is there, in the new `passwordChangeRequired` string of all eleven locales. Any other failure stays on its own page.
+- **`PhoneNumberConfirmed` comes across in a Duende migration, and the admin API shows it.** The optional column is read
+  as `ChangePassword` is, and the new `AuthUser.PhoneNumberConfirmed` is kept by all three stores. `phoneNumberConfirmed`
+  is returned by the admin API's get, list, search, by-email and update answers, and list and search (and by-email) now
+  return `phone` too. Tokens and userinfo do not change: `phone_number_verified` is not emitted.
+- **The Duende migrator carries `Company` and `Industry` whatever their case.** Claim types compare ignoring case, so
+  `Company`, `company` and `COMPANY` all set the user's company name, and `Industry` in any case comes across as one
+  custom attribute. Claims are read in claim-`Id` order and the last row of a type wins, spelling and value both.
+- **The suite migrates a Duende source whose `DateCreated` is `datetime`, one whose is `datetime2`, and a database
+  with a case-sensitive collation**, each with nothing lost.
+- **Deletes a failed provisioning transaction could not make are owed, and a retrier pays them.** A compensating
+  `DELETE {callback}/users/{id}` the app does not answer `2xx` or `404` is sent once more at once, and if that fails too
+  it is recorded as owed in the new `IOwedCompensationStore` (the `OwedCompensations` table of the Azure, AWS and SQL
+  providers, and one of the backup tool's default tables). `OwedCompensationRetrier`, registered by `AddAuthagonal`,
+  sends it again with a backoff from one minute up to an hour until the app answers, and never gives up. An owed delete
+  is never read as the user being provisioned into that app.
+
+
 ### Changed
+- **A failed Try sends `/cancel` to every app already tried.** The app whose Try was refused, failed or timed out is
+  now cancelled as well as the apps whose Try succeeded: it may have done work before the answer reached us. A
+  `/cancel` that fails is sent once more and then logged, as the app's own expiry of unconfirmed records covers it.
+- **A failed `/confirm` is compensated.** The failing app and every app not yet confirmed are sent `/cancel`, and the
+  failing app and every app confirmed before it are sent `DELETE`. A failure after the confirms, writing the provision
+  records or saving the values the apps merged onto the user (which used to be logged and swallowed), compensates the
+  confirmed apps the same way. An app the user already had a provision record for (a forced reprovision) is sent
+  `/cancel` and never `DELETE`.
+- **The five callers that create a user share one rollback.** Register, admin create, SAML ACS, OIDC callback and SCIM
+  POST now call `ProvisioningRollback.RollBackAsync`, which removes the user's provision records, the SCIM external-id
+  index entry the create set, and the user, on `CancellationToken.None`, so the user ends up in Authagonal and every
+  provisioned app or in none. Each caller keeps its own answer: `422 provisioning_rejected` for register and admin
+  create, `400 provisioning_rejected` for SAML and OIDC, SCIM `400` `invalidValue`.
 - **The documentation no longer lists role-gated scopes at authorize, and organization events and audit, as not
   supported.** `docs/organizations.md`, `docs/admin-api.md` and `docs/extensibility.md`, and their translations, describe
   the roles, the events, `AuditEntry` and the events route above.
