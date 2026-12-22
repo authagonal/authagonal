@@ -195,20 +195,125 @@ public sealed class OrganizationRoleGateTests
         Assert.DoesNotContain("tenant:admin", r.Roles);
     }
 
-    [Fact]
-    public async Task SelectOnce_AnswersOnce_ForTheConnectionOrganization_AndNotAgainAfterTheMembershipChanges()
+    // ---- the read-only lookup the gate uses ----
+
+    private static (OrganizationSelector Selector, WritableOrganizationStore Orgs, WritableOrganizationMembershipStore Members) Peeker()
     {
         var orgs = new WritableOrganizationStore().With(OrgA, SlugA, "Acme");
-        var members = new WritableOrganizationMembershipStore().With(OrgA, "u1", MembershipStatus.Active, ["Administrator"]);
-        var selector = new OrganizationSelector(orgs, members, NullLogger<OrganizationSelector>.Instance);
-        var user = new AuthUser { Id = "u1", Email = "u@x.test", NormalizedEmail = "U@X.TEST" };
+        var members = new WritableOrganizationMembershipStore().With(OrgA, "u1", MembershipStatus.Active, "Administrator", "tenant:admin");
+        return (new OrganizationSelector(orgs, members, NullLogger<OrganizationSelector>.Instance), orgs, members);
+    }
 
-        var first = await selector.SelectOnceAsync(user, null, null, connectionOrganizationId: OrgA);
-        Assert.True(first.ExplicitlySelected);
-        Assert.Equal(["Administrator"], first.MembershipRoles);
+    private static AuthUser U() => new() { Id = "u1", Email = "u@x.test", NormalizedEmail = "U@X.TEST" };
 
-        members.With(OrgA, "u1", MembershipStatus.Suspended, ["Administrator"]);
-        var second = await selector.SelectOnceAsync(user, null, null, connectionOrganizationId: OrgA);
-        Assert.Same(first, second);
+    [Fact]
+    public async Task Peek_ConnectionOrganization_ReturnsGrantableRoles_WithReservedPrefixStripped()
+    {
+        var (sel, _, _) = Peeker();
+        Assert.Equal(["Administrator"], await sel.PeekGrantableRolesAsync(U(), null, null, connectionOrganizationId: OrgA));
+    }
+
+    [Fact]
+    public async Task Peek_Parameter_ByRestriction_AndNoSelection()
+    {
+        var (sel, _, _) = Peeker();
+        Assert.Equal(["Administrator"], await sel.PeekGrantableRolesAsync(U(), null, SlugA));
+        var restricted = new OAuthClient { ClientId = "c", RestrictedToOrganizationIds = [OrgA] };
+        Assert.Equal(["Administrator"], await sel.PeekGrantableRolesAsync(U(), restricted, null));
+        Assert.Empty(await sel.PeekGrantableRolesAsync(U(), null, null));
+        var inherited = U(); inherited.OrganizationId = OrgA;
+        Assert.Empty(await sel.PeekGrantableRolesAsync(inherited, null, null));
+    }
+
+    [Fact]
+    public async Task Peek_AddsNothing_WhenUnresolvable_Disabled_NotPermitted_Mismatched_OrNotActive()
+    {
+        var (sel, orgs, members) = Peeker();
+        Assert.Empty(await sel.PeekGrantableRolesAsync(U(), null, "nope"));
+        Assert.Empty(await sel.PeekGrantableRolesAsync(U(), null, null, connectionOrganizationId: "gone"));
+        // the connection's organisation and a parameter naming another one: refused later, no role here
+        orgs.With(OrgB, "other", "Other");
+        Assert.Empty(await sel.PeekGrantableRolesAsync(U(), null, "other", connectionOrganizationId: OrgA));
+        var elsewhere = new OAuthClient { ClientId = "c", RestrictedToOrganizationIds = [OrgB] };
+        Assert.Empty(await sel.PeekGrantableRolesAsync(U(), elsewhere, SlugA));
+        members.With(OrgA, "u1", MembershipStatus.Suspended, "Administrator");
+        Assert.Empty(await sel.PeekGrantableRolesAsync(U(), null, SlugA));
+        members.With(OrgA, "u1", MembershipStatus.Active, "Administrator");
+        orgs.With(OrgA, SlugA, "Acme", enabled: false);
+        Assert.Empty(await sel.PeekGrantableRolesAsync(U(), null, SlugA));
+    }
+
+    [Fact]
+    public async Task Peek_NeverWrites_EvenWhenAutoMembershipWouldJoin()
+    {
+        var orgs = new WritableOrganizationStore();
+        await orgs.ForceAsync(new Organization
+        {
+            Id = OrgA, Slug = SlugA, DisplayName = "Acme", Enabled = true, AllowAutoMembership = true,
+            Domains = [new OrganizationDomain { Domain = "x.test", VerificationToken = "t", CreatedAt = DateTimeOffset.UtcNow, VerifiedAt = DateTimeOffset.UtcNow }],
+        });
+        var members = new WritableOrganizationMembershipStore();
+        var sel = new OrganizationSelector(orgs, members, NullLogger<OrganizationSelector>.Instance);
+        var user = U(); user.EmailConfirmed = true;
+        Assert.Empty(await sel.PeekGrantableRolesAsync(user, null, SlugA));
+        Assert.Null(await members.GetAsync(OrgA, "u1"));
+    }
+
+    // ---- the base's behaviour before consent, kept (QA scenarios S1, S3, S4) ----
+
+    private static async Task<(AuthagonalTestFactory F, HttpClient Http, AuthUser User)> StartConsentAsync()
+    {
+        var f = new AuthagonalTestFactory();
+        var http = f.CreateClient(new() { AllowAutoRedirect = false });
+        await f.SeedTestDataAsync();
+        var user = await f.SeedTestUserAsync();
+        var tc = (await f.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId))!;
+        tc.RequireConsent = true;
+        await f.ClientStore.UpsertAsync(tc);
+        await f.OrganizationStore.ForceAsync(new Organization
+        {
+            Id = OrgA, Slug = SlugA, DisplayName = "Acme", Enabled = true, RequireMembershipForTokens = true,
+            AllowAutoMembership = true, CreatedAt = DateTimeOffset.UtcNow,
+            Domains = [new OrganizationDomain { Domain = "example.com", VerificationToken = "t", CreatedAt = DateTimeOffset.UtcNow.AddDays(-1), VerifiedAt = DateTimeOffset.UtcNow.AddDays(-1) }],
+        });
+        var login = await http.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        return (f, http, user);
+    }
+
+    private static string ConsentUrl(string org, string extra = "")
+    {
+        var verifier = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var challenge = Convert.ToBase64String(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return $"/connect/authorize?client_id={AuthagonalTestFactory.TestClientId}&redirect_uri={Uri.EscapeDataString(Redirect)}" +
+               $"&response_type=code&scope=openid&state=s1&code_challenge={challenge}&code_challenge_method=S256&organization={org}{extra}";
+    }
+
+    [Fact]
+    public async Task S1_ConsentRedirect_OnTheFirstLeg_WritesNoAutoJoinMembership()
+    {
+        var (f, http, user) = await StartConsentAsync();
+        await using var _ = f;
+        var r = await http.GetAsync(ConsentUrl(SlugA));
+        Assert.Contains("/consent", r.Headers.Location!.ToString());
+        Assert.Null(await f.OrganizationMembershipStore.GetAsync(OrgA, user.Id));
+    }
+
+    [Fact]
+    public async Task S3_UnknownOrganization_OnAConsentClient_RedirectsToConsentFirst()
+    {
+        var (f, http, _) = await StartConsentAsync();
+        await using var _f = f;
+        var r = await http.GetAsync(ConsentUrl("nope"));
+        Assert.Contains("/consent", r.Headers.Location!.ToString());
+    }
+
+    [Fact]
+    public async Task S4_UnknownOrganization_WithPromptNone_OnAConsentClient_IsConsentRequired()
+    {
+        var (f, http, _) = await StartConsentAsync();
+        await using var _f = f;
+        var r = await http.GetAsync(ConsentUrl("nope", "&prompt=none"));
+        Assert.Equal("consent_required", HttpUtility.ParseQueryString(r.Headers.Location!.Query)["error"]);
     }
 }

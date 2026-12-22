@@ -106,8 +106,7 @@ public sealed class UserStoreOidcSubjectResolver(
                 user, client, sessionMaxExpiresAt, sessionId, federationClaims,
                 upstreamRefreshToken, upstreamConnectionId, authTime, ct,
                 requestedOrganization: context.RequestedOrganization,
-                connectionOrganizationId: connectionOrganizationId,
-                reuseAuthorizeSelection: true);
+                connectionOrganizationId: connectionOrganizationId);
             return OidcSubjectResult.Allow(subject);
         }
         catch (OrganizationAccessDeniedException ex)
@@ -418,11 +417,6 @@ public sealed class UserStoreOidcSubjectResolver(
     /// Trailing for the same reason as the two above — every existing positional caller keeps
     /// compiling. Null on the device and admin-mint paths, which have no federation cookie to read.
     /// </param>
-    /// <param name="reuseAuthorizeSelection">
-    /// True on the authorize path only: the selection is taken through
-    /// <see cref="OrganizationSelector.SelectOnceAsync"/>, so the one the role gate at
-    /// <c>/connect/authorize</c> already made is the one the token carries.
-    /// </param>
     /// <exception cref="OrganizationAccessDeniedException">
     /// The organisation does not exist, is disabled, is not permitted for this client, or the user is
     /// not an active member of it. Both resolver entry points turn this into an
@@ -440,8 +434,7 @@ public sealed class UserStoreOidcSubjectResolver(
         CancellationToken ct = default,
         string? requestedOrganization = null,
         string? carriedOrganizationId = null,
-        string? connectionOrganizationId = null,
-        bool reuseAuthorizeSelection = false)
+        string? connectionOrganizationId = null)
     {
         // SCIM group → role mappings (empty store = no-op). Fetch the user's groups once,
         // used for both the optional groups claim and effective-role resolution.
@@ -468,11 +461,8 @@ public sealed class UserStoreOidcSubjectResolver(
         // resolver by hand — the account's own field is the answer, which is what it has always been.
         var organization = organizationSelector is null
             ? new OrganizationSelection { OrganizationId = user.OrganizationId }
-            : reuseAuthorizeSelection && string.IsNullOrWhiteSpace(carriedOrganizationId)
-                ? await organizationSelector.SelectOnceAsync(
-                    user, client, requestedOrganization, connectionOrganizationId, ct)
-                : await organizationSelector.SelectAsync(
-                    user, client, requestedOrganization, carriedOrganizationId, ct, connectionOrganizationId);
+            : await organizationSelector.SelectAsync(
+                user, client, requestedOrganization, carriedOrganizationId, ct, connectionOrganizationId);
 
         // …and the roles that organization grants, unioned in last. Only an EXPLICITLY selected
         // organization with an ACTIVE membership contributes any (see OrganizationSelector), so a

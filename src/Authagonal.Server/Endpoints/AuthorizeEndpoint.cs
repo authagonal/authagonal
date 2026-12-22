@@ -33,8 +33,6 @@ public static class AuthorizeEndpoint
             // Explicit: an unresolvable service on a GET binds as a body parameter instead, which
             // surfaces as an opaque empty 400 rather than a missing-dependency error.
             [FromServices] IScopeRoleGate scopeRoleGate,
-            // Explicit, and nullable-free: the same scoped instance the subject resolver uses, so the
-            // organisation selected for the role gate is the one the token carries.
             [FromServices] OrganizationSelector organizationSelector,
             ProtocolAuthorizationCodeService authCodeService,
             ProtocolPushedAuthorizationService parService,
@@ -438,33 +436,22 @@ public static class AuthorizeEndpoint
             //
             // The gate sees the roles the code's token will carry: the account's own, plus those of the
             // active membership of an organisation EXPLICITLY selected (an organisation-scoped SSO
-            // connection, the `organization` parameter, a single-entry client restriction). The selection
-            // is made once, here, and the subject resolver below reuses it, so the gate and the token
-            // cannot disagree. An organisation inherited from the account, an invited or suspended
-            // membership, and no selection contribute nothing.
-            IEnumerable<string>? gateRoles = authenticatedUser?.Roles;
-            if (authenticatedUser is not null)
+            // connection, the `organization` parameter, a single-entry client restriction). The extra
+            // roles come from a read-only lookup, made only when the account's own roles already cost a
+            // scope, so a host with no gated scopes reads nothing more. The lookup never writes, refuses
+            // or throws: the selection proper, with its auto-join and its refusals, stays at subject
+            // resolution below, where it has always been.
+            var entitledScopes = await scopeRoleGate.FilterAsync(requestedScopes, authenticatedUser?.Roles, ct);
+            if (entitledScopes.Count < requestedScopes.Length && authenticatedUser is not null)
             {
-                try
-                {
-                    var selection = await organizationSelector.SelectOnceAsync(
-                        authenticatedUser, client, request.Organization,
-                        httpContext.User.FindFirst(CookieSignInHelper.ConnectionOrganizationClaim)?.Value, ct);
-                    if (selection.MembershipRoles is { Count: > 0 } membershipRoles)
-                        gateRoles = (authenticatedUser.Roles ?? []).Concat(membershipRoles);
-                }
-                catch (OrganizationAccessDeniedException ex)
-                {
-                    // The same refusal the subject resolver would have returned after consent.
-                    logger.LogDebug(
-                        "Refusing authorization for {SubjectId} on client {ClientId}: {Reason}",
-                        subjectId, clientId, ex.Message);
-                    return AuthorizeRequestSupport.BuildErrorRedirect(redirectUri,
-                        AuthorizeRequestSupport.MapRejectionError(ex.Rejection), ex.Message, state, tenantContext.Issuer);
-                }
+                var organizationRoles = await organizationSelector.PeekGrantableRolesAsync(
+                    authenticatedUser, client, request.Organization,
+                    httpContext.User.FindFirst(CookieSignInHelper.ConnectionOrganizationClaim)?.Value, ct);
+                if (organizationRoles.Count > 0)
+                    entitledScopes = await scopeRoleGate.FilterAsync(
+                        requestedScopes, authenticatedUser.Roles.Concat(organizationRoles), ct);
             }
 
-            var entitledScopes = await scopeRoleGate.FilterAsync(requestedScopes, gateRoles, ct);
             if (entitledScopes.Count < requestedScopes.Length)
             {
                 if (entitledScopes.Count == 0)
