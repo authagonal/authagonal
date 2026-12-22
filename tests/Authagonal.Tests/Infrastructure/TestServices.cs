@@ -162,16 +162,24 @@ public sealed class TestProvisioningOrchestrator : IProvisioningOrchestrator
     /// <summary>Ids of the users provisioning ran for, so a test can prove it did NOT run.</summary>
     public List<string> Provisioned { get; } = [];
 
-    public Task ProvisionAsync(Core.Models.AuthUser user, CancellationToken ct = default)
+    /// <summary>
+    /// Runs inside <see cref="ProvisionAsync(Core.Models.AuthUser, CancellationToken)"/>, after the user is
+    /// recorded, so a test can make provisioning refuse the way a downstream app's Try does (throw a
+    /// <see cref="ProvisioningException"/>), and leave what a half-run provisioning leaves behind (a provision
+    /// record) for the caller's rollback to clear. Null, the default, provisions nothing and succeeds.
+    /// </summary>
+    public Func<Core.Models.AuthUser, Task>? OnProvision { get; set; }
+
+    public async Task ProvisionAsync(Core.Models.AuthUser user, CancellationToken ct = default)
     {
         Provisioned.Add(user.Id);
-        return Task.CompletedTask;
+        if (OnProvision is not null) await OnProvision(user);
     }
 
-    public Task ProvisionAsync(Core.Models.AuthUser user, IReadOnlyList<string> requiredAppIds, CancellationToken ct = default)
+    public async Task ProvisionAsync(Core.Models.AuthUser user, IReadOnlyList<string> requiredAppIds, CancellationToken ct = default)
     {
         Provisioned.Add(user.Id);
-        return Task.CompletedTask;
+        if (OnProvision is not null) await OnProvision(user);
     }
 
     /// <summary>

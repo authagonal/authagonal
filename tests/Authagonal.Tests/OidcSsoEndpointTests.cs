@@ -511,4 +511,28 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
         var qs = HttpUtility.ParseQueryString(new Uri(response.Headers.Location!.ToString()).Query);
         Assert.Null(qs["link_token"]);
     }
+
+    /// <summary>
+    /// Provisioning refuses a user the OIDC callback has just created: 400 provisioning_rejected, the user is
+    /// rolled back out of every store, and the same sign-in made again (a fresh login and callback, since the
+    /// state is single-use), once provisioning succeeds, creates the user.
+    /// </summary>
+    [Fact]
+    public async Task OidcCallback_NewUser_ProvisioningFailure_LeavesUserInNoPlace_Answers400_AndRetrySucceeds()
+    {
+        _factory.RefuseAfterARecord();
+
+        var refused = await CompleteCallbackAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal("provisioning_rejected", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        await _factory.AssertUserInNoPlaceAsync(_factory.Provisioning.Provisioned.Single(), _oidcMock.Email);
+
+        _factory.ProvisionSuccessfully();
+        var retry = await CompleteCallbackAsync();
+
+        Assert.Equal(HttpStatusCode.Redirect, retry.StatusCode);
+        Assert.DoesNotContain("error=", retry.Headers.Location!.ToString(), StringComparison.Ordinal);
+        Assert.NotNull(await _factory.UserStore.FindByEmailAsync(_oidcMock.Email));
+    }
 }

@@ -554,4 +554,28 @@ public sealed class AdminEndpointTests : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(json.GetProperty("continuationToken").GetString()));
     }
 
+    /// <summary>
+    /// Provisioning refuses an admin-created user: 422 provisioning_rejected, the user is rolled back out of
+    /// every store, and the same request sent again, once provisioning succeeds, creates it.
+    /// </summary>
+    [Fact]
+    public async Task RegisterUser_ProvisioningFailure_LeavesUserInNoPlace_Answers422_AndRetrySucceeds()
+    {
+        SetAdminAuth();
+        const string email = "rolled-back-admin@example.com";
+        var body = new { email, password = "Str0ng!Pass", firstName = "Jane" };
+        _factory.RefuseAfterARecord();
+
+        var refused = await _client.PostAsJsonAsync("/api/v1/profile/", body);
+
+        Assert.Equal((HttpStatusCode)422, refused.StatusCode);
+        Assert.Equal("provisioning_rejected", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        await _factory.AssertUserInNoPlaceAsync(_factory.Provisioning.Provisioned.Single(), email);
+
+        _factory.ProvisionSuccessfully();
+        var retry = await _client.PostAsJsonAsync("/api/v1/profile/", body);
+
+        Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
+        Assert.NotNull(await _factory.UserStore.FindByEmailAsync(email));
+    }
 }

@@ -307,6 +307,7 @@ public static class ScimUserEndpoints
         IEnumerable<IAuthHook> authHooks,
         IAuditLogger audit,
         IProvisioningOrchestrator provisioning,
+        IUserProvisionStore provisionStore,
         Authagonal.Core.Services.ITenantContext tenantContext,
         IRateLimiter rateLimiter,
         IConfiguration configuration,
@@ -455,7 +456,7 @@ public static class ScimUserEndpoints
         }
         catch (ProvisioningException ex)
         {
-            await userStore.DeleteAsync(user.Id, ct);
+            await ProvisioningRollback.RollBackAsync(user, userStore, provisionStore);
             logger.LogWarning(ex, "Provisioning rejected SCIM user {UserId}", user.Id);
             // A SCIM error body, not an ad-hoc one, and with a fixed message. The exception text comes
             // from a downstream provisioning app, so echoing it returned an internal message to an

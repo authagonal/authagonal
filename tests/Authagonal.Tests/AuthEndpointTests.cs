@@ -1284,4 +1284,28 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, withOriginal.StatusCode);
     }
 
+    /// <summary>
+    /// Provisioning refuses a brand-new registration: the answer is 422 provisioning_rejected, the account is
+    /// rolled back out of every store (user, email index, provision records), and the same registration sent
+    /// again, once provisioning succeeds, creates it.
+    /// </summary>
+    [Fact]
+    public async Task Register_ProvisioningFailure_LeavesUserInNoPlace_Answers422_AndRetrySucceeds()
+    {
+        const string email = "rolled-back@example.com";
+        var body = new { email, password = "NewPass1234!" };
+        _factory.RefuseAfterARecord();
+
+        var refused = await _client.PostAsJsonAsync("/api/auth/register", body);
+
+        Assert.Equal((HttpStatusCode)422, refused.StatusCode);
+        Assert.Equal("provisioning_rejected", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        await _factory.AssertUserInNoPlaceAsync(_factory.Provisioning.Provisioned.Single(), email);
+
+        _factory.ProvisionSuccessfully();
+        var retry = await _client.PostAsJsonAsync("/api/auth/register", body);
+
+        Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
+        Assert.NotNull(await _factory.UserStore.FindByEmailAsync(email));
+    }
 }

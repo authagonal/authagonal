@@ -173,4 +173,59 @@ public sealed class SamlEndpointTests : IAsyncLifetime
         Assert.Equal(user.Id, (await session.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("userId").GetString());
         Assert.True((await _factory.UserStore.GetAsync(user.Id))!.PasswordChangeRequired, "federation does not clear it");
     }
+
+    /// <summary>
+    /// Provisioning refuses a user the SAML ACS has just created: 400 provisioning_rejected, the user is rolled
+    /// back out of every store, and the same sign-in made again (a fresh AuthnRequest and response, since a
+    /// response is single-use), once provisioning succeeds, creates the user.
+    /// </summary>
+    [Fact]
+    public async Task SamlAcs_NewUser_ProvisioningFailure_LeavesUserInNoPlace_Answers400_AndRetrySucceeds()
+    {
+        const string email = "rolled-back-saml@jit.test";
+        var created = await _client.SendAsync(AdminRequest(HttpMethod.Post, "/api/v1/saml/connections", new
+        {
+            connectionName = "Rollback IdP",
+            entityId = "https://sp.test/rollback",
+            metadataXml = SamlTestHelper.BuildIdpMetadata(),
+            allowedDomains = new[] { "jit.test" },
+            jitProvisioningEnabled = true,
+        }));
+        Assert.True(created.IsSuccessStatusCode, $"create failed: {created.StatusCode}");
+        var connectionId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("connectionId").GetString()!;
+
+        async Task<HttpResponseMessage> SignInAsync()
+        {
+            var login = await _client.GetAsync($"/saml/{connectionId}/login");
+            Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+            var query = System.Web.HttpUtility.ParseQueryString(new Uri(login.Headers.Location!.ToString()).Query);
+            using var input = new MemoryStream(Convert.FromBase64String(query["SAMLRequest"]!));
+            using var deflate = new DeflateStream(input, CompressionMode.Decompress);
+            using var reader = new StreamReader(deflate, Encoding.UTF8);
+            var requestDoc = new XmlDocument();
+            requestDoc.LoadXml(reader.ReadToEnd());
+            var requestId = requestDoc.DocumentElement!.Attributes["ID"]!.Value;
+
+            var samlResponse = SamlTestHelper.BuildSignedResponse(
+                $"{AuthagonalTestFactory.TestIssuer}/saml/{connectionId}/acs",
+                "https://sp.test/rollback", email, inResponseTo: requestId, email: email);
+            return await _client.PostAsync($"/saml/{connectionId}/acs", new FormUrlEncodedContent(
+                new Dictionary<string, string> { ["SAMLResponse"] = samlResponse }));
+        }
+
+        _factory.RefuseAfterARecord();
+
+        var refused = await SignInAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal("provisioning_rejected", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        await _factory.AssertUserInNoPlaceAsync(_factory.Provisioning.Provisioned.Single(), email);
+
+        _factory.ProvisionSuccessfully();
+        var retry = await SignInAsync();
+
+        Assert.Equal(HttpStatusCode.Redirect, retry.StatusCode);
+        Assert.DoesNotContain("error=", retry.Headers.Location!.ToString(), StringComparison.Ordinal);
+        Assert.NotNull(await _factory.UserStore.FindByEmailAsync(email));
+    }
 }

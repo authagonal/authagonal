@@ -499,6 +499,7 @@ public static class AuthEndpoints
         ITenantContext tenantContext,
         IRateLimiter rateLimiter,
         IProvisioningOrchestrator provisioning,
+        IUserProvisionStore provisionStore,
         TurnstileVerifier turnstile,
         IOptions<AuthOptions> authOptions,
         ILogger<Program> logger,
@@ -670,7 +671,7 @@ public static class AuthEndpoints
             catch (ProvisioningException ex)
             {
                 // Roll back the brand-new account.
-                await userStore.DeleteAsync(user.Id, ct);
+                await ProvisioningRollback.RollBackAsync(user, userStore, provisionStore);
                 logger.LogWarning(ex, "Provisioning rejected registration for user {UserId}", user.Id);
                 return TypedResults.Json(new ErrorInfoResponse { Error = "provisioning_rejected", Message = ex.Message }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 422);
             }
