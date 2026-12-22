@@ -88,6 +88,8 @@ export default function LoginPage() {
   // Which lookup the page is waiting on: a lookup whose answer arrives after the email moved on is dropped.
   const lookupSeqRef = useRef(0);
   // The conditional-mediation passkey prompt that starts on mount, so a rule that leaves passkeys out can stop it.
+  // True while the "Sign in with a passkey" button's own request is out, which takes the place of the autofill's.
+  const [passkeyButtonBusy, setPasskeyButtonBusy] = useState(false);
   const conditionalPasskeyRef = useRef<AbortController | null>(null);
 
   const performSsoCheck = useCallback(async (emailToCheck: string) => {
@@ -215,35 +217,6 @@ export default function LoginPage() {
     }
   }
 
-  // Passkey autofill (conditional mediation): if the browser supports it and a passkey exists for this
-  // site, it's offered in the email field's autofill dropdown. Selecting it logs in passwordless. Fully
-  // best-effort — no passkey / user ignores it / aborted / SSO-routed all fall back silently to password.
-  useEffect(() => {
-    const ac = new AbortController();
-    conditionalPasskeyRef.current = ac;
-    (async () => {
-      try {
-        const pkc = (window as unknown as { PublicKeyCredential?: { isConditionalMediationAvailable?: () => Promise<boolean> } }).PublicKeyCredential;
-        if (!pkc?.isConditionalMediationAvailable || !(await pkc.isConditionalMediationAvailable())) return;
-
-        const { challengeId, options } = await passkeyLoginBegin();
-        const getOptions: CredentialRequestOptions = { publicKey: toRequestOptions(options), signal: ac.signal };
-        (getOptions as { mediation?: string }).mediation = 'conditional';
-        const credential = await navigator.credentials.get(getOptions) as PublicKeyCredential | null;
-        if (!credential || ac.signal.aborted) return;
-
-        await passkeyLoginComplete(challengeId, serializeAssertion(credential));
-        window.location.href = await resolveRedirect(returnUrl, continueDestination);
-      } catch (err) {
-        // A rule refusal of the passkey (403) is shown, as the explicit button shows it. Anything else —
-        // no passkey, user ignored the autofill, aborted, or SSO-routed — leaves normal password login.
-        if (err instanceof ApiRequestError && !ac.signal.aborted) showRefusal(err);
-      }
-    })();
-    return () => ac.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [returnUrl]);
-
   // Shows an API answer's sign-in-rule refusal (403 `sign_in_method_not_allowed`) in the page's language,
   // and narrows the page to the methods the refusal lists, so the person is not left at a form that
   // cannot succeed. Returns whether `err` was one.
@@ -260,6 +233,7 @@ export default function LoginPage() {
   async function handlePasskeyButton() {
     setError('');
     setLoading(true);
+    setPasskeyButtonBusy(true);
     conditionalPasskeyRef.current?.abort();
     try {
       const { challengeId, options } = await passkeyLoginBegin();
@@ -271,6 +245,7 @@ export default function LoginPage() {
       if (!(err instanceof ApiRequestError && showRefusal(err))) setError(t('errorPasskeyFailed'));
     } finally {
       setLoading(false);
+      setPasskeyButtonBusy(false);
     }
   }
 
@@ -401,9 +376,39 @@ export default function LoginPage() {
   const showPasswordField = ssoChecked && !ssoInfo && passwordAllowed;
 
   // A rule that leaves passkeys out also ends the autofill prompt, which would only be refused at completion.
+  const autofillAllowed = !(restricted && !passkeyAllowed);
+
+  // Passkey autofill (conditional mediation): if the browser supports it and a passkey exists for this
+  // site, it's offered in the email field's autofill dropdown. Selecting it logs in passwordless. Fully
+  // best-effort — no passkey / user ignores it / aborted / SSO-routed all fall back silently to password.
+  // It runs whenever passkeys are allowed (no rule, or a rule that lists them) and no other passkey request is
+  // out, so it starts again after a lookup that allows them and after the button's request ends.
   useEffect(() => {
-    if (restricted && !passkeyAllowed) conditionalPasskeyRef.current?.abort();
-  }, [restricted, passkeyAllowed]);
+    if (!autofillAllowed || passkeyButtonBusy) return;
+    const ac = new AbortController();
+    conditionalPasskeyRef.current = ac;
+    (async () => {
+      try {
+        const pkc = (window as unknown as { PublicKeyCredential?: { isConditionalMediationAvailable?: () => Promise<boolean> } }).PublicKeyCredential;
+        if (!pkc?.isConditionalMediationAvailable || !(await pkc.isConditionalMediationAvailable())) return;
+
+        const { challengeId, options } = await passkeyLoginBegin();
+        const getOptions: CredentialRequestOptions = { publicKey: toRequestOptions(options), signal: ac.signal };
+        (getOptions as { mediation?: string }).mediation = 'conditional';
+        const credential = await navigator.credentials.get(getOptions) as PublicKeyCredential | null;
+        if (!credential || ac.signal.aborted) return;
+
+        await passkeyLoginComplete(challengeId, serializeAssertion(credential));
+        window.location.href = await resolveRedirect(returnUrl, continueDestination);
+      } catch (err) {
+        // A rule refusal of the passkey (403) is shown, as the explicit button shows it. Anything else —
+        // no passkey, user ignored the autofill, aborted, or SSO-routed — leaves normal password login.
+        if (err instanceof ApiRequestError && !ac.signal.aborted) showRefusal(err);
+      }
+    })();
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [returnUrl, autofillAllowed, passkeyButtonBusy]);
 
   if (mfaPrompt) {
     const skipMfa = async () => {

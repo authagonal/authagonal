@@ -275,3 +275,54 @@ describe('LoginPage and a passkey refused in the autofill flow', () => {
     expect(await screen.findByText('Your organization requires you to sign in with Contoso Entra.')).toBeTruthy();
   });
 });
+
+describe('LoginPage and the passkey autofill across lookups and the passkey button', () => {
+  afterEach(() => {
+    delete (window as unknown as { PublicKeyCredential?: unknown }).PublicKeyCredential;
+  });
+
+  // A conditional request stays open until aborted (as a browser's does); the button's own request
+  // is answered by `buttonAnswer`.
+  function setupBrowser(buttonAnswer: () => Promise<unknown>) {
+    (window as unknown as { PublicKeyCredential: unknown }).PublicKeyCredential = {
+      isConditionalMediationAvailable: () => Promise.resolve(true),
+    };
+    const get = vi.fn((opts: { mediation?: string; signal?: AbortSignal }) => {
+      if (opts.mediation !== 'conditional') return buttonAnswer();
+      return new Promise((_, reject) => {
+        opts.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    });
+    Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get } });
+    vi.mocked(passkeyLoginBegin).mockResolvedValue({ challengeId: 'c1', options: {} } as never);
+    return () => get.mock.calls.filter(([o]) => (o as { mediation?: string }).mediation === 'conditional').length;
+  }
+
+  it('starts the autofill again once a later address leaves passkeys allowed', async () => {
+    const autofillRequests = setupBrowser(() => Promise.reject(new Error('unused')));
+    vi.mocked(getSignInMethods).mockImplementation(async (email: string) =>
+      email.endsWith('@corp.example') ? { restricted: true, methods: [password] } : { restricted: false, methods: [] });
+    await renderAt();
+    await waitFor(() => expect(autofillRequests()).toBe(1));
+
+    await checkEmail('ann@corp.example'); // a rule that leaves passkeys out ends the autofill
+    expect(autofillRequests()).toBe(1);
+
+    fireEvent.change(document.getElementById('email')!, { target: { value: 'bob@free.example' } });
+    fireEvent.click(screen.getByText('Continue'));
+    await waitFor(() => expect(getSignInMethods).toHaveBeenCalledWith('bob@free.example'));
+    await waitFor(() => expect(autofillRequests()).toBe(2));
+  });
+
+  it('starts the autofill again when the passkey button\'s request is cancelled', async () => {
+    const autofillRequests = setupBrowser(() => Promise.reject(new DOMException('cancelled', 'NotAllowedError')));
+    vi.mocked(getSignInMethods).mockResolvedValue({ restricted: true, methods: [passkey, password] });
+    await renderAt();
+    await waitFor(() => expect(autofillRequests()).toBe(1));
+    await checkEmail('ann@corp.example');
+    expect(autofillRequests()).toBe(1);
+
+    fireEvent.click(screen.getByText('Sign in with a passkey'));
+    await waitFor(() => expect(autofillRequests()).toBe(2));
+  });
+});
