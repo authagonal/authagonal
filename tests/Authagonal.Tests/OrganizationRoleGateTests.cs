@@ -39,6 +39,8 @@ public sealed class OrganizationRoleGateTests
         public string[]? OtherOrganizationRoles { get; init; }
         /// <summary>Seeds OrgA with a verified exact domain (the test user's, example.com) and AllowAutoMembership set to this value.</summary>
         public bool? AutoMembership { get; init; }
+        /// <summary>A SCIM group, with the user in it, mapped to this role (the user is given no direct role).</summary>
+        public string? GroupMappedRole { get; init; }
     }
 
     private static Organization AutoOrganization(bool allowAutoMembership) => new()
@@ -66,6 +68,11 @@ public sealed class OrganizationRoleGateTests
         if (s.OtherOrganizationRoles is not null)
             f.OrganizationMembershipStore.With(OrgB, user.Id, MembershipStatus.Active, s.OtherOrganizationRoles);
         user.Roles = [.. s.UserRoles];
+        if (s.GroupMappedRole is { } mapped)
+        {
+            await f.ScimGroupStore.CreateAsync(new ScimGroup { Id = "grp-1", DisplayName = "Staff", MemberUserIds = [user.Id], CreatedAt = DateTimeOffset.UtcNow });
+            await f.ScimGroupRoleMappingStore.SetAsync(new ScimGroupRoleMapping { GroupId = "grp-1", Role = mapped });
+        }
         if (s.InheritOrganization) user.OrganizationId = OrgA;
         await f.UserStore.UpdateAsync(user);
         var login = await http.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
@@ -113,6 +120,15 @@ public sealed class OrganizationRoleGateTests
         var r = await RunAsync(new Setup { MembershipRoles = [role], ScopeAllowedRoles = [role], OrganizationParam = SlugA });
         Assert.Contains(Staff, r.Scopes);
         Assert.Contains(role, r.Roles);
+    }
+
+    [Fact]
+    public async Task ScimGroupMappedRole_KeepsTheGatedScope_AsTheTokenCarriesTheRole()
+    {
+        var r = await RunAsync(new Setup { GroupMappedRole = "Administrator", NoMembership = true });
+        Assert.Null(r.Error);
+        Assert.Contains(Staff, r.Scopes);
+        Assert.Contains("Administrator", r.Roles);
     }
 
     [Fact]

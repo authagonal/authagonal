@@ -34,6 +34,8 @@ public static class AuthorizeEndpoint
             // surfaces as an opaque empty 400 rather than a missing-dependency error.
             [FromServices] IScopeRoleGate scopeRoleGate,
             [FromServices] OrganizationSelector organizationSelector,
+            [FromServices] IScimGroupRoleMappingStore groupRoleMappingStore,
+            [FromServices] IScimGroupStore scimGroupStore,
             ProtocolAuthorizationCodeService authCodeService,
             ProtocolPushedAuthorizationService parService,
             // Explicit for the same reason as IScopeRoleGate above: unresolvable services on a GET bind
@@ -434,7 +436,8 @@ public static class AuthorizeEndpoint
             // this user cannot be granted. Scopes they do not qualify for are dropped, not refused —
             // a client whose staff surface is one scope among several must stay usable by everyone else.
             //
-            // The gate sees the roles the code's token will carry: the account's own, plus those of the
+            // The gate sees the roles the code's token will carry: the account's own, those a SCIM group mapping
+            // grants, plus those of the
             // active membership of an organisation EXPLICITLY selected (an organisation-scoped SSO
             // connection, the `organization` parameter, a single-entry client restriction). The extra
             // roles come from a read-only lookup, made only when the account's own roles already cost a
@@ -444,12 +447,23 @@ public static class AuthorizeEndpoint
             var entitledScopes = await scopeRoleGate.FilterAsync(requestedScopes, authenticatedUser?.Roles, ct);
             if (entitledScopes.Count < requestedScopes.Length && authenticatedUser is not null)
             {
+                // Roles a SCIM group mapping grants, which the subject resolver puts in the token's
+                // `roles` beside the account's own.
+                var mappedRoles = new List<string>();
+                var mappings = await groupRoleMappingStore.GetAllAsync(ct);
+                if (mappings.Count > 0)
+                {
+                    var memberGroupIds = (await scimGroupStore.GetGroupsByUserIdAsync(authenticatedUser.Id, ct))
+                        .Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
+                    mappedRoles.AddRange(mappings.Where(m => memberGroupIds.Contains(m.GroupId)).Select(m => m.Role));
+                }
+
                 var organizationRoles = await organizationSelector.PeekGrantableRolesAsync(
                     authenticatedUser, client, request.Organization,
                     httpContext.User.FindFirst(CookieSignInHelper.ConnectionOrganizationClaim)?.Value, ct);
-                if (organizationRoles.Count > 0)
+                if (mappedRoles.Count > 0 || organizationRoles.Count > 0)
                     entitledScopes = await scopeRoleGate.FilterAsync(
-                        requestedScopes, authenticatedUser.Roles.Concat(organizationRoles), ct);
+                        requestedScopes, authenticatedUser.Roles.Concat(mappedRoles).Concat(organizationRoles), ct);
             }
 
             if (entitledScopes.Count < requestedScopes.Length)
