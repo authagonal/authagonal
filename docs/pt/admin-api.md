@@ -337,6 +337,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 A criação exige `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Opcionais: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (com o mesmo significado que numa ligação SAML, acima). O segredo do cliente está protegido em repouso e nunca é devolvido. Consulte [Federação OIDC](oidc-federation).
 
+Uma conexão SAML ou OIDC **no nível do locatário** também aceita `registrationDomains`, uma lista de domínios de e-mail: no registro, um endereço em um deles (ou em um subdomínio) é encaminhado a essa conexão com `409 sso_required` e uma `redirectUrl` que leva o endereço como `loginHint`. Assim, uma política como `["acme.com", "acme.co.uk"]` vira configuração. Cada entrada é aparada, convertida para minúsculas e deduplicada, e deve ser um domínio simples (`400 invalid_domain`). É definida na criação, substituída na atualização quando informada (omiti-la a deixa como está) e lida de volta como `registrationDomains`. Uma conexão própria da organização não pode ter nenhum: `400 invalid_request`. Ao contrário de `allowedDomains`, nunca recusa um login com senha; veja [Domínios de registro](organizations#registration-domains).
+
 ### Domínios de SSO {#sso-domains}
 
 ```
@@ -544,7 +546,7 @@ As organizações, seus membros e seus domínios de e-mail (veja [Organizações
 
 As listagens são paginadas com `?cursor={cursor}&limit={limit}`: `limit` é limitado a 1..200 (padrão 50) e a resposta é `{ "items": [...], "nextCursor": "..." }`, com `nextCursor` nulo na última página. Devolva `nextCursor` sem modificação; um cursor que a listagem não emitiu é `400 invalid_cursor`.
 
-Uma organização é `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`.
+Uma organização é `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` é a [regra de login](#sign-in-rules) da organização, `null` quando não há nenhuma; ela só muda por estas rotas, nunca por uma atualização.
 
 ### Listar organizações {#list-organizations}
 
@@ -665,6 +667,17 @@ Content-Type: application/json
 
 Reivindica o domínio, não verificado. O domínio é primeiro convertido para minúsculas e tem os espaços aparados, e deve ser um nome simples como `acme.com`. Devolve `201` com um cabeçalho `Location` e `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; publique um registro TXT em `recordName` com o valor `recordValue` (veja [Verificação de domínios](organizations#domain-verification)).
 
+Para registrar o domínio como verificado na hora e sem prova de DNS (um host que tem a própria prova ou que traz domínios verificados de outro sistema), acrescente `"verified": true`:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` é definido de imediato, tanto em uma reivindicação nova quanto em uma não verificada que já existia, que de outro modo daria `409 domain_exists`; um domínio já verificado é devolvido sem alteração. A resposta tem a mesma forma `201`, com `verified: true`. O domínio de outra organização continua dando `409 domain_taken`, e sem o indicador uma reivindicação continua não verificada. A linha de auditoria é `organization.domain_added` (reivindicação nova) ou `organization.domain_verified` (reivindicação existente); o detalhe termina em `proof=none`.
+
 | Status | `error` | Quando |
 |---|---|---|
 | 404 | `organization_not_found` | essa organização não existe |
@@ -701,6 +714,35 @@ Os [eventos de organização](organizations#organization-events) registados da o
 | 404 | `organization_not_found` | não existe tal organização, o pedido não traz cursor e não há eventos registados para o id |
 | 404 | `organization_events_not_enabled` | os eventos de organização não estão ativados: o anfitrião não chamou `AddAuthagonalOrganizationEvents` |
 | 400 | `invalid_cursor` | um cursor que a listagem não emitiu |
+
+### Regras de login {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+Quais métodos os membros de uma organização podem usar, e de quais locatários do Entra e domínios hospedados; o que uma regra faz está em [Regras de login](organizations#sign-in-rules). O corpo de `PUT` e a resposta de `GET` e `PUT`:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` lista `password`, `passkey` e ids de conexão (no nível do locatário ou próprias da organização); `tenantPins` associa um id de conexão de `methods` aos seus ids de locatário do Entra; `hostedDomainPins` lista ids de conexão de `methods`. Os dois pins são opcionais e vazios por padrão. `PUT` apara cada valor, remove repetições e responde `200` com a regra armazenada. `GET` responde `404 sign_in_rules_not_found` enquanto a organização não tiver nenhuma (o `GET` da própria organização mostra `signInRules` como `null`), e `DELETE` responde `204` e é idempotente. Cada gravação é auditada como `organization.sign_in_rules_set` ou `organization.sign_in_rules_cleared` e vale na hora na instância que a atendeu.
+
+| Status | `error` | Quando |
+|---|---|---|
+| 404 | `organization_not_found` | não existe essa organização |
+| 400 | `invalid_sign_in_rules` | `PUT` sem corpo |
+| 400 | `methods_required` | `methods` está vazio |
+| 400 | `unknown_method` | um método não é `password`, nem `passkey`, nem uma conexão que esta organização possa usar |
+| 400 | `invalid_pin` | um pin nomeia uma conexão que não está em `methods` ou que não é OIDC |
+| 400 | `invalid_tenant_id` | um id de locatário está vazio, ou uma conexão em `tenantPins` não lista nenhum |
 
 ### Criar organizações por backfill {#backfill-organizations}
 

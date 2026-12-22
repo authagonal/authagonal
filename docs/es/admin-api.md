@@ -337,6 +337,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 La creación requiere `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Opcionales: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (con el mismo significado que en una conexión SAML, arriba). El secreto del cliente está protegido en reposo y nunca se devuelve. Consulte [Federación OIDC](oidc-federation).
 
+Una conexión SAML u OIDC **de nivel de inquilino** también acepta `registrationDomains`, una lista de dominios de correo: al registrarse, una dirección en uno de ellos (o en un subdominio) se dirige a esa conexión con `409 sso_required` y una `redirectUrl` que lleva la dirección como `loginHint`. Así, una política como `["acme.com", "acme.co.uk"]` pasa a ser configuración. Cada entrada se recorta, se pasa a minúsculas y se deduplica, y debe ser un dominio simple (`400 invalid_domain`). Se establece al crear, se reemplaza al actualizar cuando se indica (omitirla la deja como está) y se lee de vuelta como `registrationDomains`. Una conexión propia de la organización no puede llevarlos: `400 invalid_request`. A diferencia de `allowedDomains`, nunca rechaza un inicio de sesión con contraseña; véase [Dominios de registro](organizations#registration-domains).
+
 ### Dominios de SSO {#sso-domains}
 
 ```
@@ -544,7 +546,7 @@ Las organizaciones, sus miembros y sus dominios de correo (consulte [Organizacio
 
 Las listas se paginan con `?cursor={cursor}&limit={limit}`: `limit` se limita a 1..200 (50 por defecto) y la respuesta es `{ "items": [...], "nextCursor": "..." }`, con `nextCursor` nulo en la última página. Devuelva `nextCursor` sin modificar; un cursor que la lista no emitió es `400 invalid_cursor`.
 
-Una organización es `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`.
+Una organización es `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` es la [regla de inicio de sesión](#sign-in-rules) de la organización, `null` cuando no hay ninguna; solo cambia con estas rutas, nunca con una actualización.
 
 ### Listar organizaciones {#list-organizations}
 
@@ -665,6 +667,17 @@ Content-Type: application/json
 
 Reclama el dominio, sin verificar. El dominio se pasa antes a minúsculas y se recortan los espacios, y debe ser un nombre simple como `acme.com`. Devuelve `201` con una cabecera `Location` y `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; publique un registro TXT en `recordName` con el valor `recordValue` (consulte [Verificación de dominios](organizations#domain-verification)).
 
+Para registrar el dominio como verificado de inmediato y sin prueba de DNS (un host que tiene su propia prueba o que importa dominios verificados desde otro sistema), añada `"verified": true`:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` se establece al momento, tanto en una reclamación nueva como en una sin verificar que ya existía, que de otro modo daría `409 domain_exists`; un dominio ya verificado se devuelve sin cambios. La respuesta tiene la misma forma `201`, con `verified: true`. El dominio de otra organización sigue dando `409 domain_taken`, y sin la marca una reclamación sigue sin verificar. La fila de auditoría es `organization.domain_added` (reclamación nueva) o `organization.domain_verified` (reclamación existente); su detalle termina en `proof=none`.
+
 | Estado | `error` | Cuándo |
 |---|---|---|
 | 404 | `organization_not_found` | no existe esa organización |
@@ -701,6 +714,35 @@ Los [eventos de organización](organizations#organization-events) registrados de
 | 404 | `organization_not_found` | no existe tal organización, la petición no lleva cursor y no hay eventos registrados para el id |
 | 404 | `organization_events_not_enabled` | los eventos de organización no están activados: el host no ha llamado a `AddAuthagonalOrganizationEvents` |
 | 400 | `invalid_cursor` | un cursor que el listado no emitió |
+
+### Reglas de inicio de sesión {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+Qué métodos pueden usar los miembros de una organización, y desde qué inquilinos de Entra y dominios alojados; lo que hace una regla está en [Reglas de inicio de sesión](organizations#sign-in-rules). El cuerpo de `PUT` y la respuesta de `GET` y `PUT`:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` enumera `password`, `passkey` e ids de conexión (de nivel de inquilino o propias de la organización); `tenantPins` asocia un id de conexión de `methods` a sus ids de inquilino de Entra; `hostedDomainPins` enumera ids de conexión de `methods`. Ambos pins son opcionales y por defecto están vacíos. `PUT` recorta cada valor, quita repeticiones y responde `200` con la regla guardada. `GET` responde `404 sign_in_rules_not_found` mientras la organización no tenga ninguna (el `GET` de la propia organización muestra `signInRules` como `null`), y `DELETE` responde `204` y es idempotente. Cada escritura se audita como `organization.sign_in_rules_set` u `organization.sign_in_rules_cleared` y se aplica al instante en la instancia que la atendió.
+
+| Estado | `error` | Cuándo |
+|---|---|---|
+| 404 | `organization_not_found` | no existe esa organización |
+| 400 | `invalid_sign_in_rules` | `PUT` sin cuerpo |
+| 400 | `methods_required` | `methods` está vacío |
+| 400 | `unknown_method` | un método no es `password`, `passkey` ni una conexión que esta organización pueda usar |
+| 400 | `invalid_pin` | un pin nombra una conexión que no está en `methods` o que no es OIDC |
+| 400 | `invalid_tenant_id` | un id de inquilino está vacío, o una conexión de `tenantPins` no enumera ninguno |
 
 ### Crear organizaciones con backfill {#backfill-organizations}
 

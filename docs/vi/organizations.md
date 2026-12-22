@@ -77,7 +77,7 @@ Một dòng `suspended` không bao giờ được nâng lên bởi bất kỳ đ
 
 ### Tên miền đã xác minh và tư cách thành viên tự động {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` chứa các miền email mà tổ chức đã đăng ký, mỗi miền là một `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` được lưu dưới dạng chữ thường, không có khoảng trắng và không có dấu chấm cuối. API quản trị lưu miền được đăng ký, chứng minh quyền kiểm soát bằng một bản ghi DNS TXT mang `VerificationToken` và đặt `VerifiedAt` ([Xác minh miền](#domain-verification)); một host có cách kiểm tra riêng có thể tự đặt `VerifiedAt`.
+`Organization.Domains` chứa các miền email mà tổ chức đã đăng ký, mỗi miền là một `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` được lưu dưới dạng chữ thường, không có khoảng trắng và không có dấu chấm cuối. API quản trị lưu miền được đăng ký, chứng minh quyền kiểm soát bằng một bản ghi DNS TXT mang `VerificationToken` và đặt `VerifiedAt` ([Xác minh miền](#domain-verification)); một host có cách kiểm tra riêng có thể ghi nhận miền là đã xác minh bằng `"verified": true`, thao tác này đặt `VerifiedAt` mà không cần kiểm tra DNS.
 
 `Organization.AllowAutoMembership` (mặc định tắt) cho phép người dùng tham gia mà không cần lời mời. Khi tổ chức được chọn **một cách tường minh** (một refresh grant được mang theo, tham số `organization`, một kết nối theo phạm vi tổ chức, hoặc một client bị giới hạn vào đúng tổ chức đó) và người dùng chưa có tư cách thành viên đang hoạt động, họ được biến thành thành viên nếu **tất cả** các điều kiện sau đều đúng:
 
@@ -108,6 +108,7 @@ API quản trị (`AdminApi:Enabled`, phạm vi quản trị) quản lý tổ ch
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | Liệt kê, thêm, đổi trạng thái và vai trò, gỡ |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Đăng ký, chứng minh và giải phóng một miền email |
 | `GET /api/v1/organizations/{id}/events` | Các [sự kiện](#organization-events) đã ghi của tổ chức, mới nhất trước (404 trừ khi sự kiện được bật) |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Đọc, đặt và xóa quy tắc đăng nhập của tổ chức |
 | `POST /api/v1/organizations/backfill` | Biến các giá trị `OrganizationId` cũ thành tổ chức |
 | `GET /api/v1/profile/{userId}/organizations` | Các tổ chức mà một người dùng thuộc về |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Mời ai đó qua email, gửi lại lời mời |
@@ -121,6 +122,8 @@ Một lỗi trả về `{ "error": "<code>", "error_description": "..." }` với
 Khi khớp, `VerifiedAt` được đặt và `organization.domain_verified` được ghi. Thất bại là `409 verification_failed`, không bao giờ là `200` với `verified: false`, và mô tả của nó nêu tên và giá trị bản ghi cần công bố cùng những gì đã tìm thấy. Xác minh một miền đã xác minh sẽ trả về nguyên trạng. Một miền thuộc về tối đa một tổ chức, dù đã xác minh hay chưa (`domain_taken`). Gỡ một miền chấm dứt việc tự động tham gia về sau và không loại ai ra.
 
 Việc đọc DNS đi qua `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` trả về các giá trị TXT được công bố tại một tên, một danh sách rỗng khi không có, và ném ngoại lệ khi truy vấn thất bại (được báo là `verification_failed`; nội dung ngoại lệ không bao giờ được trả về). Mặc định đọc DNS thật qua DnsClient và nối các chuỗi ký tự của một bản ghi thành một giá trị. Nó được đăng ký bằng `TryAdd`, nên một resolver bạn đăng ký trước `AddAuthagonal()` (một resolver nội bộ, DNS qua HTTPS) sẽ được ưu tiên.
+
+**Đã xác minh mà không cần bằng chứng DNS.** Một host đã có bằng chứng riêng về một miền, hoặc đang đưa các miền đã xác minh từ hệ thống khác vào, sẽ bỏ qua bản ghi TXT: `POST /api/v1/organizations/{id}/domains` với `{ "domain": "acme.com", "verified": true }` ghi nhận yêu cầu là đã xác minh ngay, dù là yêu cầu mới hay yêu cầu chưa xác minh đã có, và đặt `VerifiedAt`. Miền của một tổ chức khác vẫn trả về `409 domain_taken`, và nếu không có cờ này thì yêu cầu vẫn chưa được xác minh. Dòng kiểm toán là `organization.domain_added` (yêu cầu mới) hoặc `organization.domain_verified` (yêu cầu đã có); phần chi tiết kết thúc bằng `proof=none`.
 
 ## Backfill {#backfill}
 
@@ -150,6 +153,67 @@ Các endpoint rất mỏng: `OrganizationOperations` và `UserInviteOperations` 
 
 Mỗi hàm trả về `OperationResult<T>`: `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` hoặc `Failed`), `Value`, `Error` (mã), `Message`, `Fields` và `Succeeded`. API quản trị ánh xạ các kết quả sang `400`, `404`, `409` và `502`. Một danh sách trả về `ResultPage<T>` (`Items` và `NextCursor`). `ListUserOrganizationsAsync` và `BackfillAsync` trả về giá trị trực tiếp.
 
+## Quy tắc đăng nhập {#sign-in-rules}
+
+Một tổ chức có thể quy định thành viên của mình được đăng nhập bằng những phương thức nào. Quy tắc là `Organization.SignInRules`; nó được đặt qua HTTP ([API quản trị](admin-api#sign-in-rules)) và được lưu cùng tổ chức trong mọi kho lưu trữ. Null nghĩa là không có quy tắc: mọi phương thức mà host cung cấp đều được phép, như trước khi thuộc tính này tồn tại, và một dòng được ghi trước đó được đọc là null. Một host không đặt quy tắc nào và không cung cấp `registrationDomains` sẽ không thấy phản hồi nào thay đổi.
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` liệt kê những gì được phép: `password`, `passkey` hoặc id của một kết nối OIDC hay SAML, ở cấp tenant hoặc riêng của tổ chức. Các đăng nhập Microsoft, Google và Apple của host là kết nối OIDC, nên được gọi bằng các id mà host đã đặt cho chúng (`entra` và `google` ở trên chỉ là ví dụ). Cần ít nhất một phương thức.
+- `tenantPins` gán cho một kết nối OIDC trong `methods` các id tenant Entra mà nó chấp nhận: đăng nhập qua kết nối đó chỉ thành công nếu `tid` của id_token là một trong số đó (không phân biệt hoa thường). Các tenant được nêu trong quy tắc và không bao giờ được tra cứu.
+- `hostedDomainPins` liệt kê các kết nối OIDC trong `methods` chỉ chấp nhận id_token có `hd` là một trong các miền đã xác minh của tổ chức. Tài khoản Google cá nhân không có `hd` và bị từ chối.
+
+Một pin đọc một claim của id_token, nên chỉ kết nối OIDC mới có thể mang pin: pin trên kết nối SAML cho `400 invalid_pin`.
+
+### Quy tắc nào áp dụng cho một địa chỉ {#which-rule-holds-an-address}
+
+Một địa chỉ thuộc quy tắc của tổ chức có miền **đã xác minh** khớp dài nhất với miền của địa chỉ, duyệt các nhãn từ phải sang trái: `p@eng.acme.com` thuộc `eng.acme.com` đã xác minh trước khi thuộc `acme.com` đã xác minh. Chỉ tổ chức có quy tắc mới tham gia, miền chưa xác minh không bao phủ ai, và quy tắc có hiệu lực dù tổ chức có được bật hay không. Địa chỉ không có quy tắc thì không bị hạn chế.
+
+Mỗi tiến trình giữ một ảnh chụp các quy tắc và miền đã xác minh của các tổ chức và dựng lại khi nó cũ hơn `Cache:SignInRulesCacheSeconds` (mặc định `30`, xem [Cấu hình](configuration)); giữa hai lần dựng lại, một lần đăng nhập không đọc kho tổ chức. Một lần ghi của tiến trình này vào tổ chức sẽ bỏ ảnh chụp ngay lập tức; thay đổi từ một instance khác xuất hiện trong khoảng thời gian đó. Nếu việc dựng lại thất bại, lần đăng nhập cần nó sẽ thất bại, thay vì bị xét như không có quy tắc nào.
+
+### Một lời từ chối nói gì {#what-a-refusal-says}
+
+Một phương thức mà quy tắc không cho phép bị từ chối với mã `sign_in_method_not_allowed` và một `error_description` nêu các phương thức được phép bằng tên hiển thị: "Your organization requires you to sign in with Acme Entra, a passkey or your email and password." (phản hồi của API bằng tiếng Anh). Các kết nối đứng trước, rồi passkey, rồi mật khẩu. Một kết nối được quy tắc cho phép nhưng token của nó không đến từ tenant hay miền được lưu trữ đã ghim (hoặc không mang `tid` hay `hd`) bị từ chối với `sign_in_account_not_managed` và "Your organization requires you to sign in with your organization's Acme Entra account.". Các phản hồi có `allowedMethods`, và ứng dụng đăng nhập hiển thị bản dịch riêng của mã. Xem [API xác thực](auth-api#sign-in-rule-refusals).
+
+### Quy tắc được áp dụng ở đâu {#where-a-rule-is-enforced}
+
+| Lối vào | Được tính là | Lời từ chối là |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`, sau bước kiểm tra `sso_required` và trước bước kiểm tra mật khẩu, nên mật khẩu sai nhận cùng phản hồi với mật khẩu đúng |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`, sau bước kiểm tra `sso_required` |
+| Callback OIDC | kết nối, cùng các pin `tid` và `hd` của nó | một chuyển hướng đến ứng dụng đăng nhập với `error` và `error_description`, trước khi tạo người dùng just-in-time |
+| ACS của SAML | kết nối | cùng chuyển hướng đó, trước khi tạo người dùng |
+| `POST /api/auth/register` | `password` | `409 sso_required` hướng tới kết nối khi chỉ có đúng một phương thức bên ngoài được phép, nếu không thì `403` |
+| `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | `password` | `403`, và không có email nào được gửi |
+
+Quy tắc được tìm theo địa chỉ của người dùng đã lưu khi có, nếu không thì theo địa chỉ mà lần đăng nhập mang theo; một lời từ chối không để lại gì: không có người dùng, không có phiên. Việc đặt lại mật khẩu được kiểm tra khi dùng token: liên kết đặt lại hoặc lời mời gửi trước quy tắc sẽ bị từ chối sau quy tắc, mật khẩu không đổi và token không bị tiêu hao. Chấp nhận lời mời đi qua việc đặt lại mật khẩu, nên quy tắc cũng bao phủ người được mời.
+
+### Phiên được kiểm tra lại {#a-session-is-checked-again}
+
+Một phiên nhớ cách nó được đăng nhập: cookie của nó mang một claim `sign_in_method` (`password`, `passkey`, id kết nối hoặc `admin`) không bao giờ đi vào token nào. Bước MFA hoàn tất một lần đăng nhập giữ nguyên phương thức mà nó hoàn tất, nên đăng nhập bằng mật khẩu hoàn tất bằng TOTP vẫn là `password`. Một cookie có trước claim được tính là kết nối của `upstream_connection_id` nếu có, nếu không thì là `password`.
+
+- **Tại `/connect/authorize`**, một phiên cookie mà quy tắc không còn cho phép phương thức của nó, hoặc `tid` hay `hd` liên kết không còn qua được pin, sẽ bị đăng xuất và coi như chưa đăng nhập: `login_required` với `prompt=none`, nếu không thì ứng dụng đăng nhập, với địa chỉ của người dùng làm `login_hint` khi yêu cầu không có. Phiên có phương thức vẫn hợp lệ thì không bị động đến. Một host phục vụ authorize từ `Authagonal.Protocol` nhận cùng phản hồi từ `UserStoreOidcSubjectResolver.ResolveAsync`, hàm từ chối bằng `OidcRejection.LoginRequired`.
+- **Khi refresh**, `ResolveRefreshAsync` từ chối bằng `OidcRejection.AccessDenied`; điều này từ chối lần refresh đó (`400 invalid_grant`) mà không thu hồi grant, nên phiên quay lại khi quy tắc có hiệu lực trở lại. Phương thức đi theo grant dưới dạng `OidcSubject.SignInMethod`, và grant thiết bị kế thừa phương thức của phiên phê duyệt nó.
+- **Token do quản trị viên phát hành** (`POST /api/v1/token`) được đánh dấu `admin` và được miễn: không ai đăng nhập, nên không có gì để kiểm tra.
+
+Việc đổi mã không được kiểm tra lại, vì mã do một authorize vừa kiểm tra phát hành.
+
+### Miền đăng ký {#registration-domains}
+
+Một kết nối OIDC hoặc SAML cấp tenant có thể cung cấp `registrationDomains`, các miền email mà chủ sở hữu được hướng tới nó khi đăng ký. Nhờ vậy, một chính sách như "toàn bộ nhân viên công ty này đăng ký bằng kết nối Microsoft" trở thành cấu hình (`["acme.com", "acme.co.uk"]`). Nó chỉ áp dụng khi đăng ký và sau các quy tắc của tổ chức: quy tắc của tổ chức quyết định trước, và một quy tắc cho phép mật khẩu để địa chỉ đăng ký bất kể kết nối nói gì. Một miền được liệt kê bao phủ các miền con của nó, khớp dài nhất thắng, và khác với `allowedDomains`, nó không bao giờ từ chối đăng nhập bằng mật khẩu. Phản hồi là `409 sso_required` của chính lần đăng nhập, với một `redirectUrl` mang địa chỉ dưới dạng `loginHint`. Kết nối riêng của tổ chức không thể mang miền nào (`400 invalid_request`).
+
+### Truy vấn sign-in-methods {#the-sign-in-methods-lookup}
+
+`GET /api/auth/sign-in-methods?email=` là ẩn danh và trả lời địa chỉ được dùng những phương thức nào, để ứng dụng đăng nhập chỉ hiển thị những phương thức đó, kèm thông báo rằng tổ chức giới hạn cách thành viên đăng nhập. Nó chỉ đọc miền của địa chỉ và không bao giờ cho biết tài khoản có tồn tại hay không. Xem [API xác thực](auth-api#sign-in-methods).
+
+Các endpoint ở đây cũng mỏng như vậy: `OrganizationSignInRulesOperations` có `GetSignInRulesAsync`, `SetSignInRulesAsync` và `ClearSignInRulesAsync`, còn `AddDomainAsync` nhận một `verified` tùy chọn. `SignInRuleService` là nơi duy nhất mà mọi lối vào hỏi: `FindAsync`, `EvaluateAsync` và `EvaluateRegistrationAsync` đánh giá, còn `GetSignInMethodsAsync` trả lời truy vấn. Một host ghi tổ chức bằng đường khác thì gọi `Invalidate()` hoặc chờ ảnh chụp cũ đi.
+
 ## Hành động kiểm toán {#audit-actions}
 
 Mỗi lần ghi đi qua `IAuditLogger`, với loại thực thể `organization` (`user` ở hai hành động cuối) và subject của quản trị viên đang gọi làm tác nhân.
@@ -167,6 +231,8 @@ Mỗi lần ghi đi qua `IAuditLogger`, với loại thực thể `organization`
 | `organization.domain_added` | một miền được đăng ký | `domain=<domain>` |
 | `organization.domain_verified` | một miền được chứng minh | `domain=<domain>` |
 | `organization.domain_removed` | một miền được giải phóng | `domain=<domain>` |
+| `organization.sign_in_rules_set` | một quy tắc đăng nhập được đặt | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | một quy tắc đăng nhập bị xóa | slug |
 | `organization.backfill` | một backfill không phải chạy thử | `organizationsCreated=<n> membershipsCreated=<n>` |
 | `user.invited` | ai đó được mời | địa chỉ với phần local bị che (`***@acme.com`) |
 | `user.invite_resent` | lời mời được gửi lại | như trên |
@@ -559,3 +625,5 @@ Không có gì thay đổi cho tới khi một tổ chức tồn tại. Khi chư
 - không có sự kiện tổ chức nào được ghi hay chuyển đi, và không có bảng nào cho chúng, cho đến khi host gọi `AddAuthagonalOrganizationEvents`.
 
 Khi bạn tạo tổ chức, hãy cấp tư cách thành viên **trước khi** trỏ một client hoặc một relying party tới tổ chức đó: một lựa chọn tường minh đòi hỏi tư cách thành viên đang hoạt động, và một khách hàng có người dùng mang bản ghi nhưng không có tư cách thành viên sẽ bị từ chối.
+
+Quy tắc đăng nhập và miền đăng ký bị tắt cho đến khi được cấu hình. Khi chưa có chúng, mọi lần đăng nhập, đăng ký và đặt lại mật khẩu đều phản hồi như trước, claim `sign_in_method` của phiên không làm thay đổi token nào, và một tổ chức hoặc kết nối đã lưu từ trước được đọc là không có quy tắc và không có miền đăng ký.

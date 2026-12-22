@@ -71,6 +71,7 @@ Client nên chuyển hướng tới một trang thiết lập MFA. Setup token x
 | `email_not_confirmed` | 403 | Email chưa được xác minh (chỉ được báo sau khi nhập đúng mật khẩu) |
 | `password_change_required` | 403 | Mật khẩu đúng, nhưng người dùng phải đổi nó trước khi được cấp phiên (chỉ được báo sau khi nhập đúng mật khẩu và hoàn tất mọi bước MFA). Body mang `resetToken`, một token đặt lại dùng một lần. Xem bên dưới. |
 | `sso_required` | 409 | Tên miền yêu cầu SSO. `redirectUrl` trỏ tới trang đăng nhập SSO. |
+| `sign_in_method_not_allowed` | 403 | Tổ chức của người dùng không cho phép đăng nhập bằng mật khẩu với email này. Phản hồi còn có `allowedMethods` (xem [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals)). Được kiểm tra trước mật khẩu, nên mật khẩu sai cũng nhận mã này. |
 | `captcha_failed` | 400 | Xác minh Turnstile thất bại (chỉ khi Turnstile được cấu hình; khi đó request cần có trường `turnstileToken`) |
 | `email_required` | 400 | Trường email trống |
 | `password_required` | 400 | Trường mật khẩu trống |
@@ -103,6 +104,8 @@ Content-Type: application/json
 Tạo một tài khoản người dùng mới và gửi email xác minh. Trả về `201 { "success": true, "userId": "..." }`. Các trường tùy chọn: `locale` (thẻ BCP-47 được lưu trên người dùng) và `customAttributes` (một map chuỗi).
 
 Việc đăng ký cố ý được thiết kế **trung lập trước việc dò tìm tài khoản**: nếu email đã được đăng ký, phản hồi vẫn là cùng một `201` trung lập (kèm một `userId` dùng một lần rồi bỏ) và chủ sở hữu thật sẽ nhận một email thông báo đăng nhập/đặt lại mật khẩu thay vào đó. Việc đăng ký cũng bị giới hạn tần suất theo IP, trả `429 rate_limited` khi vượt quá (cửa sổ thời gian và mức trần có thể cấu hình qua `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes`).
+
+Một địa chỉ email thuộc [quy tắc đăng nhập](organizations#sign-in-rules) của một tổ chức hoặc `registrationDomains` của một kết nối được trả lời trước khi tạo bất cứ thứ gì: `409 sso_required` với một `redirectUrl` mang địa chỉ dưới dạng `loginHint` khi chỉ có đúng một phương thức bên ngoài được phép (hoặc kết nối sở hữu miền), và `403` ở [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals) khi quy tắc loại mật khẩu và không cho phép một kết nối duy nhất. Nó chỉ phụ thuộc vào miền của địa chỉ, nên không tiết lộ gì về việc tài khoản có tồn tại hay không.
 
 ### Xác nhận email {#confirm-email}
 
@@ -162,6 +165,8 @@ Content-Type: application/json
 
 Luôn trả về `200` (chống dò tìm tài khoản). Nếu người dùng tồn tại, một email đặt lại mật khẩu sẽ được gửi.
 
+Nếu [quy tắc đăng nhập](organizations#sign-in-rules) của tổ chức chứa địa chỉ loại mật khẩu, yêu cầu bị từ chối với `403` ở [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals), và không có email nào được gửi. Lời từ chối dựa trên miền, nên vẫn không tiết lộ gì về việc tài khoản có tồn tại hay không.
+
 ### Đặt lại mật khẩu {#reset-password}
 
 ```
@@ -179,6 +184,7 @@ Content-Type: application/json
 | `weak_password` | Không đáp ứng yêu cầu về độ mạnh |
 | `invalid_token` | Token sai định dạng |
 | `token_expired` | Token đã hết hạn (mặc định có hiệu lực 60 phút, có thể cấu hình qua `Auth:PasswordResetExpiryMinutes`) |
+| `sign_in_method_not_allowed` | Tổ chức của người dùng đã lưu không cho phép mật khẩu (`403`, kèm `allowedMethods`). Được kiểm tra khi dùng token, nên cũng bao phủ liên kết gửi trước quy tắc, và token không bị tiêu hao. |
 
 Đặt lại thành công cũng xóa cờ `password_change_required` trên người dùng.
 
@@ -272,6 +278,53 @@ Nếu không yêu cầu SSO:
   "ssoRequired": false
 }
 ```
+
+### Phương thức đăng nhập {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+Ẩn danh như bước kiểm tra SSO và chỉ đọc từ miền của email, nên không bao giờ cho biết tài khoản có tồn tại hay không. Nó trả lời [quy tắc đăng nhập](organizations#sign-in-rules) của một tổ chức cho phép địa chỉ này dùng những phương thức nào, để ứng dụng đăng nhập chỉ hiển thị những phương thức đó, kèm thông báo rằng tổ chức giới hạn cách thành viên đăng nhập:
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` là `password`, `passkey`, `oidc` hoặc `saml`; `id` là `password`, `passkey` hoặc id của kết nối, và `name` là tên hiển thị của kết nối. Không có gì khác về quy tắc được trả về: không có id tenant, không có pin, không có tổ chức. Địa chỉ không có quy tắc, địa chỉ sai định dạng và địa chỉ bị thiếu đều trả lời `{ "restricted": false, "methods": [] }`, và ứng dụng đăng nhập hiển thị mọi phương thức như trước. Truy vấn này chỉ là gợi ý cho giao diện đăng nhập. Việc thực thi không phụ thuộc vào nó, vì mỗi lối vào tự hỏi quy tắc.
+
+### Từ chối do quy tắc đăng nhập {#sign-in-rule-refusals}
+
+Khi [quy tắc đăng nhập](organizations#sign-in-rules) của một tổ chức từ chối một lần đăng nhập, đăng nhập bằng mật khẩu, hoàn tất đăng nhập không mật khẩu, đăng ký, quên mật khẩu và đặt lại mật khẩu đều trả về `403`:
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | Ý nghĩa |
+|---|---|
+| `sign_in_method_not_allowed` | Phương thức không nằm trong số được quy tắc cho phép. `error_description` nêu các phương thức được phép. |
+| `sign_in_account_not_managed` | Kết nối được phép, nhưng token của nó không đến từ tenant Entra đã ghim (`tid`) hoặc miền được lưu trữ (`hd`) của tổ chức, hoặc không mang claim đó. `error_description` nêu tài khoản cần dùng thay thế. |
+
+`allowedMethods` liệt kê những gì quy tắc cho phép, theo dạng của truy vấn ở trên: kết nối trước, rồi passkey, rồi mật khẩu. `error_description` bằng tiếng Anh; giao diện đăng nhập nên hiển thị bản dịch riêng của `error`.
+
+Callback OIDC và ACS của SAML từ chối bằng chuyển hướng, như các lỗi khác của chúng: đến ứng dụng đăng nhập với `?error=` và `error_description=` mang cùng mã và câu, trước khi tạo bất kỳ người dùng nào.
+
+Một phiên hiện có được kiểm tra lại theo quy tắc. Tại `/connect/authorize`, phiên có phương thức không còn được phép sẽ bị đăng xuất và chuyển đến đăng nhập (`login_required` với `prompt=none`), và refresh bị từ chối bằng `invalid_grant` mà vẫn giữ grant, nên phiên quay lại khi quy tắc có hiệu lực trở lại. Token do `POST /api/v1/token` phát hành được miễn. Xem [Phiên được kiểm tra lại](organizations#a-session-is-checked-again).
 
 ### Chính sách mật khẩu {#password-policy}
 
@@ -411,6 +464,8 @@ POST /api/auth/mfa/passwordless/complete
 ```
 
 Đăng nhập bằng thông tin xác thực có thể khám phá (passkey lưu trên thiết bị) mà không cần ngữ cảnh người dùng từ trước: `begin` phát hành một thử thách assertion với danh sách `allowCredentials` rỗng, và `complete` phân giải người dùng **từ** passkey được chọn, xác minh assertion, rồi đăng nhập cho họ (phiên mang dấu MFA, vì passkey là xác thực mạnh chống phishing). Vì chưa có người dùng nào được xác định trước nghi thức này, bước 6 của WebAuthn §7.2 khiến user handle của authenticator trở thành bắt buộc ở đây: một assertion không có user handle bị từ chối với `401 user_handle_required`, và một assertion nêu một tài khoản khác với chủ sở hữu của thông tin xác thực bị từ chối với `401 credential_not_found`. Nếu tên miền email của người dùng được phân giải định tuyến qua SSO, việc đăng nhập bị từ chối với `409 sso_required` + `redirectUrl` để một passkey cục bộ không thể lách qua một IdP bắt buộc.
+
+Nếu [quy tắc đăng nhập](organizations#sign-in-rules) của tổ chức người dùng loại passkey, `complete` bị từ chối với `403` ở [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals), sau bước kiểm tra `sso_required`. Đăng nhập bằng passkey được tính là `passkey`.
 
 ## Ủy quyền thiết bị (RFC 8628) {#device-authorization-rfc-8628}
 

@@ -104,6 +104,7 @@ Der Start setzt dies anhand der *aufgelösten* Optionen für den Schlüsselbund 
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Lebensdauer der SAML-AuthnRequest-ID (Schutz vor Wiederholung) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Timeout der Health-Prüfung für Table Storage |
 | `Cache:HealthCheckCacheSeconds` | `5` | Wie lange die Antwort von `/health` wiederverwendet wird, bevor der Speicher erneut abgefragt wird (entspricht dem `Cache-Control: max-age`, das der Endpunkt angibt). `0` prüft bei jeder Anfrage, was die anonyme Verstärkung, die der Cache verhindert, wieder öffnet. |
+| `Cache:SignInRulesCacheSeconds` | `30` | Wie lange dieser Prozess seinen Schnappschuss der Anmelderegeln und verifizierten Domains der Organisationen wiederverwendet, bevor er die Organisationen erneut auflistet. Ein Schreibzugriff dieses Prozesses auf eine Organisation verwirft den Schnappschuss sofort; die Änderung einer anderen Instanz zeigt sich innerhalb dieser Anzahl von Sekunden. `0` listet die Organisationen bei jeder Anmeldung auf. Siehe [Anmelderegeln](organizations#sign-in-rules). |
 
 ## Hintergrunddienste {#background-services}
 

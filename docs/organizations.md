@@ -76,7 +76,7 @@ A `suspended` row is never promoted by any of these routes and never modified by
 
 ### Verified domains and automatic membership
 
-`Organization.Domains` holds the email domains the organization has claimed, each an `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` is stored lowercase, trimmed, with no trailing dot. The admin API stores the claim, proves control with a DNS TXT record carrying `VerificationToken`, and stamps `VerifiedAt` ([Domain verification](#domain-verification)); a host with its own proof can stamp `VerifiedAt` itself.
+`Organization.Domains` holds the email domains the organization has claimed, each an `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` is stored lowercase, trimmed, with no trailing dot. The admin API stores the claim, proves control with a DNS TXT record carrying `VerificationToken`, and stamps `VerifiedAt` ([Domain verification](#domain-verification)); a host with its own proof can record the domain as verified with `"verified": true`, which stamps `VerifiedAt` with no DNS check.
 
 `Organization.AllowAutoMembership` (off by default) lets a user join without an invitation. When the organization is **explicitly** selected (a carried refresh grant, the `organization` parameter, an organization-scoped connection, or a client restricted to exactly that organization) and the user has no active membership, they are made a member if **all** of these hold:
 
@@ -107,6 +107,7 @@ The admin API (`AdminApi:Enabled`, the admin scope) manages organizations, membe
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | List, add, change status and roles, remove |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Claim, prove and release an email domain |
 | `GET /api/v1/organizations/{id}/events` | The organization's recorded [events](#organization-events), newest first (404 unless events are on) |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Read, set and clear the organization's sign-in rules |
 | `POST /api/v1/organizations/backfill` | Turn legacy `OrganizationId` values into organizations |
 | `GET /api/v1/profile/{userId}/organizations` | The organizations one user belongs to |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Invite someone by email, send the invitation again |
@@ -120,6 +121,8 @@ A failure answers `{ "error": "<code>", "error_description": "..." }` with `400`
 A match stamps `VerifiedAt` and writes `organization.domain_verified`. A miss is `409 verification_failed`, never a `200` with `verified: false`, and its description spells out the record name and value to publish and what was found there. Verifying a verified domain returns it unchanged. One domain belongs to at most one organization, verified or not (`domain_taken`). Removing a domain stops future auto-joins and evicts nobody.
 
 The DNS read goes through `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` returns the TXT values published at a name, an empty list when there are none, and throws when the lookup fails (reported as `verification_failed`; the exception's own text is never returned). The default reads real DNS through DnsClient and joins the character-strings of a record into one value. It is registered with `TryAdd`, so a resolver you register before `AddAuthagonal()` (an internal one, DNS-over-HTTPS) wins.
+
+**Verified without a DNS proof.** A host that already holds its own proof of a domain, or is carrying verified domains in from another system, skips the TXT record: `POST /api/v1/organizations/{id}/domains` with `{ "domain": "acme.com", "verified": true }` records the claim as verified at once, on a new claim and on an existing unverified one, and stamps `VerifiedAt`. Another organization's domain is still `409 domain_taken`, and without the flag a claim stays unverified. The audit row is `organization.domain_added` (a new claim) or `organization.domain_verified` (an existing one), its detail ending `proof=none`.
 
 ## Backfill
 
@@ -149,6 +152,67 @@ The endpoints are thin: `OrganizationOperations` and `UserInviteOperations` (`Au
 
 Each returns `OperationResult<T>`: `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` or `Failed`), `Value`, `Error` (the code), `Message`, `Fields` and `Succeeded`. The admin API maps the outcomes to `400`, `404`, `409` and `502`. A list returns `ResultPage<T>` (`Items` and `NextCursor`). `ListUserOrganizationsAsync` and `BackfillAsync` return their value directly.
 
+## Sign-in rules
+
+An organization can say which sign-in methods its people may use. The rule is `Organization.SignInRules`, set over HTTP ([Admin API](admin-api#sign-in-rules)) and stored with the organization on every store. Null is no rule: every method the host offers is allowed, exactly as before the property existed, and a row written before it reads back as null. A host that sets no rule and lists no `registrationDomains` sees no answer change anywhere.
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` lists what is allowed: `password`, `passkey`, or the id of an OIDC or SAML connection, a tenant-level one or one of the organization's own. The host's Microsoft, Google and Apple sign-ins are OIDC connections, so they are named by whatever ids the host gave them (`entra` and `google` above are only illustrations). At least one is required.
+- `tenantPins` maps an OIDC connection in `methods` to the Entra tenant ids it admits: a sign-in through that connection passes only when the id_token's `tid` is one of them, compared ignoring case. Tenants are given in the rule and never looked up.
+- `hostedDomainPins` lists OIDC connections in `methods` that admit only an id_token whose `hd` is one of the organization's verified domains. A consumer Google account carries no `hd` and is refused.
+
+A pin reads a claim of an id_token, so only an OIDC connection can carry one: a pin on a SAML connection is `400 invalid_pin`.
+
+### Which rule holds an address
+
+An address is held by the rule of the organization whose **verified** domain is the longest match for the address's domain, walking up its labels: `p@eng.acme.com` is held by a verified `eng.acme.com` before a verified `acme.com`. Only an organization that has a rule takes part, an unverified domain holds nobody, and a rule holds whether or not the organization is enabled. An address under no rule is unrestricted.
+
+Each process keeps a snapshot of the organizations' rules and verified domains and rebuilds it once it is older than `Cache:SignInRulesCacheSeconds` (default `30`, see [Configuration](configuration)), so a sign-in reads no organization store between rebuilds. A write this process makes to an organization drops the snapshot at once; a change another instance makes shows within that time. A rebuild that fails fails the sign-in that needed it, rather than judging it against no rule.
+
+### What a refusal says
+
+A method the rule does not allow is refused with the code `sign_in_method_not_allowed` and an `error_description` that names the allowed methods by display name: "Your organization requires you to sign in with Acme Entra, a passkey or your email and password." Connections come first, then the passkey, then password. A connection the rule allows, whose token is not from the pinned tenant or hosted domain (or carries no `tid` or `hd` at all), is refused with `sign_in_account_not_managed` and "Your organization requires you to sign in with your organization's Acme Entra account." The answers carry `allowedMethods`, and the login app shows its own translation of the code. See [Auth API](auth-api#sign-in-rule-refusals).
+
+### Where a rule is enforced
+
+| Way in | Counts as | A refusal is |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`, after the `sso_required` check and before the password is checked, so a wrong password gets the same answer as a right one |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`, after the `sso_required` check |
+| The OIDC callback | the connection, with its `tid` and `hd` pins | a redirect to the login app with `error` and `error_description`, before any just-in-time user is created |
+| The SAML ACS | the connection | the same redirect, before any user is created |
+| `POST /api/auth/register` | `password` | `409 sso_required` toward the connection when exactly one external method is allowed, otherwise `403` |
+| `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | `password` | `403`, and no mail is sent |
+
+The rule is found by the stored user's address when there is one, otherwise by the address the sign-in carries, and a refusal leaves nothing behind: no user, no session. Reset password is held when the token is redeemed, so a reset link or an invitation sent before the rule existed is refused after it, with the password unchanged and the token not spent. Accepting an invitation goes through reset password, so an invitee is held there too.
+
+### A session is checked again
+
+A session remembers how it signed in: its cookie carries a `sign_in_method` claim (`password`, `passkey`, a connection id, or `admin`), which is never put on any token. The MFA step that finishes a sign-in keeps the method it finishes, so a password sign-in completed by TOTP stays `password`. A cookie from before the claim counts as the connection of its `upstream_connection_id` when it has one, and as `password` otherwise.
+
+- **At `/connect/authorize`**, a cookie session whose method the rule no longer allows, or whose federated `tid` or `hd` no longer passes a pin, is signed out and treated as not signed in: `login_required` under `prompt=none`, otherwise the login app, with the user's address as `login_hint` when the request gave none. A session whose method still passes is untouched. A host that serves authorize from `Authagonal.Protocol` gets the same answer from `UserStoreOidcSubjectResolver.ResolveAsync`, which rejects with `OidcRejection.LoginRequired`.
+- **On refresh**, `ResolveRefreshAsync` rejects with `OidcRejection.AccessDenied`, which refuses that refresh (`400 invalid_grant`) without revoking the grant, so putting the rule back brings the session back. The method rides on the grant as `OidcSubject.SignInMethod`, and a device grant carries the approving session's.
+- **A token an administrator minted** (`POST /api/v1/token`) is marked `admin` and exempt: no one signed in to be checked.
+
+A code exchange is not checked again, because a code is minted by an authorize that has just checked.
+
+### Registration domains
+
+A tenant-level OIDC or SAML connection can list `registrationDomains`, the email domains whose owners are sent to it when they register, so a default such as "everyone at this company registers through its Microsoft connection" is configuration (`["acme.com", "acme.co.uk"]`). It applies at registration only, after the organization rules: an organization's rule decides first, and a rule that allows password lets the address register whatever a connection lists. A listed domain matches its subdomains, the longest match wins, and it never refuses a password sign-in, unlike `allowedDomains`. The answer is the login's own `409 sso_required` with a `redirectUrl` that carries the address as `loginHint`. An organization's own connection cannot carry any (`400 invalid_request`).
+
+### The sign-in-methods lookup
+
+`GET /api/auth/sign-in-methods?email=` is anonymous and answers which methods an address may use, so the login app can show only those, with a notice that the organization limits how its people sign in. It reads the address's domain alone and never says whether an account exists. See [Auth API](auth-api#sign-in-methods).
+
+The endpoints are thin here too: `OrganizationSignInRulesOperations` has `GetSignInRulesAsync`, `SetSignInRulesAsync` and `ClearSignInRulesAsync`, and `AddDomainAsync` takes an optional `verified`. `SignInRuleService` is the one place every way in asks: `FindAsync`, `EvaluateAsync` and `EvaluateRegistrationAsync` judge, and `GetSignInMethodsAsync` answers the lookup. A host that writes organizations by another route calls `Invalidate()` or waits out the snapshot.
+
 ## Audit actions
 
 Every write goes through `IAuditLogger`, with entity type `organization` (`user` for the last two) and the admin caller's subject as the actor.
@@ -166,6 +230,8 @@ Every write goes through `IAuditLogger`, with entity type `organization` (`user`
 | `organization.domain_added` | a domain is claimed | `domain=<domain>` |
 | `organization.domain_verified` | a domain is proved | `domain=<domain>` |
 | `organization.domain_removed` | a domain is released | `domain=<domain>` |
+| `organization.sign_in_rules_set` | a sign-in rule is set | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | a sign-in rule is cleared | the slug |
 | `organization.backfill` | a backfill that is not a dry run | `organizationsCreated=<n> membershipsCreated=<n>` |
 | `user.invited` | someone is invited | the address with its local part masked (`***@acme.com`) |
 | `user.invite_resent` | an invitation is sent again | the same |
@@ -558,3 +624,5 @@ Nothing changes until an organization exists. With no records:
 - no organization event is recorded or delivered, and no table for events exists, until a host calls `AddAuthagonalOrganizationEvents`.
 
 Once you create organizations, grant memberships **before** pointing a client or a relying party at one: an explicit selection demands an active membership, and a customer whose users have records but no memberships will be refused.
+
+Sign-in rules and registration domains are off until configured. With none, every sign-in, registration and password reset answers as it did before, the session's `sign_in_method` claim changes no token, and an organization or connection stored before them reads back with no rule and no registration domains.

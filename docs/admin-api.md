@@ -336,6 +336,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 Create requires `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Optional: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (same meaning as on a SAML connection, above). The client secret is protected at rest and never returned. See [OIDC Federation](oidc-federation).
 
+A **tenant-level** SAML or OIDC connection also takes `registrationDomains`, a list of email domains: at registration, an address in one of them (or in a subdomain of one) is sent to this connection with `409 sso_required` and a `redirectUrl` that carries the address as `loginHint`, which is how a default such as `["acme.com", "acme.co.uk"]` becomes configuration. Each entry is trimmed, lowercased and de-duplicated, and must be a bare domain (`400 invalid_domain`). It is set on create, replaced on update when supplied (omitted leaves it alone), and read back as `registrationDomains`. An organization's own connection cannot carry any: `400 invalid_request`. Unlike `allowedDomains` it never refuses a password sign-in; see [Registration domains](organizations#registration-domains).
+
 ### SSO Domains
 
 ```
@@ -543,7 +545,7 @@ Organizations, their members and their email domains (see [Organizations](organi
 
 Lists are paged with `?cursor={cursor}&limit={limit}`: `limit` is clamped to 1..200 (default 50), and the answer is `{ "items": [...], "nextCursor": "..." }` with a null `nextCursor` on the last page. Pass `nextCursor` back unchanged; a cursor the listing did not issue is `400 invalid_cursor`.
 
-An organization is `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`.
+An organization is `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` is the organization's [sign-in rule](#sign-in-rules), `null` when it has none; it changes only through those routes, never through an update.
 
 ### List Organizations
 
@@ -664,6 +666,17 @@ Content-Type: application/json
 
 Claims the domain, unverified. The domain is lowercased and trimmed first, and must be a bare name such as `acme.com`. Returns `201` with a `Location` header and `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; publish a TXT record at `recordName` holding `recordValue` (see [Domain verification](organizations#domain-verification)).
 
+To record the domain as verified at once, with no DNS proof (a host that holds its own proof, or is carrying verified domains in from another system), add `"verified": true`:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` is stamped now on a new claim and on an existing unverified one, which is otherwise `409 domain_exists`; one already verified is returned unchanged. The answer has the same `201` shape, with `verified: true`. Another organization's domain is still `409 domain_taken`, and without the flag a claim stays unverified. The audit row is `organization.domain_added` (a new claim) or `organization.domain_verified` (an existing one), its detail ending `proof=none`.
+
 | Status | `error` | When |
 |---|---|---|
 | 404 | `organization_not_found` | no such organization |
@@ -700,6 +713,35 @@ The organization's recorded [organization events](organizations#organization-eve
 | 404 | `organization_not_found` | no such organization, no cursor in the request and no recorded events for the id |
 | 404 | `organization_events_not_enabled` | organization events are not turned on: the host has not called `AddAuthagonalOrganizationEvents` |
 | 400 | `invalid_cursor` | a cursor the listing did not issue |
+
+### Sign-in Rules
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+Which methods an organization's people may use, and from which Entra tenants and hosted domains; see [Sign-in rules](organizations#sign-in-rules) for what a rule does. The body of `PUT`, and the answer to `GET` and `PUT`:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` lists `password`, `passkey` and connection ids (tenant-level, or the organization's own); `tenantPins` maps a connection id in `methods` to its Entra tenant ids; `hostedDomainPins` lists connection ids in `methods`. Both pins are optional and default to none. `PUT` trims each value, drops repeats and answers `200` with the rule as stored. `GET` answers `404 sign_in_rules_not_found` while the organization has none (the organization's own `GET` shows `signInRules` as `null` instead), and `DELETE` answers `204` and is idempotent. Every write is audited as `organization.sign_in_rules_set` or `organization.sign_in_rules_cleared`, and holds at once on the instance that handled it.
+
+| Status | `error` | When |
+|---|---|---|
+| 404 | `organization_not_found` | no such organization |
+| 400 | `invalid_sign_in_rules` | `PUT` has no body |
+| 400 | `methods_required` | `methods` is empty |
+| 400 | `unknown_method` | a method is not `password`, `passkey` or a connection this organization may use |
+| 400 | `invalid_pin` | a pin names a connection that is not in `methods`, or is not an OIDC connection |
+| 400 | `invalid_tenant_id` | a tenant id is empty, or a connection in `tenantPins` lists none |
 
 ### Backfill Organizations
 

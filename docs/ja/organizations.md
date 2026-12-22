@@ -77,7 +77,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 ### 検証済みドメインと自動メンバーシップ {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` は組織が申請したメールドメインを保持します。各要素は `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }` です。`Domain` は小文字で、空白と末尾のドットなしで保存されます。管理 API は申請されたドメインを保存し、`VerificationToken` を含む DNS TXT レコードで管理権限を証明し、`VerifiedAt` を設定します([ドメインの検証](#domain-verification))。独自の検証を持つホストは、自分で `VerifiedAt` を設定できます。
+`Organization.Domains` は組織が申請したメールドメインを保持します。各要素は `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }` です。`Domain` は小文字で、空白と末尾のドットなしで保存されます。管理 API は申請されたドメインを保存し、`VerificationToken` を含む DNS TXT レコードで管理権限を証明し、`VerifiedAt` を設定します([ドメインの検証](#domain-verification))。独自の検証を持つホストは、`"verified": true` でドメインを検証済みとして登録でき、DNS の確認なしに `VerifiedAt` が設定されます。
 
 `Organization.AllowAutoMembership` (既定では無効) を使うと、ユーザーは招待なしで参加できます。組織が**明示的に**選択され (引き継がれたリフレッシュグラント、`organization` パラメーター、組織スコープの接続、またはまさにその組織だけに制限されたクライアント)、ユーザーが有効なメンバーシップを持っていない場合、次の条件が**すべて**満たされればユーザーはメンバーになります。
 
@@ -108,6 +108,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 | `GET /api/v1/organizations/{id}/members`、`POST /api/v1/organizations/{id}/members`、`PUT /api/v1/organizations/{id}/members/{userId}`、`DELETE /api/v1/organizations/{id}/members/{userId}` | 一覧、追加、ステータスとロールの変更、削除 |
 | `POST /api/v1/organizations/{id}/domains`、`POST /api/v1/organizations/{id}/domains/{domain}/verify`、`DELETE /api/v1/organizations/{id}/domains/{domain}` | メールドメインの申請、証明、解放 |
 | `GET /api/v1/organizations/{id}/events` | 組織の記録済み[イベント](#organization-events)を新しい順に返す(イベントが有効でない場合は 404) |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | 組織のサインインルールの取得、設定、削除 |
 | `POST /api/v1/organizations/backfill` | 従来の `OrganizationId` の値を組織に変換 |
 | `GET /api/v1/profile/{userId}/organizations` | ユーザーが所属する組織 |
 | `POST /api/v1/profile/invite`、`POST /api/v1/profile/{userId}/resend-invite` | メールで招待、招待の再送 |
@@ -121,6 +122,8 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 一致すると `VerifiedAt` が設定され、`organization.domain_verified` が書き込まれます。失敗は `409 verification_failed` で、`verified: false` を伴う `200` になることはなく、その説明には公開すべきレコードの名前と値、および見つかったものが記されます。検証済みのドメインを検証すると、変更なしで返されます。ドメインは、検証済みかどうかにかかわらず、最大で 1 つの組織にしか属せません(`domain_taken`)。ドメインを削除すると、今後の自動参加は止まりますが、誰も除外されません。
 
 DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由します。`ResolveTxtAsync(name, ct)` は、ある名前に公開された TXT の値を返し、何もなければ空のリストを返し、クエリが失敗したときは例外を投げます(`verification_failed` として報告され、例外のテキストは返されません)。既定は DnsClient で実際の DNS を読み取り、1 つのレコードの文字列を 1 つの値に連結します。`TryAdd` で登録されるため、`AddAuthagonal()` より前に登録したリゾルバー(社内のもの、DNS over HTTPS など)が優先されます。
+
+**DNS の証明なしで検証済みにする。** ドメインについて自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホストは、TXT レコードを省略できます。`{ "domain": "acme.com", "verified": true }` を付けた `POST /api/v1/organizations/{id}/domains` は、新しい申請でも既存の未検証の申請でも、ただちに検証済みとして登録し、`VerifiedAt` を設定します。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。
 
 ## バックフィル {#backfill}
 
@@ -150,6 +153,67 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 
 それぞれ `OperationResult<T>` を返します。`Outcome`(`Ok`、`Invalid`、`NotFound`、`Conflict`、`Failed` のいずれか)、`Value`、`Error`(コード)、`Message`、`Fields`、`Succeeded` です。管理 API は結果を `400`、`404`、`409`、`502` に対応付けます。一覧は `ResultPage<T>`(`Items` と `NextCursor`)を返します。`ListUserOrganizationsAsync` と `BackfillAsync` は値をそのまま返します。
 
+## サインインルール {#sign-in-rules}
+
+組織は、メンバーがどのサインイン方法で入れるかを定められます。ルールは `Organization.SignInRules` で、HTTP で設定し([管理 API](admin-api#sign-in-rules))、組織とともに各ストアに保存されます。null はルールなしを意味し、ホストが提供するすべての方法が許可されます。これはプロパティができる前と同じで、それ以前に書かれた行は null として読まれます。ルールを設定せず `registrationDomains` も指定しないホストでは、どの応答も変わりません。
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` は許可するものを列挙します。`password`、`passkey`、またはテナントレベルか組織専用の OIDC または SAML 接続の ID です。ホストの Microsoft、Google、Apple のサインインは OIDC 接続なので、ホストが付けた ID で指定します(上の `entra` と `google` は例にすぎません)。少なくとも 1 つ必要です。
+- `tenantPins` は、`methods` にある OIDC 接続に、その接続が受け入れる Entra のテナント ID を対応付けます。その接続でのサインインは、id_token の `tid` がそのいずれかである場合にのみ成功します(大文字小文字は区別しません)。テナントはルールで指定するもので、検索はされません。
+- `hostedDomainPins` は、`methods` にある OIDC 接続のうち、`hd` が組織の検証済みドメインのいずれかである id_token だけを受け入れるものを列挙します。個人の Google アカウントには `hd` がないため拒否されます。
+
+ピンは id_token のクレームを読むので、ピンを持てるのは OIDC 接続だけです。SAML 接続にピンを付けると `400 invalid_pin` になります。
+
+### どのルールがアドレスに適用されるか {#which-rule-holds-an-address}
+
+アドレスには、**検証済み**ドメインがそのアドレスのドメインと最も長く一致する組織のルールが適用されます。ラベルは右から順にたどり、`p@eng.acme.com` には、検証済みの `acme.com` より先に検証済みの `eng.acme.com` が適用されます。参加するのはルールを持つ組織だけで、未検証のドメインは誰にも適用されず、組織が有効かどうかにかかわらずルールは適用されます。ルールのないアドレスは制限されません。
+
+各プロセスは組織のルールと検証済みドメインのスナップショットを保持し、`Cache:SignInRulesCacheSeconds`(既定は `30`、[構成](configuration)を参照)より古くなると作り直します。作り直しの合間のサインインは組織ストアを読みません。このプロセスによる組織への書き込みはスナップショットをただちに破棄し、別のインスタンスでの変更はこの時間内に反映されます。作り直しに失敗した場合は、ルールなしとして判定せず、その作り直しを必要としたサインインを失敗させます。
+
+### 拒否が伝える内容 {#what-a-refusal-says}
+
+ルールが許可しない方法は、コード `sign_in_method_not_allowed` と、許可された方法を表示名で示す `error_description` で拒否されます。"Your organization requires you to sign in with Acme Entra, a passkey or your email and password."(API の応答は英語です)。接続が先、次にパスキー、最後にパスワードの順です。ルールが許可している接続でも、そのトークンがピン留めされたテナントやホスト型ドメインのものでない場合(あるいは `tid` も `hd` もない場合)は、`sign_in_account_not_managed` と "Your organization requires you to sign in with your organization's Acme Entra account." で拒否されます。応答には `allowedMethods` が含まれ、サインインアプリはコードに対する独自の翻訳を表示します。[認証 API](auth-api#sign-in-rule-refusals) を参照してください。
+
+### ルールが適用される場所 {#where-a-rule-is-enforced}
+
+| 入口 | 扱い | 拒否の形 |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`。`sso_required` の確認の後、パスワードの確認の前なので、誤ったパスワードにも正しいパスワードと同じ応答を返します |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`。`sso_required` の確認の後 |
+| OIDC コールバック | 接続。`tid` と `hd` のピン付き | `error` と `error_description` を付けてサインインアプリへリダイレクト。ジャストインタイムのユーザー作成の前 |
+| SAML ACS | 接続 | 同じリダイレクト。ユーザー作成の前 |
+| `POST /api/auth/register` | `password` | 外部の方法がちょうど 1 つ許可されている場合はその接続へ向けた `409 sso_required`、それ以外は `403` |
+| `POST /api/auth/forgot-password`、`POST /api/auth/reset-password` | `password` | `403`。メールは送信されません |
+
+ルールは、保存されたユーザーがいればそのアドレスで、いなければサインインが持ってくるアドレスで見つけます。拒否では何も残りません。ユーザーもセッションも作られません。パスワードリセットはトークンの使用時に確認されます。ルールより前に送られたリセットリンクや招待はルールの後では拒否され、パスワードは変わらず、トークンは消費されません。招待の受諾はパスワードリセットを経由するので、ルールは招待された人にも及びます。
+
+### セッションの再確認 {#a-session-is-checked-again}
+
+セッションは自分がどうサインインしたかを覚えています。そのクッキーには `sign_in_method` クレーム(`password`、`passkey`、接続 ID、または `admin`)があり、これがトークンに入ることはありません。サインインを完了させる MFA の手順は、完了させる方法をそのまま保ちます。TOTP で完了したパスワードのサインインは `password` のままです。クレームより前のクッキーは、`upstream_connection_id` があればその接続として、なければ `password` として扱われます。
+
+- **`/connect/authorize` では**、クッキーのセッションの方法がルールで許可されなくなった場合、あるいはフェデレーションされた `tid` や `hd` がピンを通らなくなった場合、セッションはサインアウトされ、サインインしていないものとして扱われます。`prompt=none` なら `login_required`、そうでなければサインインアプリで、リクエストに指定がなければユーザーのアドレスを `login_hint` にします。方法が今も通るセッションには触れません。`Authagonal.Protocol` から authorize を提供するホストは、`UserStoreOidcSubjectResolver.ResolveAsync` から同じ応答を得ます。これは `OidcRejection.LoginRequired` で拒否します。
+- **リフレッシュでは**、`ResolveRefreshAsync` が `OidcRejection.AccessDenied` で拒否します。これはそのリフレッシュを拒否し(`400 invalid_grant`)、グラントは取り消さないので、ルールが再び通るようになればセッションは戻ります。方法は `OidcSubject.SignInMethod` としてグラントに載り、デバイスグラントは承認したセッションの方法を引き継ぎます。
+- **管理者が発行したトークン**(`POST /api/v1/token`)は `admin` と記され、対象外です。サインインした人がいないので、確認するものがありません。
+
+コード交換は再確認されません。コードは、直前に確認した authorize が発行するからです。
+
+### 登録ドメイン {#registration-domains}
+
+テナントレベルの OIDC または SAML 接続は `registrationDomains` を指定できます。これは、登録時にその所有者をこの接続へ誘導するメールドメインです。これにより、「この会社の全従業員は Microsoft 接続で登録する」というポリシーが構成になります(`["acme.com", "acme.co.uk"]`)。適用されるのは登録時だけで、組織のルールの後です。まず組織のルールが決め、パスワードを許可するルールがあれば、接続が何を述べていてもそのアドレスは登録できます。列挙されたドメインはそのサブドメインにも及び、最も長い一致が優先されます。`allowedDomains` と違い、パスワードによるサインインを拒否することはありません。応答はサインイン自身の `409 sso_required` で、`redirectUrl` はアドレスを `loginHint` として運びます。組織専用の接続は持てません(`400 invalid_request`)。
+
+### sign-in-methods の照会 {#the-sign-in-methods-lookup}
+
+`GET /api/auth/sign-in-methods?email=` は匿名で、アドレスが使える方法を答えます。これによりサインインアプリは該当する方法だけを表示でき、組織がメンバーのサインイン方法を制限していることを知らせる通知も出せます。読むのはアドレスのドメインだけで、アカウントが存在するかどうかは決して答えません。[認証 API](auth-api#sign-in-methods) を参照してください。
+
+ここでもエンドポイントは薄く作られています。`OrganizationSignInRulesOperations` には `GetSignInRulesAsync`、`SetSignInRulesAsync`、`ClearSignInRulesAsync` があり、`AddDomainAsync` は任意の `verified` を受け取ります。`SignInRuleService` は、すべての入口が問い合わせる唯一の場所です。`FindAsync`、`EvaluateAsync`、`EvaluateRegistrationAsync` が判定し、`GetSignInMethodsAsync` が照会に答えます。別の経路で組織を書き込むホストは、`Invalidate()` を呼ぶか、スナップショットが古くなるのを待ちます。
+
 ## 監査アクション {#audit-actions}
 
 すべての書き込みは `IAuditLogger` を通り、エンティティ種別は `organization`(最後の 2 つは `user`)、操作者は呼び出した管理者の subject です。
@@ -167,6 +231,8 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 | `organization.domain_added` | ドメインが申請されたとき | `domain=<domain>` |
 | `organization.domain_verified` | ドメインが証明されたとき | `domain=<domain>` |
 | `organization.domain_removed` | ドメインが解放されたとき | `domain=<domain>` |
+| `organization.sign_in_rules_set` | サインインルールが設定されたとき | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | サインインルールが削除されたとき | スラッグ |
 | `organization.backfill` | ドライランではないバックフィル | `organizationsCreated=<n> membershipsCreated=<n>` |
 | `user.invited` | 誰かが招待されたとき | ローカル部をマスクしたアドレス(`***@acme.com`) |
 | `user.invite_resent` | 招待が再送されたとき | 同上 |
@@ -559,3 +625,5 @@ public Task OnTokenIssuingAsync(TokenIssuanceContext context, CancellationToken 
 - ホストが `AddAuthagonalOrganizationEvents` を呼び出すまで、組織のイベントは記録も配信もされず、そのためのテーブルも存在しません。
 
 組織を作成したら、クライアントやリライングパーティーをその組織に向ける**前に**メンバーシップを付与してください。明示的な選択には有効なメンバーシップが必要であり、ユーザーのレコードはあってもメンバーシップのない顧客は拒否されます。
+
+サインインルールと登録ドメインは、構成するまでオフです。構成しなければ、すべてのサインイン、登録、パスワードリセットはこれまでと同じように応答し、セッションの `sign_in_method` クレームはどのトークンも変えず、以前に保存された組織や接続はルールも登録ドメインもないものとして読まれます。

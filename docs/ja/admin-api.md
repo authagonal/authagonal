@@ -318,6 +318,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 作成には `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl` が必要です。オプション: `iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId` (前述の SAML 接続の場合と同じ意味)。クライアントシークレットは保存時に保護され、返されることはありません。[OIDC フェデレーション](oidc-federation) を参照してください。
 
+**テナントレベル**の SAML または OIDC 接続は `registrationDomains` も受け付けます。これはメールドメインのリストで、登録時にそのいずれか(またはそのサブドメイン)のアドレスは、`409 sso_required` と、アドレスを `loginHint` として運ぶ `redirectUrl` でこの接続へ誘導されます。これにより `["acme.com", "acme.co.uk"]` のようなポリシーが構成になります。各項目は前後の空白が除かれ、小文字にされ、重複が除かれ、ドメイン名だけでなければなりません(`400 invalid_domain`)。作成時に設定し、更新時は指定すれば置き換わり(省略すればそのまま)、`registrationDomains` として読み戻されます。組織専用の接続は持てません。`400 invalid_request` です。`allowedDomains` と違い、パスワードによるサインインを拒否することはありません。[登録ドメイン](organizations#registration-domains)を参照してください。
+
 ### SSO ドメイン {#sso-domains}
 
 ```
@@ -519,7 +521,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 一覧は `?cursor={cursor}&limit={limit}` でページ分割されます。`limit` は 1..200 に制限され(既定は 50)、応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null になります。`nextCursor` はそのまま返してください。一覧が発行していないカーソルは `400 invalid_cursor` です。
 
-組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }` です。
+組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。
 
 ### 組織の一覧 {#list-organizations}
 
@@ -640,6 +642,17 @@ Content-Type: application/json
 
 未検証のままドメインを申請します。ドメインは先に小文字化され、空白が除去され、`acme.com` のような単純な名前である必要があります。`Location` ヘッダーと `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }` を伴って `201` を返します。`recordName` に値 `recordValue` の TXT レコードを公開してください([ドメインの検証](organizations#domain-verification)を参照)。
 
+DNS の証明なしにドメインをただちに検証済みとして登録するには(自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホスト向け)、`"verified": true` を加えます。
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` はその場で設定されます。新しい申請でも、本来なら `409 domain_exists` になる既存の未検証の申請でも同じで、すでに検証済みのドメインはそのまま返されます。応答は同じ `201` の形で、`verified: true` になります。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。
+
 | ステータス | `error` | 条件 |
 |---|---|---|
 | 404 | `organization_not_found` | その組織がない |
@@ -676,6 +689,35 @@ GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
 | 404 | `organization_not_found` | その組織がなく、リクエストにカーソルがなく、その id に記録されたイベントもない |
 | 404 | `organization_events_not_enabled` | 組織イベントが有効でない: ホストが `AddAuthagonalOrganizationEvents` を呼び出していない |
 | 400 | `invalid_cursor` | 一覧が発行していないカーソル |
+
+### サインインルール {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+組織のメンバーが使える方法と、どの Entra テナントやホスト型ドメインから入れるかを定めます。ルールの働きは[サインインルール](organizations#sign-in-rules)にあります。`PUT` の本文と、`GET` および `PUT` の応答は次のとおりです。
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` は `password`、`passkey`、接続 ID(テナントレベルまたは組織専用)を列挙します。`tenantPins` は `methods` にある接続 ID をその Entra テナント ID に対応付け、`hostedDomainPins` は `methods` にある接続 ID を列挙します。どちらのピンも省略可能で、既定は空です。`PUT` は各値の前後の空白を除き、重複を取り除き、`200` と保存されたルールで応答します。組織にルールがない間、`GET` は `404 sign_in_rules_not_found` で応答します(組織自体の `GET` は `signInRules` を `null` として示します)。`DELETE` は `204` で応答し、冪等です。書き込みはそれぞれ `organization.sign_in_rules_set` または `organization.sign_in_rules_cleared` として監査され、処理したインスタンスではただちに有効になります。
+
+| ステータス | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | そのような組織がない |
+| 400 | `invalid_sign_in_rules` | `PUT` に本文がない |
+| 400 | `methods_required` | `methods` が空 |
+| 400 | `unknown_method` | 方法が `password` でも `passkey` でも、この組織が使える接続でもない |
+| 400 | `invalid_pin` | ピンが `methods` にない接続、または OIDC でない接続を指している |
+| 400 | `invalid_tenant_id` | テナント ID が空、または `tenantPins` の接続が 1 つも挙げていない |
 
 ### 組織のバックフィル {#backfill-organizations}
 

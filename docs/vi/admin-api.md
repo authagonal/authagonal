@@ -337,6 +337,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 Thao tác tạo yêu cầu `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Tùy chọn: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (cùng ý nghĩa như trên kết nối SAML ở trên). Client secret được bảo vệ khi lưu trữ và không bao giờ được trả về. Xem [Liên kết OIDC](oidc-federation).
 
+Một kết nối SAML hoặc OIDC **cấp tenant** cũng nhận `registrationDomains`, một danh sách miền email: khi đăng ký, địa chỉ thuộc một trong số đó (hoặc một miền con) được hướng tới kết nối này bằng `409 sso_required` và một `redirectUrl` mang địa chỉ dưới dạng `loginHint`. Nhờ vậy, một chính sách như `["acme.com", "acme.co.uk"]` trở thành cấu hình. Mỗi mục được cắt khoảng trắng, chuyển thành chữ thường và loại trùng, và phải là một miền đơn thuần (`400 invalid_domain`). Nó được đặt khi tạo, được thay thế khi cập nhật nếu có cung cấp (bỏ qua thì giữ nguyên) và được đọc lại dưới dạng `registrationDomains`. Kết nối riêng của tổ chức không thể mang miền nào: `400 invalid_request`. Khác với `allowedDomains`, nó không bao giờ từ chối đăng nhập bằng mật khẩu; xem [Miền đăng ký](organizations#registration-domains).
+
 ### Tên miền SSO {#sso-domains}
 
 ```
@@ -544,7 +546,7 @@ Tổ chức, thành viên và miền email của chúng (xem [Tổ chức](organ
 
 Danh sách được phân trang bằng `?cursor={cursor}&limit={limit}`: `limit` bị giới hạn trong 1..200 (mặc định 50) và phản hồi là `{ "items": [...], "nextCursor": "..." }`, với `nextCursor` là null ở trang cuối. Hãy gửi lại `nextCursor` nguyên vẹn; một cursor mà danh sách không phát ra là `400 invalid_cursor`.
 
-Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`.
+Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật.
 
 ### Liệt kê tổ chức {#list-organizations}
 
@@ -665,6 +667,17 @@ Content-Type: application/json
 
 Đăng ký miền, chưa xác minh. Miền được chuyển thành chữ thường và cắt khoảng trắng trước, và phải là một tên đơn giản như `acme.com`. Trả về `201` cùng header `Location` và `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; hãy công bố một bản ghi TXT tại `recordName` với giá trị `recordValue` (xem [Xác minh miền](organizations#domain-verification)).
 
+Để ghi nhận miền là đã xác minh ngay và không cần bằng chứng DNS (host có bằng chứng riêng hoặc đưa các miền đã xác minh từ hệ thống khác vào), thêm `"verified": true`:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` được đặt ngay lập tức, cho cả yêu cầu mới lẫn yêu cầu chưa xác minh đã có mà nếu không sẽ cho `409 domain_exists`; miền đã xác minh sẵn được trả về nguyên trạng. Phản hồi có cùng dạng `201`, với `verified: true`. Miền của một tổ chức khác vẫn trả về `409 domain_taken`, và nếu không có cờ này thì yêu cầu vẫn chưa được xác minh. Dòng kiểm toán là `organization.domain_added` (yêu cầu mới) hoặc `organization.domain_verified` (yêu cầu đã có); phần chi tiết kết thúc bằng `proof=none`.
+
 | Trạng thái | `error` | Khi nào |
 |---|---|---|
 | 404 | `organization_not_found` | không có tổ chức đó |
@@ -701,6 +714,35 @@ Các [sự kiện tổ chức](organizations#organization-events) đã ghi của
 | 404 | `organization_not_found` | không có tổ chức như vậy, yêu cầu không có cursor và không có sự kiện nào được ghi cho id |
 | 404 | `organization_events_not_enabled` | sự kiện tổ chức chưa được bật: host chưa gọi `AddAuthagonalOrganizationEvents` |
 | 400 | `invalid_cursor` | một cursor mà danh sách không phát ra |
+
+### Quy tắc đăng nhập {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+Thành viên của một tổ chức được dùng những phương thức nào, và từ những tenant Entra và miền được lưu trữ nào; quy tắc làm gì được mô tả ở [Quy tắc đăng nhập](organizations#sign-in-rules). Nội dung của `PUT` và phản hồi của `GET` và `PUT`:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` liệt kê `password`, `passkey` và các id kết nối (cấp tenant hoặc riêng của tổ chức); `tenantPins` gán một id kết nối trong `methods` cho các id tenant Entra của nó; `hostedDomainPins` liệt kê các id kết nối trong `methods`. Cả hai pin đều tùy chọn và mặc định là rỗng. `PUT` cắt khoảng trắng từng giá trị, loại các giá trị lặp và trả về `200` cùng quy tắc đã lưu. `GET` trả về `404 sign_in_rules_not_found` khi tổ chức chưa có quy tắc nào (`GET` của chính tổ chức hiển thị `signInRules` là `null`), còn `DELETE` trả về `204` và là idempotent. Mỗi lần ghi được kiểm toán là `organization.sign_in_rules_set` hoặc `organization.sign_in_rules_cleared` và có hiệu lực ngay trên instance đã xử lý nó.
+
+| Trạng thái | `error` | Khi nào |
+|---|---|---|
+| 404 | `organization_not_found` | không có tổ chức như vậy |
+| 400 | `invalid_sign_in_rules` | `PUT` không có nội dung |
+| 400 | `methods_required` | `methods` rỗng |
+| 400 | `unknown_method` | một phương thức không phải `password`, không phải `passkey` và không phải kết nối mà tổ chức này được dùng |
+| 400 | `invalid_pin` | một pin nêu tên kết nối không có trong `methods` hoặc không phải OIDC |
+| 400 | `invalid_tenant_id` | một id tenant rỗng, hoặc một kết nối trong `tenantPins` không liệt kê id nào |
 
 ### Tạo tổ chức bằng backfill {#backfill-organizations}
 

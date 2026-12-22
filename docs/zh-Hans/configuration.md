@@ -104,6 +104,7 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID 的生命周期（防止重放） |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Table Storage 健康检查超时 |
 | `Cache:HealthCheckCacheSeconds` | `5` | `/health` 的应答在再次查询存储之前被复用的时长（与该端点声明的 `Cache-Control: max-age` 一致）。`0` 表示每个请求都进行探测，这会重新打开该缓存所消除的匿名放大问题。 |
+| `Cache:SignInRulesCacheSeconds` | `30` | 本进程重用其组织登录规则和已验证域名的快照多长时间,之后再次列出组织。本进程对组织的写入会立即丢弃快照;另一个实例的更改会在这个秒数之内显现。`0` 表示每次登录都列出组织。见[登录规则](organizations#sign-in-rules)。 |
 
 ## 后台服务 {#background-services}
 

@@ -79,7 +79,40 @@
   hand. Such a host should register an `IOwedCompensationStore`. A transaction clears the debt owed for a user and
   app just before it confirms that app, and the retrier re-reads a debt before it sends, removes or reschedules it,
   so a late retry cannot delete an account a newer transaction made.
-
+- **Per-organization sign-in rules.** An organization can say which sign-in methods its people may use: `password`,
+  `passkey`, or any tenant-level OIDC or SAML connection or its own (the host's Microsoft, Google and Apple sign-ins
+  are OIDC connections). Microsoft can be pinned to Entra tenant ids (`tenantPins`, against the id_token's `tid`) and
+  Google to the organization's verified domains (`hostedDomainPins`, against `hd`). The rule is `Organization.SignInRules`
+  and is set with `GET`, `PUT` and `DELETE /api/v1/organizations/{id}/sign-in-rules` (400 `methods_required`,
+  `unknown_method`, `invalid_pin` or `invalid_tenant_id` for a malformed one; 404 `sign_in_rules_not_found` when
+  there is none), shown as `signInRules` on the organization, and stored on the Azure, SQL and DynamoDB stores; a row
+  written before reads back with no rule. An address is held by the longest verified domain of an organization that
+  has a rule, whether or not the organization is enabled. A host that configures no sign-in rules behaves exactly as
+  before.
+- **Sign-in rules are enforced at every way in, and say why.** Password login, passwordless passkey completion,
+  registration, forgot password and reset password (which invitation acceptance goes through) answer `403` with
+  `sign_in_method_not_allowed` or `sign_in_account_not_managed`, an English `error_description` naming the allowed
+  methods, and `allowedMethods`; the OIDC callback (with its `tid` and `hd` pins) and the SAML ACS redirect to the
+  login app with `?error=` and `error_description=`, before any user is created. Registration under a rule that
+  allows exactly one external method answers `409 sso_required` toward it, with the address as `loginHint`.
+- **Sessions are checked against the rule again.** A session remembers how it signed in as a `sign_in_method` cookie
+  claim and `OidcSubject.SignInMethod`, neither ever put on a token. At `/connect/authorize` a session whose method is
+  no longer allowed is signed out and sent to sign in (`login_required` under `prompt=none`); a refresh is refused
+  (`OidcRejection.AccessDenied`, the grant kept, so putting the rule back restores the session); a token minted by
+  `POST /api/v1/token` is exempt.
+- **`GET /api/auth/sign-in-methods?email=`.** An anonymous lookup, read from the address's domain alone, of the methods
+  a sign-in rule lets an address use: `{ restricted, methods: [{ id, type, name }] }`. The login app uses it to show
+  only those methods, with a notice that the organization limits how its people sign in, and shows each refusal's
+  reason in all eleven locales. `Cache:SignInRulesCacheSeconds` (default `30`) is how long a process reuses its snapshot
+  of the organizations' rules and verified domains.
+- **`RegistrationDomains` on tenant-level connections.** A tenant-level OIDC or SAML connection can list
+  `registrationDomains` (set and read through the connection admin API; 400 on an organization's own connection):
+  an address in one of them, or a subdomain, is sent to that connection at registration with `409 sso_required`, so a
+  default connection by domain is configuration. It never refuses a password sign-in.
+- **A domain can be recorded as verified without a DNS proof.** `POST /api/v1/organizations/{id}/domains` takes
+  `"verified": true`, which stamps `VerifiedAt` at once on a new claim or an existing unverified one, for a host that
+  holds its own proof or is carrying verified domains in from another system; another organization's domain is still
+  `409 domain_taken`. `OrganizationOperations.AddDomainAsync` takes an optional `verified`.
 
 ### Changed
 - **A failed Try sends `/cancel` to every app already tried.** The app whose Try was refused, failed or timed out is

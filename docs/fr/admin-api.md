@@ -337,6 +337,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 La création exige `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Optionnels : `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (même signification que pour une connexion SAML, ci-dessus). Le secret client est protégé au repos et n'est jamais renvoyé. Voir [Fédération OIDC](oidc-federation).
 
+Une connexion SAML ou OIDC **au niveau du locataire** accepte aussi `registrationDomains`, une liste de domaines de messagerie : à l'inscription, une adresse dans l'un d'eux (ou dans un sous-domaine) est dirigée vers cette connexion avec `409 sso_required` et une `redirectUrl` qui porte l'adresse comme `loginHint`. Une politique comme `["acme.com", "acme.co.uk"]` devient ainsi de la configuration. Chaque entrée est rognée, mise en minuscules et dédoublonnée, et doit être un domaine nu (`400 invalid_domain`). Elle se définit à la création, se remplace à la mise à jour quand elle est donnée (l'omettre la laisse telle quelle) et se relit comme `registrationDomains`. Une connexion propre à une organisation ne peut pas en porter : `400 invalid_request`. À la différence de `allowedDomains`, elle ne refuse jamais une connexion par mot de passe ; voir [Domaines d'inscription](organizations#registration-domains).
+
 ### Domaines SSO {#sso-domains}
 
 ```
@@ -544,7 +546,7 @@ Les organisations, leurs membres et leurs domaines de messagerie (voir [Organisa
 
 Les listes sont paginées avec `?cursor={cursor}&limit={limit}` : `limit` est borné à 1..200 (50 par défaut) et la réponse est `{ "items": [...], "nextCursor": "..." }`, `nextCursor` étant nul sur la dernière page. Renvoyez `nextCursor` tel quel ; un curseur que la liste n'a pas émis donne `400 invalid_cursor`.
 
-Une organisation est `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`.
+Une organisation est `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` est la [règle de connexion](#sign-in-rules) de l'organisation, `null` quand il n'y en a aucune ; elle ne change que par ces routes, jamais par une mise à jour.
 
 ### Lister les organisations {#list-organizations}
 
@@ -665,6 +667,17 @@ Content-Type: application/json
 
 Revendique le domaine, non vérifié. Le domaine est d'abord mis en minuscules et ses espaces sont retirés, et il doit être un nom simple comme `acme.com`. Renvoie `201` avec un en-tête `Location` et `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }` ; publiez un enregistrement TXT à `recordName` avec la valeur `recordValue` (voir [Vérification des domaines](organizations#domain-verification)).
 
+Pour enregistrer le domaine comme vérifié aussitôt et sans preuve DNS (un hôte qui a sa propre preuve ou qui importe des domaines vérifiés depuis un autre système), ajoutez `"verified": true` :
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` est renseigné sur-le-champ, pour une revendication nouvelle comme pour une revendication non vérifiée déjà présente, qui donnerait sinon `409 domain_exists` ; un domaine déjà vérifié est renvoyé tel quel. La réponse a la même forme `201`, avec `verified: true`. Le domaine d'une autre organisation reste en `409 domain_taken`, et sans l'indicateur une revendication reste non vérifiée. La ligne d'audit est `organization.domain_added` (nouvelle revendication) ou `organization.domain_verified` (revendication existante) ; son détail se termine par `proof=none`.
+
 | Statut | `error` | Quand |
 |---|---|---|
 | 404 | `organization_not_found` | cette organisation n'existe pas |
@@ -701,6 +714,35 @@ Les [événements d'organisation](organizations#organization-events) enregistré
 | 404 | `organization_not_found` | aucune organisation de ce genre, aucun curseur dans la requête et aucun événement enregistré pour l'identifiant |
 | 404 | `organization_events_not_enabled` | les événements d'organisation ne sont pas activés : l'hôte n'a pas appelé `AddAuthagonalOrganizationEvents` |
 | 400 | `invalid_cursor` | un curseur que la liste n'a pas émis |
+
+### Règles de connexion {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+Quelles méthodes les membres d'une organisation peuvent utiliser, et depuis quels locataires Entra et domaines hébergés ; ce que fait une règle est décrit dans [Règles de connexion](organizations#sign-in-rules). Le corps de `PUT` et la réponse de `GET` et `PUT` :
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` énumère `password`, `passkey` et des identifiants de connexion (au niveau du locataire ou propres à l'organisation) ; `tenantPins` associe un identifiant de connexion de `methods` à ses identifiants de locataire Entra ; `hostedDomainPins` énumère des identifiants de connexion de `methods`. Les deux pins sont facultatifs et vides par défaut. `PUT` rogne chaque valeur, retire les répétitions et répond `200` avec la règle enregistrée. `GET` répond `404 sign_in_rules_not_found` tant que l'organisation n'en a pas (le `GET` de l'organisation elle-même affiche `signInRules` à `null`), et `DELETE` répond `204` et est idempotent. Chaque écriture est auditée comme `organization.sign_in_rules_set` ou `organization.sign_in_rules_cleared` et s'applique aussitôt sur l'instance qui l'a traitée.
+
+| Statut | `error` | Quand |
+|---|---|---|
+| 404 | `organization_not_found` | aucune organisation de ce nom |
+| 400 | `invalid_sign_in_rules` | `PUT` sans corps |
+| 400 | `methods_required` | `methods` est vide |
+| 400 | `unknown_method` | une méthode n'est ni `password`, ni `passkey`, ni une connexion que cette organisation peut utiliser |
+| 400 | `invalid_pin` | un pin nomme une connexion absente de `methods` ou qui n'est pas OIDC |
+| 400 | `invalid_tenant_id` | un identifiant de locataire est vide, ou une connexion de `tenantPins` n'en énumère aucun |
 
 ### Créer des organisations par backfill {#backfill-organizations}
 

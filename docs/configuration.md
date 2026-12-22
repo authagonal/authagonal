@@ -103,6 +103,7 @@ Startup enforces this from the *resolved* key-ring options, so it applies identi
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID lifetime (replay prevention) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Table Storage health check timeout |
 | `Cache:HealthCheckCacheSeconds` | `5` | How long the `/health` answer is reused before storage is queried again (matches the `Cache-Control: max-age` the endpoint advertises). `0` probes on every request, which re-opens the anonymous amplification the cache closes. |
+| `Cache:SignInRulesCacheSeconds` | `30` | How long this process reuses its snapshot of the organizations' sign-in rules and verified domains before it lists the organizations again. A write this process makes to an organization drops the snapshot at once; another instance's change shows within this many seconds. `0` lists the organizations on every sign-in. See [Sign-in rules](organizations#sign-in-rules). |
 
 ## Background Services
 

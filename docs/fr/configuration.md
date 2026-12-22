@@ -104,6 +104,7 @@ Le démarrage applique cette règle à partir des options du trousseau *résolue
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Durée de vie de l'ID d'AuthnRequest SAML (prévention du rejeu) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Délai d'expiration du contrôle de santé de Table Storage |
 | `Cache:HealthCheckCacheSeconds` | `5` | Durée pendant laquelle la réponse de `/health` est réutilisée avant une nouvelle interrogation du stockage (correspond au `Cache-Control: max-age` annoncé par l'endpoint). `0` interroge à chaque requête, ce qui rouvre l'amplification anonyme que le cache referme. |
+| `Cache:SignInRulesCacheSeconds` | `30` | Combien de temps ce processus réutilise son instantané des règles de connexion et des domaines vérifiés des organisations avant de lister de nouveau les organisations. Une écriture de ce processus sur une organisation abandonne l'instantané aussitôt ; le changement d'une autre instance apparaît dans ce nombre de secondes. `0` liste les organisations à chaque connexion. Voir [Règles de connexion](organizations#sign-in-rules). |
 
 ## Services d'arrière-plan {#background-services}
 

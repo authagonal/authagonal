@@ -337,6 +337,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 创建时需要 `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl`。可选：`iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId`（含义与上文 SAML 连接上的相同）。客户端密钥在存储时受到保护，并且永远不会被返回。参见 [OIDC 联合](oidc-federation)。
 
+**租户级**的 SAML 或 OIDC 连接还接受 `registrationDomains`,即邮箱域名列表:注册时,属于其中之一(或其子域名)的地址会被以 `409 sso_required` 引导到该连接,其中的 `redirectUrl` 带着该地址作为 `loginHint`。这样 `["acme.com", "acme.co.uk"]` 之类的策略就成了配置。每一项都会去除首尾空白、转为小写并去重,并且必须是单纯的域名(`400 invalid_domain`)。它在创建时设置,更新时若给出则替换(省略则保持不变),并以 `registrationDomains` 读回。组织自己的连接不能带有它:`400 invalid_request`。与 `allowedDomains` 不同,它绝不会拒绝密码登录;见[注册域名](organizations#registration-domains)。
+
 ### SSO 域名 {#sso-domains}
 
 ```
@@ -544,7 +546,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 列表使用 `?cursor={cursor}&limit={limit}` 分页:`limit` 限制在 1..200(默认 50),响应为 `{ "items": [...], "nextCursor": "..." }`,最后一页的 `nextCursor` 为 null。请原样传回 `nextCursor`;列表未发出过的游标返回 `400 invalid_cursor`。
 
-组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`。
+组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。
 
 ### 列出组织 {#list-organizations}
 
@@ -665,6 +667,17 @@ Content-Type: application/json
 
 申领该域名(未验证)。域名会先转为小写并去除空白,且必须是 `acme.com` 这样的简单名称。返回 `201`,带有 `Location` 头和 `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`;请在 `recordName` 处发布值为 `recordValue` 的 TXT 记录(参见[域名验证](organizations#domain-verification))。
 
+若要不经 DNS 证明、立即将域名记为已验证(适用于自己有证明的主机,或从其他系统带入已验证域名的主机),加上 `"verified": true`:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` 会立即设置,无论是新的申领,还是本会得到 `409 domain_exists` 的已有未验证申领;已经验证的域名会原样返回。响应的形式同样是 `201`,带 `verified: true`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领);其详情以 `proof=none` 结尾。
+
 | 状态 | `error` | 何时 |
 |---|---|---|
 | 404 | `organization_not_found` | 没有该组织 |
@@ -701,6 +714,35 @@ GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
 | 404 | `organization_not_found` | 没有这个组织，请求不带游标，也没有该 id 的已记录事件 |
 | 404 | `organization_events_not_enabled` | 未启用组织事件：主机没有调用 `AddAuthagonalOrganizationEvents` |
 | 400 | `invalid_cursor` | 列表未曾签发过的游标 |
+
+### 登录规则 {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+组织成员可以使用哪些方式,以及可以来自哪些 Entra 租户和托管域名;规则的作用见[登录规则](organizations#sign-in-rules)。`PUT` 的请求体,以及 `GET` 和 `PUT` 的响应:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` 列出 `password`、`passkey` 和连接 id(租户级或组织自己的);`tenantPins` 把 `methods` 中的某个连接 id 对应到它的 Entra 租户 id;`hostedDomainPins` 列出 `methods` 中的连接 id。两种固定值都是可选的,默认为空。`PUT` 会去除每个值的首尾空白、去掉重复项,并以 `200` 和保存后的规则作答。组织还没有规则时,`GET` 以 `404 sign_in_rules_not_found` 作答(组织自身的 `GET` 则把 `signInRules` 显示为 `null`),`DELETE` 以 `204` 作答并且是幂等的。每次写入都会审计为 `organization.sign_in_rules_set` 或 `organization.sign_in_rules_cleared`,并在处理它的实例上立即生效。
+
+| 状态 | `error` | 何时 |
+|---|---|---|
+| 404 | `organization_not_found` | 没有这个组织 |
+| 400 | `invalid_sign_in_rules` | `PUT` 没有请求体 |
+| 400 | `methods_required` | `methods` 为空 |
+| 400 | `unknown_method` | 某个方式既不是 `password`,也不是 `passkey`,也不是该组织可以使用的连接 |
+| 400 | `invalid_pin` | 某个固定值指向不在 `methods` 中的连接,或不是 OIDC 的连接 |
+| 400 | `invalid_tenant_id` | 某个租户 id 为空,或 `tenantPins` 中的某个连接没有列出任何一个 |
 
 ### 回填组织 {#backfill-organizations}
 

@@ -104,6 +104,7 @@ El inicio lo impone a partir de las opciones *resueltas* del conjunto de claves,
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Duración del ID de AuthnRequest de SAML (prevención de la reutilización) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Tiempo de espera de la comprobación de estado de Table Storage |
 | `Cache:HealthCheckCacheSeconds` | `5` | Cuánto tiempo se reutiliza la respuesta de `/health` antes de volver a consultar el almacenamiento (coincide con el `Cache-Control: max-age` que anuncia el endpoint). `0` sondea en cada solicitud, lo que vuelve a abrir la amplificación anónima que la caché cierra. |
+| `Cache:SignInRulesCacheSeconds` | `30` | Cuánto tiempo reutiliza este proceso su instantánea de las reglas de inicio de sesión y los dominios verificados de las organizaciones antes de volver a listar las organizaciones. Una escritura de este proceso en una organización descarta la instantánea al instante; el cambio de otra instancia aparece dentro de este número de segundos. `0` lista las organizaciones en cada inicio de sesión. Véase [Reglas de inicio de sesión](organizations#sign-in-rules). |
 
 ## Servicios en segundo plano {#background-services}
 

@@ -104,6 +104,7 @@ Lúc khởi động, quy tắc này được áp đặt dựa trên các tùy ch
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Thời gian sống của ID AuthnRequest SAML (chống phát lại) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Thời gian chờ health check của Table Storage |
 | `Cache:HealthCheckCacheSeconds` | `5` | Thời gian câu trả lời của `/health` được dùng lại trước khi truy vấn bộ lưu trữ lần nữa (khớp với `Cache-Control: max-age` mà endpoint công bố). `0` thăm dò ở mọi request, điều này mở lại lỗ hổng khuếch đại ẩn danh mà cơ chế cache đã đóng lại. |
+| `Cache:SignInRulesCacheSeconds` | `30` | Thời gian tiến trình này dùng lại ảnh chụp các quy tắc đăng nhập và miền đã xác minh của các tổ chức trước khi liệt kê lại các tổ chức. Một lần ghi của tiến trình này vào tổ chức sẽ bỏ ảnh chụp ngay lập tức; thay đổi từ một instance khác xuất hiện trong khoảng số giây này. `0` liệt kê các tổ chức ở mỗi lần đăng nhập. Xem [Quy tắc đăng nhập](organizations#sign-in-rules). |
 
 ## Service chạy nền {#background-services}
 

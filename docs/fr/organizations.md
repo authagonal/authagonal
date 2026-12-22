@@ -77,7 +77,7 @@ Une ligne `suspended` n'est jamais promue par l'une de ces voies et n'est jamais
 
 ### Domaines vérifiés et appartenance automatique {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` contient les domaines de messagerie que l'organisation a revendiqués, chacun sous la forme `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` est stocké en minuscules, sans espaces ni point final. L'API d'administration enregistre le domaine revendiqué, prouve le contrôle par un enregistrement DNS TXT portant `VerificationToken` et renseigne `VerifiedAt` ([Vérification des domaines](#domain-verification)) ; un hôte qui a sa propre vérification peut renseigner `VerifiedAt` lui-même.
+`Organization.Domains` contient les domaines de messagerie que l'organisation a revendiqués, chacun sous la forme `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` est stocké en minuscules, sans espaces ni point final. L'API d'administration enregistre le domaine revendiqué, prouve le contrôle par un enregistrement DNS TXT portant `VerificationToken` et renseigne `VerifiedAt` ([Vérification des domaines](#domain-verification)) ; un hôte qui a sa propre vérification peut enregistrer le domaine comme vérifié avec `"verified": true`, ce qui renseigne `VerifiedAt` sans contrôle DNS.
 
 `Organization.AllowAutoMembership` (désactivé par défaut) permet à un utilisateur de rejoindre l'organisation sans invitation. Lorsque l'organisation est sélectionnée **explicitement** (un octroi de rafraîchissement transmis, le paramètre `organization`, une connexion limitée à une organisation, ou un client restreint exactement à cette organisation) et que l'utilisateur n'a pas d'appartenance active, il en devient membre si **toutes** ces conditions sont réunies :
 
@@ -108,6 +108,7 @@ L'API d'administration (`AdminApi:Enabled`, portée d'administration) gère les 
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | Lister, ajouter, modifier le statut et les rôles, retirer |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Revendiquer, prouver et libérer un domaine de messagerie |
 | `GET /api/v1/organizations/{id}/events` | Les [événements](#organization-events) enregistrés de l'organisation, du plus récent au plus ancien (404 tant que les événements ne sont pas activés) |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Lire, définir et supprimer les règles de connexion de l'organisation |
 | `POST /api/v1/organizations/backfill` | Transformer les anciennes valeurs de `OrganizationId` en organisations |
 | `GET /api/v1/profile/{userId}/organizations` | Les organisations auxquelles appartient un utilisateur |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Inviter quelqu'un par e-mail, renvoyer l'invitation |
@@ -121,6 +122,8 @@ Un échec répond `{ "error": "<code>", "error_description": "..." }` avec `400`
 Une correspondance renseigne `VerifiedAt` et écrit `organization.domain_verified`. Un échec est un `409 verification_failed`, jamais un `200` avec `verified: false`, et sa description indique le nom et la valeur de l'enregistrement à publier ainsi que ce qui a été trouvé. Vérifier un domaine déjà vérifié le renvoie tel quel. Un domaine appartient à une seule organisation au plus, vérifié ou non (`domain_taken`). Retirer un domaine arrête les futures adhésions automatiques et n'exclut personne.
 
 La lecture du DNS passe par `ITxtResolver` (`Authagonal.Core.Services`) : `ResolveTxtAsync(name, ct)` renvoie les valeurs TXT publiées à un nom, une liste vide s'il n'y en a aucune, et lève une exception lorsque la requête échoue (signalé comme `verification_failed` ; le texte de l'exception n'est jamais renvoyé). L'implémentation par défaut lit le DNS réel via DnsClient et réunit les chaînes de caractères d'un enregistrement en une seule valeur. Elle est enregistrée avec `TryAdd` : un résolveur que vous enregistrez avant `AddAuthagonal()` (un résolveur interne, DNS sur HTTPS) l'emporte.
+
+**Vérifié sans preuve DNS.** Un hôte qui détient déjà sa propre preuve d'un domaine, ou qui importe des domaines vérifiés depuis un autre système, saute l'enregistrement TXT : `POST /api/v1/organizations/{id}/domains` avec `{ "domain": "acme.com", "verified": true }` enregistre aussitôt la revendication comme vérifiée, qu'elle soit nouvelle ou une revendication non vérifiée déjà présente, et renseigne `VerifiedAt`. Le domaine d'une autre organisation reste en `409 domain_taken`, et sans l'indicateur une revendication reste non vérifiée. La ligne d'audit est `organization.domain_added` (nouvelle revendication) ou `organization.domain_verified` (revendication existante) ; son détail se termine par `proof=none`.
 
 ## Rattrapage (backfill) {#backfill}
 
@@ -150,6 +153,67 @@ Les points de terminaison sont minces : `OrganizationOperations` et `UserInviteO
 
 Chacune renvoie un `OperationResult<T>` : `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` ou `Failed`), `Value`, `Error` (le code), `Message`, `Fields` et `Succeeded`. L'API d'administration fait correspondre les résultats à `400`, `404`, `409` et `502`. Une liste renvoie un `ResultPage<T>` (`Items` et `NextCursor`). `ListUserOrganizationsAsync` et `BackfillAsync` renvoient directement leur valeur.
 
+## Règles de connexion {#sign-in-rules}
+
+Une organisation peut fixer par quelles méthodes de connexion ses membres peuvent entrer. La règle est `Organization.SignInRules` ; elle se définit par HTTP ([API d'administration](admin-api#sign-in-rules)) et se stocke avec l'organisation dans chaque magasin. Nul signifie aucune règle : toute méthode que l'hôte propose est permise, comme avant l'existence de la propriété, et une ligne écrite auparavant se lit comme nulle. Un hôte qui ne définit aucune règle et ne donne aucun `registrationDomains` ne voit aucune réponse changer.
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` énumère ce qui est permis : `password`, `passkey` ou l'identifiant d'une connexion OIDC ou SAML, au niveau du locataire ou propre à l'organisation. Les connexions Microsoft, Google et Apple de l'hôte sont des connexions OIDC ; elles se nomment donc avec les identifiants que l'hôte leur a donnés (`entra` et `google` ci-dessus ne sont que des exemples). Au moins une est requise.
+- `tenantPins` associe à une connexion OIDC de `methods` les identifiants de locataire Entra qu'elle admet : une connexion par ce biais ne réussit que si le `tid` de l'id_token en fait partie (sans tenir compte de la casse). Les locataires sont indiqués dans la règle et jamais recherchés.
+- `hostedDomainPins` énumère les connexions OIDC de `methods` qui n'admettent qu'un id_token dont le `hd` est l'un des domaines vérifiés de l'organisation. Un compte Google personnel ne porte pas de `hd` et est refusé.
+
+Un pin lit une assertion de l'id_token ; seule une connexion OIDC peut donc en porter un : un pin sur une connexion SAML donne `400 invalid_pin`.
+
+### Quelle règle s'applique à une adresse {#which-rule-holds-an-address}
+
+Une adresse relève de la règle de l'organisation dont le domaine **vérifié** correspond le plus longuement au domaine de l'adresse, en remontant les libellés de droite à gauche : `p@eng.acme.com` relève d'un `eng.acme.com` vérifié avant un `acme.com` vérifié. Seule une organisation qui a une règle participe, un domaine non vérifié ne couvre personne, et une règle s'applique que l'organisation soit activée ou non. Une adresse sans règle n'est soumise à aucune restriction.
+
+Chaque processus garde un instantané des règles et des domaines vérifiés des organisations et le reconstruit quand il dépasse `Cache:SignInRulesCacheSeconds` (`30` par défaut, voir [Configuration](configuration)) ; entre deux reconstructions, une connexion ne lit pas le magasin des organisations. Une écriture de ce processus sur une organisation abandonne l'instantané aussitôt ; le changement d'une autre instance apparaît dans ce délai. Une reconstruction qui échoue fait échouer la connexion qui en avait besoin, au lieu de la juger sans règle.
+
+### Ce que dit un refus {#what-a-refusal-says}
+
+Une méthode que la règle n'autorise pas est refusée avec le code `sign_in_method_not_allowed` et une `error_description` qui nomme les méthodes permises par leur nom d'affichage : "Your organization requires you to sign in with Acme Entra, a passkey or your email and password." (la réponse de l'API est en anglais). Les connexions viennent d'abord, puis la passkey, puis le mot de passe. Une connexion que la règle autorise mais dont le jeton ne vient pas du locataire ou du domaine hébergé épinglé (ou ne porte ni `tid` ni `hd`) est refusée avec `sign_in_account_not_managed` et "Your organization requires you to sign in with your organization's Acme Entra account.". Les réponses incluent `allowedMethods`, et l'application de connexion affiche sa propre traduction du code. Voir [API d'authentification](auth-api#sign-in-rule-refusals).
+
+### Où une règle est appliquée {#where-a-rule-is-enforced}
+
+| Voie d'entrée | Compte comme | Un refus est |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`, après le contrôle `sso_required` et avant celui du mot de passe, de sorte qu'un mauvais mot de passe reçoit la même réponse qu'un bon |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`, après le contrôle `sso_required` |
+| Le rappel OIDC | la connexion, avec ses pins `tid` et `hd` | une redirection vers l'application de connexion avec `error` et `error_description`, avant la création d'un utilisateur à la volée |
+| L'ACS SAML | la connexion | la même redirection, avant la création d'un utilisateur |
+| `POST /api/auth/register` | `password` | `409 sso_required` vers la connexion quand exactement une méthode externe est permise, sinon `403` |
+| `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | `password` | `403`, et aucun e-mail n'est envoyé |
+
+La règle se trouve par l'adresse de l'utilisateur enregistré quand il existe, sinon par l'adresse que porte la connexion ; un refus ne laisse rien : ni utilisateur, ni session. La réinitialisation du mot de passe se contrôle à l'utilisation du jeton : un lien de réinitialisation ou une invitation envoyés avant la règle sont refusés après elle, le mot de passe reste inchangé et le jeton n'est pas consommé. L'acceptation d'une invitation passe par la réinitialisation du mot de passe ; la règle couvre donc aussi les invités.
+
+### Une session est contrôlée de nouveau {#a-session-is-checked-again}
+
+Une session se souvient de la façon dont elle a été ouverte : son cookie porte une assertion `sign_in_method` (`password`, `passkey`, un identifiant de connexion ou `admin`) qui n'arrive jamais dans un jeton. L'étape MFA qui termine une connexion conserve la méthode qu'elle termine ; une connexion par mot de passe achevée avec TOTP reste donc `password`. Un cookie antérieur à l'assertion compte comme la connexion de son `upstream_connection_id` s'il en a une, sinon comme `password`.
+
+- **Sur `/connect/authorize`**, une session par cookie dont la méthode n'est plus permise par la règle, ou dont le `tid` ou `hd` fédéré ne passe plus un pin, est déconnectée et traitée comme non connectée : `login_required` avec `prompt=none`, sinon l'application de connexion, avec l'adresse de l'utilisateur comme `login_hint` quand la requête n'en donnait pas. Une session dont la méthode passe encore n'est pas touchée. Un hôte qui sert authorize depuis `Authagonal.Protocol` obtient la même réponse de `UserStoreOidcSubjectResolver.ResolveAsync`, qui refuse avec `OidcRejection.LoginRequired`.
+- **Au refresh**, `ResolveRefreshAsync` refuse avec `OidcRejection.AccessDenied` ; cela refuse ce refresh (`400 invalid_grant`) sans révoquer l'autorisation, la session revient donc quand la règle s'applique de nouveau. La méthode voyage dans l'autorisation comme `OidcSubject.SignInMethod`, et une autorisation d'appareil reprend celle de la session qui l'approuve.
+- **Un jeton émis par un administrateur** (`POST /api/v1/token`) est marqué `admin` et exempté : personne ne s'est connecté, il n'y a donc rien à contrôler.
+
+Un échange de code n'est pas contrôlé de nouveau, car un code est émis par un authorize qui vient de contrôler.
+
+### Domaines d'inscription {#registration-domains}
+
+Une connexion OIDC ou SAML au niveau du locataire peut donner `registrationDomains`, les domaines de messagerie dont les titulaires sont dirigés vers elle à l'inscription. Une politique comme « tout le personnel de cette entreprise s'inscrit avec sa connexion Microsoft » devient ainsi de la configuration (`["acme.com", "acme.co.uk"]`). Elle ne s'applique qu'à l'inscription et après les règles de l'organisation : la règle d'une organisation décide d'abord, et une règle qui permet le mot de passe laisse l'adresse s'inscrire quoi que dise une connexion. Un domaine listé couvre ses sous-domaines, la correspondance la plus longue l'emporte et, à la différence de `allowedDomains`, il ne refuse jamais une connexion par mot de passe. La réponse est le propre `409 sso_required` de la connexion, avec une `redirectUrl` qui porte l'adresse comme `loginHint`. Une connexion propre à une organisation ne peut pas en porter (`400 invalid_request`).
+
+### La consultation sign-in-methods {#the-sign-in-methods-lookup}
+
+`GET /api/auth/sign-in-methods?email=` est anonyme et répond aux méthodes qu'une adresse peut utiliser, pour que l'application de connexion n'affiche que celles-là, avec un avis que l'organisation limite la façon dont ses membres se connectent. Elle ne lit que le domaine de l'adresse et ne dit jamais si un compte existe. Voir [API d'authentification](auth-api#sign-in-methods).
+
+Les endpoints sont tout aussi minces ici : `OrganizationSignInRulesOperations` a `GetSignInRulesAsync`, `SetSignInRulesAsync` et `ClearSignInRulesAsync`, et `AddDomainAsync` accepte un `verified` facultatif. `SignInRuleService` est l'unique endroit que chaque voie d'entrée interroge : `FindAsync`, `EvaluateAsync` et `EvaluateRegistrationAsync` jugent, et `GetSignInMethodsAsync` répond à la consultation. Un hôte qui écrit des organisations par une autre voie appelle `Invalidate()` ou attend que l'instantané vieillisse.
+
 ## Actions d'audit {#audit-actions}
 
 Chaque écriture passe par `IAuditLogger`, avec le type d'entité `organization` (`user` pour les deux dernières) et le sujet de l'administrateur appelant comme acteur.
@@ -167,6 +231,8 @@ Chaque écriture passe par `IAuditLogger`, avec le type d'entité `organization`
 | `organization.domain_added` | un domaine est revendiqué | `domain=<domain>` |
 | `organization.domain_verified` | un domaine est prouvé | `domain=<domain>` |
 | `organization.domain_removed` | un domaine est libéré | `domain=<domain>` |
+| `organization.sign_in_rules_set` | une règle de connexion est définie | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | une règle de connexion est supprimée | le slug |
 | `organization.backfill` | un backfill qui n'est pas une simulation | `organizationsCreated=<n> membershipsCreated=<n>` |
 | `user.invited` | quelqu'un est invité | l'adresse avec la partie locale masquée (`***@acme.com`) |
 | `user.invite_resent` | une invitation est renvoyée | idem |
@@ -559,3 +625,5 @@ Rien ne change tant qu'aucune organisation n'existe. Sans enregistrement :
 - aucun événement d'organisation n'est enregistré ni remis, et aucune table pour eux n'existe, tant qu'un hôte n'appelle pas `AddAuthagonalOrganizationEvents`.
 
 Une fois les organisations créées, accordez les appartenances **avant** de faire pointer un client ou une partie de confiance vers l'une d'elles : une sélection explicite exige une appartenance active, et un client dont les utilisateurs ont des enregistrements mais aucune appartenance sera refusé.
+
+Les règles de connexion et les domaines d'inscription sont désactivés tant qu'on ne les configure pas. Sans eux, chaque connexion, inscription et réinitialisation de mot de passe répond comme avant, l'assertion `sign_in_method` de la session ne change aucun jeton, et une organisation ou une connexion stockée auparavant se lit sans règle et sans domaines d'inscription.

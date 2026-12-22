@@ -77,7 +77,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 ### 已验证域名与自动成员资格 {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` 保存组织已申领的邮箱域名,每一项是 `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`。`Domain` 以小写存储,不含空格和末尾的点。管理 API 存储被申领的域名,通过携带 `VerificationToken` 的 DNS TXT 记录证明控制权,并设置 `VerifiedAt`([域名验证](#domain-verification));拥有自己验证流程的主机可以自行设置 `VerifiedAt`。
+`Organization.Domains` 保存组织已申领的邮箱域名,每一项是 `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`。`Domain` 以小写存储,不含空格和末尾的点。管理 API 存储被申领的域名,通过携带 `VerificationToken` 的 DNS TXT 记录证明控制权,并设置 `VerifiedAt`([域名验证](#domain-verification));拥有自己验证流程的主机可以用 `"verified": true` 将域名记为已验证,这会在不做 DNS 检查的情况下设置 `VerifiedAt`。
 
 `Organization.AllowAutoMembership`（默认关闭）允许用户无需邀请即可加入。当组织被**显式**选中（携带而来的刷新授权、`organization` 参数、组织范围的连接，或恰好被限制到该组织的客户端），且用户没有活跃的成员资格时，如果以下条件**全部**成立，用户就会成为成员：
 
@@ -108,6 +108,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 | `GET /api/v1/organizations/{id}/members`、`POST /api/v1/organizations/{id}/members`、`PUT /api/v1/organizations/{id}/members/{userId}`、`DELETE /api/v1/organizations/{id}/members/{userId}` | 列出、添加、更改状态和角色、移除 |
 | `POST /api/v1/organizations/{id}/domains`、`POST /api/v1/organizations/{id}/domains/{domain}/verify`、`DELETE /api/v1/organizations/{id}/domains/{domain}` | 申领、证明并释放一个邮箱域名 |
 | `GET /api/v1/organizations/{id}/events` | 组织已记录的[事件](#organization-events)，最新的在前（未启用事件时为 404） |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | 读取、设置和清除组织的登录规则 |
 | `POST /api/v1/organizations/backfill` | 把旧的 `OrganizationId` 值转换为组织 |
 | `GET /api/v1/profile/{userId}/organizations` | 某个用户所属的组织 |
 | `POST /api/v1/profile/invite`、`POST /api/v1/profile/{userId}/resend-invite` | 通过邮件邀请某人、重新发送邀请 |
@@ -121,6 +122,8 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 匹配时会设置 `VerifiedAt` 并写入 `organization.domain_verified`。失败是 `409 verification_failed`,绝不会是带 `verified: false` 的 `200`,其描述会写明需要发布的记录名称和值,以及实际找到的内容。验证已验证的域名会原样返回。一个域名最多只属于一个组织,无论是否已验证(`domain_taken`)。移除域名会停止今后的自动加入,不会移除任何人。
 
 DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsync(name, ct)` 返回在某个名称下发布的 TXT 值,没有时返回空列表,查询失败时抛出异常(报告为 `verification_failed`;异常文本绝不会返回)。默认实现通过 DnsClient 读取真实 DNS,并把一条记录的各个字符串拼接成一个值。它以 `TryAdd` 注册,因此你在 `AddAuthagonal()` 之前注册的解析器(内部解析器、DNS over HTTPS)优先生效。
+
+**无需 DNS 证明即视为已验证。** 已经自行掌握某个域名证明的主机,或从其他系统带入已验证域名的主机,可以跳过 TXT 记录:带有 `{ "domain": "acme.com", "verified": true }` 的 `POST /api/v1/organizations/{id}/domains` 会立即将申领记为已验证,无论是新的申领还是已有的未验证申领,并设置 `VerifiedAt`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领),其详情以 `proof=none` 结尾。
 
 ## 回填 {#backfill}
 
@@ -150,6 +153,67 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 每个方法都返回 `OperationResult<T>`:`Outcome`(`Ok`、`Invalid`、`NotFound`、`Conflict` 或 `Failed`)、`Value`、`Error`(错误码)、`Message`、`Fields` 和 `Succeeded`。管理 API 把结果映射为 `400`、`404`、`409` 和 `502`。列表返回 `ResultPage<T>`(`Items` 和 `NextCursor`)。`ListUserOrganizationsAsync` 和 `BackfillAsync` 直接返回其值。
 
+## 登录规则 {#sign-in-rules}
+
+组织可以规定其成员能用哪些登录方式进入。规则是 `Organization.SignInRules`;它通过 HTTP 设置([管理 API](admin-api#sign-in-rules)),并随组织一起存放在每种存储中。空值表示没有规则:主机提供的任何方式都允许,与该属性出现之前一样,之前写入的行读作空值。既不设置规则也不提供 `registrationDomains` 的主机,看不到任何响应发生变化。
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` 列出允许的方式:`password`、`passkey`,或某个 OIDC 或 SAML 连接的 id,可以是租户级的,也可以是组织自己的。主机的 Microsoft、Google 和 Apple 登录都是 OIDC 连接,因此用主机给它们起的 id 来指称(上面的 `entra` 和 `google` 只是示例)。至少需要一个。
+- `tenantPins` 为 `methods` 中的 OIDC 连接指定它接受的 Entra 租户 id:通过该连接的登录,只有当 id_token 的 `tid` 是其中之一时才会成功(不区分大小写)。租户在规则中写明,绝不会被查询。
+- `hostedDomainPins` 列出 `methods` 中只接受 `hd` 为组织某个已验证域名的 id_token 的 OIDC 连接。个人 Google 账户没有 `hd`,会被拒绝。
+
+固定值读取的是 id_token 的声明,因此只有 OIDC 连接可以带有固定值:在 SAML 连接上设置固定值会得到 `400 invalid_pin`。
+
+### 哪条规则适用于某个地址 {#which-rule-holds-an-address}
+
+一个地址受这样一个组织的规则约束:该组织的**已验证**域名与地址的域名匹配得最长,标签从右向左逐级向上查找:`p@eng.acme.com` 先受已验证的 `eng.acme.com` 约束,然后才轮到已验证的 `acme.com`。只有设置了规则的组织才参与,未验证的域名不覆盖任何人,无论组织是否启用,规则都生效。没有规则的地址不受限制。
+
+每个进程都保存一份组织规则和已验证域名的快照,当它的存在时间超过 `Cache:SignInRulesCacheSeconds`(默认 `30`,见[配置](configuration))时重建;两次重建之间,登录不会读取组织存储。本进程对组织的写入会立即丢弃快照;另一个实例的更改会在这段时间内显现。重建失败会使需要它的登录失败,而不是把它当作没有任何规则来判断。
+
+### 拒绝时会说什么 {#what-a-refusal-says}
+
+规则不允许的方式会被拒绝,代码为 `sign_in_method_not_allowed`,并附带一条 `error_description`,以显示名称列出允许的方式:"Your organization requires you to sign in with Acme Entra, a passkey or your email and password."(API 的响应是英文)。连接排在最前,然后是通行密钥,然后是密码。规则允许的连接,如果其令牌并非来自固定的租户或托管域名(或根本不带 `tid` 或 `hd`),会以 `sign_in_account_not_managed` 和 "Your organization requires you to sign in with your organization's Acme Entra account." 被拒绝。响应包含 `allowedMethods`,登录应用会显示它自己对该代码的翻译。见[认证 API](auth-api#sign-in-rule-refusals)。
+
+### 规则在哪里执行 {#where-a-rule-is-enforced}
+
+| 入口 | 计为 | 拒绝的形式 |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`,在 `sso_required` 检查之后、密码检查之前,因此错误的密码得到的响应与正确的密码相同 |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`,在 `sso_required` 检查之后 |
+| OIDC 回调 | 该连接,及其 `tid` 和 `hd` 固定值 | 带着 `error` 和 `error_description` 重定向到登录应用,发生在创建即时用户之前 |
+| SAML ACS | 该连接 | 同样的重定向,发生在创建用户之前 |
+| `POST /api/auth/register` | `password` | 恰有一种外部方式被允许时,为指向该连接的 `409 sso_required`,否则为 `403` |
+| `POST /api/auth/forgot-password`、`POST /api/auth/reset-password` | `password` | `403`,并且不发送任何邮件 |
+
+规则通过已存储用户的地址查找(如果有这个用户),否则通过登录带来的地址查找;拒绝不会留下任何东西:既没有用户,也没有会话。密码重置在兑换令牌时检查:在规则之前发出的重置链接或邀请,在规则之后会被拒绝,密码保持不变,令牌也不会被消耗。接受邀请要经过密码重置,因此规则同样覆盖被邀请的人。
+
+### 会话会被再次检查 {#a-session-is-checked-again}
+
+会话会记住它是如何登录的:它的 cookie 带有一个 `sign_in_method` 声明(`password`、`passkey`、连接 id 或 `admin`),这个声明绝不会进入任何令牌。完成登录的 MFA 步骤会保留它所完成的方式,因此用 TOTP 完成的密码登录仍是 `password`。早于该声明的 cookie,如果有 `upstream_connection_id`,就按该连接计,否则按 `password` 计。
+
+- **在 `/connect/authorize` 处**,如果 cookie 会话的方式已不再被规则允许,或其联合的 `tid` 或 `hd` 不再通过固定值,该会话会被登出并视为未登录:`prompt=none` 时为 `login_required`,否则进入登录应用,请求未给出时以用户的地址作为 `login_hint`。方式仍然通过的会话不受影响。从 `Authagonal.Protocol` 提供 authorize 的主机,会从 `UserStoreOidcSubjectResolver.ResolveAsync` 得到同样的响应,它以 `OidcRejection.LoginRequired` 拒绝。
+- **在刷新时**,`ResolveRefreshAsync` 以 `OidcRejection.AccessDenied` 拒绝;这会拒绝该次刷新(`400 invalid_grant`)但不撤销授权,因此规则重新通过时会话就回来了。方式以 `OidcSubject.SignInMethod` 随授权携带,设备授权沿用批准它的会话的方式。
+- **管理员签发的令牌**(`POST /api/v1/token`)被标记为 `admin` 并获得豁免:没有人登录,因此没有什么可检查的。
+
+代码兑换不会被再次检查,因为代码是由刚刚检查过的 authorize 签发的。
+
+### 注册域名 {#registration-domains}
+
+租户级的 OIDC 或 SAML 连接可以给出 `registrationDomains`,即其持有者在注册时被引导到该连接的邮箱域名。这样,"这家公司的所有员工都通过其 Microsoft 连接注册"之类的策略就成了配置(`["acme.com", "acme.co.uk"]`)。它只在注册时生效,并且在组织规则之后:先由组织的规则决定,允许密码的规则会让该地址注册,不论连接怎么说。列出的域名覆盖其子域名,最长匹配优先,并且与 `allowedDomains` 不同,它绝不会拒绝密码登录。响应是登录自己的 `409 sso_required`,其中的 `redirectUrl` 带着该地址作为 `loginHint`。组织自己的连接不能带有这项设置(`400 invalid_request`)。
+
+### sign-in-methods 查询 {#the-sign-in-methods-lookup}
+
+`GET /api/auth/sign-in-methods?email=` 是匿名的,回答某个地址可以使用哪些方式,这样登录应用就只显示这些方式,并附上一条说明组织限制了成员登录方式的提示。它只读取地址的域名,绝不会说明账户是否存在。见[认证 API](auth-api#sign-in-methods)。
+
+这里的端点同样很薄:`OrganizationSignInRulesOperations` 有 `GetSignInRulesAsync`、`SetSignInRulesAsync` 和 `ClearSignInRulesAsync`,`AddDomainAsync` 接受可选的 `verified`。`SignInRuleService` 是每个入口都会询问的唯一位置:`FindAsync`、`EvaluateAsync` 和 `EvaluateRegistrationAsync` 负责判断,`GetSignInMethodsAsync` 回答查询。以其他途径写入组织的主机,要调用 `Invalidate()`,或者等待快照过期。
+
 ## 审计操作 {#audit-actions}
 
 每次写入都通过 `IAuditLogger`,实体类型为 `organization`(最后两项为 `user`),操作者为调用的管理员的 subject。
@@ -167,6 +231,8 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 | `organization.domain_added` | 申领域名 | `domain=<domain>` |
 | `organization.domain_verified` | 域名通过证明 | `domain=<domain>` |
 | `organization.domain_removed` | 释放域名 | `domain=<domain>` |
+| `organization.sign_in_rules_set` | 设置了登录规则 | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | 清除了登录规则 | slug |
 | `organization.backfill` | 非试运行的回填 | `organizationsCreated=<n> membershipsCreated=<n>` |
 | `user.invited` | 邀请某人 | 本地部分被遮蔽的地址(`***@acme.com`) |
 | `user.invite_resent` | 重新发送邀请 | 同上 |
@@ -559,3 +625,5 @@ public Task OnTokenIssuingAsync(TokenIssuanceContext context, CancellationToken 
 - 在主机调用 `AddAuthagonalOrganizationEvents` 之前，不会记录或送达任何组织事件，也不存在为事件准备的表。
 
 一旦你创建了组织，请在将客户端或依赖方指向某个组织**之前**先授予成员资格：显式选择要求活跃的成员资格，而如果某个客户的用户有记录却没有成员资格，就会被拒绝。
+
+登录规则和注册域名在配置之前是关闭的。没有它们时,每次登录、注册和密码重置的响应都和以前一样,会话的 `sign_in_method` 声明不会改变任何令牌,之前存储的组织或连接读作没有规则、也没有注册域名。

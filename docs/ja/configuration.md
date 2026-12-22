@@ -104,6 +104,7 @@ AWS バックエンドでは、S3 クライアントとバケットを `AddAutha
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID の有効期間 (リプレイ防止) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Table Storage のヘルスチェックのタイムアウト |
 | `Cache:HealthCheckCacheSeconds` | `5` | ストレージに再度問い合わせるまで `/health` の応答を再利用する期間 (エンドポイントが公開する `Cache-Control: max-age` と一致します)。`0` にするとリクエストごとに確認するため、キャッシュが塞いでいる匿名の増幅攻撃が再び可能になります。 |
+| `Cache:SignInRulesCacheSeconds` | `30` | このプロセスが、組織のサインインルールと検証済みドメインのスナップショットを、組織を再び一覧する前に再利用する時間。このプロセスによる組織への書き込みはスナップショットをただちに破棄し、別のインスタンスでの変更はこの秒数以内に反映されます。`0` はサインインのたびに組織を一覧します。[サインインルール](organizations#sign-in-rules)を参照してください。 |
 
 ## バックグラウンドサービス {#background-services}
 

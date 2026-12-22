@@ -104,6 +104,7 @@ O arranque impõe isto a partir das opções *resolvidas* do anel de chaves, pel
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Tempo de vida do ID do AuthnRequest SAML (prevenção de repetição) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Tempo limite da verificação de estado do Table Storage |
 | `Cache:HealthCheckCacheSeconds` | `5` | Durante quanto tempo a resposta de `/health` é reutilizada antes de o armazenamento voltar a ser consultado (corresponde ao `Cache-Control: max-age` que o endpoint anuncia). `0` faz a sonda em cada pedido, o que volta a abrir a amplificação anónima que a cache fecha. |
+| `Cache:SignInRulesCacheSeconds` | `30` | Por quanto tempo este processo reutiliza seu instantâneo das regras de login e dos domínios verificados das organizações antes de listar as organizações de novo. Uma gravação deste processo em uma organização descarta o instantâneo na hora; a mudança de outra instância aparece dentro desse número de segundos. `0` lista as organizações a cada login. Veja [Regras de login](organizations#sign-in-rules). |
 
 ## Serviços em segundo plano {#background-services}
 
