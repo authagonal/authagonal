@@ -15,6 +15,7 @@ vi.mock('../api', () => ({
   login: vi.fn(),
   logout: vi.fn(),
   ssoCheck: vi.fn().mockResolvedValue({ ssoRequired: false }),
+  getSignInMethods: vi.fn().mockResolvedValue({ restricted: false, methods: [] }),
   getProviders: vi.fn().mockResolvedValue({ providers: [] }),
   getSession: vi.fn().mockResolvedValue({ authenticated: false }),
   getApps: vi.fn().mockResolvedValue([]),
