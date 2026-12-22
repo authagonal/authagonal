@@ -186,7 +186,7 @@ Defina [conjuntos de marca](branding#branding-sets) en el array `BrandingSets`. 
 | Campo | Descripción |
 |---|---|
 | `Name` | De 1 a 64 letras ASCII, dígitos, `-`, `_` y `.`, empezando por una letra o un dígito. Distingue mayúsculas de minúsculas |
-| `Branding` | La personalización de marca del conjunto, con la [forma de `branding.json`](branding#options). Un valor entre comillas, como `"true"`, se lee como el tipo que admite su clave |
+| `Branding` | La personalización de marca del conjunto, con la [forma de `branding.json`](branding#options). Un valor entre comillas, como `"true"`, se lee como el tipo que admite su clave. Como máximo 32 000 caracteres de JSON tal como se guarda; un documento más largo se rechaza |
 
 En variables de entorno:
 

@@ -186,7 +186,7 @@ Legen Sie [Branding-Sets](branding#branding-sets) im Array `BrandingSets` an. Ei
 | Feld | Beschreibung |
 |---|---|
 | `Name` | 1 bis 64 ASCII-Buchstaben, Ziffern, `-`, `_` und `.`, beginnend mit einem Buchstaben oder einer Ziffer. Groß-/Kleinschreibung wird unterschieden |
-| `Branding` | Das Branding des Sets, in der [Form von `branding.json`](branding#options). Ein Wert in Anführungszeichen, etwa `"true"`, wird als die Art gelesen, die sein Schlüssel verlangt |
+| `Branding` | Das Branding des Sets, in der [Form von `branding.json`](branding#options). Ein Wert in Anführungszeichen, etwa `"true"`, wird als die Art gelesen, die sein Schlüssel verlangt. Höchstens 32.000 Zeichen JSON in gespeicherter Form; ein längeres Dokument wird abgelehnt |
 
 Als Umgebungsvariablen:
 

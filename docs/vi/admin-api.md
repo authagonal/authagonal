@@ -450,6 +450,7 @@ Một bộ được trả về như sau:
 
 - `name` gồm 1 đến 64 chữ cái ASCII, chữ số, `-`, `_` và `.`, bắt đầu bằng chữ cái hoặc chữ số, và phân biệt hoa thường.
 - `branding` là một đối tượng JSON theo [cấu trúc của `branding.json`](branding#options). `PUT` nhận `{ "branding": { ... } }` và thay thế toàn bộ tài liệu.
+- `branding` dài tối đa 32.000 ký tự JSON. Dài hơn sẽ nhận `400 invalid_request`, và `error_description` nêu giới hạn.
 - `400 invalid_request` dành cho tên không hợp lệ, `branding` không phải đối tượng, hoặc một khóa đã biết có giá trị sai kiểu, khi đó `error_description` nêu tên khóa. Các khóa khác được lưu và không có tác dụng.
 - Có thể xóa một bộ khi vẫn còn client nêu tên nó. Các trang của chúng quay về thương hiệu của tenant.
 - Host không đăng ký `IBrandingSetStore` nào sẽ trả `501 not_supported` trên cả năm route, và từ chối `brandingSet` của client với `400 invalid_request`.

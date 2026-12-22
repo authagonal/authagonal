@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Authagonal.Core.Models;
@@ -18,6 +19,9 @@ public sealed class BrandingSetSeedService(
     IConfiguration configuration,
     ILogger<BrandingSetSeedService> logger) : IHostedService
 {
+    // Text is stored as written: the default encoder's six-character escapes would count against the length limit.
+    private static readonly JsonSerializerOptions Unescaped = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     /// <summary>
     /// Whether an empty scalar in the section means null, as it has to on .NET 9, whose JSON provider gives
     /// <c>null</c> as an empty string. .NET 10 keeps the two apart.
@@ -96,9 +100,9 @@ public sealed class BrandingSetSeedService(
 
         var fields = branding.GetChildren().ToList();
         if (fields.Count == 0)
-            return ScalarOf(branding) is { } scalar ? JsonValue.Create(scalar).ToJsonString() : "{}";
+            return ScalarOf(branding) is { } scalar ? JsonValue.Create(scalar).ToJsonString(Unescaped) : "{}";
         if (IsArray(fields))
-            return ToNode(branding)!.ToJsonString();
+            return ToNode(branding)!.ToJsonString(Unescaped);
 
         var document = new JsonObject();
         foreach (var field in fields)
@@ -109,7 +113,7 @@ public sealed class BrandingSetSeedService(
                 document[field.Key] = ToNode(field);
         }
 
-        return document.ToJsonString();
+        return document.ToJsonString(Unescaped);
     }
 
     /// <summary>

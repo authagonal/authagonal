@@ -186,7 +186,7 @@ Defina [conjuntos de personalização](branding#branding-sets) no array `Brandin
 | Campo | Descrição |
 |---|---|
 | `Name` | De 1 a 64 letras ASCII, dígitos, `-`, `_` e `.`, começando por uma letra ou um dígito. Distingue maiúsculas de minúsculas |
-| `Branding` | A personalização do conjunto, no [formato do `branding.json`](branding#options). Um valor entre aspas, como `"true"`, é lido como o tipo que a sua chave aceita |
+| `Branding` | A personalização do conjunto, no [formato do `branding.json`](branding#options). Um valor entre aspas, como `"true"`, é lido como o tipo que a sua chave aceita. No máximo 32 000 caracteres de JSON tal como é guardado; um documento mais longo é recusado |
 
 Em variáveis de ambiente:
 

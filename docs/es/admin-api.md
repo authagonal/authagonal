@@ -450,6 +450,7 @@ Un conjunto se devuelve así:
 
 - `name` tiene de 1 a 64 letras ASCII, dígitos, `-`, `_` y `.`, empieza por una letra o un dígito y distingue mayúsculas de minúsculas.
 - `branding` es un objeto JSON con la [forma de `branding.json`](branding#options). `PUT` recibe `{ "branding": { ... } }` y sustituye el documento entero.
+- `branding` tiene como máximo 32 000 caracteres de JSON. Uno más largo da `400 invalid_request`, y `error_description` nombra el límite.
 - `400 invalid_request` es para un nombre no válido, un `branding` que no es un objeto, o una clave conocida con un valor del tipo equivocado, en cuyo caso `error_description` nombra la clave. Las demás claves se guardan y no tienen efecto.
 - Un conjunto se puede eliminar mientras haya clientes que lo nombren. Sus páginas vuelven a la personalización de marca del inquilino.
 - Un host que no registra ningún `IBrandingSetStore` responde `501 not_supported` en las cinco rutas, y rechaza el `brandingSet` de un cliente con `400 invalid_request`.

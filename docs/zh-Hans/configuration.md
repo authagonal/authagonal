@@ -183,7 +183,7 @@ Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 
 | 字段 | 说明 |
 |---|---|
 | `Name` | 1 到 64 个 ASCII 字母、数字、`-`、`_` 和 `.`，以字母或数字开头。区分大小写 |
-| `Branding` | 配置集的品牌配置，采用 [`branding.json` 的结构](branding#options)。带引号的值（例如 `"true"`）按其键所接受的类型读取 |
+| `Branding` | 配置集的品牌配置，采用 [`branding.json` 的结构](branding#options)。带引号的值（例如 `"true"`）按其键所接受的类型读取。存储的 JSON 最多 32,000 个字符；更长的文档会被拒绝 |
 
 用环境变量表示：
 

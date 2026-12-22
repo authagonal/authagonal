@@ -186,7 +186,7 @@ lần khởi động lại tiếp theo.
 | Trường | Mô tả |
 |---|---|
 | `Name` | 1 đến 64 chữ cái ASCII, chữ số, `-`, `_` và `.`, bắt đầu bằng chữ cái hoặc chữ số. Phân biệt hoa thường |
-| `Branding` | Thương hiệu của bộ, theo [cấu trúc của `branding.json`](branding#options). Giá trị đặt trong dấu nháy, chẳng hạn `"true"`, được đọc theo kiểu mà khóa của nó nhận |
+| `Branding` | Thương hiệu của bộ, theo [cấu trúc của `branding.json`](branding#options). Giá trị đặt trong dấu nháy, chẳng hạn `"true"`, được đọc theo kiểu mà khóa của nó nhận. Tối đa 32.000 ký tự JSON khi lưu; tài liệu dài hơn bị từ chối |
 
 Bằng biến môi trường:
 

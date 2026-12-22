@@ -431,6 +431,7 @@ Content-Type: application/json
 
 - `name` は 1 から 64 文字の ASCII の英字、数字、`-`、`_`、`.` で、英字か数字で始まり、大文字と小文字を区別します。
 - `branding` は [`branding.json` の形式](branding#options)の JSON オブジェクトです。`PUT` は `{ "branding": { ... } }` を受け取り、ドキュメント全体を置き換えます。
+- `branding` は JSON で最大 32,000 文字です。これより長い場合は `400 invalid_request` となり、`error_description` が上限を示します。
 - `400 invalid_request` は、名前が不正、`branding` がオブジェクトでない、または既知のキーの値の種類が誤っている場合に返されます。最後の場合は `error_description` がキーを示します。その他のキーは保持されますが、効果はありません。
 - セットは、クライアントが指定している間でも削除できます。それらのページはテナントのブランディングに戻ります。
 - `IBrandingSetStore` を登録しないホストは、5 つすべてのルートで `501 not_supported` を返し、クライアントの `brandingSet` を `400 invalid_request` で拒否します。

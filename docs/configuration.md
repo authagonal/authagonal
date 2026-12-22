@@ -185,7 +185,7 @@ Define [branding sets](branding#branding-sets) in the `BrandingSets` array. A cl
 | Field | Description |
 |---|---|
 | `Name` | 1 to 64 ASCII letters, digits, `-`, `_` and `.`, starting with a letter or digit. Case-sensitive |
-| `Branding` | The set's branding, in [`branding.json`'s shape](branding#options). A value in quotes, such as `"true"`, is read as the kind its key takes |
+| `Branding` | The set's branding, in [`branding.json`'s shape](branding#options). A value in quotes, such as `"true"`, is read as the kind its key takes. At most 32,000 characters of JSON as stored; a longer document is refused |
 
 In environment variables:
 

@@ -450,6 +450,7 @@ Content-Type: application/json
 
 - `name` 由 1 到 64 个 ASCII 字母、数字、`-`、`_` 和 `.` 组成，以字母或数字开头，区分大小写。
 - `branding` 是一个采用 [`branding.json` 结构](branding#options)的 JSON 对象。`PUT` 接收 `{ "branding": { ... } }` 并替换整个文档。
+- `branding` 最多为 32,000 个字符的 JSON。超出时返回 `400 invalid_request`，`error_description` 会指明上限。
 - `400 invalid_request` 用于名称无效、`branding` 不是对象，或已知键的值类型错误的情况，后一种情况下 `error_description` 会指明该键。其他键会被保存，但不产生任何效果。
 - 即使有客户端指定某个配置集，也可以删除它。这些客户端的页面回退到租户的品牌配置。
 - 未注册 `IBrandingSetStore` 的宿主在全部五个路由上返回 `501 not_supported`，并以 `400 invalid_request` 拒绝客户端的 `brandingSet`。

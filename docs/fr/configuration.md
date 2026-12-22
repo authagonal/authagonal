@@ -186,7 +186,7 @@ Définissez des [jeux de personnalisation](branding#branding-sets) dans le table
 | Champ | Description |
 |---|---|
 | `Name` | De 1 à 64 lettres ASCII, chiffres, `-`, `_` et `.`, commençant par une lettre ou un chiffre. Sensible à la casse |
-| `Branding` | La personnalisation du jeu, de la [forme de `branding.json`](branding#options). Une valeur entre guillemets, comme `"true"`, est lue comme le type qu'attend sa clé |
+| `Branding` | La personnalisation du jeu, de la [forme de `branding.json`](branding#options). Une valeur entre guillemets, comme `"true"`, est lue comme le type qu'attend sa clé. Au plus 32 000 caractères de JSON tel qu'enregistré ; un document plus long est refusé |
 
 En variables d'environnement :
 

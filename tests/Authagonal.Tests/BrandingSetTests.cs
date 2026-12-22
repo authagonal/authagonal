@@ -158,6 +158,30 @@ public sealed class BrandingSetAdminEndpointTests : BrandingSetHostTests
     }
 
     [Fact]
+    public async Task ADocumentTooLongToStoreIsRefused_OnCreateAndReplace()
+    {
+        // Exactly the limit is stored; one more character is not.
+        static string Document(int length) => $$"""{"logoUrl":"{{new string('a', length - """{"logoUrl":""}""".Length)}}"}""";
+
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(HttpMethod.Post, Sets, Body("fits", Document(32_000)))).StatusCode);
+
+        foreach (var response in new[]
+        {
+            await SendAsync(HttpMethod.Post, Sets, Body("reader", Document(32_001))),
+            await SendAsync(HttpMethod.Put, $"{Sets}/fits", $$"""{"branding":{{Document(32_001)}}}"""),
+        })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var error = await JsonOf(response);
+            Assert.Equal("invalid_request", error.GetProperty("error").GetString());
+            Assert.Contains("32000", error.GetProperty("error_description").GetString());
+        }
+
+        Assert.Equal(["fits"], (await Factory.BrandingSetStore.ListAsync()).Select(s => s.Name));
+        Assert.Equal(32_000, (await Factory.BrandingSetStore.GetAsync("fits"))!.BrandingJson.Length);
+    }
+
+    [Fact]
     public async Task NullInheritsAndAKeyOutsideTheListIsKept()
     {
         var response = await SendAsync(HttpMethod.Post, Sets, Body("reader",
@@ -506,6 +530,21 @@ public sealed class BrandingSetSeedTests
         foreach (var name in new[] { "bad name!", "wrong-kind", "no-branding", "not-an-object", "a-list" })
             Assert.Contains(Errors, m => m.Contains(name));
         Assert.Equal(5, Errors.Count());
+    }
+
+    [Fact]
+    public async Task AnEntryTooLongToStoreIsLoggedAndSkipped()
+    {
+        await SeedSetsAsync(Keys(
+            ("BrandingSets:0:Name", "too-long"),
+            ("BrandingSets:0:Branding:logoUrl", new string('a', 32_000)),
+            ("BrandingSets:1:Name", "japanese"),
+            // Stored as written, not as six characters of escape each.
+            ("BrandingSets:1:Branding:appName", new string('読', 6_000))));
+
+        Assert.Equal(["japanese"], (await _sets.ListAsync()).Select(s => s.Name));
+        Assert.Contains("too-long", Assert.Single(Errors));
+        Assert.Contains("読読", await Stored("japanese"));
     }
 
     [Fact]

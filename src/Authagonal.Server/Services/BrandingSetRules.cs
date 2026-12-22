@@ -9,6 +9,12 @@ namespace Authagonal.Server.Services;
 /// </summary>
 internal static class BrandingSetRules
 {
+    /// <summary>
+    /// The longest a document may be as stored, in UTF-16 characters. The Azure provider keeps it in one
+    /// string property, which holds 32K of them, so this fits every provider.
+    /// </summary>
+    public const int MaxBrandingLength = 32_000;
+
     /// <summary>Why the name is refused, or null when it is acceptable.</summary>
     public static string? RejectName(string? name) =>
         BrandingSet.IsValidName(name)
@@ -24,6 +30,10 @@ internal static class BrandingSetRules
     {
         if (branding.ValueKind != JsonValueKind.Object)
             return "branding must be a JSON object";
+
+        // The raw text is what is stored.
+        if (branding.GetRawText().Length > MaxBrandingLength)
+            return $"branding must be at most {MaxBrandingLength} characters of JSON";
 
         try
         {

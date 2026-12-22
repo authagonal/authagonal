@@ -449,6 +449,7 @@ A set comes back as:
 
 - `name` is 1 to 64 ASCII letters, digits, `-`, `_` and `.`, starting with a letter or digit, and is case-sensitive.
 - `branding` is a JSON object in [`branding.json`'s shape](branding#options). `PUT` takes `{ "branding": { ... } }` and replaces the whole document.
+- `branding` is at most 32,000 characters of JSON. A longer one is `400 invalid_request`, and `error_description` names the limit.
 - `400 invalid_request` is for a bad name, a `branding` that is not an object, or a known key with a value of the wrong kind, when `error_description` names the key. Other keys are kept and have no effect.
 - A set can be deleted while clients name it. Their pages fall back to the tenant's branding.
 - A host that registers no `IBrandingSetStore` answers `501 not_supported` on all five routes, and refuses a client's `brandingSet` with `400 invalid_request`.

@@ -450,6 +450,7 @@ Un jeu est renvoyé ainsi :
 
 - `name` compte de 1 à 64 lettres ASCII, chiffres, `-`, `_` et `.`, commence par une lettre ou un chiffre, et est sensible à la casse.
 - `branding` est un objet JSON de la [forme de `branding.json`](branding#options). `PUT` reçoit `{ "branding": { ... } }` et remplace le document entier.
+- `branding` compte au plus 32 000 caractères de JSON. Plus long, il donne `400 invalid_request`, et `error_description` nomme la limite.
 - `400 invalid_request` sanctionne un nom non valide, un `branding` qui n'est pas un objet, ou une clé connue avec une valeur d'un type incorrect, auquel cas `error_description` nomme la clé. Les autres clés sont conservées et n'ont aucun effet.
 - Un jeu peut être supprimé alors que des clients le nomment. Leurs pages reviennent à la personnalisation du locataire.
 - Un hôte qui n'enregistre aucun `IBrandingSetStore` répond `501 not_supported` sur les cinq routes, et refuse le `brandingSet` d'un client avec `400 invalid_request`.
