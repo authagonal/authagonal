@@ -4,6 +4,7 @@ using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Tests.Infrastructure;
 using Azure.Data.Tables;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Authagonal.Tests;
 
@@ -58,6 +59,32 @@ public class TableOrganizationStoresTests(AzuriteFixture azurite)
         await foreach (var e in log.QueryAsync<TableEntity>(e => e.PartitionKey == changeTable))
             if (e.GetString("Op") == op) rows.Add(e);
         return rows;
+    }
+
+    [Fact]
+    public async Task OrganizationEventStore_registers_without_a_table_and_creates_it_on_first_call()
+    {
+        const string name = "OrganizationEvents";
+        async Task<bool> Exists() { await foreach (var _ in _svc.QueryAsync(t => t.Name == name)) return true; return false; }
+        if (await Exists()) await _svc.DeleteTableAsync(name);
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            Authagonal.AzureProvider.ServiceCollectionExtensions.AddTableStorage(services, azurite.ConnectionString);
+            await using var provider = services.BuildServiceProvider();
+            Assert.False(await Exists(), "table exists after registration");
+
+            var store = provider.GetRequiredService<Authagonal.Core.Stores.IOrganizationEventStore>();
+            Assert.IsType<TableOrganizationEventStore>(store);
+            Assert.False(await Exists(), "table exists after resolving the store");
+
+            await store.ListUndeliveredAsync(1);
+            Assert.True(await Exists(), "table missing after the first call");
+        }
+        finally
+        {
+            if (await Exists()) await _svc.DeleteTableAsync(name);
+        }
     }
 
     // ── IOrganizationStore ───────────────────────────────────────────────────────────────────────

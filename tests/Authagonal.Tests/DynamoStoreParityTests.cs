@@ -4,6 +4,7 @@ using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
@@ -760,5 +761,42 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         var mappingRows = new List<Dictionary<string, AttributeValue>>();
         await foreach (var item in log.QueryAsync("ScimGroupRoleMappings")) mappingRows.Add(item);
         Assert.Equal("D", Assert.Single(mappingRows)["op"].S);
+    }
+
+    [Fact]
+    public async Task OrganizationEventStore_matches_the_in_memory_store()
+    {
+        var memory = new Authagonal.Server.Services.OrganizationEvents.InMemoryOrganizationEventStore();
+        var dynamoStore = new DynamoOrganizationEventStore(
+            new DynamoTable(_db, $"pcOrgEvents{Guid.NewGuid():N}"[..30]), EnvPartitioner.Live);
+        var orgs = new[] { $"o1-{Guid.NewGuid():N}", $"o2-{Guid.NewGuid():N}" };
+        var ids = Enumerable.Range(0, 6).Select(i => $"ev{i}-{Guid.NewGuid():N}").ToList();
+        var t = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
+
+        async Task<(List<string> Undelivered, List<string> ByOrg0, List<string> ByOrg1)> Run(IOrganizationEventStore store)
+        {
+            for (var i = 0; i < ids.Count; i++)
+                await store.CommitAsync(new OrganizationEvent
+                {
+                    Id = ids[i], Type = OrganizationEventTypes.Updated, OrganizationId = orgs[i % 2],
+                    Version = 10 - i, OccurredAt = t.AddMinutes(-i),
+                });
+            await store.CommitAsync(new OrganizationEvent { Id = ids[0], Type = "dup", OrganizationId = orgs[0] });
+            var listed = await store.ListUndeliveredAsync(100);
+            foreach (var c in new[] { listed[1], listed[4] })
+                await store.MarkDeliveredAsync(c, t);
+            return (
+                (await store.ListUndeliveredAsync(100)).Select(c => c.Event.Id).ToList(),
+                (await store.ListByOrganizationAsync(orgs[0], null, 100)).Items.Select(e => e.Id).ToList(),
+                (await store.ListByOrganizationAsync(orgs[1], null, 100)).Items.Select(e => e.Id).ToList());
+        }
+
+        var expected = await Run(memory);
+        var actual = await Run(dynamoStore);
+
+        Assert.Equal(4, expected.Undelivered.Count);
+        Assert.Equal(expected.Undelivered, actual.Undelivered);
+        Assert.Equal(expected.ByOrg0, actual.ByOrg0);
+        Assert.Equal(expected.ByOrg1, actual.ByOrg1);
     }
 }
