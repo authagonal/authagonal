@@ -69,10 +69,22 @@ Le client doit rediriger vers une page de configuration de la MFA. Le jeton de c
 | `locked_out` | 423 | Trop de tentatives échouées. `retryAfter` (en secondes) est inclus. |
 | `account_disabled` | 403 | Le compte est désactivé (signalé uniquement après un mot de passe correct) |
 | `email_not_confirmed` | 403 | Adresse e-mail pas encore vérifiée (signalé uniquement après un mot de passe correct) |
+| `password_change_required` | 403 | Le mot de passe était correct, mais l'utilisateur doit le changer avant d'obtenir une session (signalé uniquement après un mot de passe correct et une éventuelle étape MFA). Le corps contient `resetToken`, un jeton de réinitialisation à usage unique. Voir plus bas. |
 | `sso_required` | 409 | Le domaine exige le SSO. `redirectUrl` pointe vers la connexion SSO. |
 | `captcha_failed` | 400 | La vérification Turnstile a échoué (uniquement lorsque Turnstile est configuré ; les requêtes doivent alors comporter un champ `turnstileToken`) |
 | `email_required` | 400 | Le champ e-mail est vide |
 | `password_required` | 400 | Le champ mot de passe est vide |
+
+**Changement de mot de passe requis (403) :** un utilisateur marqué comme devant changer son mot de passe (un utilisateur migré depuis une source Duende dont l'indicateur `ChangePassword` était positionné, voir [Migration](migration)) n'obtient aucune session lors d'une connexion par mot de passe. Une fois franchis le mot de passe et toute étape MFA que l'utilisateur possède ou doit configurer, la réponse est :
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` est émis comme le jeton d'un e-mail de mot de passe oublié : échangez-le sur `POST /api/auth/reset-password` en tant que `token`. L'interface de connexion par défaut envoie l'utilisateur vers `/reset-password?p={resetToken}&reason=password_change_required`, où la page de réinitialisation explique pourquoi il s'y trouve. Une réinitialisation réussie définit le nouveau mot de passe et lève l'obligation ; la connexion suivante est tout à fait ordinaire. La même réponse provient de `POST /api/auth/mfa/verify` (voir plus bas) et des confirmations de configuration du TOTP et de WebAuthn lorsqu'elles terminent une connexion par mot de passe. Les connexions SAML, OIDC et par passkey ne sont pas soumises à ce contrôle.
 
 ### Inscription {#register}
 
@@ -167,6 +179,8 @@ Content-Type: application/json
 | `weak_password` | Ne satisfait pas les exigences de robustesse |
 | `invalid_token` | Le jeton est mal formé |
 | `token_expired` | Le jeton a expiré (validité de 60 minutes par défaut, configurable via `Auth:PasswordResetExpiryMinutes`) |
+
+Une réinitialisation réussie efface aussi un indicateur `password_change_required` sur l'utilisateur.
 
 ### Session {#session}
 
@@ -309,7 +323,7 @@ Content-Type: application/json
 }
 ```
 
-Vérifie un défi MFA. En cas de succès, définit le cookie d'authentification et renvoie les informations de l'utilisateur.
+Vérifie un défi MFA. En cas de succès, définit le cookie d'authentification et renvoie les informations de l'utilisateur. Si le défi provient d'une connexion par mot de passe d'un utilisateur marqué comme devant changer son mot de passe, un code correct reçoit à la place la réponse `403 password_change_required` avec un `resetToken` (le défi est consommé et aucun cookie n'est défini ; voir [Connexion](#login)).
 
 **Méthodes :**
 
@@ -351,6 +365,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Lorsque la confirmation est la dernière étape d'une connexion par mot de passe d'un utilisateur marqué comme devant changer son mot de passe (elle a été faite avec un jeton de configuration), l'enrôlement est conservé, le jeton de configuration est consommé, et la réponse est `403 password_change_required` avec un `resetToken` (voir [Connexion](#login)). La confirmation WebAuthn ci-dessous fait de même.
 
 ### Configuration de WebAuthn / des passkeys {#webauthn--passkey-setup}
 

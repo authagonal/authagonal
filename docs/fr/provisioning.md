@@ -25,7 +25,7 @@ Les combinaisons application/utilisateur déjà provisionnées sont ignorées (s
 
 Les voies de création d'utilisateur provisionnent dans **toutes les applications configurées**. Le point de terminaison d'autorisation ne provisionne que dans la liste `ProvisioningApps` du client.
 
-**En cas de refus :** si une application de provisionnement refuse l'utilisateur lors de la phase Try (ou si un rappel échoue), l'utilisateur nouvellement créé est supprimé. Cela évite les utilisateurs à moitié créés. Ce que voit l'appelant dépend de la voie :
+**En cas de refus :** si une application de provisionnement refuse l'utilisateur lors de la phase Try, si un rappel échoue ou si la transaction échoue après les confirmations, chaque application susceptible de détenir quelque chose pour l'utilisateur est annulée ou compensée (voir [Échec et compensation](#failure-and-compensation)), et l'utilisateur nouvellement créé est annulé par un seul rollback que partagent les voies de création d'utilisateur (voir [Rollback d'un utilisateur créé](#rollback-of-a-created-user)). L'utilisateur se retrouve dans Authagonal et dans chaque application provisionnée, ou dans aucune. Cela évite les utilisateurs à moitié créés. Ce que voit l'appelant dépend de la voie :
 
 | Voie | Réponse |
 |---|---|
@@ -125,7 +125,12 @@ Appelée uniquement si **toutes** les applications ont renvoyé `approved: true`
 
 ### Phase 3 : Cancel {#phase-3-cancel}
 
-Appelée si le Try d'**une quelconque** application a été refusé ou a échoué, afin de nettoyer les applications dont le Try a réussi.
+Appelée lorsque la transaction échoue, afin de nettoyer ce qu'elle a laissé :
+
+- Si le Try d'**une quelconque** application a été refusé, a échoué ou a expiré, **chaque application déjà sollicitée par un Try reçoit un cancel** : les applications dont le Try a réussi, et aussi celle dont le Try a échoué, car elle a pu faire du travail avant que le refus ou l'échec n'atteigne Authagonal (un Try expiré en particulier a pu aboutir côté application).
+- Si la confirmation d'une application échoue, l'application en échec et chaque application pas encore confirmée reçoivent un cancel (voir [En cas d'échec partiel de la confirmation](#on-partial-confirm-failure)).
+
+Comme l'application en échec est elle aussi annulée, un cancel peut parvenir à une application qui ne détient aucun enregistrement pour le `transactionId` ; répondez-y quand même par `2xx`.
 
 **Requête :** `POST {CallbackUrl}/cancel`
 
@@ -137,7 +142,7 @@ Appelée si le Try d'**une quelconque** application a été refusé ou a échou�
 
 **Réponse attendue :** `200` (corps quelconque). Votre application supprime l'enregistrement en attente.
 
-Cancel est exécuté au mieux : s'il échoue, Authagonal journalise l'erreur et poursuit. Par sécurité, votre application doit **purger les enregistrements non confirmés au-delà d'une durée de vie** (par exemple 1 heure).
+Un cancel qui échoue est renvoyé aussitôt une fois ; si cela échoue aussi, Authagonal journalise l'erreur et poursuit : un cancel n'est plus jamais retenté ensuite, car l'expiration, côté votre application, des enregistrements non confirmés y pourvoit. Par sécurité, votre application doit **purger les enregistrements non confirmés au-delà d'une durée de vie** (par exemple 1 heure).
 
 ## Diagramme de flux {#flow-diagram}
 
@@ -170,6 +175,7 @@ Authorize Endpoint
     │   └─ approved: false, reason: "No license available"
     │
     ├─ CANCEL A ───────► App A: delete pending record
+    ├─ CANCEL B ───────► App B: delete whatever its try left
     │
     └─ Redirect with error=access_denied
 ```
@@ -178,11 +184,61 @@ Authorize Endpoint
 
 Si une confirmation échoue, Authagonal annule l'ensemble de la transaction :
 
-1. Les applications qui n'ont pas encore été confirmées reçoivent `POST {CallbackUrl}/cancel`.
-2. Les applications déjà confirmées **dans cette transaction** font l'objet d'une compensation avec `DELETE {CallbackUrl}/users/{userId}` (le même appel que pour le [déprovisionnement](#deprovisioning)), et leurs enregistrements de provisionnement sont supprimés. Les applications dans lesquelles l'utilisateur avait été provisionné par une transaction antérieure ne sont pas touchées.
-3. Une erreur de provisionnement est levée, et la voie appelante supprime l'utilisateur nouvellement créé (ou, pour le point de terminaison d'autorisation, répond par une erreur).
+1. L'application en échec et chaque application qui n'a pas encore été confirmée reçoivent `POST {CallbackUrl}/cancel`.
+2. L'application en échec, puis chaque application déjà confirmée **dans cette transaction** (la plus récente d'abord), font l'objet d'une compensation avec `DELETE {CallbackUrl}/users/{userId}` (le même appel que pour le [déprovisionnement](#deprovisioning)). On supprime aussi chez l'application en échec, car sa confirmation a pu aboutir avant que l'échec n'atteigne Authagonal (un délai dépassé, une connexion coupée au moment de la réponse), et cancel ne fait rien pour une application qui a dépassé sa confirmation. Les applications dans lesquelles l'utilisateur avait été provisionné par une transaction antérieure ne sont pas touchées (voir [Applications que l'utilisateur avait déjà](#apps-the-user-already-had)).
+3. Une erreur de provisionnement est levée, et la voie appelante annule l'utilisateur nouvellement créé (ou, pour le point de terminaison d'autorisation, répond par une erreur).
 
-Les enregistrements de provisionnement ne sont stockés qu'une fois toutes les confirmations réussies ; une nouvelle tentative reprend donc toutes les applications. La compensation est exécutée au mieux : un `DELETE` en échec est journalisé, et le compte dans l'application peut nécessiter une suppression manuelle.
+Aucun enregistrement de provisionnement n'est écrit pour une transaction dont la confirmation a échoué ; une nouvelle tentative reprend donc toutes les applications.
+
+La même compensation s'exécute lorsque quelque chose échoue après les confirmations : l'écriture des enregistrements de provisionnement, ou l'enregistrement des valeurs que les applications ont fusionnées dans l'utilisateur (`organizationId`, `customAttributes`, `emailVerified`). Chaque application confirmée dans cette transaction reçoit le `DELETE`, et les enregistrements de provisionnement que la transaction a écrits sont supprimés.
+
+## Échec et compensation {#failure-and-compensation}
+
+| Où cela échoue | Ce que fait Authagonal |
+|---|---|
+| Avant le premier Try (la liste des applications ou les enregistrements de provisionnement de l'utilisateur ne peuvent pas être lus, ou une application n'a pas de configuration) | Rien n'a été appelé, donc rien n'est annulé. Une erreur de provisionnement est levée et l'appelant annule. |
+| Un Try est refusé, échoue ou expire | Chaque application déjà sollicitée par un Try, y compris celle en échec, reçoit `/cancel`. |
+| Une confirmation échoue | L'application en échec et chaque application non confirmée reçoivent `/cancel` ; l'application en échec et chaque application confirmée avant elle reçoivent `DELETE`. |
+| L'écriture des enregistrements de provisionnement ou l'enregistrement de la fusion échoue | Chaque application confirmée dans cette transaction reçoit `DELETE`. |
+| Un `DELETE` de compensation n'est pas effectué | Il est renvoyé aussitôt une fois ; s'il n'est pas effectué non plus, il est **dû** (voir ci-dessous). |
+
+Tout échec à l'intérieur du provisionnement, y compris une lecture du stockage avant le premier Try, parvient à l'appelant sous la forme d'une erreur de provisionnement, de sorte que le rollback de l'appelant s'exécute. La compensation s'exécute même si la requête qui l'a déclenchée a été abandonnée : un client qui raccroche ne peut pas laisser un compte d'application derrière lui.
+
+### DELETE de compensation et suppressions dues {#compensating-deletes-and-owed-deletes}
+
+Un `DELETE {CallbackUrl}/users/{userId}` de compensation est **effectué** lorsque l'application répond `2xx` ou `404` (elle ne détient aucun compte pour cet utilisateur, ce qui était le but de la suppression). Toute autre réponse, ou l'absence de réponse, ne compte pas comme effectué.
+
+Un `DELETE` qui n'est pas effectué est renvoyé aussitôt. Si cela échoue aussi, il est enregistré comme **dû** : un enregistrement par utilisateur et par application, dans une table à part (`OwedCompensations`, dans Azure Table Storage, DynamoDB et SQL de la même façon) qui n'est jamais lue comme un enregistrement de provisionnement, de sorte qu'une suppression due n'est jamais prise pour le provisionnement de l'utilisateur dans cette application. L'enregistrement porte l'identifiant de transaction, le moment où la suppression est devenue due, le nombre de nouvelles tentatives et la dernière réponse de l'application.
+
+Le service de nouvelle tentative des compensations dues renvoie ensuite le `DELETE` jusqu'à ce que l'application réponde `2xx` ou `404`, puis supprime l'enregistrement. Il :
+
+- l'envoie une première fois une minute après qu'il est devenu dû, puis attend deux fois plus longtemps après chaque tentative échouée, jusqu'à une heure ; il reste à une heure et **n'abandonne jamais**, en journalisant chaque tentative et la réponse de l'application ;
+- s'exécute uniquement sur le leader du cluster (un nœud autonome est toujours le leader) et lit la table des suppressions dues toutes les cinq minutes lorsque rien n'arrive à échéance plus tôt ;
+- continue de réessayer pour une application qui n'est plus configurée, puisque la suppression reste due ;
+- abandonne sans l'envoyer une suppression due lorsque l'utilisateur a, depuis, été de nouveau provisionné dans cette application (un enregistrement de provisionnement plus récent que la dette), car l'envoyer supprimerait le compte créé par la transaction suivante ;
+- est enregistré par `AddAuthagonal`. Un hôte qui compose avec `AddAuthagonalCore` et enregistre ses propres stockages l'enregistre avec `AddHostedService<OwedCompensationRetrier>()` ; pour un hôte dont le fournisseur n'enregistre aucun stockage des suppressions dues, rien n'est dû, et le service s'arrête aussitôt.
+
+Un hôte sans application de provisionnement configurée n'a rien de dû et ne voit rien de tout cela. `OwedCompensations` figure parmi les tables de [sauvegarde](backup-restore#default-tables) par défaut.
+
+### Applications que l'utilisateur avait déjà {#apps-the-user-already-had}
+
+Un reprovisionnement forcé (`ReprovisionAsync`) rejoue chaque application, même là où l'utilisateur a déjà un enregistrement de provisionnement. La compensation n'envoie jamais `DELETE` à une telle application, seulement `/cancel` : un reprovisionnement en échec ne doit pas retirer à l'utilisateur un compte d'application qu'il possède aujourd'hui.
+
+### Rollback d'un utilisateur créé {#rollback-of-a-created-user}
+
+Les cinq voies qui créent un utilisateur puis le provisionnent l'annulent par **un seul rollback partagé** lorsque le provisionnement échoue :
+
+| Appelant | Réponse |
+|---|---|
+| Inscription en libre-service (`POST /api/auth/register`) | `422`, `provisioning_rejected` |
+| Création par un administrateur (`POST /api/v1/profile/`) | `422`, `provisioning_rejected` |
+| SAML ACS | `400`, `provisioning_rejected` |
+| Rappel OIDC | `400`, `provisioning_rejected` |
+| Création par SCIM (`POST /scim/v2/Users`) | SCIM `400`, `scimType: invalidValue` |
+
+Le rollback supprime, dans cet ordre, tout ce que la création a produit pour cet utilisateur : les enregistrements de provisionnement de l'utilisateur, l'entrée de l'index d'identifiant externe SCIM posée par la création (seule une création par SCIM en pose une), puis l'utilisateur. Une requête renvoyée ensuite ne trouve rien de la première et aboutit. Chaque suppression s'exécute séparément, jamais avec le jeton d'annulation de la requête, de sorte qu'un client qui raccroche ne peut pas laisser l'utilisateur à moitié supprimé. Si une suppression échoue, les autres ne s'arrêtent pas ; une fois toutes tentées, les échecs sont levés ensemble, de sorte qu'un appelant ne signale jamais un rollback qui n'a pas eu lieu (la réponse du tableau n'est alors pas envoyée). Les suppressions dues ne font pas partie du rollback : elles décrivent des suppressions encore à faire auprès des applications en aval et survivent à l'utilisateur.
+
+Chaque appelant garde sa propre réponse, comme dans le tableau ; seule la suppression est partagée.
 
 ## Résolution personnalisée des applications {#custom-app-resolution}
 

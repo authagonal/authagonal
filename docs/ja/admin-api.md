@@ -65,7 +65,7 @@ GET /api/v1/profile/{userId}
 
 プロファイルに加えて、サポートコンソールがサインインの問題を診断するのに必要な情報を返します。`emailConfirmed`、`isActive`、`lockoutEnd`、`accessFailedCount`、`roles`、リンクされた `externalLogins`、そして `hasPassword` (有無のみで、ハッシュは決して返しません) です。最後の項目は、「パスワードを忘れた」のか「パスワードを持ったことがなく、SSO でサインインしている」のかを分けるもので、この 2 つに対する助言は正反対になります。
 
-外部ログインのリンクを含むユーザーの詳細を返します。
+外部ログインのリンクを含むユーザーの詳細を返します。`phone` には `phoneNumberConfirmed` が付き、電話番号が確認済みかどうかを示します (ソースの `PhoneNumberConfirmed` 列から [Duende の移行](migration)によって引き継がれます。それ以外のすべてのユーザーでは `false` です)。これはトークンや userinfo のクレームではありません。`phone_number_verified` は出力されません。
 
 ### ユーザーの存在確認 {#user-exists}
 
@@ -109,7 +109,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` は必須で、他のフィールドはすべてオプションです。指定したフィールドだけが更新されます。
+`userId` は必須で、他のフィールドはすべてオプションです。指定したフィールドだけが更新されます。応答には、他のプロファイルのフィールドと並んで、ユーザーの `phone` と `phoneNumberConfirmed` が含まれます。
 
 `isActive` はアカウントを無効化または再有効化します。`emailConfirmed` (`emailVerified` としても受け付けます) は、確認メールを送信せずにアドレスを確認済みにします。所有が別の方法で確認できている場合に使います。
 
@@ -125,7 +125,7 @@ Content-Type: application/json
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-メールアドレスと名前のインデックスに対する前方一致検索です。`{ "users": [ ... ] }` を返します。
+メールアドレスと名前のインデックスに対する前方一致検索です。`{ "users": [ ... ] }` を返します。各ユーザーには `phone` と `phoneNumberConfirmed` が含まれます。[メールアドレスによるユーザーの取得](#get-user-by-email)と[ユーザーの一覧表示](#list-users)のユーザーも同様です。
 
 ### メールアドレスによるユーザーの取得 {#get-user-by-email}
 
@@ -141,7 +141,7 @@ GET /api/v1/profile/by-email?email=jane@example.com
 GET /api/v1/profile?organizationId=&count=100&continuationToken=
 ```
 
-カーソルでページングされるディレクトリの一覧です。次のページを取得するには返された `continuationToken` を渡し、それが null になったら終了します。オフセットではなくカーソルを使うのは、ストアがトークン単位でページングするためです。オフセットでは、ページのたびに最初から再スキャンすることになります。
+カーソルでページングされるディレクトリの一覧です。次のページを取得するには返された `continuationToken` を渡し、それが null になったら終了します。オフセットではなくカーソルを使うのは、ストアがトークン単位でページングするためです。オフセットでは、ページのたびに最初から再スキャンすることになります。ページ内の各ユーザーには `phone` と `phoneNumberConfirmed` が含まれます。
 
 ### 存在するユーザーの判定 {#which-users-exist}
 
@@ -506,7 +506,8 @@ GET /api/v1/roles/user/{userId}
 GET /api/v1/roles/{roleName}/users?maxResults=200
 ```
 
-上記の逆 (このロールを誰が持っているか) で、すべてのユーザーを読み取るのではなく、ロールのメンバーシップインデックスから回答します。`{ "roleName": "...", "members": [ { "userId", "email", "firstName", "lastName", "roles" } ] }` を返します。1 つのロールを一覧表示するコンソールは、ほぼ必ずそのメンバーが他に何を持っているかも表示したいので、各メンバーには完全なロールの集合が含まれます。
+上記の逆 (このロールを誰が持っているか) で、すべてのユーザーを読み取るのではなく、ロールのメンバーシップインデックスから回答します。`{ "roleName": "...", "members": [ { "userId", "email", "firstName",
+"lastName", "roles" } ] }` を返します。1 つのロールを一覧表示するコンソールは、ほぼ必ずそのメンバーが他に何を持っているかも表示したいので、各メンバーには完全なロールの集合が含まれます。
 
 存在しないロールには、空のリストではなく `404 role_not_found` を返します。「誰も持っていない」と「ロール名の綴りを間違えている」は別の問題だからです。構成されたストアがロールのメンバーシップのインデックスを作成しない場合は、同じ理由で `501 not_supported` を返します。空のメンバーシップのリストは「誰もこれを管理していない」と読めてしまうからです。
 

@@ -69,7 +69,7 @@ GET /api/v1/profile/{userId}
 “他们忘记了密码”和“他们从来没有密码，而是通过 SSO 登录”这两种情况，
 而这两种情况需要的建议恰恰相反。
 
-返回用户详情，包括外部登录关联。
+返回用户详情，包括外部登录关联。`phone` 附带 `phoneNumberConfirmed`，表示该手机号是否已确认（由 [Duende 迁移](migration)从源的 `PhoneNumberConfirmed` 列带过来；其他所有用户均为 `false`）。它不是令牌或 userinfo 的声明：不会输出 `phone_number_verified`。
 
 ### 用户是否存在 {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` 是必需的；其他字段都是可选的，只更新提供了的字段。
+`userId` 是必需的；其他字段都是可选的，只更新提供了的字段。响应会在其他资料字段之外带上用户的 `phone` 和 `phoneNumberConfirmed`。
 
 `isActive` 用于停用或重新激活账户。`emailConfirmed`（也接受 `emailVerified`）
 会在不发送验证邮件的情况下将地址标记为已确认，适用于已通过其他方式确认
@@ -136,7 +136,7 @@ Content-Type: application/json
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-在邮箱和姓名索引上进行前缀搜索。返回 `{ "users": [ ... ] }`。
+在邮箱和姓名索引上进行前缀搜索。返回 `{ "users": [ ... ] }`。每个用户都带有 `phone` 和 `phoneNumberConfirmed`，[按邮箱获取用户](#get-user-by-email)和[列出用户](#list-users)中的用户也是如此。
 
 ### 按邮箱获取用户 {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 基于游标分页的目录列表；将返回的 `continuationToken` 传回以获取下一页，
 当它为 null 时停止。之所以使用游标而不是偏移量，是因为存储按令牌分页：使用偏移量
-会让每一页都从头重新扫描。
+会让每一页都从头重新扫描。页面中的每个用户都带有 `phone` 和 `phoneNumberConfirmed`。
 
 ### 哪些用户存在 {#which-users-exist}
 

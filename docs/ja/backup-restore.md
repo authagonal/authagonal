@@ -90,7 +90,9 @@ env:
 
 バックアップツールは既定で Authagonal のすべてのテーブルを含めます (`BackupDefaults.Tables`)。
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` には、失敗した[プロビジョニング](provisioning#compensating-deletes-and-owed-deletes)のトランザクションが下流のアプリに対してまだ履行していない補償の削除が保存されます。このテーブルは、変更ログで記録されるテーブル (`BackupDefaults.ChangeLoggedTables`。後述) には含まれません。
 
 `AgentProfiles`、`UserRoles`、`UpstreamRefreshTokens` は意図的にこの集合に含まれています。これらがないと、リストアしたデプロイメントはバックアップ元より気付かないうちに弱くなります (エージェントクライアントは上限と同意の制限を失い、ロールは定義されていても誰も保持しておらず、上流のリフレッシュトークンは消えます)。
 

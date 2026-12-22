@@ -69,10 +69,22 @@ Content-Type: application/json
 | `locked_out` | 423 | 失敗した試行が多すぎます。`retryAfter` (秒) が含まれます。 |
 | `account_disabled` | 403 | アカウントが無効化されています (正しいパスワードの後にのみ表示) |
 | `email_not_confirmed` | 403 | メールアドレスがまだ確認されていません (正しいパスワードの後にのみ表示) |
+| `password_change_required` | 403 | パスワードは正しかったものの、セッションを得る前にユーザーがパスワードを変更する必要があります (正しいパスワードと、MFA の手順がある場合はその通過の後にのみ表示)。ボディには、1 回限り有効なリセットトークン `resetToken` が含まれます。以下を参照してください。 |
 | `sso_required` | 409 | ドメインで SSO が必須です。`redirectUrl` は SSO ログインを指します。 |
 | `captcha_failed` | 400 | Turnstile の検証に失敗しました (Turnstile が構成されている場合のみ。その場合、リクエストには `turnstileToken` フィールドが必要です) |
 | `email_required` | 400 | メールアドレスのフィールドが空です |
 | `password_required` | 400 | パスワードのフィールドが空です |
+
+**パスワードの変更が必要 (403):** パスワードの変更を求めるフラグが付いたユーザー (`ChangePassword` フラグが設定された Duende のソースから移行されたユーザー。[移行](migration)を参照) には、パスワードによるサインインではセッションが発行されません。パスワードと、そのユーザーが持っている (または登録しなければならない) MFA の手順を通過すると、次の応答が返されます。
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` は、パスワードを忘れた場合のメールのトークンと同じ方法で発行されます。`token` として `POST /api/auth/reset-password` で引き換えてください。既定のログイン UI は、ユーザーを `/reset-password?p={resetToken}&reason=password_change_required` に移動します。そのリセットページが、ユーザーがそこにいる理由を説明します。リセットに成功すると新しいパスワードが設定されて要件が解除され、次回以降のサインインは通常どおりになります。同じ応答は、`POST /api/auth/mfa/verify` (後述) と、パスワードによるサインインを完了させる TOTP と WebAuthn のセットアップの確認からも返されます。SAML、OIDC、パスキーによるサインインはゲートの対象外です。
 
 ### 登録 {#register}
 
@@ -167,6 +179,8 @@ Content-Type: application/json
 | `weak_password` | 強度の要件を満たしていません |
 | `invalid_token` | トークンの形式が不正です |
 | `token_expired` | トークンの有効期限が切れています (既定の有効期間は 60 分で、`Auth:PasswordResetExpiryMinutes` で構成できます) |
+
+リセットに成功すると、ユーザーの `password_change_required` フラグも解除されます。
 
 ### セッション {#session}
 
@@ -309,7 +323,7 @@ Content-Type: application/json
 }
 ```
 
-MFA チャレンジを検証します。成功すると、認証 Cookie を設定してユーザー情報を返します。
+MFA チャレンジを検証します。成功すると、認証 Cookie を設定してユーザー情報を返します。チャレンジが、パスワードの変更を求めるフラグが付いたユーザーによるパスワードサインインから発行されたものである場合、正しいコードに対しては代わりに `403 password_change_required` と `resetToken` が返されます (チャレンジは消費され、Cookie は設定されません。[ログイン](#login)を参照)。
 
 **方式:**
 
@@ -351,6 +365,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+確認が、パスワードの変更を求めるフラグが付いたユーザーによるパスワードサインインの最後の手順である場合 (セットアップトークンを使って行われた場合)、登録は有効のまま残り、セットアップトークンは使用済みになり、応答は `403 password_change_required` と `resetToken` になります ([ログイン](#login)を参照)。後述の WebAuthn の確認も同様です。
 
 ### WebAuthn / パスキーのセットアップ {#webauthn--passkey-setup}
 

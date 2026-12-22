@@ -69,7 +69,7 @@ Renvoie le profil ainsi que ce dont une console de support a besoin pour diagnos
 entre « la personne a oublié son mot de passe » et « elle n'en a jamais eu, elle se connecte par SSO »,
 deux situations qui appellent des conseils opposés.
 
-Renvoie les détails de l'utilisateur, y compris les liens vers ses identités externes.
+Renvoie les détails de l'utilisateur, y compris les liens vers ses identités externes. `phone` est accompagné de `phoneNumberConfirmed`, qui indique si le numéro de téléphone est confirmé (repris par la [migration Duende](migration) depuis la colonne `PhoneNumberConfirmed` d'une source ; `false` pour tout autre utilisateur). Ce n'est pas une revendication de jeton ni de userinfo : `phone_number_verified` n'est pas émis.
 
 ### Existence d'un utilisateur {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` est obligatoire ; tous les autres champs sont optionnels, et seuls les champs fournis sont modifiés.
+`userId` est obligatoire ; tous les autres champs sont optionnels, et seuls les champs fournis sont modifiés. La réponse contient `phone` et `phoneNumberConfirmed` à côté des autres champs du profil de l'utilisateur.
 
 `isActive` désactive ou réactive le compte. `emailConfirmed` (également accepté sous la forme `emailVerified`)
 marque l'adresse comme confirmée sans envoyer d'e-mail de vérification, lorsque la possession de l'adresse a été
@@ -136,7 +136,7 @@ au lieu d'attendre l'expiration.
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-Recherche par préfixe dans les index d'e-mail et de nom. Renvoie `{ "users": [ ... ] }`.
+Recherche par préfixe dans les index d'e-mail et de nom. Renvoie `{ "users": [ ... ] }`. Chaque utilisateur contient `phone` et `phoneNumberConfirmed`, tout comme les utilisateurs de [Obtenir un utilisateur par e-mail](#get-user-by-email) et de [Lister les utilisateurs](#list-users).
 
 ### Obtenir un utilisateur par e-mail {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 Liste de l'annuaire paginée par curseur ; renvoyez le `continuationToken` reçu pour obtenir la page suivante, et
 arrêtez-vous lorsqu'il est nul. Des curseurs plutôt que des décalages, car le store pagine par jeton : un décalage
-reparcourrait tout depuis le début à chaque page.
+reparcourrait tout depuis le début à chaque page. Chaque utilisateur de la page contient `phone` et `phoneNumberConfirmed`.
 
 ### Utilisateurs existants parmi une liste {#which-users-exist}
 

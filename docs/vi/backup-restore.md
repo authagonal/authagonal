@@ -102,7 +102,9 @@ Mọi bộ lọc `Timestamp` tăng dần đều trừ đi một biên an toàn n
 
 Công cụ sao lưu mặc định bao gồm mọi bảng của Authagonal (`BackupDefaults.Tables`):
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` chứa các lệnh xóa bù trừ mà một giao dịch [cấp phát](provisioning#compensating-deletes-and-owed-deletes) thất bại vẫn còn nợ một ứng dụng downstream. Nó không nằm trong các bảng được change-log ghi nhận (`BackupDefaults.ChangeLoggedTables`, bên dưới).
 
 `AgentProfiles`, `UserRoles` và `UpstreamRefreshTokens` được đưa vào tập này có chủ đích: thiếu chúng, một bản triển khai được khôi phục sẽ âm thầm yếu hơn bản đã được sao lưu (agent client mất giới hạn trần và các cổng chấp thuận, vai trò được định nghĩa nhưng không ai nắm giữ, refresh token phía trên biến mất).
 

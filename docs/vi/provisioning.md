@@ -25,7 +25,7 @@ Các tổ hợp ứng dụng/người dùng đã được cấp phát sẽ đư�
 
 Các đường tạo người dùng cấp phát vào **mọi ứng dụng đã cấu hình**. Authorize endpoint chỉ cấp phát vào danh sách `ProvisioningApps` của client.
 
-**Khi bị từ chối:** Nếu bất kỳ ứng dụng cấp phát nào từ chối người dùng ở pha Try (hoặc một callback thất bại), người dùng vừa được tạo sẽ bị xóa. Điều này ngăn tình trạng người dùng chỉ được tạo một nửa. Những gì bên gọi nhận được tùy thuộc vào đường đi:
+**Khi bị từ chối:** Nếu bất kỳ ứng dụng cấp phát nào từ chối người dùng ở pha Try, một callback thất bại, hoặc giao dịch thất bại sau các lần confirm, mọi ứng dụng có thể đang giữ thứ gì đó cho người dùng sẽ bị cancel hoặc bù trừ (xem [Thất bại và bù trừ](#failure-and-compensation)), và người dùng vừa được tạo sẽ bị quay lui bằng một cơ chế quay lui duy nhất mà các đường tạo người dùng dùng chung (xem [Quay lui người dùng vừa tạo](#rollback-of-a-created-user)). Người dùng hoặc có mặt trong Authagonal và trong mọi ứng dụng đã được cấp phát, hoặc không có mặt ở đâu cả. Điều này ngăn tình trạng người dùng chỉ được tạo một nửa. Những gì bên gọi nhận được tùy thuộc vào đường đi:
 
 | Đường đi | Response |
 |---|---|
@@ -125,7 +125,12 @@ Chỉ được gọi nếu **mọi** ứng dụng đều trả về `approved: t
 
 ### Pha 3: Cancel {#phase-3-cancel}
 
-Được gọi nếu try của **bất kỳ** ứng dụng nào bị từ chối hoặc thất bại, để dọn dẹp các ứng dụng đã thành công ở pha try.
+Được gọi khi giao dịch thất bại, để dọn những gì nó để lại:
+
+- Nếu try của **bất kỳ** ứng dụng nào bị từ chối, thất bại hoặc quá thời gian chờ, **mọi ứng dụng đã được try đều nhận cancel**: cả các ứng dụng có try thành công lẫn ứng dụng có try thất bại, vì nó có thể đã làm một phần việc trước khi lời từ chối hoặc lỗi tới được Authagonal (đặc biệt, một try quá thời gian chờ có thể đã hoàn tất ở phía ứng dụng).
+- Nếu confirm của một ứng dụng thất bại, ứng dụng thất bại và mọi ứng dụng chưa được confirm đều nhận cancel (xem [Khi confirm thất bại một phần](#on-partial-confirm-failure)).
+
+Vì ứng dụng thất bại cũng bị cancel, một cancel có thể tới một ứng dụng không giữ bản ghi nào cho `transactionId`; hãy vẫn trả lời nó bằng `2xx`.
 
 **Request:** `POST {CallbackUrl}/cancel`
 
@@ -137,7 +142,7 @@ Chỉ được gọi nếu **mọi** ứng dụng đều trả về `approved: t
 
 **Response mong đợi:** `200` (body bất kỳ). Ứng dụng của bạn xóa bản ghi đang chờ.
 
-Cancel chỉ là cố gắng hết mức: nếu nó thất bại, Authagonal ghi log lỗi và tiếp tục. Ứng dụng của bạn nên **dọn các bản ghi chưa được xác nhận sau một TTL** (ví dụ 1 giờ) như một lưới an toàn.
+Một cancel thất bại sẽ được gửi thêm một lần ngay lập tức, và nếu lần đó cũng thất bại thì Authagonal ghi log lỗi và tiếp tục: sau đó cancel không bao giờ được thử lại, vì việc ứng dụng của bạn tự hết hạn các bản ghi chưa xác nhận đã bao quát trường hợp này. Ứng dụng của bạn nên **dọn các bản ghi chưa được xác nhận sau một TTL** (ví dụ 1 giờ) như một lưới an toàn.
 
 ## Sơ đồ luồng {#flow-diagram}
 
@@ -170,6 +175,7 @@ Authorize Endpoint
     │   └─ approved: false, reason: "No license available"
     │
     ├─ CANCEL A ───────► App A: delete pending record
+    ├─ CANCEL B ───────► App B: delete whatever its try left
     │
     └─ Redirect with error=access_denied
 ```
@@ -178,11 +184,61 @@ Authorize Endpoint
 
 Nếu một lần confirm thất bại, Authagonal quay lui toàn bộ giao dịch:
 
-1. Các ứng dụng chưa được confirm nhận `POST {CallbackUrl}/cancel`.
-2. Các ứng dụng đã confirm **trong giao dịch này** được bù trừ bằng `DELETE {CallbackUrl}/users/{userId}` (cùng lời gọi với [thu hồi cấp phát](#deprovisioning)), và bản ghi cấp phát của chúng bị xóa. Các ứng dụng mà người dùng đã được cấp phát vào từ một giao dịch trước đó được giữ nguyên.
-3. Một lỗi cấp phát được phát ra, và đường gọi sẽ xóa người dùng vừa tạo (hoặc, với authorize endpoint, trả về một lỗi).
+1. Ứng dụng thất bại và mọi ứng dụng chưa được confirm nhận `POST {CallbackUrl}/cancel`.
+2. Ứng dụng thất bại, rồi mọi ứng dụng đã confirm **trong giao dịch này** (mới nhất trước), được bù trừ bằng `DELETE {CallbackUrl}/users/{userId}` (cùng lời gọi với [thu hồi cấp phát](#deprovisioning)). Ứng dụng thất bại cũng bị xóa vì confirm của nó có thể đã thành công trước khi lỗi tới được Authagonal (quá thời gian chờ, kết nối bị ngắt khi đang trả lời), và cancel không làm gì với một ứng dụng đã qua confirm. Các ứng dụng mà người dùng đã được cấp phát vào từ một giao dịch trước đó được giữ nguyên (xem [Các ứng dụng người dùng đã có từ trước](#apps-the-user-already-had)).
+3. Một lỗi cấp phát được phát ra, và đường gọi sẽ quay lui người dùng vừa tạo (hoặc, với authorize endpoint, trả về một lỗi).
 
-Bản ghi cấp phát chỉ được lưu sau khi mọi lần confirm đều thành công, nên một lần thử lại sẽ thử lại tất cả các ứng dụng. Việc bù trừ chỉ là cố gắng hết mức: một `DELETE` thất bại được ghi log và tài khoản trong ứng dụng có thể cần được xóa thủ công.
+Không có bản ghi cấp phát nào được ghi cho một giao dịch mà confirm đã thất bại, nên một lần thử lại sẽ thử lại tất cả các ứng dụng.
+
+Việc bù trừ tương tự cũng chạy khi có thứ gì đó sau các lần confirm thất bại: ghi các bản ghi cấp phát, hoặc lưu các giá trị mà các ứng dụng đã gộp vào người dùng (`organizationId`, `customAttributes`, `emailVerified`). Mọi ứng dụng đã confirm trong giao dịch này đều nhận `DELETE`, và các bản ghi cấp phát mà giao dịch đã ghi sẽ bị xóa.
+
+## Thất bại và bù trừ {#failure-and-compensation}
+
+| Thất bại ở đâu | Authagonal làm gì |
+|---|---|
+| Trước lần try đầu tiên (không đọc được danh sách ứng dụng hoặc các bản ghi cấp phát của người dùng, hoặc một ứng dụng không có cấu hình) | Chưa có gì được gọi, nên không có gì bị cancel. Một lỗi cấp phát được phát ra và bên gọi quay lui. |
+| Một try bị từ chối, thất bại hoặc quá thời gian chờ | Mọi ứng dụng đã được try, kể cả ứng dụng thất bại, đều nhận `/cancel`. |
+| Một confirm thất bại | Ứng dụng thất bại và mọi ứng dụng chưa confirm nhận `/cancel`; ứng dụng thất bại và mọi ứng dụng đã confirm trước nó nhận `DELETE`. |
+| Ghi các bản ghi cấp phát hoặc lưu phần gộp thất bại | Mọi ứng dụng đã confirm trong giao dịch này đều nhận `DELETE`. |
+| Một `DELETE` bù trừ chưa hoàn tất | Được gửi thêm một lần ngay lập tức; nếu vẫn chưa hoàn tất, nó trở thành **còn nợ** (bên dưới). |
+
+Mọi lỗi bên trong quá trình cấp phát, kể cả lỗi đọc store trước lần try đầu tiên, đều tới bên gọi dưới dạng một lỗi cấp phát, nên cơ chế quay lui của bên gọi sẽ chạy. Việc bù trừ vẫn chạy ngay cả khi request khởi đầu nó đã bị bỏ dở: client ngắt kết nối không thể để lại một tài khoản ứng dụng mồ côi.
+
+### Các DELETE bù trừ và các lệnh xóa còn nợ {#compensating-deletes-and-owed-deletes}
+
+Một `DELETE {CallbackUrl}/users/{userId}` bù trừ được coi là **hoàn tất** khi ứng dụng trả lời `2xx` hoặc `404` (nó không giữ tài khoản nào cho người dùng đó, đúng là điều mà lệnh xóa nhằm tới). Mọi câu trả lời khác, hoặc không có câu trả lời, đều là chưa hoàn tất.
+
+Một `DELETE` chưa hoàn tất sẽ được gửi lại ngay lập tức. Nếu lần đó cũng thất bại, nó được ghi nhận là **còn nợ**: một bản ghi cho mỗi cặp người dùng và ứng dụng, trong một bảng riêng (`OwedCompensations`, như nhau trên Azure Table Storage, DynamoDB và SQL) không bao giờ được đọc như một bản ghi cấp phát, nên một lệnh xóa còn nợ không bao giờ bị nhầm với việc người dùng đã được cấp phát vào ứng dụng đó. Bản ghi mang id giao dịch, thời điểm lệnh xóa trở thành còn nợ, số lần đã thử lại và câu trả lời gần nhất của ứng dụng.
+
+Sau đó bộ thử lại bù trừ còn nợ (owed-compensation retrier) gửi lại `DELETE` cho tới khi ứng dụng trả lời `2xx` hoặc `404`, rồi xóa bản ghi. Bộ này:
+
+- gửi lần đầu một phút sau khi lệnh xóa trở thành còn nợ, và sau mỗi lần thất bại thì chờ gấp đôi thời gian trước, tối đa một giờ; nó giữ ở mức một giờ và **không bao giờ bỏ cuộc**, ghi log mọi lần thử và câu trả lời của ứng dụng;
+- chỉ chạy trên leader của cluster (một node độc lập luôn là leader), và đọc bảng còn nợ mỗi năm phút khi chưa có gì đến hạn sớm hơn;
+- tiếp tục thử lại với một ứng dụng không còn được cấu hình, vì lệnh xóa vẫn còn nợ;
+- bỏ một lệnh xóa còn nợ mà không gửi khi người dùng sau đó đã lại được cấp phát vào ứng dụng đó (có bản ghi cấp phát mới hơn khoản nợ), vì gửi nó sẽ xóa tài khoản mà giao dịch sau đã tạo;
+- được đăng ký bởi `AddAuthagonal`. Một host dựng bằng `AddAuthagonalCore` và tự đăng ký các store của mình thì đăng ký nó bằng `AddHostedService<OwedCompensationRetrier>()`; một host có provider không đăng ký store còn nợ thì không có gì còn nợ, và bộ thử lại dừng ngay.
+
+Một host không cấu hình ứng dụng cấp phát nào thì không có gì còn nợ và không thấy gì trong số này. `OwedCompensations` nằm trong các bảng [sao lưu](backup-restore#default-tables) mặc định.
+
+### Các ứng dụng người dùng đã có từ trước {#apps-the-user-already-had}
+
+Một lần cấp phát lại cưỡng bức (`ReprovisionAsync`) chạy lại mọi ứng dụng ngay cả khi người dùng đã có bản ghi cấp phát. Việc bù trừ không bao giờ gửi `DELETE` tới một ứng dụng như vậy, chỉ gửi `/cancel`: một lần cấp phát lại thất bại không được lấy đi tài khoản ứng dụng mà người dùng đang có.
+
+### Quay lui người dùng vừa tạo {#rollback-of-a-created-user}
+
+Năm đường tạo người dùng rồi cấp phát cho họ đều quay lui qua **một cơ chế quay lui dùng chung** khi việc cấp phát thất bại:
+
+| Bên gọi | Câu trả lời |
+|---|---|
+| Tự đăng ký (`POST /api/auth/register`) | `422`, `provisioning_rejected` |
+| Quản trị viên tạo (`POST /api/v1/profile/`) | `422`, `provisioning_rejected` |
+| SAML ACS | `400`, `provisioning_rejected` |
+| Callback OIDC | `400`, `provisioning_rejected` |
+| Tạo qua SCIM (`POST /scim/v2/Users`) | SCIM `400`, `scimType: invalidValue` |
+
+Việc quay lui gỡ mọi thứ mà lần tạo đã tạo ra cho người dùng đó, theo thứ tự này: các bản ghi cấp phát của người dùng, mục chỉ mục external-id của SCIM mà lần tạo đã đặt (chỉ lần tạo qua SCIM mới đặt một mục), và người dùng. Một request gửi lại sau đó không thấy gì của request đầu và thành công. Mỗi lần gỡ chạy riêng, không bao giờ dùng cancellation token của request, nên một client ngắt kết nối không thể để người dùng bị gỡ dở dang. Một lần gỡ thất bại không làm dừng các lần còn lại; khi tất cả đã được thử, các lỗi được ném cùng nhau, nên bên gọi không bao giờ báo một lần quay lui không xảy ra (khi đó câu trả lời trong bảng không được gửi). Các lệnh xóa còn nợ không thuộc phần quay lui: chúng mô tả những lệnh xóa vẫn phải thực hiện từ các ứng dụng downstream và tồn tại lâu hơn người dùng.
+
+Mỗi bên gọi giữ câu trả lời riêng của mình, như trong bảng; chỉ phần gỡ bỏ là dùng chung.
 
 ## Tùy biến cách phân giải ứng dụng {#custom-app-resolution}
 

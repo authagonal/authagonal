@@ -69,10 +69,22 @@ El cliente debe redirigir a una página de configuración inicial de MFA. El tok
 | `locked_out` | 423 | Demasiados intentos fallidos. Se incluye `retryAfter` (en segundos). |
 | `account_disabled` | 403 | La cuenta está desactivada (solo se indica tras una contraseña correcta) |
 | `email_not_confirmed` | 403 | El correo electrónico aún no se ha verificado (solo se indica tras una contraseña correcta) |
+| `password_change_required` | 403 | La contraseña era correcta, pero el usuario debe cambiarla antes de obtener una sesión (solo se indica tras una contraseña correcta y tras cualquier paso de MFA). El cuerpo incluye `resetToken`, un token de restablecimiento de un solo uso. Véase más abajo. |
 | `sso_required` | 409 | El dominio exige SSO. `redirectUrl` apunta al inicio de sesión de SSO. |
 | `captcha_failed` | 400 | La verificación de Turnstile falló (solo cuando Turnstile está configurado; las solicitudes necesitan entonces un campo `turnstileToken`) |
 | `email_required` | 400 | El campo de correo electrónico está vacío |
 | `password_required` | 400 | El campo de contraseña está vacío |
+
+**Cambio de contraseña obligatorio (403):** un inicio de sesión con contraseña no emite ninguna sesión a un usuario marcado para cambiar su contraseña (un usuario migrado desde un origen Duende cuyo indicador `ChangePassword` estaba activado; consulte [Migración](migration)). Una vez superadas la contraseña y cualquier paso de MFA que el usuario tenga o deba registrar, la respuesta es:
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` se genera igual que el token del correo de contraseña olvidada: se canjea en `POST /api/auth/reset-password` como `token`. La interfaz de inicio de sesión predeterminada envía al usuario a `/reset-password?p={resetToken}&reason=password_change_required`, donde la página de restablecimiento explica por qué está allí. Un restablecimiento correcto establece la nueva contraseña y borra el requisito; el siguiente inicio de sesión es uno normal. La misma respuesta la dan `POST /api/auth/mfa/verify` (véase más abajo) y las confirmaciones de configuración inicial de TOTP y WebAuthn cuando terminan un inicio de sesión con contraseña. Los inicios de sesión con SAML, OIDC y passkey no se controlan.
 
 ### Registro {#register}
 
@@ -167,6 +179,8 @@ Content-Type: application/json
 | `weak_password` | No cumple los requisitos de seguridad |
 | `invalid_token` | El token está mal formado |
 | `token_expired` | El token ha caducado (validez predeterminada de 60 minutos, configurable mediante `Auth:PasswordResetExpiryMinutes`) |
+
+Un restablecimiento correcto también borra la marca `password_change_required` del usuario.
 
 ### Sesión {#session}
 
@@ -309,7 +323,7 @@ Content-Type: application/json
 }
 ```
 
-Verifica una comprobación de MFA. Si tiene éxito, establece la cookie de autenticación y devuelve la información del usuario.
+Verifica una comprobación de MFA. Si tiene éxito, establece la cookie de autenticación y devuelve la información del usuario. Si la comprobación procede de un inicio de sesión con contraseña de un usuario marcado para cambiar su contraseña, un código correcto se responde con `403 password_change_required` y un `resetToken` en su lugar (la comprobación se consume y no se establece ninguna cookie; véase [Inicio de sesión](#login)).
 
 **Métodos:**
 
@@ -351,6 +365,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Cuando la confirmación es el último paso de un inicio de sesión con contraseña de un usuario marcado para cambiar su contraseña (se hizo con un token de configuración inicial), el registro se mantiene, el token de configuración inicial se consume y la respuesta es `403 password_change_required` con un `resetToken` (véase [Inicio de sesión](#login)). La confirmación de WebAuthn que sigue hace lo mismo.
 
 ### Configuración inicial de WebAuthn / passkey {#webauthn--passkey-setup}
 

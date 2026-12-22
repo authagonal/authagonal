@@ -69,10 +69,22 @@ Der Client sollte auf eine Seite zur MFA-Einrichtung weiterleiten. Das Setup-Tok
 | `locked_out` | 423 | Zu viele fehlgeschlagene Versuche. `retryAfter` (Sekunden) ist enthalten. |
 | `account_disabled` | 403 | Das Konto ist deaktiviert (wird nur nach einem korrekten Passwort gemeldet) |
 | `email_not_confirmed` | 403 | Die E-Mail-Adresse ist noch nicht verifiziert (wird nur nach einem korrekten Passwort gemeldet) |
+| `password_change_required` | 403 | Das Passwort war richtig, doch der Benutzer muss es ändern, bevor er eine Sitzung erhält (wird nur nach einem korrekten Passwort und einem eventuellen MFA-Schritt gemeldet). Der Body enthält `resetToken`, ein einmal verwendbares Token zum Zurücksetzen. Siehe unten. |
 | `sso_required` | 409 | Die Domain erfordert SSO. `redirectUrl` verweist auf die SSO-Anmeldung. |
 | `captcha_failed` | 400 | Die Turnstile-Verifizierung ist fehlgeschlagen (nur wenn Turnstile konfiguriert ist; Anfragen benötigen dann ein Feld `turnstileToken`) |
 | `email_required` | 400 | Das E-Mail-Feld ist leer |
 | `password_required` | 400 | Das Passwortfeld ist leer |
+
+**Passwortänderung erforderlich (403):** Ein Benutzer, der zur Änderung seines Passworts markiert ist (ein Benutzer, der aus einer Duende-Quelle migriert wurde und bei dem das Flag `ChangePassword` gesetzt war, siehe [Migration](migration)), erhält bei einer Passwortanmeldung keine Sitzung. Sobald das Passwort und ein eventueller MFA-Schritt, den der Benutzer hat oder einrichten muss, durchlaufen sind, lautet die Antwort:
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` wird auf dieselbe Weise ausgestellt wie das Token in der E-Mail zum Zurücksetzen eines vergessenen Passworts: Lösen Sie es als `token` bei `POST /api/auth/reset-password` ein. Die Standard-Login-UI leitet den Benutzer auf `/reset-password?p={resetToken}&reason=password_change_required` weiter, wo die Seite zum Zurücksetzen erklärt, warum er dort ist. Ein erfolgreiches Zurücksetzen setzt das neue Passwort und hebt die Anforderung auf; die nächste Anmeldung verläuft ganz normal. Dieselbe Antwort kommt von `POST /api/auth/mfa/verify` (siehe unten) sowie von den Bestätigungen der TOTP- und WebAuthn-Einrichtung, wenn sie eine Passwortanmeldung abschließen. SAML-, OIDC- und Passkey-Anmeldungen werden nicht gesperrt.
 
 ### Registrieren {#register}
 
@@ -167,6 +179,8 @@ Content-Type: application/json
 | `weak_password` | Erfüllt die Anforderungen an die Passwortstärke nicht |
 | `invalid_token` | Das Token ist fehlerhaft |
 | `token_expired` | Das Token ist abgelaufen (standardmäßig 60 Minuten gültig, konfigurierbar über `Auth:PasswordResetExpiryMinutes`) |
+
+Ein erfolgreiches Zurücksetzen hebt auch ein Flag `password_change_required` am Benutzer auf.
 
 ### Sitzung {#session}
 
@@ -309,7 +323,7 @@ Content-Type: application/json
 }
 ```
 
-Verifiziert eine MFA-Abfrage. Bei Erfolg wird das Auth-Cookie gesetzt, und die Benutzerinformationen werden zurückgegeben.
+Verifiziert eine MFA-Abfrage. Bei Erfolg wird das Auth-Cookie gesetzt, und die Benutzerinformationen werden zurückgegeben. Stammt die Abfrage von einer Passwortanmeldung eines Benutzers, der zur Änderung seines Passworts markiert ist, wird ein korrekter Code stattdessen mit `403 password_change_required` und einem `resetToken` beantwortet (die Abfrage wird verbraucht, und es wird kein Cookie gesetzt; siehe [Anmelden](#login)).
 
 **Methoden:**
 
@@ -351,6 +365,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Ist die Bestätigung der letzte Schritt einer Passwortanmeldung eines Benutzers, der zur Änderung seines Passworts markiert ist (sie erfolgte mit einem Setup-Token), bleibt die Einrichtung bestehen, das Setup-Token ist verbraucht, und die Antwort lautet `403 password_change_required` mit einem `resetToken` (siehe [Anmelden](#login)). Die WebAuthn-Bestätigung unten verhält sich genauso.
 
 ### Einrichtung von WebAuthn / Passkeys {#webauthn--passkey-setup}
 

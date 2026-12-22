@@ -69,7 +69,7 @@ Liefert das Profil sowie das, was eine Support-Konsole zur Diagnose eines Anmeld
 zwischen „Die Person hat ihr Passwort vergessen“ und „Die Person hatte nie eines, sie meldet sich per SSO an“,
 und das sind gegensätzliche Ratschläge.
 
-Liefert die Benutzerdetails einschließlich der Verknüpfungen zu externen Anmeldungen.
+Liefert die Benutzerdetails einschließlich der Verknüpfungen zu externen Anmeldungen. `phone` kommt zusammen mit `phoneNumberConfirmed`, ob die Telefonnummer bestätigt ist (von der [Duende-Migration](migration) aus der Spalte `PhoneNumberConfirmed` einer Quelle übernommen; bei jedem anderen Benutzer `false`). Es ist kein Claim in Tokens oder Userinfo: `phone_number_verified` wird nicht ausgegeben.
 
 ### Existiert der Benutzer? {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` ist erforderlich; jedes andere Feld ist optional, und nur übergebene Felder werden aktualisiert.
+`userId` ist erforderlich; jedes andere Feld ist optional, und nur übergebene Felder werden aktualisiert. Die Antwort enthält `phone` und `phoneNumberConfirmed` neben den übrigen Profilfeldern des Benutzers.
 
 `isActive` deaktiviert oder reaktiviert das Konto. `emailConfirmed` (auch als `emailVerified`
 akzeptiert) markiert die Adresse als bestätigt, ohne eine Bestätigungsmail zu senden, für den Fall, dass der Besitz
@@ -136,7 +136,7 @@ auf den Ablauf zu warten.
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-Präfixsuche über die Indizes für E-Mail-Adresse und Namen. Liefert `{ "users": [ ... ] }`.
+Präfixsuche über die Indizes für E-Mail-Adresse und Namen. Liefert `{ "users": [ ... ] }`. Jeder Benutzer enthält `phone` und `phoneNumberConfirmed`, ebenso wie die Benutzer aus [Benutzer per E-Mail abrufen](#get-user-by-email) und [Benutzer auflisten](#list-users).
 
 ### Benutzer per E-Mail abrufen {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 Cursorbasiert paginierte Verzeichnisauflistung; übergeben Sie das zurückgegebene `continuationToken` für die nächste Seite zurück und
 hören Sie auf, wenn es null ist. Cursor statt Offsets, weil der Store per Token paginiert: Ein Offset würde bei jeder Seite
-erneut von vorn scannen.
+erneut von vorn scannen. Jeder Benutzer auf der Seite enthält `phone` und `phoneNumberConfirmed`.
 
 ### Welche Benutzer existieren {#which-users-exist}
 

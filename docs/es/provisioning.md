@@ -25,7 +25,7 @@ Las combinaciones de aplicación y usuario ya aprovisionadas se omiten (se regis
 
 Las vías de creación de usuarios aprovisionan en **todas las aplicaciones configuradas**. El endpoint de autorización aprovisiona solo en la lista `ProvisioningApps` del cliente.
 
-**En caso de rechazo:** si alguna aplicación de aprovisionamiento rechaza al usuario en la fase Try (o falla un callback), el usuario recién creado se elimina. Así se evitan usuarios creados a medias. Lo que ve quien llama depende de la vía:
+**En caso de rechazo:** si alguna aplicación de aprovisionamiento rechaza al usuario en la fase Try, falla un callback o la transacción falla después de los Confirm, se cancela o se compensa a toda aplicación que pueda conservar algo del usuario (consulte [Fallo y compensación](#failure-and-compensation)) y el usuario recién creado se revierte con una única reversión que comparten las vías que crean usuarios (consulte [Reversión de un usuario creado](#rollback-of-a-created-user)). El usuario queda en Authagonal y en todas las aplicaciones aprovisionadas, o en ninguna. Así se evitan usuarios creados a medias. Lo que ve quien llama depende de la vía:
 
 | Vía | Respuesta |
 |---|---|
@@ -125,7 +125,12 @@ Solo se llama si **todas** las aplicaciones devolvieron `approved: true` en la f
 
 ### Fase 3: Cancel {#phase-3-cancel}
 
-Se llama si el Try de **alguna** aplicación se rechazó o falló, para limpiar las aplicaciones cuyo Try sí tuvo éxito.
+Se llama cuando la transacción falla, para limpiar lo que dejó:
+
+- Si el Try de **alguna** aplicación se rechazó, falló o agotó el tiempo de espera, **se envía Cancel a todas las aplicaciones que ya recibieron Try**: las aplicaciones cuyo Try tuvo éxito y también la aplicación cuyo Try falló, porque puede haber hecho trabajo antes de que el rechazo o el fallo llegara a Authagonal (un Try que agotó el tiempo de espera, en particular, puede haber terminado en el lado de la aplicación).
+- Si el Confirm de una aplicación falla, se envía Cancel a la aplicación que falló y a todas las que aún no se han confirmado (consulte [En caso de fallo parcial de Confirm](#on-partial-confirm-failure)).
+
+Como también se cancela la aplicación que falló, un Cancel puede llegar a una aplicación que no tiene ningún registro para el `transactionId`; respóndalo igualmente con `2xx`.
 
 **Solicitud:** `POST {CallbackUrl}/cancel`
 
@@ -137,7 +142,7 @@ Se llama si el Try de **alguna** aplicación se rechazó o falló, para limpiar 
 
 **Respuesta esperada:** `200` (con cualquier cuerpo). Su aplicación elimina el registro pendiente.
 
-Cancel se hace en la medida de lo posible: si falla, Authagonal registra el error y continúa. Como red de seguridad, su aplicación debería **eliminar los registros no confirmados tras un TTL** (p. ej., 1 hora).
+Un Cancel que falla se envía una vez más de inmediato, y si también falla, Authagonal registra el error y continúa: un Cancel nunca se reintenta después de eso, porque lo cubre la caducidad propia que su aplicación aplica a los registros no confirmados. Como red de seguridad, su aplicación debería **eliminar los registros no confirmados tras un TTL** (p. ej., 1 hora).
 
 ## Diagrama de flujo {#flow-diagram}
 
@@ -170,6 +175,7 @@ Authorize Endpoint
     │   └─ approved: false, reason: "No license available"
     │
     ├─ CANCEL A ───────► App A: delete pending record
+    ├─ CANCEL B ───────► App B: delete whatever its try left
     │
     └─ Redirect with error=access_denied
 ```
@@ -178,11 +184,61 @@ Authorize Endpoint
 
 Si un Confirm falla, Authagonal revierte toda la transacción:
 
-1. Las aplicaciones que aún no se han confirmado reciben `POST {CallbackUrl}/cancel`.
-2. Las aplicaciones que ya confirmaron **en esta transacción** se compensan con `DELETE {CallbackUrl}/users/{userId}` (la misma llamada que el [desaprovisionamiento](#deprovisioning)), y se eliminan sus registros de aprovisionamiento. Las aplicaciones en las que el usuario se aprovisionó en una transacción anterior no se tocan.
-3. Se genera un error de aprovisionamiento, y la vía que hizo la llamada elimina al usuario recién creado (o, en el caso del endpoint de autorización, responde con un error).
+1. La aplicación que falló y todas las que aún no se han confirmado reciben `POST {CallbackUrl}/cancel`.
+2. La aplicación que falló y después todas las que ya confirmaron **en esta transacción** (la más reciente primero) se compensan con `DELETE {CallbackUrl}/users/{userId}` (la misma llamada que el [desaprovisionamiento](#deprovisioning)). También se envía el DELETE a la aplicación que falló porque su Confirm puede haberse aplicado antes de que el fallo llegara a Authagonal (un tiempo de espera agotado, una conexión cortada al enviar la respuesta), y Cancel no hace nada con una aplicación que ya pasó su Confirm. Las aplicaciones en las que el usuario se aprovisionó en una transacción anterior no se tocan (consulte [Aplicaciones que el usuario ya tenía](#apps-the-user-already-had)).
+3. Se genera un error de aprovisionamiento, y la vía que hizo la llamada revierte al usuario recién creado (o, en el caso del endpoint de autorización, responde con un error).
 
-Los registros de aprovisionamiento solo se guardan después de que todos los Confirm hayan tenido éxito, así que un reintento vuelve a intentarlo con todas las aplicaciones. La compensación se hace en la medida de lo posible: un `DELETE` fallido se registra y puede que haya que eliminar a mano la cuenta en la aplicación.
+No se escribe ningún registro de aprovisionamiento para una transacción cuyo Confirm falló, así que un reintento vuelve a intentarlo con todas las aplicaciones.
+
+La misma compensación se ejecuta cuando algo falla después de los Confirm: al escribir los registros de aprovisionamiento o al guardar en el usuario los valores que fusionaron las aplicaciones (`organizationId`, `customAttributes`, `emailVerified`). Se envía el `DELETE` a todas las aplicaciones confirmadas en esta transacción, y se eliminan los registros de aprovisionamiento que escribió la transacción.
+
+## Fallo y compensación {#failure-and-compensation}
+
+| Dónde falla | Qué hace Authagonal |
+|---|---|
+| Antes del primer Try (no se puede leer la lista de aplicaciones o los registros de aprovisionamiento del usuario, o una aplicación no tiene configuración) | No se ha llamado a nada, así que no se cancela nada. Se genera un error de aprovisionamiento y quien llama revierte. |
+| Un Try se rechaza, falla o agota el tiempo de espera | Se envía `/cancel` a todas las aplicaciones que ya recibieron Try, incluida la que falló. |
+| Un Confirm falla | Se envía `/cancel` a la aplicación que falló y a todas las no confirmadas; se envía `DELETE` a la aplicación que falló y a todas las confirmadas antes que ella. |
+| Falla la escritura de los registros de aprovisionamiento o el guardado de la fusión | Se envía `DELETE` a todas las aplicaciones confirmadas en esta transacción. |
+| Un `DELETE` de compensación no se realiza | Se envía una vez más de inmediato; si tampoco se realiza, queda **adeudado** (más abajo). |
+
+Todo fallo dentro del aprovisionamiento, incluida una lectura del almacén antes del primer Try, llega a quien llama como un error de aprovisionamiento, de modo que se ejecuta la reversión de quien llama. La compensación se ejecuta aunque la solicitud que la inició se haya abandonado: que el cliente cuelgue no puede dejar una cuenta huérfana en una aplicación.
+
+### DELETE de compensación y eliminaciones adeudadas {#compensating-deletes-and-owed-deletes}
+
+Un `DELETE {CallbackUrl}/users/{userId}` de compensación está **realizado** cuando la aplicación responde `2xx` o `404` (no conserva ninguna cuenta de ese usuario, que es para lo que servía el DELETE). Cualquier otra respuesta, o la ausencia de respuesta, no cuenta como realizado.
+
+Un `DELETE` que no se realiza se envía de nuevo de inmediato. Si también falla, se registra como **adeudado**: un registro por usuario y aplicación, en una tabla propia (`OwedCompensations` en Azure Table Storage, DynamoDB y SQL por igual) que nunca se lee como registro de aprovisionamiento, de modo que una eliminación adeudada nunca se confunde con que el usuario esté aprovisionado en esa aplicación. El registro lleva el id de la transacción, cuándo pasó a estar adeudado el DELETE, el número de reintentos y lo último que respondió la aplicación.
+
+El reintentador de compensaciones adeudadas envía entonces el `DELETE` de nuevo hasta que la aplicación responde `2xx` o `404`, y elimina el registro. Este reintentador:
+
+- lo envía por primera vez un minuto después de que pasara a estar adeudado y espera el doble tras cada intento fallido, hasta una hora; se mantiene en una hora y **nunca se rinde**, y registra cada intento y lo que respondió la aplicación;
+- se ejecuta solo en el líder del clúster (un nodo independiente es siempre el líder) y lee la tabla de eliminaciones adeudadas cada cinco minutos cuando no hay nada que venza antes;
+- sigue reintentando con una aplicación que ya no está configurada, porque la eliminación sigue adeudada;
+- descarta sin enviar una eliminación adeudada cuando el usuario se ha vuelto a aprovisionar desde entonces en esa aplicación (un registro de aprovisionamiento más reciente que el adeudo), porque enviarla eliminaría la cuenta que creó la transacción posterior;
+- `AddAuthagonal` lo registra. Un host que se compone con `AddAuthagonalCore` y registra sus propios almacenes lo registra con `AddHostedService<OwedCompensationRetrier>()`; un host cuyo proveedor no registra ningún almacén de adeudos no tiene nada adeudado, y el reintentador se detiene de inmediato.
+
+Un host sin ninguna aplicación de aprovisionamiento configurada no tiene nada adeudado y no ve nada de esto. `OwedCompensations` está entre las tablas de la [copia de seguridad](backup-restore#default-tables) por defecto.
+
+### Aplicaciones que el usuario ya tenía {#apps-the-user-already-had}
+
+Un reaprovisionamiento forzado (`ReprovisionAsync`) vuelve a ejecutar todas las aplicaciones aunque el usuario ya tenga un registro de aprovisionamiento. La compensación nunca envía `DELETE` a una aplicación así, solo `/cancel`: un reaprovisionamiento fallido no debe quitar una cuenta de aplicación que el usuario tiene hoy.
+
+### Reversión de un usuario creado {#rollback-of-a-created-user}
+
+Las cinco vías que crean un usuario y después lo aprovisionan se revierten mediante **una única reversión compartida** cuando falla el aprovisionamiento:
+
+| Quien llama | Respuesta |
+|---|---|
+| Registro de autoservicio (`POST /api/auth/register`) | `422`, `provisioning_rejected` |
+| Creación por un administrador (`POST /api/v1/profile/`) | `422`, `provisioning_rejected` |
+| SAML ACS | `400`, `provisioning_rejected` |
+| Callback de OIDC | `400`, `provisioning_rejected` |
+| Creación por SCIM (`POST /scim/v2/Users`) | SCIM `400`, `scimType: invalidValue` |
+
+La reversión elimina todo lo que la creación hizo para ese usuario, en este orden: los registros de aprovisionamiento del usuario, la entrada del índice de id externo de SCIM que estableció la creación (solo una creación por SCIM establece una) y el usuario. Una solicitud enviada de nuevo después no encuentra nada de la primera y tiene éxito. Cada eliminación se ejecuta por separado, nunca con el token de cancelación de la solicitud, de modo que un cliente que cuelga no puede dejar al usuario a medio eliminar. Que falle una eliminación no detiene las demás; cuando se han intentado todas, los fallos se lanzan juntos, de modo que quien llama nunca informa de una reversión que no ocurrió (en ese caso no se envía la respuesta de la tabla). Las eliminaciones adeudadas no forman parte de la reversión: describen eliminaciones aún por hacer en aplicaciones descendentes y sobreviven al usuario.
+
+Cada vía mantiene su propia respuesta, como en la tabla; solo la eliminación es compartida.
 
 ## Resolución personalizada de aplicaciones {#custom-app-resolution}
 

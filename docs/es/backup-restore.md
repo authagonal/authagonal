@@ -102,7 +102,9 @@ Cada filtro incremental por `Timestamp` resta un pequeño margen de seguridad (`
 
 La herramienta de copia de seguridad incluye por defecto todas las tablas de Authagonal (`BackupDefaults.Tables`):
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` contiene las eliminaciones de compensación que una transacción de [aprovisionamiento](provisioning#compensating-deletes-and-owed-deletes) fallida aún debe a una aplicación descendente. No es una de las tablas que captura el registro de cambios (`BackupDefaults.ChangeLoggedTables`, más abajo).
 
 `AgentProfiles`, `UserRoles` y `UpstreamRefreshTokens` están en el conjunto deliberadamente: sin ellas, un despliegue restaurado es, sin que se note, más débil que el copiado (los clientes agente pierden su techo y sus barreras de consentimiento, los roles están definidos pero nadie los tiene, y los tokens de actualización de origen desaparecen).
 

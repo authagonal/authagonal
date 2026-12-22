@@ -69,7 +69,7 @@ Devolve o perfil e ainda aquilo de que uma consola de suporte precisa para diagn
 entre "esqueceram-se da palavra-passe" e "nunca tiveram uma, iniciam sessão com SSO",
 que levam a conselhos opostos.
 
-Devolve os detalhes do utilizador, incluindo as associações de início de sessão externo.
+Devolve os detalhes do utilizador, incluindo as associações de início de sessão externo. `phone` vem acompanhado de `phoneNumberConfirmed`, que indica se o número de telefone está confirmado (trazido pela [migração do Duende](migration) a partir da coluna `PhoneNumberConfirmed` da origem; é `false` em todos os outros utilizadores). Não é uma claim de token nem de userinfo: `phone_number_verified` não é emitida.
 
 ### O utilizador existe {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` é obrigatório; todos os outros campos são opcionais, e só os campos fornecidos são atualizados.
+`userId` é obrigatório; todos os outros campos são opcionais, e só os campos fornecidos são atualizados. A resposta inclui `phone` e `phoneNumberConfirmed` junto dos restantes campos do perfil.
 
 `isActive` desativa ou reativa a conta. `emailConfirmed` (também aceite como `emailVerified`)
 marca o endereço como confirmado sem enviar um email de verificação, para quando a posse
@@ -136,7 +136,7 @@ em vez de esperar pela expiração.
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-Pesquisa por prefixo sobre os índices de email e de nome. Devolve `{ "users": [ ... ] }`.
+Pesquisa por prefixo sobre os índices de email e de nome. Devolve `{ "users": [ ... ] }`. Cada utilizador inclui `phone` e `phoneNumberConfirmed`, tal como os utilizadores de [Obter utilizador por email](#get-user-by-email) e de [Listar utilizadores](#list-users).
 
 ### Obter utilizador por email {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 Listagem do diretório paginada por cursor; passe de volta o `continuationToken` devolvido para obter a página seguinte e
 pare quando for null. Cursores em vez de deslocamentos porque o armazenamento pagina por token: um deslocamento voltaria
-a varrer desde o início em cada página.
+a varrer desde o início em cada página. Cada utilizador da página inclui `phone` e `phoneNumberConfirmed`.
 
 ### Que utilizadores existem {#which-users-exist}
 

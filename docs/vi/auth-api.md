@@ -69,10 +69,22 @@ Client nên chuyển hướng tới một trang thiết lập MFA. Setup token x
 | `locked_out` | 423 | Quá nhiều lần thử thất bại. Có kèm `retryAfter` (giây). |
 | `account_disabled` | 403 | Tài khoản đã bị vô hiệu hóa (chỉ được báo sau khi nhập đúng mật khẩu) |
 | `email_not_confirmed` | 403 | Email chưa được xác minh (chỉ được báo sau khi nhập đúng mật khẩu) |
+| `password_change_required` | 403 | Mật khẩu đúng, nhưng người dùng phải đổi nó trước khi được cấp phiên (chỉ được báo sau khi nhập đúng mật khẩu và hoàn tất mọi bước MFA). Body mang `resetToken`, một token đặt lại dùng một lần. Xem bên dưới. |
 | `sso_required` | 409 | Tên miền yêu cầu SSO. `redirectUrl` trỏ tới trang đăng nhập SSO. |
 | `captcha_failed` | 400 | Xác minh Turnstile thất bại (chỉ khi Turnstile được cấu hình; khi đó request cần có trường `turnstileToken`) |
 | `email_required` | 400 | Trường email trống |
 | `password_required` | 400 | Trường mật khẩu trống |
+
+**Yêu cầu đổi mật khẩu (403):** Một người dùng bị gắn cờ phải đổi mật khẩu (người dùng được di chuyển từ nguồn Duende có cờ `ChangePassword` được đặt, xem [Di chuyển dữ liệu](migration)) sẽ không được cấp phiên khi đăng nhập bằng mật khẩu. Sau khi đã qua mật khẩu và mọi bước MFA mà người dùng có hoặc phải đăng ký, câu trả lời là:
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` được tạo giống cách tạo token trong email quên mật khẩu: hãy dùng nó tại `POST /api/auth/reset-password` làm `token`. Giao diện đăng nhập mặc định đưa người dùng tới `/reset-password?p={resetToken}&reason=password_change_required`, nơi trang đặt lại nói rõ vì sao họ ở đó. Đặt lại thành công sẽ đặt mật khẩu mới và xóa yêu cầu; lần đăng nhập kế tiếp là một lần đăng nhập bình thường. Cùng câu trả lời này cũng đến từ `POST /api/auth/mfa/verify` (xem bên dưới) và từ các bước xác nhận thiết lập TOTP và WebAuthn khi chúng kết thúc một lần đăng nhập bằng mật khẩu. Đăng nhập SAML, OIDC và passkey không bị chặn.
 
 ### Đăng ký {#register}
 
@@ -167,6 +179,8 @@ Content-Type: application/json
 | `weak_password` | Không đáp ứng yêu cầu về độ mạnh |
 | `invalid_token` | Token sai định dạng |
 | `token_expired` | Token đã hết hạn (mặc định có hiệu lực 60 phút, có thể cấu hình qua `Auth:PasswordResetExpiryMinutes`) |
+
+Đặt lại thành công cũng xóa cờ `password_change_required` trên người dùng.
 
 ### Phiên {#session}
 
@@ -309,7 +323,7 @@ Content-Type: application/json
 }
 ```
 
-Xác minh một thử thách MFA. Khi thành công, đặt auth cookie và trả về thông tin người dùng.
+Xác minh một thử thách MFA. Khi thành công, đặt auth cookie và trả về thông tin người dùng. Nếu thử thách đến từ một lần đăng nhập bằng mật khẩu của người dùng bị gắn cờ phải đổi mật khẩu, một mã đúng sẽ được trả lời bằng `403 password_change_required` kèm một `resetToken` thay vào đó (thử thách bị tiêu thụ và không có cookie nào được đặt; xem [Đăng nhập](#login)).
 
 **Phương thức:**
 
@@ -351,6 +365,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Khi bước xác nhận là bước cuối của một lần đăng nhập bằng mật khẩu của người dùng bị gắn cờ phải đổi mật khẩu (nó được thực hiện bằng setup token), việc đăng ký vẫn có hiệu lực, setup token bị tiêu thụ, và câu trả lời là `403 password_change_required` kèm một `resetToken` (xem [Đăng nhập](#login)). Bước xác nhận WebAuthn bên dưới cũng làm như vậy.
 
 ### Thiết lập WebAuthn / passkey {#webauthn--passkey-setup}
 

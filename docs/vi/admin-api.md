@@ -69,7 +69,7 @@ Trả về hồ sơ cùng những gì một bảng điều khiển hỗ trợ c�
 giữa "họ đã quên mật khẩu" và "họ chưa từng có mật khẩu, họ đăng nhập bằng SSO",
 hai lời khuyên hoàn toàn trái ngược nhau.
 
-Trả về thông tin chi tiết của người dùng, bao gồm các liên kết external login.
+Trả về thông tin chi tiết của người dùng, bao gồm các liên kết external login. `phone` đi kèm `phoneNumberConfirmed`, cho biết số điện thoại đã được xác nhận hay chưa (được [di chuyển từ Duende](migration) mang sang từ cột `PhoneNumberConfirmed` của nguồn; là `false` với mọi người dùng khác). Nó không phải là claim của token hay userinfo: `phone_number_verified` không được phát ra.
 
 ### Người dùng có tồn tại không {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` là bắt buộc; mọi trường khác đều tùy chọn, chỉ các trường được cung cấp mới được cập nhật.
+`userId` là bắt buộc; mọi trường khác đều tùy chọn, chỉ các trường được cung cấp mới được cập nhật. Câu trả lời mang `phone` và `phoneNumberConfirmed` của người dùng cạnh các trường hồ sơ khác.
 
 `isActive` vô hiệu hóa hoặc kích hoạt lại tài khoản. `emailConfirmed` (cũng chấp nhận dưới tên `emailVerified`)
 đánh dấu địa chỉ là đã xác nhận mà không gửi thư xác minh, dùng khi quyền sở hữu địa chỉ đã được
@@ -136,7 +136,7 @@ thay vì đợi hết hạn.
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-Tìm kiếm theo tiền tố trên các chỉ mục email và tên. Trả về `{ "users": [ ... ] }`.
+Tìm kiếm theo tiền tố trên các chỉ mục email và tên. Trả về `{ "users": [ ... ] }`. Mỗi người dùng mang `phone` và `phoneNumberConfirmed`, người dùng của [Lấy người dùng theo email](#get-user-by-email) và [Liệt kê người dùng](#list-users) cũng vậy.
 
 ### Lấy người dùng theo email {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 Liệt kê thư mục theo phân trang bằng con trỏ; truyền lại `continuationToken` được trả về để lấy trang tiếp theo, và
 dừng khi nó là null. Dùng con trỏ thay vì offset vì store phân trang theo token: offset sẽ
-quét lại từ đầu ở mỗi trang.
+quét lại từ đầu ở mỗi trang. Mỗi người dùng trong trang mang `phone` và `phoneNumberConfirmed`.
 
 ### Những người dùng nào tồn tại {#which-users-exist}
 

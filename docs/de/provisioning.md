@@ -25,7 +25,7 @@ Bereits provisionierte Kombinationen aus App und Benutzer werden übersprungen (
 
 Die Pfade zum Anlegen von Benutzern provisionieren in **jede konfigurierte App**. Der Authorize-Endpunkt provisioniert nur in die Apps der Liste `ProvisioningApps` des Clients.
 
-**Bei Ablehnung:** Lehnt irgendeine Provisionierungs-App den Benutzer in der Try-Phase ab (oder schlägt ein Callback fehl), wird der neu angelegte Benutzer gelöscht. Das verhindert halb angelegte Benutzer. Was der Aufrufer sieht, hängt vom Pfad ab:
+**Bei Ablehnung:** Lehnt irgendeine Provisionierungs-App den Benutzer in der Try-Phase ab, schlägt ein Callback fehl oder scheitert die Transaktion nach den Confirms, wird jede App, die etwas für den Benutzer halten könnte, abgebrochen oder kompensiert (siehe [Fehlschlag und Kompensation](#failure-and-compensation)), und der neu angelegte Benutzer wird durch einen einzigen Rollback zurückgerollt, den die Pfade zum Anlegen von Benutzern gemeinsam nutzen (siehe [Rollback eines angelegten Benutzers](#rollback-of-a-created-user)). Der Benutzer landet in Authagonal und in jeder provisionierten App oder in keiner. Das verhindert halb angelegte Benutzer. Was der Aufrufer sieht, hängt vom Pfad ab:
 
 | Pfad | Antwort |
 |---|---|
@@ -125,7 +125,12 @@ Wird nur aufgerufen, wenn **alle** Apps in der Try-Phase `approved: true` zurüc
 
 ### Phase 3: Cancel {#phase-3-cancel}
 
-Wird aufgerufen, wenn das Try **irgendeiner** App abgelehnt wurde oder fehlgeschlagen ist, um bei den Apps aufzuräumen, deren Try erfolgreich war.
+Wird aufgerufen, wenn die Transaktion fehlschlägt, um aufzuräumen, was sie hinterlassen hat:
+
+- Wurde das Try **irgendeiner** App abgelehnt, ist es fehlgeschlagen oder hat es das Zeitlimit überschritten, **erhält jede App, die bereits ein Try bekommen hat, ein Cancel**: die Apps, deren Try erfolgreich war, und ebenso die App, deren Try fehlgeschlagen ist, denn sie kann bereits Arbeit geleistet haben, bevor die Ablehnung oder der Fehler Authagonal erreichte (ein Try mit Zeitüberschreitung kann insbesondere auf Seiten der App noch abgeschlossen worden sein).
+- Schlägt das Confirm einer App fehl, erhalten die fehlgeschlagene App und jede noch nicht bestätigte App ein Cancel (siehe [Bei einem teilweise fehlgeschlagenen Confirm](#on-partial-confirm-failure)).
+
+Weil auch die fehlgeschlagene App ein Cancel erhält, kann ein Cancel eine App erreichen, die zur `transactionId` keinen Datensatz hält; beantworten Sie es trotzdem mit `2xx`.
 
 **Request:** `POST {CallbackUrl}/cancel`
 
@@ -137,7 +142,7 @@ Wird aufgerufen, wenn das Try **irgendeiner** App abgelehnt wurde oder fehlgesch
 
 **Erwartete Antwort:** `200` (beliebiger Body). Ihre App löscht den ausstehenden Datensatz.
 
-Cancel erfolgt nach bestem Bemühen: Schlägt es fehl, protokolliert Authagonal den Fehler und macht weiter. Ihre App sollte zur Absicherung **unbestätigte Datensätze nach einer TTL aufräumen** (z. B. nach 1 Stunde).
+Ein Cancel, das fehlschlägt, wird sofort noch einmal gesendet; schlägt auch das fehl, protokolliert Authagonal den Fehler und macht weiter: Danach wird ein Cancel nie wiederholt, weil das eigene Ablaufen unbestätigter Datensätze in Ihrer App dies abdeckt. Ihre App sollte zur Absicherung **unbestätigte Datensätze nach einer TTL aufräumen** (z. B. nach 1 Stunde).
 
 ## Ablaufdiagramm {#flow-diagram}
 
@@ -170,6 +175,7 @@ Authorize Endpoint
     │   └─ approved: false, reason: "No license available"
     │
     ├─ CANCEL A ───────► App A: delete pending record
+    ├─ CANCEL B ───────► App B: delete whatever its try left
     │
     └─ Redirect with error=access_denied
 ```
@@ -178,11 +184,61 @@ Authorize Endpoint
 
 Schlägt ein Confirm fehl, rollt Authagonal die gesamte Transaktion zurück:
 
-1. Apps, die noch nicht bestätigt wurden, erhalten `POST {CallbackUrl}/cancel`.
-2. Apps, die **in dieser Transaktion** bereits bestätigt haben, werden mit `DELETE {CallbackUrl}/users/{userId}` kompensiert (derselbe Aufruf wie beim [Deprovisionieren](#deprovisioning)), und ihre Provisionierungsdatensätze werden entfernt. Apps, in die der Benutzer durch eine frühere Transaktion provisioniert wurde, bleiben unberührt.
-3. Es wird ein Provisionierungsfehler ausgelöst, und der aufrufende Pfad löscht den neu angelegten Benutzer (bzw. antwortet beim Authorize-Endpunkt mit einem Fehler).
+1. Die fehlgeschlagene App und jede App, die noch nicht bestätigt hat, erhalten `POST {CallbackUrl}/cancel`.
+2. Die fehlgeschlagene App, danach jede App, die **in dieser Transaktion** bereits bestätigt hat (die zuletzt bestätigte zuerst), werden mit `DELETE {CallbackUrl}/users/{userId}` kompensiert (derselbe Aufruf wie beim [Deprovisionieren](#deprovisioning)). Auch bei der fehlgeschlagenen App wird gelöscht, weil ihr Confirm möglicherweise angekommen ist, bevor der Fehler Authagonal erreichte (ein Timeout, eine bei der Antwort abgebrochene Verbindung), und Cancel bei einer App, die ihr Confirm hinter sich hat, nichts bewirkt. Apps, in die der Benutzer durch eine frühere Transaktion provisioniert wurde, bleiben unberührt (siehe [Apps, die der Benutzer bereits hatte](#apps-the-user-already-had)).
+3. Es wird ein Provisionierungsfehler ausgelöst, und der aufrufende Pfad rollt den neu angelegten Benutzer zurück (bzw. antwortet beim Authorize-Endpunkt mit einem Fehler).
 
-Provisionierungsdatensätze werden erst gespeichert, wenn jedes Confirm erfolgreich war; ein erneuter Versuch spricht also wieder alle Apps an. Die Kompensation erfolgt nach bestem Bemühen: Ein fehlgeschlagenes `DELETE` wird protokolliert, und das Konto in der App muss gegebenenfalls von Hand entfernt werden.
+Für eine Transaktion, deren Confirm fehlgeschlagen ist, wird kein Provisionierungsdatensatz geschrieben; ein erneuter Versuch spricht also wieder alle Apps an.
+
+Dieselbe Kompensation läuft, wenn nach den Confirms etwas fehlschlägt: das Schreiben der Provisionierungsdatensätze oder das Speichern der Werte, die die Apps mit dem Benutzer zusammengeführt haben (`organizationId`, `customAttributes`, `emailVerified`). Jede App, die in dieser Transaktion bestätigt hat, erhält das `DELETE`, und die Provisionierungsdatensätze, die die Transaktion geschrieben hat, werden entfernt.
+
+## Fehlschlag und Kompensation {#failure-and-compensation}
+
+| Wo es fehlschlägt | Was Authagonal tut |
+|---|---|
+| Vor dem ersten Try (die Liste der Apps oder die Provisionierungsdatensätze des Benutzers lassen sich nicht lesen, oder eine App hat keine Konfiguration) | Es wurde nichts aufgerufen, also wird auch nichts abgebrochen. Es wird ein Provisionierungsfehler ausgelöst, und der Aufrufer rollt zurück. |
+| Ein Try wird abgelehnt, schlägt fehl oder überschreitet das Zeitlimit | Jede App, die bereits ein Try erhalten hat, die fehlgeschlagene eingeschlossen, erhält `/cancel`. |
+| Ein Confirm schlägt fehl | Die fehlgeschlagene App und jede unbestätigte App erhalten `/cancel`; die fehlgeschlagene App und jede App, die vor ihr bestätigt hat, erhalten `DELETE`. |
+| Das Schreiben der Provisionierungsdatensätze oder das Speichern der Zusammenführung schlägt fehl | Jede App, die in dieser Transaktion bestätigt hat, erhält `DELETE`. |
+| Ein kompensierendes `DELETE` wird nicht erledigt | Es wird sofort noch einmal gesendet; wird es auch dann nicht erledigt, ist es **geschuldet** (siehe unten). |
+
+Jeder Fehler innerhalb der Provisionierung, auch ein Lesezugriff auf den Speicher vor dem ersten Try, erreicht den Aufrufer als Provisionierungsfehler, sodass der Rollback des Aufrufers läuft. Die Kompensation läuft auch dann, wenn der auslösende Request abgebrochen wurde: Ein Client, der auflegt, kann kein Konto in einer App zurücklassen.
+
+### Kompensierende DELETEs und geschuldete Löschungen {#compensating-deletes-and-owed-deletes}
+
+Ein kompensierendes `DELETE {CallbackUrl}/users/{userId}` ist **erledigt**, wenn die App mit `2xx` oder `404` antwortet (sie hält kein Konto für diesen Benutzer, und genau darum ging es beim Löschen). Jede andere Antwort oder keine Antwort bedeutet: nicht erledigt.
+
+Ein `DELETE`, das nicht erledigt ist, wird sofort erneut gesendet. Schlägt auch das fehl, wird es als **geschuldet** festgehalten: ein Datensatz pro Benutzer und App, in einer eigenen Tabelle (`OwedCompensations`, in Azure Table Storage, DynamoDB und SQL gleichermaßen), die nie als Provisionierungsdatensatz gelesen wird, sodass ein geschuldetes Löschen nie mit der Provisionierung des Benutzers in diese App verwechselt wird. Der Datensatz enthält die Transaktions-ID, den Zeitpunkt, zu dem das Löschen geschuldet wurde, die Anzahl der Wiederholungen und die letzte Antwort der App.
+
+Der Wiederholungsdienst für geschuldete Kompensationen sendet das `DELETE` dann erneut, bis die App mit `2xx` oder `404` antwortet, und entfernt den Datensatz. Er:
+
+- sendet es erstmals eine Minute, nachdem es geschuldet wurde, und wartet nach jedem fehlgeschlagenen Versuch doppelt so lange, bis zu einer Stunde; bei einer Stunde bleibt er stehen und **gibt nie auf**, wobei er jeden Versuch und die Antwort der App protokolliert;
+- läuft nur auf dem Cluster-Leader (ein einzelner Knoten ist immer der Leader) und liest die Tabelle der geschuldeten Löschungen alle fünf Minuten, wenn nichts früher fällig ist;
+- versucht es weiter bei einer App, die nicht mehr konfiguriert ist, denn das Löschen ist weiterhin geschuldet;
+- verwirft ein geschuldetes Löschen ungesendet, wenn der Benutzer inzwischen erneut in diese App provisioniert wurde (ein Provisionierungsdatensatz, der neuer ist als die Schuld), weil das Senden das Konto löschen würde, das die spätere Transaktion angelegt hat;
+- wird von `AddAuthagonal` registriert. Ein Host, der mit `AddAuthagonalCore` aufbaut und eigene Speicher registriert, registriert ihn mit `AddHostedService<OwedCompensationRetrier>()`; bei einem Host, dessen Provider keinen Speicher für geschuldete Löschungen registriert, ist nichts geschuldet, und der Wiederholungsdienst beendet sich sofort.
+
+Ein Host ohne konfigurierte Provisionierungs-App hat nichts geschuldet und bekommt von alledem nichts zu sehen. `OwedCompensations` gehört zu den [Backup](backup-restore#default-tables)-Tabellen der Standardkonfiguration.
+
+### Apps, die der Benutzer bereits hatte {#apps-the-user-already-had}
+
+Eine erzwungene erneute Provisionierung (`ReprovisionAsync`) führt jede App erneut aus, auch dort, wo der Benutzer bereits einen Provisionierungsdatensatz hat. Die Kompensation sendet an eine solche App nie `DELETE`, sondern nur `/cancel`: Eine fehlgeschlagene erneute Provisionierung darf dem Benutzer kein App-Konto wegnehmen, das er heute hat.
+
+### Rollback eines angelegten Benutzers {#rollback-of-a-created-user}
+
+Die fünf Pfade, die einen Benutzer anlegen und ihn dann provisionieren, rollen bei einem Fehlschlag der Provisionierung über **einen gemeinsamen Rollback** zurück:
+
+| Aufrufer | Antwort |
+|---|---|
+| Selbstregistrierung (`POST /api/auth/register`) | `422`, `provisioning_rejected` |
+| Anlegen durch einen Administrator (`POST /api/v1/profile/`) | `422`, `provisioning_rejected` |
+| SAML ACS | `400`, `provisioning_rejected` |
+| OIDC-Callback | `400`, `provisioning_rejected` |
+| Anlegen per SCIM (`POST /scim/v2/Users`) | SCIM-`400`, `scimType: invalidValue` |
+
+Der Rollback entfernt in dieser Reihenfolge alles, was das Anlegen für diesen Benutzer erzeugt hat: die Provisionierungsdatensätze des Benutzers, den Eintrag im Index der externen ID für SCIM, den das Anlegen gesetzt hat (nur das Anlegen per SCIM setzt einen), und den Benutzer. Ein danach erneut gesendeter Request findet nichts vom ersten vor und gelingt. Jedes Entfernen läuft für sich und nie mit dem Abbruch-Token des Requests, sodass ein Client, der auflegt, den Benutzer nicht halb entfernt zurücklassen kann. Schlägt ein Entfernen fehl, hält das die übrigen nicht auf; sind alle versucht worden, werden die Fehler gemeinsam ausgelöst, sodass ein Aufrufer nie einen Rollback meldet, der nicht stattgefunden hat (die Antwort aus der Tabelle wird dann nicht gesendet). Geschuldete Löschungen gehören nicht zum Rollback: Sie beschreiben Löschungen, die bei nachgelagerten Apps noch zu erledigen sind, und überdauern den Benutzer.
+
+Jeder Aufrufer behält seine eigene Antwort, wie in der Tabelle; nur das Entfernen wird gemeinsam genutzt.
 
 ## Eigene Ermittlung der Apps {#custom-app-resolution}
 

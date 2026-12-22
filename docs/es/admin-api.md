@@ -69,7 +69,7 @@ Devuelve el perfil y lo que una consola de soporte necesita para diagnosticar un
 entre "ha olvidado su contraseña" y "nunca ha tenido una, inicia sesión con SSO",
 que son consejos opuestos.
 
-Devuelve los detalles del usuario, incluidos los vínculos con inicios de sesión externos.
+Devuelve los detalles del usuario, incluidos los vínculos con inicios de sesión externos. `phone` va acompañado de `phoneNumberConfirmed`, que indica si el número de teléfono está confirmado (lo trae la [migración desde Duende](migration) a partir de la columna `PhoneNumberConfirmed` del origen; es `false` en todos los demás usuarios). No es un claim de token ni de userinfo: `phone_number_verified` no se emite.
 
 ### Existencia de un usuario {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` es obligatorio; todos los demás campos son opcionales y solo se actualizan los que se proporcionan.
+`userId` es obligatorio; todos los demás campos son opcionales y solo se actualizan los que se proporcionan. La respuesta incluye `phone` y `phoneNumberConfirmed` junto a los demás campos del perfil.
 
 `isActive` desactiva o reactiva la cuenta. `emailConfirmed` (que también se acepta como `emailVerified`)
 marca la dirección como confirmada sin enviar un correo de verificación, para cuando la posesión se ha
@@ -136,7 +136,7 @@ en lugar de esperar a la caducidad.
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-Búsqueda por prefijo sobre los índices de correo electrónico y de nombre. Devuelve `{ "users": [ ... ] }`.
+Búsqueda por prefijo sobre los índices de correo electrónico y de nombre. Devuelve `{ "users": [ ... ] }`. Cada usuario incluye `phone` y `phoneNumberConfirmed`, igual que los usuarios de [Obtener un usuario por correo electrónico](#get-user-by-email) y de [Listar usuarios](#list-users).
 
 ### Obtener un usuario por correo electrónico {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 Listado del directorio paginado por cursor; devuelva el `continuationToken` recibido para obtener la página siguiente, y
 deténgase cuando sea null. Se usan cursores en lugar de desplazamientos porque el almacén pagina por token: un desplazamiento
-volvería a recorrer desde el principio en cada página.
+volvería a recorrer desde el principio en cada página. Cada usuario de la página incluye `phone` y `phoneNumberConfirmed`.
 
 ### Qué usuarios existen {#which-users-exist}
 

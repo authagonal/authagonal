@@ -69,10 +69,22 @@ Content-Type: application/json
 | `locked_out` | 423 | 失败尝试次数过多。会包含 `retryAfter`（秒）。 |
 | `account_disabled` | 403 | 账户已停用（仅在密码正确后才会显示） |
 | `email_not_confirmed` | 403 | 邮箱尚未验证（仅在密码正确后才会显示） |
+| `password_change_required` | 403 | 密码正确，但用户必须先修改密码才能获得会话（仅在密码正确且通过任何 MFA 步骤之后才会显示）。响应正文包含一次性重置令牌 `resetToken`。见下文。 |
 | `sso_required` | 409 | 该域名要求使用 SSO。`redirectUrl` 指向 SSO 登录。 |
 | `captcha_failed` | 400 | Turnstile 验证失败（仅在配置了 Turnstile 时出现；此时请求需要携带 `turnstileToken` 字段） |
 | `email_required` | 400 | 邮箱字段为空 |
 | `password_required` | 400 | 密码字段为空 |
+
+**需要修改密码（403）：**被标记为需要修改密码的用户（从 `ChangePassword` 标志已设置的 Duende 源迁移而来的用户，参见[迁移](migration)），通过密码登录不会获得会话。在通过密码以及该用户已有或必须注册的任何 MFA 步骤之后，返回的响应为：
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` 的签发方式与忘记密码邮件中的令牌相同：以 `token` 的形式在 `POST /api/auth/reset-password` 兑换它。默认登录界面会将用户带到 `/reset-password?p={resetToken}&reason=password_change_required`，重置页面会说明他们为何来到这里。重置成功后会设置新密码并清除该要求；之后的登录就是普通登录。`POST /api/auth/mfa/verify`（见下文）以及 TOTP 和 WebAuthn 设置确认在完成密码登录时，也会返回同样的响应。SAML、OIDC 和通行密钥登录不受此限制。
 
 ### 注册账户 {#register}
 
@@ -167,6 +179,8 @@ Content-Type: application/json
 | `weak_password` | 不满足强度要求 |
 | `invalid_token` | 令牌格式错误 |
 | `token_expired` | 令牌已过期（默认有效期 60 分钟，可通过 `Auth:PasswordResetExpiryMinutes` 配置） |
+
+重置成功也会清除用户身上的 `password_change_required` 标志。
 
 ### 会话 {#session}
 
@@ -309,7 +323,7 @@ Content-Type: application/json
 }
 ```
 
-验证一个 MFA 质询。成功时设置身份验证 Cookie 并返回用户信息。
+验证一个 MFA 质询。成功时设置身份验证 Cookie 并返回用户信息。如果该质询来自一个被标记为需要修改密码的用户的密码登录，则正确的验证码得到的是 `403 password_change_required` 和一个 `resetToken`（质询被消耗，不会设置 Cookie；参见[登录](#login)）。
 
 **方法：**
 
@@ -351,6 +365,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+当该确认是一个被标记为需要修改密码的用户的密码登录的最后一步时（使用设置令牌完成），注册会保留，设置令牌随即作废，响应为 `403 password_change_required` 和一个 `resetToken`（参见[登录](#login)）。下面的 WebAuthn 确认也是如此。
 
 ### WebAuthn / 通行密钥设置 {#webauthn--passkey-setup}
 
