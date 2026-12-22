@@ -6,6 +6,7 @@ using System.Text.Json;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -675,6 +676,40 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         var id = await MakeAsync(acme, "Reviewers", "ada");
 
         Assert.Equal(["ada"], (await StoredAsync(id))!.MemberUserIds);
+    }
+
+    [Theory]
+    [InlineData("scim")]
+    [InlineData("admin")]
+    public async Task AMemberPutInAGroupWhileBeingRemoved_IsNotLeftInIt(string by)
+    {
+        var acme = await DirectoryAsync();
+        await _factory.UserStore.CreateAsync(new AuthUser { Id = "ada", Email = "ada@acme.test", NormalizedEmail = "ADA@ACME.TEST", IsActive = true, CreatedAt = DateTimeOffset.UtcNow });
+        Members("ada");
+        await MakeAsync(acme, "Reviewers", "ada");
+        var late = await MakeAsync(acme, "Leads");
+        // Lands once the removal has listed the groups she is in, and before her membership is gone.
+        _groups.BeforeWrite = async () =>
+        {
+            var group = (await StoredAsync(late))!;
+            group.MemberUserIds.Add("ada");
+            await _factory.ScimGroupStore.UpdateAsync(group);
+        };
+
+        if (by == "scim")
+        {
+            await AnswerAsync(acme.DeleteAsync("/scim/v2/Users/ada"), HttpStatusCode.NoContent);
+        }
+        else
+        {
+            await using var scope = _factory.Services.CreateAsyncScope();
+            var removed = await scope.ServiceProvider.GetRequiredService<OrganizationOperations>()
+                .RemoveMemberAsync(Acme, "ada", "test", CancellationToken.None);
+            Assert.True(removed.Value);
+        }
+
+        Assert.Null(await _factory.OrganizationMembershipStore.GetAsync(Acme, "ada"));
+        Assert.Empty(await InAsync(late));
     }
 
     [Fact]

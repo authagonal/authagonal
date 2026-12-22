@@ -237,6 +237,21 @@ internal sealed class OrganizationScimWriter(
             await AccountArtefactPurge.RemoveFromGroupsAsync(
                 write.Account.Id, groups, ScimClaims.OwnerKeyOf(organizationId), ct);
         await memberships.DeleteAsync(organizationId, write.Account.Id, ct);
+        if (groups is null)
+            return;
+
+        // Again, for a group they were put in between the two, by somebody who still saw a member. Not on the
+        // caller's token, and its failure does not fail the removal: the membership is gone, so none can be repeated.
+        try
+        {
+            await AccountArtefactPurge.RemoveFromGroupsAsync(
+                write.Account.Id, groups, ScimClaims.OwnerKeyOf(organizationId), CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the groups of {UserId} after their removal from organization {OrganizationId}",
+                write.Account.Id, organizationId);
+        }
     }
 
     // An active membership that was not one, or a closed account opened.

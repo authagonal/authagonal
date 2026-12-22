@@ -395,6 +395,22 @@ public sealed partial class OrganizationOperations(
         if (groupStore is not null)
             await AccountArtefactPurge.RemoveFromGroupsAsync(userId, groupStore, ScimClaims.OwnerKeyOf(organizationId), ct);
         await membershipStore.DeleteAsync(organizationId, userId, ct);
+        // Again, for a group they were put in between the two, by somebody who still saw a member. Not on the
+        // caller's token, and its failure does not fail the removal: the membership is gone, so none can be repeated.
+        if (groupStore is not null)
+        {
+            try
+            {
+                await AccountArtefactPurge.RemoveFromGroupsAsync(
+                    userId, groupStore, ScimClaims.OwnerKeyOf(organizationId), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Could not check the groups of {UserId} after their removal from organization {OrganizationId}",
+                    userId, organizationId);
+            }
+        }
+
         await audit.LogAsync(new AuditEntry(actor, "organization.member.removed", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
 
         return OperationResult<bool>.Ok(true);
