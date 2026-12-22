@@ -19,7 +19,7 @@ public sealed class TableScimGroupStore(
         {
             var response = await scimGroupsTable.GetEntityAsync<TableEntity>(
                 partitioner.PK(groupId), ScimGroupEntity.GroupRowKey, cancellationToken: ct);
-            return ScimGroupEntity.FromTableEntity(response.Value).ToModel(partitioner);
+            return await ReadAsync(ScimGroupEntity.FromTableEntity(response.Value), ct);
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
@@ -56,8 +56,8 @@ public sealed class TableScimGroupStore(
 
         await foreach (var entity in query)
         {
-            var group = ScimGroupEntity.FromTableEntity(entity).ToModel(partitioner);
-            if (group.MemberUserIds.Contains(userId))
+            var found = ScimGroupEntity.FromTableEntity(entity);
+            if (found.ToModel(partitioner).MemberUserIds.Contains(userId) && await ReadAsync(found, ct) is { } group)
             {
                 groups.Add(group);
             }
@@ -69,7 +69,7 @@ public sealed class TableScimGroupStore(
     public async Task<(IReadOnlyList<ScimGroup> Groups, int TotalCount)> ListAsync(
         string? organizationId, int startIndex, int count, CancellationToken ct = default)
     {
-        var allGroups = new List<ScimGroup>();
+        var allGroups = new List<(ScimGroupEntity Entity, ScimGroup Group)>();
         var range = partitioner.RangeForEnv();
         var query = range is null
             ? scimGroupsTable.QueryAsync<TableEntity>(
@@ -82,27 +82,28 @@ public sealed class TableScimGroupStore(
 
         await foreach (var entity in query)
         {
-            var group = ScimGroupEntity.FromTableEntity(entity).ToModel(partitioner);
+            var found = ScimGroupEntity.FromTableEntity(entity);
+            var group = found.ToModel(partitioner);
             if (organizationId is null || string.Equals(group.OrganizationId, organizationId, StringComparison.Ordinal))
             {
-                allGroups.Add(group);
+                allGroups.Add((found, group));
             }
         }
 
         var totalCount = allGroups.Count;
-        var paged = allGroups
-            .OrderBy(g => g.CreatedAt)
-            .Skip(startIndex - 1)
-            .Take(count)
-            .ToList();
+        // Only those on the page need what they keep in other rows.
+        var paged = new List<ScimGroup>();
+        foreach (var (entity, _) in allGroups.OrderBy(g => g.Group.CreatedAt).Skip(startIndex - 1).Take(count))
+            if (await ReadAsync(entity, ct) is { } group)
+                paged.Add(group);
 
         return (paged, totalCount);
     }
 
     public async Task CreateAsync(ScimGroup group, CancellationToken ct = default)
     {
-        var entity = ScimGroupEntity.FromModel(group);
-        entity.PartitionKey = partitioner.PK(entity.PartitionKey);
+        var entity = ToEntity(group);
+        await PutMarkAsync(entity.MoveMarkOut(), ct);
         await scimGroupsTable.AddEntityAsync(entity.ToTableEntity(), ct);
 
         if (!string.IsNullOrEmpty(group.ExternalId) && !string.IsNullOrEmpty(group.OrganizationId))
@@ -122,7 +123,10 @@ public sealed class TableScimGroupStore(
             return;
         }
 
-        await scimGroupsTable.UpsertEntityAsync(ToEntity(group).ToTableEntity(), TableUpdateMode.Replace, ct);
+        var entity = ToEntity(group);
+        await PutMarkAsync(entity.MoveMarkOut(), ct);
+        await scimGroupsTable.UpsertEntityAsync(entity.ToTableEntity(), TableUpdateMode.Replace, ct);
+        await DeleteMarkAsync(existing, ct);
         await ReindexAsync(existing, group, ct);
     }
 
@@ -131,19 +135,26 @@ public sealed class TableScimGroupStore(
         if (await FindEntityAsync(group.Id, ct) is not { } existing || existing.ETag.ToString() != group.ConcurrencyToken)
             return false;
 
+        var entity = ToEntity(group);
+        await PutMarkAsync(entity.MoveMarkOut(), ct);
         try
         {
-            var response = await scimGroupsTable.UpdateEntityAsync(ToEntity(group).ToTableEntity(), existing.ETag, TableUpdateMode.Replace, ct);
+            var response = await scimGroupsTable.UpdateEntityAsync(entity.ToTableEntity(), existing.ETag, TableUpdateMode.Replace, ct);
             group.ConcurrencyToken = response.Headers.ETag?.ToString();
         }
         catch (RequestFailedException ex) when (ex.Status is 404 or 412)
         {
             // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote.
             if (await FindEntityAsync(group.Id, ct) is not { } now || !now.ToModel(partitioner).IsSameWriteAs(group))
+            {
+                // Refused, so no row names these. A write that threw otherwise keeps them: it may have landed.
+                await DeleteMarkAsync(entity, ct);
                 return false;
+            }
             group.ConcurrencyToken = now.ETag.ToString();
         }
 
+        await DeleteMarkAsync(existing, ct);
         await ReindexAsync(existing, group, ct);
         return true;
     }
@@ -153,6 +164,63 @@ public sealed class TableScimGroupStore(
         var found = await scimGroupsTable.GetEntityIfExistsAsync<TableEntity>(
             partitioner.PK(groupId), ScimGroupEntity.GroupRowKey, cancellationToken: ct);
         return found.HasValue ? ScimGroupEntity.FromTableEntity(found.Value!) : null;
+    }
+
+    private async Task PutMarkAsync(IReadOnlyList<TableEntity> rows, CancellationToken ct)
+    {
+        foreach (var row in rows)
+            await scimGroupsTable.UpsertEntityAsync(row, TableUpdateMode.Replace, ct);
+    }
+
+    /// <summary>Removes the rows a row's mark was in. One left behind is named by nothing.</summary>
+    private async Task DeleteMarkAsync(ScimGroupEntity entity, CancellationToken ct)
+    {
+        for (var i = 0; i < entity.MarkRows; i++)
+        {
+            var rowKey = ScimGroupEntity.MarkRowKey(entity.MarkName!, i);
+            if (tombstoneWriter is not null)
+                await tombstoneWriter.WriteAsync("ScimGroups", entity.PartitionKey, rowKey, ct);
+            // The SDK answers a row already gone with a 404 response rather than an exception.
+            await scimGroupsTable.DeleteEntityAsync(entity.PartitionKey, rowKey, cancellationToken: ct);
+        }
+    }
+
+    /// <summary>The group a row holds, with the mark it keeps in other rows.</summary>
+    private async Task<ScimGroup?> ReadAsync(ScimGroupEntity entity, CancellationToken ct)
+    {
+        while (true)
+        {
+            if (entity.MarkName is not { } name)
+                return entity.ToModel(partitioner);
+
+            var json = new System.Text.StringBuilder();
+            var whole = true;
+            for (var i = 0; whole && i < entity.MarkRows; i++)
+            {
+                var row = await scimGroupsTable.GetEntityIfExistsAsync<TableEntity>(
+                    entity.PartitionKey, ScimGroupEntity.MarkRowKey(name, i), cancellationToken: ct);
+                if (row.HasValue)
+                    json.Append(ScimGroupEntity.ReadMarkRow(row.Value!));
+                else
+                    whole = false;
+            }
+
+            if (whole)
+            {
+                entity.UnconfirmedJson = json.ToString();
+                return entity.ToModel(partitioner);
+            }
+
+            // Somebody has written or deleted the group since this row was read, and removed what it names.
+            var now = await scimGroupsTable.GetEntityIfExistsAsync<TableEntity>(
+                entity.PartitionKey, ScimGroupEntity.GroupRowKey, cancellationToken: ct);
+            if (!now.HasValue)
+                return null;
+            entity = ScimGroupEntity.FromTableEntity(now.Value!);
+            if (entity.MarkName == name)
+                throw new InvalidOperationException(
+                    $"SCIM group {partitioner.Strip(entity.PartitionKey)} has lost part of its unconfirmed change.");
+        }
     }
 
     private ScimGroupEntity ToEntity(ScimGroup group)
@@ -220,6 +288,7 @@ public sealed class TableScimGroupStore(
 
             // Delete the group
             await scimGroupsTable.DeleteEntityAsync(groupPk, ScimGroupEntity.GroupRowKey, cancellationToken: ct);
+            await DeleteMarkAsync(ScimGroupEntity.FromTableEntity(existing.Value), ct);
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {

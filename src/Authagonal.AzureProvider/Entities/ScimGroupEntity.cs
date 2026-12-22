@@ -26,6 +26,11 @@ public sealed class ScimGroupEntity : ITableEntity
     public DateTimeOffset? UpdatedAt { get; set; }
     public string? UnconfirmedJson { get; set; }
 
+    /// <summary>Names the rows that hold the unconfirmed change, when it is kept outside this one.</summary>
+    public string? MarkName { get; set; }
+
+    public int MarkRows { get; set; }
+
     public static ScimGroupEntity FromModel(ScimGroup group) => new()
     {
         PartitionKey = group.Id,
@@ -51,6 +56,45 @@ public sealed class ScimGroupEntity : ITableEntity
     private const string MemberPartsProperty = "MemberUserIdsJsonParts";
     private const string UnconfirmedProperty = nameof(UnconfirmedJson);
     private const string UnconfirmedPartsProperty = "UnconfirmedJsonParts";
+    private const string MarkNameProperty = "UnconfirmedRows";
+    private const string MarkRowsProperty = "UnconfirmedRowCount";
+
+    /// <summary>The longest mark the group's own row carries; an entity holds 1 MiB and the members need most of it.</summary>
+    private const int MarkInlineChars = 16_000;
+
+    /// <summary>Characters of a mark's JSON to each row of its own.</summary>
+    private const int MarkRowChars = 10 * ChunkChars;
+
+    public static string MarkRowKey(string name, int row) => $"mark|{name}|{row.ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>
+    /// Takes a mark too large for the group's row out of it, into rows of its own in the same partition, and
+    /// returns them; they are written before the row that names them.
+    /// </summary>
+    public IReadOnlyList<TableEntity> MoveMarkOut()
+    {
+        if (UnconfirmedJson is not { Length: > MarkInlineChars } json)
+            return [];
+
+        // A new name each time, so that no write changes what another's row names.
+        MarkName = Guid.NewGuid().ToString("N");
+        var rows = new List<TableEntity>();
+        for (var start = 0; start < json.Length; start += MarkRowChars)
+        {
+            var row = new TableEntity(PartitionKey, MarkRowKey(MarkName, rows.Count));
+            Split(row, UnconfirmedProperty, UnconfirmedPartsProperty,
+                json.Substring(start, Math.Min(MarkRowChars, json.Length - start)));
+            rows.Add(row);
+        }
+
+        MarkRows = rows.Count;
+        UnconfirmedJson = null;
+        return rows;
+    }
+
+    /// <summary>The part of a mark's JSON that one of its own rows holds.</summary>
+    public static string ReadMarkRow(TableEntity row) =>
+        Join(row, UnconfirmedProperty, row.GetInt32(UnconfirmedPartsProperty) ?? 1);
 
     /// <summary>
     /// The row as it is written: the member ids in <c>MemberUserIdsJson</c> and, past what one property holds,
@@ -69,6 +113,11 @@ public sealed class ScimGroupEntity : ITableEntity
         Split(entity, MembersProperty, MemberPartsProperty, MemberUserIdsJson);
         if (UnconfirmedJson is not null)
             Split(entity, UnconfirmedProperty, UnconfirmedPartsProperty, UnconfirmedJson);
+        if (MarkName is not null)
+        {
+            entity[MarkNameProperty] = MarkName;
+            entity[MarkRowsProperty] = MarkRows;
+        }
         return entity;
     }
 
@@ -90,6 +139,8 @@ public sealed class ScimGroupEntity : ITableEntity
             UnconfirmedJson = row.GetInt32(UnconfirmedPartsProperty) is { } marked
                 ? Join(row, UnconfirmedProperty, marked)
                 : null,
+            MarkName = row.GetString(MarkNameProperty),
+            MarkRows = row.GetInt32(MarkRowsProperty) ?? 0,
         };
     }
 

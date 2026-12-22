@@ -345,6 +345,59 @@ internal static class ScimStoreScenarios
     }
 
     /// <summary>
+    /// A change to as many members as a group may have, ids in the group and again in the mark, is kept though
+    /// no single row of DynamoDB or Azure Table holds both.
+    /// </summary>
+    public static async Task AGroupsLargestUnconfirmedChange_IsKept(IScimGroupStore store)
+    {
+        static List<string> Ids() => Enumerable.Range(0, 10_000).Select(_ => Guid.NewGuid().ToString("N")).ToList();
+
+        var members = Ids();
+        var group = Group("largest", "ext-largest", [.. members]);
+        group.Unconfirmed = new ScimGroupUnconfirmed { AddedUserIds = [.. members] };
+        await store.CreateAsync(group);
+        Assert.Equal(members, (await store.GetAsync("largest"))!.Unconfirmed!.AddedUserIds);
+
+        // All of them swapped for as many others, which the mark names twice over.
+        var others = Ids();
+        var read = (await store.GetAsync("largest"))!;
+        var stale = (await store.GetAsync("largest"))!;
+        read.MemberUserIds = [.. others];
+        read.Unconfirmed = new ScimGroupUnconfirmed { AddedUserIds = [.. others], RemovedUserIds = [.. members] };
+        Assert.True(await store.TryUpdateAsync(read));
+        stale.Unconfirmed = new ScimGroupUnconfirmed { AddedUserIds = Ids() };
+        Assert.False(await store.TryUpdateAsync(stale));
+
+        foreach (var kept in new[]
+                 {
+                     (await store.GetAsync("largest"))!,
+                     Assert.Single((await store.ListAsync("organization:o1", 1, 10)).Groups),
+                     (await store.FindByExternalIdAsync("organization:o1", "ext-largest"))!,
+                 })
+        {
+            Assert.Equal(others, kept.MemberUserIds);
+            Assert.Equal(others, kept.Unconfirmed!.AddedUserIds);
+            Assert.Equal(members, kept.Unconfirmed.RemovedUserIds);
+        }
+
+        // The write that asks nothing keeps it too.
+        var again = (await store.GetAsync("largest"))!;
+        await store.UpdateAsync(again);
+        Assert.Equal(members, (await store.GetAsync("largest"))!.Unconfirmed!.RemovedUserIds);
+
+        read = (await store.GetAsync("largest"))!;
+        read.Unconfirmed = null;
+        Assert.True(await store.TryUpdateAsync(read));
+        Assert.Null((await store.GetAsync("largest"))!.Unconfirmed);
+
+        read = (await store.GetAsync("largest"))!;
+        read.Unconfirmed = new ScimGroupUnconfirmed { AddedUserIds = [.. others] };
+        Assert.True(await store.TryUpdateAsync(read));
+        await store.DeleteAsync("largest");
+        Assert.Null(await store.GetAsync("largest"));
+    }
+
+    /// <summary>
     /// A write can land and its answer be lost, and the SDK's own retry of it is then refused as stale.
     /// </summary>
     public static async Task AWriteWhoseAnswerWasLostIsOurs(IScimGroupStore store, Action loseNextAnswer)
@@ -523,6 +576,16 @@ public sealed class OrganizationScimAzureStoreTests(AzuriteFixture azurite)
         await ScimStoreScenarios.GroupConditionalWrite(store);
         await ScimStoreScenarios.AGroupsUnconfirmedChange_IsKept(store);
         await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
+    }
+
+    [Fact]
+    public async Task AGroupsLargestUnconfirmedChange_IsKept()
+    {
+        var p = Prefix();
+        var groups = await T($"{p}Groups");
+        await ScimStoreScenarios.AGroupsLargestUnconfirmedChange_IsKept(
+            new TableScimGroupStore(groups, await T($"{p}GroupIds"), EnvPartitioner.Live));
+        Assert.Empty(await groups.QueryAsync<TableEntity>().ToListAsync());
     }
 
     [Fact]
@@ -782,6 +845,15 @@ public sealed class OrganizationScimDynamoStoreTests(DynamoFixture dynamo)
         await ScimStoreScenarios.GroupConditionalWrite(store);
         await ScimStoreScenarios.AGroupsUnconfirmedChange_IsKept(store);
         await ScimStoreScenarios.RacingGroupWritesLoseNobody(store);
+    }
+
+    [Fact]
+    public async Task AGroupsLargestUnconfirmedChange_IsKept()
+    {
+        var p = Prefix();
+        var store = new DynamoScimGroupStore(await T($"{p}Groups"), await T($"{p}GroupIds"), EnvPartitioner.Live);
+        await ScimStoreScenarios.AGroupsLargestUnconfirmedChange_IsKept(store);
+        Assert.Empty((await _db.ScanAsync(new ScanRequest { TableName = $"{p}Groups" })).Items ?? []);
     }
 
     [Fact]
