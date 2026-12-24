@@ -81,6 +81,7 @@ public sealed class DynamoScimGroupStore(
         }
         catch (AmazonDynamoDBException ex) when (DynamoErrors.IsItemTooLarge(ex))
         {
+            await DeleteMarkAsync(item, ct).ConfigureAwait(false);
             throw TooLarge(ex);
         }
         if (!string.IsNullOrEmpty(group.ExternalId) && !string.IsNullOrEmpty(group.OrganizationId))
@@ -124,6 +125,8 @@ public sealed class DynamoScimGroupStore(
         var version = existing.GetN(VersionAttribute);
         var (item, parts) = GroupItem(group);
         item.PutN(VersionAttribute, version + 1);
+        // Every mark item there is before this write adds its own: the one being replaced, and any left behind.
+        var earlier = await MarkKeysAsync(partitioner.PK(group.Id), ct).ConfigureAwait(false);
         // Before the item that names them.
         await PutMarkAsync(parts, ct).ConfigureAwait(false);
         bool written;
@@ -134,6 +137,7 @@ public sealed class DynamoScimGroupStore(
         }
         catch (AmazonDynamoDBException ex) when (DynamoErrors.IsItemTooLarge(ex))
         {
+            await DeleteMarkAsync(item, ct).ConfigureAwait(false);
             throw TooLarge(ex);
         }
 
@@ -153,7 +157,9 @@ public sealed class DynamoScimGroupStore(
         }
 
         group.ConcurrencyToken = Token(version + 1);
-        await DeleteMarkAsync(existing, ct).ConfigureAwait(false);
+        // This write replaced the item it read, so none of those is named now, and a write still under way
+        // that put one of them there was made over an older item and will be refused.
+        await DeleteMarkItemsAsync(partitioner.PK(group.Id), earlier, ct).ConfigureAwait(false);
         await ReindexAsync(Read(existing), group, ct).ConfigureAwait(false);
         return true;
     }
@@ -187,7 +193,7 @@ public sealed class DynamoScimGroupStore(
 
         await groups.DeleteAsync(groupPk, GroupSk, ct).ConfigureAwait(false);
         if (tombstones is not null) await tombstones.WriteAsync("ScimGroups", groupPk, GroupSk, ct).ConfigureAwait(false);
-        await DeleteMarkAsync(existing, ct).ConfigureAwait(false);
+        await DeleteMarkItemsAsync(groupPk, await MarkKeysAsync(groupPk, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
     }
 
     private async IAsyncEnumerable<ScimGroup> ScanGroupsAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
@@ -253,13 +259,29 @@ public sealed class DynamoScimGroupStore(
     }
 
     /// <summary>Removes the items an item's mark was in. One left behind is named by nothing.</summary>
-    private async Task DeleteMarkAsync(Dictionary<string, AttributeValue> item, CancellationToken ct)
+    private Task DeleteMarkAsync(Dictionary<string, AttributeValue> item, CancellationToken ct)
+        => item.ContainsKey(MarkAttribute)
+            ? DeleteMarkItemsAsync(
+                item.GetStr("pk"),
+                Enumerable.Range(0, (int)item.GetN(MarkPartsAttribute)).Select(i => MarkSk(item.GetStr(MarkAttribute), i)),
+                ct)
+            : Task.CompletedTask;
+
+    /// <summary>The sort keys of every mark item in a group's partition, named or not.</summary>
+    private async Task<List<string>> MarkKeysAsync(string pk, CancellationToken ct)
     {
-        if (!item.ContainsKey(MarkAttribute)) return;
-        var pk = item.GetStr("pk");
-        for (var i = 0; i < item.GetN(MarkPartsAttribute); i++)
+        var values = new Dictionary<string, AttributeValue> { [":mark"] = new() { S = "mark|" } };
+        var keys = new List<string>();
+        await foreach (var item in groups.QueryAsync(
+                           pk, "begins_with(sk, :mark)", values: values, consistentRead: true, ct: ct).ConfigureAwait(false))
+            keys.Add(item.GetStr("sk"));
+        return keys;
+    }
+
+    private async Task DeleteMarkItemsAsync(string pk, IEnumerable<string> keys, CancellationToken ct)
+    {
+        foreach (var sk in keys)
         {
-            var sk = MarkSk(item.GetStr(MarkAttribute), i);
             await groups.DeleteAsync(pk, sk, ct).ConfigureAwait(false);
             if (tombstones is not null) await tombstones.WriteAsync("ScimGroups", pk, sk, ct).ConfigureAwait(false);
         }

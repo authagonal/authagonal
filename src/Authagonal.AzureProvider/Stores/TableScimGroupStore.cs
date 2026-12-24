@@ -116,6 +116,7 @@ public sealed class TableScimGroupStore(
         }
         catch (RequestFailedException ex) when (TableErrors.IsTooLarge(ex))
         {
+            await DeleteMarkAsync(entity, ct);
             throw TooLarge(ex);
         }
 
@@ -160,6 +161,8 @@ public sealed class TableScimGroupStore(
     private async Task<bool> PutOverAsync(ScimGroup group, ScimGroupEntity existing, CancellationToken ct)
     {
         var entity = ToEntity(group);
+        // Every mark row there is before this write adds its own: the one being replaced, and any left behind.
+        var earlier = await MarkRowKeysAsync(entity.PartitionKey, ct);
         await PutMarkAsync(entity.MoveMarkOut(), ct);
         try
         {
@@ -168,6 +171,7 @@ public sealed class TableScimGroupStore(
         }
         catch (RequestFailedException ex) when (TableErrors.IsTooLarge(ex))
         {
+            await DeleteMarkAsync(entity, ct);
             throw TooLarge(ex);
         }
         catch (RequestFailedException ex) when (ex.Status is 404 or 412)
@@ -185,7 +189,9 @@ public sealed class TableScimGroupStore(
             group.ConcurrencyToken = now.ETag.ToString();
         }
 
-        await DeleteMarkAsync(existing, ct);
+        // This write replaced the row it read, so none of those is named now, and a write still under way that
+        // put one of them there was made over an older row and will be refused.
+        await DeleteMarkRowsAsync(entity.PartitionKey, earlier, ct);
         await ReindexAsync(existing, group, ct);
         return true;
     }
@@ -204,15 +210,33 @@ public sealed class TableScimGroupStore(
     }
 
     /// <summary>Removes the rows a row's mark was in. One left behind is named by nothing.</summary>
-    private async Task DeleteMarkAsync(ScimGroupEntity entity, CancellationToken ct)
+    private Task DeleteMarkAsync(ScimGroupEntity entity, CancellationToken ct)
+        => DeleteMarkRowsAsync(
+            entity.PartitionKey,
+            Enumerable.Range(0, entity.MarkRows).Select(i => ScimGroupEntity.MarkRowKey(entity.MarkName!, i)),
+            ct);
+
+    /// <summary>The row keys of every mark row in a group's partition, named or not.</summary>
+    private async Task<List<string>> MarkRowKeysAsync(string partitionKey, CancellationToken ct)
     {
-        for (var i = 0; i < entity.MarkRows; i++)
+        var keys = new List<string>();
+        // '}' follows '|', so this is every row key that begins "mark|".
+        await foreach (var row in scimGroupsTable.QueryAsync<TableEntity>(
+                           e => e.PartitionKey == partitionKey
+                                && e.RowKey.CompareTo("mark|") >= 0 && e.RowKey.CompareTo("mark}") < 0,
+                           select: ["PartitionKey", "RowKey"], cancellationToken: ct))
+            keys.Add(row.RowKey);
+        return keys;
+    }
+
+    private async Task DeleteMarkRowsAsync(string partitionKey, IEnumerable<string> rowKeys, CancellationToken ct)
+    {
+        foreach (var rowKey in rowKeys)
         {
-            var rowKey = ScimGroupEntity.MarkRowKey(entity.MarkName!, i);
             if (tombstoneWriter is not null)
-                await tombstoneWriter.WriteAsync("ScimGroups", entity.PartitionKey, rowKey, ct);
+                await tombstoneWriter.WriteAsync("ScimGroups", partitionKey, rowKey, ct);
             // The SDK answers a row already gone with a 404 response rather than an exception.
-            await scimGroupsTable.DeleteEntityAsync(entity.PartitionKey, rowKey, cancellationToken: ct);
+            await scimGroupsTable.DeleteEntityAsync(partitionKey, rowKey, cancellationToken: ct);
         }
     }
 
@@ -324,7 +348,7 @@ public sealed class TableScimGroupStore(
 
             // Delete the group
             await scimGroupsTable.DeleteEntityAsync(groupPk, ScimGroupEntity.GroupRowKey, cancellationToken: ct);
-            await DeleteMarkAsync(ScimGroupEntity.FromTableEntity(existing.Value), ct);
+            await DeleteMarkRowsAsync(groupPk, await MarkRowKeysAsync(groupPk, ct), ct);
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
