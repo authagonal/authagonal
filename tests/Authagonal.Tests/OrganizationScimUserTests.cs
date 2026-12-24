@@ -105,7 +105,100 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         Assert.Null(await RowAsync(person.Id));
     }
 
+    // ----- a domain whose claim has lapsed -----
+
+    [Fact]
+    public async Task ALapsedDomain_AddsNobodyByUserName_AndSomebodyAlreadyLinkedIsStillAnsweredAsTaken()
+    {
+        var directory = await DirectoryAsync();
+        await SeedAccountAsync("ada@acme.test", Acme, link: new() { UserName = "ada@acme.test" });
+        await SeedAccountAsync("unlinked@acme.test", Acme);
+        var stranger = await SeedAccountAsync("lin@acme.test");
+        await LapseAsync();
+
+        foreach (var userName in new[] { "new@acme.test", "unlinked@acme.test" })
+            await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName }), HttpStatusCode.BadRequest, "invalidValue");
+        await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName = "lin@acme.test" }), HttpStatusCode.Conflict, "uniqueness");
+        await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" }), HttpStatusCode.Conflict, "uniqueness");
+
+        Assert.Null(await _factory.UserStore.FindByEmailAsync("new@acme.test"));
+        Assert.Null(await RowAsync(stranger.Id));
+    }
+
+    [Fact]
+    public async Task AnAddressInALapsedDomain_TakesNobodyInFromElsewhere()
+    {
+        var directory = await DirectoryAsync();
+        await AddLapsedDomainAsync();
+        var stranger = await SeedAccountAsync("lin@acme-old.test");
+
+        await RefusedAsync(
+            directory.PostAsJsonAsync(Users, new { userName = "lin@acme.test", emails = new[] { new { value = "lin@acme-old.test", type = "work" } } }),
+            HttpStatusCode.Conflict, "uniqueness");
+
+        Assert.Null(await RowAsync(stranger.Id));
+    }
+
+    [Fact]
+    public async Task ANewAccountsAddressInALapsedDomain_IsNotVouchedFor()
+    {
+        var directory = await DirectoryAsync();
+        await AddLapsedDomainAsync();
+
+        await OkAsync(
+            directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", emails = new[] { new { value = "ada@acme-old.test", type = "work" } } }),
+            HttpStatusCode.Created);
+
+        Assert.False((await _factory.UserStore.FindByEmailAsync("ada@acme-old.test"))!.EmailConfirmed);
+    }
+
+    [Fact]
+    public async Task AnAddressMovedIntoALapsedDomain_IsNotVouchedFor()
+    {
+        var directory = await DirectoryAsync();
+        await AddLapsedDomainAsync();
+        var person = await SeedAccountAsync("ada@acme.test", Acme);
+
+        await OkAsync(PatchAsync(directory, person.Id, Replace("userName", "ada@acme-old.test")));
+
+        var account = await AccountAsync(person.Id);
+        Assert.Equal("ada@acme-old.test", account.Email);
+        Assert.False(account.EmailConfirmed);
+    }
+
+    [Fact]
+    public async Task ANullAmongAnotherOrganisationsStoredDomains_StopsNobodyBeingAdded()
+    {
+        var directory = await DirectoryAsync();
+        var labs = (await _factory.OrganizationStore.GetAsync(Labs))!;
+        labs.Domains.Add(null!);
+        await _factory.OrganizationStore.UpsertAsync(labs);
+
+        await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" }), HttpStatusCode.Created);
+    }
+
     // ----- helpers -----
+
+    /// <summary>Acme's verified domain, as it stands once its record has been gone past the grace period.</summary>
+    private async Task LapseAsync()
+    {
+        var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+        organization.Domains.Single(d => d.VerifiedAt is not null).LapsedAt = DateTimeOffset.UtcNow;
+        await _factory.OrganizationStore.UpsertAsync(organization);
+    }
+
+    /// <summary>Gives Acme a second domain it verified once and whose claim has since lapsed.</summary>
+    private async Task AddLapsedDomainAsync()
+    {
+        var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+        organization.Domains.Add(new OrganizationDomain
+        {
+            Domain = "acme-old.test",
+            VerifiedAt = DateTimeOffset.UtcNow.AddDays(-30),
+            LapsedAt = DateTimeOffset.UtcNow,
+        });
+        await _factory.OrganizationStore.UpsertAsync(organization);
+    }
 
     private void CloseAccounts() => _factory.Configuration["Scim:DeactivateAccounts"] = "true";
 

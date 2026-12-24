@@ -32,8 +32,11 @@ public sealed partial class OrganizationOperations(
     IScimGroupStore? groupStore = null,
     IScimTokenStore? tokenStore = null,
     IClientStore? clientStore = null,
-    OrganizationGroupRoles? groupRoles = null)
+    OrganizationGroupRoles? groupRoles = null,
+    TimeProvider? timeProvider = null)
 {
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+
     /// <summary>
     /// Discards this tenant's snapshot of the organisations' sign-in rules on this process
     /// (<see cref="SignInRuleSnapshots"/>), so a change to an organisation, its domains or its existence holds at
@@ -530,12 +533,14 @@ public sealed partial class OrganizationOperations(
                 $"{normalized} is already claimed by the organization '{holder.Slug}'. Remove it there first.");
 
         // verified: the caller says the domain is proven, so the claim is stamped now with no DNS check
-        // (the admin route's `"verified": true`). An existing claim already carrying a stamp is left as it is.
+        // (the admin route's `"verified": true`), and keeps no token, so the re-check looks for no record of it.
+        // An existing claim already carrying a stamp is left as it is.
         if (existing is not null)
         {
             if (existing.VerifiedAt is null)
             {
                 existing.VerifiedAt = DateTimeOffset.UtcNow;
+                existing.VerificationToken = "";
                 org.UpdatedAt = DateTimeOffset.UtcNow;
                 try
                 {
@@ -559,9 +564,7 @@ public sealed partial class OrganizationOperations(
         var claim = new OrganizationDomain
         {
             Domain = normalized,
-            // 256 bits, base64url: URL- and DNS-TXT-safe, and unguessable, so seeing one organisation's
-            // record tells nobody another's.
-            VerificationToken = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)),
+            VerificationToken = verified ? "" : NewVerificationToken(),
             CreatedAt = DateTimeOffset.UtcNow,
             VerifiedAt = verified ? DateTimeOffset.UtcNow : null,
         };
@@ -588,7 +591,9 @@ public sealed partial class OrganizationOperations(
 
     /// <summary>
     /// Checks the domain's TXT record and, on a match, stamps <see cref="OrganizationDomain.VerifiedAt"/>.
-    /// Idempotent once verified. A failed check is a conflict <c>verification_failed</c>, never a success
+    /// Idempotent once verified, unless the domain has lapsed: then the record is checked again, and a match
+    /// lifts the lapse. A claim to be checked that holds no token is given one first. A failed check is a
+    /// conflict <c>verification_failed</c>, never a success
     /// carrying <c>verified: false</c>: a caller polling for success must not be able to mistake a miss
     /// for one.
     /// </summary>
@@ -604,7 +609,7 @@ public sealed partial class OrganizationOperations(
         if (claim is null)
             return OperationResult<OrganizationDomainDto>.NotFound("domain_not_found");
 
-        if (claim.VerifiedAt is not null)
+        if (claim.VerifiedAt is not null && claim.LapsedAt is null)
             return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
 
         // AddDomainAsync refuses a domain another organisation holds, but that check is read-then-write;
@@ -612,6 +617,23 @@ public sealed partial class OrganizationOperations(
         if (await FindOtherHolderAsync(org.Id, normalized, ct) is { } holder)
             return OperationResult<OrganizationDomainDto>.Conflict("domain_taken",
                 $"{normalized} is also claimed by the organization '{holder.Slug}'. Remove one of the claims first.");
+
+        // A claim with no token has no record to look for, and a value naming none proves nothing. It gets
+        // one here, so the answer below spells out a record that can be published.
+        if (string.IsNullOrWhiteSpace(claim.VerificationToken))
+        {
+            claim.VerificationToken = NewVerificationToken();
+            org.UpdatedAt = _clock.GetUtcNow();
+            try
+            {
+                await orgStore.UpsertAsync(org, ct);
+            }
+            catch (StoreItemTooLargeException)
+            {
+                return TooLarge<OrganizationDomainDto>();
+            }
+            DropSignInRuleSnapshot();
+        }
 
         var check = await CheckTxtRecordAsync(normalized, claim.VerificationToken, ct);
         if (!check.Verified)
@@ -625,8 +647,11 @@ public sealed partial class OrganizationOperations(
             return OperationResult<OrganizationDomainDto>.NotFound(
                 org is null ? "organization_not_found" : "domain_not_found");
 
-        claim.VerifiedAt ??= DateTimeOffset.UtcNow;
-        org.UpdatedAt = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
+        var action = claim.LapsedAt is null ? "organization.domain_verified" : "organization.domain_recovered";
+        claim.VerifiedAt ??= now;
+        MarkConfirmed(claim, now);
+        org.UpdatedAt = now;
         try
         {
             await orgStore.UpsertAsync(org, ct);
@@ -639,7 +664,7 @@ public sealed partial class OrganizationOperations(
         if (await WithdrawIfTakenAsync(org.Id, normalized, remove: false) is { } rival)
             return DomainTaken(normalized, rival);
 
-        await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), CancellationToken.None);
+        await audit.LogAsync(new AuditEntry(actor, action, "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), CancellationToken.None);
 
         return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
     }
@@ -699,7 +724,11 @@ public sealed partial class OrganizationOperations(
                 if (remove)
                     org.Domains.RemoveAll(d => d.Domain == domain);
                 else if (org.Domains.FirstOrDefault(d => d.Domain == domain) is { } claim)
+                {
                     claim.VerifiedAt = null;
+                    // Back to a claim that can be proven by DNS, which needs a token to publish.
+                    if (claim.VerificationToken.Length == 0) claim.VerificationToken = NewVerificationToken();
+                }
                 org.UpdatedAt = DateTimeOffset.UtcNow;
                 await orgStore.UpsertAsync(org, CancellationToken.None);
                 DropSignInRuleSnapshot();
@@ -714,6 +743,10 @@ public sealed partial class OrganizationOperations(
             return null;
         }
     }
+
+    // 256 bits, base64url: URL- and DNS-TXT-safe, and unguessable, so seeing one organisation's record tells
+    // nobody another's.
+    private static string NewVerificationToken() => Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
 
     private static OperationResult<OrganizationDomainDto> DomainTaken(string domain, Organization holder) =>
         OperationResult<OrganizationDomainDto>.Conflict("domain_taken",
@@ -753,9 +786,7 @@ public sealed partial class OrganizationOperations(
             return (false, $"DNS lookup failed for {name}. Add a TXT record at {name} with the value {expected}.");
         }
 
-        // Exact, ordinal: the token is case-sensitive base64url, and a prefix or substring match would let
-        // a record carrying some other value plus this one's prefix pass.
-        if (found.Any(v => string.Equals(v.Trim(), expected, StringComparison.Ordinal)))
+        if (CarriesToken(found, token))
         {
             logger.LogInformation("Organisation domain {Domain} verified via {Record}", domain, name);
             return (true, $"Verified: {name} has the expected TXT value.");
@@ -767,6 +798,17 @@ public sealed partial class OrganizationOperations(
         return (false,
             $"Add a TXT record at {name} with the value {expected}. {seen} "
             + "DNS changes can take a few minutes to become visible.");
+    }
+
+    /// <summary>
+    /// Whether one of the TXT values is exactly <see cref="OrganizationDomainRecord.Value"/>. Exact, ordinal: the
+    /// token is case-sensitive base64url, and a prefix or substring match would let a record carrying some
+    /// other value plus this one's prefix pass.
+    /// </summary>
+    private static bool CarriesToken(IReadOnlyList<string> values, string token)
+    {
+        var expected = OrganizationDomainRecord.Value(token);
+        return values.Any(v => string.Equals(v.Trim(), expected, StringComparison.Ordinal));
     }
 
     /// <summary>

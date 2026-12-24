@@ -716,7 +716,7 @@ Content-Type: application/json
 { "domain": "acme.com" }
 ```
 
-Reclama el dominio, sin verificar. El dominio se pasa antes a minúsculas y se recortan los espacios, y debe ser un nombre simple como `acme.com`. Devuelve `201` con una cabecera `Location` y `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; publique un registro TXT en `recordName` con el valor `recordValue` (consulte [Verificación de dominios](organizations#domain-verification)).
+Reclama el dominio, sin verificar. El dominio se pasa antes a minúsculas y se recortan los espacios, y debe ser un nombre simple como `acme.com`. Devuelve `201` con una cabecera `Location` y `{ "domain", "verified", "verifiedAt", "createdAt", "lastConfirmedAt", "firstMissedAt", "lastMissedAt", "missedChecks", "lapsedAt", "recordName", "recordValue" }`; publique un registro TXT en `recordName` con el valor `recordValue` (consulte [Verificación de dominios](organizations#domain-verification)).
 
 Para registrar el dominio como verificado de inmediato y sin prueba de DNS (un host que tiene su propia prueba o que importa dominios verificados desde otro sistema), añada `"verified": true`:
 
@@ -727,7 +727,7 @@ Content-Type: application/json
 { "domain": "acme.com", "verified": true }
 ```
 
-`VerifiedAt` se establece al momento, tanto en una reclamación nueva como en una sin verificar que ya existía, que de otro modo daría `409 domain_exists`; un dominio ya verificado se devuelve sin cambios. La respuesta tiene la misma forma `201`, con `verified: true`. El dominio de otra organización sigue dando `409 domain_taken`, y sin la marca una reclamación sigue sin verificar. La fila de auditoría es `organization.domain_added` (reclamación nueva) o `organization.domain_verified` (reclamación existente); su detalle termina en `proof=none`.
+`VerifiedAt` se establece al momento, tanto en una reclamación nueva como en una sin verificar que ya existía, que de otro modo daría `409 domain_exists`; un dominio ya verificado se devuelve sin cambios. La respuesta tiene la misma forma `201`, con `verified: true`. El dominio de otra organización sigue dando `409 domain_taken`, y sin la marca una reclamación sigue sin verificar. La fila de auditoría es `organization.domain_added` (reclamación nueva) o `organization.domain_verified` (reclamación existente); su detalle termina en `proof=none`. Una reclamación registrada así no conserva token de verificación, por lo que su `recordValue` es una cadena vacía: no hay ningún registro que publicar.
 
 | Estado | `error` | Cuándo |
 |---|---|---|
@@ -742,7 +742,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Consulta el registro TXT. Devuelve `200` con el dominio (`verified: true`), también cuando ya estaba verificado. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken` y `409 verification_failed` cuando el registro falta o es incorrecto; su `error_description` da el nombre y el valor que hay que publicar y lo que se encontró.
+Consulta el registro TXT. Devuelve `200` con el dominio (`verified: true`), también cuando ya estaba verificado; un dominio caducado se consulta de nuevo y se anula la caducidad. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken` y `409 verification_failed` cuando el registro falta o es incorrecto; su `error_description` da el nombre y el valor que hay que publicar y lo que se encontró.
 
 ### Quitar un dominio {#remove-domain}
 

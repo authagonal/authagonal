@@ -5,6 +5,7 @@ using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
@@ -73,6 +74,133 @@ public class DynamoOrganizationStoreTests(DynamoFixture dynamo)
 
     // ----- IOrganizationStore ------------------------------------------------------
 
+    // ── TryUpdateAsync ───────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_WritesAndLogsTheUpsert()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateWritesAndLogs(await NewOrgStoreAsync("tryOk", tombstones: changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_Declined_WritesNothing()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateWritesNothingWhenDeclined(await NewOrgStoreAsync("tryNo", tombstones: changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_UnknownId_IsFalse()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateOfAnUnknownIdIsFalse(await NewOrgStoreAsync("tryUnknown", tombstones: changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_RefusesAChangedSlugOrId()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateRefusesAChangedSlugOrId(await NewOrgStoreAsync("tryRefuse", tombstones: changes), changes);
+    }
+
+    [Theory]
+    [InlineData(CompetingWrite.Disable)]
+    [InlineData(CompetingWrite.RemoveDomain)]
+    [InlineData(CompetingWrite.Delete)]
+    public async Task OrganizationStore_TryUpdate_LosesToACompetingWrite(CompetingWrite competing)
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateLosesTo(competing, await NewOrgStoreAsync($"tryRace{competing}", tombstones: changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_RefusesChangedExternalTenants() =>
+        await OrganizationStoreContract.TryUpdateRefusesChangedExternalTenants(await NewOrgStoreAsync("tryTenants"));
+
+    // ── ListPageAsync over a row that cannot be read ─────────────────────────────
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task OrganizationStore_ListPage_LeavesOutAnUnreadableRow_AtAnyPosition(int position)
+    {
+        var log = new RecordingErrorLogger<DynamoOrganizationStore>();
+        var organizations = await T($"rowAt{position}Orgs");
+        var store = new DynamoOrganizationStore(organizations, await T($"rowAt{position}OrgSlugs"), EnvPartitioner.Live, logger: log);
+        Func<string, string, Task> write = (id, document) => organizations.PutAsync(new Dictionary<string, AttributeValue>
+        {
+            ["pk"] = new AttributeValue { S = EnvPartitioner.Live.PK("org") },
+            ["sk"] = new AttributeValue { S = id },
+            ["data"] = new AttributeValue { S = document },
+        });
+        await OrganizationStoreContract.ListPageLeavesOutAnUnreadableRow(store, log, position, id => write(id, "{not json"));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("""{"domains":[{"domain":null}]}""")]
+    public async Task OrganizationStore_ListPage_LeavesOutEveryKindOfUnreadableRow(string document)
+    {
+        var log = new RecordingErrorLogger<DynamoOrganizationStore>();
+        var organizations = await T($"rowKind{document.Length}Orgs");
+        var store = new DynamoOrganizationStore(organizations, await T($"rowKind{document.Length}OrgSlugs"), EnvPartitioner.Live, logger: log);
+        Func<string, string, Task> write = (id, document) => organizations.PutAsync(new Dictionary<string, AttributeValue>
+        {
+            ["pk"] = new AttributeValue { S = EnvPartitioner.Live.PK("org") },
+            ["sk"] = new AttributeValue { S = id },
+            ["data"] = new AttributeValue { S = document },
+        });
+        await OrganizationStoreContract.ListPageLeavesOutAnUnreadableRow(store, log, 2, id => write(id, document));
+    }
+
+    [Fact]
+    public async Task OrganizationStore_ListPage_OfOnlyUnreadableRows_StillHasANextPage()
+    {
+        var log = new RecordingErrorLogger<DynamoOrganizationStore>();
+        var organizations = await T($"rowOnlyOrgs");
+        var store = new DynamoOrganizationStore(organizations, await T($"rowOnlyOrgSlugs"), EnvPartitioner.Live, logger: log);
+        Func<string, string, Task> write = (id, document) => organizations.PutAsync(new Dictionary<string, AttributeValue>
+        {
+            ["pk"] = new AttributeValue { S = EnvPartitioner.Live.PK("org") },
+            ["sk"] = new AttributeValue { S = id },
+            ["data"] = new AttributeValue { S = document },
+        });
+        await OrganizationStoreContract.ListPageOfOnlyUnreadableRowsHasANextPage(store, id => write(id, "{not json"));
+    }
+
+    // ── ListPageAsync and the cursor's key ───────────────────────────────────────
+
+    [Theory]
+    [InlineData("a", 1025, "")] // 1025 bytes
+    [InlineData("é", 512, "a")] // 1025 bytes in 513 characters
+    public async Task OrganizationStore_ListPage_RefusesACursorKeyOver1024Bytes(string unit, int count, string tail) =>
+        await OrganizationStoreContract.ListPageRefusesACursorKey(
+            await NewOrgStoreAsync($"keyLong{count}"), string.Concat(Enumerable.Repeat(unit, count)) + tail);
+
+    [Theory]
+    [InlineData("a", 1024)] // 1024 bytes
+    [InlineData("é", 512)] // 1024 bytes in 512 characters
+    public async Task OrganizationStore_ListPage_AcceptsACursorKeyOfExactly1024Bytes(string unit, int count)
+    {
+        var store = await NewOrgStoreAsync($"keyMax{count}");
+        await store.UpsertAsync(new Organization { Id = "a", Slug = "before", DisplayName = "Before" });
+        await store.UpsertAsync(new Organization { Id = "ê", Slug = "after", DisplayName = "After" });
+
+        var page = await store.ListPageAsync(KeysetCursor.Encode(string.Concat(Enumerable.Repeat(unit, count))), 10);
+
+        Assert.Equal(["ê"], page.Items.Select(o => o.Id));
+        Assert.Null(page.NextCursor);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_ListPage_FollowsItsOwnCursorPastAnIdWithNul() =>
+        await OrganizationStoreContract.ListPageFollowsItsOwnCursor(
+            await NewOrgStoreAsync("keyNul"), "o\0a", "o\0b", "o_z");
+
     [Fact]
     public async Task OrganizationStore_RoundTrips_Domains()
     {
@@ -99,6 +227,57 @@ public class DynamoOrganizationStoreTests(DynamoFixture dynamo)
         Assert.Equal(verified, read.Domains[0].VerifiedAt);
         Assert.Equal("pending.example", read.Domains[1].Domain);
         Assert.Null(read.Domains[1].VerifiedAt);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_RoundTrips_ADomainsRecheckFields()
+    {
+        var store = await NewOrgStoreAsync("recheck");
+        var at = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        await store.UpsertAsync(new Organization
+        {
+            Id = "org-recheck",
+            Slug = "recheck",
+            DisplayName = "Recheck",
+            Domains =
+            [
+                new OrganizationDomain
+                {
+                    Domain = "acme.com", VerificationToken = "tok", CreatedAt = at, VerifiedAt = at.AddHours(1),
+                    LastConfirmedAt = at.AddHours(2), FirstMissedAt = at.AddHours(3), LastMissedAt = at.AddHours(4),
+                    MissedChecks = 5, LapsedAt = at.AddHours(6),
+                },
+            ],
+        });
+
+        var read = (await store.GetAsync("org-recheck"))!.Domains.Single();
+        Assert.Equal(at.AddHours(2), read.LastConfirmedAt);
+        Assert.Equal(at.AddHours(3), read.FirstMissedAt);
+        Assert.Equal(at.AddHours(4), read.LastMissedAt);
+        Assert.Equal(5, read.MissedChecks);
+        Assert.Equal(at.AddHours(6), read.LapsedAt);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_PagesInIdOrder_WithinItsOwnPartition()
+    {
+        var store = await NewOrgStoreAsync("page");
+        var sandbox = await NewOrgStoreAsync("page", new EnvPartitioner("sandbox"));
+        foreach (var i in Enumerable.Range(0, 7).Reverse())
+            await store.UpsertAsync(new Organization { Id = $"org_{i:D2}", Slug = $"s{i:D2}", DisplayName = $"O{i}" });
+        await sandbox.UpsertAsync(new Organization { Id = "org_sbx", Slug = "sbx", DisplayName = "S" });
+
+        Authagonal.Core.Stores.IOrganizationStore paged = store;
+        var first = await paged.ListPageAsync(null, 3);
+        var second = await paged.ListPageAsync(first.NextCursor, 3);
+        var third = await paged.ListPageAsync(second.NextCursor, 3);
+
+        Assert.Equal(["org_00", "org_01", "org_02"], first.Items.Select(o => o.Id));
+        Assert.Equal(["org_03", "org_04", "org_05"], second.Items.Select(o => o.Id));
+        Assert.Equal(["org_06"], third.Items.Select(o => o.Id));
+        Assert.Null(third.NextCursor);
+        Assert.Null((await paged.ListPageAsync(null, 7)).NextCursor);
+        await Assert.ThrowsAsync<ArgumentException>(() => paged.ListPageAsync("Zm9v", 3));
     }
 
     [Fact]

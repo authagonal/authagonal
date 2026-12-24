@@ -75,13 +75,13 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 ### 検証済みドメインと自動メンバーシップ {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` は組織が申請したメールドメインを保持します。各要素は `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }` です。`Domain` は小文字で、空白と末尾のドットなしで保存されます。管理 API は申請されたドメインを保存し、`VerificationToken` を含む DNS TXT レコードで管理権限を証明し、`VerifiedAt` を設定します([ドメインの検証](#domain-verification))。独自の検証を持つホストは、`"verified": true` でドメインを検証済みとして登録でき、DNS の確認なしに `VerifiedAt` が設定されます。
+`Organization.Domains` は組織が申請したメールドメインを保持します。各要素は `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }` と、[再確認](#re-checking-a-verified-domain)が保持する値(`LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`) です。`Domain` は小文字で、空白と末尾のドットなしで保存されます。管理 API は申請されたドメインを保存し、`VerificationToken` を含む DNS TXT レコードで管理権限を証明し、`VerifiedAt` を設定します([ドメインの検証](#domain-verification))。レコードは[再確認](#re-checking-a-verified-domain)されるため、公開したままにする必要があります。独自の検証を持つホストは、`"verified": true` でドメインを検証済みとして登録できます。この場合は DNS の確認なしに `VerifiedAt` が設定され、`VerificationToken` は保持されないため、レコードは照会されません。自分で `VerifiedAt` を設定するホストは、同じ理由で `VerificationToken` を空にしておきます。
 
 `Organization.AllowAutoMembership` (既定では無効) を使うと、ユーザーは招待なしで参加できます。組織が**明示的に**選択され (引き継がれたリフレッシュグラント、`organization` パラメーター、組織スコープの接続、またはまさにその組織だけに制限されたクライアント)、ユーザーが有効なメンバーシップを持っていない場合、次の条件が**すべて**満たされればユーザーはメンバーになります。
 
 - 組織が有効で、`AllowAutoMembership` がオンになっている
 - `AuthUser.EmailConfirmed` が true である
-- メールアドレスの最後の `@` より後の部分を小文字にしたものが、`VerifiedAt` が設定されたドメインと**完全に**一致する。検証済みの `acme.com` は `user@eu.acme.com` を受け入れません。
+- メールアドレスの最後の `@` より後の部分を小文字にしたものが、`VerifiedAt` が設定され、`LapsedAt` が設定されていないドメインと**完全に**一致する。検証済みの `acme.com` は `user@eu.acme.com` を受け入れません。
 
 行が存在しなければロールなしの `active` として作成され、`invited` の行は昇格され、`suspended` の行には決して手を触れません。これは認可時とすべてのリフレッシュ時に適用されます。そのため、フラグがオンの間は、条件を満たすメンバーの行を削除しても締め出すことはできません (次のトークンで再び参加します)。代わりに停止してください。`AuthUser.OrganizationId` から引き継いだだけの組織に自動参加することはありません。自動参加はそれぞれ Information レベルでログに記録されます。
 
@@ -120,11 +120,35 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 `POST /api/v1/organizations/{id}/domains` に `{ "domain": "acme.com" }` を送ると、未検証のままドメインを申請し、公開すべきレコードを添えて `201` を返します。`recordName`(`_authagonal-org.acme.com`)と `recordValue`(`authagonal-org-verify=<token>`)です。トークンは 256 ビットの乱数で、申請ごとに 1 つです。その名前に、その値とまったく同じ内容の TXT レコードを公開してから、`POST /api/v1/organizations/{id}/domains/acme.com/verify` を呼び出します。
 
-一致すると `VerifiedAt` が設定され、`organization.domain_verified` が書き込まれます。失敗は `409 verification_failed` で、`verified: false` を伴う `200` になることはなく、その説明には公開すべきレコードの名前と値、および見つかったものが記されます。検証済みのドメインを検証すると、変更なしで返されます。ドメインは、検証済みかどうかにかかわらず、最大で 1 つの組織にしか属せません(`domain_taken`)。ドメインを削除すると、今後の自動参加は止まりますが、誰も除外されません。
+一致すると `VerifiedAt` が設定され、`organization.domain_verified` が書き込まれます。失敗は `409 verification_failed` で、`verified: false` を伴う `200` になることはなく、その説明には公開すべきレコードの名前と値、および見つかったものが記されます。検証済みのドメインを検証すると、変更なしで返されます。ただし失効している場合はレコードを改めて照会し、一致すれば失効を解除して `organization.domain_recovered` を書き込みます。ドメインは、検証済みかどうかにかかわらず、最大で 1 つの組織にしか属せません(`domain_taken`)。ドメインを削除すると、今後の自動参加は止まりますが、誰も除外されません。
 
-DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由します。`ResolveTxtAsync(name, ct)` は、ある名前に公開された TXT の値を返し、何もなければ空のリストを返し、クエリが失敗したときは例外を投げます(`verification_failed` として報告され、例外のテキストは返されません)。既定は DnsClient で実際の DNS を読み取り、1 つのレコードの文字列を 1 つの値に連結します。`TryAdd` で登録されるため、`AddAuthagonal()` より前に登録したリゾルバー(社内のもの、DNS over HTTPS など)が優先されます。
+DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由します。`ResolveTxtAsync(name, ct)` は、ある名前に公開された TXT の値を返し、その名前のサーバーが何もないと答えた場合は空のリストを返し、クエリが失敗したときは例外を投げます(`verification_failed` として報告され、例外のテキストは返されません)。既定は DnsClient で実際の DNS を読み取り、1 つのレコードの文字列を 1 つの値に連結します。`TryAdd` で登録されるため、`AddAuthagonal()` より前に登録したリゾルバー(社内のもの、DNS over HTTPS など)が優先されます。独自のリゾルバーはキャッシュを持ってはいけません。呼び出しのたびに DNS に問い合わせないと、削除されたレコードが見つかり続けます。
 
-**DNS の証明なしで検証済みにする。** ドメインについて自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホストは、TXT レコードを省略できます。`{ "domain": "acme.com", "verified": true }` を付けた `POST /api/v1/organizations/{id}/domains` は、新しい申請でも既存の未検証の申請でも、ただちに検証済みとして登録し、`VerifiedAt` を設定します。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。
+### 検証済みドメインの再確認 {#re-checking-a-verified-domain}
+
+ドメインは持ち主が変わることがあるため、一度の証明は永久には有効ではありません。サーバーはおよそ 1 日に 1 回、すべての検証済みドメインのレコードを改めて照会します。照会の結果は次の 3 つのいずれかです。
+
+- **見つかった**: 申請のトークンを持つレコードがあります。`LastConfirmedAt` が設定され、それまでの不検出は消去されます。
+- **見つからない**: DNS が、その名前は存在しない、TXT レコードがない、またはどのレコードにもトークンがない、と答えました。失敗した照会が不検出として数えられる場合もあります(後述)。最初の不検出で `FirstMissedAt` が設定され、`MissedChecks` が回数を数えます。レコードが猶予期間(既定は 7 日)を通してずっと欠けていて、かつ 3 回以上の確認で見つからなかった時点で、ドメインは**失効**します(`LapsedAt`)。
+- **失敗**: タイムアウト、`SERVFAIL`、`REFUSED`、リゾルバーがない、リファラル、その他その名前について何も示さない応答です。この場合、サーバーは申請者の誰も管理していない対照名 `Organizations:DomainRecheck:ControlName` (既定は `example.com`) を照会します。対照名に応答があれば、サーバーの DNS は動作していて、このドメインの名前だけが失敗しています。この確認は不検出として数えられ、猶予期間と監査の行は同じです。対照の照会も失敗した場合は何も変わらず、そのドメインは期限が来たままになるため、後の実行で改めて確認されます。これに期限はありません。対照名に応答が得られない間は、失敗した照会が数えられることはなく、どれだけ長く続いてもそれによってドメインが失効することはありません。実行のたびに、該当するドメインごとに警告がログに記録されます。したがって、DNS クエリを送れないサーバーがドメインを失効させることはなく、ドメインの持ち主が照会を失敗させて古い証明を生かし続けることもできません。最後の点が成り立つのは、リゾルバーが期限切れのレコードをいつかは返さなくなる場合に限られます。期限切れのレコードを無制限に返すように設定されたリゾルバーは、照会が失敗するようになっても古いレコードで応答し続けるため、そのレコードは見つかったものと扱われます。
+
+失効したドメインは、自動では誰も受け入れなくなります。それ以外は何も変わりません。組織は引き続きドメインを保持するので他の組織は申請できず、`VerifiedAt` は残り、既存のメンバー、そのセッションとメンバーシップには影響しません。レコードを再び公開すると次の確認で失効が解除されます。`POST /api/v1/organizations/{id}/domains/{domain}/verify` を呼べばすぐに解除されます。組織の SCIM トークンでも同じです。`userName` がそのドメインにあるユーザーの追加は拒否され、そのドメインのアドレスを理由に外部のアカウントを取り込むことも、そのアドレスを確認済みにすることもありません。そのドメインの[サインインルール](#sign-in-rules)は引き続き適用されます。
+
+レコードが公開されている間、トークンは誰でも見られます。これはどの DNS 証明にもある限界です。後からドメインを持った人がトークンを控えていれば、再び公開できます。するとレコードは見つかったものと扱われ、失効も解除されます。ドメインを組織から削除すると、その申請は完全に終わります。改めて申請すると新しいトークンが作られるためです。また、再帰リゾルバーはレコードの TTL が切れるまでキャッシュから応答し続けることがあるため、削除したレコードがその間は見つかる場合があります。期限切れのレコードを返すように設定されたリゾルバーも、TTL を過ぎて応答し続けます。その期間に上限がなければ、古いレコードがいつまでも見つかることがあります。サーバーが使うリゾルバーには上限が必要です。
+
+最初の不検出と失効は、それぞれ警告としてログに記録され、監査されます(`organization.domain_missed`、`organization.domain_lapsed`)。レコードが再び見つかると `organization.domain_recovered` が書き込まれます。管理 API はドメインの `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`, `missedChecks`, `lapsedAt` を返します。失効したドメインでも `verified` は `true` のままです。完了できなかった確認はそれぞれ、ドメインの組織と最後に確認された日時とともに警告としてログに記録されます。
+
+再確認の対象は、`VerifiedAt` と `VerificationToken` の両方を持つ申請だけです。トークンのある申請にホストが自分で `VerifiedAt` を設定した場合も、他と同じように再確認されます。トークンを空にするか、再確認を無効にしてください。SQL、DynamoDB、Azure Table の各ストアでは、読み取れない組織の行はスキップされてログに記録され、修復されるまでそのドメインは再確認されません。
+
+**アップグレード後。** 再確認は既定で有効です。以前のバージョンで検証された申請は `VerifiedAt` の時点で最後に確認されたものとみなされるため、最初の起動後まもなく照会されます。その TXT レコードがすでに削除されていると、約 1 週間後にそのドメインは新しいメンバーを自動で受け入れなくなります。元に戻すにはレコードを再び公開してください(ドメインの `recordName` と `recordValue` は管理 API で確認できます)。再確認を無効にするには `Organizations:DomainRecheck:Enabled` を `false` にします。すでに失効したドメインは、改めて検証するまで失効したままです。その他の設定は[構成](configuration#verified-domain-re-check)を参照してください。
+
+**実行する主体。** `AddAuthagonal` は、再確認をホステッドサービスとしてクラスターのリーダーで実行します。マルチテナントのホストのように `AddAuthagonalCore` で構築したホストにはこのサービスがありません。1 つのノードで、各テナントのスコープ内で `OrganizationOperations.RevalidateDomainsAsync(options, cursor, ct)` を呼び出し、そのテナントの `NextCursor` を次の呼び出しに渡してください。
+
+サーバーのリゾルバーが、単に扱っていないだけの名前を存在しないと答える場合(スプリットホライズン DNS やフィルタリング DNS)は、不検出として数えられます。独自の `ITxtResolver` を登録するか、再確認を無効にしてください。対照名は、申請されたドメインがある DNS にサーバーが到達できないときには、必ず照会が失敗するものでなければなりません。`Organizations:DomainRecheck:ControlName` を変更するのは、サーバーのリゾルバーが申請されたドメインには応答し、`example.com` には応答しない場合だけにしてください。内部のリゾルバーだけが扱う名前は、すべての公開ドメインの照会が失敗していても応答があるため、それらのドメインが失効してしまいます。
+
+ローリングアップグレード中に古いノードが組織を保存すると、新しいフィールドは失われます。その場合、猶予期間は最初からになり、失効していたドメインは再び失効するまでメンバーを受け入れます。古いノードは失効を考慮しません。
+
+**DNS の証明なしで検証済みにする。** ドメインについて自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホストは、TXT レコードを省略できます。`{ "domain": "acme.com", "verified": true }` を付けた `POST /api/v1/organizations/{id}/domains` は、新しい申請でも既存の未検証の申請でも、ただちに検証済みとして登録し、`VerifiedAt` を設定します。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。この申請は検証トークンを保持しないため、公開するレコードはなく、再確認の対象にもなりません。すでに検証済みの申請はトークンを保持したまま引き続き再確認され、`"verified": true` では失効は解除されません。トークンのない申請では `recordValue` は空文字列です。そのような申請が未検証または失効している場合、`verify` はまずトークンを割り当て、公開すべきレコードを示して `409 verification_failed` を返します。
 
 ## バックフィル {#backfill}
 
@@ -218,7 +242,7 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 
 ## 監査アクション {#audit-actions}
 
-すべての書き込みは `IAuditLogger` を通り、エンティティ種別は `organization`(最後の 2 つは `user`)、操作者は呼び出した管理者の subject です。
+すべての書き込みは `IAuditLogger` を通り、エンティティ種別は `organization`(最後の 2 つは `user`)、操作者は呼び出した管理者の subject です([再確認](#re-checking-a-verified-domain)は `system:domain-recheck` として書き込みます)。
 
 | アクション | 書き込まれるとき | 詳細 |
 |---|---|---|
@@ -232,6 +256,9 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 | `organization.member.joined` | メール確認時に `invited` メンバーシップが `active` になったとき(操作者はそのユーザー) | `user=<userId>` |
 | `organization.domain_added` | ドメインが申請されたとき | `domain=<domain>` |
 | `organization.domain_verified` | ドメインが証明されたとき | `domain=<domain>` |
+| `organization.domain_missed` | 検証済みドメインのレコードが初めて見つからなかったとき | `domain=<domain>` |
+| `organization.domain_lapsed` | ドメインが失効し、自動でメンバーを受け入れなくなったとき | `domain=<domain>` |
+| `organization.domain_recovered` | 再確認で見つからなかったレコードが再び見つかったとき、または検証で失効が解除されたとき | `domain=<domain>` |
 | `organization.domain_removed` | ドメインが解放されたとき | `domain=<domain>` |
 | `organization.sign_in_rules_set` | サインインルールが設定されたとき | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
 | `organization.sign_in_rules_cleared` | サインインルールが削除されたとき | スラッグ |
@@ -253,7 +280,7 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 
 ## 組織イベント {#organization-events}
 
-自分の側のデータ(シート、課金、誰が何をできるかのキャッシュなど)を組織と同期させておく必要があるホストは、あらゆる変更をライブラリから通知してもらえます。組織、そのメンバーシップ、そのドメインへの変更は、何が引き起こしたかにかかわらず(管理 API、招待とその有効化、自動メンバーシップ、組織スコープのサインイン、SCIM、削除されたアカウントの消去、ホストによる `OrganizationOperations` やストアの呼び出し)、ホスト自身のストアに記録され、そのうえでホストが登録するシンク(sink)に渡されます。
+自分の側のデータ(シート、課金、誰が何をできるかのキャッシュなど)を組織と同期させておく必要があるホストは、あらゆる変更をライブラリから通知してもらえます。組織、そのメンバーシップ、そのドメインへの変更は、何が引き起こしたかにかかわらず(管理 API、招待とその有効化、自動メンバーシップ、組織スコープのサインイン、SCIM、削除されたアカウントの消去、ホストによる `OrganizationOperations` やストアの呼び出し)、ホスト自身のストアに記録され、そのうえでホストが登録するシンク(sink)に渡されます。ドメインが最後に見つかった、または見つからなかった日時を記録するだけの再確認では、イベントは発生しません。失効とその解除は `organization.updated` になります。
 
 **イベントは、ホストが有効にするまでオフです。** 下の呼び出しがなければ、何も記録されず、デコレートされず、配信されず、テーブルも作成されず、組織はこれまでどおりに動作します。
 

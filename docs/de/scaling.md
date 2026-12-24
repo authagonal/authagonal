@@ -66,7 +66,7 @@ Setzen Sie **`Auth:DurableRateLimiting=true`**, um die Zähler in den Speicher z
 
 Mehrere Instanzen stimmen sich über eine **Leader-Wahl** und einen **knotenübergreifenden Event-Bus** ab, beide hinter austauschbaren Backends:
 
-- **Leader-Wahl**: eine Lease-basierte Wahl (`Cluster:LeaseTtlSeconds`, Standard 30 s, erneuert etwa nach der Hälfte dieses Intervalls). Genau ein Knoten hält die Lease; fällt der Leader aus, geht die Führung automatisch über. An den Leader gebundene Aufgaben laufen nur auf dem Leader: die *Deaktivierung* von Signaturschlüsseln bei Ablauf (wenn `Auth:KeyRotationEnabled` aktiv ist), der Abgleichslauf für Grants (nur Azure-Backend), das Nachverschlüsseln ruhender Daten (wenn `Auth:AtRestBackfillEnabled` aktiv ist; ein Nicht-Leader wartet kurz auf die Führung und überspringt die Aufgabe dann) und die Bereinigung der Ratenbegrenzungs-Zähler (Azure-Backend mit `Auth:DurableRateLimiting`). Mit `Cluster:Enabled=false` ist der einzelne Knoten dauerhaft Leader, sodass auch eine eigenständige Bereitstellung all diese Aufgaben ausführt.
+- **Leader-Wahl**: eine Lease-basierte Wahl (`Cluster:LeaseTtlSeconds`, Standard 30 s, erneuert etwa nach der Hälfte dieses Intervalls). Genau ein Knoten hält die Lease; fällt der Leader aus, geht die Führung automatisch über. An den Leader gebundene Aufgaben laufen nur auf dem Leader: die *Deaktivierung* von Signaturschlüsseln bei Ablauf (wenn `Auth:KeyRotationEnabled` aktiv ist), der Abgleichslauf für Grants (nur Azure-Backend), das Nachverschlüsseln ruhender Daten (wenn `Auth:AtRestBackfillEnabled` aktiv ist; ein Nicht-Leader wartet kurz auf die Führung und überspringt die Aufgabe dann), die Bereinigung der Ratenbegrenzungs-Zähler (Azure-Backend mit `Auth:DurableRateLimiting`) und die [erneute Prüfung verifizierter Domains](organizations#re-checking-a-verified-domain) (wenn `Organizations:DomainRecheck:Enabled` aktiv ist, der Standard). Mit `Cluster:Enabled=false` ist der einzelne Knoten dauerhaft Leader, sodass auch eine eigenständige Bereitstellung all diese Aufgaben ausführt.
 - **Event-Bus**: knotenübergreifende Benachrichtigungen (z. B. Cache-Invalidierung in mandantenfähigen Hosts), abgefragt alle `Cluster:PollIntervalSeconds` (Standard 3 s).
 
 Jede Instanz erzeugt beim Start eine zufällige Knoten-ID aus 12 Hexadezimalzeichen, um sich zu identifizieren; sie wird nicht persistiert.
@@ -100,7 +100,7 @@ Alle Cluster-Einstellungen finden Sie auf der Seite [Konfiguration](configuratio
 
 ### Mandantenfähige Bereitstellungen {#multi-tenant-deployments}
 
-Im mandantenfähigen Modus (`AddAuthagonalCore()`) werden `TokenCleanupService`, `GrantReconciliationService`, `SigningKeyRotationService` und die Seed-Dienste (Clients, Provider, Scopes und Rollen aus der Konfiguration) nicht registriert: Sie gehören zur Single-Tenant-Komposition `AddAuthagonal()`, und der Host übernimmt diese Aufgaben pro Mandant.
+Im mandantenfähigen Modus (`AddAuthagonalCore()`) werden `TokenCleanupService`, `GrantReconciliationService`, `SigningKeyRotationService`, `OrganizationDomainRecheckService` und die Seed-Dienste (Clients, Provider, Scopes und Rollen aus der Konfiguration) nicht registriert: Sie gehören zur Single-Tenant-Komposition `AddAuthagonal()`, und der Host übernimmt diese Aufgaben pro Mandant. Für die [erneute Prüfung verifizierter Domains](organizations#re-checking-a-verified-domain) ruft der Host `OrganizationOperations.RevalidateDomainsAsync` selbst pro Mandant auf.
 
 ## Hot Partition des Namensindex {#name-index-hot-partition}
 

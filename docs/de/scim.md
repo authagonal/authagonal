@@ -422,7 +422,7 @@ Ein Mandant eines Issuers gehört zu einer einzigen Organisation. Eine Änderung
 
 `POST /scim/v2/Users` antwortet mit `201`, wenn es ein Konto anlegt, ein bestehendes hinzufügt oder ein Mitglied verknüpft, das das Verzeichnis noch nicht benannt hat.
 
-- `userName` ist erforderlich. Seine Domain muss eine [verifizierte Domain](organizations#verified-domains-and-automatic-membership) dieser Organisation sein oder eine Subdomain, die keine andere Organisation verifiziert hat. Andernfalls: `400 invalidValue`.
+- `userName` ist erforderlich. Seine Domain muss eine [verifizierte Domain](organizations#verified-domains-and-automatic-membership) dieser Organisation sein oder eine Subdomain, die keine andere Organisation verifiziert hat. Andernfalls: `400 invalidValue`. Eine Domain, deren Anspruch [verfallen](organizations#re-checking-a-verified-domain) ist, lässt niemanden zu; auch dann gilt `400 invalidValue`, und eine Adresse in ihr wird weder bestätigt noch ist sie ein Grund, ein Konto von anderswo aufzunehmen.
 - Die E-Mail-Adresse des Kontos ist die primäre E-Mail-Adresse, andernfalls die geschäftliche, andernfalls `userName`.
 - Ein bestehendes Konto mit dieser E-Mail-Adresse tritt bei. Es ergibt `409 uniqueness`, wenn das Konto kein Mitglied ist, seine E-Mail-Adresse nicht in der Domain dieser Organisation liegt und es nicht für diese Organisation angelegt wurde.
 - Ein bereits verknüpftes Mitglied ergibt `409`. Ebenso ein `userName` oder eine `externalId`, die ein anderes Mitglied dieser Organisation hat. Eine Ausnahme ist ein `PUT` oder `PATCH`, das die Person abschaltet, siehe weiter unten.

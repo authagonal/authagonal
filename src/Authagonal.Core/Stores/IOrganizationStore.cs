@@ -41,7 +41,8 @@ public interface IOrganizationStore
     /// <remarks>
     /// The default implementation sorts and slices <see cref="ListAsync"/>, so it is correct for every
     /// store but still reads every row. Providers with an ordered key range override it with a
-    /// server-side query that reads one page.
+    /// server-side query that reads one page. A provider leaves out, and logs, a row it cannot read, so a page
+    /// can hold fewer than <paramref name="limit"/> organisations, or none, and still name a next one.
     /// </remarks>
     async Task<OrganizationPage> ListPageAsync(string? cursor, int limit, CancellationToken ct = default)
     {
@@ -87,6 +88,36 @@ public interface IOrganizationStore
     /// lets the service's own exception through answers as it always has.
     /// </exception>
     Task UpsertAsync(Organization organization, CancellationToken ct = default);
+
+    /// <summary>
+    /// Read an organisation, let <paramref name="change"/> edit it, and write it back. True when it was
+    /// written. False, with nothing written, when there is no such organisation or when
+    /// <paramref name="change"/> returned false. A store with a conditional write also answers false and writes
+    /// nothing when something else wrote or deleted the row in between, so a deleted organisation is not put
+    /// back; the default implementation does not (see the remarks).
+    /// </summary>
+    /// <param name="organizationId">The <see cref="Organization.Id"/> to update.</param>
+    /// <param name="change">Edits the organisation as it is stored now, and returns whether to write it. It
+    /// is called at most once and must not change the id or the slug. Nor may it change which external tenants
+    /// <see cref="Organization.Scim"/> names: the library's SQL, DynamoDB and Azure Table stores refuse that with
+    /// an <see cref="InvalidOperationException"/>, and <see cref="UpsertAsync"/> is what claims and releases
+    /// them.</param>
+    /// <param name="ct">Cancels the read or the write.</param>
+    /// <remarks>
+    /// The default implementation is a read followed by <see cref="UpsertAsync"/>, which a concurrent write
+    /// can slip between: that write is overwritten, and an organisation deleted there is written again. A
+    /// store with a conditional write should override it; the library's SQL, DynamoDB and Azure Table stores
+    /// do.
+    /// </remarks>
+    async Task<bool> TryUpdateAsync(
+        string organizationId, Func<Organization, bool> change, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var organization = await GetAsync(organizationId, ct).ConfigureAwait(false);
+        if (organization is null || !change(organization)) return false;
+        await UpsertAsync(organization, ct).ConfigureAwait(false);
+        return true;
+    }
 
     /// <summary>
     /// Delete an organisation and its slug lookup. Memberships are NOT cascaded here — the caller

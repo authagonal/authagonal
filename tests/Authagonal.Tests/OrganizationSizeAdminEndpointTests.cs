@@ -80,6 +80,31 @@ public sealed class OrganizationSizeAdminEndpointTests(AzuriteFixture azurite)
         await AssertTooLargeAsync(await client.DeleteAsync($"{domains}/acme.example"));
     }
 
+    [Fact]
+    public async Task A_token_that_no_longer_fits_when_verify_adds_it_is_a_400()
+    {
+        var store = new RefusingStore();
+        await using var factory = new AuthagonalTestFactory
+        {
+            OverrideStores = services => services.AddSingleton<IOrganizationStore>(store),
+        };
+        var client = factory.CreateClient();
+        await factory.SeedTestDataAsync();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await factory.GetAdminTokenAsync(client));
+        await store.UpsertAsync(new Organization
+        {
+            Id = "o-acme",
+            Slug = "acme",
+            DisplayName = "Acme",
+            Domains = [new OrganizationDomain { Domain = "acme.example", VerificationToken = "" }],
+        });
+
+        store.Refuse = true;
+
+        await AssertTooLargeAsync(await client.PostAsync("/api/v1/organizations/o-acme/domains/acme.example/verify", null));
+    }
+
     /// <summary>Refuses writes for size once told to. Reads hand out copies, as a durable store does, so a
     /// refused write leaves nothing behind.</summary>
     private sealed class RefusingStore : IOrganizationStore

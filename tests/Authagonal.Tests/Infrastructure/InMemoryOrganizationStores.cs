@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
 
@@ -49,6 +50,32 @@ public sealed class WritableOrganizationStore : IOrganizationStore
 
         _byId[organization.Id] = organization;
         return Task.CompletedTask;
+    }
+
+    /// <summary>Edits a copy, and stores it only if the row still reads as it did before the edit.</summary>
+    public Task<bool> TryUpdateAsync(
+        string organizationId, Func<Organization, bool> change, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        if (!_byId.TryGetValue(organizationId, out var stored)) return Task.FromResult(false);
+
+        // Compared as JSON, not by reference: GetAsync hands out the stored object, so a competing write
+        // may have edited it in place.
+        var read = JsonSerializer.Serialize(stored);
+        var copy = JsonSerializer.Deserialize<Organization>(read)!;
+        var (id, slug) = (copy.Id, copy.Slug);
+        if (!change(copy)) return Task.FromResult(false);
+
+        if (!string.Equals(id, copy.Id, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Organization '{id}' id is immutable; cannot change it to '{copy.Id}'.");
+        if (!string.Equals(slug, copy.Slug, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Organization '{id}' slug is immutable; cannot change '{slug}' to '{copy.Slug}'.");
+
+        return Task.FromResult(
+            _byId.TryGetValue(organizationId, out var current)
+            && string.Equals(JsonSerializer.Serialize(current), read, StringComparison.Ordinal)
+            && _byId.TryUpdate(organizationId, copy, current));
     }
 
     public Task DeleteAsync(string organizationId, CancellationToken ct = default)

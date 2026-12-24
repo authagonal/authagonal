@@ -270,18 +270,28 @@ public sealed class TestTokenExchangeSubjectTransformer : Authagonal.Protocol.IT
 public sealed class FakeTxtResolver : Authagonal.Core.Services.ITxtResolver
 {
     private readonly Dictionary<string, List<string>> _records = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Exception> _failures = new(StringComparer.OrdinalIgnoreCase);
 
     public List<string> Queried { get; } = [];
 
     /// <summary>When set, every lookup throws it, as a resolver does on a network failure.</summary>
     public Exception? Failure { get; set; }
 
-    public void Publish(string name, params string[] values) => _records[name] = [.. values];
+    /// <summary>Sets the records at <paramref name="name"/>, which is answered from then on.</summary>
+    public void Publish(string name, params string[] values)
+    {
+        _records[name] = [.. values];
+        _failures.Remove(name);
+    }
+
+    /// <summary>Lookups of <paramref name="name"/> alone throw <paramref name="failure"/>.</summary>
+    public void Fail(string name, Exception failure) => _failures[name] = failure;
 
     public Task<IReadOnlyList<string>> ResolveTxtAsync(string name, CancellationToken ct = default)
     {
         Queried.Add(name);
         if (Failure is not null) throw Failure;
+        if (_failures.TryGetValue(name, out var failure)) throw failure;
         return Task.FromResult<IReadOnlyList<string>>(
             _records.TryGetValue(name, out var values) ? [.. values] : []);
     }

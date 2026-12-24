@@ -422,7 +422,7 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 
 当 `POST /scim/v2/Users` 创建了账户、添加了已有账户，或关联了目录此前从未指称过的成员时，返回 `201`。
 
-- `userName` 是必需的。它的域名必须是本组织的[已验证域名](organizations#verified-domains-and-automatic-membership)，或没有其他组织验证过的子域名。否则返回 `400 invalidValue`。
+- `userName` 是必需的。它的域名必须是本组织的[已验证域名](organizations#verified-domains-and-automatic-membership)，或没有其他组织验证过的子域名。否则返回 `400 invalidValue`。申领已[失效](organizations#re-checking-a-verified-domain)的域名不接纳任何人，因此同样返回 `400 invalidValue`；该域名下的地址既不会被确认，也不能作为把别处账户纳入的理由。
 - 账户的邮箱依次取主邮箱、工作邮箱，最后取 `userName`。
 - 使用该邮箱的已有账户会加入。如果该账户不是成员、其邮箱不在本组织的域名内，且它不是为本组织创建的，则返回 `409 uniqueness`。
 - 已经关联过的成员返回 `409`。本组织另一个成员已使用的 `userName` 或 `externalId` 也是如此。但停用该用户的 `PUT` 或 `PATCH` 例外(见下文)。

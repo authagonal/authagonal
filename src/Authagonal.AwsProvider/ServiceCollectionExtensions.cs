@@ -163,8 +163,9 @@ public static class ServiceCollectionExtensions
         // Its table is NOT in the provisioning list above either: the first set written creates it, so a host
         // with no sets needs no new table and no permission to make one.
         services.TryAddSingleton<IBrandingSetStore>(new DynamoBrandingSetStore(new DynamoTable(db, BrandingSetsTable), live, tombstones));
-        services.TryAddSingleton<IOrganizationStore>(new DynamoOrganizationStore(
-            new DynamoTable(db, OrganizationsTable), new DynamoTable(db, OrganizationSlugsTable), live, tombstones));
+        services.TryAddSingleton<IOrganizationStore>(sp => new DynamoOrganizationStore(
+            new DynamoTable(db, OrganizationsTable), new DynamoTable(db, OrganizationSlugsTable), live, tombstones,
+            sp.GetService<ILogger<DynamoOrganizationStore>>()));
         services.TryAddSingleton<IOrganizationMembershipStore>(new DynamoOrganizationMembershipStore(
             new DynamoTable(db, OrganizationMembersTable), new DynamoTable(db, UserMembershipsTable), live, tombstones));
         // Registered unconditionally, as the rate-limit counters are, but its table is NOT in the provisioning

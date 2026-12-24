@@ -115,6 +115,22 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 | `BackgroundServices:GrantReconciliationDelayMinutes` | `10` | 首次授权对账之前的初始延迟 |
 | `BackgroundServices:GrantReconciliationIntervalMinutes` | `30` | 授权对账间隔 |
 
+### 已验证域名的复查 {#verified-domain-re-check}
+
+每个已验证组织域名的记录大约每天在集群领导者上重新查询一次（[已验证域名的复查](organizations#re-checking-a-verified-domain)）。
+
+| 设置 | 默认值 | 说明 |
+|---|---|---|
+| `Organizations:DomainRecheck:Enabled` | `true` | `false` 停止复查。已经失效的域名保持失效，直到重新验证 |
+| `Organizations:DomainRecheck:IntervalHours` | `24` | 每个域名的查询间隔，上下浮动十分之一。范围 1 到 8760 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | 记录在至少三次检查中缺失多长时间后域名失效。范围 0 到 365 |
+| `Organizations:DomainRecheck:DelayMinutes` | `10` | 首次运行前的初始延迟。范围 0 到 43200 |
+| `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | 服务查找到期域名的间隔。范围 1 到 43200 |
+| `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | 一次运行达到该查询数后不再读取下一页组织；下一次运行从那里继续。至少为 1 |
+| `Organizations:DomainRecheck:ControlName` | `example.com` | 任何申领者都无法控制的名称，当某个域名记录的查询失败时查询它。如果得到答复，该失败计为缺失；如果它也失败，则不做任何改变。新名称必须满足：只要服务器无法访问已申领域名所在的 DNS，对它的查询就会失败，否则一次故障会使所有域名失效。不是 DNS 名称的值（国际化域名须写成 `xn--` 形式）会使服务器无法启动 |
+
+超出范围的值会使服务器在启动时停止。
+
 ### 过期清扫（Azure Table） {#expiry-sweeps-azure-table}
 
 Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 `MfaChallenges`、`RevokedTokens` 和 `UpstreamRefreshTokens` 每个表各运行一个 `TableExpirySweepService`（每 15 分钟一次，仅在集群领导者上），删除已过期的行。它只负责保留期管理：这些行在读取时本就会被各自的过期检查拒绝。没有声明过期时间的行（在 `UpstreamRefreshTokens` 上可能出现）有意永远不会被清扫。DynamoDB 和 SQL 会以原生方式回收这三个表。无需任何配置。如果某个 DynamoDB 表已经在 `ttl` 以外的属性上启用了 TTL，则保持原样，服务器会在启动时记录一条警告，指明该表和两个属性。

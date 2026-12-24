@@ -75,13 +75,13 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 ### 已验证域名与自动成员资格 {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` 保存组织已申领的邮箱域名,每一项是 `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`。`Domain` 以小写存储,不含空格和末尾的点。管理 API 存储被申领的域名,通过携带 `VerificationToken` 的 DNS TXT 记录证明控制权,并设置 `VerifiedAt`([域名验证](#domain-verification));拥有自己验证流程的主机可以用 `"verified": true` 将域名记为已验证,这会在不做 DNS 检查的情况下设置 `VerifiedAt`。
+`Organization.Domains` 保存组织已申领的邮箱域名,每一项是 `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`，另有[复查](#re-checking-a-verified-domain)维护的值（`LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`）。`Domain` 以小写存储,不含空格和末尾的点。管理 API 存储被申领的域名,通过携带 `VerificationToken` 的 DNS TXT 记录证明控制权,并设置 `VerifiedAt`([域名验证](#domain-verification));该记录需要一直保持发布，因为它会被[复查](#re-checking-a-verified-domain)。拥有自己验证流程的主机可以用 `"verified": true` 将域名记为已验证，这会在不做 DNS 检查的情况下设置 `VerifiedAt`，并且不保留 `VerificationToken`，因此不会去查找记录；自行设置 `VerifiedAt` 的主机出于同样的原因让 `VerificationToken` 保持为空。
 
 `Organization.AllowAutoMembership`（默认关闭）允许用户无需邀请即可加入。当组织被**显式**选中（携带而来的刷新授权、`organization` 参数、组织范围的连接，或恰好被限制到该组织的客户端），且用户没有活跃的成员资格时，如果以下条件**全部**成立，用户就会成为成员：
 
 - 组织已启用，且 `AllowAutoMembership` 已开启，
 - `AuthUser.EmailConfirmed` 为 true，
-- 邮箱中最后一个 `@` 之后的部分，转换为小写后，与某个设置了 `VerifiedAt` 的域名**完全**相等。已验证的 `acme.com` 不会接纳 `user@eu.acme.com`。
+- 邮箱中最后一个 `@` 之后的部分，转换为小写后，与某个设置了 `VerifiedAt` 且未设置 `LapsedAt` 的域名**完全**相等。已验证的 `acme.com` 不会接纳 `user@eu.acme.com`。
 
 缺失的行会被创建为不带角色的 `active`；`invited` 行会被提升；`suspended` 行永远不会被触及。这一规则在授权时以及每次刷新时都会应用，因此在该标志开启期间，删除一个符合条件的成员的行并不能把他们拒之门外（他们会在下一次获取令牌时重新加入）；请改为暂停他们。仅从 `AuthUser.OrganizationId` 继承而来的组织永远不会自动加入。每次自动加入都会以 Information 级别记录日志。
 
@@ -120,11 +120,35 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 `POST /api/v1/organizations/{id}/domains`,请求体为 `{ "domain": "acme.com" }`,会申领该域名(未验证),并返回 `201` 以及需要发布的记录:`recordName`(`_authagonal-org.acme.com`)和 `recordValue`(`authagonal-org-verify=<token>`)。令牌是 256 位随机数,每次申领一个。请在该名称下发布一条值完全相同的 TXT 记录,然后调用 `POST /api/v1/organizations/{id}/domains/acme.com/verify`。
 
-匹配时会设置 `VerifiedAt` 并写入 `organization.domain_verified`。失败是 `409 verification_failed`,绝不会是带 `verified: false` 的 `200`,其描述会写明需要发布的记录名称和值,以及实际找到的内容。验证已验证的域名会原样返回。一个域名最多只属于一个组织,无论是否已验证(`domain_taken`)。移除域名会停止今后的自动加入,不会移除任何人。
+匹配时会设置 `VerifiedAt` 并写入 `organization.domain_verified`。失败是 `409 verification_failed`,绝不会是带 `verified: false` 的 `200`,其描述会写明需要发布的记录名称和值,以及实际找到的内容。验证已验证的域名会原样返回，已失效的域名除外：此时会重新查询记录，匹配则解除失效并写入 `organization.domain_recovered`。一个域名最多只属于一个组织,无论是否已验证(`domain_taken`)。移除域名会停止今后的自动加入,不会移除任何人。
 
-DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsync(name, ct)` 返回在某个名称下发布的 TXT 值,没有时返回空列表,查询失败时抛出异常(报告为 `verification_failed`;异常文本绝不会返回)。默认实现通过 DnsClient 读取真实 DNS,并把一条记录的各个字符串拼接成一个值。它以 `TryAdd` 注册,因此你在 `AddAuthagonal()` 之前注册的解析器(内部解析器、DNS over HTTPS)优先生效。
+DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsync(name, ct)` 返回在某个名称下发布的 TXT 值,当该名称的服务器答复没有记录时返回空列表,查询失败时抛出异常(报告为 `verification_failed`;异常文本绝不会返回)。默认实现通过 DnsClient 读取真实 DNS,并把一条记录的各个字符串拼接成一个值。它以 `TryAdd` 注册,因此你在 `AddAuthagonal()` 之前注册的解析器(内部解析器、DNS over HTTPS)优先生效。你自己的解析器不得缓存:每次调用都必须查询 DNS,否则已删除的记录会一直被找到。
 
-**无需 DNS 证明即视为已验证。** 已经自行掌握某个域名证明的主机,或从其他系统带入已验证域名的主机,可以跳过 TXT 记录:带有 `{ "domain": "acme.com", "verified": true }` 的 `POST /api/v1/organizations/{id}/domains` 会立即将申领记为已验证,无论是新的申领还是已有的未验证申领,并设置 `VerifiedAt`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领),其详情以 `proof=none` 结尾。
+### 已验证域名的复查 {#re-checking-a-verified-domain}
+
+域名可能易主，因此一次证明并非永久有效。服务器大约每天重新查询一次每个已验证域名的记录。一次查询有三种结果：
+
+- **找到**：记录存在且带有该申领的令牌。设置 `LastConfirmedAt`，并清除此前的缺失记录。
+- **缺失**：DNS 答复该名称不存在、没有 TXT 记录，或没有任何一条记录包含该令牌。失败的查询也可能计为缺失（见下文）。第一次缺失时设置 `FirstMissedAt`，`MissedChecks` 记录次数。当记录在整个宽限期（默认 7 天）内一直缺失，并且至少有三次检查未找到它时，域名**失效**（`LapsedAt`）。
+- **查询失败**：超时、`SERVFAIL`、`REFUSED`、没有解析器、转介（referral），或任何对该名称没有给出结论的情况。这时服务器会查询一个对照名称 `Organizations:DomainRecheck:ControlName`（默认 `example.com`），任何申领者都无法控制它。如果对照名称得到答复，说明服务器的 DNS 正常，只有该域名的名称查询失败：本次检查计为缺失，宽限期和审计记录与缺失相同。如果对照查询也失败，则不做任何改变，该域名仍处于到期状态，之后的运行会再次检查它。这没有时间限制：只要对照名称得不到答复，失败的查询就永远不会被计数，任何域名都不会因此失效，无论持续多久；每次运行都会为每个这样的域名记录一条警告。因此，无法发出 DNS 查询的服务器永远不会让域名失效，域名的持有者也无法通过破坏查询来让旧的证明继续有效。最后这一点只在解析器迟早会停止提供过期记录时成立：如果解析器配置为无限期提供过期记录，查询被破坏后它仍会用旧记录作答，该记录即视为已找到。
+
+失效的域名不再自动接纳任何人。其他一切不变：组织仍持有该域名，因此其他组织无法申领；`VerifiedAt` 保留；现有成员及其会话和成员资格不受影响。重新发布记录后，下一次检查会解除失效；调用 `POST /api/v1/organizations/{id}/domains/{domain}/verify` 可立即解除。组织的 SCIM 令牌同样如此：它拒绝添加 `userName` 属于该域名的用户，不会凭该域名下的地址把别处的账户纳入，也不会确认这样的地址。该域名上的[登录规则](#sign-in-rules)仍然适用。
+
+记录发布期间，令牌是公开的，这是任何 DNS 证明都有的局限。域名的后任持有者如果记下了它，可以再次发布：记录随即被找到，失效也会随之解除。从组织中删除该域名会彻底终结这一申领，因为重新申领会生成新的令牌。递归解析器也可能在记录的 TTL 到期之前一直用缓存作答，因此已删除的记录在这段时间内仍可能被找到。配置为提供过期记录的解析器在 TTL 之后也会继续作答；如果对此不设上限，旧记录可能永远都能被找到：服务器所用的解析器必须设置上限。
+
+第一次缺失和失效都会以警告级别记录日志并写入审计（`organization.domain_missed`、`organization.domain_lapsed`），重新找到记录时写入 `organization.domain_recovered`。管理 API 返回该域名的 `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`, `missedChecks`, `lapsedAt`。失效域名的 `verified` 仍为 `true`。每次未能完成的检查都会以警告级别记录日志，并附上该域名的组织和上次确认时间。
+
+只有同时具有 `VerifiedAt` 和 `VerificationToken` 的申领才会被复查。如果主机在带有令牌的申领上自行设置了 `VerifiedAt`，它会像其他申领一样被复查：请清除令牌，或关闭复查。在 SQL、DynamoDB 和 Azure Table 存储中，无法读取的组织行会被跳过并记录日志，在修复之前不会复查其域名。
+
+**升级之后。** 复查默认开启。由早期版本验证的申领视为最后一次确认于其 `VerifiedAt`，因此首次启动后不久就会被查询。如果它的 TXT 记录此后已被删除，大约一周后该域名将不再自动接纳新成员。要恢复，请重新发布记录（管理 API 会给出该域名的 `recordName` 和 `recordValue`）。要关闭复查，请将 `Organizations:DomainRecheck:Enabled` 设为 `false`；已经失效的域名会保持失效，直到重新验证。其他设置见[配置](configuration#verified-domain-re-check)。
+
+**由谁运行。** `AddAuthagonal` 以托管服务的形式在集群领导者上运行复查。基于 `AddAuthagonalCore` 构建的主机（例如多租户主机）没有这项服务：请在一个节点上、在每个租户的作用域内调用 `OrganizationOperations.RevalidateDomainsAsync(options, cursor, ct)`，并在下一次调用时传回该租户的 `NextCursor`。
+
+如果服务器的解析器对它只是不提供解析的名称答复“不存在”（分割视图 DNS 或过滤 DNS），这会计为缺失：请注册你自己的 `ITxtResolver`，或关闭复查。对照名称必须满足：只要服务器无法访问已申领域名所在的 DNS，对它的查询就会失败。只有当服务器的解析器能够答复已申领的域名、却不能答复 `example.com` 时，才应更改 `Organizations:DomainRecheck:ControlName`。仅由内部解析器提供解析的名称，在所有公共域名查询都失败时仍会得到答复，这些域名就会失效。
+
+滚动升级期间，旧节点保存组织时会丢弃新字段。此时宽限期重新开始，已失效的域名会接纳成员，直到再次失效。旧节点不理会失效状态。
+
+**无需 DNS 证明即视为已验证。** 已经自行掌握某个域名证明的主机,或从其他系统带入已验证域名的主机,可以跳过 TXT 记录:带有 `{ "domain": "acme.com", "verified": true }` 的 `POST /api/v1/organizations/{id}/domains` 会立即将申领记为已验证,无论是新的申领还是已有的未验证申领,并设置 `VerifiedAt`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领),其详情以 `proof=none` 结尾。这类申领不保留验证令牌，因此没有需要发布的记录，复查也不会处理它。已经验证过的申领保留其令牌并继续接受复查，`"verified": true` 不会解除失效。没有令牌的申领，其 `recordValue` 为空字符串；对这样一个未验证或已失效的申领调用 `verify`，会先为其分配令牌，并返回 `409 verification_failed` 以及需要发布的记录。
 
 ## 回填 {#backfill}
 
@@ -218,7 +242,7 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 ## 审计操作 {#audit-actions}
 
-每次写入都通过 `IAuditLogger`,实体类型为 `organization`(最后两项为 `user`),操作者为调用的管理员的 subject。
+每次写入都通过 `IAuditLogger`,实体类型为 `organization`(最后两项为 `user`),操作者为调用的管理员的 subject（[复查](#re-checking-a-verified-domain)以 `system:domain-recheck` 写入）。
 
 | 操作 | 写入时机 | 详情 |
 |---|---|---|
@@ -232,6 +256,9 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 | `organization.member.joined` | `invited` 成员关系在邮箱确认时变为 `active`(操作者为该用户) | `user=<userId>` |
 | `organization.domain_added` | 申领域名 | `domain=<domain>` |
 | `organization.domain_verified` | 域名通过证明 | `domain=<domain>` |
+| `organization.domain_missed` | 首次发现已验证域名的记录缺失 | `domain=<domain>` |
+| `organization.domain_lapsed` | 域名失效，不再自动接纳成员 | `domain=<domain>` |
+| `organization.domain_recovered` | 复查重新找到缺失的记录，或验证解除了失效 | `domain=<domain>` |
 | `organization.domain_removed` | 释放域名 | `domain=<domain>` |
 | `organization.sign_in_rules_set` | 设置了登录规则 | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
 | `organization.sign_in_rules_cleared` | 清除了登录规则 | slug |
@@ -253,7 +280,7 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 ## 组织事件 {#organization-events}
 
-需要让自己的数据（席位、计费、谁能做什么的缓存）与组织保持同步的主机，可以让库把每一次变更通知给它。对组织、其成员资格或其域名的每一次变更，无论由什么引起（Admin API、邀请及其激活、自动成员资格、组织范围的登录、SCIM、已删除账户的清除，或主机对 `OrganizationOperations` 或各存储的调用），都会先记录在主机自己的存储中，再交给主机注册的接收器（sink）。
+需要让自己的数据（席位、计费、谁能做什么的缓存）与组织保持同步的主机，可以让库把每一次变更通知给它。对组织、其成员资格或其域名的每一次变更，无论由什么引起（Admin API、邀请及其激活、自动成员资格、组织范围的登录、SCIM、已删除账户的清除，或主机对 `OrganizationOperations` 或各存储的调用），都会先记录在主机自己的存储中，再交给主机注册的接收器（sink）。只记录域名最近一次找到或缺失时间的复查不会触发任何事件；失效及其解除会触发 `organization.updated`。
 
 **事件默认关闭，直到主机启用。** 没有下面的调用，就不会记录、装饰或分发任何东西，不会创建任何表，组织的行为与从前一样。
 

@@ -423,7 +423,7 @@ Um inquilino de um emissor pertence a uma única organização. Uma alteração 
 
 `POST /scim/v2/Users` responde `201` quando cria uma conta, adiciona uma existente ou liga um membro que o diretório ainda não tinha identificado.
 
-- `userName` é obrigatório. O seu domínio tem de ser um [domínio verificado](organizations#verified-domains-and-automatic-membership) desta organização, ou um subdomínio que nenhuma outra organização tenha verificado. Caso contrário: `400 invalidValue`.
+- `userName` é obrigatório. O seu domínio tem de ser um [domínio verificado](organizations#verified-domains-and-automatic-membership) desta organização, ou um subdomínio que nenhuma outra organização tenha verificado. Caso contrário: `400 invalidValue`. Um domínio cuja reivindicação [expirou](organizations#re-checking-a-verified-domain) não admite ninguém, por isso também é `400 invalidValue`, e um endereço nele não é confirmado nem é motivo para trazer uma conta de outro lugar.
 - O email da conta é o email principal, ou então o email de trabalho, ou então `userName`.
 - Uma conta existente com esse email adere. É `409 uniqueness` se a conta não for membro, o seu email não estiver no domínio desta organização e não tiver sido criada para esta organização.
 - Um membro que já esteja ligado é `409`. O mesmo acontece com um `userName` ou `externalId` que outro membro desta organização tenha. A exceção é um `PUT` ou `PATCH` que desativa a pessoa, veja abaixo.

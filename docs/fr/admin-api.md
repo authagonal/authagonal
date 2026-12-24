@@ -716,7 +716,7 @@ Content-Type: application/json
 { "domain": "acme.com" }
 ```
 
-Revendique le domaine, non vérifié. Le domaine est d'abord mis en minuscules et ses espaces sont retirés, et il doit être un nom simple comme `acme.com`. Renvoie `201` avec un en-tête `Location` et `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }` ; publiez un enregistrement TXT à `recordName` avec la valeur `recordValue` (voir [Vérification des domaines](organizations#domain-verification)).
+Revendique le domaine, non vérifié. Le domaine est d'abord mis en minuscules et ses espaces sont retirés, et il doit être un nom simple comme `acme.com`. Renvoie `201` avec un en-tête `Location` et `{ "domain", "verified", "verifiedAt", "createdAt", "lastConfirmedAt", "firstMissedAt", "lastMissedAt", "missedChecks", "lapsedAt", "recordName", "recordValue" }` ; publiez un enregistrement TXT à `recordName` avec la valeur `recordValue` (voir [Vérification des domaines](organizations#domain-verification)).
 
 Pour enregistrer le domaine comme vérifié aussitôt et sans preuve DNS (un hôte qui a sa propre preuve ou qui importe des domaines vérifiés depuis un autre système), ajoutez `"verified": true` :
 
@@ -727,7 +727,7 @@ Content-Type: application/json
 { "domain": "acme.com", "verified": true }
 ```
 
-`VerifiedAt` est renseigné sur-le-champ, pour une revendication nouvelle comme pour une revendication non vérifiée déjà présente, qui donnerait sinon `409 domain_exists` ; un domaine déjà vérifié est renvoyé tel quel. La réponse a la même forme `201`, avec `verified: true`. Le domaine d'une autre organisation reste en `409 domain_taken`, et sans l'indicateur une revendication reste non vérifiée. La ligne d'audit est `organization.domain_added` (nouvelle revendication) ou `organization.domain_verified` (revendication existante) ; son détail se termine par `proof=none`.
+`VerifiedAt` est renseigné sur-le-champ, pour une revendication nouvelle comme pour une revendication non vérifiée déjà présente, qui donnerait sinon `409 domain_exists` ; un domaine déjà vérifié est renvoyé tel quel. La réponse a la même forme `201`, avec `verified: true`. Le domaine d'une autre organisation reste en `409 domain_taken`, et sans l'indicateur une revendication reste non vérifiée. La ligne d'audit est `organization.domain_added` (nouvelle revendication) ou `organization.domain_verified` (revendication existante) ; son détail se termine par `proof=none`. Une revendication enregistrée ainsi ne conserve aucun jeton de vérification : son `recordValue` est donc une chaîne vide, et il n'y a aucun enregistrement à publier.
 
 | Statut | `error` | Quand |
 |---|---|---|
@@ -742,7 +742,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Interroge l'enregistrement TXT. Renvoie `200` avec le domaine (`verified: true`), y compris s'il était déjà vérifié. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken`, et `409 verification_failed` lorsque l'enregistrement est absent ou incorrect ; son `error_description` donne le nom et la valeur à publier ainsi que ce qui a été trouvé.
+Interroge l'enregistrement TXT. Renvoie `200` avec le domaine (`verified: true`), y compris s'il était déjà vérifié ; un domaine caduc est interrogé de nouveau et la caducité levée. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken`, et `409 verification_failed` lorsque l'enregistrement est absent ou incorrect ; son `error_description` donne le nom et la valeur à publier ainsi que ce qui a été trouvé.
 
 ### Retirer un domaine {#remove-domain}
 

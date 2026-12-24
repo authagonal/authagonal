@@ -115,6 +115,22 @@ AWS バックエンドでは、S3 クライアントとバケットを `AddAutha
 | `BackgroundServices:GrantReconciliationDelayMinutes` | `10` | グラントの最初の整合処理までの初期遅延 |
 | `BackgroundServices:GrantReconciliationIntervalMinutes` | `30` | グラントの整合処理の間隔 |
 
+### 検証済みドメインの再確認 {#verified-domain-re-check}
+
+検証済みの組織ドメインのレコードは、クラスターのリーダーでおよそ 1 日に 1 回改めて照会されます([検証済みドメインの再確認](organizations#re-checking-a-verified-domain))。
+
+| 設定 | 既定値 | 説明 |
+|---|---|---|
+| `Organizations:DomainRecheck:Enabled` | `true` | `false` で再確認を停止します。すでに失効したドメインは、改めて検証するまで失効したままです |
+| `Organizations:DomainRecheck:IntervalHours` | `24` | 各ドメインを照会する間隔(前後 1 割の幅があります)。1 から 8760 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | ドメインが失効するまでに、3 回以上の確認にわたってレコードが欠けている必要がある期間。0 から 365 |
+| `Organizations:DomainRecheck:DelayMinutes` | `10` | 最初の実行までの初期遅延。0 から 43200 |
+| `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | サービスが期限の来たドメインを探す間隔。1 から 43200 |
+| `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | 1 回の実行がこの照会数に達すると、次の組織ページには進みません。次の実行がそこから続けます。1 以上 |
+| `Organizations:DomainRecheck:ControlName` | `example.com` | 申請者の誰も管理していない名前です。ドメインのレコードの照会が失敗したときに照会します。応答があれば失敗は不検出として数えられ、こちらも失敗した場合は何も変わりません。変更する場合は、申請されたドメインがある DNS にサーバーが到達できないときに必ず照会が失敗する名前にしてください。そうでないと、障害ですべてのドメインが失効します。DNS 名でない値(国際化ドメイン名は `xn--` 形式で指定します)では、サーバーは起動しません |
+
+範囲外の値を指定すると、サーバーは起動時に停止します。
+
 ### 有効期限切れの掃除 (Azure Table) {#expiry-sweeps-azure-table}
 
 Azure Table Storage には TTL がないため、Azure バックエンドでは、サーバーが `MfaChallenges`、`RevokedTokens`、`UpstreamRefreshTokens` について、テーブルごとに `TableExpirySweepService` を (15 分ごとに、クラスターのリーダーでのみ) 実行し、有効期限を過ぎた行を削除します。これは保持期間の管理のためだけのものです。これらの行はいずれも、読み取り時にそれぞれの有効期限のチェックによって既に拒否されます。有効期限が記載されていない行 (`UpstreamRefreshTokens` ではあり得ます) は、意図的に決して削除されません。DynamoDB と SQL は、同じ 3 つのテーブルをネイティブに回収します。構成は不要です。`ttl` 以外の属性で TTL がすでに有効になっている DynamoDB テーブルはそのままにされ、サーバーは起動時にテーブル名と両方の属性名を含む警告をログに出力します。

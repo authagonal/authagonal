@@ -716,7 +716,7 @@ Content-Type: application/json
 { "domain": "acme.com" }
 ```
 
-申领该域名(未验证)。域名会先转为小写并去除空白,且必须是 `acme.com` 这样的简单名称。返回 `201`,带有 `Location` 头和 `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`;请在 `recordName` 处发布值为 `recordValue` 的 TXT 记录(参见[域名验证](organizations#domain-verification))。
+申领该域名(未验证)。域名会先转为小写并去除空白,且必须是 `acme.com` 这样的简单名称。返回 `201`,带有 `Location` 头和 `{ "domain", "verified", "verifiedAt", "createdAt", "lastConfirmedAt", "firstMissedAt", "lastMissedAt", "missedChecks", "lapsedAt", "recordName", "recordValue" }`;请在 `recordName` 处发布值为 `recordValue` 的 TXT 记录(参见[域名验证](organizations#domain-verification))。
 
 若要不经 DNS 证明、立即将域名记为已验证(适用于自己有证明的主机,或从其他系统带入已验证域名的主机),加上 `"verified": true`:
 
@@ -727,7 +727,7 @@ Content-Type: application/json
 { "domain": "acme.com", "verified": true }
 ```
 
-`VerifiedAt` 会立即设置,无论是新的申领,还是本会得到 `409 domain_exists` 的已有未验证申领;已经验证的域名会原样返回。响应的形式同样是 `201`,带 `verified: true`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领);其详情以 `proof=none` 结尾。
+`VerifiedAt` 会立即设置,无论是新的申领,还是本会得到 `409 domain_exists` 的已有未验证申领;已经验证的域名会原样返回。响应的形式同样是 `201`,带 `verified: true`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领);其详情以 `proof=none` 结尾。以这种方式记录的申领不保留验证令牌，因此其 `recordValue` 为空字符串：没有需要发布的记录。
 
 | 状态 | `error` | 何时 |
 |---|---|---|
@@ -742,7 +742,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-查询 TXT 记录。返回 `200` 和域名(`verified: true`),包括已验证的情况。`404 organization_not_found`、`404 domain_not_found`、`409 domain_taken`,以及记录缺失或错误时的 `409 verification_failed`;其 `error_description` 给出需要发布的名称和值,以及实际找到的内容。
+查询 TXT 记录。返回 `200` 和域名(`verified: true`),包括已验证的情况；失效的域名会重新查询并解除失效。`404 organization_not_found`、`404 domain_not_found`、`409 domain_taken`,以及记录缺失或错误时的 `409 verification_failed`;其 `error_description` 给出需要发布的名称和值,以及实际找到的内容。
 
 ### 移除域名 {#remove-domain}
 

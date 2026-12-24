@@ -41,6 +41,14 @@ public sealed class InMemoryOrganizationStore : IOrganizationStore
     public Task UpsertAsync(Organization organization, CancellationToken ct = default) =>
         throw new NotSupportedException(NotDurable);
 
+    /// <summary>False for every id: there is never a row here to update.</summary>
+    public Task<bool> TryUpdateAsync(
+        string organizationId, Func<Organization, bool> change, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        return Task.FromResult(false);
+    }
+
     public Task DeleteAsync(string organizationId, CancellationToken ct = default) =>
         throw new NotSupportedException(NotDurable);
 }

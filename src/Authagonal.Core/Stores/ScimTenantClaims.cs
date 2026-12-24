@@ -188,6 +188,10 @@ public static class ScimTenantClaims
         return organization?.Scim?.Holds(issuer, tenantId) == true ? organization : null;
     }
 
+    /// <summary>Whether two settings name the same external tenants, and so hold the same claims.</summary>
+    internal static bool SameTenants(OrganizationScimSettings? stored, OrganizationScimSettings? changed)
+        => Keyed(stored).Keys.ToHashSet(StringComparer.Ordinal).SetEquals(Keyed(changed).Keys);
+
     private static Dictionary<string, ScimExternalTenant> Keyed(OrganizationScimSettings? settings)
     {
         var keyed = new Dictionary<string, ScimExternalTenant>(StringComparer.Ordinal);

@@ -4,6 +4,7 @@ using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
 using Authagonal.Core.Services;
 using Authagonal.AzureProvider.Entities;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.AzureProvider.Stores;
 
@@ -11,7 +12,8 @@ public sealed class TableOrganizationStore(
     TableClient organizationsTable,
     TableClient organizationSlugsTable,
     EnvPartitioner partitioner,
-    IChangeWriter? changeWriter = null) : IOrganizationStore
+    IChangeWriter? changeWriter = null,
+    ILogger<TableOrganizationStore>? logger = null) : IOrganizationStore
 {
     private readonly TenantClaims _claims = new(organizationSlugsTable, partitioner, changeWriter);
 
@@ -61,7 +63,8 @@ public sealed class TableOrganizationStore(
     /// <summary>
     /// Server-side keyset page: <c>PartitionKey eq pk and RowKey gt after</c>, reading at most one row
     /// past the page (which only proves a next page exists). Rows come back in RowKey order within the
-    /// single partition, so no client-side sort is needed and a large tenant is never loaded whole.
+    /// single partition, so no client-side sort is needed and a large tenant is never loaded whole. A row that
+    /// cannot be read is logged and left out; the page and its cursor are cut by RowKey, so it costs no other row.
     /// </summary>
     public async Task<OrganizationPage> ListPageAsync(string? cursor, int limit, CancellationToken ct = default)
     {
@@ -73,17 +76,60 @@ public sealed class TableOrganizationStore(
             ? TableClient.CreateQueryFilter($"PartitionKey eq {pk}")
             : TableClient.CreateQueryFilter($"PartitionKey eq {pk} and RowKey gt {after}");
 
-        var window = new List<Organization>(take + 1);
-        await foreach (var entity in organizationsTable.QueryAsync<OrganizationEntity>(
-            filter, maxPerPage: take + 1, cancellationToken: ct))
+        // The window is kept as row keys, each with its entity where the query could produce one.
+        var window = new List<(string RowKey, OrganizationEntity? Entity)>(take + 1);
+        try
         {
-            window.Add(entity.ToModel());
-            if (window.Count > take) break;
+            await foreach (var entity in organizationsTable.QueryAsync<OrganizationEntity>(
+                filter, maxPerPage: take + 1, cancellationToken: ct))
+            {
+                window.Add((entity.RowKey, entity));
+                if (window.Count > take) break;
+            }
+        }
+        catch (Exception ex) when (IsColumnOfTheWrongType(ex))
+        {
+            // The SDK converts a whole response at once, so one such column fails the query for every row in
+            // it. Take the keys alone, and read the rows one at a time below.
+            window.Clear();
+            await foreach (var key in organizationsTable.QueryAsync<TableEntity>(
+                filter, maxPerPage: take + 1, select: ["PartitionKey", "RowKey"], cancellationToken: ct))
+            {
+                window.Add((key.RowKey, null));
+                if (window.Count > take) break;
+            }
         }
 
-        var (items, next) = KeysetCursor.Page(window, o => o.Id, take);
+        var (page, next) = KeysetCursor.Page(window, r => r.RowKey, take);
+
+        var items = new List<Organization>(page.Count);
+        foreach (var (rowKey, queried) in page)
+        {
+            var entity = queried;
+            try
+            {
+                entity ??= (await organizationsTable.GetEntityAsync<OrganizationEntity>(pk, rowKey, cancellationToken: ct)).Value;
+                items.Add(entity.ToModel());
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                // Deleted since its key was read.
+            }
+            // With the entity in hand only the conversion can have thrown; without it, so can the read.
+            catch (Exception ex) when (entity is not null || IsColumnOfTheWrongType(ex))
+            {
+                // The SDK's FormatException quotes the stored value, which stays out of the log.
+                var error = ex is FormatException
+                    ? new FormatException("A column holds text that does not parse as its type.")
+                    : ex;
+                logger?.LogError(error, "Organization row {OrganizationId} could not be read and is left out of the listing.", rowKey);
+            }
+        }
         return new OrganizationPage(items, next);
     }
+
+    // What the SDK throws when a stored column cannot be bound to its property.
+    private static bool IsColumnOfTheWrongType(Exception ex) => ex is InvalidCastException or FormatException;
 
     public async Task UpsertAsync(Organization organization, CancellationToken ct = default)
     {
@@ -292,6 +338,57 @@ public sealed class TableOrganizationStore(
         }
 
         throw new InvalidOperationException($"Slug '{slug}' kept changing while organization '{organizationId}' was being deleted.");
+    }
+
+    /// <summary>ETag compare-and-set: any write since the read moves the ETag, and an update (unlike an upsert)
+    /// never puts a deleted row back.</summary>
+    public async Task<bool> TryUpdateAsync(
+        string organizationId, Func<Organization, bool> change, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+
+        var orgsPk = partitioner.PK(OrganizationEntity.OrganizationsPartition);
+        OrganizationEntity existing;
+        try
+        {
+            existing = (await organizationsTable.GetEntityAsync<OrganizationEntity>(
+                orgsPk, organizationId, cancellationToken: ct)).Value;
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            return false;
+        }
+
+        var organization = existing.ToModel();
+        var (id, slug) = (organization.Id, organization.Slug);
+        // A second copy: the change may edit the settings in place.
+        var scim = existing.ToModel().Scim;
+        if (!change(organization)) return false;
+
+        if (!string.Equals(id, organization.Id, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Organization '{id}' id is immutable: cannot change it to '{organization.Id}'.");
+        if (!string.Equals(slug, organization.Slug, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Organization '{id}' slug is immutable: cannot change '{slug}' to '{organization.Slug}'.");
+        if (!ScimTenantClaims.SameTenants(scim, organization.Scim))
+            throw new InvalidOperationException(
+                $"Organization '{id}' external SCIM tenants are claimed by UpsertAsync and cannot be changed here.");
+
+        var entity = OrganizationEntity.FromModel(organization);
+        entity.PartitionKey = partitioner.PK(entity.PartitionKey);
+        try
+        {
+            await organizationsTable.UpdateEntityAsync(entity, existing.ETag, TableUpdateMode.Replace, ct);
+        }
+        catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+        {
+            // 404: deleted since the read. 412: written since the read.
+            return false;
+        }
+
+        if (changeWriter is not null)
+            await changeWriter.WriteUpsertAsync("Organizations", entity.PartitionKey, entity.RowKey, ct);
+        return true;
     }
 
     public async Task DeleteAsync(string organizationId, CancellationToken ct = default)

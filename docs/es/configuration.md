@@ -115,6 +115,22 @@ El inicio lo impone a partir de las opciones *resueltas* del conjunto de claves,
 | `BackgroundServices:GrantReconciliationDelayMinutes` | `10` | Retardo inicial antes de la primera conciliación de concesiones |
 | `BackgroundServices:GrantReconciliationIntervalMinutes` | `30` | Intervalo de conciliación de concesiones |
 
+### Nueva comprobación de dominios verificados {#verified-domain-re-check}
+
+El registro de cada dominio de organización verificado se vuelve a consultar aproximadamente una vez al día en el líder del clúster ([Nueva comprobación de un dominio verificado](organizations#re-checking-a-verified-domain)).
+
+| Ajuste | Predeterminado | Descripción |
+|---|---|---|
+| `Organizations:DomainRecheck:Enabled` | `true` | `false` detiene la comprobación. Un dominio que ya ha caducado sigue caducado hasta que se verifique de nuevo |
+| `Organizations:DomainRecheck:IntervalHours` | `24` | Con qué frecuencia se consulta cada dominio, con un margen de una décima parte. De 1 a 8760 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | Cuánto tiempo tiene que faltar un registro, a lo largo de al menos tres comprobaciones, para que el dominio caduque. De 0 a 365 |
+| `Organizations:DomainRecheck:DelayMinutes` | `10` | Retardo inicial antes de la primera ejecución. De 0 a 43200 |
+| `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | Con qué frecuencia el servicio busca los dominios pendientes. De 1 a 43200 |
+| `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | Consultas a partir de las cuales una ejecución no toma otra página de organizaciones; la siguiente continúa desde ahí. Como mínimo 1 |
+| `Organizations:DomainRecheck:ControlName` | `example.com` | Un nombre que ningún reclamante controla, que se consulta cuando falla la consulta del registro de un dominio. Si obtiene respuesta, el error cuenta como fallo; si también falla, no cambia nada. Cámbielo solo por un nombre que falle siempre que el servidor no pueda llegar al DNS en el que están los dominios reclamados; si no, una caída los hace caducar todos. Un valor que no es un nombre DNS (uno internacionalizado va en su forma `xn--`) impide que el servidor arranque |
+
+Un valor fuera de su rango impide que el servidor arranque.
+
 ### Barridos de caducidad (Azure Table) {#expiry-sweeps-azure-table}
 
 Azure Table Storage no tiene TTL, así que en el backend de Azure el servidor ejecuta un `TableExpirySweepService` por tabla (cada 15 minutos, solo en el líder del clúster) sobre `MfaChallenges`, `RevokedTokens` y `UpstreamRefreshTokens`, eliminando las filas cuya caducidad ha pasado. Es solo retención: cada una de esas filas ya se rechaza al leerla mediante su propia comprobación de caducidad. Una fila sin caducidad indicada (posible en `UpstreamRefreshTokens`) no se barre nunca, deliberadamente. DynamoDB y SQL depuran esas mismas tres tablas de forma nativa. No hay nada que configurar. Una tabla de DynamoDB que ya tiene el TTL activado en un atributo distinto de `ttl` se deja como está, y el servidor registra al arrancar una advertencia que nombra la tabla y ambos atributos.

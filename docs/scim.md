@@ -422,7 +422,7 @@ One tenant of an issuer belongs to one organization. A change applies to the nex
 
 `POST /scim/v2/Users` answers `201` when it creates an account, adds an existing one, or links a member the directory has not named before.
 
-- `userName` is required. Its domain must be a [verified domain](organizations#verified-domains-and-automatic-membership) of this organization, or a subdomain that no other organization has verified. Otherwise: `400 invalidValue`.
+- `userName` is required. Its domain must be a [verified domain](organizations#verified-domains-and-automatic-membership) of this organization, or a subdomain that no other organization has verified. Otherwise: `400 invalidValue`. A domain whose claim has [lapsed](organizations#re-checking-a-verified-domain) admits nobody, so it is `400 invalidValue` too, and an address in it is neither confirmed nor a reason to take an account from elsewhere in.
 - The account's email is the primary email, else the work email, else `userName`.
 - An existing account with that email joins. It is `409 uniqueness` if the account is not a member, its email is not in this organization's domain, and it was not made for this organization.
 - A member who is already linked is `409`. So is a `userName` or `externalId` that another member of this organization has. A `PUT` or `PATCH` that turns the person off is the exception, see [Changing people](#changing-people).

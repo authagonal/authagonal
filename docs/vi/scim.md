@@ -423,7 +423,7 @@ Một tenant của một issuer thuộc về một tổ chức. Một thay đổ
 
 `POST /scim/v2/Users` trả `201` khi nó tạo một tài khoản, thêm một tài khoản đã có, hoặc liên kết một thành viên mà thư mục chưa từng nêu tên.
 
-- `userName` là bắt buộc. Tên miền của nó phải là một [tên miền đã xác minh](organizations#verified-domains-and-automatic-membership) của tổ chức này, hoặc một tên miền con chưa được tổ chức nào khác xác minh. Nếu không: `400 invalidValue`.
+- `userName` là bắt buộc. Tên miền của nó phải là một [tên miền đã xác minh](organizations#verified-domains-and-automatic-membership) của tổ chức này, hoặc một tên miền con chưa được tổ chức nào khác xác minh. Nếu không: `400 invalidValue`. Miền có đăng ký đã [hết hiệu lực](organizations#re-checking-a-verified-domain) không nhận thêm ai, nên trường hợp này cũng là `400 invalidValue`, và địa chỉ thuộc miền đó không được xác nhận, cũng không phải lý do để đưa một tài khoản từ nơi khác vào.
 - Email của tài khoản là email chính (primary), nếu không có thì là email công việc, nếu không có nữa thì là `userName`.
 - Một tài khoản đã có với email đó sẽ gia nhập. Kết quả là `409 uniqueness` nếu tài khoản không phải thành viên, email của nó không thuộc tên miền của tổ chức này, và nó không được tạo cho tổ chức này.
 - Một thành viên đã được liên kết là `409`. Một `userName` hoặc `externalId` mà một thành viên khác của tổ chức này đang có cũng vậy. Ngoại lệ là một `PUT` hoặc `PATCH` vô hiệu hóa người đó, xem bên dưới.

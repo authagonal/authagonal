@@ -115,6 +115,22 @@ Lúc khởi động, quy tắc này được áp đặt dựa trên các tùy ch
 | `BackgroundServices:GrantReconciliationDelayMinutes` | `10` | Độ trễ ban đầu trước lần đối chiếu grant đầu tiên |
 | `BackgroundServices:GrantReconciliationIntervalMinutes` | `30` | Chu kỳ đối chiếu grant |
 
+### Kiểm tra lại miền đã xác minh {#verified-domain-re-check}
+
+Bản ghi của mọi miền tổ chức đã xác minh được truy vấn lại khoảng mỗi ngày một lần, trên leader của cụm ([Kiểm tra lại miền đã xác minh](organizations#re-checking-a-verified-domain)).
+
+| Thiết lập | Mặc định | Mô tả |
+|---|---|---|
+| `Organizations:DomainRecheck:Enabled` | `true` | `false` dừng việc kiểm tra lại. Miền đã hết hiệu lực vẫn giữ trạng thái đó cho đến khi được xác minh lại |
+| `Organizations:DomainRecheck:IntervalHours` | `24` | Tần suất truy vấn mỗi miền, xê dịch trong khoảng một phần mười. Từ 1 đến 8760 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | Bản ghi phải thiếu bao lâu, qua ít nhất ba lần kiểm tra, thì miền mới hết hiệu lực. Từ 0 đến 365 |
+| `Organizations:DomainRecheck:DelayMinutes` | `10` | Độ trễ ban đầu trước lần chạy đầu tiên. Từ 0 đến 43200 |
+| `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | Tần suất dịch vụ tìm các miền đến hạn. Từ 1 đến 43200 |
+| `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | Số truy vấn mà khi đạt đến, một lần chạy không lấy thêm trang tổ chức nào; lần sau tiếp tục từ đó. Ít nhất là 1 |
+| `Organizations:DomainRecheck:ControlName` | `example.com` | Một tên mà không người đăng ký nào kiểm soát, được truy vấn khi việc truy vấn bản ghi của một miền thất bại. Nếu nó được trả lời, lỗi được tính là thiếu; nếu nó cũng thất bại thì không có gì thay đổi. Chỉ đổi sang một tên mà việc truy vấn nó sẽ thất bại mỗi khi máy chủ không kết nối được tới DNS chứa các miền đã đăng ký, nếu không một sự cố mất kết nối sẽ làm tất cả hết hiệu lực. Giá trị không phải tên DNS (tên quốc tế hóa viết ở dạng `xn--`) khiến máy chủ không khởi động được |
+
+Một giá trị nằm ngoài khoảng cho phép sẽ khiến máy chủ dừng ngay khi khởi động.
+
 ### Quét dữ liệu hết hạn (Azure Table) {#expiry-sweeps-azure-table}
 
 Azure Table Storage không có TTL, nên trên backend Azure, máy chủ chạy một `TableExpirySweepService` cho mỗi bảng (cứ 15 phút một lần, chỉ trên leader của cụm) đối với `MfaChallenges`, `RevokedTokens` và `UpstreamRefreshTokens`, xóa các dòng đã quá hạn. Đây chỉ là việc dọn dữ liệu lưu giữ: mọi dòng trong số đó vốn đã bị từ chối khi đọc nhờ phép kiểm tra hết hạn của chính nó. Một dòng không có thời hạn được nêu (có thể xảy ra trên `UpstreamRefreshTokens`) cố ý không bao giờ bị quét. DynamoDB và SQL tự thu dọn ba bảng này bằng cơ chế sẵn có. Không có gì cần cấu hình. Một bảng DynamoDB đã bật TTL trên một thuộc tính khác `ttl` được giữ nguyên, và máy chủ ghi một cảnh báo khi khởi động, nêu tên bảng và cả hai thuộc tính.

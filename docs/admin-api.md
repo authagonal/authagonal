@@ -718,7 +718,7 @@ Content-Type: application/json
 { "domain": "acme.com" }
 ```
 
-Claims the domain, unverified. The domain is lowercased and trimmed first, and must be a bare name such as `acme.com`. Returns `201` with a `Location` header and `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; publish a TXT record at `recordName` holding `recordValue` (see [Domain verification](organizations#domain-verification)).
+Claims the domain, unverified. The domain is lowercased and trimmed first, and must be a bare name such as `acme.com`. Returns `201` with a `Location` header and `{ "domain", "verified", "verifiedAt", "createdAt", "lastConfirmedAt", "firstMissedAt", "lastMissedAt", "missedChecks", "lapsedAt", "recordName", "recordValue" }`; publish a TXT record at `recordName` holding `recordValue` (see [Domain verification](organizations#domain-verification)).
 
 To record the domain as verified at once, with no DNS proof (a host that holds its own proof, or is carrying verified domains in from another system), add `"verified": true`:
 
@@ -729,7 +729,7 @@ Content-Type: application/json
 { "domain": "acme.com", "verified": true }
 ```
 
-`VerifiedAt` is stamped now on a new claim and on an existing unverified one, which is otherwise `409 domain_exists`; one already verified is returned unchanged. The answer has the same `201` shape, with `verified: true`. Another organization's domain is still `409 domain_taken`, and without the flag a claim stays unverified. The audit row is `organization.domain_added` (a new claim) or `organization.domain_verified` (an existing one), its detail ending `proof=none`.
+`VerifiedAt` is stamped now on a new claim and on an existing unverified one, which is otherwise `409 domain_exists`; one already verified is returned unchanged. The answer has the same `201` shape, with `verified: true`. Another organization's domain is still `409 domain_taken`, and without the flag a claim stays unverified. The audit row is `organization.domain_added` (a new claim) or `organization.domain_verified` (an existing one), its detail ending `proof=none`. A claim recorded this way keeps no verification token, so its `recordValue` is an empty string: there is no record to publish.
 
 | Status | `error` | When |
 |---|---|---|
@@ -745,7 +745,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Looks up the TXT record. Returns `200` with the domain (`verified: true`), also when it was verified already. `404 organization_not_found`, `404 domain_not_found`, `400 organization_too_large`, `409 domain_taken`, and `409 verification_failed` when the record is missing or wrong; its `error_description` gives the name and value to publish and what was found.
+Looks up the TXT record. Returns `200` with the domain (`verified: true`), also when it was verified already; a lapsed domain is looked up again and the lapse lifted. `404 organization_not_found`, `404 domain_not_found`, `400 organization_too_large`, `409 domain_taken`, and `409 verification_failed` when the record is missing or wrong; its `error_description` gives the name and value to publish and what was found.
 
 ### Remove Domain
 

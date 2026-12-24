@@ -115,6 +115,22 @@ Der Start setzt dies anhand der *aufgelösten* Optionen für den Schlüsselbund 
 | `BackgroundServices:GrantReconciliationDelayMinutes` | `10` | Anfängliche Verzögerung bis zum ersten Abgleich der Grants |
 | `BackgroundServices:GrantReconciliationIntervalMinutes` | `30` | Intervall für den Abgleich der Grants |
 
+### Erneute Prüfung verifizierter Domains {#verified-domain-re-check}
+
+Der Eintrag jeder verifizierten Organisations-Domain wird etwa einmal am Tag auf dem Cluster-Leader erneut abgefragt ([Erneute Prüfung einer verifizierten Domain](organizations#re-checking-a-verified-domain)).
+
+| Einstellung | Standard | Beschreibung |
+|---|---|---|
+| `Organizations:DomainRecheck:Enabled` | `true` | `false` beendet die erneute Prüfung. Eine bereits verfallene Domain bleibt verfallen, bis sie erneut verifiziert wird |
+| `Organizations:DomainRecheck:IntervalHours` | `24` | Wie oft jede Domain abgefragt wird, mit einem Zehntel Spielraum. 1 bis 8760 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | Wie lange ein Eintrag über mindestens drei Prüfungen fehlen muss, bevor die Domain verfällt. 0 bis 365 |
+| `Organizations:DomainRecheck:DelayMinutes` | `10` | Anfängliche Verzögerung bis zum ersten Lauf. 0 bis 43200 |
+| `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | Wie oft der Dienst nach fälligen Domains sucht. 1 bis 43200 |
+| `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | Anzahl der Abfragen, ab der ein Lauf keine weitere Seite von Organisationen mehr beginnt; der nächste macht dort weiter. Mindestens 1 |
+| `Organizations:DomainRecheck:ControlName` | `example.com` | Ein Name, den kein Anspruchsteller kontrolliert; er wird abgefragt, wenn die Abfrage des Eintrags einer Domain fehlschlägt. Wird er beantwortet, zählt der Fehlschlag als Fehltreffer; schlägt auch er fehl, ändert sich nichts. Ändern Sie ihn nur in einen Namen, dessen Abfrage immer dann fehlschlägt, wenn der Server das DNS nicht erreicht, in dem die beanspruchten Domains liegen; sonst verfallen bei einem Ausfall alle. Ein Wert, der kein DNS-Name ist (ein internationalisierter gehört in seine `xn--`-Form), verhindert den Start des Servers |
+
+Ein Wert außerhalb seines Bereichs verhindert den Start des Servers.
+
 ### Bereinigung abgelaufener Einträge (Azure Table) {#expiry-sweeps-azure-table}
 
 Azure Table Storage kennt kein TTL; daher führt der Server beim Azure-Backend pro Tabelle einen `TableExpirySweepService` aus (alle 15 Minuten, nur auf dem Cluster-Leader), der in `MfaChallenges`, `RevokedTokens` und `UpstreamRefreshTokens` Zeilen löscht, deren Ablaufzeit überschritten ist. Es geht nur um die Aufbewahrung: Jede dieser Zeilen wird beim Lesen bereits durch ihre eigene Ablaufprüfung abgelehnt. Eine Zeile ohne angegebene Ablaufzeit (bei `UpstreamRefreshTokens` möglich) wird bewusst nie bereinigt. DynamoDB und SQL bereinigen dieselben drei Tabellen nativ. Es gibt nichts zu konfigurieren. Eine DynamoDB-Tabelle, für die TTL bereits auf einem anderen Attribut als `ttl` aktiviert ist, bleibt unverändert, und der Server protokolliert beim Start eine Warnung, die die Tabelle und beide Attribute nennt.

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
@@ -5,6 +6,7 @@ using Authagonal.AwsProvider.Dynamo;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.AwsProvider.Stores;
 
@@ -23,10 +25,14 @@ public sealed class DynamoOrganizationStore(
     DynamoTable organizations,
     DynamoTable slugs,
     EnvPartitioner partitioner,
-    IChangeWriter? tombstones = null) : IOrganizationStore
+    IChangeWriter? tombstones = null,
+    ILogger<DynamoOrganizationStore>? logger = null) : IOrganizationStore
 {
     private const string OrgPartition = "org";
     private const string SlugPartition = "orgslug";
+
+    // DynamoDB's limit on a sort key, in UTF-8 bytes.
+    private const int MaxSortKeyBytes = 1024;
 
     private readonly TenantClaims _claims = new(slugs, partitioner, tombstones);
 
@@ -52,6 +58,45 @@ public sealed class DynamoOrganizationStore(
         await foreach (var item in organizations.QueryAsync(partitioner.PK(OrgPartition), consistentRead: true, ct: ct).ConfigureAwait(false))
             results.Add(Read(item));
         return results;
+    }
+
+    /// <summary>Server-side keyset page within the one organization partition: <c>sk &gt; after</c>, stopping one
+    /// item past the page, which only proves a next page exists. An item that cannot be read is logged and left
+    /// out; the page and its cursor are cut by sort key, so it costs no other item.</summary>
+    public async Task<OrganizationPage> ListPageAsync(string? cursor, int limit, CancellationToken ct = default)
+    {
+        var after = KeysetCursor.Decode(cursor);
+        // The table cannot hold a longer sort key, so this listing never issued such a cursor.
+        if (after is not null && Encoding.UTF8.GetByteCount(after) > MaxSortKeyBytes)
+            throw new ArgumentException(KeysetCursor.MalformedMessage, nameof(cursor));
+        var take = KeysetCursor.ClampLimit(limit);
+        var values = after is null
+            ? null
+            : new Dictionary<string, AttributeValue> { [":after"] = new() { S = after } };
+
+        var window = new List<Dictionary<string, AttributeValue>>(take + 1);
+        await foreach (var item in organizations.QueryAsync(
+            partitioner.PK(OrgPartition), after is null ? null : "sk > :after", values: values, ct: ct).ConfigureAwait(false))
+        {
+            window.Add(item);
+            if (window.Count > take) break;
+        }
+
+        var (page, next) = KeysetCursor.Page(window, i => i.GetStr(Dyn.Sk), take);
+
+        var items = new List<Organization>(page.Count);
+        foreach (var item in page)
+        {
+            try
+            {
+                items.Add(Read(item) ?? throw new JsonException("The document is null."));
+            }
+            catch (Exception ex)
+            {
+                logger?.LogError(ex, "Organization row {OrganizationId} could not be read and is left out of the listing.", item.GetStr(Dyn.Sk));
+            }
+        }
+        return new OrganizationPage(items, next);
     }
 
     public async Task UpsertAsync(Organization organization, CancellationToken ct = default)
@@ -190,6 +235,42 @@ public sealed class DynamoOrganizationStore(
     private DynamoTable Organizations => organizations;
 
     private DynamoTable Slugs => slugs;
+
+    /// <summary>Conditional on the stored document being the one that was read. Organization items carry no
+    /// version attribute and <see cref="UpsertAsync"/> writes them unconditionally, so the document itself is
+    /// what tells whether anything wrote in between.</summary>
+    public async Task<bool> TryUpdateAsync(
+        string organizationId, Func<Organization, bool> change, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+
+        var orgPk = partitioner.PK(OrgPartition);
+        var item = await organizations.GetAsync(orgPk, organizationId, ct).ConfigureAwait(false);
+        if (item is null) return false;
+
+        var organization = Read(item);
+        var (id, slug) = (organization.Id, organization.Slug);
+        // A second copy: the change may edit the settings in place.
+        var scim = Read(item).Scim;
+        if (!change(organization)) return false;
+
+        if (!string.Equals(id, organization.Id, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Organization '{id}' id is immutable; cannot change it to '{organization.Id}'.");
+        if (!string.Equals(slug, organization.Slug, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Organization '{id}' slug is immutable; cannot change '{slug}' to '{organization.Slug}'.");
+        if (!ScimTenantClaims.SameTenants(scim, organization.Scim))
+            throw new InvalidOperationException(
+                $"Organization '{id}' external SCIM tenants are claimed by UpsertAsync and cannot be changed here.");
+
+        var updated = OrgItem(orgPk, organization);
+        if (!await organizations.UpdateIfAttrEqualsAsync(updated, "data", item.GetStr("data"), ct).ConfigureAwait(false))
+            return false;
+
+        if (tombstones is not null)
+            await tombstones.WriteUpsertAsync("Organizations", orgPk, organizationId, ct).ConfigureAwait(false);
+        return true;
+    }
 
     public async Task DeleteAsync(string organizationId, CancellationToken ct = default)
     {

@@ -14,6 +14,10 @@ public interface ISqlDialect
     /// <summary>Backend name for logs and diagnostics ("postgres" / "sqlite").</summary>
     string Name { get; }
 
+    /// <summary>Whether a text key can hold NUL. Where it cannot, a store refuses a paging cursor naming such a
+    /// key rather than handing it to the database.</summary>
+    bool KeysCanHoldNul => true;
+
     /// <summary>A new, unopened connection. Pooling (where the driver has it) is the driver's job.</summary>
     DbConnection CreateConnection();
 

@@ -423,7 +423,7 @@ Un locataire d'un émetteur appartient à une seule organisation. Une modificati
 
 `POST /scim/v2/Users` répond `201` lorsqu'il crée un compte, en ajoute un existant ou relie un membre que l'annuaire n'avait pas encore nommé.
 
-- `userName` est obligatoire. Son domaine doit être un [domaine vérifié](organizations#verified-domains-and-automatic-membership) de cette organisation, ou un sous-domaine qu'aucune autre organisation n'a vérifié. Sinon : `400 invalidValue`.
+- `userName` est obligatoire. Son domaine doit être un [domaine vérifié](organizations#verified-domains-and-automatic-membership) de cette organisation, ou un sous-domaine qu'aucune autre organisation n'a vérifié. Sinon : `400 invalidValue`. Un domaine dont la revendication est [caduque](organizations#re-checking-a-verified-domain) n'admet personne : c'est donc aussi `400 invalidValue`, et une adresse dans ce domaine n'est ni confirmée ni un motif pour faire entrer un compte venu d'ailleurs.
 - L'adresse e-mail du compte est l'e-mail principal, sinon l'e-mail professionnel, sinon `userName`.
 - Un compte existant avec cette adresse rejoint l'organisation. La réponse est `409 uniqueness` si le compte n'est pas membre, que son adresse n'est pas dans le domaine de cette organisation et qu'il n'a pas été créé pour cette organisation.
 - Un membre déjà relié donne `409`. Il en va de même pour un `userName` ou un `externalId` qu'un autre membre de cette organisation possède. L'exception est un `PUT` ou un `PATCH` qui désactive la personne, voir plus bas.
