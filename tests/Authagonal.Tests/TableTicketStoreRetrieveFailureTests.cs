@@ -851,8 +851,10 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
 
         if (path == "/connect/endsession")
             await ConfirmAsync(client, await ConfirmationTokenAsync(await client.GetAsync(path)));
+        else if (path == "/saml/acme/logout")
+            await SamlLogoutConfirmationTests.ConfirmedLogoutAsync(client, "acme");
         else
-            await SendAsync(client, path == "/api/auth/logout" ? "POST" : "GET", path);
+            await SendAsync(client, "POST", path);
 
         Assert.Empty(await factory.GrantStore.GetBySubjectAsync(userId));
         // The logout token is POSTed after the response.
