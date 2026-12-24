@@ -19,7 +19,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Authagonal.Tests;
 
 /// <summary>
-/// A browser-started SAML logout ends a session only on proof.
+/// A SAML logout ends a session only on proof: the user's confirmation for one the browser starts, a match by
+/// connection and NameID for one the identity provider starts.
 /// </summary>
 [Collection("Azurite")]
 public sealed class SamlLogoutConfirmationTests(AzuriteFixture azurite) : IAsyncLifetime
@@ -198,5 +199,18 @@ public sealed class SamlLogoutConfirmationTests(AzuriteFixture azurite) : IAsync
         Assert.Contains(done.Headers.GetValues("Set-Cookie"),
             v => v.StartsWith(".AspNetCore.Cookies=;", StringComparison.Ordinal));
         Assert.Empty(await _sessions.QueryAsync<SessionEntity>().ToListAsync());
+    }
+
+    [Fact]
+    public async Task AnIdpStartedLogout_DoesNotEndASessionThatCannotBeDecoded()
+    {
+        var connectionId = await CreateConnectionAsync("undecodable");
+        await CorruptSessionAsync();
+
+        var response = await _client.GetAsync(SamlSpKeySloEndpointTests.SignedSloPath(
+            connectionId, SamlSpKeySloEndpointTests.LogoutRequestXml(connectionId, "who@example.com")));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(1, await _sessions.QueryAsync<SessionEntity>().CountAsync());
     }
 }

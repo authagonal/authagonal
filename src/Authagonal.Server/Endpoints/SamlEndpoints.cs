@@ -1569,6 +1569,14 @@ public static class SamlEndpoints
                 return Results.BadRequest(new { error = "saml_invalid", error_description = "LogoutRequest does not match this session." });
             }
         }
+        else if (SessionReadState.UndecodableKey(httpContext) is not null)
+        {
+            // A session is here and nothing says whose it is, so it cannot be matched.
+            logger.LogWarning(
+                "SAML SLO: LogoutRequest for {ConnectionId} against a session that cannot be decoded — ignored",
+                connectionId);
+            return Results.BadRequest(new { error = "saml_invalid", error_description = "LogoutRequest does not match this session." });
+        }
 
         // Same shared termination as the SP-initiated leg above — see the note there. An IdP-initiated
         // LogoutRequest is an offboarding signal, so revoking the grants is the point of honouring it.
