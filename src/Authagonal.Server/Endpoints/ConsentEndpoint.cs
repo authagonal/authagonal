@@ -92,6 +92,7 @@ public static class ConsentEndpoint
             IGrantStore grantStore,
             IUserStore userStore,
             ITenantContext tenantContext,
+            ProtocolPushedAuthorizationService parService,
             ConsentRequest request,
             CancellationToken ct) =>
         {
@@ -114,13 +115,28 @@ public static class ConsentEndpoint
 
             if (request.Decision == "deny")
             {
-                // Find the redirect_uri from the returnUrl query params
+                // The request being refused is the one the returnUrl resumes: its query, or what was pushed
+                // under its request_uri.
                 if (!string.IsNullOrEmpty(request.ReturnUrl))
                 {
                     var uri = new Uri($"https://placeholder{request.ReturnUrl}");
                     var queryParams = System.Web.HttpUtility.ParseQueryString(uri.Query);
                     var redirectUri = queryParams["redirect_uri"];
                     var state = queryParams["state"];
+
+                    // What was pushed is the request, and nothing beside request_uri speaks for it.
+                    if (queryParams["request_uri"] is { } requestUri && !string.IsNullOrWhiteSpace(requestUri))
+                    {
+                        var pushed = await parService.LoadAsync(requestUri, request.ClientId, ct);
+                        if (pushed is not null
+                            && !Authagonal.Protocol.Endpoints.AuthorizeRequestSupport.IsResumableUnder(pushed, tenantContext.Issuer))
+                        {
+                            pushed = null;
+                        }
+
+                        redirectUri = pushed?.Parameters.GetValueOrDefault("redirect_uri")?.FirstOrDefault();
+                        state = pushed?.Parameters.GetValueOrDefault("state")?.FirstOrDefault();
+                    }
 
                     // The redirect_uri here was parsed out of the CALLER-supplied returnUrl, so it is
                     // attacker-chosen. It must be one this client registered. Emitting an OAuth error to an

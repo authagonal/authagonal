@@ -672,7 +672,7 @@ Content-Type: application/json
 }
 ```
 
-Regista a decisão de consentimento do utilizador (exige autenticação por cookie) e devolve `{ "redirect": "..." }` para a SPA navegar até lá. Ao permitir, os âmbitos concedidos são persistidos (filtrados pelos `AllowedScopes` do cliente, para que um corpo adulterado não possa registar âmbitos que o cliente não poderia pedir) e o redirecionamento aponta de volta para o fluxo de autorização. Com `"decision": "deny"`, o redirecionamento aponta para o `redirect_uri` do cliente com um erro `access_denied`.
+Regista a decisão de consentimento do utilizador (exige autenticação por cookie) e devolve `{ "redirect": "..." }` para a SPA navegar até lá. Ao permitir, os âmbitos concedidos são persistidos (filtrados pelos `AllowedScopes` do cliente, para que um corpo adulterado não possa registar âmbitos que o cliente não poderia pedir) e o redirecionamento aponta de volta para o fluxo de autorização. Com `"decision": "deny"`, o redirecionamento aponta para o `redirect_uri` do cliente com um erro `access_denied`. Um pedido enviado por push (`request_uri`) recebe a mesma resposta, no `redirect_uri` e com o `state` que foram enviados.
 
 Uma sessão cuja conta mudou de carimbo de segurança, ou cujo utilizador está desativado ou eliminado, não regista nada: é terminada e recebe `401`.
 

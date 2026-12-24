@@ -264,6 +264,72 @@ public sealed class ConsentEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ConsentDeny_OfAPushedRequest_AnswersTheClientWithWhatWasPushed()
+    {
+        await LoginAsync();
+        var resume = await PushAsync(state: "pushed-state");
+
+        // What was pushed is the request; nothing beside request_uri in the address changes it.
+        foreach (var returnUrl in new[] { resume, resume + "&state=other" })
+        {
+            var redirect = new Uri(await DenyAsync(returnUrl));
+
+            Assert.Equal(new Uri(ConsentRedirectUri).GetLeftPart(UriPartial.Path), redirect.GetLeftPart(UriPartial.Path));
+            var query = HttpUtility.ParseQueryString(redirect.Query);
+            Assert.Equal("access_denied", query["error"]);
+            Assert.Equal("pushed-state", query["state"]);
+            Assert.Equal(AuthagonalTestFactory.TestIssuer, query["iss"]);
+        }
+    }
+
+    [Fact]
+    public async Task ConsentDeny_OfARequestUriThatNamesNoPushedRequest_RedirectsHome()
+    {
+        await LoginAsync();
+        var unknown = $"/connect/authorize?client_id={ConsentClientId}" +
+            $"&request_uri={Uri.EscapeDataString("urn:ietf:params:oauth:request_uri:unknown")}" +
+            $"&redirect_uri={Uri.EscapeDataString(ConsentRedirectUri)}";
+
+        Assert.Equal("/", await DenyAsync(unknown));
+    }
+
+    private async Task<string> PushAsync(string state)
+    {
+        var (_, challenge) = GeneratePkce();
+        var pushed = await _client.PostAsync("/connect/par", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["client_id"] = ConsentClientId,
+            ["response_type"] = "code",
+            ["redirect_uri"] = ConsentRedirectUri,
+            ["scope"] = "openid profile",
+            ["state"] = state,
+            ["code_challenge"] = challenge,
+            ["code_challenge_method"] = "S256",
+        }));
+        Assert.Equal(HttpStatusCode.Created, pushed.StatusCode);
+        var requestUri = (await pushed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("request_uri").GetString()!;
+        var resume = $"/connect/authorize?client_id={ConsentClientId}&request_uri={Uri.EscapeDataString(requestUri)}";
+
+        // The request reaches the consent page as any other does.
+        var authorize = await _client.GetAsync(resume);
+        Assert.Equal(HttpStatusCode.Redirect, authorize.StatusCode);
+        Assert.Contains("consent", authorize.Headers.Location!.OriginalString);
+        return resume;
+    }
+
+    private async Task<string> DenyAsync(string returnUrl)
+    {
+        var response = await _client.PostAsJsonAsync("/consent", new
+        {
+            clientId = ConsentClientId,
+            decision = "deny",
+            returnUrl,
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("redirect").GetString()!;
+    }
+
+    [Fact]
     public async Task ConsentPost_Unauthenticated_Returns401()
     {
         var response = await _client.PostAsJsonAsync("/consent", new

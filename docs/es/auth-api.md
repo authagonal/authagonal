@@ -672,7 +672,7 @@ Content-Type: application/json
 }
 ```
 
-Registra la decisión de consentimiento del usuario (requiere autenticación por cookie) y devuelve `{ "redirect": "..." }` para que la SPA navegue a ella. Si se permite, los ámbitos concedidos se persisten (filtrados por el `AllowedScopes` del cliente, de modo que un cuerpo manipulado no puede registrar ámbitos que el cliente no podría solicitar) y la redirección apunta de vuelta al flujo de autorización. Con `"decision": "deny"`, la redirección apunta al `redirect_uri` del cliente con un error `access_denied`.
+Registra la decisión de consentimiento del usuario (requiere autenticación por cookie) y devuelve `{ "redirect": "..." }` para que la SPA navegue a ella. Si se permite, los ámbitos concedidos se persisten (filtrados por el `AllowedScopes` del cliente, de modo que un cuerpo manipulado no puede registrar ámbitos que el cliente no podría solicitar) y la redirección apunta de vuelta al flujo de autorización. Con `"decision": "deny"`, la redirección apunta al `redirect_uri` del cliente con un error `access_denied`. Una solicitud enviada por push (`request_uri`) se responde igual, en la `redirect_uri` y con el `state` que se enviaron.
 
 Una sesión cuya cuenta ha cambiado de sello de seguridad, o cuyo usuario está desactivado o eliminado, no registra nada: se cierra y recibe `401`.
 

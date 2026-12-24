@@ -673,7 +673,7 @@ Content-Type: application/json
 }
 ```
 
-Records the user's consent decision (requires cookie auth) and returns `{ "redirect": "..." }` for the SPA to navigate to. On allow, the granted scopes are persisted (filtered to the client's `AllowedScopes`, a tampered body can't record scopes the client couldn't request) and the redirect points back to the authorize flow. On `"decision": "deny"`, the redirect points to the client's `redirect_uri` with an `access_denied` error.
+Records the user's consent decision (requires cookie auth) and returns `{ "redirect": "..." }` for the SPA to navigate to. On allow, the granted scopes are persisted (filtered to the client's `AllowedScopes`, a tampered body can't record scopes the client couldn't request) and the redirect points back to the authorize flow. On `"decision": "deny"`, the redirect points to the client's `redirect_uri` with an `access_denied` error. A request that was pushed (`request_uri`) is answered the same way, at the `redirect_uri` and with the `state` that were pushed.
 
 A session whose account's security stamp has changed, or whose user is deactivated or deleted, records nothing: it is signed out and answered `401`.
 

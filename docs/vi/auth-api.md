@@ -672,7 +672,7 @@ Content-Type: application/json
 }
 ```
 
-Ghi nhận quyết định chấp thuận của người dùng (yêu cầu xác thực bằng cookie) và trả về `{ "redirect": "..." }` để SPA điều hướng tới. Khi cho phép, các scope được cấp sẽ được lưu (lọc theo `AllowedScopes` của client, một body bị sửa đổi không thể ghi lại các scope mà client không được phép yêu cầu) và redirect trỏ về luồng authorize. Với `"decision": "deny"`, redirect trỏ tới `redirect_uri` của client kèm lỗi `access_denied`.
+Ghi nhận quyết định chấp thuận của người dùng (yêu cầu xác thực bằng cookie) và trả về `{ "redirect": "..." }` để SPA điều hướng tới. Khi cho phép, các scope được cấp sẽ được lưu (lọc theo `AllowedScopes` của client, một body bị sửa đổi không thể ghi lại các scope mà client không được phép yêu cầu) và redirect trỏ về luồng authorize. Với `"decision": "deny"`, redirect trỏ tới `redirect_uri` của client kèm lỗi `access_denied`. Request đã được push (`request_uri`) được trả lời theo cùng cách, tại `redirect_uri` và với `state` đã được push.
 
 Phiên có tài khoản đã thay đổi security stamp, hoặc có người dùng đã bị vô hiệu hóa hay xóa, không ghi nhận gì: phiên bị đăng xuất và nhận `401`.
 

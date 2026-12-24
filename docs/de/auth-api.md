@@ -672,7 +672,7 @@ Content-Type: application/json
 }
 ```
 
-Hält die Zustimmungsentscheidung des Benutzers fest (erfordert Cookie-Authentifizierung) und liefert `{ "redirect": "..." }`, wohin die SPA navigieren soll. Bei einer Zustimmung werden die gewährten Scopes gespeichert (gefiltert auf die `AllowedScopes` des Clients, sodass ein manipulierter Body keine Scopes festhalten kann, die der Client nicht anfordern könnte), und die Weiterleitung führt zurück in den Autorisierungsablauf. Bei `"decision": "deny"` führt die Weiterleitung zur `redirect_uri` des Clients mit dem Fehler `access_denied`.
+Hält die Zustimmungsentscheidung des Benutzers fest (erfordert Cookie-Authentifizierung) und liefert `{ "redirect": "..." }`, wohin die SPA navigieren soll. Bei einer Zustimmung werden die gewährten Scopes gespeichert (gefiltert auf die `AllowedScopes` des Clients, sodass ein manipulierter Body keine Scopes festhalten kann, die der Client nicht anfordern könnte), und die Weiterleitung führt zurück in den Autorisierungsablauf. Bei `"decision": "deny"` führt die Weiterleitung zur `redirect_uri` des Clients mit dem Fehler `access_denied`. Ein gepushter Request (`request_uri`) wird genauso beantwortet, an die gepushte `redirect_uri` und mit dem gepushten `state`.
 
 Eine Sitzung, bei deren Konto sich der Security Stamp geändert hat oder deren Benutzer deaktiviert oder gelöscht ist, hält nichts fest: Sie wird abgemeldet und erhält `401`.
 

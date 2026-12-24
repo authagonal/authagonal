@@ -672,7 +672,7 @@ Content-Type: application/json
 }
 ```
 
-Enregistre la décision de consentement de l'utilisateur (exige l'authentification par cookie) et renvoie `{ "redirect": "..." }`, vers lequel la SPA doit naviguer. En cas d'acceptation, les scopes accordés sont enregistrés (filtrés selon les `AllowedScopes` du client : un corps falsifié ne peut pas enregistrer des scopes que le client n'aurait pas pu demander) et la redirection renvoie vers le flux d'autorisation. Avec `"decision": "deny"`, la redirection pointe vers la `redirect_uri` du client avec une erreur `access_denied`.
+Enregistre la décision de consentement de l'utilisateur (exige l'authentification par cookie) et renvoie `{ "redirect": "..." }`, vers lequel la SPA doit naviguer. En cas d'acceptation, les scopes accordés sont enregistrés (filtrés selon les `AllowedScopes` du client : un corps falsifié ne peut pas enregistrer des scopes que le client n'aurait pas pu demander) et la redirection renvoie vers le flux d'autorisation. Avec `"decision": "deny"`, la redirection pointe vers la `redirect_uri` du client avec une erreur `access_denied`. Une requête poussée (`request_uri`) reçoit la même réponse, à la `redirect_uri` et avec le `state` qui ont été poussés.
 
 Une session dont le compte a changé de tampon de sécurité, ou dont l'utilisateur est désactivé ou supprimé, n'enregistre rien : elle est fermée et reçoit `401`.
 

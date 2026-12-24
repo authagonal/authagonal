@@ -418,6 +418,8 @@
 - **A provisioning app is not told an organization the person is suspended in or removed from.** `/try` leaves
   `organizationId` out when the account's own value names such an organization; the account is not changed. Suspending
   or removing a member still sends apps nothing.
+- **Denying consent on a pushed request returns to the client.** The browser is sent to the pushed `redirect_uri` with
+  `error=access_denied`, `state` and `iss`, as for a request that was not pushed, and no longer to `/`.
 - **A token exchange reads the membership again.** The exchanged token carries `org_id`, `org_slug` and `org_name`
   only when a refresh of the subject token would at that moment: not once the person is suspended in or removed from
   the organization, or it is disabled. Roles and groups the account no longer holds are left off, with any scope open
