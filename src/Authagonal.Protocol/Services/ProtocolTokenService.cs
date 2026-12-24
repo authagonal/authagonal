@@ -1017,6 +1017,26 @@ public sealed class ProtocolTokenService(
     }
 
     /// <summary>
+    /// What a grace-window retry is told when there is no key to sign with. The token it presents is spent, so like
+    /// a busy grant it is asked to come back only while the window will still be open then: after the usual wait if
+    /// that fits, else after the shorter one, else not at all.
+    /// </summary>
+    private Exception NoKeyForARetry(SigningKeyUnavailableException ex, DateTimeOffset windowEnds, string clientId)
+    {
+        var left = windowEnds - Clock.GetUtcNow();
+        if (left > ex.RetryAfter + RetryTravelTime / 2)
+            return ex;
+        if (left > GrantBusyException.RetryAfter + RetryTravelTime / 2)
+            return ex.Asking(GrantBusyException.RetryAfter);
+
+        logger.LogWarning(ex,
+            "Grace-window retry for client {ClientId} could not be signed and the window ends too soon for another; "
+            + "answering invalid_grant. No access token was issued and nothing was revoked.",
+            clientId);
+        return new TokenRefusedException("The refresh token could not be used in time. Sign in again.");
+    }
+
+    /// <summary>
     /// Serves a retry from the successor of an already-consumed refresh token, or null when it cannot.
     /// </summary>
     /// <remarks>
@@ -1122,7 +1142,15 @@ public sealed class ProtocolTokenService(
         await RunIssuanceGateAsync(
             successor.ClientId, graceSubject, GrantTypes.RefreshToken, graceScopes, ct);
 
-        var accessToken = await MintAccessTokenAsync(graceSubject, client, graceScopes, tokenResources, ct: ct);
+        MintedAccessToken accessToken;
+        try
+        {
+            accessToken = await MintAccessTokenAsync(graceSubject, client, graceScopes, tokenResources, ct: ct);
+        }
+        catch (SigningKeyUnavailableException ex)
+        {
+            throw NoKeyForARetry(ex, windowEnds, successor.ClientId);
+        }
 
         // The grace path mints against a successor that already exists, so the jti has to be appended
         // to it rather than passed in at creation. Without this write, an access token handed out on a

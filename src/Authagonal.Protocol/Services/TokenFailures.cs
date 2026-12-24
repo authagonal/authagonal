@@ -27,6 +27,15 @@ internal sealed class SigningKeyUnavailableException(Exception inner)
     public bool NoKeyRead { get; private init; }
 
     /// <summary>
+    /// What the 503 asks the caller to wait: by default as long as ProtocolKeyManager leaves between tries while its
+    /// cached key cannot be used.
+    /// </summary>
+    public TimeSpan RetryAfter { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>The same failure, asking for a wait of <paramref name="wait"/>.</summary>
+    public SigningKeyUnavailableException Asking(TimeSpan wait) => new(InnerException!) { NoKeyRead = NoKeyRead, RetryAfter = wait };
+
+    /// <summary>
     /// For a node that has read no key at all. It cannot tell one of this server's own tokens from any other,
     /// so it must not judge one.
     /// </summary>

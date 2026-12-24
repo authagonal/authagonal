@@ -261,8 +261,8 @@ internal static class TokenGrantHandlers
             loggers.CreateLogger("Authagonal.TokenEndpoint")
                 .LogError(ex, "No usable signing key; the request is answered 503");
 
-        // ProtocolKeyManager retries at most this far apart while its cached key cannot be used.
-        httpContext.Response.Headers.RetryAfter = "30";
+        httpContext.Response.Headers.RetryAfter =
+            ((int)ex.RetryAfter.TotalSeconds).ToString(CultureInfo.InvariantCulture);
         return JsonResults.OAuthError("temporarily_unavailable", "The server cannot sign tokens at the moment",
             StatusCodes.Status503ServiceUnavailable);
     }

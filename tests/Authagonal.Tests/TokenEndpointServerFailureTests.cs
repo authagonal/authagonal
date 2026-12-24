@@ -16,6 +16,7 @@ using Authagonal.Tests.Infrastructure;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Authagonal.Tests;
@@ -172,6 +173,61 @@ public sealed class TokenEndpointServerFailureTests
 
         await RecoverAsync(keys, store);
         await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(token)));
+    }
+
+    /// <summary>
+    /// A retry inside the reuse grace window, on a node that cannot sign, is asked to come back only while the
+    /// window will still be open then: after it, the same token is read as replay.
+    /// </summary>
+    [Theory]
+    // the window in seconds, the Retry-After named
+    [InlineData(120, 30)]
+    [InlineData(30, 2)]
+    [InlineData(10, 2)]
+    public async Task GraceRetry_WithNoSigningKey_NamesAWaitThatFitsTheWindow(int window, int retryAfter)
+    {
+        var (host, client, keys, store, retried, successor) = await RotatedThenKeylessAsync(window);
+        await using var _ = host;
+
+        var response = await client.PostAsync("/connect/token", RefreshForm(retried));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(retryAfter), response.Headers.RetryAfter?.Delta);
+        await RecoverAsync(keys, store);
+        await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(retried)));
+        await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(successor)));
+    }
+
+    [Fact]
+    public async Task GraceRetry_WithNoSigningKey_AndNoTimeToComeBack_IsRefused_AndEndsNothing()
+    {
+        var (host, client, keys, store, retried, successor) = await RotatedThenKeylessAsync(window: 2);
+        await using var _ = host;
+
+        var response = await client.PostAsync("/connect/token", RefreshForm(retried));
+
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.BadRequest, $"{(int)response.StatusCode} {body}");
+        Assert.Equal("invalid_grant", JsonSerializer.Deserialize<JsonElement>(body).GetProperty("error").GetString());
+        Assert.Null(response.Headers.RetryAfter);
+        await RecoverAsync(keys, store);
+        await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(successor)));
+    }
+
+    /// <summary>A rotated refresh token and its successor, on a host that has since stopped being able to sign.</summary>
+    private static async Task<(ProtocolTestHost Host, HttpClient Client, Node Keys, KeyStore Store, string Retried,
+        string Successor)> RotatedThenKeylessAsync(int window)
+    {
+        var (host, client, keys, store) = await KeylessHostAsync();
+        host.Services.GetRequiredService<IOptions<AuthagonalProtocolOptions>>().Value.RefreshTokenReuseGraceSeconds = window;
+        await RecoverAsync(keys, store);
+        var retried = await RefreshTokenAsync(host);
+        var rotated = await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(retried)));
+
+        keys.Restart();
+        store.Down = true;
+        await Assert.ThrowsAsync<IOException>(keys.ReadKeysAsync);
+        return (host, client, keys, store, retried, rotated.GetProperty("refresh_token").GetString()!);
     }
 
     [Fact]

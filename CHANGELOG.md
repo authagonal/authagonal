@@ -728,7 +728,9 @@
   is exhausted), `/connect/token` answered 400 `invalid_grant`, on which clients end the session, and an authorization
   code or device code presented meanwhile was used up. With no usable signing key it now answers 503
   `temporarily_unavailable` with `Retry-After: 30`, before a code, refresh token or approval is consumed, so the same
-  one works once the key is back. Any other such exception is now an unexpected error like any other (500). Refusals
+  one works once the key is back. A retry inside the reuse grace window, whose token is already spent, is asked for
+  that wait only if the window will still be open after it, for 2 seconds if only that fits, and is otherwise answered
+  `invalid_grant`, revoking nothing. Any other such exception is now an unexpected error like any other (500). Refusals
   keep their codes and messages, and so does a hook that throws to refuse. A custom `IProtocolTokenService` or subject
   resolver that threw `InvalidOperationException` to refuse now gets a 500; throw `ProtocolTokenException` instead.
 - **A node that has read no signing key no longer judges a token.** It answered `/connect/revocation` of an access token
