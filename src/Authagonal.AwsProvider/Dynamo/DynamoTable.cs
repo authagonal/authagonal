@@ -58,6 +58,25 @@ public sealed class DynamoTable(IAmazonDynamoDB db, string name)
         }
     }
 
+    /// <summary>Replaces an item with this key; returns false, writing nothing, when there is none.</summary>
+    public async Task<bool> PutIfExistsAsync(Dictionary<string, AttributeValue> item, CancellationToken ct = default)
+    {
+        try
+        {
+            await db.PutItemAsync(new PutItemRequest
+            {
+                TableName = name,
+                Item = item,
+                ConditionExpression = "attribute_exists(pk)",
+            }, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Writes the item over one whose attributes still hold <paramref name="expected"/>, a null value
     /// meaning the attribute is absent. Never inserts.

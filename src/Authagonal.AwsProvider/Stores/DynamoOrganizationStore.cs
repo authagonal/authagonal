@@ -100,7 +100,23 @@ public sealed class DynamoOrganizationStore(
         return new OrganizationPage(items, next);
     }
 
-    public async Task UpsertAsync(Organization organization, CancellationToken ct = default)
+    public Task UpsertAsync(Organization organization, CancellationToken ct = default)
+        => WriteAsync(organization, replaceOnly: false, ct);
+
+    public async Task<bool> TryReplaceAsync(Organization organization, CancellationToken ct = default)
+    {
+        try
+        {
+            return await WriteAsync(organization, replaceOnly: true, ct).ConfigureAwait(false);
+        }
+        catch (DeletedMeanwhileException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>False only when <paramref name="replaceOnly"/> and there is no such organization.</summary>
+    private async Task<bool> WriteAsync(Organization organization, bool replaceOnly, CancellationToken ct)
     {
         // The shape a slug must have lives once on the model, not re-declared per store.
         OrganizationSlug.Validate(organization.Slug);
@@ -122,10 +138,12 @@ public sealed class DynamoOrganizationStore(
             }
 
             await ScimTenantClaims.WriteAsync(
-                _claims, organization, existing.Scim, () => PutDocumentAsync(organization, ct), GetAsync, ct)
+                _claims, organization, existing.Scim, () => ReplaceDocumentAsync(organization, ct), GetAsync, ct)
                 .ConfigureAwait(false);
-            return;
+            return true;
         }
+
+        if (replaceOnly) return false;
 
         // New organization. Ids and slugs share no namespace: a slug that reads as another
         // organization's id, or an id that reads as another organization's slug, would make "which
@@ -145,8 +163,9 @@ public sealed class DynamoOrganizationStore(
         // refuses the create before the slug is taken.
         await ScimTenantClaims.WriteAsync(
             _claims, organization, previous: null, () => CreateAsync(organization, ct), GetAsync, ct,
-            rewrite: () => PutDocumentAsync(organization, CancellationToken.None))
+            rewrite: () => ReplaceDocumentAsync(organization, CancellationToken.None))
             .ConfigureAwait(false);
+        return true;
     }
 
     private async Task CreateAsync(Organization organization, CancellationToken ct)
@@ -161,16 +180,29 @@ public sealed class DynamoOrganizationStore(
             orgPk, organization.Id, slugPk, organization.Slug, tombstones, ct).ConfigureAwait(false);
     }
 
-    private async Task PutDocumentAsync(Organization organization, CancellationToken ct)
+    /// <summary>Over the item that is there, and nothing else: one deleted since it was read stays deleted.</summary>
+    private async Task ReplaceDocumentAsync(Organization organization, CancellationToken ct)
     {
         var orgPk = partitioner.PK(OrgPartition);
-        await WriteOrganizationAsync(OrgItem(orgPk, organization), ct).ConfigureAwait(false);
+        try
+        {
+            if (!await organizations.PutIfExistsAsync(OrgItem(orgPk, organization), ct).ConfigureAwait(false))
+                throw new DeletedMeanwhileException(organization.Id);
+        }
+        catch (AmazonDynamoDBException ex) when (DynamoErrors.IsItemTooLarge(ex))
+        {
+            throw TooLarge(ex);
+        }
+
         if (tombstones is not null)
             await tombstones.WriteUpsertAsync("Organizations", orgPk, organization.Id, ct).ConfigureAwait(false);
     }
 
     private static StoreItemTooLargeException TooLarge(AmazonDynamoDBException ex) => new(
         "The organization is larger than DynamoDB accepts in one item.", ex);
+
+    private sealed class DeletedMeanwhileException(string organizationId)
+        : InvalidOperationException($"Organization '{organizationId}' was deleted while it was being updated.");
 
     private async Task WriteOrganizationAsync(Dictionary<string, AttributeValue> item, CancellationToken ct)
     {

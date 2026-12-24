@@ -140,7 +140,23 @@ public sealed class TableOrganizationStore(
     private static bool IsColumnOfTheWrongType(Exception ex)
         => ex is InvalidCastException or FormatException or ArgumentNullException;
 
-    public async Task UpsertAsync(Organization organization, CancellationToken ct = default)
+    public Task UpsertAsync(Organization organization, CancellationToken ct = default)
+        => WriteAsync(organization, replaceOnly: false, ct);
+
+    public async Task<bool> TryReplaceAsync(Organization organization, CancellationToken ct = default)
+    {
+        try
+        {
+            return await WriteAsync(organization, replaceOnly: true, ct);
+        }
+        catch (DeletedMeanwhileException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>False only when <paramref name="replaceOnly"/> and there is no such organization.</summary>
+    private async Task<bool> WriteAsync(Organization organization, bool replaceOnly, CancellationToken ct)
     {
         // R7: the pattern lives once, in Core, so every provider and the in-memory reference enforce
         // the identical rule rather than each keeping its own copy in sync by hand.
@@ -161,6 +177,8 @@ public sealed class TableOrganizationStore(
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
         }
+
+        if (existingOrg is null && replaceOnly) return false;
 
         if (existingOrg is not null && !string.Equals(existingOrg.Slug, organization.Slug, StringComparison.Ordinal))
             throw new InvalidOperationException(
@@ -198,6 +216,7 @@ public sealed class TableOrganizationStore(
             _claims, organization, existingOrg?.ToModel().Scim,
             () => WriteRowsAsync(organization, isNew: existingOrg is null, ct), GetAsync, ct,
             rewrite: () => WriteRowsAsync(organization, isNew: false, CancellationToken.None));
+        return true;
     }
 
     private async Task WriteRowsAsync(Organization organization, bool isNew, CancellationToken ct)
@@ -219,7 +238,7 @@ public sealed class TableOrganizationStore(
 
         // Existing organization: the slug is unchanged (enforced above), so its slug row already
         // points here and is left as is — nothing to write on this table for an update.
-        await WriteOrganizationAsync(entity, ct);
+        await ReplaceOrganizationAsync(entity, ct);
         if (changeWriter is not null)
             await changeWriter.WriteUpsertAsync("Organizations", entity.PartitionKey, entity.RowKey, ct);
     }
@@ -235,6 +254,29 @@ public sealed class TableOrganizationStore(
             throw TooLarge(ex);
         }
     }
+
+    /// <summary>Over the row that is there, and nothing else: one deleted since it was read stays deleted.</summary>
+    private async Task ReplaceOrganizationAsync(OrganizationEntity entity, CancellationToken ct)
+    {
+        try
+        {
+            await organizationsTable.UpdateEntityAsync(entity, ETag.All, TableUpdateMode.Replace, ct);
+        }
+        catch (RequestFailedException ex) when (TableErrors.IsTooLarge(ex))
+        {
+            throw TooLarge(ex);
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            throw new DeletedMeanwhileException(entity.RowKey);
+        }
+    }
+
+    private static StoreItemTooLargeException TooLarge(RequestFailedException ex)
+        => new("The organization is larger than Azure Table Storage accepts.", ex);
+
+    private sealed class DeletedMeanwhileException(string organizationId)
+        : InvalidOperationException($"Organization '{organizationId}' was deleted while it was being updated.");
 
     private sealed class SlugRows(
         TableOrganizationStore store, OrganizationEntity organization, OrganizationSlugEntity slug) : IOrganizationSlugRows

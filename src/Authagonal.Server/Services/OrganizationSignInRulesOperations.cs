@@ -131,7 +131,8 @@ public sealed class OrganizationSignInRulesOperations(
 
         org.SignInRules = stored;
         org.UpdatedAt = DateTimeOffset.UtcNow;
-        await orgStore.UpsertAsync(org, ct);
+        if (!await orgStore.TryReplaceAsync(org, ct))
+            return OperationResult<OrganizationSignInRules>.NotFound("organization_not_found");
         // This process's sign-ins see the new rule at once (D-2); see SignInRuleSnapshots.
         signInRuleSnapshots?.Drop(tenantContext);
 
@@ -154,7 +155,8 @@ public sealed class OrganizationSignInRulesOperations(
 
         org.SignInRules = null;
         org.UpdatedAt = DateTimeOffset.UtcNow;
-        await orgStore.UpsertAsync(org, ct);
+        if (!await orgStore.TryReplaceAsync(org, ct))
+            return OperationResult<bool>.NotFound("organization_not_found");
         signInRuleSnapshots?.Drop(tenantContext);
 
         await audit.LogAsync(new AuditEntry(actor, "organization.sign_in_rules_cleared", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);

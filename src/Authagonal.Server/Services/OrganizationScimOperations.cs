@@ -108,7 +108,8 @@ public sealed class OrganizationScimOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
         try
         {
-            await orgStore.UpsertAsync(org, ct);
+            if (!await orgStore.TryReplaceAsync(org, ct))
+                return OperationResult<OrganizationScimSettings>.NotFound("organization_not_found");
         }
         catch (ScimTenantTakenException ex)
         {
@@ -143,7 +144,8 @@ public sealed class OrganizationScimOperations(
 
         org.Scim = null;
         org.UpdatedAt = DateTimeOffset.UtcNow;
-        await orgStore.UpsertAsync(org, ct);
+        if (!await orgStore.TryReplaceAsync(org, ct))
+            return OperationResult<bool>.NotFound("organization_not_found");
 
         await audit.LogAsync(new AuditEntry(actor, "organization.scim_settings_cleared", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
         await RefreshGroupRolesAsync(org.Id);

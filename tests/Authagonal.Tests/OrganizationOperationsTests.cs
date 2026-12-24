@@ -429,8 +429,9 @@ public sealed partial class OrganizationOperationsTests
         var race = false;
         var orgs = Intercept<IOrganizationStore>.Around(_orgs, (method, args, call) =>
         {
-            // An existing claim is stamped with a conditional update, a new one is saved whole.
-            if (method.Name is nameof(IOrganizationStore.UpsertAsync) or nameof(IOrganizationStore.TryUpdateAsync) && !saved)
+            // An existing claim is stamped with a conditional update, a new one is added to the organisation that is there.
+            if (method.Name is nameof(IOrganizationStore.UpsertAsync) or nameof(IOrganizationStore.TryReplaceAsync)
+                or nameof(IOrganizationStore.TryUpdateAsync) && !saved)
             {
                 saved = true;
                 var result = call();

@@ -196,7 +196,8 @@ public sealed partial class OrganizationOperations(
 
         try
         {
-            await orgStore.UpsertAsync(org, ct);
+            if (!await orgStore.TryReplaceAsync(org, ct))
+                return OperationResult<OrganizationDto>.NotFound("organization_not_found");
         }
         catch (StoreItemTooLargeException)
         {
@@ -783,7 +784,8 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
         try
         {
-            await orgStore.UpsertAsync(org, ct);
+            if (!await orgStore.TryReplaceAsync(org, ct))
+                return OperationResult<OrganizationDomainDto>.NotFound("organization_not_found");
         }
         catch (StoreItemTooLargeException)
         {
@@ -959,7 +961,8 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
         try
         {
-            await orgStore.UpsertAsync(org, ct);
+            if (!await orgStore.TryReplaceAsync(org, ct))
+                return OperationResult<bool>.NotFound("organization_not_found");
         }
         catch (StoreItemTooLargeException)
         {
@@ -1004,7 +1007,8 @@ public sealed partial class OrganizationOperations(
                     if (claim.VerificationToken.Length == 0) claim.VerificationToken = NewVerificationToken();
                 }
                 org.UpdatedAt = DateTimeOffset.UtcNow;
-                await orgStore.UpsertAsync(org, CancellationToken.None);
+                // Deleted meanwhile, there is no claim left to withdraw.
+                await orgStore.TryReplaceAsync(org, CancellationToken.None);
                 DropSignInRuleSnapshot();
             }
 

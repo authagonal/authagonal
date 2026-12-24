@@ -54,6 +54,20 @@ internal sealed class EventingOrganizationStore(IOrganizationStore inner, Organi
             ct);
     }
 
+    // Forwarded explicitly, as TryUpdateAsync is: the interface's default would lose the inner store's condition.
+    public async Task<bool> TryReplaceAsync(Organization organization, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(organization);
+        var copy = OrganizationEventDiff.Clone(organization)!;
+        var written = false;
+        await recorder.WriteOrganizationAsync(
+            copy.Id, copy,
+            c => inner.GetAsync(copy.Id, c),
+            async c => written = await inner.TryReplaceAsync(copy, c).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
+        return written;
+    }
+
     // Forwarded explicitly: the interface's default would read and upsert, losing the inner store's condition.
     public async Task<bool> TryUpdateAsync(
         string organizationId, Func<Organization, bool> change, CancellationToken ct = default)

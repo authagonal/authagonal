@@ -97,7 +97,23 @@ public sealed class SqlOrganizationStore(
         return new OrganizationPage(items, next);
     }
 
-    public async Task UpsertAsync(Organization organization, CancellationToken ct = default)
+    public Task UpsertAsync(Organization organization, CancellationToken ct = default)
+        => WriteAsync(organization, replaceOnly: false, ct);
+
+    public async Task<bool> TryReplaceAsync(Organization organization, CancellationToken ct = default)
+    {
+        try
+        {
+            return await WriteAsync(organization, replaceOnly: true, ct).ConfigureAwait(false);
+        }
+        catch (DeletedMeanwhileException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>False only when <paramref name="replaceOnly"/> and there is no such organization.</summary>
+    private async Task<bool> WriteAsync(Organization organization, bool replaceOnly, CancellationToken ct)
     {
         // The rule lives once in Core so every store enforces the same shape.
         OrganizationSlug.Validate(organization.Slug);
@@ -118,10 +134,12 @@ public sealed class SqlOrganizationStore(
             }
 
             await ScimTenantClaims.WriteAsync(
-                _claims, organization, existing.Scim, () => PutDocumentAsync(organization, ct), GetAsync, ct)
+                _claims, organization, existing.Scim, () => ReplaceDocumentAsync(organization, ct), GetAsync, ct)
                 .ConfigureAwait(false);
-            return;
+            return true;
         }
+
+        if (replaceOnly) return false;
 
         // New organization. Ids and slugs share no namespace: a slug that reads as another
         // organization's id, or an id that reads as another organization's slug, would make "which
@@ -141,8 +159,9 @@ public sealed class SqlOrganizationStore(
         // refuses the create before the slug is taken.
         await ScimTenantClaims.WriteAsync(
             _claims, organization, previous: null, () => CreateAsync(organization, ct), GetAsync, ct,
-            rewrite: () => PutDocumentAsync(organization, CancellationToken.None))
+            rewrite: () => ReplaceDocumentAsync(organization, CancellationToken.None))
             .ConfigureAwait(false);
+        return true;
     }
 
     private async Task CreateAsync(Organization organization, CancellationToken ct)
@@ -158,13 +177,18 @@ public sealed class SqlOrganizationStore(
             orgPk, organization.Id, slugPk, organization.Slug, tombstones, ct).ConfigureAwait(false);
     }
 
-    private async Task PutDocumentAsync(Organization organization, CancellationToken ct)
+    /// <summary>Over the row that is there, and nothing else: one deleted since it was read stays deleted.</summary>
+    private async Task ReplaceDocumentAsync(Organization organization, CancellationToken ct)
     {
         var orgPk = partitioner.PK(OrgPartition);
-        await organizations.PutAsync(OrgRow(orgPk, organization), ct).ConfigureAwait(false);
+        if (!await organizations.UpdateIfAttrsMatchAsync(OrgRow(orgPk, organization), [], ct).ConfigureAwait(false))
+            throw new DeletedMeanwhileException(organization.Id);
         if (tombstones is not null)
             await tombstones.WriteUpsertAsync("Organizations", orgPk, organization.Id, ct).ConfigureAwait(false);
     }
+
+    private sealed class DeletedMeanwhileException(string organizationId)
+        : InvalidOperationException($"Organization '{organizationId}' was deleted while it was being updated.");
 
     private static SqlRow OrgRow(string orgPk, Organization organization) => new(orgPk, organization.Id)
     {
@@ -215,7 +239,13 @@ public sealed class SqlOrganizationStore(
         public async Task<bool> OrganizationExistsAsync(string organizationId, CancellationToken ct)
             => await organizations.GetAsync(organization.Pk, organizationId, ct: ct).ConfigureAwait(false) is not null;
 
-        public Task WriteOrganizationAsync(CancellationToken ct) => organizations.PutAsync(organization, ct);
+        /// <summary>A new row starts at a version of its own, so that a conditional update which read an earlier
+        /// organization of this id, deleted since, cannot land on this one.</summary>
+        public async Task WriteOrganizationAsync(CancellationToken ct)
+        {
+            if (!await organizations.PutIfAbsentAsync(organization, Random.Shared.NextInt64(1L << 62), ct).ConfigureAwait(false))
+                await organizations.PutAsync(organization, ct).ConfigureAwait(false);
+        }
 
         public Task DeleteOrganizationAsync(CancellationToken ct)
             => organizations.DeleteIfExistsReturningAsync(organization.Pk, organization.Sk, ct);

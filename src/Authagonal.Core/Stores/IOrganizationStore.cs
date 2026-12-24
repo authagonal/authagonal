@@ -87,7 +87,29 @@ public interface IOrganizationStore
     /// The organisation is larger than the storage service accepts; nothing changed. Optional: a store that
     /// lets the service's own exception through answers as it always has.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// As above. The library's SQL, DynamoDB and Azure Table stores also throw it, writing nothing, for an
+    /// organisation that was there when they read it and was deleted before they wrote.
+    /// </exception>
     Task UpsertAsync(Organization organization, CancellationToken ct = default);
+
+    /// <summary>
+    /// Replace an organisation that is there, as <see cref="UpsertAsync"/> does, and answer true. False, with
+    /// nothing written, when there is no such organisation: one deleted since the caller read it stays deleted,
+    /// where <see cref="UpsertAsync"/> could create it again. The server's administration of an existing
+    /// organisation writes with this.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation reads and then calls <see cref="UpsertAsync"/>, so in a store that does not
+    /// implement this a delete landing between the two can still bring the organisation back.
+    /// </remarks>
+    async Task<bool> TryReplaceAsync(Organization organization, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(organization);
+        if (await GetAsync(organization.Id, ct).ConfigureAwait(false) is null) return false;
+        await UpsertAsync(organization, ct).ConfigureAwait(false);
+        return true;
+    }
 
     /// <summary>
     /// Read an organisation, let <paramref name="change"/> edit it, and write it back. True when it was
