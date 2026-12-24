@@ -95,6 +95,8 @@ A flag still wins if both are set, so an interactive one-off restore needs no ch
 
 Hashes establish that the archive matches the manifest, not that either is authentic: the manifest sits on the same target as the data, so whoever can rewrite `Clients.jsonl.gz` can rewrite the line recording its hash. `--manifest-key` closes that: the backup HMACs the manifest, the restore verifies it, and the key lives somewhere the backup writer cannot reach. **Restore fails closed**: with no `--manifest-key` it refuses rather than warning, and `--allow-unauthenticated-manifest` is the explicit opt-out for archives written before manifest signing.
 
+A manifest records `TablePrefix`, `Source` and `RequestedTables`, and its signature covers them. A version that does not know these properties cannot authenticate a signed manifest that carries any one of them: upgrade whatever restores or merges with a manifest key before, or together with, whatever backs up. Manifests signed by earlier versions still verify.
+
 ### Incremental backups
 
 Pass `--incremental` to only back up entities modified since the last successful backup. The tool uses Azure Table Storage's built-in `Timestamp` property for filtering and tracks the high-water mark in a `.lastbackup` file in the output directory.
@@ -174,7 +176,7 @@ A clean restore cleans every table the manifest lists, including one that was em
 
 Restore applies the backup's `_tombstones` file, each table's deletes after its rows: each recorded key is deleted from the restored tables (`RestoreOptions.ApplyTombstones`, default `true`). An incremental's deletes are as much a part of its state as its upserts; skipping them would resurrect deleted rows, including GDPR-erased ones, when restoring a full plus incrementals sequence. A key that was deleted and then recreated before the backup is in both the data files and the tombstone file; restore keeps it, by the same timestamp rule a rollup applies (see [Rollups](#rollups)). The rule compares the row's timestamp as recorded in that backup's data files, so it needs the key's table to be in the backup. Most stores log a delete just before they carry it out. A row updated between the two, and read by the backup before it is deleted, has a later timestamp than the delete, so it counts as recreated and is restored although the source no longer has it. Restoring the next incremental normally removes it. It may not when the store logs its writes as well (see [Change-log-driven incrementals](#change-log-driven-incrementals)), because the update's entry can replace the delete's in the change-log; and a rollup of the chain keeps the row until the next full backup. Restore holds the deleted keys in memory while it runs, about 220 MB per million of them. Full backups carry no tombstone file. When restoring a full backup followed by incrementals, apply them oldest first so a later recreate lands after an earlier delete. The tombstone file's hash is verified against the manifest like the data files, and in an encrypted backup it is encrypted like them.
 
-Earlier versions wrote the tombstone file of an encrypted incremental in plaintext. Such a file is accepted when it matches the hash in the manifest and the manifest is authenticated (`ManifestKey` supplied and its MAC verified), and is reported as a warning (`RestoreOptions.OnWarning`, `MergeService.OnWarning`, `RollupService.OnWarning`; standard error when unset). Without an authenticated manifest the hash proves nothing, since whoever can write to the backup target can rewrite both. Restore then refuses before it changes anything, unless `RestoreOptions.AllowUnencrypted` (`--allow-unencrypted`) is set, in which case it applies the file with a warning. That option also accepts a backup that is not encrypted at all, so set it only for a backup you know is an old one. A rollup has no such option: supply the manifest key, or take a new full backup. A data file in an encrypted backup is never accepted in plaintext.
+Earlier versions wrote the tombstone file of an encrypted incremental in plaintext. Such a file is accepted when it matches the hash in the manifest and the manifest is authenticated (`ManifestKey` supplied and its MAC verified), and is reported as a warning (`RestoreOptions.OnWarning`, `MergeService.OnWarning`, `RollupService.OnWarning`; standard error when unset). Without an authenticated manifest the hash proves nothing, since whoever can write to the backup target can rewrite both. Restore then refuses before it changes anything, unless `RestoreOptions.AllowUnencrypted` (`--allow-unencrypted`) is set, in which case it applies the file with a warning. That option also accepts a backup that is not encrypted at all, so set it only for a backup you know is an old one. The `AllowUnencrypted` of a merge or rollup is only for an input that is not encrypted at all, not for this file: supply the manifest key, or take a new full backup. A data file in an encrypted backup is never accepted in plaintext.
 
 ### Exact type round-trip
 
@@ -194,6 +196,10 @@ Rows written with the `"@v"` format marker carry explicit EDM type annotations, 
 
 - The host declares the set ahead of time. It is never derived from the archive, which is the point: an archive does not get to choose which tables a restore writes.
 - Pass the **same** set to both options. A backup taken with a wider set restores only through a restore declaring the same one.
+
+### Restoring a full backup and its incrementals
+
+One restore run takes one backup. The order of separate runs is yours to get right: the full first, then every incremental after it, oldest first. A restore cannot tell that a run was left out, repeated or out of order, and nothing can tell that the last incremental is missing. To have a chain checked, merge it first and restore the merged backup (see [What a merge checks](#what-a-merge-checks)). A restore does warn (`RestoreOptions.OnWarning`; standard error when unset) when the manifest names another id than the one it was read under, as for a copied or renamed backup directory, and restores it all the same. The restore tool takes the id from the last part of `--input`, so a link such as `latest`, or a volume mounted under another name, gives that warning for a backup that is perfectly good.
 
 ## Using the library
 
@@ -245,6 +251,47 @@ A rollup refuses a file its manifest does not list, as restore does, before it w
 
 During a merge, and when restoring an incremental, tombstones apply with timestamp ordering: a delete removes a captured row only when the row's `Timestamp` does not postdate the tombstone's `DeletedAt` (equal timestamps delete). A key deleted early in the window and recreated later has both a tombstone and a live capture, and the recreated row survives the rollup. Legacy tombstones without `DeletedAt` remove unconditionally.
 
+### What a merge checks
+
+`MergeService` and `RollupService` take a full backup and then its incrementals. Before anything is written they check the manifests:
+
+- every input has a manifest that names the id it was read under, and no id is listed twice;
+- the first input is a full backup and every later one an incremental;
+- every input was taken with the same table prefix, where the manifests record it. Archives written by earlier versions do not: for those, a merge warns when the incrementals name different full backups in `ParentBackupId`;
+- every input was read from the same storage account, by the same address, where the manifests record it (`Source`, a digest of the account endpoint and the table prefix; a merged backup carries its full's). The scheme, a default port, letter case and a SAS token make no difference. An account that has moved, or is now reached by another address, needs a new full backup;
+- every incremental covers each table the full backup lists, and each one an incremental before it holds rows of. One taken with a narrower `Tables` is a chain of its own, and says nothing about the changes to the other tables. A table that has been deleted from storage since is missing in the same way, as a run leaves out a table that does not exist: take a new full backup. A change-logged table (see [Change-log-driven incrementals](#change-log-driven-incrementals)) is different: an incremental still lists a deleted one, with no rows, and is not refused. Nor is a table deleted and created again between two backups. In either case the old rows stay in the merge: take a new full backup;
+- no incremental was asked to read a table that the full backup was not, or was not asked to read one that it was. A run records the list it was given in `RequestedTables`, whether or not each table exists, with `SigningKeys` only where `IncludeSigningKeys` is on. The full holds nothing of a table it was not asked for, so rows that were there before the incremental's changes begin would be left out. An incremental asked for fewer tables is of a chain of its own, with its own watermark, so it can stand where a missing incremental of this one would. A table that both were asked for, and that was created after the full, passes;
+- no input lists a table that an earlier one has in another letter case (`users` after `Users`): a merge would treat them as two tables, and a deletion recorded under one might not reach rows held under the other. Take a new full backup, and keep the spelling in `--tables` the same on every run;
+- incrementals are listed oldest first, by `BackupTimestamp`;
+- every incremental records a `Watermark`, which is how far back its changes reach, and nothing is missing in between: it is not later than the `BackupTimestamp` of the one before it (earlier is normal, as for a backstop);
+- the first incremental was not taken before the data the full holds, and leaves no gap after it.
+
+A differing `ParentBackupId` is not refused, because a rollup does not change what later incrementals name, and an incremental that starts while a full backup is running names the full before it. A backup made by an earlier version records no `Source` and is not compared, so a chain of such backups is not told apart from one with the same prefix taken from another storage account: keep them in separate stores, with separate manifest keys. A missing last incremental cannot be detected.
+
+The order and gap checks compare the time each backup covers, not what it read. When two runs overlap, or a run fails after writing its manifest, two backups can cover the same time, and the loss of one of them may go unnoticed. If the lost one was the only full scan of `Users` for that time and the other read `Users` from the change-log, login state written then, which a change-log run does not hold (see [Full-scan backstop](#full-scan-backstop)), is missing without a warning. Do not let runs of one chain overlap, and keep each schedule in a directory or table prefix of its own.
+
+Where the full backup records `RequestedTables`, an incremental taken after the set of tables changes cannot be merged onto it: after an upgrade that adds a table to the default set, after a table is added to or removed from `Tables`, or after `IncludeSigningKeys` is turned on or off. Take a new full backup. With the file-system target, a `Tables` list not run there before normally starts a new full backup by itself, as the watermark is kept for each table prefix and list. An incremental with fewer tables than its full comes instead from turning `IncludeSigningKeys` off, from giving a host with no table prefix a `Tables` list after it ran the default set, from a table dropped from the default set, from a target that ignores the watermark scope, or from `WatermarkOverride`. A full taken by an earlier version records no list, and the merge goes ahead with a warning. `BackupService` warns through `OnWarning` when an incremental reads a table that the full it follows was not asked for, or does not read one that the full was asked for (or, where the full records no list, one it holds), so that a new full backup can be taken before a merge refuses the two. It does this where it can read that full's manifest: through `ChainSource`, or through the target if that is also a source. The backup tool does this.
+
+A merged or rolled-up backup records its full's `RequestedTables`, not what its incrementals were asked for. A backup made by an earlier version records none, and a chain in which any input lacks it is merged with a warning. Where the full records it, every incremental is still checked for more tables, by its own list or else by the tables it lists, and for fewer only where it records a list. Where the full does not, nothing is refused on this ground, since a table it does not list may just not have existed. What a merge or rollup warned of is not recorded in its result: a rollup that warned when it was made says nothing when it is later merged or restored alone, so read its warnings then.
+
+`Watermark` is only certain for the tables the full lists. For one that first appears after the full, an incremental that was not asked for it could stand in for a missing one that was; the comparison of requested tables closes this only where both the full and the incremental record a list.
+
+Two kinds of input are refused and can be left out of the list. A backup with no manifest did not finish: the manifest is written last, and the watermark moves only after it, so the next incremental covers the same window. A host that builds its list from the ids in the store has to skip these, or every later rollup is refused. And an incremental that started just before the full backup it is listed after: the full and the next incremental hold everything it does. Ids are to the second and sort the full first, so this happens when both are scheduled for the same moment. This does not hold for a rollup: an incremental refused as older than the data of one may hold changes the rollup lacks.
+
+A full backup taken between two incrementals moves the watermark, so a chain cannot run past it: what changed between the last incremental before that full and the full itself is in no incremental. Start the next merge from the newer full.
+
+A merged or rolled-up backup records in `Watermark` where its data ends. Rollups made by earlier versions did not: one is taken to hold data up to the time it was written, so an incremental taken before then is refused, and one missing between the rollup's last input and that time is not detected.
+
+For a chain you have checked by hand, `AllowUncheckedChain` (on both services, off by default) keeps only the first of these checks and the refusal of an incremental given as the full backup, and reports each use through `OnWarning`. That lifts the checks on the modes of the inputs, the table prefix, `Source`, the tables covered and asked for, the letter case of table names, the order and the gaps. It does not lift the refusal of an unencrypted input.
+
+The checks are only as good as the manifests. Pass the manifest key (`manifestKey`; `MergeToCallbackAsync` has an overload that takes it) so each one is authenticated first; without it a manifest is taken as it is found.
+
+With an `encryptionKey`, every input has to be encrypted. One whose manifest records no content key is refused before anything is written or deleted, as a restore refuses it. For archives older than backup encryption, set `AllowUnencrypted` (on both services, off by default): each such input is reported through `OnWarning`, and what is written is encrypted. A rollup whose inputs go back to before encryption was switched on needs it.
+
+A merge or rollup does not write over one of its inputs: an output id equal to an input's, ignoring case, is refused before anything is written, whether it was passed as `newBackupId` or derived from the time (`RollupService` waits for the next second rather than derive an input's id). A backup already under the output id that is not an input is still written over: files of the same name are replaced, and any other file stays where it is, not listed in the new manifest.
+
+`RollupAndCleanAsync` deletes the inputs only after it has read the new backup back and matched it against its manifest: the file hashes, no unlisted data or tombstone file, and the MAC when a manifest key is given. It reads through the source; if the target is another store, set `RollupService.VerifySource` to a source over it.
+
 ## Docker
 
 The backup tool ships a Dockerfile (`tools/Authagonal.Backup/Dockerfile`) for running in CI or without installing the .NET SDK:
@@ -267,8 +314,8 @@ For production use, run the backup tool on a schedule (e.g. daily full + hourly 
 # Daily full backup (compressed)
 0 2 * * * authagonal-backup --connection-string "$CONN" --output /backups --gzip
 
-# Hourly incremental (compressed)
-0 * * * * authagonal-backup --connection-string "$CONN" --output /backups --incremental --gzip
+# Hourly incremental (compressed), at half past so that it never starts with the full
+30 * * * * authagonal-backup --connection-string "$CONN" --output /backups --incremental --gzip
 ```
 
 Hosts embedding the library typically run hourly incrementals with the change-log path on, a daily full-scan backstop, and periodic rollups to bound the incremental chain.

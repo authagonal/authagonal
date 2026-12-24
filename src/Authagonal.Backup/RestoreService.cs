@@ -92,6 +92,16 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
                 "unauthenticated data is acceptable.");
         }
 
+        // A restore takes one backup, so this is the one part of the chain it can see. Reported and not refused:
+        // the id is often a folder's name, and a link, a mount point or "." gives a good backup another one.
+        if (manifest is not null && !string.Equals(manifest.BackupId, backupId, StringComparison.Ordinal))
+        {
+            TombstoneRules.WriteWarning(options.OnWarning,
+                $"The manifest of backup '{backupId}' names '{manifest.BackupId}': it was reached through a link, a "
+                + "mount point or another spelling of its folder, or it is a copy or a renamed archive. It is "
+                + "restored as it is.");
+        }
+
         // Envelope: unwrap the content key, and refuse a downgrade.
         //
         // A caller who supplies an EncryptionKey has said this deployment's backups are encrypted, so
@@ -148,7 +158,8 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
                 throw new InvalidOperationException(
                     $"Refusing a Clean restore of incremental backup '{backupId}': it contains only rows changed " +
                     $"since {manifest?.Watermark:o}, so cleaning first would destroy every unchanged row. Restore the " +
-                    $"{parent} with --mode clean, then this incremental with --mode upsert. " +
+                    $"{parent} with --mode clean, then the incrementals taken after it, oldest first, up to and " +
+                    "including this one, with --mode upsert. " +
                     "Pass AllowCleanFromIncremental to override.");
             }
 

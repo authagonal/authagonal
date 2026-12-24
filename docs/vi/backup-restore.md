@@ -90,6 +90,8 @@ Nếu đặt cả hai thì cờ vẫn được ưu tiên, nên một lần khôi
 
 Hash xác lập rằng kho lưu trữ khớp với manifest, chứ không chứng minh cái nào là xác thực: manifest nằm trên cùng đích với dữ liệu, nên ai có thể viết lại `Clients.jsonl.gz` cũng có thể viết lại dòng ghi hash của nó. `--manifest-key` bịt lỗ hổng đó: bản sao lưu tính HMAC cho manifest, bước khôi phục kiểm tra nó, và khóa nằm ở nơi mà bên ghi bản sao lưu không với tới được. **Khôi phục đóng khi lỗi**: không có `--manifest-key` thì nó từ chối thay vì chỉ cảnh báo, và `--allow-unauthenticated-manifest` là lựa chọn tường minh để bỏ qua cho các kho lưu trữ được ghi trước khi có tính năng ký manifest.
 
+Manifest ghi `TablePrefix`, `Source` và `RequestedTables`, và chữ ký của nó bao gồm các thuộc tính này. Phiên bản không biết các thuộc tính này không thể xác thực một manifest đã ký có chứa bất kỳ thuộc tính nào trong số đó: hãy nâng cấp những gì khôi phục hoặc hợp nhất bằng khóa manifest trước, hoặc cùng lúc với những gì sao lưu. Manifest do các phiên bản trước ký vẫn được xác minh.
+
 ### Sao lưu tăng dần {#incremental-backups}
 
 Truyền `--incremental` để chỉ sao lưu các entity bị sửa đổi kể từ lần sao lưu thành công gần nhất. Công cụ dùng thuộc tính `Timestamp` dựng sẵn của Azure Table Storage để lọc và theo dõi watermark cao nhất trong một tệp `.lastbackup` ở thư mục đầu ra.
@@ -166,6 +168,8 @@ Khôi phục cũng đưa phiên bản của [sự kiện tổ chức](organizati
 
 Sau các tệp dữ liệu, bước khôi phục áp dụng tệp `_tombstones` của bản sao lưu: mỗi khóa được ghi lại sẽ bị xóa khỏi các bảng đã khôi phục (`RestoreOptions.ApplyTombstones`, mặc định `true`). Các thao tác xóa của một bản tăng dần cũng là một phần trạng thái của nó không kém các thao tác upsert; bỏ qua chúng sẽ làm sống lại các hàng đã xóa, kể cả những hàng đã bị xóa theo GDPR, khi khôi phục một chuỗi gồm bản đầy đủ cộng các bản tăng dần. Bản sao lưu đầy đủ không mang tệp tombstone. Khi khôi phục một bản đầy đủ theo sau là các bản tăng dần, hãy áp dụng chúng từ cũ nhất tới mới nhất để một lần tạo lại về sau được ghi sau một lần xóa trước đó. Hash của tệp tombstone được kiểm tra với manifest giống như các tệp dữ liệu.
 
+Các phiên bản trước ghi tệp tombstone của một bản tăng dần đã mã hóa dưới dạng văn bản thuần. Tệp như vậy được chấp nhận khi khớp với hash trong manifest và manifest đã được xác thực (có cung cấp `ManifestKey` và MAC của nó được xác minh), và được báo bằng cảnh báo (`RestoreOptions.OnWarning`, `MergeService.OnWarning`, `RollupService.OnWarning`; ra lỗi chuẩn nếu không đặt). Không có manifest đã xác thực thì hash không chứng minh được gì, vì ai ghi được vào đích sao lưu đều có thể viết lại cả hai. Khi đó bước khôi phục từ chối trước khi thay đổi bất cứ thứ gì, trừ khi đặt `RestoreOptions.AllowUnencrypted` (`--allow-unencrypted`), trong trường hợp đó nó áp dụng tệp kèm cảnh báo. Tùy chọn này cũng chấp nhận một bản sao lưu hoàn toàn không mã hóa, nên chỉ đặt nó cho bản sao lưu mà bạn biết là bản cũ. `AllowUnencrypted` của thao tác hợp nhất hoặc rollup chỉ dành cho đầu vào hoàn toàn không mã hóa, không dành cho tệp này: hãy cung cấp khóa manifest, hoặc tạo bản sao lưu đầy đủ mới. Tệp dữ liệu trong một bản sao lưu đã mã hóa không bao giờ được chấp nhận dưới dạng văn bản thuần.
+
 ### Giữ nguyên chính xác kiểu dữ liệu {#exact-type-round-trip}
 
 Các hàng được ghi với dấu định dạng `"@v"` mang chú thích kiểu EDM tường minh, nên bước khôi phục tái tạo đúng kiểu cột gốc (`Int64`, `Guid`, `Binary`, `DateTime`, `Double`); một chuỗi không có chú thích được khôi phục thành chuỗi. Các tệp sao lưu kiểu cũ không có dấu này sẽ quay về cách suy luận dựa trên hình dạng giá trị, chỉ được giữ lại để các bản sao lưu cũ vẫn khôi phục được (suy luận có thể gán sai kiểu cho các cột chuỗi trông giống GUID hoặc ngày tháng).
@@ -184,6 +188,10 @@ Các hàng được ghi với dấu định dạng `"@v"` mang chú thích kiể
 
 - Host khai báo tập này từ trước. Nó không bao giờ được suy ra từ kho lưu trữ, và đó chính là mục đích: kho lưu trữ không được quyền chọn những bảng mà bước khôi phục sẽ ghi.
 - Truyền **cùng một** tập cho cả hai tùy chọn. Một bản sao lưu được tạo với tập rộng hơn chỉ khôi phục được qua một lần khôi phục khai báo cùng tập đó.
+
+### Khôi phục một bản đầy đủ và các bản tăng dần của nó {#restoring-a-full-backup-and-its-incrementals}
+
+Mỗi lần chạy khôi phục nhận một bản sao lưu. Thứ tự của các lần chạy riêng rẽ do bạn chịu trách nhiệm: bản đầy đủ trước, sau đó là mọi bản tăng dần sau nó, cũ nhất trước. Bước khôi phục không thể biết một lần chạy đã bị bỏ qua, bị lặp lại hay sai thứ tự, và không gì có thể biết bản tăng dần cuối cùng bị thiếu. Để chuỗi được kiểm tra, hãy hợp nhất nó trước rồi khôi phục bản đã hợp nhất (xem [Bước hợp nhất kiểm tra những gì](#what-a-merge-checks)). Tuy vậy, bước khôi phục có cảnh báo (`RestoreOptions.OnWarning`; ra lỗi chuẩn nếu không đặt) khi manifest ghi một id khác với id đã dùng để đọc nó, như với một thư mục sao lưu được sao chép hoặc đổi tên, và vẫn khôi phục bản đó. Công cụ khôi phục lấy id từ phần cuối của `--input`, nên một liên kết như `latest`, hoặc một volume được gắn dưới tên khác, sẽ gây ra cảnh báo này dù bản sao lưu hoàn toàn tốt.
 
 ## Dùng thư viện {#using-the-library}
 
@@ -231,6 +239,47 @@ Mọi bộ lọc tăng dần, kể cả lưới an toàn, đều trừ `BackupDe
 
 Trong khi hợp nhất, tombstone được áp dụng theo thứ tự thời gian: một thao tác xóa chỉ loại bỏ một hàng đã ghi nhận khi `Timestamp` của hàng không muộn hơn `DeletedAt` của tombstone. Một khóa bị xóa sớm trong cửa sổ và được tạo lại sau đó có cả một tombstone lẫn một bản ghi nhận đang tồn tại, và hàng được tạo lại sẽ tồn tại qua bước rollup. Các tombstone kiểu cũ không có `DeletedAt` sẽ xóa vô điều kiện.
 
+### Bước hợp nhất kiểm tra những gì {#what-a-merge-checks}
+
+`MergeService` và `RollupService` nhận một bản đầy đủ rồi đến các bản tăng dần của nó. Trước khi ghi bất cứ thứ gì, chúng kiểm tra các manifest:
+
+- mỗi đầu vào đều có manifest ghi đúng id mà nó được đọc theo, và không id nào xuất hiện hai lần;
+- đầu vào đầu tiên là một bản đầy đủ và mọi đầu vào sau đó là bản tăng dần;
+- mọi đầu vào đều được tạo với cùng một tiền tố tên bảng, khi manifest có ghi tiền tố đó. Các bản lưu trữ do phiên bản trước tạo ra không ghi: với chúng, bước hợp nhất sẽ cảnh báo khi các bản tăng dần ghi những bản đầy đủ khác nhau trong `ParentBackupId`;
+- mọi đầu vào đều được đọc từ cùng một tài khoản lưu trữ, qua cùng một địa chỉ, khi manifest có ghi điều đó (`Source`, một giá trị băm của điểm cuối tài khoản và tiền tố tên bảng; bản đã hợp nhất mang giá trị của bản đầy đủ). Lược đồ, cổng mặc định, chữ hoa chữ thường và token SAS không tạo ra khác biệt. Tài khoản đã được chuyển đi, hoặc nay được truy cập qua địa chỉ khác, cần một bản đầy đủ mới;
+- mỗi bản tăng dần bao gồm mọi bảng mà bản đầy đủ liệt kê, và mọi bảng mà một bản tăng dần đứng trước nó có chứa hàng. Một bản được tạo với `Tables` hẹp hơn là một chuỗi riêng, và không cho biết gì về thay đổi ở các bảng còn lại. Một bảng đã bị xóa khỏi kho lưu trữ kể từ đó cũng thiếu theo cách tương tự, vì một lượt chạy bỏ qua bảng không tồn tại: hãy tạo bản sao lưu đầy đủ mới. Bảng được theo dõi bằng change-log (xem [Sao lưu tăng dần dựa trên change-log](#change-log-driven-incrementals)) thì khác: bản tăng dần vẫn liệt kê bảng đã bị xóa, với không hàng nào, và không bị từ chối. Bảng bị xóa rồi tạo lại giữa hai lần sao lưu cũng không bị từ chối. Trong cả hai trường hợp, các hàng cũ vẫn còn trong kết quả hợp nhất: hãy tạo bản đầy đủ mới;
+- không bản tăng dần nào được yêu cầu đọc một bảng mà bản đầy đủ không được yêu cầu đọc, hoặc không được yêu cầu đọc một bảng mà bản đầy đủ được yêu cầu. Một lượt chạy ghi lại danh sách nó nhận được trong `RequestedTables`, dù từng bảng có tồn tại hay không, với `SigningKeys` chỉ khi `IncludeSigningKeys` được bật. Bản đầy đủ không có gì của một bảng nó không được yêu cầu đọc, nên các hàng đã có trước khi các thay đổi của bản tăng dần bắt đầu sẽ bị bỏ sót. Bản tăng dần được yêu cầu ít bảng hơn thuộc một chuỗi riêng, có `Watermark` riêng, nên nó có thể thế chỗ một bản tăng dần bị thiếu của chuỗi này. Bảng được yêu cầu cho cả hai và được tạo sau bản đầy đủ thì được chấp nhận;
+- không đầu vào nào liệt kê một bảng mà đầu vào đứng trước có dưới dạng chữ hoa chữ thường khác (`users` sau `Users`): bước hợp nhất sẽ coi chúng là hai bảng, và một lệnh xóa được ghi dưới tên này có thể không tới được các hàng được giữ dưới tên kia. Hãy tạo một bản đầy đủ mới, và giữ nguyên cách viết trong `--tables` ở mọi lần chạy;
+- các bản tăng dần được liệt kê cũ nhất trước, theo `BackupTimestamp`;
+- mọi bản tăng dần đều ghi một `Watermark`, tức là các thay đổi của nó lùi về đến đâu, và không thiếu gì ở giữa: nó không muộn hơn `BackupTimestamp` của bản đứng trước (sớm hơn là bình thường, như với lượt lưới an toàn);
+- bản tăng dần đầu tiên không được tạo trước dữ liệu mà bản đầy đủ đang giữ, và không để lại khoảng trống sau đó.
+
+`ParentBackupId` khác nhau không bị từ chối, vì rollup không làm thay đổi giá trị mà các bản tăng dần về sau ghi, và một bản tăng dần bắt đầu trong khi một bản đầy đủ đang chạy sẽ ghi bản đầy đủ trước đó. Bản sao lưu do phiên bản trước tạo ra không ghi `Source` và không được so sánh, nên một chuỗi gồm các bản như vậy không được phân biệt với chuỗi có cùng tiền tố được tạo từ một tài khoản lưu trữ khác: hãy giữ chúng ở các kho riêng, với khóa manifest riêng. Không thể phát hiện việc thiếu bản tăng dần cuối cùng.
+
+Các bước kiểm tra thứ tự và khoảng trống so sánh khoảng thời gian mà mỗi bản sao lưu bao phủ, không so sánh những gì nó đã đọc. Khi hai lượt chạy chồng lên nhau, hoặc một lượt chạy thất bại sau khi đã ghi manifest, hai bản sao lưu có thể bao phủ cùng một khoảng thời gian, và việc mất một trong hai bản có thể không được nhận ra. Nếu bản bị mất là lượt quét toàn bộ duy nhất của `Users` cho khoảng đó còn bản kia đọc `Users` từ change-log, thì trạng thái đăng nhập được ghi khi ấy, thứ mà lượt chạy theo change-log không chứa (xem [Lượt quét toàn bộ làm lưới an toàn](#full-scan-backstop)), sẽ bị thiếu mà không có cảnh báo. Đừng để các lượt chạy của cùng một chuỗi chồng lên nhau, và cho mỗi lịch một thư mục hoặc tiền tố bảng riêng.
+
+Khi bản đầy đủ có ghi `RequestedTables`, bản tăng dần tạo sau khi tập bảng thay đổi không thể được hợp nhất lên nó: sau một lần nâng cấp thêm bảng vào tập mặc định, sau khi thêm hoặc bớt một bảng trong `Tables`, hoặc sau khi bật hay tắt `IncludeSigningKeys`. Hãy tạo bản sao lưu đầy đủ mới. Với đích là hệ thống tệp, một danh sách `Tables` chưa từng chạy ở đó thường tự bắt đầu một bản đầy đủ mới, vì `Watermark` được lưu theo từng tiền tố bảng và danh sách. Bản tăng dần có ít bảng hơn bản đầy đủ của nó thì sinh ra khi tắt `IncludeSigningKeys`, khi đặt danh sách `Tables` cho một host không có tiền tố bảng vốn đang chạy tập mặc định, khi một bảng bị loại khỏi tập mặc định, khi đích bỏ qua phạm vi của `Watermark`, hoặc do `WatermarkOverride`. Bản đầy đủ do phiên bản cũ tạo không ghi danh sách nào, và việc hợp nhất vẫn tiếp tục kèm cảnh báo. `BackupService` cảnh báo qua `OnWarning` khi một bản tăng dần đọc một bảng mà bản đầy đủ nó đi theo không được yêu cầu đọc, hoặc không đọc một bảng mà bản đầy đủ đó đã được yêu cầu đọc (hoặc, nếu bản đầy đủ không ghi danh sách, một bảng mà nó chứa), để có thể tạo bản sao lưu đầy đủ mới trước khi việc hợp nhất từ chối hai bản này. Nó làm việc đó nếu đọc được manifest của bản đầy đủ: qua `ChainSource`, hoặc qua đích nếu đích cũng là một nguồn. Công cụ sao lưu làm việc này.
+
+Bản sao lưu đã hợp nhất hoặc rollup ghi lại `RequestedTables` của bản đầy đủ, không phải những gì được yêu cầu cho các bản tăng dần. Bản sao lưu do phiên bản cũ tạo không ghi danh sách nào, và chuỗi có bất kỳ đầu vào nào thiếu nó sẽ được hợp nhất kèm cảnh báo. Khi bản đầy đủ có ghi, mọi bản tăng dần vẫn được kiểm tra xem có thừa bảng không, theo danh sách của chính nó hoặc theo các bảng nó liệt kê, và chỉ kiểm tra thiếu bảng khi nó có ghi danh sách. Khi bản đầy đủ không ghi, không có gì bị từ chối vì lý do này, vì một bảng nó không liệt kê có thể đơn giản là chưa tồn tại. Những gì việc hợp nhất hoặc rollup đã cảnh báo không được ghi lại trong kết quả: một rollup đã cảnh báo lúc được tạo sẽ không nói gì khi sau đó được hợp nhất hoặc khôi phục một mình, vì vậy hãy đọc cảnh báo của nó ngay lúc đó.
+
+`Watermark` chỉ chắc chắn đối với các bảng mà bản đầy đủ liệt kê. Với một bảng xuất hiện lần đầu sau bản đầy đủ, một bản tăng dần không được yêu cầu đọc bảng đó có thể thế chỗ một bản bị thiếu đã được yêu cầu đọc; việc so sánh các bảng được yêu cầu chỉ ngăn được điều này khi cả bản đầy đủ lẫn bản tăng dần đều ghi danh sách.
+
+Có hai loại đầu vào bị từ chối và có thể bỏ ra khỏi danh sách. Một bản sao lưu không có manifest là bản chưa hoàn tất: manifest được ghi sau cùng, và watermark chỉ dịch chuyển sau đó, nên bản tăng dần tiếp theo bao phủ cùng cửa sổ ấy. Một host lập danh sách từ các id có trong kho phải bỏ qua những bản này, nếu không mọi lần rollup về sau đều bị từ chối. Và một bản tăng dần bắt đầu ngay trước bản đầy đủ mà nó được liệt kê phía sau: bản đầy đủ và bản tăng dần kế tiếp chứa mọi thứ mà nó chứa. Id chính xác đến giây và xếp bản đầy đủ lên trước, nên điều này xảy ra khi cả hai được lên lịch vào cùng một thời điểm. Điều này không đúng với một rollup: một bản tăng dần bị từ chối vì cũ hơn dữ liệu của rollup có thể chứa những thay đổi mà rollup đó thiếu.
+
+Một bản đầy đủ được tạo giữa hai bản tăng dần sẽ dời watermark, nên chuỗi không thể đi qua nó: những gì thay đổi giữa bản tăng dần cuối cùng trước bản đầy đủ đó và chính bản đầy đủ đó không nằm trong bản tăng dần nào. Hãy bắt đầu lần hợp nhất tiếp theo từ bản đầy đủ mới hơn.
+
+Một bản sao lưu đã hợp nhất hoặc đã rollup ghi vào `Watermark` điểm kết thúc của dữ liệu. Các rollup do phiên bản trước tạo ra không ghi điều đó: một rollup như vậy được coi là chứa dữ liệu đến thời điểm nó được ghi, nên bản tăng dần tạo trước thời điểm đó bị từ chối, và một bản bị thiếu giữa đầu vào cuối cùng của rollup và thời điểm đó sẽ không được phát hiện.
+
+Với chuỗi bạn đã tự kiểm tra, `AllowUncheckedChain` (có trên cả hai dịch vụ, mặc định tắt) chỉ giữ lại kiểm tra đầu tiên trong số này và việc từ chối một bản tăng dần được truyền vào làm bản đầy đủ, đồng thời báo mỗi lần sử dụng qua `OnWarning`. Tùy chọn này bỏ qua các kiểm tra về chế độ của đầu vào, tiền tố tên bảng, `Source`, các bảng được bao phủ và được yêu cầu, chữ hoa chữ thường của tên bảng, thứ tự và khoảng trống. Nó không bỏ việc từ chối đầu vào không được mã hóa.
+
+Các kiểm tra chỉ tốt như chính các manifest. Hãy truyền khóa manifest (`manifestKey`; `MergeToCallbackAsync` có một overload nhận khóa này) để mỗi manifest được xác thực trước; không có khóa thì manifest được chấp nhận đúng như khi đọc được.
+
+Khi có `encryptionKey`, mọi đầu vào đều phải được mã hóa. Đầu vào có manifest không ghi khóa nội dung sẽ bị từ chối trước khi ghi hay xóa bất cứ thứ gì, giống như khi khôi phục. Với các kho lưu trữ cũ hơn tính năng mã hóa bản sao lưu, hãy đặt `AllowUnencrypted` (có trên cả hai dịch vụ, mặc định tắt): mỗi đầu vào như vậy được báo qua `OnWarning`, và những gì được ghi ra đều được mã hóa. Rollup có đầu vào từ trước khi bật mã hóa cần đến thiết lập này.
+
+Hợp nhất hoặc rollup không ghi đè lên đầu vào của chính nó: một id đầu ra trùng với id của một đầu vào, không phân biệt chữ hoa chữ thường, bị từ chối trước khi ghi bất cứ thứ gì, dù được truyền qua `newBackupId` hay suy ra từ thời gian (`RollupService` chờ sang giây kế tiếp thay vì suy ra id của một đầu vào). Một bản sao lưu đã có sẵn dưới id đầu ra mà không phải đầu vào thì vẫn bị ghi đè: các tệp cùng tên được thay thế, còn mọi tệp khác vẫn nằm nguyên tại chỗ, không được liệt kê trong manifest mới.
+
+`RollupAndCleanAsync` chỉ xóa các đầu vào sau khi đã đọc lại bản sao lưu mới và đối chiếu với manifest của nó: hash của các tệp, không có tệp dữ liệu hay tệp tombstone nào không được liệt kê, và MAC khi có khóa manifest. Nó đọc qua nguồn; nếu đích là một kho khác, hãy đặt `RollupService.VerifySource` thành một nguồn trỏ tới kho đó.
+
 ## Docker {#docker}
 
 Công cụ sao lưu có sẵn một Dockerfile (`tools/Authagonal.Backup/Dockerfile`) để chạy trong CI hoặc không cần cài .NET SDK:
@@ -253,8 +302,8 @@ Công cụ khôi phục không có image; hãy chạy nó bằng .NET SDK (`dotn
 # Daily full backup (compressed)
 0 2 * * * authagonal-backup --connection-string "$CONN" --output /backups --gzip
 
-# Hourly incremental (compressed)
-0 * * * * authagonal-backup --connection-string "$CONN" --output /backups --incremental --gzip
+# Hourly incremental (compressed), at half past so that it never starts with the full
+30 * * * * authagonal-backup --connection-string "$CONN" --output /backups --incremental --gzip
 ```
 
 Các host nhúng thư viện thường chạy bản tăng dần hằng giờ với đường change-log được bật, một lượt quét toàn bộ làm lưới an toàn hằng ngày, và các lần rollup định kỳ để giới hạn độ dài chuỗi tăng dần.

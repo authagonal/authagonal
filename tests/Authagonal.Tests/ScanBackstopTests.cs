@@ -200,8 +200,9 @@ public class ScanBackstopTests(AzuriteFixture azurite)
 
             // Window event 2: u1 comes back with the same id + email (same PK|RK everywhere);
             // u2 stays deleted. The delay guarantees the recreated row's storage Timestamp strictly
-            // postdates the tombstone's client-stamped DeletedAt.
-            await Task.Delay(250);
+            // postdates the tombstone's client-stamped DeletedAt. It is over a second so that the two
+            // incrementals get different ids, which are the time to the second.
+            await Task.Delay(1100);
             await store.CreateAsync(User("u1", "ada@acme.test", "Ada", "Lovelace"));
             var incr2 = await new BackupService(_svc, target, Opt(true)).RunAsync();
 

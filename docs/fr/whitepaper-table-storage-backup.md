@@ -155,7 +155,7 @@ Un calendrier de production typique pourrait ressembler à ceci :
 
 - **Toutes les heures :** sauvegarde incrémentale
 - **Quotidien (2 h) :** sauvegarde complète
-- **Hebdomadaire :** rollup (fusionner les sauvegardes quotidiennes + les incréments horaires de la semaine précédente, supprimer les originaux)
+- **Hebdomadaire :** rollup (pour chaque jour de la semaine précédente, fusionner la sauvegarde complète de ce jour avec les incréments qui l'ont suivie, supprimer les originaux)
 
 ## Restauration
 
@@ -201,9 +201,10 @@ Chaque sauvegarde inclut un fichier `_manifest.json` qui enregistre :
 - **BackupId** : identifiant horodaté (par exemple `20260329-120000` ou `20260329-180000-incr`)
 - **Mode** : `"full"` ou `"incremental"`
 - **BackupTimestamp** : quand la sauvegarde a commencé (UTC)
-- **Watermark** : pour les incréments, l'horodatage de coupure utilisé pour le filtrage
+- **Watermark** : pour un incrément, jusqu'où remontent ses modifications ; pour une sauvegarde fusionnée ou consolidée, jusqu'où vont ses données
 - **Compressed** : si les fichiers sont compressés en GZip
 - **Tables** : un dictionnaire associant les noms de table au nombre d'entités et aux durées
+- **RequestedTables** : les tables que l'exécution devait lire, que chacune existe ou contienne des lignes ou non
 - **TombstoneCount** : nombre d'enregistrements de tombstone (incrémental uniquement)
 - **TotalEntities** : nombre total d'entités sur l'ensemble des tables
 - **DurationSeconds** : temps d'horloge de l'exécution de la sauvegarde

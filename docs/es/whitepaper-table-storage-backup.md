@@ -155,7 +155,7 @@ Una programación de producción típica podría verse así:
 
 - **Cada hora:** copia de seguridad incremental
 - **Diariamente (2:00):** copia de seguridad completa
-- **Semanalmente:** rollup (fusionar las incrementales diarias y horarias de la semana anterior, eliminar los originales)
+- **Semanalmente:** rollup (para cada día de la semana anterior, fusionar la copia completa de ese día con las incrementales que la siguieron, eliminar los originales)
 
 ## Restauración
 
@@ -201,9 +201,10 @@ Cada copia de seguridad incluye un archivo `_manifest.json` que registra:
 - **BackupId**: identificador con marca de tiempo (por ejemplo, `20260329-120000` o `20260329-180000-incr`)
 - **Mode**: `"full"` o `"incremental"`
 - **BackupTimestamp**: cuándo comenzó la copia de seguridad (UTC)
-- **Watermark**: para las incrementales, la marca de tiempo de corte usada para el filtrado
+- **Watermark**: para una incremental, hasta dónde se remontan sus cambios; para una copia fusionada o consolidada, dónde terminan sus datos
 - **Compressed**: si los archivos están comprimidos con GZip
 - **Tables**: un diccionario de nombres de tabla a recuentos de entidades y duraciones
+- **RequestedTables**: las tablas que se pidió leer a la ejecución, exista o no cada una y tenga o no filas
 - **TombstoneCount**: número de registros de tombstone (solo incremental)
 - **TotalEntities**: recuento agregado de entidades en todas las tablas
 - **DurationSeconds**: tiempo real transcurrido de la ejecución de la copia de seguridad

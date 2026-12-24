@@ -155,7 +155,7 @@ Ein typischer Produktionsplan könnte so aussehen:
 
 - **Stündlich:** Inkrementelle Sicherung
 - **Täglich (2 Uhr):** Vollständige Sicherung
-- **Wöchentlich:** Rollup (Zusammenführen der täglichen + stündlichen Inkremente der vorherigen Woche, Löschen der Originale)
+- **Wöchentlich:** Rollup (für jeden Tag der vorherigen Woche die vollständige Sicherung dieses Tages mit den darauf folgenden Inkrementen zusammenführen, die Originale löschen)
 
 ## Wiederherstellung
 
@@ -201,9 +201,10 @@ Jede Sicherung enthält eine Datei `_manifest.json`, die Folgendes verzeichnet:
 - **BackupId**: Zeitgestempelte Kennung (z. B. `20260329-120000` oder `20260329-180000-incr`)
 - **Mode**: `"full"` oder `"incremental"`
 - **BackupTimestamp**: Wann die Sicherung begonnen hat (UTC)
-- **Watermark**: Bei Inkrementen der für die Filterung verwendete Grenzzeitstempel
+- **Watermark**: Bei einer inkrementellen Sicherung, wie weit ihre Änderungen zurückreichen; bei einer zusammengeführten oder per Rollup erzeugten, bis wohin ihre Daten reichen
 - **Compressed**: Ob die Dateien GZip-komprimiert sind
 - **Tables**: Ein Dictionary von Tabellennamen zu Entitätsanzahlen und Dauern
+- **RequestedTables**: Die Tabellen, die der Lauf lesen sollte, ob die jeweilige Tabelle existiert bzw. Zeilen enthält oder nicht
 - **TombstoneCount**: Anzahl der Tombstone-Datensätze (nur bei Inkrementen)
 - **TotalEntities**: Aggregierte Entitätsanzahl über alle Tabellen
 - **DurationSeconds**: Wall-Clock-Zeit für den Sicherungslauf

@@ -294,6 +294,7 @@ public class RestoreRecreatedRowTests(AzuriteFixture azurite)
             BackupId = backupId,
             BackupTimestamp = RowTime,
             Mode = mode,
+            Watermark = mode == "incremental" ? RowTime : null,
         };
         foreach (var (file, lines) in files)
         {

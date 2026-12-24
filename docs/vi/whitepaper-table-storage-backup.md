@@ -155,7 +155,7 @@ Một lịch production điển hình có thể trông như thế này:
 
 - **Hàng giờ:** Sao lưu tăng dần
 - **Hàng ngày (2 giờ sáng):** Sao lưu đầy đủ
-- **Hàng tuần:** Rollup (hợp nhất các bản tăng dần hàng ngày + hàng giờ của tuần trước, xóa các bản gốc)
+- **Hàng tuần:** Rollup (với mỗi ngày của tuần trước, hợp nhất bản đầy đủ của ngày đó với các bản tăng dần theo sau nó, xóa các bản gốc)
 
 ## Khôi phục
 
@@ -201,9 +201,10 @@ Mọi bản sao lưu đều bao gồm một tệp `_manifest.json` ghi lại:
 - **BackupId**: Mã định danh có dấu thời gian (ví dụ `20260329-120000` hoặc `20260329-180000-incr`)
 - **Mode**: `"full"` hoặc `"incremental"`
 - **BackupTimestamp**: Thời điểm bản sao lưu bắt đầu (UTC)
-- **Watermark**: Với các bản tăng dần, dấu thời gian ngưỡng dùng để lọc
+- **Watermark**: Với bản tăng dần, các thay đổi của nó lùi về đến đâu; với bản đã hợp nhất hoặc rollup, dữ liệu của nó kết thúc ở đâu
 - **Compressed**: Các tệp có được nén GZip hay không
 - **Tables**: Một từ điển ánh xạ tên bảng đến số lượng thực thể và thời lượng
+- **RequestedTables**: Các bảng mà lượt chạy được yêu cầu đọc, dù từng bảng có tồn tại hoặc có hàng hay không
 - **TombstoneCount**: Số lượng bản ghi tombstone (chỉ với bản tăng dần)
 - **TotalEntities**: Tổng số lượng thực thể trên tất cả các bảng
 - **DurationSeconds**: Thời gian thực tế cho lần chạy sao lưu

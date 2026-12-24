@@ -308,6 +308,47 @@
   a word.
 - **A passwordless claim's confirmation link keeps its client and `returnUrl`.** The link's credential binding was read
   as the client, and the client as the `returnUrl`, so the page after confirming led to neither.
+- **A merge or rollup checks its chain before it writes anything.** Inputs were taken as listed. The first must now be a
+  full backup and the rest its incrementals, oldest first and with none missing between them, each with a manifest that
+  names the id it was read under. They must also come from the same table prefix, which a manifest now records
+  (`TablePrefix`), and each incremental must cover every table the full lists or an incremental before it holds rows of.
+  No input may list a table that an earlier one has in another letter case (`users` after `Users`): a merge would treat
+  them as two tables. Take a new full backup, and keep the spelling in `--tables` the same on every run.
+  Every run now records the tables it was asked to read (`RequestedTables`), and an incremental asked for more
+  tables than its full, or for fewer, is refused. **After an upgrade that
+  adds a table, or after `IncludeSigningKeys` is turned on or off, the next incremental cannot be merged until a new
+  full backup is taken**, nor can one taken after `Tables` changes. There a run of the file-system target normally
+  starts a new full by itself; see the backup docs for when it does not. `BackupService` warns when it takes an
+  incremental that reads more tables than the full, or fewer, where it can read the full's manifest. A chain made by an
+  earlier version records no list and is merged with a warning. An incremental whose manifest records no `Watermark`
+  is refused.
+  For archives that do not record the prefix, a merge warns when the incrementals name different full backups. A rollup
+  can no longer run past a later full backup: start from that one. An output id that is the id of an input, passed or
+  derived from the time, is refused. `MergeToCallbackAsync` holds its inputs to the same chain checks. For a chain
+  checked by hand, `AllowUncheckedChain` on `MergeService` and `RollupService` keeps only the id checks and the refusal
+  of an incremental given as the full backup, and warns. It skips the `Source` comparison too, and does not lift the
+  refusal of an unencrypted input. A rollup made by an earlier version is taken to hold data up
+  to the time it was written. A manifest
+  signed by this version does not verify under an earlier version, which does not know `TablePrefix`, `Source` or
+  `RequestedTables`:
+  upgrade whatever restores or merges with a manifest key before, or together with, whatever backs up. Manifests
+  signed by earlier versions still verify here.
+- **A merge or rollup refuses inputs read from different storage accounts or addresses.** A backup now records
+  `Source`, a digest of the account endpoint and the table prefix, beside `TablePrefix`; a merged backup takes its
+  full's, and all inputs that record one are compared. Two deployments that use the same prefix in different accounts
+  could be merged together. After moving a deployment's storage, or changing the address it is reached by, take a new
+  full backup. Backups made by earlier versions record none and are not compared.
+- **A merge or rollup given an encryption key refuses an input that is not encrypted, as restore does.** It took the
+  input as it was. For archives that predate backup encryption, set the new `AllowUnencrypted` on `MergeService` or
+  `RollupService`; each such input is then reported through `OnWarning`. A rollup whose inputs go back to before
+  encryption was switched on needs it.
+- **`RollupAndCleanAsync` reads the new backup back before it deletes the inputs.** The manifest, its MAC when a key is
+  given, and every file hash are checked first, and on a failure the inputs stay. If the target is another store than the
+  source, set `RollupService.VerifySource`, or the call fails with the new backup written and nothing deleted. Reading
+  back takes time in proportion to the size of the rollup.
+- **A restore warns of a backup whose manifest names another id.** A copied or renamed backup directory is still
+  restored, and the warning (`RestoreOptions.OnWarning`, or standard error) names the id in its manifest. A link or a
+  mount point that gives a backup another name gets the same warning.
 - **A SCIM group that the store cannot hold is a `400`.** A group over the storage item limit (1 MiB on Azure Tables,
   400 KB on DynamoDB) answered a `POST`, `PUT` or `PATCH` with `500`, or `503` to an organization's directory. It is
   now `400 invalidValue` and the group is left as it was. A third-party `IScimGroupStore` may throw

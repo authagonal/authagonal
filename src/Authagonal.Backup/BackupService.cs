@@ -18,6 +18,16 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    /// <summary>Where warnings go; standard error when null.</summary>
+    public Action<string>? OnWarning { get; set; }
+
+    /// <summary>
+    /// Where an incremental reads the manifest of the full backup it follows, to warn when it reads a table that
+    /// one was not asked to read. The target when null, if it is also a source; otherwise nothing is checked here
+    /// and the merge is the first to say.
+    /// </summary>
+    public IBackupSource? ChainSource { get; set; }
+
     public async Task<BackupManifest> RunAsync(CancellationToken ct = default)
     {
         var tables = options.Tables ?? BackupDefaults.Tables;
@@ -91,7 +101,11 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
             Mode = watermark.HasValue ? "incremental" : "full",
             Compressed = options.Gzip,
             Watermark = watermark,
+            TablePrefix = prefix,
+            Source = serviceClient.Uri is { } endpoint ? BackupChain.SourceOf(endpoint, prefix) : null,
             WrappedContentKey = wrappedContentKey,
+            // What a merge compares between a full and its incrementals.
+            RequestedTables = [.. tables],
             // Which full this incremental applies onto. The field has always been serialized, covered by
             // the manifest MAC and read on the recovery path — and written by nothing, so it was always
             // null and the refusal message that exists to name the chain root named ''.
@@ -104,6 +118,8 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
                 ? await target.GetLastFullBackupIdAsync(ct, options.WatermarkScope())
                 : null,
         };
+
+        if (watermark.HasValue) await WarnOfTablesUnlikeTheFullsAsync(manifest, ct);
 
         long totalEntities = 0;
 
@@ -251,6 +267,113 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
         }
 
         return manifest;
+    }
+
+    private async Task WarnOfTablesUnlikeTheFullsAsync(BackupManifest incremental, CancellationToken ct)
+    {
+        if ((ChainSource ?? target as IBackupSource) is not { } source) return;
+
+        string? warning;
+        // Only a warning hangs on this, so the backup is taken all the same. A timeout arrives as a cancellation
+        // that nobody asked for.
+        try
+        {
+            warning = await TablesWarningAsync(source, incremental, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            warning = "The backups could not be listed, so the tables of this incremental were not compared with "
+                + $"its full backup's: {ex.Message}";
+        }
+
+        if (warning is not null) TombstoneRules.WriteWarning(OnWarning, warning);
+    }
+
+    /// <summary>
+    /// What to say of the tables an incremental reads, or null: that a merge will refuse it with its full backup,
+    /// which was asked for more of them or for fewer. It is compared with the full backup it names as its parent.
+    /// A rollup deletes the one it folded in, and nothing says which full stands for it then, so something is said
+    /// only where no full of the same table prefix fits: one that was asked for the same tables, or one that
+    /// records no list, holds nothing this incremental does not read, and holds the tables the latest was not asked
+    /// for.
+    /// </summary>
+    private static async Task<string?> TablesWarningAsync(
+        IBackupSource source, BackupManifest incremental, CancellationToken ct)
+    {
+        string? unread = null;
+        async Task<BackupManifest?> ReadAsync(string id)
+        {
+            try
+            {
+                return await source.ReadManifestAsync(id, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                unread ??= $"The manifest of backup '{id}' could not be read, so the tables of this incremental "
+                    + $"were not compared with its full backup's: {ex.Message}";
+                return null;
+            }
+        }
+
+        var reads = incremental.RequestedTables!;
+
+        // What it reads that the full was not asked for. Nothing says so of a full that records no list.
+        List<string> Beyond(BackupManifest full)
+            => full.RequestedTables is { } asked ? BackupChain.NotAskedFor(asked, reads) : [];
+
+        // The other way round. A full that records no list still says which tables it holds, and a merge refuses
+        // an incremental without one of them.
+        List<string> Short(BackupManifest full)
+            => BackupChain.NotAskedFor(reads, full.RequestedTables ?? (IEnumerable<string>)full.Tables.Keys);
+
+        string? Refusal(BackupManifest? full)
+        {
+            if (full is null) return null;
+
+            var beyond = Beyond(full);
+            var less = Short(full);
+            List<string> differs = [];
+            if (beyond.Count > 0)
+                differs.Add($"was not asked to read {string.Join(", ", beyond)}, which this incremental reads");
+            if (less.Count > 0)
+                differs.Add($"{(full.RequestedTables is null ? "holds" : "was asked to read")} "
+                    + $"{string.Join(", ", less)}, which this incremental does not read");
+
+            return differs.Count == 0
+                ? null
+                : $"Full backup '{full.BackupId}' {string.Join(", and ", differs)}, so a merge or rollup will "
+                  + "refuse the two together. Take a new full backup.";
+        }
+
+        var ids = await source.ListBackupIdsAsync(ct);
+        if (incremental.ParentBackupId is { } parent && ids.Contains(parent))
+            return Refusal(await ReadAsync(parent)) ?? unread;
+
+        BackupManifest? latest = null;
+        List<BackupManifest> unlisted = [];
+        foreach (var id in ids)
+        {
+            if (await ReadAsync(id) is not { } full
+                || !string.Equals(full.Mode, "full", StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(full.TablePrefix, incremental.TablePrefix, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            // In a directory that holds chains of different tables, this may be the one this incremental is of.
+            if (full.RequestedTables is null) unlisted.Add(full);
+            else if (Beyond(full).Count == 0 && Short(full).Count == 0) return null;
+
+            if (latest is null || BackupChain.DataTime(full) > BackupChain.DataTime(latest))
+                latest = full;
+        }
+
+        // A rollup made by an earlier version records no list. It may be of this chain where it holds nothing the
+        // incremental does not read, and does hold what the latest full was not asked for.
+        if (latest is not null
+            && unlisted.Any(full => Short(full).Count == 0
+                && Beyond(latest).All(t => full.Tables.Keys.Contains(t, StringComparer.OrdinalIgnoreCase))))
+            return unread;
+
+        return unread ?? Refusal(latest);
     }
 
     // Enumerate a change-logged table's live rows that changed since the watermark, via the change-log:

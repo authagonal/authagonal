@@ -16,6 +16,25 @@ public sealed class MergeService(IBackupSource source)
     /// <summary>Receives warnings about a merge that carries on; standard error when null.</summary>
     public Action<string>? OnWarning { get; set; }
 
+    /// <summary>
+    /// Merges inputs whose modes, order, gaps, sources, table prefixes, table sets and table name spellings have
+    /// not been checked, for a chain an operator has checked by hand. Off by default: a merge refuses inputs that
+    /// are not a full backup followed by its incrementals, oldest first, with none missing between them, that were
+    /// read from different storage accounts or addresses, that record different table prefixes, where an
+    /// incremental leaves out a table the chain before it read or was not asked to read the same tables as the
+    /// full, or where an input lists a table that an earlier one has in another letter case (the two are merged as two
+    /// tables). Whatever this is set to, each input must still be the backup its manifest names, listed once, an
+    /// incremental is still refused as the full, and an input that is not encrypted is still refused when an
+    /// encryptionKey is given (that is <see cref="AllowUnencrypted"/>'s to lift).
+    /// </summary>
+    public bool AllowUncheckedChain { get; set; }
+
+    /// <summary>
+    /// Takes an input that is not encrypted although an encryptionKey is given, for archives that predate
+    /// backup encryption. Off by default, as for a restore: an input whose manifest records no content key is
+    /// refused.
+    /// </summary>
+    public bool AllowUnencrypted { get; set; }
 
     /// <summary>
     /// Merges a full backup and incrementals into a new full backup written to the target.
@@ -23,6 +42,7 @@ public sealed class MergeService(IBackupSource source)
     /// A caller producing a specially-retained snapshot (e.g. a "-weekly") MUST pass the id here —
     /// tagging only the manifest leaves the physical id untagged, so id-based retention/selection
     /// (which lists blob prefixes, not manifests) still treats it as an ordinary daily full.
+    /// Passed or derived, it may not be the id of an input, ignoring case.
     /// </summary>
     /// <param name="encryptionKey">
     /// The key-encryption key the SOURCE backups were written with, and the one the merged output is
@@ -73,19 +93,37 @@ public sealed class MergeService(IBackupSource source)
             wrappedOutputKey = BackupEncryption.WrapKey(outputContentKey, encryptionKey);
         }
 
-        var allTables = await CollectTableNamesAsync(fullBackupId, incrementalBackupIds, ct);
+        var allTables = CollectTableNames(inputs, fullBackupId, incrementalBackupIds);
         // A backup can hold a file for a table its manifest does not name; its rows are carried.
         allTables.UnionWith(inputs.FileTables.Values.SelectMany(tables => tables));
         var tombstones = await LoadTombstonesAsync(inputs, incrementalBackupIds, ct);
 
         var backupStart = DateTimeOffset.UtcNow;
         var backupId = newBackupId ?? backupStart.ToString("yyyyMMdd-HHmmss");
+        // Before anything is written. Ignoring case, as a file system may.
+        if (incrementalBackupIds.Prepend(fullBackupId).Contains(backupId, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException(
+                $"'{backupId}' is the id of one of the inputs, so the output would be written over it. "
+                + "Pass another newBackupId. Nothing was written.");
+
         var manifest = new BackupManifest
         {
             BackupId = backupId,
             BackupTimestamp = backupStart,
             Mode = "full",
             Compressed = gzip,
+            // Where the data ends, which is earlier than BackupTimestamp. The next merge checks its
+            // incrementals against this.
+            Watermark = incrementalBackupIds
+                .Select(id => inputs.Manifests[id].BackupTimestamp)
+                .Append(BackupChain.DataTime(inputs.Manifests[fullBackupId]))
+                .Max(),
+            // The full's own: what an incremental records proves nothing about the full.
+            TablePrefix = inputs.Manifests[fullBackupId].TablePrefix,
+            Source = inputs.Manifests[fullBackupId].Source,
+            // The full's own too. Rows of a table it was not asked for are not all here, whatever an
+            // incremental was asked for, so a later chain must still be held to this list.
+            RequestedTables = inputs.Manifests[fullBackupId].RequestedTables,
             WrappedContentKey = wrappedOutputKey,
         };
 
@@ -185,7 +223,8 @@ public sealed class MergeService(IBackupSource source)
     /// </summary>
     /// <remarks>
     /// Input files are checked against the hashes their manifests record. Manifests are not authenticated, and
-    /// encrypted backups cannot be read: use the overload that takes the keys.
+    /// encrypted backups cannot be read: use the overload that takes the keys. The inputs are held to the same
+    /// chain checks as <see cref="MergeToTargetAsync"/> holds them to.
     /// </remarks>
     public Task MergeToCallbackAsync(
         string fullBackupId,
@@ -200,8 +239,9 @@ public sealed class MergeService(IBackupSource source)
     /// for sources that are encrypted or signed.
     /// </summary>
     /// <param name="encryptionKey">
-    /// The key-encryption key the source backups were written with; required when any of them is encrypted.
-    /// The callback receives plaintext.
+    /// The key-encryption key the source backups were written with; required when any of them holds an encrypted
+    /// file. When given, every input has to be encrypted, one with no data file included (see
+    /// <see cref="AllowUnencrypted"/>). The callback receives plaintext.
     /// </param>
     /// <param name="manifestKey">
     /// The HMAC key the source manifests were signed with. When given, each must verify under it.
@@ -220,7 +260,7 @@ public sealed class MergeService(IBackupSource source)
     {
         var inputs = await PrepareSourcesAsync(fullBackupId, incrementalBackupIds, encryptionKey, manifestKey, writesBackup: false, ct);
 
-        var allTables = await CollectTableNamesAsync(fullBackupId, incrementalBackupIds, ct);
+        var allTables = CollectTableNames(inputs, fullBackupId, incrementalBackupIds);
         // A backup can hold a file for a table its manifest does not name; its rows are carried.
         allTables.UnionWith(inputs.FileTables.Values.SelectMany(tables => tables));
         var tombstones = await LoadTombstonesAsync(inputs, incrementalBackupIds, ct);
@@ -287,8 +327,9 @@ public sealed class MergeService(IBackupSource source)
     }
 
     /// <summary>
-    /// Reads each input's manifest, authenticates it when a <paramref name="manifestKey"/> is given, and unwraps
-    /// its content key. Both forms of the merge read their sources through this.
+    /// Reads each input's manifest, authenticates it when a <paramref name="manifestKey"/> is given, unwraps
+    /// its content key, and checks the chain the manifests describe. Both forms of the merge read their sources
+    /// through this.
     /// </summary>
     private async Task<Inputs> PrepareSourcesAsync(
         string fullBackupId, IReadOnlyList<string> incrementalBackupIds,
@@ -298,6 +339,8 @@ public sealed class MergeService(IBackupSource source)
         // file, and the merged output gets a fresh one of its own.
         var inputs = new Inputs(manifestKey is { Length: > 0 });
         var unlisted = new List<(string Id, string FileName)>();
+        // In the order given, repeats included, which the maps on inputs do not keep.
+        var chain = new List<(string Id, BackupManifest Manifest)>();
         foreach (var id in incrementalBackupIds.Prepend(fullBackupId))
         {
             var sourceManifest = await source.ReadManifestAsync(id, ct);
@@ -310,6 +353,15 @@ public sealed class MergeService(IBackupSource source)
                     $"Backup '{id}' was not found: the source holds no manifest and no files for it. "
                     + "Nothing was changed.");
 
+            if (sourceManifest is null)
+                throw new InvalidOperationException(
+                    $"Backup '{id}' has no manifest, so neither its contents nor its place in the chain can be " +
+                    "checked. Refusing to merge it. The manifest is written last, so a backup without one did not " +
+                    "finish: " + (id == fullBackupId
+                        ? "start from another full backup."
+                        : "leave it out of the list. Its run did not move the watermark, so the next incremental " +
+                          "covers the same window."));
+
             // Every input's manifest is kept, whether or not a manifestKey was supplied, because the FILE
             // HASHES it records are useful on their own: there is no reason to read a file unverified when its
             // own manifest says what it should hash to. Deployments that authenticate manifests out of band —
@@ -317,29 +369,21 @@ public sealed class MergeService(IBackupSource source)
             // per-file check with no caller change, which matters because that host recomputes the hashes from
             // whatever is on the target and then signs THOSE. Without verifying the inputs, its signature
             // attests to the tamper.
-            if (sourceManifest is not null)
-                inputs.Manifests[id] = sourceManifest;
+            inputs.Manifests[id] = sourceManifest;
+            chain.Add((id, sourceManifest));
 
             // The MAC is the separate question — is the manifest itself authentic — and only a key answers it.
             // Refusing rather than warning is the point: the merged output is the copy that outlives its
             // sources, so this is the last moment at which anyone can still tell.
-            if (manifestKey is { Length: > 0 })
-            {
-                if (sourceManifest is null)
-                    throw new InvalidOperationException(
-                        $"Backup '{id}' has no manifest, so the merge cannot authenticate what it reads. " +
-                        "Merge without a manifestKey to accept unverified inputs.");
-
-                if (!ManifestAuthentication.Verify(sourceManifest, manifestKey))
-                    throw new InvalidOperationException(
-                        $"Backup '{id}' manifest failed authentication, so nothing it records can be trusted. " +
-                        "Refusing to merge it.");
-            }
+            if (manifestKey is { Length: > 0 } && !ManifestAuthentication.Verify(sourceManifest, manifestKey))
+                throw new InvalidOperationException(
+                    $"Backup '{id}' manifest failed authentication, so nothing it records can be trusted. " +
+                    "Refusing to merge it.");
 
             // The full decides which tables the result records as captured, empty ones included. An incremental
             // records every table it saw no change in as empty.
             if (id == fullBackupId
-                && string.Equals(sourceManifest?.Mode, "incremental", StringComparison.OrdinalIgnoreCase))
+                && string.Equals(sourceManifest.Mode, "incremental", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(
                     $"Backup '{id}' was given as the full backup but its manifest says it is an incremental. "
                     + "Refusing to merge it.");
@@ -349,19 +393,19 @@ public sealed class MergeService(IBackupSource source)
             // Looked for across every input before the merge writes anything.
             foreach (var fileName in files)
             {
-                if (!IsBackupContent(fileName) || sourceManifest?.FileHashes.ContainsKey(fileName) == true) continue;
+                if (!IsBackupContent(fileName) || sourceManifest.FileHashes.ContainsKey(fileName)) continue;
                 if (MustBeListed(inputs, id, fileName)) throw Unlisted(id, fileName);
                 unlisted.Add((id, fileName));
             }
 
-            foreach (var fileName in sourceManifest?.FileHashes.Keys ?? Enumerable.Empty<string>())
+            foreach (var fileName in sourceManifest.FileHashes.Keys)
             {
                 if (IsBackupContent(fileName) && !files.Contains(fileName))
                     throw Missing(id, fileName);
             }
 
             // Rows the manifest records and no file holds would be left out without a word.
-            foreach (var (table, info) in sourceManifest?.Tables ?? new())
+            foreach (var (table, info) in sourceManifest.Tables)
             {
                 if (info.EntityCount > 0
                     && !files.Contains($"{table}.jsonl.gz") && !files.Contains($"{table}.jsonl"))
@@ -370,14 +414,27 @@ public sealed class MergeService(IBackupSource source)
                         + "holds no data file for it. Refusing to merge it: the result would omit those rows.");
             }
 
-            if (sourceManifest is { TombstoneCount: > 0 }
+            if (sourceManifest.TombstoneCount > 0
                 && !files.Contains("_tombstones.jsonl.gz") && !files.Contains("_tombstones.jsonl"))
                 throw new InvalidOperationException(
                     $"Backup '{id}' manifest records {sourceManifest.TombstoneCount} delete(s) and the backup holds "
                     + "no tombstone file, so the deletes are missing. Refusing to merge it: deleted rows would come "
                     + "back.");
 
-            if (string.IsNullOrEmpty(sourceManifest?.WrappedContentKey)) continue;
+            if (string.IsNullOrEmpty(sourceManifest.WrappedContentKey))
+            {
+                if (encryptionKey is not { Length: > 0 }) continue;
+
+                if (!AllowUnencrypted)
+                    throw new InvalidOperationException(
+                        $"An encryptionKey was supplied but backup '{id}' is not encrypted. Set AllowUnencrypted " +
+                        "if it predates backup encryption; otherwise treat the archive as substituted. " +
+                        "Refusing to merge it.");
+
+                TombstoneRules.WriteWarning(OnWarning,
+                    $"AllowUnencrypted is set: backup '{id}' is not encrypted and is merged as it is.");
+                continue;
+            }
 
             if (encryptionKey is not { Length: > 0 })
             {
@@ -400,6 +457,27 @@ public sealed class MergeService(IBackupSource source)
         {
             if (!fileName.StartsWith('_') && (DataFileTable(fileName) is not { } table || !known.Contains(table)))
                 throw Unlisted(id, fileName);
+        }
+
+        BackupChain.Validate(chain, checkOrder: !AllowUncheckedChain);
+        if (AllowUncheckedChain)
+        {
+            // Only a key asks an input to be encrypted, and AllowUnencrypted takes one that is not.
+            var stillRefused = encryptionKey is { Length: > 0 } && !AllowUnencrypted
+                ? " (an unencrypted input is still refused)"
+                : "";
+            TombstoneRules.WriteWarning(OnWarning,
+                "AllowUncheckedChain is set: the modes of these backups, their order, the gaps between them, " +
+                "where they were read from, their table prefixes, their table sets, the tables they were asked to " +
+                "read and the letter case of their table names are not checked, and a table named in two cases is " +
+                $"merged as two tables{stillRefused}: {string.Join(", ", chain.Select(i => i.Id))}.");
+        }
+        else
+        {
+            if (BackupChain.UncheckedOriginWarning(chain) is { } origin)
+                TombstoneRules.WriteWarning(OnWarning, origin);
+            if (BackupChain.UncheckedTablesWarning(chain) is { } tables)
+                TombstoneRules.WriteWarning(OnWarning, tables);
         }
 
         return inputs;
@@ -426,8 +504,9 @@ public sealed class MergeService(IBackupSource source)
     private static bool MustBeListed(Inputs inputs, string backupId, string fileName)
     {
         if (inputs.Authenticated) return true;
-        if (fileName.StartsWith('_') || !inputs.Manifests.TryGetValue(backupId, out var manifest)) return false;
+        if (fileName.StartsWith('_')) return false;
 
+        var manifest = inputs.Manifests[backupId];
         return manifest.FileHashes.Count > 0
             || manifest.TombstoneCount == 0 && manifest.Tables.Values.All(t => t.EntityCount == 0);
     }
@@ -441,22 +520,12 @@ public sealed class MergeService(IBackupSource source)
             + (DataFileTable(fileName) is { } table ? $"the rows of '{table}'." : "its rows."));
 
     /// <summary>Union of table names across the full and every incremental manifest.</summary>
-    private async Task<HashSet<string>> CollectTableNamesAsync(
-        string fullBackupId, IReadOnlyList<string> incrementalBackupIds, CancellationToken ct)
+    private static HashSet<string> CollectTableNames(
+        Inputs inputs, string fullBackupId, IReadOnlyList<string> incrementalBackupIds)
     {
-        var fullManifest = await source.ReadManifestAsync(fullBackupId, ct)
-            ?? throw new InvalidOperationException($"Manifest not found for backup {fullBackupId}");
-
-        var allTables = new HashSet<string>(fullManifest.Tables.Keys);
+        var allTables = new HashSet<string>(inputs.Manifests[fullBackupId].Tables.Keys);
         foreach (var incrId in incrementalBackupIds)
-        {
-            var incrManifest = await source.ReadManifestAsync(incrId, ct);
-            if (incrManifest?.Tables is not null)
-            {
-                foreach (var t in incrManifest.Tables.Keys)
-                    allTables.Add(t);
-            }
-        }
+            allTables.UnionWith(inputs.Manifests[incrId].Tables.Keys);
         return allTables;
     }
 

@@ -172,7 +172,11 @@ if (selected.Count > 0 && !dryRun && encryptionKey is null)
     Console.Error.WriteLine();
 }
 
-var service = new BackupService(serviceClient, target, options);
+var service = new BackupService(serviceClient, target, options)
+{
+    // So that an incremental can say the full it follows was not asked for one of its tables.
+    ChainSource = new FileSystemBackupSource(outputRoot, normalizedPrefix),
+};
 BackupManifest manifest;
 try
 {

@@ -444,14 +444,19 @@ public class MergeSourceChecksTests(AzuriteFixture azurite)
     }
 
     [Fact]
-    public async Task An_incremental_with_files_and_no_manifest_is_still_merged()
+    public async Task An_incremental_with_files_and_no_manifest_is_refused()
     {
         var (dir, fullId, incrId) = await BackUpChainAsync(null, null);
         try
         {
             File.Delete(Path.Combine(dir, incrId, "_manifest.json"));
 
-            Assert.Equal(["u1", "u3"], await RollUpUserKeysAsync(dir, fullId, incrId));
+            // The manifest is written last, so this is a backup that did not finish, and its place in the
+            // chain cannot be checked.
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => RollUpUserKeysAsync(dir, fullId, incrId));
+
+            Assert.Contains($"'{incrId}' has no manifest", ex.Message, StringComparison.Ordinal);
         }
         finally { Directory.Delete(dir, true); }
     }

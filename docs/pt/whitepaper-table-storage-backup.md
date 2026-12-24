@@ -155,7 +155,7 @@ Um agendamento típico de produção poderia ser assim:
 
 - **A cada hora:** Backup incremental
 - **Diariamente (2h):** Backup completo
-- **Semanalmente:** Rollup (mescla os incrementais diários + horários da semana anterior, elimina os originais)
+- **Semanalmente:** Rollup (para cada dia da semana anterior, mescla o backup completo desse dia com os incrementais que se lhe seguiram, elimina os originais)
 
 ## Restauração
 
@@ -201,9 +201,10 @@ Cada backup inclui um arquivo `_manifest.json` que regista:
 - **BackupId**: Identificador com carimbo de data/hora (por exemplo, `20260329-120000` ou `20260329-180000-incr`)
 - **Mode**: `"full"` ou `"incremental"`
 - **BackupTimestamp**: Quando o backup começou (UTC)
-- **Watermark**: Para incrementais, o carimbo de data/hora de corte usado para a filtragem
+- **Watermark**: Numa incremental, até onde recuam as suas alterações; numa cópia fundida ou consolidada, onde terminam os seus dados
 - **Compressed**: Se os arquivos estão compactados com GZip
 - **Tables**: Um dicionário de nomes de tabela para contagens de entidades e durações
+- **RequestedTables**: As tabelas que foi pedido à execução que lesse, exista ou não cada uma e tenha ou não linhas
 - **TombstoneCount**: Número de registos de tombstone (apenas incremental)
 - **TotalEntities**: Contagem agregada de entidades em todas as tabelas
 - **DurationSeconds**: Tempo de relógio para a execução do backup

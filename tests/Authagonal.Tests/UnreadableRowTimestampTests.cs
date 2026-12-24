@@ -30,6 +30,21 @@ public class UnreadableRowTimestampTests(AzuriteFixture azurite)
         return id;
     }
 
+    /// <summary>An incremental holding the same delete: a merge applies the ones its incrementals record.</summary>
+    private static async Task<string> WriteDeleteAsync(string dir)
+    {
+        const string id = "20260101-010000-incr";
+        Directory.CreateDirectory(Path.Combine(dir, id));
+        File.Copy(
+            Path.Combine(dir, "20260101-000000", "_tombstones.jsonl"), Path.Combine(dir, id, "_tombstones.jsonl"));
+        var manifest = JsonSerializer.Deserialize<BackupManifest>(
+            "{\"BackupId\":\"20260101-010000-incr\",\"Mode\":\"incremental\",\"TombstoneCount\":1,"
+            + "\"Watermark\":\"0001-01-01T00:00:00+00:00\","
+            + "\"Tables\":{\"Users\":{\"EntityCount\":0}}}")!;
+        await new FileSystemBackupTarget(dir).WriteManifestAsync(id, manifest);
+        return id;
+    }
+
     private static string NewDir() => Path.Combine(Path.GetTempPath(), $"urt{Guid.NewGuid():N}");
 
     [Fact]
@@ -60,10 +75,11 @@ public class UnreadableRowTimestampTests(AzuriteFixture azurite)
         try
         {
             var id = await WriteBackupAsync(dir);
+            var deletes = await WriteDeleteAsync(dir);
             var handed = new List<string>();
 
             await new MergeService(new FileSystemBackupSource(dir)).MergeToCallbackAsync(
-                id, [id], (table, _) => { handed.Add(table); return Task.CompletedTask; });
+                id, [deletes], (table, _) => { handed.Add(table); return Task.CompletedTask; });
 
             Assert.Empty(handed);
         }

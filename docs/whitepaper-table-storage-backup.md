@@ -149,7 +149,7 @@ A typical production schedule might look like:
 
 - **Hourly:** Incremental backup
 - **Daily (2 AM):** Full backup
-- **Weekly:** Rollup (merge the previous week's daily + hourly incrementals, delete originals)
+- **Weekly:** Rollup (for each day of the previous week, merge that day's full backup with the incrementals that followed it, delete originals)
 
 ## Restore
 
@@ -195,9 +195,10 @@ Every backup includes a `_manifest.json` file recording:
 - **BackupId**: Timestamped identifier (e.g. `20260329-120000` or `20260329-180000-incr`)
 - **Mode**: `"full"` or `"incremental"`
 - **BackupTimestamp**: When the backup started (UTC)
-- **Watermark**: For incrementals, the cutoff timestamp used for filtering
+- **Watermark**: For an incremental, how far back its changes reach; for a merged or rolled-up backup, where its data ends
 - **Compressed**: Whether files are GZip-compressed
 - **Tables**: A dictionary of table names to entity counts and durations
+- **RequestedTables**: The tables the run was asked to read, whether or not each exists or holds rows
 - **TombstoneCount**: Number of tombstone records (incremental only)
 - **TotalEntities**: Aggregate entity count across all tables
 - **DurationSeconds**: Wall-clock time for the backup run
