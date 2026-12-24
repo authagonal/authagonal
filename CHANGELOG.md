@@ -421,8 +421,6 @@
   hosted service starts and no key is written. A host that was relying on this sets `DataProtection:KeyVaultKeyId` or
   `DataProtection:CertificateThumbprint`, or `DataProtection:AllowUnencryptedKeyRing=true`. Deployments whose ring
   already has keys start as before, and `Development` is never refused.
-- **A SAML LogoutRequest no longer ends a session that cannot be decoded.** It cannot be matched by connection and
-  NameID, so `/saml/{connectionId}/slo` answers `400` and leaves the session row and cookie.
 - **A browser-started SAML logout asks before it ends a session.** `GET /saml/{connectionId}/logout` signed out whoever
   followed the URL, from any site. It now takes the proof `/connect/endsession` takes: an `id_token_hint` naming the
   session's subject, or the confirmation page's own post. Hosts see the difference: a plain link to the URL now shows a
