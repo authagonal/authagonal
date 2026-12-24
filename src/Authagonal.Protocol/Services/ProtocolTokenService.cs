@@ -547,6 +547,7 @@ public sealed class ProtocolTokenService(
             // have logged the user out of the device they chose to keep. Null when the grant has no
             // interactive session behind it, and never matched by a session-scoped removal in that case.
             SessionId = subject.SessionId,
+            Issuer = Issuer,
             Data = JsonSerializer.Serialize(new RefreshTokenData
             {
                 Scopes = scopeList,
@@ -1001,6 +1002,11 @@ public sealed class ProtocolTokenService(
             : await subjectResolver.ResolveRefreshAsync(data.Subject, graceContext, ct) switch
             {
                 OidcSubjectResult.Allowed allowed => allowed.Subject,
+                // A rejection marked KeepsGrant refuses this retry with invalid_grant and revokes nothing, so
+                // the grant survives and refreshes again once whatever the resolver refused on is put back. Any
+                // other rejection falls through to replay handling.
+                OidcSubjectResult.Rejected { KeepsGrant: true } r => throw new InvalidOperationException(
+                    $"Subject resolver rejected refresh: {r.Reason}{(r.Description is null ? "" : $" ({r.Description})")}"),
                 _ => null,
             };
 

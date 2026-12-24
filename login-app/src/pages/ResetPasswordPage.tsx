@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router';
 import { useTranslation } from 'react-i18next';
+import { signInRefusalMessage } from '@/lib/signInRefusal';
+import { signInPath } from '@/lib/signInPath';
 import { resetPassword, getProviders, ApiRequestError } from '../api';
 import type { PasswordPolicyRule } from '../types';
 import { localizePasswordRules, evaluatePasswordRules } from '../lib/passwordRules';
@@ -23,9 +25,16 @@ const defaultRules: PasswordPolicyRule[] = [
 ];
 
 export default function ResetPasswordPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('p') || '';
+  // Set when a sign-in sent the user here because they must change their password.
+  const passwordChangeRequired = searchParams.get('reason') === 'password_change_required';
+  // The sign-in this reset came from, kept on the way back to it and on the way to ask for another link.
+  const returnUrl = searchParams.get('returnUrl') || '';
+  const continueClient = searchParams.get('continue_client') || '';
+  const signInLink = signInPath('/', returnUrl, continueClient);
+  const askAgainLink = signInPath('/forgot-password', returnUrl, continueClient);
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -95,6 +104,10 @@ export default function ResetPasswordPage() {
           case 'captcha_failed':
             setError(t('captchaFailed'));
             break;
+          case 'sign_in_method_not_allowed':
+            // The address's organization leaves password out of its sign-in rule: the reset is refused.
+            setError(signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods) ?? t('errorUnexpected'));
+            break;
           default:
             setError(err.message || t('errorUnexpected'));
         }
@@ -122,7 +135,7 @@ export default function ResetPasswordPage() {
           </a>
         )}
         <CardFooter>
-          <Link to="/" className="text-sm font-medium text-primary hover:underline no-underline">
+          <Link to={signInLink} className="text-sm font-medium text-primary hover:underline no-underline">
             {t('signIn')}
           </Link>
         </CardFooter>
@@ -136,7 +149,7 @@ export default function ResetPasswordPage() {
         <CardTitle>{t('invalidLink')}</CardTitle>
         <Alert variant="error">{t('invalidOrExpiredLink')}</Alert>
         <CardFooter>
-          <Link to="/forgot-password" className="text-sm font-medium text-primary hover:underline no-underline">
+          <Link to={askAgainLink} className="text-sm font-medium text-primary hover:underline no-underline">
             {t('requestNewResetLink')}
           </Link>
         </CardFooter>
@@ -148,6 +161,7 @@ export default function ResetPasswordPage() {
     <div>
       <CardTitle>{t('setNewPassword')}</CardTitle>
 
+      {passwordChangeRequired && <Alert variant="info" data-testid="password-change-required">{t('passwordChangeRequired')}</Alert>}
       {error && <Alert variant="error">{error}</Alert>}
       {validationError && <Alert variant="error">{validationError}</Alert>}
 
@@ -203,7 +217,7 @@ export default function ResetPasswordPage() {
         </Button>
 
         <CardFooter>
-          <Link to="/" className="text-sm font-medium text-primary hover:underline no-underline">
+          <Link to={signInLink} className="text-sm font-medium text-primary hover:underline no-underline">
             {t('backToSignIn')}
           </Link>
         </CardFooter>

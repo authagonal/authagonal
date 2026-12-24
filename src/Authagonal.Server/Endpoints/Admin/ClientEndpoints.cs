@@ -66,6 +66,22 @@ public static class ClientEndpoints
         return null;
     }
 
+    /// <summary>
+    /// Refuses a <see cref="OAuthClient.BrandingSet"/> that names no set. Only for a value the request
+    /// itself sent: a set may be deleted while clients name it, and those clients must stay editable.
+    /// </summary>
+    private static async Task<string?> UnknownBrandingSetAsync(OAuthClient client, HttpContext http, CancellationToken ct)
+    {
+        if (client.BrandingSet is not { } name) return null;
+
+        if (http.RequestServices.GetService<IBrandingSetStore>() is not { } sets)
+            return "brandingSet cannot be set: this host registers no branding set store.";
+
+        return await sets.GetAsync(name, ct) is null
+            ? $"brandingSet '{name}' is not a branding set."
+            : null;
+    }
+
     private static async Task<IResult> ListClients(IClientStore store, CancellationToken ct)
     {
         var clients = await store.GetAllAsync(ct);
@@ -141,6 +157,12 @@ public static class ClientEndpoints
 
         if (Authagonal.Core.Services.ResourceAudiencePolicy.RejectAudiences(client.Audiences) is { } createAudienceError)
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = createAudienceError }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
+
+        // "" is how a caller says "none", and none is stored as null.
+        if (client.BrandingSet is { Length: 0 })
+            client.BrandingSet = null;
+        if (await UnknownBrandingSetAsync(client, http, ct) is { } createSetError)
+            return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = createSetError }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
         // The admin sent the whole client record, audiences included, so its answer counts — including an
         // empty list, which now means "may not name a resource" rather than "was never asked". Forced
@@ -272,6 +294,11 @@ public static class ClientEndpoints
         // already valid stays valid.
         if (NormalizeOrganizationRestriction(client) is { } updateOrgError)
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = updateOrgError }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
+
+        if (client.BrandingSet is { Length: 0 })
+            client.BrandingSet = null;
+        if (Sent("brandingSet") && await UnknownBrandingSetAsync(client, http, ct) is { } setError)
+            return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = setError }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
         // Monotonic even against an EXPLICIT false: an update may set the declaration but never clear it.
         // Omission is already handled by the merge; this is the stronger rule, because unsetting only ever

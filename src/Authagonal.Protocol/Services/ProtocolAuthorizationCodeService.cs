@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Authagonal.Core.Models;
+using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol.Models;
 using Microsoft.Extensions.Logging;
@@ -10,7 +11,8 @@ namespace Authagonal.Protocol.Services;
 public sealed class ProtocolAuthorizationCodeService(
     IGrantStore grantStore,
     IClientStore clientStore,
-    ILogger<ProtocolAuthorizationCodeService> logger)
+    ILogger<ProtocolAuthorizationCodeService> logger,
+    ITenantContext? tenantContext = null)
 {
     private const int CodeSizeBytes = 32;
 
@@ -63,6 +65,7 @@ public sealed class ProtocolAuthorizationCodeService(
             // Session-scoped for the same reason the refresh grant is: an in-flight code belonging to a
             // session that has just been signed out must not survive it.
             SessionId = subject.SessionId,
+            Issuer = tenantContext?.Issuer,
             Data = JsonSerializer.Serialize(authCode, ProtocolJsonContext.Default.ProtocolAuthorizationCode),
             CreatedAt = now,
             ExpiresAt = expiresAt

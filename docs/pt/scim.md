@@ -14,20 +14,20 @@ A Authagonal suporta o SCIM 2.0 (System for Cross-domain Identity Management) pa
 O SCIM é um protocolo de aprovisionamento de entrada: o seu fornecedor de identidade envia para a Authagonal as alterações de utilizadores e grupos. Complementa o aprovisionamento de saída TCC (Try-Confirm-Cancel) já existente, que envia utilizadores para aplicações a jusante.
 
 **Operações suportadas:**
-- CRUD de utilizadores (criar, ler, atualizar; eliminar através de desativação lógica)
+- CRUD de utilizadores (criar, ler, atualizar e eliminar: desativação lógica, ou remoção da organização no [âmbito de organização](#organization-scoped-scim))
 - CRUD de grupos com gestão de membros
 - Filtragem (operadores `eq` e `co` sobre `userName`, `externalId`, `displayName`)
-- Paginação: baseada em cursor (`cursor`/`nextCursor`) tanto em utilizadores como em grupos; `startIndex` continua a ser aceite em grupos para clientes existentes, mas não é anunciado
+- Paginação: baseada em cursor (`cursor`/`nextCursor`) tanto em utilizadores como em grupos; `startIndex` continua a ser aceite em grupos, e em utilizadores com âmbito de organização, mas não é anunciado
 - PATCH para atualizações parciais (incluindo a desativação com `active=false`)
 - Mapeamento de grupos para funções resolvido na emissão de tokens
 
 **Não suportado:** operações em massa, ordenação, ETags, gestão de palavras-passe através de SCIM.
 
-Todos os recursos estão circunscritos ao cliente SCIM que os aprovisionou: um utilizador ou grupo criado pelo cliente de um token SCIM é invisível (404) para todos os outros clientes SCIM.
+Um token está circunscrito ao seu cliente SCIM: um utilizador ou grupo criado por um cliente é invisível (404) para todos os outros. Uma credencial [com âmbito de organização](#organization-scoped-scim) está, em vez disso, circunscrita a uma organização.
 
 ## Gerar um token SCIM {#generating-a-scim-token}
 
-Os endpoints SCIM são autenticados com Bearer tokens estáticos. Gere tokens através da API de administração:
+Os endpoints SCIM são autenticados com Bearer tokens estáticos, ou com o token de um [emissor externo](#external-issuers). Gere tokens através da API de administração:
 
 ```http
 POST /api/v1/scim/tokens
@@ -83,13 +83,15 @@ Quando `organizationId` identifica uma [organização](organizations) existente,
 > **Etiquetar não é isolar.** A propriedade é aplicada por **cliente**, não por token. Dois tokens emitidos
 > para o mesmo cliente são uma identidade com dois segredos, e cada um pode ler, renomear, desativar e
 > eliminar o que o outro criou. Isso não é problema quando uma única parte os detém a todos. Se conectores
-> que não confiam uns nos outros detiverem cada um o seu, atribua um cliente a cada um.
+> que não confiam uns nos outros detiverem cada um o seu, atribua um cliente a cada um e mantenha os tokens com âmbito de cliente.
+> Os tokens com [âmbito de organização](#organization-scoped-scim) só isolam conectores quando pertencem a organizações
+> diferentes: dois da mesma organização partilham todos os membros e grupos, seja qual for o cliente para o qual cada um foi emitido.
 
 ### Delimitar as identidades que um conector pode criar {#bounding-which-identities-a-connector-may-create}
 
 `allowedEmailDomains` é o único controlo sobre **quais** utilizadores uma credencial SCIM pode aprovisionar. Defina-o.
 
-Omiti-lo produz um token sem restrições, e sem restrições é mais abrangente do que parece. Um utilizador criado por SCIM é
+Omiti-lo produz um token sem restrições, e sem restrições é mais abrangente do que parece. Um utilizador que um token com âmbito de cliente cria é
 gravado com `EmailConfirmed = true` (o endereço é tratado como comprovado a partir desse momento), pelo que um
 conector sem restrições pode criar `ceo@some-other-company.example` como conta pré-verificada. Quando o verdadeiro
 titular iniciar sessão mais tarde através de federação, um registo sem inícios de sessão externos existentes é adotado em vez de
@@ -147,7 +149,7 @@ https://your-authagonal-instance/scim/v2
 
 ### Autenticação {#authentication}
 
-Utilize **OAuth Bearer Token** com o token gerado acima.
+Utilize **OAuth Bearer Token** com o token gerado acima, ou aceite o token do próprio fornecedor de identidade ([Emissores externos](#external-issuers)).
 
 ### Microsoft Entra ID {#microsoft-entra-id}
 
@@ -182,7 +184,7 @@ Utilize **OAuth Bearer Token** com o token gerado acima.
 | POST | `/scim/v2/Users` | Criar um utilizador |
 | PUT | `/scim/v2/Users/{id}` | Substituir um utilizador |
 | PATCH | `/scim/v2/Users/{id}` | Atualização parcial |
-| DELETE | `/scim/v2/Users/{id}` | Tombstone (desativa; um GET posterior devolve 404) |
+| DELETE | `/scim/v2/Users/{id}` | Tombstone (desativa; um GET posterior devolve 404). No âmbito de organização, remove o membro |
 | GET | `/scim/v2/Groups` | Listar/filtrar grupos |
 | GET | `/scim/v2/Groups/{id}` | Obter um grupo |
 | POST | `/scim/v2/Groups` | Criar um grupo |
@@ -195,7 +197,7 @@ Utilize **OAuth Bearer Token** com o token gerado acima.
 
 Todos os endpoints estão também mapeados sem o segmento `/v2` (por exemplo, `/scim/Users`) para os fornecedores de identidade que acrescentam o seu próprio caminho. Os endpoints de descoberta (`ServiceProviderConfig`, `Schemas`, `ResourceTypes` e os URLs base simples `/scim/` e `/scim/v2/`, que devolvem o ServiceProviderConfig) são anónimos; tudo o resto exige um Bearer token SCIM.
 
-Os endpoints de utilizadores e de grupos têm um limite de 200 pedidos por minuto por cliente SCIM; os pedidos excedentes recebem um erro SCIM com o estado `429`.
+Os endpoints de utilizadores e de grupos têm um limite de 200 pedidos por minuto por cliente SCIM, ou por organização no âmbito de organização; os pedidos excedentes recebem um erro SCIM com o estado `429`.
 
 ## Mapeamento de atributos {#attribute-mapping}
 
@@ -240,6 +242,8 @@ operador; utilize antes `organizationId` no token.
 
 ## Detalhes de comportamento {#behavior-details}
 
+A criação e a desativação de utilizadores aqui descritas são as de um token com âmbito de cliente. Para o outro tipo, consulte [SCIM com âmbito de organização](#organization-scoped-scim).
+
 ### Criação de utilizadores {#user-creation}
 - Os utilizadores aprovisionados por SCIM são criados com `EmailConfirmed = true` (apenas SSO, sem palavra-passe).
 - O campo `ScimProvisionedByClientId` regista qual o cliente SCIM que criou o utilizador.
@@ -276,7 +280,7 @@ A semântica segue a RFC: a comparação de cadeias não distingue maiúsculas d
 ### Paginação {#pagination}
 As listagens de utilizadores utilizam **paginação por cursor**. Cada página de `GET /scim/v2/Users` devolve uma propriedade `nextCursor` na resposta da lista; passe-a de volta como `?cursor=` para obter a página seguinte. Quando `nextCursor` está ausente, a listagem está completa. O tamanho da página é controlado por `count` (predefinição 100, máximo 200).
 
-Pedir um `startIndex` superior a 1 no endpoint Users devolve um erro `400` que o encaminha para a paginação por cursor; não é oferecida paginação por deslocamento para além da primeira página. `totalResults` é **totalmente omitido** enquanto `nextCursor` estiver presente e só indica o total exato na última página. Deliberadamente, não indica o tamanho da página devolvida: um cliente de sincronização que lia `totalResults`, verificava que era igual ao número de recursos que acabara de receber e concluía que tinha o diretório inteiro lia o inquilino de forma incompleta sem dar por isso. Conduza o ciclo a partir de `nextCursor`, nunca de `totalResults`, e trate um `totalResults` ausente como "ainda não conhecido", não como zero.
+Para um token com âmbito de cliente, pedir um `startIndex` superior a 1 no endpoint Users devolve um erro `400` que o encaminha para a paginação por cursor; não é oferecida paginação por deslocamento para além da primeira página. `totalResults` é **totalmente omitido** enquanto `nextCursor` estiver presente e só indica o total exato na última página. Deliberadamente, não indica o tamanho da página devolvida: um cliente de sincronização que lia `totalResults`, verificava que era igual ao número de recursos que acabara de receber e concluía que tinha o diretório inteiro lia o inquilino de forma incompleta sem dar por isso. Conduza o ciclo a partir de `nextCursor`, nunca de `totalResults`, e trate um `totalResults` ausente como "ainda não conhecido", não como zero.
 
 **As listagens de grupos também são paginadas por cursor.** `GET /scim/v2/Groups` devolve um `nextCursor` tanto na forma filtrada
 como na não filtrada; siga-o da mesma forma. `startIndex` continua a ser aceite em Groups para os clientes que já o
@@ -308,9 +312,195 @@ Os mapeamentos são persistidos através de `IScimGroupRoleMappingStore` (implem
 
 Opcionalmente, um cliente com `IncludeGroupsInTokens` ativado também recebe os nomes de apresentação dos grupos SCIM do utilizador como claim `groups` nos tokens emitidos.
 
+## SCIM com âmbito de organização {#organization-scoped-scim}
+
+Uma credencial com âmbito de organização aprovisiona uma única [organização](organizations). Os seus utilizadores são os membros dessa organização, e os seus grupos pertencem-lhe. No resto desta página, onde os dois tipos diferem, o texto descreve um token com âmbito de cliente.
+
+### Âmbito {#scope}
+
+| Credencial | Como é criada | Confinada a |
+|---|---|---|
+| Um token da biblioteca que é `organizationScoped` | `POST /api/v1/scim/tokens` | o seu `organizationId` |
+| Um token de um [emissor externo](#external-issuers) | o fornecedor de identidade assina-o | a organização que detém o seu inquilino |
+
+```json
+{ "clientId": "your-client-id", "organizationId": "org_acme", "organizationScoped": true }
+```
+
+- `organizationScoped` sem um `organizationId` é `400 invalid_request`. Um `organizationId` que não identifica nenhuma organização é `400 unknown_organization`.
+- Um token apenas com um `organizationId` **não** tem âmbito. [Etiqueta](#tagging-a-connectors-users-with-an-organization) o que cria e a propriedade continua a ser por cliente. Um token criado antes de `organizationScoped` existir não tem âmbito.
+- Cada token listado mostra `organizationScoped`.
+- O valor de um token com âmbito de organização começa por `authagonal_org_`, e um nó na v0.32.0 ou anterior responde-lhe `401`.
+
+As duas credenciais veem os mesmos membros e os mesmos grupos da sua organização, e nada de qualquer outra. Um token com âmbito de cliente nunca vê uma conta ou um grupo que um token com âmbito de organização tenha criado.
+
+Um token da biblioteca com âmbito continua a ter o seu `clientId`, pelo que os seus `allowedEmailDomains` e `Scim:Clients:{clientId}:AllowedEmailDomains` continuam a delimitar `userName` e `email`: um `POST` fora deles é `400`, e um `PUT` ou `PATCH` não move um endereço para fora deles. O token de um emissor externo não tem esse limite.
+
+| Estado | Quando |
+|---|---|
+| `401` | o token é desconhecido, foi revogado ou expirou; o seu cliente não existe ou está desativado; a sua organização já não existe; um token externo falha uma verificação, ou nenhuma organização detém o seu inquilino |
+| `403` | a organização está desativada |
+| `429` | mais de 200 pedidos num minuto para uma organização, somando todas as suas credenciais |
+| `503` | não é possível ler as chaves do emissor ou um armazenamento; `Retry-After: 30` |
+
+### Emissores externos {#external-issuers}
+
+Um fornecedor de identidade pode enviar o seu próprio token de acesso em vez de um token da biblioteca. Liste os emissores que aceita em `Scim:ExternalIssuers`. Este exemplo aceita os tokens v1 do Microsoft Entra:
+
+```json
+{
+  "Scim": {
+    "ExternalIssuers": [
+      {
+        "Name": "entra-v1",
+        "MetadataAddress": "https://login.microsoftonline.com/common/.well-known/openid-configuration",
+        "Issuer": "https://sts.windows.net/{tenantid}/",
+        "Audiences": ["api://your-scim-application-id"],
+        "TenantClaim": "tid",
+        "RequiredClaims": { "appid": "the-provisioning-application-id" },
+        "AllowDelegatedTokens": false
+      }
+    ]
+  }
+}
+```
+
+Retire os valores de `Audiences` e `appid` de um token que o seu diretório envie.
+
+| Chave | Significado |
+|---|---|
+| `Name` | Obrigatório, único sem distinguir maiúsculas de minúsculas. As definições de uma organização identificam o emissor por ele. |
+| `MetadataAddress` | Obrigatório. O endereço `https` do documento de metadados OpenID que indica as chaves de assinatura. |
+| `Issuer` | Obrigatório. O `iss` esperado, com `{tenantid}` exatamente uma vez. |
+| `Audiences` | Pelo menos um. O token tem de transportar um deles. |
+| `TenantClaim` | A claim que contém o id do inquilino. Predefinição `tid`. |
+| `RequiredClaims` | Claims que o token tem de transportar, cada uma com o único valor permitido. |
+| `AllowDelegatedTokens` | Predefinição `false`: um token emitido para uma pessoa com sessão iniciada, seja um token de acesso ou um ID token, é recusado. |
+
+O anfitrião não arranca com uma entrada incompleta nem com uma chave mal escrita em `Scim:ExternalIssuers`.
+
+Um token é aceite quando tudo isto se verifica:
+
+- está assinado por uma das chaves do emissor com `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` ou `ES512`;
+- tem um `exp`, está dentro da validade e transporta um dos `Audiences`;
+- `iss` é igual a `Issuer` com a claim de inquilino do próprio token no lugar de `{tenantid}`;
+- a menos que `AllowDelegatedTokens` esteja ativado, não tem `scp` e mostra ser o token da própria aplicação: não tem `nonce`, e ou diz `idtyp: app`, ou indica um cliente (`appid`, `azp` ou `client_id`) e o seu `sub` está ausente, é esse cliente, ou é igual ao seu `oid` sem que o token tenha um claim `scope`. Para um fornecedor cujos tokens de aplicação não se enquadrem em nenhum dos dois casos, ative `AllowDelegatedTokens` juntamente com `RequiredClaims` que só o token da aplicação tenha;
+- todas as claims em `RequiredClaims` correspondem.
+
+Defina `RequiredClaims`. Sem isso, é aceite qualquer aplicação que consiga obter um token desses para um inquilino que uma organização detenha.
+
+As chaves de assinatura são guardadas em cache durante `Cache:OidcDiscoveryCacheMinutes`. Um id de chave desconhecido faz com que sejam obtidas de novo, no máximo uma vez em 30 segundos. Se não puderem ser obtidas, as chaves em cache servem durante até 24 horas.
+
+### Definições da organização {#organization-settings}
+
+Uma organização indica quais os inquilinos que são seus, e como os nomes do seu diretório correspondem a funções, em `/api/v1/organizations/{id}/scim` (a [API de administração](admin-api#scim-settings) tem as rotas e os códigos de erro):
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+Um inquilino de um emissor pertence a uma única organização. Uma alteração aplica-se ao pedido SCIM seguinte em todas as instâncias.
+
+### Membros {#members}
+
+- `GET /scim/v2/Users` lista todos os membros da organização, seja qual for a forma como aderiram. `active` é `true` quando a associação está `active` e a conta não está fechada.
+- A associação guarda o nome que o diretório dá à pessoa, em `scim`: `userName`, `externalId` e `createdAccount` (o SCIM criou a conta). A [API de membros](admin-api#list-members) mostra-o. No SCIM, `userName` é esse valor, ou então o email da conta. Depois de um pedido alterar os `roles` da pessoa, `roleNames` guarda os nomes que o diretório atribuiu: remover um retira apenas o que nenhum outro nome atribuído dá.
+- `userName eq` compara com esse valor e depois com o email, sem distinguir maiúsculas de minúsculas. `externalId eq` compara com esse valor exatamente.
+- `startIndex` e `count` funcionam (predefinição 100, máximo 200; `count=0` devolve apenas o total), tal como `cursor`. `totalResults` é sempre o total.
+
+### Adicionar pessoas {#adding-people}
+
+`POST /scim/v2/Users` responde `201` quando cria uma conta, adiciona uma existente ou liga um membro que o diretório ainda não tinha identificado.
+
+- `userName` é obrigatório. O seu domínio tem de ser um [domínio verificado](organizations#verified-domains-and-automatic-membership) desta organização, ou um subdomínio que nenhuma outra organização tenha verificado. Caso contrário: `400 invalidValue`.
+- O email da conta é o email principal, ou então o email de trabalho, ou então `userName`.
+- Uma conta existente com esse email adere. É `409 uniqueness` se a conta não for membro, o seu email não estiver no domínio desta organização e não tiver sido criada para esta organização.
+- Um membro que já esteja ligado é `409`. O mesmo acontece com um `userName` ou `externalId` que outro membro desta organização tenha. A exceção é um `PUT` ou `PATCH` que desativa a pessoa, veja abaixo.
+- Uma conta nova fica com `organizationId` definido como a organização, a não ser que o seu email esteja no domínio verificado de outra organização. O seu email só é confirmado se estiver no domínio da organização, ou se uma aplicação de aprovisionamento responder `emailVerified`.
+- Este diretório nunca altera o nome nem o email de uma conta no domínio de outra organização, e não pode mover uma conta para um endereço desses. Depois de uma pessoa assim ser eliminada, voltar a adicioná-la dá `409`.
+- `active` omitido significa `true` para quem está a ser adicionado. Aceita um booleano ou as cadeias `"True"` e `"False"`.
+
+### Alterar pessoas {#changing-people}
+
+`PUT` e `PATCH` sobre quem não é membro são `404`.
+
+- `active: false` suspende a associação; `active: true` torna-a `active`.
+- `PUT` limpa o nome, o idioma e o `externalId` que omitir; `PATCH` mantém-nos. Nenhum dos dois limpa `userName`, e as funções só mudam quando `roles` é enviado.
+- `PATCH` aceita `add` e `replace`, com ou sem `path`, `remove` apenas com `path`, e caminhos filtrados como `emails[type eq "work"].value`. Remover `userName` ou `active`, ou escrever `id`, `meta` ou `groups`, é `400 mutability`.
+- O email acompanha um novo `userName` apenas quando o `userName` anterior era o email.
+- Um `userName`, `externalId` ou email que outra pessoa tenha é `409`. A exceção é um `PUT` ou `PATCH` com `active: false`: um `userName` ou `externalId` que outro membro tem fica como estava, assim como um email que outra conta tenha ou que não seja um endereço válido (sem `400 invalidValue`), o restante da requisição é aplicado e a resposta mostra os valores armazenados.
+
+Uma conta pode pertencer a várias organizações. Esta só pode escrever o **nome, o idioma e o email** quando o email da conta, e o novo, estão no seu domínio verificado, ou quando o SCIM criou a conta para ela, nenhum dos dois emails está no domínio verificado de outra organização e nenhuma outra organização tem a pessoa. Caso contrário, essas alterações são aceites e não aplicadas, e a resposta mostra o que a conta contém. `active`, `roles`, `userName` e `externalId` continuam a aplicar-se.
+
+A biblioteca não guarda atributos enterprise, moradas, números de telefone nem fotografia vindos do SCIM. Esses, e outros atributos que não guarda, são aceites e ignorados.
+
+### Contas e `active` {#accounts-and-active}
+
+`Scim:DeactivateAccounts` (predefinição `false`) indica se um diretório também fecha contas:
+
+| Pedido | Desativado | Ativado, para uma conta que a organização gere |
+|---|---|---|
+| `active: false` | suspende a associação | também fecha a conta |
+| `DELETE` | remove a associação | também fecha a conta |
+| `active: true`, ou um `POST` que adiciona a pessoa | torna a associação `active` | também abre uma conta fechada |
+
+Uma conta fechada não pode iniciar sessão, e as suas sessões e concessões são revogadas. **Uma conta fechada impede a pessoa em todas as organizações.** A conta nunca é eliminada.
+
+É o **email** da conta, e não o seu `userName`, que decide se a organização a gere:
+
+- num domínio verificado desta organização: gerida;
+- num domínio verificado de outra organização: não gerida, seja qual for o `userName`;
+- em nenhum domínio verificado: gerida apenas se a conta tiver sido criada para esta organização (`createdAccount`, ou o `organizationId` da conta). Um anfitrião que importe pessoas tem de definir um dos dois.
+
+Numa conta que a organização não gere, `active` e `DELETE` alteram apenas a associação, e nenhum dos dois abre uma conta que esteja fechada. A organização abre uma conta fechada que gere, seja quem for que a tenha fechado. Voltar a desativar a definição não abre a conta de ninguém. Os tokens com âmbito de cliente não são afetados por ela.
+
+`DELETE` também remove a pessoa dos grupos da organização, responde `204` e é `404` quando repetido. Não chama nenhuma aplicação de aprovisionamento: uma aplicação toma conhecimento pelo [evento](organizations#organization-events) `organization.member.removed`. Com a definição desativada e `AllowAutoMembership` ativado, uma pessoa removida com um email que cumpra as condições volta a aderir no início de sessão seguinte. Um membro suspenso continua de fora.
+
+### Verificação de lugares {#seat-check}
+
+Quando `active` ativa alguém (um membro novo, um convidado ou suspenso, ou uma conta fechada que está a ser aberta), todas as aplicações de aprovisionamento são consultadas primeiro: [Admissão na organização](provisioning#organization-admission). Uma recusa é `400 invalidValue` com o motivo da aplicação. Qualquer outra falha é `503`, e o pedido pode ser enviado de novo.
+
+### Funções {#roles}
+
+Os utilizadores com âmbito de organização têm `roles`. Um mapa de funções transforma os nomes do diretório em [funções da organização](organizations#organization-scoped-roles). O anfitrião define uma predefinição para todas as organizações:
+
+```json
+{ "Scim": { "RoleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] }, "DefaultRole": "Member" } }
+```
+
+- O `roleMap` próprio de uma organização substitui todo o `Scim:RoleMap`. O seu `defaultRole` tem precedência sobre `Scim:DefaultRole`, e `Member` é usado quando nenhum está definido. Os nomes são comparados sem distinguir maiúsculas de minúsculas. A biblioteca não traz nenhum mapa.
+- O diretório gere apenas as funções que o mapa nomeia, e a função predefinida. Qualquer outra função, como `AccountOwner`, nunca é adicionada nem removida.
+- Um valor que o mapa não nomeie é ignorado e registado. Um membro que fique sem nenhuma função gerida recebe a predefinida.
+- `roles` numa resposta lista os nomes do mapa para as funções que a pessoa detém. O primeiro é marcado como `primary`.
+- Um `remove` por filtro aceita `roles[value eq "…"]` ou `roles[primary eq "…"]`. Qualquer outro filtro é `400 invalidFilter`.
+
+### Grupos {#groups}
+
+- Os grupos pertencem à organização. Todas as suas credenciais com âmbito de organização veem os mesmos; qualquer outro grupo é `404`.
+- Todos os membros de um grupo têm de ser membros da organização. `POST` e `PUT` são recusados por inteiro com `400 invalidValue`, identificando cada membro recusado. `PATCH` aplica os outros e depois responde `400`.
+- `externalId` é único dentro da organização. `Auth:MaxScimGroupsPerClient` é o número máximo de grupos que uma organização pode ter (`403`), e `Auth:MaxScimGroupMembers` aplica-se.
+- `groupRoles`, nas definições da organização, mapeia o `displayName` de um grupo, sem distinguir maiúsculas de minúsculas, para funções. Contam como as outras funções do membro e são mantidas à parte delas: consulte [Funções com âmbito de organização](organizations#organization-scoped-roles). Os `roles` do SCIM não as mostram.
+- O [mapeamento de grupos para funções](#group-to-role-mapping) ao nível de todo o inquilino nunca lê os grupos de uma organização.
+- A claim `groups` lista os grupos de uma organização apenas num token emitido para essa organização a um membro `active`.
+- As aplicações com `ReceiveGroups` são consultadas sobre cada alteração: [Callbacks de grupos](provisioning#group-callbacks).
+- `503` significa que uma aplicação ou um armazenamento falhou. Envie o pedido de novo.
+
+### Auditoria e eventos {#audit-and-events}
+
+O ator de auditoria é `scim:{clientId}/token/{tokenId}` para um token da biblioteca e `scim:organization:{orgId}` para um externo. As ações são `scim.organization_member_added`, `scim.organization_member_linked`, `scim.user_created`, `scim.user_replaced`, `scim.user_patched`, `scim.user_deleted`, `scim.group_created`, `scim.group_replaced`, `scim.group_patched` e `scim.group_deleted`, cada uma com o id da organização.
+
+O `IAuthHook` é informado de uma conta nova e de uma conta alterada, nunca de uma eliminação. As alterações de associação disparam os [eventos de organização](organizations#organization-events). Uma alteração apenas de `userName` ou `externalId` não dispara nenhum, e um pedido recusado também não.
+
 ## Limitações conhecidas {#known-limitations}
 
 - **Sem operações em massa:** os utilizadores e os grupos têm de ser aprovisionados individualmente.
 - **Sem ordenação:** as listagens de utilizadores devolvem a ordem do armazenamento com paginação por cursor; as listagens de grupos são ordenadas por data de criação.
 - **Sem gestão de palavras-passe:** os utilizadores aprovisionados por SCIM autenticam-se apenas através de SSO.
 - **Tombstone, não apagamento:** `DELETE` desativa o recurso e marca-o com um tombstone (um `GET` posterior devolve 404, conforme a §3.6 da RFC 7644) em vez de remover permanentemente o registo local do utilizador. Para o apagamento, utilize a API de administração.
+- **Ids de cliente:** não comece um id de cliente por `organization:`. Os grupos das organizações são guardados sob esse prefixo.
+- **Criações simultâneas:** dois `POST` no mesmo momento podem dar a dois membros de uma organização o mesmo `externalId`.

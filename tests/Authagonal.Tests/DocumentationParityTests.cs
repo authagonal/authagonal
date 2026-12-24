@@ -139,6 +139,108 @@ public sealed class DocumentationParityTests
         Assert.Empty(offenders);
     }
 
+    /// <summary>
+    /// An environment-variable block that maps a client to a branding set also names the client.
+    /// </summary>
+    /// <remarks>
+    /// The seeder skips a client entry with no id, so the block without it stores the set and no page
+    /// wears it.
+    /// </remarks>
+    [Fact]
+    public void EveryEnvironmentExampleThatMapsAClientToABrandingSetNamesTheClient()
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "configuration.md", SearchOption.AllDirectories);
+        var blocks = pages
+            .SelectMany(page => File.ReadAllText(page).Split("```")
+                .Where(block => block.Contains("Clients__0__BrandingSet=", StringComparison.Ordinal))
+                .Select(block => (page, block)))
+            .ToList();
+
+        Assert.Equal(pages.Length, blocks.Count);
+        Assert.Empty(blocks
+            .Where(b => !b.block.Contains("Clients__0__ClientId=reader-web", StringComparison.Ordinal))
+            .Select(b => b.page));
+    }
+
+    /// <summary>
+    /// A page that says a confirm-email landing keeps the registration's <c>returnUrl</c> says which one it drops.
+    /// </summary>
+    /// <remarks>
+    /// The confirmation token leaves out a <c>returnUrl</c> over 2048 characters, so a landing promised one
+    /// arrives with <c>continue_client</c> alone.
+    /// </remarks>
+    [Theory]
+    [InlineData("auth-api.md", "`error=`")]
+    [InlineData("user-upgrade.md", "email_confirmed=1")]
+    public void EveryPromiseOfAReturnUrlAfterConfirmingStatesTheLengthLimit(string name, string landing)
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), name, SearchOption.AllDirectories);
+        var promises = pages
+            .SelectMany(page => File.ReadAllText(page).Split("\n\n")
+                .Where(p => p.Contains("continue_client", StringComparison.Ordinal)
+                    && p.Contains("returnUrl", StringComparison.Ordinal)
+                    && p.Contains(landing, StringComparison.Ordinal))
+                .Select(paragraph => (page, paragraph)))
+            .ToList();
+
+        Assert.Equal(pages.Length, promises.Count);
+        Assert.Empty(promises
+            .Where(p => !p.paragraph.Contains("2048", StringComparison.Ordinal))
+            .Select(p => p.page));
+    }
+
+    [Fact]
+    public void EveryAdminApiPageListsTheRefusalOfARuleTooLarge()
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "admin-api.md", SearchOption.AllDirectories);
+
+        Assert.NotEmpty(pages);
+        Assert.All(pages, page => Assert.Contains("| 400 | `sign_in_rules_too_large` |", File.ReadAllText(page)));
+    }
+
+    [Fact]
+    public void EveryScimPageSaysWhatElseAnExternalIssuersTokenIsRefusedFor()
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "scim.md", SearchOption.AllDirectories);
+
+        Assert.NotEmpty(pages);
+        Assert.All(pages, page => Assert.Single(File.ReadAllLines(page), line =>
+            line.StartsWith("- ", StringComparison.Ordinal) && line.Contains("`scp`") && line.Contains("`nonce`") && line.Contains("`idtyp: app`")));
+    }
+
+    /// <summary>
+    /// The exception a turn-off makes to <c>409</c> covers the email too: a taken or unusable one is left as it was.
+    /// </summary>
+    [Fact]
+    public void EveryScimPageSaysATurnOffLeavesATakenOrUnusableEmail()
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "scim.md", SearchOption.AllDirectories);
+
+        Assert.NotEmpty(pages);
+        Assert.All(pages, page => Assert.Single(File.ReadAllLines(page), line =>
+            line.StartsWith("- ", StringComparison.Ordinal) && line.Contains("`409`") && line.Contains("`active: false`")
+                && line.Contains("`400 invalidValue`")));
+    }
+
+    [Fact]
+    public void EveryScimPageSaysWhichFiltersARoleRemovalTakes()
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "scim.md", SearchOption.AllDirectories);
+
+        Assert.NotEmpty(pages);
+        Assert.All(pages, page => Assert.Single(File.ReadAllLines(page), line =>
+            line.Contains("`roles[value eq \"…\"]`") && line.Contains("`roles[primary eq \"…\"]`") && line.Contains("`400 invalidFilter`")));
+    }
+
+    [Fact]
+    public void EveryOrganizationsPageSaysAConnectionNamedAsABuiltInMethodIsMarked()
+    {
+        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "organizations.md", SearchOption.AllDirectories);
+
+        Assert.NotEmpty(pages);
+        Assert.All(pages, page => Assert.Contains("`urn:authagonal:connection:password`", File.ReadAllText(page)));
+    }
+
     private static string RepositoryRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

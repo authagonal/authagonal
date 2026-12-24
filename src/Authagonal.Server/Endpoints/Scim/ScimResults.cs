@@ -53,7 +53,7 @@ public static class ScimResults
         }
     }
 
-    public static IResult Error(int status, string scimType, string detail)
+    public static IResult Error(int status, string? scimType, string detail)
     {
         var error = new ScimError
         {
@@ -62,6 +62,18 @@ public static class ScimResults
             Detail = detail,
         };
         return TypedResults.Json(error, AuthagonalJsonContext.Default.ScimError, contentType: ScimJsonContentType, statusCode: status);
+    }
+
+    /// <summary><paramref name="result"/> with a <c>Retry-After</c> header.</summary>
+    public static IResult WithRetryAfter(IResult result, int seconds) => new RetryAfterResult(result, seconds);
+
+    private sealed class RetryAfterResult(IResult inner, int seconds) : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            httpContext.Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return inner.ExecuteAsync(httpContext);
+        }
     }
 
     public static IResult NotFound(string detail)

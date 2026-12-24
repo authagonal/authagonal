@@ -168,7 +168,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-DynamoDB のテーブルは Azure のレイアウトを 1 対 1 で反映しており、起動時に存在が保証されます (冪等で、Terraform で既にプロビジョニングされている場合は何もしません)。資格情報は標準の AWS チェーン (環境変数 / EC2 インスタンスロール / IRSA) で解決されるため、接続文字列とマネージド ID の使い分けはなく、`Storage:*` の構成も不要です。
+DynamoDB のテーブルは Azure のレイアウトを 1 対 1 で反映しており、起動時に存在が保証されます (冪等で、Terraform で既にプロビジョニングされている場合は何もしません)。資格情報は標準の AWS チェーン (環境変数 / EC2 インスタンスロール / IRSA) で解決されるため、接続文字列とマネージド ID の使い分けはなく、`Storage:*` の構成も不要です。起動時に作成されないテーブルが 3 つあります。`BrandingSets` は最初の[ブランディングセット](branding#branding-sets)が書き込まれるとき、`OrganizationEvents` は[組織イベント](organizations#organization-events)が初めて使われるとき、`OwedCompensations` は未履行の補償の削除が初めて記録されるときに作成されます。これらを使わないホストには、テーブルも、テーブルを作成する権限も不要です。テーブルを自分でプロビジョニングするホストは、`BrandingSets` はセットを定義する前に、`OrganizationEvents` は組織イベントを有効にする前に、`OwedCompensations` は下流のアプリにユーザーをプロビジョニングする前に作成してください。
 
 > ⚠️ **S3 の DataProtection 鍵。** S3 クライアントとバケットがない場合、ASP.NET Core Data Protection のキーリングはメモリ内に保持されます。開発環境の単一ノードなら問題ありませんが、本番環境では再起動時やノード間で Cookie と偽造防止トークンが機能しなくなります。本番の AWS デプロイメントでは、必ず S3 クライアントとバケットを渡してください。
 

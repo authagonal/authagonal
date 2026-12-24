@@ -44,6 +44,33 @@ public class DynamoOrganizationStoreTests(DynamoFixture dynamo)
         return saw;
     }
 
+    [Fact]
+    public async Task OrganizationEventStore_registers_without_a_table_and_creates_it_on_first_call()
+    {
+        const string name = "OrganizationEvents";
+        async Task<bool> Exists() => (await _db.ListTablesAsync()).TableNames.Contains(name);
+        if (await Exists()) await _db.DeleteTableAsync(name);
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            Authagonal.AwsProvider.ServiceCollectionExtensions.AddDynamoStorage(services, _db);
+            await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+            Assert.False(await Exists(), "table exists after registration");
+
+            var store = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+                .GetRequiredService<Authagonal.Core.Stores.IOrganizationEventStore>(provider);
+            Assert.IsType<DynamoOrganizationEventStore>(store);
+            Assert.False(await Exists(), "table exists after resolving the store");
+
+            await store.ListUndeliveredAsync(1);
+            Assert.True(await Exists(), "table missing after the first call");
+        }
+        finally
+        {
+            if (await Exists()) await _db.DeleteTableAsync(name);
+        }
+    }
+
     // ----- IOrganizationStore ------------------------------------------------------
 
     [Fact]

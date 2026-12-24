@@ -22,7 +22,10 @@ public sealed class OrganizationMembershipEntity : ITableEntity
     public required string OrganizationId { get; set; }
     public required string UserId { get; set; }
     public string? RolesJson { get; set; }
+    public string? GroupRolesJson { get; set; }
+    public string? ScimJson { get; set; }
     public required string Status { get; set; }
+    public bool NeverAdmitted { get; set; }
     public string? InvitedByUserId { get; set; }
     public DateTimeOffset? InvitedAt { get; set; }
     public DateTimeOffset? JoinedAt { get; set; }
@@ -37,7 +40,10 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         OrganizationId = membership.OrganizationId,
         UserId = membership.UserId,
         RolesJson = Pack(membership.Roles),
+        GroupRolesJson = Pack(membership.GroupRoles),
+        ScimJson = PackScim(membership.Scim),
         Status = membership.Status,
+        NeverAdmitted = membership.NeverAdmitted,
         InvitedByUserId = membership.InvitedByUserId,
         InvitedAt = membership.InvitedAt,
         JoinedAt = membership.JoinedAt,
@@ -53,7 +59,10 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         OrganizationId = membership.OrganizationId,
         UserId = membership.UserId,
         RolesJson = Pack(membership.Roles),
+        GroupRolesJson = Pack(membership.GroupRoles),
+        ScimJson = PackScim(membership.Scim),
         Status = membership.Status,
+        NeverAdmitted = membership.NeverAdmitted,
         InvitedByUserId = membership.InvitedByUserId,
         InvitedAt = membership.InvitedAt,
         JoinedAt = membership.JoinedAt,
@@ -66,7 +75,12 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         OrganizationId = OrganizationId,
         UserId = UserId,
         Roles = Unpack(RolesJson),
+        GroupRoles = Unpack(GroupRolesJson),
+        Scim = string.IsNullOrEmpty(ScimJson)
+            ? null
+            : JsonSerializer.Deserialize(ScimJson, AzureJsonContext.Default.OrganizationMembershipScim),
         Status = Status,
+        NeverAdmitted = NeverAdmitted,
         InvitedByUserId = InvitedByUserId,
         InvitedAt = InvitedAt,
         JoinedAt = JoinedAt,
@@ -74,11 +88,15 @@ public sealed class OrganizationMembershipEntity : ITableEntity
         UpdatedAt = UpdatedAt,
     };
 
-    private static string? Pack(List<string> roles) =>
+    /// <summary>The roles as the row holds them: no value when there are none.</summary>
+    public static string? Pack(List<string> roles) =>
         roles.Count == 0 ? null : JsonSerializer.Serialize(roles, AzureJsonContext.Default.ListString);
 
     private static List<string> Unpack(string? packed) =>
         string.IsNullOrEmpty(packed) ? [] : JsonSerializer.Deserialize(packed, AzureJsonContext.Default.ListString) ?? [];
+
+    private static string? PackScim(OrganizationMembershipScim? scim) =>
+        scim is null ? null : JsonSerializer.Serialize(scim, AzureJsonContext.Default.OrganizationMembershipScim);
 
     /// <summary>The natural (un-prefixed) PartitionKey of the org-partitioned row.</summary>
     public static string OrgPartition(string organizationId) => $"org|{organizationId}";

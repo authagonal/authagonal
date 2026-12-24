@@ -4,6 +4,7 @@ using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.JsonWebTokens;
 
 namespace Authagonal.Tests;
 
@@ -169,6 +170,98 @@ public sealed class GraceWindowConcurrencyTests
         // family revoked — not served with a token nothing can revoke.
         await Assert.ThrowsAnyAsync<Exception>(
             () => tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId));
+    }
+
+    /// <summary>
+    /// A sign-in-rule refusal on a grace-window retry refuses the retry and revokes nothing: the grant family
+    /// survives and refreshes again once the rule is put back (D-6, AC-13).
+    /// </summary>
+    [Fact]
+    public async Task ARuleRefusalOnAGraceRetryRefusesItWithoutRevokingTheFamily()
+    {
+        await using var factory = new AuthagonalTestFactory
+        {
+            ConfigureAuthOptions = o => o.RefreshTokenReuseGraceSeconds = 30,
+        };
+        await factory.SeedTestDataAsync();
+        var user = await factory.SeedTestUserAsync("alice@acme.test");
+
+        var organization = new Organization
+        {
+            Id = "org-acme",
+            Slug = "org-acme",
+            DisplayName = "Acme",
+            Domains = [new OrganizationDomain { Domain = "acme.test", VerifiedAt = DateTimeOffset.UtcNow }],
+            SignInRules = new OrganizationSignInRules { Methods = ["password"], TenantPins = [], HostedDomainPins = [] },
+        };
+        await factory.OrganizationStore.UpsertAsync(organization);
+
+        using var scope = factory.Services.CreateScope();
+        var tokens = scope.ServiceProvider.GetRequiredService<IProtocolTokenService>();
+        var resolver = scope.ServiceProvider.GetRequiredService<UserStoreOidcSubjectResolver>();
+        var rules = scope.ServiceProvider.GetRequiredService<SignInRuleService>();
+        var client = (await factory.Services.GetRequiredService<IClientStore>()
+            .GetAsync(AuthagonalTestFactory.TestClientId))!;
+        var subject = await resolver.BuildSubjectAsync(user, client);
+
+        var handle = await tokens.CreateRefreshTokenAsync(subject, client, ["openid", "offline_access"]);
+        var first = await tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId);
+        Assert.NotNull(first.RefreshToken);
+
+        // The rule no longer leaves password out.
+        organization.SignInRules = new OrganizationSignInRules { Methods = ["some-connection"], TenantPins = [], HostedDomainPins = [] };
+        await factory.OrganizationStore.UpsertAsync(organization);
+        rules.Invalidate();
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
+            () => tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId));
+
+        // Nothing was revoked: the successor is still live, and with the rule back it refreshes again.
+        organization.SignInRules = new OrganizationSignInRules { Methods = ["password"], TenantPins = [], HostedDomainPins = [] };
+        await factory.OrganizationStore.UpsertAsync(organization);
+        rules.Invalidate();
+        var next = await tokens.HandleRefreshTokenAsync(first.RefreshToken!, AuthagonalTestFactory.TestClientId);
+        Assert.NotNull(next.RefreshToken);
+    }
+
+    /// <summary>
+    /// A rejection that is not a sign-in rule's (a deactivated account here) falls through to replay handling on
+    /// a grace-window retry, as in v0.32.0: the family and its access tokens are revoked.
+    /// </summary>
+    [Fact]
+    public async Task ADeactivatedUsersGraceRetryRevokesTheFamilyAndItsAccessTokens()
+    {
+        await using var factory = new AuthagonalTestFactory
+        {
+            ConfigureAuthOptions = o => o.RefreshTokenReuseGraceSeconds = 30,
+        };
+        await factory.SeedTestDataAsync();
+        var user = await factory.SeedTestUserAsync();
+
+        using var scope = factory.Services.CreateScope();
+        var tokens = scope.ServiceProvider.GetRequiredService<IProtocolTokenService>();
+        var resolver = scope.ServiceProvider.GetRequiredService<UserStoreOidcSubjectResolver>();
+        var users = scope.ServiceProvider.GetRequiredService<IUserStore>();
+        var client = (await factory.Services.GetRequiredService<IClientStore>()
+            .GetAsync(AuthagonalTestFactory.TestClientId))!;
+        var subject = await resolver.BuildSubjectAsync(user, client);
+
+        var handle = await tokens.CreateRefreshTokenAsync(subject, client, ["openid", "offline_access"]);
+        var first = await tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId);
+        var jti = new JsonWebToken(first.AccessToken).Id;
+        Assert.False(await factory.RevokedTokenStore.IsRevokedAsync(jti));
+
+        user.IsActive = false;
+        await users.UpdateAsync(user);
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
+            () => tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId));
+
+        Assert.True(await factory.RevokedTokenStore.IsRevokedAsync(jti));
+
+        // The successor is gone too: reactivating the account does not bring the family back.
+        user.IsActive = true;
+        await users.UpdateAsync(user);
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
+            () => tokens.HandleRefreshTokenAsync(first.RefreshToken!, AuthagonalTestFactory.TestClientId));
     }
 
     /// <summary>A grant store whose conditional amend always loses, as a concurrent consumer would make it.</summary>

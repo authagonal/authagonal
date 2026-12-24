@@ -102,7 +102,9 @@ Chaque filtre incrémental sur `Timestamp` retranche une petite marge de sécuri
 
 L'outil de sauvegarde inclut par défaut toutes les tables Authagonal (`BackupDefaults.Tables`) :
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `BrandingSets`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` contient les suppressions de compensation qu'une transaction de [provisionnement](provisioning#compensating-deletes-and-owed-deletes) en échec doit encore à une application en aval.
 
 `AgentProfiles`, `UserRoles` et `UpstreamRefreshTokens` font délibérément partie de l'ensemble : sans elles, un déploiement restauré serait discrètement plus faible que celui qui a été sauvegardé (les clients agents perdent leur plafond et leurs contrôles de consentement, les rôles sont définis mais personne ne les détient, les jetons de rafraîchissement amont disparaissent).
 
@@ -158,6 +160,8 @@ dotnet run --project tools/Authagonal.Restore -- \
 
 Les fichiers de sauvegarde compressés avec gzip (`.jsonl.gz`) sont détectés et décompressés automatiquement ; aucune option supplémentaire n'est nécessaire.
 
+Une restauration fait aussi revenir en arrière les versions des [événements d'organisation](organizations#organization-events) avec le reste des données : chaque consommateur de ces événements doit donc abandonner ses repères de version appliquée et [relire l'état actuel](organizations#applying-events-in-a-consumer) avant d'en appliquer d'autres.
+
 ### Rejeu des marqueurs de suppression {#tombstone-replay}
 
 Après les fichiers de données, la restauration applique le fichier `_tombstones` de la sauvegarde : chaque clé enregistrée est supprimée des tables restaurées (`RestoreOptions.ApplyTombstones`, par défaut `true`). Les suppressions d'une sauvegarde incrémentale font tout autant partie de son état que ses upserts ; les ignorer ferait réapparaître des lignes supprimées, y compris celles effacées au titre du RGPD, lors de la restauration d'une séquence composée d'une sauvegarde complète et de sauvegardes incrémentales. Les sauvegardes complètes ne comportent pas de fichier de marqueurs de suppression. Lorsque vous restaurez une sauvegarde complète suivie de sauvegardes incrémentales, appliquez celles-ci de la plus ancienne à la plus récente, afin qu'une recréation ultérieure soit appliquée après une suppression antérieure. Le hachage du fichier de marqueurs de suppression est vérifié par rapport au manifeste, comme pour les fichiers de données.
@@ -210,7 +214,7 @@ Lorsque la voie du journal des modifications est activée, une sauvegarde incré
 
 | Préréglage | Contenu |
 |---|---|
-| `BackupDefaults.ChangeLoggedTables` | Les tables dont les écritures sont intégralement capturées par le journal des modifications : `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
+| `BackupDefaults.ChangeLoggedTables` | Les tables dont les écritures sont intégralement capturées par le journal des modifications : `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `OwedCompensations`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
 | `BackupDefaults.ChangeLoggedTablesWithUsers` | Le même ensemble plus `Users`. Les écritures d'état de connexion de Users ne sont délibérément pas capturées (chemin critique, faible valeur) : ce préréglage n'est donc **sûr que si vous exécutez aussi le balayage complet de secours décrit ci-dessous** |
 
 La propriété `ChangeLogTables` du manifeste liste les tables qu'une exécution a lues via le journal des modifications ; null ou vide signifie que l'exécution a eu une couverture complète par balayage (une sauvegarde complète, une sauvegarde incrémentale par simple balayage ou un balayage de secours).

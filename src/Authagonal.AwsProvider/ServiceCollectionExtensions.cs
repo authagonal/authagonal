@@ -37,10 +37,12 @@ public static class ServiceCollectionExtensions
     private const string UserEmailLocalPrefixesTable = "UserEmailLocalPrefixes";
     private const string RolesTable = "Roles";
     private const string ScopesTable = "Scopes";
+    private const string BrandingSetsTable = "BrandingSets";
     private const string RevokedTokensTable = "RevokedTokens";
     private const string ProvisioningAppsTable = "ProvisioningApps";
     private const string AgentProfilesTable = "AgentProfiles";
     private const string UserProvisionsTable = "UserProvisions";
+    private const string OwedCompensationsTable = "OwedCompensations";
     private const string OidcProvidersTable = "OidcProviders";
     private const string SamlProvidersTable = "SamlProviders";
     private const string SsoDomainsTable = "SsoDomains";
@@ -58,6 +60,7 @@ public static class ServiceCollectionExtensions
     private const string OrganizationSlugsTable = "OrganizationSlugs";
     private const string OrganizationMembersTable = "OrganizationMembers";
     private const string UserMembershipsTable = "UserMemberships";
+    private const string OrganizationEventsTable = "OrganizationEvents";
 
     // Default TTLs for the transient SAML-replay / OIDC-state caches (the Azure path reads these from
     // CacheOptions, which lives in Authagonal.Server; for the single-tenant AWS host these defaults match).
@@ -75,7 +78,7 @@ public static class ServiceCollectionExtensions
     /// </param>
     /// <remarks>
     /// Implements the full <c>Authagonal.Core.Stores</c> surface: tombstone writer, client,
-    /// signing-key, grant, user, role, scope, revoked-token, provisioning-app, user-provision,
+    /// signing-key, grant, user, role, scope, branding-set, revoked-token, provisioning-app, user-provision,
     /// OIDC/SAML provider, SSO-domain, SCIM token/group/role-mapping, organization/organization-membership,
     /// and MFA stores.
     /// </remarks>
@@ -147,16 +150,26 @@ public static class ServiceCollectionExtensions
             sp.GetService<IIndexTokenizer>()));
         services.TryAddSingleton<IRoleStore>(new DynamoRoleStore(new DynamoTable(db, RolesTable), live, tombstones));
         services.TryAddSingleton<IScopeStore>(new DynamoScopeStore(new DynamoTable(db, ScopesTable), live, tombstones));
+        // Its table is NOT in the provisioning list above either: the first set written creates it, so a host
+        // with no sets needs no new table and no permission to make one.
+        services.TryAddSingleton<IBrandingSetStore>(new DynamoBrandingSetStore(new DynamoTable(db, BrandingSetsTable), live, tombstones));
         services.TryAddSingleton<IOrganizationStore>(new DynamoOrganizationStore(
             new DynamoTable(db, OrganizationsTable), new DynamoTable(db, OrganizationSlugsTable), live, tombstones));
         services.TryAddSingleton<IOrganizationMembershipStore>(new DynamoOrganizationMembershipStore(
             new DynamoTable(db, OrganizationMembersTable), new DynamoTable(db, UserMembershipsTable), live, tombstones));
+        // Registered unconditionally, as the rate-limit counters are, but its table is NOT in the provisioning
+        // list above: the store creates it on first use, so a host that never turns organisation events on
+        // gets no new table.
+        services.TryAddSingleton<IOrganizationEventStore>(
+            new DynamoOrganizationEventStore(new DynamoTable(db, OrganizationEventsTable), live));
         services.TryAddSingleton<IRevokedTokenStore>(new DynamoRevokedTokenStore(new DynamoTable(db, RevokedTokensTable), live));
         services.TryAddSingleton<IProvisioningAppStore>(sp => new DynamoProvisioningAppStore(
             new DynamoTable(db, ProvisioningAppsTable), live, tombstones, sp.GetService<IFieldCipher>()));
         services.TryAddSingleton<IAgentProfileStore>(new DynamoAgentProfileStore(
             new DynamoTable(db, AgentProfilesTable), live, tombstones));
         services.TryAddSingleton<IUserProvisionStore>(new DynamoUserProvisionStore(new DynamoTable(db, UserProvisionsTable), live, tombstones));
+        // Not in the provisioning list above, like the branding sets: the first debt creates the table.
+        services.TryAddSingleton<IOwedCompensationStore>(new DynamoOwedCompensationStore(new DynamoTable(db, OwedCompensationsTable), live, tombstones));
         services.TryAddSingleton<IOidcProviderStore>(new DynamoOidcProviderStore(new DynamoTable(db, OidcProvidersTable), live, tombstones));
         services.TryAddSingleton<IUpstreamRefreshTokenStore>(sp => new DynamoUpstreamRefreshTokenStore(new DynamoTable(db, UpstreamRefreshTokensTable), live, sp.GetService<IFieldCipher>()));
         services.TryAddSingleton<ISamlProviderStore>(new DynamoSamlProviderStore(new DynamoTable(db, SamlProvidersTable), live, tombstones));

@@ -101,7 +101,9 @@ Jeder inkrementelle `Timestamp`-Filter zieht vor dem Filtern eine kleine Sicherh
 
 Das Sicherungswerkzeug umfasst standardmäßig alle Authagonal-Tabellen (`BackupDefaults.Tables`):
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `BrandingSets`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` hält die kompensierenden Löschungen, die eine fehlgeschlagene [Provisionierungs](provisioning#compensating-deletes-and-owed-deletes)-Transaktion einer nachgelagerten App noch schuldet.
 
 `AgentProfiles`, `UserRoles` und `UpstreamRefreshTokens` gehören bewusst dazu: Ohne sie wäre ein wiederhergestelltes Deployment unbemerkt schwächer als das gesicherte (Agent-Clients verlieren ihre Obergrenze und ihre Zustimmungsprüfungen, Rollen sind definiert, aber niemand hat sie inne, Refresh Tokens von Upstream-Providern verschwinden).
 
@@ -157,6 +159,8 @@ dotnet run --project tools/Authagonal.Restore -- \
 
 Mit gzip komprimierte Sicherungsdateien (`.jsonl.gz`) werden automatisch erkannt und entpackt; zusätzliche Flags sind nicht nötig.
 
+Eine Wiederherstellung setzt auch die Versionen der [Organisationsereignisse](organizations#organization-events) zusammen mit den übrigen Daten zurück. Jeder Konsument dieser Ereignisse muss daher seine gemerkten Versionsstände verwerfen und [den aktuellen Zustand neu einlesen](organizations#applying-events-in-a-consumer), bevor er weitere anwendet.
+
 ### Tombstones abspielen {#tombstone-replay}
 
 Nach den Datendateien wendet die Wiederherstellung die Datei `_tombstones` der Sicherung an: Jeder aufgezeichnete Schlüssel wird aus den wiederhergestellten Tabellen gelöscht (`RestoreOptions.ApplyTombstones`, Standard `true`). Die Löschungen einer inkrementellen Sicherung gehören ebenso zu ihrem Zustand wie ihre Upserts; sie zu überspringen, würde beim Wiederherstellen einer Folge aus vollständiger und inkrementellen Sicherungen gelöschte Zeilen wiederauferstehen lassen, auch solche, die nach DSGVO gelöscht wurden. Vollständige Sicherungen haben keine Tombstone-Datei. Wenn Sie eine vollständige Sicherung gefolgt von inkrementellen wiederherstellen, wenden Sie diese von der ältesten an, damit eine spätere Neuanlage nach einer früheren Löschung landet. Der Hash der Tombstone-Datei wird wie bei den Datendateien gegen das Manifest geprüft.
@@ -209,7 +213,7 @@ Bei aktiviertem Änderungsprotokoll zählt eine inkrementelle Sicherung die Eint
 
 | Voreinstellung | Inhalt |
 |---|---|
-| `BackupDefaults.ChangeLoggedTables` | Die Tabellen, deren Schreibvorgänge vollständig im Änderungsprotokoll erfasst werden: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
+| `BackupDefaults.ChangeLoggedTables` | Die Tabellen, deren Schreibvorgänge vollständig im Änderungsprotokoll erfasst werden: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `OwedCompensations`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
 | `BackupDefaults.ChangeLoggedTablesWithUsers` | Derselbe Umfang plus `Users`. Schreibvorgänge zum Anmeldestatus von Benutzern werden bewusst nicht erfasst (heißer Pfad, geringer Nutzen), daher ist diese Voreinstellung **nur sicher, wenn Sie zusätzlich den unten beschriebenen absichernden vollständigen Scan ausführen** |
 
 Die Eigenschaft `ChangeLogTables` des Manifests listet auf, welche Tabellen ein Lauf über das Änderungsprotokoll gelesen hat; null oder leer bedeutet, dass der Lauf vollständige Abdeckung durch einen Scan hatte (eine vollständige Sicherung, eine einfache inkrementelle Sicherung per Scan oder ein absichernder Scan).

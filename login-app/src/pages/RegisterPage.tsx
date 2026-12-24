@@ -11,12 +11,18 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/alert';
 import { CardTitle, CardFooter } from '@/components/ui/card';
+import { resolveRedirect } from '@/lib/returnUrl';
+import { signInRefusalMessage } from '@/lib/signInRefusal';
+import { signInPath } from '@/lib/signInPath';
+
+const API_URL = import.meta.env.VITE_API_URL || '';
 
 export default function RegisterPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const returnUrl = searchParams.get('returnUrl') || '';
+  const continueClient = searchParams.get('continue_client') || '';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -57,12 +63,30 @@ export default function RegisterPage() {
       // skip the check-your-email notice — they can sign straight in.
       const params = new URLSearchParams();
       if (returnUrl) params.set('returnUrl', returnUrl);
+      if (continueClient) params.set('continue_client', continueClient);
       params.set('login_hint', email);
       if (!result.emailVerified) params.set('message', 'registration_success');
       navigate(`/?${params.toString()}`);
     } catch (err) {
       if (err instanceof ApiRequestError) {
         switch (err.error) {
+          case 'sso_required':
+            // The address's organization (or a connection's registration domains) has no password for it:
+            // the server names the one connection to continue with. Go there, as the login page does for
+            // the same answer, carrying the address as the connection's login hint.
+            if (err.redirectUrl) {
+              const ssoUrl = new URL(`${API_URL}${err.redirectUrl}`, window.location.origin);
+              const safeReturn = await resolveRedirect(returnUrl, () => '');
+              if (safeReturn) ssoUrl.searchParams.set('returnUrl', safeReturn);
+              window.location.href = ssoUrl.toString();
+              return;
+            }
+            setError(t('errorSsoRequired'));
+            break;
+          case 'sign_in_method_not_allowed':
+            // Registration needs a password, which the organization's sign-in rule leaves out.
+            setError(signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods) ?? t('errorRegistrationFailed'));
+            break;
           case 'email_already_registered':
             setError(t('errorEmailAlreadyRegistered'));
             break;
@@ -93,9 +117,7 @@ export default function RegisterPage() {
 
   // basename is /login, so the login page is app-relative "/" — NOT "/login", which resolves to
   // /login/login, matches no route, and falls through to the catch-all Navigate that DROPS returnUrl.
-  const loginLink = returnUrl
-    ? `/?returnUrl=${encodeURIComponent(returnUrl)}`
-    : '/';
+  const loginLink = signInPath('/', returnUrl, continueClient);
 
   return (
     <div>

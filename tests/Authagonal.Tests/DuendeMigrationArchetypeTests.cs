@@ -733,9 +733,385 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
     }
 
     // ---------------------------------------------------------------------------
+    // Source shapes: DateCreated column type, and a case-sensitive collation.
+    // ---------------------------------------------------------------------------
+    private static string UsersDdlWithDateType(string dateType) => $"""
+        CREATE TABLE dbo.AspNetUsers (
+            Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+            NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+            SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+            LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int,
+            DateCreated {dateType} NULL,
+            FirstName nvarchar(max) NULL,
+            LastName nvarchar(max) NULL,
+            IsBlocked bit NOT NULL DEFAULT 0,
+            IsDeleted bit NOT NULL DEFAULT 0);
+        """;
+
+    /// <summary>
+    /// Seeds four users (blocked, deleted, named, active) into the AspNetUsers table <paramref name="conn"/>
+    /// points at, each with its own creation date, first name and last name, and returns the dates by id.
+    /// </summary>
+    private static async Task<Dictionary<string, DateTime>> SeedStateUsersAsync(SqlConnection conn, string prefix)
+    {
+        var dates = new Dictionary<string, DateTime>
+        {
+            [$"{prefix}-blocked"] = new(2015, 1, 2, 3, 4, 5, DateTimeKind.Unspecified),
+            [$"{prefix}-deleted"] = new(2016, 2, 3, 4, 5, 6, DateTimeKind.Unspecified),
+            [$"{prefix}-named"] = new(2017, 3, 4, 5, 6, 7, DateTimeKind.Unspecified),
+            [$"{prefix}-active"] = new(2018, 4, 5, 6, 7, 8, DateTimeKind.Unspecified),
+        };
+        foreach (var (id, created) in dates)
+        {
+            await AddUser(conn, id, $"{id}@test.com", null, twoFactor: false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE dbo.AspNetUsers SET DateCreated = @created, FirstName = @first, LastName = @last WHERE Id = @id;";
+            cmd.Parameters.AddWithValue("@created", created);
+            cmd.Parameters.AddWithValue("@first", $"First-{id}");
+            cmd.Parameters.AddWithValue("@last", $"Last-{id}");
+            cmd.Parameters.AddWithValue("@id", id);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await Exec(conn, $"UPDATE dbo.AspNetUsers SET IsBlocked = 1 WHERE Id = '{prefix}-blocked'; UPDATE dbo.AspNetUsers SET IsDeleted = 1 WHERE Id = '{prefix}-deleted';");
+        return dates;
+    }
+
+    private static async Task AssertStateUsersArrivedAsync(
+        DuendeMigrationStores stores, DuendeMigrationReport report, string prefix, Dictionary<string, DateTime> dates)
+    {
+        Assert.Empty(report.Errors);
+        Assert.Equal(4, report.UsersCreated);
+        Assert.DoesNotContain(report.Warnings, w => w.Contains("DateCreated", StringComparison.Ordinal));
+        Assert.Equal(new[] { "FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated" }, report.UserStateColumns);
+
+        foreach (var (id, created) in dates)
+        {
+            var user = await stores.Users.GetAsync(id);
+            Assert.NotNull(user);
+            Assert.Equal($"First-{id}", user!.FirstName);
+            Assert.Equal($"Last-{id}", user.LastName);
+            // datetime and datetime2 carry no offset: read as UTC.
+            Assert.Equal(new DateTimeOffset(DateTime.SpecifyKind(created, DateTimeKind.Utc)), user.CreatedAt);
+            Assert.Equal(id != $"{prefix}-blocked" && id != $"{prefix}-deleted", user.IsActive);
+        }
+    }
+
+    private async Task AssertDateCreatedTypeMigratesAsync(string dateType, string database, string prefix)
+    {
+        var csb = await CreateDatabaseAsync(database);
+        Dictionary<string, DateTime> dates;
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithDateType(dateType));
+            dates = await SeedStateUsersAsync(conn, prefix);
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        await AssertStateUsersArrivedAsync(stores, report, prefix, dates);
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>A source whose DateCreated is <c>datetime</c> (no offset) arrives with every user's creation date.</summary>
+    [Fact]
+    public async Task Migrates_a_source_whose_DateCreated_is_datetime()
+        => await AssertDateCreatedTypeMigratesAsync("datetime", "DateCreatedDatetime", "dt");
+
+    /// <summary>A source whose DateCreated is <c>datetime2</c> (no offset) arrives with every user's creation date.</summary>
+    [Fact]
+    public async Task Migrates_a_source_whose_DateCreated_is_datetime2()
+        => await AssertDateCreatedTypeMigratesAsync("datetime2", "DateCreatedDatetime2", "dt2");
+
+    /// <summary>
+    /// A database created <c>COLLATE Latin1_General_100_CS_AS</c> compares identifiers and strings case
+    /// sensitively. The whole Duende schema is seeded into one and migrated by the engine as it is: every
+    /// user arrives with its state columns, names, creation date, claims, roles and external login.
+    /// </summary>
+    [Fact]
+    public async Task Migrates_a_database_with_a_case_sensitive_collation()
+    {
+        await using (var admin = new SqlConnection(fixture.Sql.GetConnectionString()))
+        {
+            await admin.OpenAsync();
+            await Exec(admin, "IF DB_ID(N'CaseSensitiveSource') IS NULL CREATE DATABASE [CaseSensitiveSource] COLLATE Latin1_General_100_CS_AS;");
+        }
+        var csb = new SqlConnectionStringBuilder(fixture.Sql.GetConnectionString()) { InitialCatalog = "CaseSensitiveSource" };
+
+        await SeedDuendeAsync(csb.ConnectionString);
+        var createdOf = new Dictionary<string, DateTimeOffset>
+        {
+            ["u-bcrypt"] = new(2014, 5, 6, 7, 8, 9, TimeSpan.FromHours(2)),
+            ["u-v3"] = new(2015, 6, 7, 8, 9, 10, TimeSpan.Zero),
+        };
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, """
+                ALTER TABLE AspNetUsers ADD DateCreated datetimeoffset NULL, FirstName nvarchar(max) NULL,
+                    LastName nvarchar(max) NULL, IsBlocked bit NOT NULL DEFAULT 0, IsDeleted bit NOT NULL DEFAULT 0;
+                """);
+            await Exec(conn, "UPDATE AspNetUsers SET IsBlocked = 1 WHERE Id = 'u-v3'; UPDATE AspNetUsers SET IsDeleted = 1 WHERE Id = 'u-sso';");
+            foreach (var (id, created) in createdOf)
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "UPDATE AspNetUsers SET DateCreated = @created, FirstName = @first, LastName = @last WHERE Id = @id;";
+                cmd.Parameters.AddWithValue("@created", created);
+                cmd.Parameters.AddWithValue("@first", $"First-{id}");
+                cmd.Parameters.AddWithValue("@last", $"Last-{id}");
+                cmd.Parameters.AddWithValue("@id", id);
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
+        // Its own destination tables: SeedDuendeAsync's user ids are the ones the archetype test above migrates
+        // into the default tables, and a CreateOnly run would skip every one of them there.
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients, tablePrefix: "cs");
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(6, report.UsersCreated);
+        Assert.Empty(report.InvalidUserIds);
+        Assert.Equal(new[] { "FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated" }, report.UserStateColumns);
+
+        foreach (var (id, created) in createdOf)
+        {
+            var user = await stores.Users.GetAsync(id);
+            Assert.NotNull(user);
+            Assert.Equal($"First-{id}", user!.FirstName);
+            Assert.Equal($"Last-{id}", user.LastName);
+            Assert.Equal(created, user.CreatedAt);
+        }
+        Assert.False((await stores.Users.GetAsync("u-v3"))!.IsActive);
+        Assert.False((await stores.Users.GetAsync("u-sso"))!.IsActive);
+        Assert.True((await stores.Users.GetAsync("u-bcrypt"))!.IsActive);
+        foreach (var id in new[] { "u-totp", PipeId, HexId })
+            Assert.True((await stores.Users.GetAsync(id))!.IsActive);
+
+        // The other passes read the same database: claims, roles, external logins, MFA and clients.
+        var bcrypt = await stores.Users.GetAsync("u-bcrypt");
+        Assert.Equal("Analytical Engines", bcrypt!.CompanyName);
+        Assert.Equal("org-42", bcrypt.OrganizationId);
+        Assert.Contains("admin", bcrypt.Roles);
+        Assert.Contains(await stores.Users.GetLoginsAsync("u-sso"), l => l.Provider == "Google");
+        Assert.Single(await stores.Mfa.GetCredentialsAsync("u-totp"), c => c.Type == MfaCredentialType.Totp);
+        Assert.NotNull(await stores.Clients.GetAsync("api_auth"));
+
+        GC.KeepAlive(tableClients);
+    }
+
+    // ---------------------------------------------------------------------------
+    // ChangePassword / PhoneNumberConfirmed, and claims whatever their case.
+    // ---------------------------------------------------------------------------
+    private static string UsersDdlWithChangePasswordTypes(string changePasswordType, string phoneConfirmedType) => $"""
+        CREATE TABLE dbo.AspNetUsers (
+            Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+            NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+            SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), TwoFactorEnabled bit,
+            LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int,
+            DateCreated datetimeoffset NULL,
+            FirstName nvarchar(max) NULL,
+            LastName nvarchar(max) NULL,
+            IsBlocked bit NOT NULL DEFAULT 0,
+            IsDeleted bit NOT NULL DEFAULT 0,
+            ChangePassword {changePasswordType} NOT NULL DEFAULT 0,
+            PhoneNumberConfirmed {phoneConfirmedType} NOT NULL DEFAULT 0);
+        """;
+
+    private async Task AssertChangePasswordAndPhoneConfirmedMigrateAsync(string database, string changePasswordType, string phoneConfirmedType, string prefix)
+    {
+        var csb = await CreateDatabaseAsync(database);
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithChangePasswordTypes(changePasswordType, phoneConfirmedType));
+            foreach (var kind in new[] { "change", "phone", "both", "neither" })
+                await AddUser(conn, $"{prefix}-{kind}", $"{prefix}-{kind}@test.com", null, twoFactor: false);
+            await Exec(conn, $"""
+                UPDATE dbo.AspNetUsers SET ChangePassword = 1 WHERE Id IN ('{prefix}-change', '{prefix}-both');
+                UPDATE dbo.AspNetUsers SET PhoneNumberConfirmed = 1 WHERE Id IN ('{prefix}-phone', '{prefix}-both');
+                """);
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(4, report.UsersCreated);
+        Assert.Equal(
+            new[] { "FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated" },
+            report.UserStateColumns);
+
+        async Task AssertFlags(string kind, bool change, bool phone)
+        {
+            var user = await stores.Users.GetAsync($"{prefix}-{kind}");
+            Assert.NotNull(user);
+            Assert.Equal(change, user!.PasswordChangeRequired);
+            Assert.Equal(phone, user.PhoneNumberConfirmed);
+            Assert.True(user.IsActive);
+        }
+        await AssertFlags("change", change: true, phone: false);
+        await AssertFlags("phone", change: false, phone: true);
+        await AssertFlags("both", change: true, phone: true);
+        await AssertFlags("neither", change: false, phone: false);
+
+        // Upsert rewrites the same users with the same flags.
+        var upserted = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.Upsert,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+        Assert.Empty(upserted.Errors);
+        Assert.Equal(4, upserted.UsersUpdated);
+        await AssertFlags("change", change: true, phone: false);
+        await AssertFlags("both", change: true, phone: true);
+        await AssertFlags("neither", change: false, phone: false);
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>
+    /// A source with bit ChangePassword and PhoneNumberConfirmed columns (as IdentityExpress-style schemas carry them) brings each user's two
+    /// flags across; a user with neither set has both false.
+    /// </summary>
+    [Fact]
+    public async Task Migrates_ChangePassword_and_PhoneNumberConfirmed_when_present()
+        => await AssertChangePasswordAndPhoneConfirmedMigrateAsync("ChangePasswordBit", "bit", "bit", "cpb");
+
+    /// <summary>Integer-typed flag columns are read as non-zero = set, as IsBlocked and IsDeleted are.</summary>
+    [Fact]
+    public async Task Integer_typed_ChangePassword_and_PhoneNumberConfirmed_columns_are_read_as_nonzero()
+        => await AssertChangePasswordAndPhoneConfirmedMigrateAsync("ChangePasswordInt", "int", "tinyint", "cpi");
+
+    /// <summary>Stock ASP.NET Identity always has PhoneNumberConfirmed; it is no user-state column.</summary>
+    [Fact]
+    public async Task A_stock_identity_schema_reports_no_user_state_columns()
+    {
+        var csb = await CreateDatabaseAsync("StockIdentity");
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, """
+                CREATE TABLE AspNetUsers (
+                    Id nvarchar(256) PRIMARY KEY, UserName nvarchar(256), Email nvarchar(256),
+                    NormalizedEmail nvarchar(256), EmailConfirmed bit, PasswordHash nvarchar(max),
+                    SecurityStamp nvarchar(max), PhoneNumber nvarchar(64), PhoneNumberConfirmed bit, TwoFactorEnabled bit,
+                    LockoutEnd datetimeoffset NULL, LockoutEnabled bit, AccessFailedCount int);
+                CREATE TABLE AspNetUserClaims (Id int IDENTITY PRIMARY KEY, UserId nvarchar(256), ClaimType nvarchar(256), ClaimValue nvarchar(max));
+                """);
+        }
+
+        var report = await NewEngine(BuildStores(fixture.Azurite.GetConnectionString(), out _)).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Contains("AspNetUsers", report.TablesFound);
+        Assert.Empty(report.UserStateColumns);
+    }
+
+    /// <summary>
+    /// Claim types that differ only in case are one claim: they fold onto the same user field, and the
+    /// LAST row by claim Id is the one that stays, spelling and value. Rows for different users are
+    /// interleaved, so the Ids of one user's rows are not adjacent, and a claim type no other row shares
+    /// keeps its own entry.
+    /// </summary>
+    [Fact]
+    public async Task Claims_are_folded_whatever_their_case_and_the_last_row_by_id_wins()
+    {
+        var csb = await CreateDatabaseAsync("ClaimCase");
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("bit", "bit"));
+            await Exec(conn, "CREATE TABLE dbo.AspNetUserClaims (Id int IDENTITY PRIMARY KEY, UserId nvarchar(256), ClaimType nvarchar(256), ClaimValue nvarchar(max));");
+            foreach (var id in new[] { "cc-title", "cc-lower", "cc-upper", "cc-dups", "cc-other" })
+                await AddUser(conn, id, $"{id}@test.com", null, twoFactor: false);
+
+            // Interleave users so the rows' Ids are not grouped per user.
+            await Exec(conn, """
+                INSERT INTO dbo.AspNetUserClaims (UserId, ClaimType, ClaimValue) VALUES
+                  ('cc-title',   'Company',  'Acme Co'),
+                  ('cc-lower', 'company',  'Lower Co'),
+                  ('cc-upper', 'COMPANY',  'Upper Co'),
+                  ('cc-title',   'Industry', 'Software'),
+                  ('cc-lower', 'industry', 'Mining'),
+                  ('cc-upper', 'INDUSTRY', 'Farming'),
+                  ('cc-dups',  'Company',  'First Co'),
+                  ('cc-dups',  'Industry', 'First Industry'),
+                  ('cc-other', 'Department', 'Engineering'),
+                  ('cc-dups',  'company',  'Middle Co'),
+                  ('cc-dups',  'industry', 'Middle Industry'),
+                  ('cc-dups',  'COMPANY',  'Last Co'),
+                  ('cc-dups',  'INDUSTRY', 'Last Industry');
+                """);
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+        Assert.Empty(report.Errors);
+        Assert.Equal(5, report.UsersCreated);
+
+        async Task<AuthUser> Get(string id) => (await stores.Users.GetAsync(id))!;
+
+        var title = await Get("cc-title");
+        Assert.Equal("Acme Co", title.CompanyName);
+        Assert.Equal(new Dictionary<string, string> { ["Industry"] = "Software" }, title.CustomAttributes);
+
+        var lower = await Get("cc-lower");
+        Assert.Equal("Lower Co", lower.CompanyName);
+        Assert.Equal(new Dictionary<string, string> { ["industry"] = "Mining" }, lower.CustomAttributes);
+
+        var upper = await Get("cc-upper");
+        Assert.Equal("Upper Co", upper.CompanyName);
+        Assert.Equal(new Dictionary<string, string> { ["INDUSTRY"] = "Farming" }, upper.CustomAttributes);
+
+        // Three rows of each type in three spellings: one claim, the last row's spelling and value.
+        var dups = await Get("cc-dups");
+        Assert.Equal("Last Co", dups.CompanyName);
+        var industry = Assert.Single(dups.CustomAttributes);
+        Assert.Equal("INDUSTRY", industry.Key);
+        Assert.Equal("Last Industry", industry.Value);
+
+        Assert.Equal(new Dictionary<string, string> { ["Department"] = "Engineering" }, (await Get("cc-other")).CustomAttributes);
+
+        GC.KeepAlive(tableClients);
+    }
+
+    // ---------------------------------------------------------------------------
     // Store wiring (mirrors the CLI StoreFactory / AzureProvider table names).
     // ---------------------------------------------------------------------------
-    private static DuendeMigrationStores BuildStores(string connectionString, out object tableClients)
+    private static DuendeMigrationStores BuildStores(string connectionString, out object tableClients, string tablePrefix = "")
     {
         var serviceClient = new TableServiceClient(connectionString);
         var partitioner = EnvPartitioner.Live;
@@ -743,7 +1119,7 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
 
         TableClient T(string name)
         {
-            var c = serviceClient.GetTableClient(name);
+            var c = serviceClient.GetTableClient(tablePrefix + name);
             c.CreateIfNotExists();
             created.Add(c);
             return c;

@@ -90,7 +90,8 @@ URL không tiêu thụ token). **Việc nhấn nút** trên trang đó gửi
 `POST /api/auth/confirm-email` và chính nó mới nâng thông tin xác thực đã đặt tạm lên và chạy việc nâng cấp. Cùng
 `POST` đó cũng chấp nhận token dưới dạng tham số query hoặc JSON body (`{ "token": "..." }`); một bên gọi JSON
 nhận `{ "message": "Email confirmed successfully.", "appLink": ... }`, còn form post từ trang
-chuyển hướng tới `/login?email_confirmed=1`. Sau đó, người dùng đăng nhập bình thường bằng mật khẩu mới.
+chuyển hướng tới `/login?email_confirmed=1`, kèm `continue_client` và `returnUrl` của lần đăng ký nếu có. `returnUrl` dài hơn 2048 ký tự sẽ bị bỏ qua.
+Sau đó, người dùng đăng nhập bình thường bằng mật khẩu mới.
 
 ### Máy chủ làm gì {#what-the-server-does}
 
@@ -109,7 +110,7 @@ chuyển hướng tới `/login?email_confirmed=1`. Sau đó, người dùng đ�
 
 Nếu một lần nhận lại thứ hai được gửi trước khi lần đầu được xác nhận, nó thay thế thông tin xác thực đã đặt tạm và
 liên kết đầu tiên ngừng hoạt động: xác nhận nó sẽ trả về `claim_superseded` (JSON `400`, hoặc chuyển hướng tới
-`/login?error=claim_superseded` từ trang xác nhận). Một liên kết không có digest `pc=`, chẳng hạn liên kết từ
+`/login?error=claim_superseded` từ trang xác nhận, với cùng hai tham số đó). Một liên kết không có digest `pc=`, chẳng hạn liên kết từ
 hành động "send verification email" của quản trị viên, cũng thất bại theo cách này khi đang có một thông tin xác thực được đặt tạm. Trong cả hai trường hợp,
 người dùng yêu cầu một liên kết mới bằng cách đăng ký lại.
 

@@ -11,6 +11,12 @@ public interface ITenantContext
     string Issuer { get; }
 
     /// <summary>
+    /// The issuer of a grant that records none. Defaults to <see cref="Issuer"/>; a context whose
+    /// <see cref="Issuer"/> follows the request's host answers its own main issuer here.
+    /// </summary>
+    string PrimaryIssuer => Issuer;
+
+    /// <summary>
     /// Sub-tenant environment (e.g. <c>live</c>, <c>test1</c>, <c>staging</c>).
     /// Live data lives in unprefixed tables (<c>{slug}-Users</c>); non-live envs
     /// share a per-tenant sandbox table set (<c>{slug}-sandbox-Users</c>) with

@@ -96,7 +96,8 @@ préchargeurs de liens qui récupèrent l'URL ne consomment pas le jeton). C'est
 qui envoie `POST /api/auth/confirm-email`, promeut l'identifiant en attente et exécute la promotion. Ce même `POST`
 accepte aussi le jeton en paramètre de requête ou dans un corps JSON (`{ "token": "..." }`) ; un appelant JSON reçoit
 `{ "message": "Email confirmed successfully.", "appLink": ... }`, tandis que l'envoi du formulaire depuis la page
-redirige vers `/login?email_confirmed=1`. Ensuite, l'utilisateur se connecte normalement avec son nouveau mot de passe.
+redirige vers `/login?email_confirmed=1`, avec le `continue_client` et le `returnUrl` de l'inscription lorsqu'elle en avait. Un `returnUrl` de plus de 2048 caractères est omis.
+Ensuite, l'utilisateur se connecte normalement avec son nouveau mot de passe.
 
 ### Ce que fait le serveur {#what-the-server-does}
 
@@ -116,7 +117,7 @@ redirige vers `/login?email_confirmed=1`. Ensuite, l'utilisateur se connecte nor
 
 Si une seconde réclamation est soumise avant que la première ne soit confirmée, elle remplace l'identifiant en
 attente et le premier lien cesse de fonctionner : sa confirmation répond `claim_superseded` (`400` en JSON, ou une
-redirection vers `/login?error=claim_superseded` depuis la page de confirmation). Un lien dépourvu de condensé `pc=`,
+redirection vers `/login?error=claim_superseded` depuis la page de confirmation, avec les deux mêmes paramètres). Un lien dépourvu de condensé `pc=`,
 comme celui produit par une action d'administration « envoyer l'e-mail de vérification », échoue de la même manière
 tant qu'un identifiant est en attente. Dans les deux cas, l'utilisateur obtient un nouveau lien en s'inscrivant de
 nouveau.

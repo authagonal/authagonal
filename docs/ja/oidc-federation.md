@@ -104,7 +104,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 | エンドポイント | 説明 |
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | OIDC ログインを開始します。PKCE + state + nonce を生成し、`returnUrl` から上流のスコープとパススルーのパラメーターを導出し、IdP の認可エンドポイントにリダイレクトします (`loginHint` がある場合は、`login_hint` として上流に送られます)。未知の接続には `404` を返します。 |
-| `GET /oidc/callback` | IdP のコールバックを処理します。コードをトークンと交換し、id_token を検証し、プロトコル以外のすべてのクレームを `federated:*` として Cookie に取り込み、ユーザーを作成/サインインさせます。 |
+| `GET /oidc/callback` | IdP のコールバックを処理します。コードをトークンと交換し、id_token を検証し、プロトコル以外のすべてのクレームを `federated:*` として Cookie に取り込み、ユーザーを作成/サインインさせます。IdP がエラーで応答した場合 (サインインのキャンセルなど)、ブラウザーは `/login?error=oidc_error&error_description=...` に移動します。[ブランディングセット](branding#branding-sets)のあるホストでは、`state` がブラウザーの state Cookie と一致すれば、サインインの `returnUrl` がそのアドレスに追加されます。`state` は消費されないため、「戻る」でプロバイダーに戻り、そこで完了すればサインインできます。 |
 
 ## スコープとクレームの受け渡し {#scope-and-claim-flow-through}
 

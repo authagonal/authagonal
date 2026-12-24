@@ -31,4 +31,11 @@ public sealed class PersistedGrant
     /// that cannot be attributed to the session being ended must not be destroyed by ending it.
     /// </remarks>
     public string? SessionId { get; set; }
+
+    /// <summary>
+    /// The issuer the client signed in with when this grant was minted: with <c>IssuerAliases</c>, the alias's or
+    /// the main one. A sign-out notice to the client is stamped with it, whichever host the sign-out arrives at.
+    /// Null on rows written before this field existed and on grants that record none, which are the main issuer's.
+    /// </summary>
+    public string? Issuer { get; set; }
 }

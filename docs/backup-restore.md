@@ -101,7 +101,9 @@ Every incremental `Timestamp` filter subtracts a small safety margin (`BackupDef
 
 The backup tool includes all Authagonal tables by default (`BackupDefaults.Tables`):
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `BrandingSets`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` holds the compensating deletes a failed [provisioning](provisioning#compensating-deletes-and-owed-deletes) transaction still owes a downstream app.
 
 `AgentProfiles`, `UserRoles` and `UpstreamRefreshTokens` are in the set deliberately: without them a restored deployment is quietly weaker than the one backed up (agent clients lose their ceiling and consent gates, roles are defined but nobody holds them, upstream refresh tokens vanish).
 
@@ -157,6 +159,8 @@ dotnet run --project tools/Authagonal.Restore -- \
 
 Gzip-compressed backup files (`.jsonl.gz`) are detected and decompressed automatically; no extra flags needed.
 
+A restore also takes [organization event](organizations#organization-events) versions back with the rest of the data, so every consumer of those events must discard its applied-version marks and [read the current state again](organizations#applying-events-in-a-consumer) before applying more.
+
 ### Tombstone replay
 
 After the data files, restore applies the backup's `_tombstones` file: each recorded key is deleted from the restored tables (`RestoreOptions.ApplyTombstones`, default `true`). An incremental's deletes are as much a part of its state as its upserts; skipping them would resurrect deleted rows, including GDPR-erased ones, when restoring a full plus incrementals sequence. Full backups carry no tombstone file. When restoring a full backup followed by incrementals, apply them oldest first so a later recreate lands after an earlier delete. The tombstone file's hash is verified against the manifest like the data files.
@@ -209,7 +213,7 @@ With the change-log path enabled, an incremental backup enumerates a table's `Op
 
 | Preset | Contents |
 |---|---|
-| `BackupDefaults.ChangeLoggedTables` | The tables whose writes are fully change-log captured: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
+| `BackupDefaults.ChangeLoggedTables` | The tables whose writes are fully change-log captured: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `OwedCompensations`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
 | `BackupDefaults.ChangeLoggedTablesWithUsers` | The same set plus `Users`. Users' login-state writes are deliberately not captured (hot path, low value), so this preset is **only safe when you also run the full-scan backstop below** |
 
 The manifest's `ChangeLogTables` property lists which tables a run read via the change-log; null or empty means the run had full scan coverage (a full backup, a plain scan incremental, or a backstop scan).

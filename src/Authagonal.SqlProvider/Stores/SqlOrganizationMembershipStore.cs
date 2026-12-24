@@ -64,6 +64,68 @@ public sealed class SqlOrganizationMembershipStore(
         }
     }
 
+    public async Task<bool> ReplaceIfUnchangedAsync(
+        OrganizationMembership? expected, OrganizationMembership membership, CancellationToken ct = default)
+    {
+        var json = JsonSerializer.Serialize(membership, SqlJsonContext.Default.OrganizationMembership);
+        var memberRow = new SqlRow(OrgPk(partitioner, membership.OrganizationId), membership.UserId) { Data = json };
+
+        // The forward row is the membership, so it carries the condition; the other follows it.
+        if (expected is null)
+        {
+            if (!await members.PutIfAbsentAsync(memberRow, ct).ConfigureAwait(false))
+                return false;
+        }
+        else if (await members.GetAsync(memberRow.Pk, memberRow.Sk, ct: ct).ConfigureAwait(false) is not { } stored
+            || !Read(stored).IsSameRowAs(expected)
+            || !await members.UpdateIfVersionAsync(memberRow, stored.Version, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        var userRow = new SqlRow(UserPk(partitioner, membership.UserId), membership.OrganizationId) { Data = json };
+        await userMemberships.PutAsync(userRow, ct).ConfigureAwait(false);
+
+        if (tombstones is not null)
+        {
+            await tombstones.WriteUpsertAsync("OrganizationMembers", memberRow.Pk, memberRow.Sk, ct).ConfigureAwait(false);
+            await tombstones.WriteUpsertAsync("UserMemberships", userRow.Pk, userRow.Sk, ct).ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    public async Task<bool> SetGroupRolesAsync(
+        string organizationId, string userId, IReadOnlyList<string> groupRoles, DateTimeOffset updatedAt,
+        CancellationToken ct = default)
+    {
+        // The forward row is the membership, and what a refresh compares: written last, so that one sent again after
+        // half a write still finds it wrong and repairs both. Each row is changed from what it holds itself.
+        await SetAsync(userMemberships, "UserMemberships", UserPk(partitioner, userId), organizationId).ConfigureAwait(false);
+        return await SetAsync(members, "OrganizationMembers", OrgPk(partitioner, organizationId), userId).ConfigureAwait(false);
+
+        async Task<bool> SetAsync(SqlTable table, string logicalTable, string pk, string sk)
+        {
+            // Losing the version is another write landing, so going round again always follows somebody's progress.
+            while (await table.GetAsync(pk, sk, ct: ct).ConfigureAwait(false) is { } row)
+            {
+                var membership = Read(row);
+                membership.GroupRoles = [.. groupRoles];
+                membership.UpdatedAt = updatedAt;
+                var next = new SqlRow(pk, sk)
+                {
+                    Data = JsonSerializer.Serialize(membership, SqlJsonContext.Default.OrganizationMembership),
+                };
+                if (!await table.UpdateIfVersionAsync(next, row.Version, ct).ConfigureAwait(false))
+                    continue;
+
+                if (tombstones is not null)
+                    await tombstones.WriteUpsertAsync(logicalTable, pk, sk, ct).ConfigureAwait(false);
+                return true;
+            }
+            return false;
+        }
+    }
+
     public async Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default)
     {
         var orgPk = OrgPk(partitioner, organizationId);

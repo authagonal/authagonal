@@ -16,6 +16,7 @@ Storage can be configured one of two ways, supply **either** `Storage:Connection
 | `Storage:ConnectionString` | `Storage__ConnectionString` | Azure Table Storage connection string with an account key. Suitable for dev / Azurite. |
 | `Storage:TableServiceUri` | `Storage__TableServiceUri` | Managed-identity Table Storage endpoint, e.g. `https://{account}.table.core.windows.net/`. Alternative to `Storage:ConnectionString` and **preferred in production**: authenticates via `DefaultAzureCredential` so no access key ever lands in a secret. The host must grant the workload identity the **Storage Table Data Contributor** role. |
 | `Issuer` | `Issuer` | The public base URL of this server (e.g., `https://auth.example.com`) |
+| `IssuerAliases` | `IssuerAliases` | List of absolute issuer URLs (`IssuerAliases:0`, `IssuerAliases:1`, ...; `IssuerAliases__0` in the environment), e.g. `https://sso.example.org`. Optional; off unless set. A request whose host matches an alias's host (exact host, case-insensitive, port ignored, no wildcards) is answered as that alias's own issuer: discovery `issuer`, every endpoint and `jwks_uri`, the `iss` of every token minted there, and the host's own API bearer scheme; the `Issuer` host is unchanged and signing keys are shared. Startup is refused, naming the entry, if an entry is not an absolute http(s) URL, has a query or fragment, has the `Issuer` host, or repeats another entry's host, or if `IssuerAliases` is a single value instead of a list. A browser signs in once per host: with `Authentication:CookieDomain` set, a cookie set at an alias host outside that domain carries no `Domain` attribute. An alias needs a relative `LoginAppUrl`. External sign-in at an alias returns to `{alias}/oidc/callback`, which must be registered with the provider upstream. Each SAML connection's identity provider must also accept `{alias}/saml/{connectionId}/acs` as a reply address. The proxy in front of the alias host must preserve the original `Host` header: aliases are matched on the raw request host, and `X-Forwarded-Host` is not read, and any cache in front of discovery must key on the host. |
 
 ## Storage
 
@@ -67,7 +68,7 @@ Storage can be configured one of two ways, supply **either** `Storage:Connection
 | `Auth:AllowedInternalTargets` | *(empty)* | Internal destinations Authagonal may fetch from on the paths where **you** supplied the URL: upstream SAML metadata, upstream OIDC discovery, provisioning callbacks. Empty means every internal address is refused. See [Outbound fetches](#outbound-fetches-ssrf-guard). |
 | `Auth:AllowOutboundProxy` | `false` | Send those same operator-configured fetches through the ambient HTTP proxy, accepting that the address check cannot see through it. Never applies to a client-registered `jwks_uri` or back-channel logout URI. See [Outbound fetches](#outbound-fetches-ssrf-guard). |
 | `Auth:AtRestBackfillEnabled` | `false` | Run the at-rest backfill once at startup, on the cluster leader. It rewrites every existing user row and its profile-derived index rows to the current at-rest scheme, which is the migration path for enabling `IFieldCipher` / `IIndexTokenizer` on a deployment that already has data (see [Extensibility](extensibility#pii-field-encryption-ifieldcipher)). Registering a cipher alone encrypts only rows written afterwards. It is real write volume, idempotent, and runs once per process, so turn it off once the log reports a complete run. |
-| `Auth:MaxScimGroupsPerClient` | `5000` | Most SCIM groups one provisioning client may own; the create is refused past it. Group storage is unindexed, so an unbounded table would make every token mint pay for it. |
+| `Auth:MaxScimGroupsPerClient` | `5000` | Most SCIM groups one provisioning client, or one organization under [organization-scoped SCIM](scim#organization-scoped-scim), may own; the create is refused past it. Group storage is unindexed, so an unbounded table would make every token mint pay for it. |
 | `Auth:MaxScimGroupMembers` | `10000` | Most members one SCIM group may carry; create, replace and patch are refused past it. |
 
 ## Data Protection
@@ -96,12 +97,13 @@ Startup enforces this from the *resolved* key-ring options, so it applies identi
 | Setting | Default | Description |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | How long CORS allowed origins are cached |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC discovery document cache duration |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC discovery document cache duration, and that of the signing keys of [SCIM external issuers](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP metadata cache duration |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC authorization state parameter lifetime |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID lifetime (replay prevention) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Table Storage health check timeout |
 | `Cache:HealthCheckCacheSeconds` | `5` | How long the `/health` answer is reused before storage is queried again (matches the `Cache-Control: max-age` the endpoint advertises). `0` probes on every request, which re-opens the anonymous amplification the cache closes. |
+| `Cache:SignInRulesCacheSeconds` | `30` | How long this process reuses its snapshot of the organizations' sign-in rules and verified domains before it lists the organizations again. A write this process makes to an organization drops the snapshot at once; another instance's change shows within this many seconds. `0` lists the organizations on every sign-in. See [Sign-in rules](organizations#sign-in-rules). |
 
 ## Background Services
 
@@ -157,6 +159,53 @@ Seeding is **additive and idempotent**. It never removes a role or revokes a mem
 not the system of record for who holds what, so a role granted through the admin API survives the
 next restart.
 
+## Branding Sets
+
+Define [branding sets](branding#branding-sets) in the `BrandingSets` array. A client names one with `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Field | Description |
+|---|---|
+| `Name` | 1 to 64 ASCII letters, digits, `-`, `_` and `.`, starting with a letter or digit. Case-sensitive |
+| `Branding` | The set's branding, in [`branding.json`'s shape](branding#options). A value in quotes, such as `"true"`, is read as the kind its key takes. At most 32,000 characters of JSON as stored; a longer document is refused |
+
+In environment variables:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__ClientId=reader-web
+Clients__0__BrandingSet=reader
+```
+
+Sets are stored at start, before clients are.
+
+- A set the section names has its document replaced, so an edit made through the admin API to that set lasts until the next start.
+- A set the section does not name is left alone. Removing an entry does not delete the stored set.
+- On .NET 9, whose configuration cannot tell `null` from an empty string, an empty string given as a field's own value in `Branding` is read as `null`, and so is an empty list, so a field given either inherits. Inside a localized object or a language item an empty string is kept as written. To override a field with nothing there, use the admin API. On .NET 10, `""` and `[]` are stored as written.
+- An entry with a bad name, no `Branding`, or a value of the wrong kind is logged as an error and skipped. The server starts.
+- A client that names a set which does not exist is stored with a warning. The set can be made later.
+- A host that registers no `IBrandingSetStore` ignores the section, with a warning.
+
 ## Clients
 
 Clients are defined in the `Clients` array and seeded on startup. Each client can have:
@@ -204,6 +253,7 @@ Notes on the fields (from `ClientSeedService.ClientSeedConfig`):
 - **`BackChannelLogoutUri`**: where back-channel logout tokens are POSTed; see [Back-Channel Logout](#back-channel-logout).
 - **`RestrictedToOrganizationIds`**: organisation ids the client may be used with. Empty means unrestricted; a single entry also selects that organisation for a request that names none (see [Organizations](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`**: feed the `/api/auth/apps` list and the login screen's continue-to-app button.
+- **`BrandingSet`**: the name of the [branding set](#branding-sets) this client's login pages wear. Leaving the key out keeps the stored value; `null` or `""` clears it.
 - **Not seedable.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, client JWKS and the front-channel logout fields have no key in the seed shape, so config cannot set them. Unknown keys are ignored without a warning.
 - A seed whose scopes or audiences break the reserved-scope or audience rules is refused with an error log and skipped.
 
@@ -300,7 +350,20 @@ Define downstream applications that users should be provisioned into:
 }
 ```
 
+`ReceiveGroups` (default `false`) also sends an app [group callbacks](provisioning#group-callbacks).
+
 See [Provisioning](provisioning) for the full TCC protocol specification.
+
+## SCIM
+
+Settings of the [SCIM](scim) endpoints. All are off or empty by default.
+
+| Setting | Default | Description |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(empty)* | Identity providers whose own access tokens are accepted, as a list of entries with `Name`, `MetadataAddress`, `Issuer`, `Audiences`, `TenantClaim`, `RequiredClaims` and `AllowDelegatedTokens`. See [External issuers](scim#external-issuers). |
+| `Scim:DeactivateAccounts` | `false` | Organization-scoped SCIM also closes and opens the accounts an organization manages. See [Accounts and `active`](scim#accounts-and-active). |
+| `Scim:RoleMap` | *(empty)* | The directory's role names, each with the organization roles it gives. An organization's own `roleMap` replaces it. See [Roles](scim#roles). |
+| `Scim:DefaultRole` | `Member` | The role of a member whose directory names no other. |
 
 ## MFA Policy
 
@@ -659,7 +722,7 @@ Built-in rate limits protect the abuse-prone endpoints:
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 hour (`Auth:PasswordResetWindowMinutes`) | Target email |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 hour (`Auth:PasswordResetWindowMinutes`) | Client IP |
 | `POST /connect/register` (when enabled) | 10 | 1 hour | Client IP |
-| SCIM endpoints | 200 | 1 minute | SCIM client |
+| SCIM endpoints | 200 | 1 minute | SCIM client, or organization for an organization-scoped credential |
 
 Limits are enforced **in-process per node** by default (behind the `IRateLimiter` seam), so with N instances the effective ceiling is N× the configured value. Treat these as a backstop and enforce the authoritative global limit at the edge (WAF / ingress / CDN). See [Scaling](scaling#rate-limiting).
 

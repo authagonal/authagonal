@@ -380,6 +380,119 @@ public sealed partial class OrganizationOperationsTests
         Assert.Equal("gone", row.Detail);
     }
 
+    /// <summary>The organisation is gone, so the delete cannot be sent again: its audit row must not wait on the second pass.</summary>
+    [Fact]
+    public async Task Delete_SecondMembershipPassFails_StillWritesTheAuditRow()
+    {
+        var created = await CreateOkAsync("gone");
+        var listings = 0;
+        var members = Intercept<IOrganizationMembershipStore>.Around(_members, (method, _, call) =>
+            method.Name == nameof(IOrganizationMembershipStore.ListByOrganizationAsync) && ++listings == 2
+                ? throw new IOException("the store is away")
+                : call());
+        var ops = new OrganizationOperations(_orgs, members, _users, _audit, _dns, NullLogger<OrganizationOperations>.Instance);
+        _audit.Entries.Clear();
+
+        var result = await ops.DeleteAsync(created.Id, Actor, Ct);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(2, listings);
+        Assert.Equal("organization.deleted", Assert.Single(_audit.Entries).Action);
+    }
+
+    /// <summary>
+    /// The claim is saved, so a second look that fails, or a caller that has gone, must not lose the audit row
+    /// or leave a claim that raced this one standing beside it.
+    /// </summary>
+    [Theory]
+    [InlineData("add", "throws")]
+    [InlineData("add", "cancelled")]
+    [InlineData("stamp", "throws")]
+    [InlineData("stamp", "cancelled")]
+    [InlineData("verify", "throws")]
+    [InlineData("verify", "cancelled")]
+    public async Task VerifiedDomain_SecondLookInterrupted_IsAuditedAndARacedClaimWithdrawn(string path, string how)
+    {
+        var mine = await CreateOkAsync("mine");
+        var theirs = await CreateOkAsync("theirs");
+        if (path != "add")
+            Assert.True((await _ops.AddDomainAsync(mine.Id, "x.test", Actor, Ct)).Succeeded);
+        if (path == "verify")
+        {
+            var token = (await _orgs.GetAsync(mine.Id))!.Domains[0].VerificationToken;
+            _dns.Publish(OrganizationDomainRecord.Name("x.test"), OrganizationDomainRecord.Value(token));
+        }
+        _audit.Entries.Clear();
+
+        using var cts = new CancellationTokenSource();
+        var saved = false;
+        var race = false;
+        var orgs = Intercept<IOrganizationStore>.Around(_orgs, (method, args, call) =>
+        {
+            if (method.Name == nameof(IOrganizationStore.UpsertAsync) && !saved)
+            {
+                saved = true;
+                var result = call();
+                if (how == "cancelled")
+                {
+                    cts.Cancel();
+                    race = true;
+                }
+                return result;
+            }
+            if (method.Name == nameof(IOrganizationStore.ListAsync) && saved)
+            {
+                if (how == "throws") throw new IOException("the store is away");
+                ((CancellationToken)args[0]!).ThrowIfCancellationRequested();
+                if (race)
+                {
+                    race = false;
+                    var rival = _orgs.GetAsync(theirs.Id).Result!;
+                    rival.Domains.Add(new OrganizationDomain { Domain = "x.test", VerificationToken = "t", VerifiedAt = DateTimeOffset.UtcNow });
+                    _orgs.UpsertAsync(rival).Wait();
+                }
+            }
+            return call();
+        });
+        var ops = new OrganizationOperations(orgs, _members, _users, _audit, _dns, NullLogger<OrganizationOperations>.Instance);
+
+        var outcome = path == "verify"
+            ? await ops.VerifyDomainAsync(mine.Id, "x.test", Actor, cts.Token)
+            : await ops.AddDomainAsync(mine.Id, "x.test", Actor, cts.Token, verified: true);
+
+        if (how == "throws")
+        {
+            Assert.True(outcome.Succeeded);
+            Assert.StartsWith("organization.domain_", Assert.Single(_audit.Entries).Action);
+        }
+        else
+        {
+            AssertFailure(outcome, OperationOutcome.Conflict, "domain_taken");
+            Assert.DoesNotContain((await _orgs.GetAsync(mine.Id))!.Domains, d => d.VerifiedAt is not null);
+        }
+    }
+
+    /// <summary>A store that removes the row and then fails to free what hangs off it: the organisation is deleted.</summary>
+    [Fact]
+    public async Task Delete_StoreFailsAfterTheRowHasGone_FinishesTheDeletion()
+    {
+        var created = await CreateOkAsync("gone");
+        var orgs = Intercept<IOrganizationStore>.Around(_orgs, (method, _, call) =>
+        {
+            if (method.Name != nameof(IOrganizationStore.DeleteAsync))
+                return call();
+            ((Task)call()!).GetAwaiter().GetResult();
+            return Task.FromException(new OperationCanceledException("the caller went away"));
+        });
+        var ops = new OrganizationOperations(orgs, _members, _users, _audit, _dns, NullLogger<OrganizationOperations>.Instance);
+        _audit.Entries.Clear();
+
+        var result = await ops.DeleteAsync(created.Id, Actor, Ct);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("organization.deleted", Assert.Single(_audit.Entries).Action);
+    }
+
     [Fact]
     public async Task Delete_Unknown_IsOrganizationNotFound()
     {
@@ -793,6 +906,46 @@ public sealed partial class OrganizationOperationsTests
 
         var item = Assert.Single(items);
         Assert.Equal(kept.Id, item.OrganizationId);
+    }
+
+    /// <summary>
+    /// Group roles are written to the copy kept by user first and to the membership second, so a write that
+    /// stopped between the two leaves the copy holding roles the member does not.
+    /// </summary>
+    [Fact]
+    public async Task ListUserOrganizations_TakesGroupRolesFromTheMembership_NotTheCopyKeptByUser()
+    {
+        var org = await CreateOkAsync("half");
+        _members.With(org.Id, "user-3");
+        (await _members.GetAsync(org.Id, "user-3"))!.GroupRoles = ["Held"];
+        var ops = new OrganizationOperations(
+            _orgs, new StaleByUser(_members), _users, _audit, _dns, NullLogger<OrganizationOperations>.Instance);
+
+        var item = Assert.Single(await ops.ListUserOrganizationsAsync("user-3", Ct));
+
+        Assert.Equal(["Held"], item.GroupRoles);
+    }
+
+    private sealed class StaleByUser(IOrganizationMembershipStore inner) : IOrganizationMembershipStore
+    {
+        public Task<OrganizationMembership?> GetAsync(string organizationId, string userId, CancellationToken ct = default) =>
+            inner.GetAsync(organizationId, userId, ct);
+
+        public async Task<IReadOnlyList<OrganizationMembership>> ListByUserAsync(string userId, CancellationToken ct = default) =>
+        [
+            .. (await inner.ListByUserAsync(userId, ct)).Select(m => new OrganizationMembership
+            {
+                OrganizationId = m.OrganizationId, UserId = m.UserId, Status = m.Status, GroupRoles = ["Reviewer"],
+            }),
+        ];
+
+        public Task<IReadOnlyList<OrganizationMembership>> ListByOrganizationAsync(string organizationId, CancellationToken ct = default) =>
+            inner.ListByOrganizationAsync(organizationId, ct);
+
+        public Task UpsertAsync(OrganizationMembership membership, CancellationToken ct = default) => inner.UpsertAsync(membership, ct);
+
+        public Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default) =>
+            inner.DeleteAsync(organizationId, userId, ct);
     }
 
     [Fact]

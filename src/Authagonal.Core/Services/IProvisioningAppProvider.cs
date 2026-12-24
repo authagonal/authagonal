@@ -16,6 +16,8 @@ public interface IProvisioningAppProvider
 /// Maximum time to wait for the /try callback. Null falls back to the
 /// orchestrator default (60s). Raise this when the downstream app does real
 /// work during Try (e.g. a routing slip that spins up an organization).
+/// It applies in full to a new organization member's Try over SCIM and to
+/// /groups/try; every other Try is given up after 10 seconds at most.
 /// Confirm/Cancel/Deprovision always use a short fixed timeout and are not
 /// tunable — they should always be cheap.
 /// </param>
@@ -23,4 +25,8 @@ public sealed record ProvisioningApp(
     string AppId,
     string CallbackUrl,
     string? ApiKey,
-    int? TryTimeoutSeconds = null);
+    int? TryTimeoutSeconds = null)
+{
+    /// <summary>Whether the app is also asked about changes to organisations' groups. Off by default.</summary>
+    public bool ReceiveGroups { get; init; }
+}

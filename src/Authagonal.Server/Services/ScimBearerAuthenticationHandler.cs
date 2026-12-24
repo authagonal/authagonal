@@ -3,18 +3,26 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Endpoints.Scim;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Authagonal.Server.Services;
 
+/// <summary>
+/// Authenticates the SCIM endpoints' bearer: a library SCIM token, or, where the host configures
+/// <c>Scim:ExternalIssuers</c>, an identity provider's own access token for a tenant an organisation holds.
+/// </summary>
 public sealed class ScimBearerAuthenticationHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options,
     ILoggerFactory logger,
     UrlEncoder encoder)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
+    // Why the challenge is not a 401: 403 for a disabled organisation, 503 when nothing could be decided.
+    private int? _refusal;
+
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var authHeader = Request.Headers.Authorization.FirstOrDefault();
@@ -29,12 +37,27 @@ public sealed class ScimBearerAuthenticationHandler(
             return AuthenticateResult.Fail("Empty bearer token");
         }
 
+        try
+        {
+            return await AuthenticateTokenAsync(rawToken);
+        }
+        catch (Exception ex) when (!Context.RequestAborted.IsCancellationRequested)
+        {
+            // A store that cannot be read says nothing about the token. A 401 would tell the provisioning
+            // client its credential is bad, and clients stop sending on that; a 503 is retried.
+            Logger.LogError(ex, "SCIM authentication could not be decided");
+            return Unavailable();
+        }
+    }
+
+    private async Task<AuthenticateResult> AuthenticateTokenAsync(string rawToken)
+    {
         // Resolve stores from request scope (supports multi-tenant)
         var scimTokenStore = Context.RequestServices.GetRequiredService<IScimTokenStore>();
         var clientStore = Context.RequestServices.GetRequiredService<IClientStore>();
 
         // Hash the token for lookup
-        var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant();
+        var tokenHash = ScimTokenValue.Hash(rawToken);
 
         // NOTHING derived from the presented token is logged. Every SCIM request used to write its exact
         // length and the first 12 hex of its SHA-256 at Information, successes included — a per-token
@@ -44,6 +67,10 @@ public sealed class ScimBearerAuthenticationHandler(
         var scimToken = await scimTokenStore.FindByHashAsync(tokenHash);
         if (scimToken is null)
         {
+            var external = Context.RequestServices.GetRequiredService<ScimExternalTokenValidator>();
+            if (external.Match(rawToken) is { } bearer)
+                return await AuthenticateExternalAsync(external, bearer);
+
             Logger.LogWarning("SCIM authentication failed: unknown token");
             return AuthenticateResult.Fail("Invalid SCIM token");
         }
@@ -54,6 +81,13 @@ public sealed class ScimBearerAuthenticationHandler(
         if (!CryptographicOperations.FixedTimeEquals(storedHashBytes, computedHashBytes))
         {
             Logger.LogWarning("SCIM authentication failed: token hash mismatch (constant-time)");
+            return AuthenticateResult.Fail("Invalid SCIM token");
+        }
+
+        // The value and the record must agree on the scope: the value's prefix is what chose the hash above.
+        if (scimToken.OrganizationScoped != ScimTokenValue.IsOrganizationScoped(rawToken))
+        {
+            Logger.LogWarning("SCIM authentication failed: token scope mismatch");
             return AuthenticateResult.Fail("Invalid SCIM token");
         }
 
@@ -102,11 +136,64 @@ public sealed class ScimBearerAuthenticationHandler(
         if (!string.IsNullOrWhiteSpace(scimToken.OrganizationId))
             claims.Add(new Claim(ScimClaims.OrganizationId, scimToken.OrganizationId));
 
+        if (scimToken.OrganizationScoped)
+        {
+            // Scoped with no organisation is not something the mint route writes, and must not fall back to
+            // owning by client.
+            if (string.IsNullOrWhiteSpace(scimToken.OrganizationId))
+                return AuthenticateResult.Fail("SCIM token has no organization");
+
+            var organizations = Context.RequestServices.GetRequiredService<IOrganizationStore>();
+            var organization = await organizations.GetAsync(scimToken.OrganizationId, Context.RequestAborted);
+            if (organization is null)
+                return AuthenticateResult.Fail("SCIM token's organization no longer exists");
+            if (!organization.Enabled)
+                return Disabled();
+
+            claims.Add(new Claim(ScimClaims.OrganizationScope, "true"));
+        }
+
+        return Succeed(claims);
+    }
+
+    private async Task<AuthenticateResult> AuthenticateExternalAsync(
+        ScimExternalTokenValidator validator, ScimExternalBearer bearer)
+    {
+        var organizations = Context.RequestServices.GetRequiredService<IOrganizationStore>();
+        var result = await validator.ValidateAsync(bearer, organizations, Context.RequestAborted);
+        if (result.Unavailable)
+            return Unavailable();
+        if (result.Organization is null)
+            return AuthenticateResult.Fail("Invalid SCIM token");
+        if (!result.Organization.Enabled)
+            return Disabled();
+
+        return Succeed(
+        [
+            new Claim(ScimClaims.OrganizationId, result.Organization.Id),
+            new Claim(ScimClaims.OrganizationScope, "true"),
+        ]);
+    }
+
+    private AuthenticateResult Succeed(IEnumerable<Claim> claims)
+    {
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         var principal = new ClaimsPrincipal(identity);
         var ticket = new AuthenticationTicket(principal, Scheme.Name);
 
         return AuthenticateResult.Success(ticket);
+    }
+
+    private AuthenticateResult Disabled()
+    {
+        _refusal = StatusCodes.Status403Forbidden;
+        return AuthenticateResult.Fail("Organization is disabled");
+    }
+
+    private AuthenticateResult Unavailable()
+    {
+        _refusal = StatusCodes.Status503ServiceUnavailable;
+        return AuthenticateResult.Fail("SCIM authentication is unavailable");
     }
 
     /// <summary>
@@ -119,6 +206,16 @@ public sealed class ScimBearerAuthenticationHandler(
     /// </remarks>
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
+        if (_refusal == StatusCodes.Status403Forbidden)
+            return ScimResults.Error(_refusal.Value, null, "The organization is disabled.").ExecuteAsync(Context);
+
+        if (_refusal == StatusCodes.Status503ServiceUnavailable)
+        {
+            Response.Headers.RetryAfter = "30";
+            return ScimResults.Error(_refusal.Value, null, "The credential cannot be checked at the moment.")
+                .ExecuteAsync(Context);
+        }
+
         Response.StatusCode = StatusCodes.Status401Unauthorized;
         Response.Headers.WWWAuthenticate =
             "Bearer realm=\"scim\", error=\"invalid_token\", " +

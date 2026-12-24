@@ -18,6 +18,7 @@ public static class UserinfoEndpoint
             Authagonal.Core.Services.IKeyManager keyManager,
             IUserStore userStore,
             IScimGroupStore scimGroupStore,
+            IOrganizationMembershipStore organizationMemberships,
             IRevokedTokenStore revokedTokenStore,
             Authagonal.Core.Services.ITenantContext tenantContext,
             CancellationToken ct) =>
@@ -178,7 +179,12 @@ public static class UserinfoEndpoint
 
             if (scopes.Contains(StandardScopes.Groups, StringComparer.Ordinal))
             {
-                var groups = await scimGroupStore.GetGroupsByUserIdAsync(user.Id, ct);
+                // Live, but an organisation's groups only for a token issued for that organisation: the same
+                // rule the token's own groups claim is made by.
+                var groups = await OrganizationGroups.ForTokenAsync(
+                    await scimGroupStore.GetGroupsByUserIdAsync(user.Id, ct), user.Id,
+                    result.Claims.TryGetValue("org_id", out var orgId) ? orgId as string : null,
+                    organizationMemberships, ct);
                 if (groups.Count > 0)
                 {
                     claims["groups"] = groups.Select(g => new { id = g.Id, name = g.DisplayName }).ToArray();

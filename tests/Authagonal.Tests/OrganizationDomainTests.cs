@@ -270,6 +270,59 @@ public sealed partial class OrganizationDomainTests
         Assert.Null((await _orgs.GetAsync(first))!.Domains.Single().VerifiedAt);
     }
 
+    [Fact]
+    public async Task TwoVerifiedClaimsThatBothPassTheHolderCheck_EndWithOneHolder()
+    {
+        var first = await CreateOrgAsync("first");
+        var second = await CreateOrgAsync("second");
+        var gate = new GatedUpsertOrganizationStore(_orgs, first);
+        var ops = new OrganizationOperations(gate, _members, _users, _audit, _dns, NullLogger<OrganizationOperations>.Instance);
+
+        // The first request has passed its holder check and is about to save when the second runs.
+        var slow = ops.AddDomainAsync(first, "acme.com", Actor, Ct, verified: true);
+        await gate.Reached.Task;
+        var fast = await ops.AddDomainAsync(second, "acme.com", Actor, Ct, verified: true);
+        gate.Release.SetResult();
+        var late = await slow;
+
+        Assert.True(fast.Succeeded, fast.Error);
+        AssertFailure(late, OperationOutcome.Conflict, "domain_taken");
+        Assert.Null((await _orgs.GetAsync(first))!.Domains.SingleOrDefault(d => d.VerifiedAt is not null));
+        Assert.NotNull((await _orgs.GetAsync(second))!.Domains.Single().VerifiedAt);
+    }
+
+    private sealed class GatedUpsertOrganizationStore(Authagonal.Core.Stores.IOrganizationStore inner, string held)
+        : Authagonal.Core.Stores.IOrganizationStore
+    {
+        private bool _gated;
+
+        public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The in-memory store hands out its own rows; a durable one hands out copies, so an unsaved edit is unseen.
+        public async Task<Organization?> GetAsync(string organizationId, CancellationToken ct = default) =>
+            await inner.GetAsync(organizationId, ct) is { } org ? Copy(org) : null;
+        public Task<Organization?> GetBySlugAsync(string slug, CancellationToken ct = default) => inner.GetBySlugAsync(slug, ct);
+        public async Task<IReadOnlyList<Organization>> ListAsync(CancellationToken ct = default) =>
+            [.. (await inner.ListAsync(ct)).Select(Copy)];
+
+        private static Organization Copy(Organization org) =>
+            System.Text.Json.JsonSerializer.Deserialize<Organization>(System.Text.Json.JsonSerializer.Serialize(org))!;
+
+        public async Task UpsertAsync(Organization organization, CancellationToken ct = default)
+        {
+            if (organization.Id == held && !_gated)
+            {
+                _gated = true;
+                Reached.SetResult();
+                await Release.Task;
+            }
+            await inner.UpsertAsync(organization, ct);
+        }
+
+        public Task DeleteAsync(string organizationId, CancellationToken ct = default) => inner.DeleteAsync(organizationId, ct);
+    }
+
     // ---- remove ------------------------------------------------------------------------------------
 
     [Fact]

@@ -69,10 +69,23 @@ Content-Type: application/json
 | `locked_out` | 423 | 失敗した試行が多すぎます。`retryAfter` (秒) が含まれます。 |
 | `account_disabled` | 403 | アカウントが無効化されています (正しいパスワードの後にのみ表示) |
 | `email_not_confirmed` | 403 | メールアドレスがまだ確認されていません (正しいパスワードの後にのみ表示) |
+| `password_change_required` | 403 | パスワードは正しかったものの、セッションを得る前にユーザーがパスワードを変更する必要があります (正しいパスワードと、MFA の手順がある場合はその通過の後にのみ表示)。ボディには、1 回限り有効なリセットトークン `resetToken` が含まれます。以下を参照してください。 |
 | `sso_required` | 409 | ドメインで SSO が必須です。`redirectUrl` は SSO ログインを指します。 |
+| `sign_in_method_not_allowed` | 403 | ユーザーの組織が、このメールアドレスでのパスワードによるサインインを許可していません。応答には `allowedMethods` も含まれます([サインインルールによる拒否](#sign-in-rule-refusals)を参照)。パスワードより先に確認されるため、誤ったパスワードにも返されます。 |
 | `captcha_failed` | 400 | Turnstile の検証に失敗しました (Turnstile が構成されている場合のみ。その場合、リクエストには `turnstileToken` フィールドが必要です) |
 | `email_required` | 400 | メールアドレスのフィールドが空です |
 | `password_required` | 400 | パスワードのフィールドが空です |
+
+**パスワードの変更が必要 (403):** パスワードの変更を求めるフラグが付いたユーザー (`ChangePassword` フラグが設定された Duende のソースから移行されたユーザー。[移行](migration)を参照) には、パスワードによるサインインではセッションが発行されません。パスワードと、そのユーザーが持っている (または登録しなければならない) MFA の手順を通過すると、次の応答が返されます。
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` は、パスワードを忘れた場合のメールのトークンと同じ方法で発行されます。`token` として `POST /api/auth/reset-password` で引き換えてください。既定のログイン UI は、ユーザーを `/reset-password?p={resetToken}&reason=password_change_required` に移動します。そのリセットページが、ユーザーがそこにいる理由を説明します。リセットに成功すると新しいパスワードが設定されて要件が解除され、次回以降のサインインは通常どおりになります。同じ応答は、`POST /api/auth/mfa/verify` (後述) と、パスワードによるサインインを完了させる TOTP と WebAuthn のセットアップの確認からも返されます。SAML、OIDC、パスキーによるサインインはゲートの対象外です。
 
 ### 登録 {#register}
 
@@ -92,6 +105,8 @@ Content-Type: application/json
 
 登録は意図的に**列挙に対して中立**になっています。メールアドレスが既に登録されている場合も、レスポンスは同じ中立的な `201` (使い捨ての `userId` を含む) であり、代わりに実際の所有者にサインインまたはリセットの通知がメールで送られます。登録には IP ごとのレート制限もあり、超過すると `429 rate_limited` になります (期間と上限は `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes` で構成できます)。
 
+組織の[サインインルール](organizations#sign-in-rules)の対象となるメールアドレス、または接続の `registrationDomains` に当たるアドレスは、何かが作られる前に応答されます。ルールがパスワードを除外して外部の方法をちょうど 1 つだけ許可する場合、またはアドレスを対象とするルールがなく接続がそのドメインを持つ場合は、アドレスを `loginHint` として運ぶ `redirectUrl` を付けた `409 sso_required`、ルールがパスワードを除外し、許可する外部の方法が 1 つもないか複数ある場合は[サインインルールによる拒否](#sign-in-rule-refusals)の `403` です。これはアドレスのドメインだけで決まるため、アカウントが存在するかどうかについては何も明かしません。
+
 ### メールアドレスの確認 {#confirm-email}
 
 ```
@@ -99,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-確認メールに含まれるトークンを使って、ユーザーのメールアドレスを確認します。`GET` はメール内のクリック可能なリンクで、`/login?email_confirmed=1` にリダイレクトします (登録が OAuth フローから始まった場合は `continue_client` パラメーターも付きます)。`POST` はプログラムから使う経路で、JSON を返します (トークンは JSON 本文の `{ "token": "..." }` として渡すこともできます)。レスポンスには省略可能な `appLink` (「アプリに戻る」の遷移先) が含まれます。
+確認メールに含まれるトークンを使って、ユーザーのメールアドレスを確認します。`GET` はメール内のクリック可能なリンクで、ワンクリックのページを表示するだけで、何も変更しません。ページのボタンがトークンを `POST` し、ブラウザーは `/login?email_confirmed=1` にリダイレクトされます。`POST` を呼び出すプログラムは JSON を受け取ります (トークンは JSON 本文の `{ "token": "..." }` として渡すこともできます)。レスポンスには省略可能な `appLink` (「アプリに戻る」の遷移先) が含まれます。
+
+登録がサインインから始まった場合、ブラウザーが案内されるすべての `/login` アドレスがそのサインインを保持します。`continue_client` がクライアントを示し、`returnUrl` が戻り先のリクエストを持ちます。いずれも、登録時にそれがあった場合に付きます。2048 文字を超える `returnUrl` は省かれます。対象は、成功時のリダイレクト、`error=` のリダイレクト、ワンクリックページの期限切れと確認済みの応答にあるサインインリンクです。
 
 ### プロバイダー {#providers}
 
@@ -150,6 +167,16 @@ Content-Type: application/json
 
 常に `200` を返します (列挙対策)。ユーザーが存在する場合は、リセット用のメールを送信します。
 
+省略可能なクエリパラメーター `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) は、その人が離れようとしているサインインです。既定のログイン UI はこれを送ります。リセットリンクはこれを引き継ぎます。
+
+| 送られた `returnUrl` | リセットリンクに追加されるもの |
+|---|---|
+| このサーバー上のパス、または発行者のオリジンの絶対 URL で、2048 文字以内で、`request_uri` を含まないもの (プッシュされたリクエストは数分で期限切れになります) | `&returnUrl=...` |
+| それ以外で `client_id` を指定するもの | `&continue_client=...` |
+| その他のもの、またはなし | 何も追加しません |
+
+アドレスの組織の[サインインルール](organizations#sign-in-rules)がパスワードを除外している場合、リクエストは[サインインルールによる拒否](#sign-in-rule-refusals)の `403` で拒否され、メールは送信されません。拒否はドメインに対するものなので、アカウントが存在するかどうかについては引き続き何も明かしません。
+
 ### パスワードのリセット {#reset-password}
 
 ```
@@ -167,6 +194,9 @@ Content-Type: application/json
 | `weak_password` | 強度の要件を満たしていません |
 | `invalid_token` | トークンの形式が不正です |
 | `token_expired` | トークンの有効期限が切れています (既定の有効期間は 60 分で、`Auth:PasswordResetExpiryMinutes` で構成できます) |
+| `sign_in_method_not_allowed` | 保存されたユーザーの組織がパスワードを許可していません(`403`、`allowedMethods` 付き)。トークンの使用時に確認されるので、ルールより前に送られたリンクにも及び、トークンは消費されません。 |
+
+リセットに成功すると、ユーザーの `password_change_required` フラグも解除されます。
 
 ### セッション {#session}
 
@@ -259,6 +289,53 @@ SSO が必須でない場合:
 }
 ```
 
+### サインイン方法 {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+SSO の確認と同様に匿名で、メールのドメインだけから読み取るため、アカウントが存在するかどうかは決して答えません。組織の[サインインルール](organizations#sign-in-rules)がそのアドレスに許可する方法を答えるので、サインインアプリは該当する方法だけを表示でき、組織がメンバーのサインイン方法を制限していることを知らせる通知も出せます。
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` は `password`、`passkey`、`oidc`、`saml` のいずれかで、`id` は `password`、`passkey` または接続の ID、`name` は接続の表示名です。ルールについてそれ以外は返されません。テナント ID も、ピンも、組織も含まれません。ルールのないアドレス、不正な形式のアドレス、指定のないアドレスは `{ "restricted": false, "methods": [] }` と答え、サインインアプリはこれまでどおりすべての方法を表示します。この照会はサインイン画面へのヒントです。強制はこれに依存しません。すべての入口がルールを自分で問い合わせるからです。
+
+### サインインルールによる拒否 {#sign-in-rule-refusals}
+
+組織の[サインインルール](organizations#sign-in-rules)がサインインを拒否すると、パスワードによるログイン、パスワードレスのサインインの完了、登録、パスワードを忘れた場合、パスワードのリセットは `403` で応答します。
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | 意味 |
+|---|---|
+| `sign_in_method_not_allowed` | その方法はルールが許可するものに含まれません。`error_description` が許可された方法を示します。 |
+| `sign_in_account_not_managed` | 接続は許可されていますが、そのトークンが組織のピン留めされた Entra テナント(`tid`)やホスト型ドメイン(`hd`)のものでないか、そのクレームがありません。`error_description` が代わりに使うアカウントを示します。 |
+
+`allowedMethods` は、上の照会と同じ形で、ルールが許可するものを列挙します。接続が先、次にパスキー、最後にパスワードの順です。`error_description` は英語なので、サインイン画面は `error` に対する独自の翻訳を表示してください。
+
+OIDC コールバックと SAML ACS は、ユーザーを作る前に、サインイン自身の戻り先アドレスへのリダイレクトで拒否します。通常のフローではそれは `/connect/authorize` で、そこからサインインアプリには説明なしの `?error=<code>` が送られるため、独自のログイン UI はコードに対して独自の文を表示してください。`idp_hint` で開始したサインイン、または誰もサインインする前に組織の接続へルーティングされたサインインでは、代わりにアプリケーションの `redirect_uri` にエラーが返されます。
+
+既存のセッションもルールに対して再確認されます。`/connect/authorize` では、方法がもう許可されないセッションはサインアウトされてサインインに送られ(`prompt=none` なら `login_required`)、リフレッシュはグラントを残したまま `invalid_grant` で拒否されるので、ルールがそのセッションの方法を再び許可すれば、セッションは戻ります。`POST /api/v1/token` が発行したトークンは対象外です。[セッションの再確認](organizations#a-session-is-checked-again)を参照してください。
+
 ### パスワードポリシー {#password-policy}
 
 ```
@@ -309,7 +386,7 @@ Content-Type: application/json
 }
 ```
 
-MFA チャレンジを検証します。成功すると、認証 Cookie を設定してユーザー情報を返します。
+MFA チャレンジを検証します。成功すると、認証 Cookie を設定してユーザー情報を返します。チャレンジが、パスワードの変更を求めるフラグが付いたユーザーによるパスワードサインインから発行されたものである場合、正しいコードに対しては代わりに `403 password_change_required` と `resetToken` が返されます (チャレンジは消費され、Cookie は設定されません。[ログイン](#login)を参照)。
 
 **方式:**
 
@@ -351,6 +428,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+確認が、パスワードの変更を求めるフラグが付いたユーザーによるパスワードサインインの最後の手順である場合 (セットアップトークンを使って行われた場合)、登録は有効のまま残り、セットアップトークンは使用済みになり、応答は `403 password_change_required` と `resetToken` になります ([ログイン](#login)を参照)。後述の WebAuthn の確認も同様です。
 
 ### WebAuthn / パスキーのセットアップ {#webauthn--passkey-setup}
 
@@ -396,6 +475,8 @@ POST /api/auth/mfa/passwordless/complete
 
 事前のユーザーコンテキストなしで行う、検出可能な資格情報 (常駐型のパスキー) によるログインです。`begin` は空の `allowCredentials` リストを含むアサーションのチャレンジを発行し、`complete` は選ばれたパスキー**から**ユーザーを特定し、アサーションを検証して、そのユーザーをサインインさせます (セッションには MFA のマーカーが付きます。パスキーはフィッシング耐性のある強力な認証だからです)。セレモニーの前にユーザーが特定されていないため、WebAuthn §7.2 のステップ 6 により、ここでは認証器のユーザーハンドルが必須になります。ユーザーハンドルのないアサーションは `401 user_handle_required` で拒否され、資格情報の所有者以外のアカウントを示すものは `401 credential_not_found` で拒否されます。特定されたユーザーのメールアドレスのドメインが SSO にルーティングされる場合、ログインは `409 sso_required` と `redirectUrl` で拒否されるため、ローカルのパスキーで強制された IdP を回避することはできません。
 
+ユーザーの組織の[サインインルール](organizations#sign-in-rules)がパスキーを除外している場合、`complete` は `sso_required` の確認の後、[サインインルールによる拒否](#sign-in-rule-refusals)の `403` で拒否されます。パスキーによるサインインは `passkey` として扱われます。
+
 ## デバイス認可 (RFC 8628) {#device-authorization-rfc-8628}
 
 ### デバイスコードの要求 {#request-device-code}
@@ -419,6 +500,8 @@ client_id=my-cli&scope=openid+profile
   "interval": 5
 }
 ```
+
+クライアントが[ブランディングセット](branding#branding-sets)を指定している場合、ログインページがそのセットを適用できるように、`verification_uri_complete` の末尾には `&client_id=...` も付きます。`GET /device` は `user_code` と `client_id` をログインアプリの `/device` ページに引き渡します。`verification_uri` にクライアントが含まれることはありません。
 
 `expires_in` はクライアントの `DeviceCodeLifetimeSeconds` (既定は 300) から取得されます。デバイスは `verification_uri` と `user_code` をユーザーに表示し、`device_code` を使ってトークンエンドポイントをポーリングします。ポーリングの間隔は `interval` 秒以上空ける必要があり、それより短いとトークンエンドポイントは `slow_down` を返します (RFC 8628 §3.5)。ユーザーがまだ承認していない間、トークンエンドポイントは `authorization_pending` を返します。ユーザーは検証 URI にアクセスしてログインし、ユーザーコードを入力して承認します。
 
@@ -645,7 +728,9 @@ GET /.well-known/openid-configuration/jwks
 1. UI を `/login`、`/forgot-password`、`/reset-password`、`/consent`、`/device` の各パスで提供します
 2. 認可エンドポイントは、認証されていないユーザーを `/login?returnUrl={encoded-authorize-url}` にリダイレクトします
 3. ログインに成功したら (Cookie が設定されたら)、ユーザーを `returnUrl` にリダイレクトします
-4. パスワードのリセットリンクは `{Issuer}/login/reset-password?p={token}` を使います (ログイン SPA は `/login` の下にマウントされています)
+4. パスワードのリセットリンクは `{Issuer}/login/reset-password?p={token}` を使います (ログイン SPA は `/login` の下にマウントされています)。要求がサインインを伴っていた場合は、後ろに `&returnUrl=...` または `&continue_client=...` が付きます ([パスワードを忘れた場合](#forgot-password)を参照)。サインインに戻るリンクと再要求のリンクでもこれを保持してください
+5. `returnUrl`、`continue_client`、デバイスページの `client_id` を、独自のリンクでも保持してください。サインアウトしている人をサインインに送る際の `returnUrl` も同様です。[ブランディングセット](branding#how-a-page-finds-its-client)は、これらによってクライアントを特定します
+6. 戻り時の OIDC プロバイダーのエラーは `/login?error=oidc_error&error_description=...` に到達します。ホストに[ブランディングセット](branding#branding-sets)があり、サインインに `returnUrl` があり、返された `state` がブラウザーの Cookie と一致する場合は、それも付きます
 
 UI は API と**同一オリジン**から提供する必要があります。理由は次のとおりです。
 - Cookie 認証は `SameSite=Lax` + `HttpOnly` を使います

@@ -37,6 +37,23 @@ public abstract class SqlOrganizationStoreTestsBase : IAsyncLifetime
 
     public async Task DisposeAsync() => await _source.DisposeAsync();
 
+    [Fact]
+    public async Task OrganizationEventStore_registers_without_a_table_and_creates_it_on_first_call()
+    {
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        Authagonal.SqlProvider.ServiceCollectionExtensions.AddSqlStorage(services, _source);
+        await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+        Assert.False(await SqlTableProbe.ExistsAsync(_source, "OrganizationEvents"), "table exists after registration");
+
+        var store = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+            .GetRequiredService<Authagonal.Core.Stores.IOrganizationEventStore>(provider);
+        Assert.IsType<SqlOrganizationEventStore>(store);
+        Assert.False(await SqlTableProbe.ExistsAsync(_source, "OrganizationEvents"), "table exists after resolving the store");
+
+        await store.ListUndeliveredAsync(1);
+        Assert.True(await SqlTableProbe.ExistsAsync(_source, "OrganizationEvents"), "table missing after the first call");
+    }
+
     private static readonly EnvPartitioner Live = EnvPartitioner.Live;
 
     private async Task<SqlTable> T(string name)

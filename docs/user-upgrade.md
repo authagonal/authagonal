@@ -89,7 +89,8 @@ the URL do not consume the token). **Pressing the button** on that page submits
 `POST /api/auth/confirm-email` and is what promotes the staged credential and runs the upgrade. The same
 `POST` also accepts the token as a query parameter or a JSON body (`{ "token": "..." }`); a JSON caller
 gets `{ "message": "Email confirmed successfully.", "appLink": ... }`, while the form post from the page
-redirects to `/login?email_confirmed=1`. After it, the user signs in normally with their new password.
+redirects to `/login?email_confirmed=1`, with the registration's `continue_client` and `returnUrl` when it had them. A `returnUrl` over 2048 characters is left out.
+After it, the user signs in normally with their new password.
 
 ### What the server does
 
@@ -108,7 +109,7 @@ redirects to `/login?email_confirmed=1`. After it, the user signs in normally wi
 
 If a second claim is submitted before the first is confirmed, it replaces the staged credential and the
 first link stops working: confirming it answers `claim_superseded` (JSON `400`, or a redirect to
-`/login?error=claim_superseded` from the confirmation page). A link with no `pc=` digest, such as one from
+`/login?error=claim_superseded` from the confirmation page, with the same two parameters). A link with no `pc=` digest, such as one from
 an admin "send verification email" action, also fails this way while a credential is staged. In both cases
 the user asks for a fresh link by registering again.
 

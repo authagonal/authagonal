@@ -167,7 +167,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-The DynamoDB tables mirror the Azure layout one-for-one and are ensured on startup (idempotent, a no-op when they're already provisioned by Terraform). Credentials resolve via the standard AWS chain (env / EC2 instance role / IRSA), so there is no connection-string-vs-managed-identity split, no `Storage:*` configuration is needed.
+The DynamoDB tables mirror the Azure layout one-for-one and are ensured on startup (idempotent, a no-op when they're already provisioned by Terraform). Credentials resolve via the standard AWS chain (env / EC2 instance role / IRSA), so there is no connection-string-vs-managed-identity split, no `Storage:*` configuration is needed. Three tables are not made at startup: `BrandingSets`, made when the first [branding set](branding#branding-sets) is written; `OrganizationEvents`, made the first time [organization events](organizations#organization-events) are used; and `OwedCompensations`, made when the first owed compensating delete is recorded. A host that uses none of these needs neither the tables nor permission to make them. A host that provisions its tables itself creates `BrandingSets` before it defines a set, `OrganizationEvents` before it turns organization events on, and `OwedCompensations` before it provisions users into downstream apps.
 
 > ⚠️ **S3 DataProtection keys.** Without an S3 client + bucket, the ASP.NET Core Data Protection key ring is held in memory, fine for a single node in dev, but cookies and antiforgery tokens break on restart and across nodes in production. Always pass the S3 client and bucket for a production AWS deployment.
 

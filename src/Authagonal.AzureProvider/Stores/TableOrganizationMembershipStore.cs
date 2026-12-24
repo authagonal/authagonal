@@ -93,6 +93,91 @@ public sealed class TableOrganizationMembershipStore(
             await changeWriter.WriteUpsertAsync("UserMemberships", userRow.PartitionKey, userRow.RowKey, ct);
     }
 
+    public async Task<bool> ReplaceIfUnchangedAsync(
+        OrganizationMembership? expected, OrganizationMembership membership, CancellationToken ct = default)
+    {
+        var orgRow = OrganizationMembershipEntity.FromModelForOrganization(membership);
+        orgRow.PartitionKey = partitioner.PK(orgRow.PartitionKey);
+
+        // The forward row is the membership, so it carries the condition; the other follows it.
+        var refused = false;
+        try
+        {
+            if (expected is null)
+            {
+                await organizationMembersTable.AddEntityAsync(orgRow, ct);
+            }
+            else
+            {
+                OrganizationMembershipEntity stored = await organizationMembersTable
+                    .GetEntityAsync<OrganizationMembershipEntity>(orgRow.PartitionKey, orgRow.RowKey, cancellationToken: ct);
+                if (stored.ToModel().IsSameRowAs(expected))
+                    await organizationMembersTable.UpdateEntityAsync(orgRow, stored.ETag, TableUpdateMode.Replace, ct);
+                else
+                    refused = true;
+            }
+        }
+        catch (RequestFailedException ex) when (ex.Status is 404 or 409 or 412)
+        {
+            refused = true;
+        }
+        // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote, which
+        // the other row and the change log have still to follow.
+        if (refused && (await GetAsync(membership.OrganizationId, membership.UserId, ct))?.IsSameRowAs(membership) != true)
+            return false;
+        if (changeWriter is not null)
+            await changeWriter.WriteUpsertAsync("OrganizationMembers", orgRow.PartitionKey, orgRow.RowKey, ct);
+
+        var userRow = OrganizationMembershipEntity.FromModelForUser(membership);
+        userRow.PartitionKey = partitioner.PK(userRow.PartitionKey);
+        await userMembershipsTable.UpsertEntityAsync(userRow, TableUpdateMode.Replace, ct);
+        if (changeWriter is not null)
+            await changeWriter.WriteUpsertAsync("UserMemberships", userRow.PartitionKey, userRow.RowKey, ct);
+        return true;
+    }
+
+    public async Task<bool> SetGroupRolesAsync(
+        string organizationId, string userId, IReadOnlyList<string> groupRoles, DateTimeOffset updatedAt,
+        CancellationToken ct = default)
+    {
+        var packed = OrganizationMembershipEntity.Pack([.. groupRoles]);
+        var orgPk = partitioner.PK(OrganizationMembershipEntity.OrgPartition(organizationId));
+        var userPk = partitioner.PK(OrganizationMembershipEntity.UserPartition(userId));
+
+        // The forward row is the membership, and what a refresh compares: written last, so that one sent again after
+        // half a write still finds it wrong and repairs both. Each row is changed from what it holds itself.
+        await SetAsync(userMembershipsTable, "UserMemberships", userPk, organizationId);
+        return await SetAsync(organizationMembersTable, "OrganizationMembers", orgPk, userId);
+
+        async Task<bool> SetAsync(TableClient table, string logicalTable, string pk, string rk)
+        {
+            while (true)
+            {
+                try
+                {
+                    // Replaced rather than merged, because a merge cannot take a value away.
+                    OrganizationMembershipEntity row = await table.GetEntityAsync<OrganizationMembershipEntity>(pk, rk, cancellationToken: ct);
+                    row.GroupRolesJson = packed;
+                    row.UpdatedAt = updatedAt;
+                    await table.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, ct);
+                }
+                catch (RequestFailedException ex) when (ex.Status == 404)
+                {
+                    return false;
+                }
+                catch (RequestFailedException ex) when (ex.Status == 412)
+                {
+                    // Another write landed, so going round again always follows somebody's progress.
+                    continue;
+                }
+
+                if (changeWriter is not null)
+                    await changeWriter.WriteUpsertAsync(logicalTable, pk, rk, ct);
+                return true;
+            }
+        }
+    }
+
     public async Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default)
     {
         var orgPk = partitioner.PK(OrganizationMembershipEntity.OrgPartition(organizationId));

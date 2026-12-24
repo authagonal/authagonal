@@ -17,6 +17,7 @@ Authagonal 通过 `appsettings.json` 或环境变量进行配置。环境变量�
 | `Storage:ConnectionString` | `Storage__ConnectionString` | 带账户密钥的 Azure Table Storage 连接字符串。适用于开发环境 / Azurite。 |
 | `Storage:TableServiceUri` | `Storage__TableServiceUri` | 使用托管标识的 Table Storage 端点，例如 `https://{account}.table.core.windows.net/`。可替代 `Storage:ConnectionString`，且**在生产环境中首选**：它通过 `DefaultAzureCredential` 进行身份验证，因此任何访问密钥都不会出现在机密中。宿主必须为工作负载标识授予 **Storage Table Data Contributor** 角色。 |
 | `Issuer` | `Issuer` | 本服务器的公开基础 URL（例如 `https://auth.example.com`） |
+| `IssuerAliases` | `IssuerAliases` | 绝对签发者 URL 的列表（`IssuerAliases:0`、`IssuerAliases:1`、...；环境变量中为 `IssuerAliases__0`），例如 `https://sso.example.org`。可选；未设置时关闭。主机与某个别名主机匹配的请求（主机完全一致、不区分大小写、忽略端口、不支持通配符）会以该别名自己的签发者身份应答：discovery 的 `issuer`、所有端点和 `jwks_uri`、在此签发的每个令牌的 `iss`，以及该主机自己的 API bearer 方案；`Issuer` 的主机不变，签名密钥共用。如果某项不是绝对 http(s) URL、带有查询或片段、使用了 `Issuer` 的主机，或与其他项的主机重复，或者 `IssuerAliases` 是单个值而不是列表，则拒绝启动，并指明该项。浏览器按主机各登录一次：设置了 `Authentication:CookieDomain` 时，在该域之外的别名主机上设置的 cookie 不带 `Domain` 属性。别名需要相对的 `LoginAppUrl`。在别名上进行外部登录会返回到 `{alias}/oidc/callback`，必须事先在提供方处注册。此外，每个 SAML 连接的身份提供方还必须接受 `{alias}/saml/{connectionId}/acs` 作为应答地址。别名主机前面的代理必须保留原始 `Host` 头（别名按原始请求主机匹配，不读取 `X-Forwarded-Host`），并且discovery 前面的任何缓存都必须按主机区分。 |
 
 ## 存储 {#storage}
 
@@ -68,7 +69,7 @@ Authagonal 通过 `appsettings.json` 或环境变量进行配置。环境变量�
 | `Auth:AllowedInternalTargets` | *（空）* | 在由**你**提供 URL 的路径上，Authagonal 可以从中获取内容的内部目标：上游 SAML 元数据、上游 OIDC 发现文档、预配回调。为空表示拒绝所有内部地址。参见[出站请求](#outbound-fetches-ssrf-guard)。 |
 | `Auth:AllowOutboundProxy` | `false` | 让这些由运维人员配置的请求经由环境中的 HTTP 代理发送，并接受地址检查无法穿透代理这一事实。永远不适用于客户端注册的 `jwks_uri` 或后端通道注销 URI。参见[出站请求](#outbound-fetches-ssrf-guard)。 |
 | `Auth:AtRestBackfillEnabled` | `false` | 在启动时于集群领导者上运行一次静态数据回填。它会把每个现有的用户行及其由个人资料派生的索引行重写为当前的静态存储方案，这是在已有数据的部署上启用 `IFieldCipher` / `IIndexTokenizer` 的迁移路径（参见[可扩展性](extensibility#pii-field-encryption-ifieldcipher)）。只注册加密器只会加密之后写入的行。它会产生实际的写入量，是幂等的，并且每个进程运行一次，因此在日志报告完整运行一次后请将其关闭。 |
-| `Auth:MaxScimGroupsPerClient` | `5000` | 一个预配客户端最多可拥有的 SCIM 组数量；超过后创建会被拒绝。组存储没有索引，因此一个不受限制的表会让每次令牌签发都为它付出代价。 |
+| `Auth:MaxScimGroupsPerClient` | `5000` | 一个预配客户端，或[组织范围的 SCIM](scim#organization-scoped-scim) 下的一个组织，最多可拥有的 SCIM 组数量；超过后创建会被拒绝。组存储没有索引，因此一个不受限制的表会让每次令牌签发都为它付出代价。 |
 | `Auth:MaxScimGroupMembers` | `10000` | 一个 SCIM 组最多可携带的成员数量；超过后创建、替换和修补都会被拒绝。 |
 
 ## 数据保护 {#data-protection}
@@ -97,12 +98,13 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 | 设置 | 默认值 | 说明 |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | CORS 允许来源的缓存时长 |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC 发现文档的缓存时长 |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC 发现文档的缓存时长，也是 [SCIM 外部颁发者](scim#external-issuers)签名密钥的缓存时长 |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP 元数据的缓存时长 |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC 授权 state 参数的生命周期 |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID 的生命周期（防止重放） |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Table Storage 健康检查超时 |
 | `Cache:HealthCheckCacheSeconds` | `5` | `/health` 的应答在再次查询存储之前被复用的时长（与该端点声明的 `Cache-Control: max-age` 一致）。`0` 表示每个请求都进行探测，这会重新打开该缓存所消除的匿名放大问题。 |
+| `Cache:SignInRulesCacheSeconds` | `30` | 本进程重用其组织登录规则和已验证域名的快照多长时间,之后再次列出组织。本进程对组织的写入会立即丢弃快照;另一个实例的更改会在这个秒数之内显现。`0` 表示每次登录都列出组织。见[登录规则](organizations#sign-in-rules)。 |
 
 ## 后台服务 {#background-services}
 
@@ -155,6 +157,53 @@ Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 
 
 预置是**增量且幂等的**。它从不删除角色，也从不撤销成员资格：配置并不是“谁拥有什么”的权威记录，因此通过管理 API 授予的角色在下次重启后依然存在。
 
+## 品牌配置集 {#branding-sets}
+
+在 `BrandingSets` 数组中定义[品牌配置集](branding#branding-sets)。客户端用 `BrandingSet` 指定其中一个。
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `Name` | 1 到 64 个 ASCII 字母、数字、`-`、`_` 和 `.`，以字母或数字开头。区分大小写 |
+| `Branding` | 配置集的品牌配置，采用 [`branding.json` 的结构](branding#options)。带引号的值（例如 `"true"`）按其键所接受的类型读取。存储的 JSON 最多 32,000 个字符；更长的文档会被拒绝 |
+
+用环境变量表示：
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__ClientId=reader-web
+Clients__0__BrandingSet=reader
+```
+
+配置集在启动时存储，先于客户端。
+
+- 配置节中指定的配置集，其文档会被替换，因此通过管理 API 对该配置集所做的编辑只保留到下次启动。
+- 配置节中未指定的配置集保持不变。删除某个条目不会删除已存储的配置集。
+- .NET 9 的配置无法区分 `null` 和空字符串，因此 `Branding` 中作为字段自身值的空字符串按 `null` 读取，空列表也是如此，因此设为二者之一的字段会继承。本地化对象或语言项内部的空字符串按原样保留。在 .NET 9 上若要用空值覆盖某个字段，请使用管理 API。在 .NET 10 上，`""` 和 `[]` 按原样存储。
+- 名称无效、没有 `Branding` 或值类型错误的条目会记录为错误并跳过。服务器照常启动。
+- 指定了不存在的配置集的客户端会被存储，并记录警告。该配置集可以稍后创建。
+- 未注册 `IBrandingSetStore` 的宿主会忽略该配置节，并记录警告。
+
 ## 客户端 {#clients}
 
 客户端在 `Clients` 数组中定义，并在启动时预置。每个客户端可以包含：
@@ -202,6 +251,7 @@ Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 
 - **`BackChannelLogoutUri`**：后端通道注销令牌被 POST 到的地址；参见[后端通道注销](#back-channel-logout)。
 - **`RestrictedToOrganizationIds`**：该客户端可以搭配使用的组织 ID。为空表示不受限制；只含一个条目时，还会为未指定任何组织的请求选中该组织（参见[组织](organizations)）。
 - **`InitiateLoginUri`、`ClientUri`、`IsDefaultApplication`**：为 `/api/auth/apps` 列表以及登录界面上的“继续前往应用”按钮提供数据。
+- **`BrandingSet`**：此客户端的登录页面所使用的[品牌配置集](#branding-sets)的名称。省略该键会保留已存储的值；`null` 或 `""` 会清除它。
 - **不可预置。**`RequireConsent`、`ProvisioningApps`、`RequirePushedAuthorizationRequests`、客户端 JWKS 以及前端通道注销相关字段在预置配置的结构中没有对应的键，因此无法通过配置设置。未知的键会被忽略，且不会产生警告。
 - 如果预置配置的作用域或受众违反了保留作用域规则或受众规则，它会被拒绝，记录错误日志并被跳过。
 
@@ -299,6 +349,19 @@ Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 
 ```
 
 完整的 TCC 协议规范参见[预配](provisioning)。
+
+`ReceiveGroups`（默认 `false`）还会向应用发送[组回调](provisioning#group-callbacks)。
+
+## SCIM {#scim}
+
+[SCIM](scim) 端点的设置。默认全部关闭或为空。
+
+| 设置 | 默认值 | 说明 |
+|---|---|---|
+| `Scim:ExternalIssuers` | *（空）* | 其自身访问令牌会被接受的身份提供方，以条目列表给出，每个条目含 `Name`、`MetadataAddress`、`Issuer`、`Audiences`、`TenantClaim`、`RequiredClaims` 和 `AllowDelegatedTokens`。参见[外部颁发者](scim#external-issuers)。 |
+| `Scim:DeactivateAccounts` | `false` | 组织范围的 SCIM 还会关闭和开启组织所管理的账户。参见[账户与 `active`](scim#accounts-and-active)。 |
+| `Scim:RoleMap` | *（空）* | 目录的角色名称，以及每个名称授予的组织角色。组织自己的 `roleMap` 会取代它。参见[角色](scim#roles)。 |
+| `Scim:DefaultRole` | `Member` | 目录未指明其他角色的成员所获得的角色。 |
 
 ## MFA 策略 {#mfa-policy}
 
@@ -657,7 +720,7 @@ BFF 的出站客户端和邮件投递。`AuthagonalBffOptions.Upstreams[].Target
 | `POST /api/auth/forgot-password` | 3（`Auth:MaxPasswordResetsPerEmail`） | 1 小时（`Auth:PasswordResetWindowMinutes`） | 目标邮箱 |
 | `POST /api/auth/forgot-password` | 15（`Auth:MaxPasswordResetsPerIp`） | 1 小时（`Auth:PasswordResetWindowMinutes`） | 客户端 IP |
 | `POST /connect/register`（启用时） | 10 | 1 小时 | 客户端 IP |
-| SCIM 端点 | 200 | 1 分钟 | SCIM 客户端 |
+| SCIM 端点 | 200 | 1 分钟 | SCIM 客户端；组织范围的凭据则按组织 |
 
 默认情况下，限流**在每个节点的进程内**执行（基于 `IRateLimiter` 接入点），因此在 N 个实例的情况下，实际上限是所配置值的 N 倍。请把这些限制当作兜底，并在边缘层（WAF / 入口 / CDN）实施权威的全局限制。参见[扩展](scaling#rate-limiting)。
 

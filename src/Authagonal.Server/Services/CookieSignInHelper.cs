@@ -38,6 +38,47 @@ public static class CookieSignInHelper
     public const string ConnectionOrganizationClaim = "connection_org_id";
 
     /// <summary>
+    /// Cookie claim recording how this session signed in: <c>password</c>, <c>passkey</c>, or the id of the
+    /// OIDC or SAML connection it came through. Set at every sign-in, so the organisation sign-in rules can be
+    /// asked again of a session after it began.
+    /// </summary>
+    /// <remarks>
+    /// A cookie claim only. It is not <c>federated:</c>-prefixed, so the subject resolver does not carry it into
+    /// <c>FederationClaims</c>, and nothing emits it on a token. The MFA verify and enrolment completions set the
+    /// method of the sign-in they finish, read from the claims that sign-in parked
+    /// (<see cref="PendingSignInMethod"/>), so a password sign-in finished by a TOTP code stays <c>password</c>.
+    /// </remarks>
+    public const string SignInMethodClaim = "sign_in_method";
+
+    /// <summary>
+    /// The sign-in method of a sign-in an MFA challenge is finishing, from the claims it parked
+    /// (<see cref="PendingFederatedSession"/>): its <see cref="SignInMethodClaim"/>; for a federated sign-in
+    /// parked before that claim existed, its connection (<c>upstream_connection_id</c> for OIDC,
+    /// <c>saml_connection</c> for SAML); and <c>password</c> when nothing was parked, because a password sign-in
+    /// is the only other issuer of an MFA verify or enrolment challenge.
+    /// </summary>
+    /// <remarks>
+    /// Parking is best-effort (<see cref="FederatedMfaFlow"/>): a federated sign-in whose park failed finishes
+    /// as <c>password</c>, which is also how a session with no claim at all is read, and the rules then judge
+    /// it as a password session.
+    /// </remarks>
+    public static string PendingSignInMethod(IEnumerable<Claim>? parkedClaims)
+    {
+        if (parkedClaims is null)
+            return OrganizationSignInRules.Password;
+
+        var parked = parkedClaims as IReadOnlyCollection<Claim> ?? parkedClaims.ToList();
+        foreach (var type in new[] { SignInMethodClaim, "upstream_connection_id", "saml_connection" })
+        {
+            var value = parked.FirstOrDefault(c => c.Type == type)?.Value;
+            if (!string.IsNullOrWhiteSpace(value))
+                return type == SignInMethodClaim ? value : SignInRuleService.ConnectionMethod(value);
+        }
+
+        return OrganizationSignInRules.Password;
+    }
+
+    /// <summary>
     /// Authentication-property key recording when this session began, in Unix seconds.
     /// </summary>
     /// <remarks>
@@ -76,21 +117,30 @@ public static class CookieSignInHelper
     /// <param name="cookieExpiresUtc">
     /// An upstream IdP's stated session bound, so the local cookie cannot outlive the authentication behind it.
     /// </param>
+    /// <param name="signInMethod">
+    /// The <see cref="SignInMethodClaim"/> to set. When null, the method of the parked sign-in in
+    /// <paramref name="extraClaims"/> (<see cref="PendingSignInMethod"/>), which is <c>password</c> when nothing
+    /// was parked.
+    /// </param>
     public static async Task SignInAsync(
         HttpContext httpContext,
         AuthUser user,
         bool mfaAuthenticated = false,
         IEnumerable<Claim>? extraClaims = null,
         DateTimeOffset? cookieExpiresUtc = null,
-        string? sessionId = null)
+        string? sessionId = null,
+        string? signInMethod = null)
     {
+        // Materialised once: it is read for the organisation, the sign-in method and the merge below.
+        var extras = extraClaims?.ToList();
+
         var name = $"{user.FirstName} {user.LastName}".Trim();
 
         // An org-scoped connection's organisation OVERRIDES the account's own tag: the session was
         // authenticated at that organisation's IdP, and the tag is a downstream provisioning artefact
         // that may name a different one. Read from the parked claims because this method is also the
         // resume path for a federated login that was held on an MFA challenge.
-        var connectionOrganizationId = extraClaims?
+        var connectionOrganizationId = extras?
             .FirstOrDefault(c => c.Type == ConnectionOrganizationClaim)?.Value;
         var organizationId = string.IsNullOrWhiteSpace(connectionOrganizationId)
             ? user.OrganizationId
@@ -106,7 +156,9 @@ public static class CookieSignInHelper
             // The callback's sid when a federated login parked one: the upstream refresh token is stored under
             // a per-(user, connection, sid) key at callback time, so minting a fresh one here orphaned it.
             new("sid", sessionId ?? Guid.NewGuid().ToString("N")),
-            new(AuthTimeClaim, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString())
+            new(AuthTimeClaim, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()),
+            // Minted here, so a parked copy is not merged in beside it below.
+            new(SignInMethodClaim, string.IsNullOrWhiteSpace(signInMethod) ? PendingSignInMethod(extras) : signInMethod)
         };
 
         if (mfaAuthenticated)
@@ -118,10 +170,10 @@ public static class CookieSignInHelper
         // Merged, not overwritten, and only for types this helper did not already mint — so a parked
         // `sid`/`sub` cannot displace the ones above, while `saml_name_id`, `session_max_exp`,
         // `upstream_refresh_token` and the `federated:*` passthrough all land.
-        if (extraClaims is not null)
+        if (extras is not null)
         {
             var minted = new HashSet<string>(claims.Select(c => c.Type), StringComparer.Ordinal);
-            foreach (var extra in extraClaims)
+            foreach (var extra in extras)
                 if (!minted.Contains(extra.Type))
                     claims.Add(extra);
         }

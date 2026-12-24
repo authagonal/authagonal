@@ -37,6 +37,7 @@
   "continueToApp": "Gaan voort na {{app}}",
   "invalidLink": "Ongeldige skakel",
   "invalidOrExpiredLink": "Hierdie terugstelskakel is ongeldig of het verval.",
+  "passwordChangeRequired": "Jou wagwoord moet verander word voordat jy kan voortgaan. Kies hieronder 'n nuwe wagwoord.",
   "requestNewResetLink": "Vra 'n nuwe terugstelskakel aan",
   "passwordNotMeetRequirements": "Wagwoord voldoen nie aan die vereistes nie",
   "passwordsDoNotMatch": "Wagwoorde stem nie ooreen nie",
@@ -181,5 +182,13 @@
   "invite.successTitle": "Alles is gereed",
   "invite.successMessage": "Jou wagwoord is gestel. Jy kan nou aanmeld.",
   "invite.invalidTitle": "Ongeldige uitnodiging",
-  "invite.invalidMessage": "Hierdie uitnodigingskakel is ongeldig of het verval. Vra die persoon wat jou genooi het om 'n nuwe een te stuur."
+  "invite.invalidMessage": "Hierdie uitnodigingskakel is ongeldig of het verval. Vra die persoon wat jou genooi het om 'n nuwe een te stuur.",
+  "signInMethodsLimited": "Jou organisasie beperk hoe jy kan aanmeld. Slegs die metodes hieronder is vir hierdie e-posadres beskikbaar.",
+  "signInMethodNotAllowed": "Jou organisasie vereis aanmelding met {{methods}}.",
+  "signInMethodAnyAllowed": "'n metode wat jou organisasie toelaat",
+  "signInMethodPassword": "jou e-pos en wagwoord",
+  "signInMethodPasskey": "'n passkey",
+  "signInAccountNotManaged": "Jou organisasie vereis dat jy met jou organisasie se eie rekening aanmeld.",
+  "signInWithPasskey": "Meld aan met 'n passkey",
+  "errorPasskeyFailed": "Passkey-aanmelding kon nie voltooi word nie. Probeer asseblief weer."
 }

@@ -69,7 +69,7 @@ Trả về hồ sơ cùng những gì một bảng điều khiển hỗ trợ c�
 giữa "họ đã quên mật khẩu" và "họ chưa từng có mật khẩu, họ đăng nhập bằng SSO",
 hai lời khuyên hoàn toàn trái ngược nhau.
 
-Trả về thông tin chi tiết của người dùng, bao gồm các liên kết external login.
+Trả về thông tin chi tiết của người dùng, bao gồm các liên kết external login. `phone` đi kèm `phoneNumberConfirmed`, cho biết số điện thoại đã được xác nhận hay chưa (được [di chuyển từ Duende](migration) mang sang từ cột `PhoneNumberConfirmed` của nguồn; là `false` với mọi người dùng khác). Nó không phải là claim của token hay userinfo: `phone_number_verified` không được phát ra.
 
 ### Người dùng có tồn tại không {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` là bắt buộc; mọi trường khác đều tùy chọn, chỉ các trường được cung cấp mới được cập nhật.
+`userId` là bắt buộc; mọi trường khác đều tùy chọn, chỉ các trường được cung cấp mới được cập nhật. Câu trả lời mang `phone` và `phoneNumberConfirmed` của người dùng cạnh các trường hồ sơ khác.
 
 `isActive` vô hiệu hóa hoặc kích hoạt lại tài khoản. `emailConfirmed` (cũng chấp nhận dưới tên `emailVerified`)
 đánh dấu địa chỉ là đã xác nhận mà không gửi thư xác minh, dùng khi quyền sở hữu địa chỉ đã được
@@ -136,7 +136,7 @@ thay vì đợi hết hạn.
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-Tìm kiếm theo tiền tố trên các chỉ mục email và tên. Trả về `{ "users": [ ... ] }`.
+Tìm kiếm theo tiền tố trên các chỉ mục email và tên. Trả về `{ "users": [ ... ] }`. Mỗi người dùng mang `phone` và `phoneNumberConfirmed`, người dùng của [Lấy người dùng theo email](#get-user-by-email) và [Liệt kê người dùng](#list-users) cũng vậy.
 
 ### Lấy người dùng theo email {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 Liệt kê thư mục theo phân trang bằng con trỏ; truyền lại `continuationToken` được trả về để lấy trang tiếp theo, và
 dừng khi nó là null. Dùng con trỏ thay vì offset vì store phân trang theo token: offset sẽ
-quét lại từ đầu ở mỗi trang.
+quét lại từ đầu ở mỗi trang. Mỗi người dùng trong trang mang `phone` và `phoneNumberConfirmed`.
 
 ### Những người dùng nào tồn tại {#which-users-exist}
 
@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-Trả về `{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }`: mọi tổ chức mà người dùng có tư cách thành viên, ở bất kỳ trạng thái nào. Một tư cách thành viên mà tổ chức không còn tồn tại sẽ bị bỏ qua.
+Trả về `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: mọi tổ chức mà người dùng có tư cách thành viên, ở bất kỳ trạng thái nào. `groupRoles`, tức các vai trò mà [nhóm SCIM](scim#groups) của người dùng mang lại, được bỏ ra khi rỗng. Một tư cách thành viên mà tổ chức không còn tồn tại sẽ bị bỏ qua.
 
 ### Mời người dùng {#invite-user}
 
@@ -337,6 +337,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 Thao tác tạo yêu cầu `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Tùy chọn: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (cùng ý nghĩa như trên kết nối SAML ở trên). Client secret được bảo vệ khi lưu trữ và không bao giờ được trả về. Xem [Liên kết OIDC](oidc-federation).
 
+Một kết nối SAML hoặc OIDC **cấp tenant** cũng nhận `registrationDomains`, một danh sách miền email: khi đăng ký, địa chỉ thuộc một trong số đó (hoặc một miền con) được hướng tới kết nối này bằng `409 sso_required` và một `redirectUrl` mang địa chỉ dưới dạng `loginHint`. Nhờ vậy, một chính sách như `["acme.com", "acme.co.uk"]` trở thành cấu hình. Mỗi mục được cắt khoảng trắng, chuyển thành chữ thường và loại trùng, và phải là một miền đơn thuần (`400 invalid_domain`). Nó được đặt khi tạo, được thay thế khi cập nhật nếu có cung cấp (bỏ qua thì giữ nguyên) và được đọc lại dưới dạng `registrationDomains`. Chỉ kết nối SAML mới cập nhật được; danh sách của kết nối OIDC được cố định khi tạo. Kết nối riêng của tổ chức không thể mang miền nào: `400 invalid_request`. Khác với `allowedDomains`, nó không bao giờ từ chối đăng nhập bằng mật khẩu; xem [Miền đăng ký](organizations#registration-domains).
+
 ### Tên miền SSO {#sso-domains}
 
 ```
@@ -377,6 +379,7 @@ Lưu ý:
 - **Hash của secret không bao giờ được trả về.** `clientSecretHashes` bị loại khỏi mọi phản hồi (list, get, create, update). Khi cập nhật, bỏ trống `clientSecretHashes` sẽ giữ nguyên secret đã lưu; cung cấp hash mới sẽ xoay vòng nó.
 - **Không thể cấp scope quản trị cho một client.** Yêu cầu `AdminApi:Scope` (mặc định `authagonal-admin`) trong `allowedScopes` trả `403 forbidden_scope`, không client nào được giữ scope quản trị, nếu không một client `client_credentials` có thể tạo admin token vô thời hạn.
 - Thêm các scope mà bên gọi không được phép cấp sẽ trả `403`.
+- **`brandingSet`** nêu tên [bộ thương hiệu](#branding-sets) mà các trang đăng nhập của client mang. Với `PUT`, bỏ trường này thì giá trị đã lưu được giữ, còn `null` hoặc `""` sẽ xóa giá trị. Tên không thuộc bộ nào bị từ chối với `400 invalid_request`. Việc kiểm tra chỉ diễn ra khi request gửi trường này, nên một client có bộ đã bị xóa vẫn sửa được. Một `PUT` gửi lại toàn bộ bản ghi thì cũng gửi trường này.
 
 ## Scope {#scopes}
 
@@ -404,6 +407,54 @@ Content-Type: application/json
 
 Trả `201` khi tạo (`409` nếu scope đã tồn tại), JSON của scope khi get/update, và `204` khi xóa.
 
+## Bộ thương hiệu {#branding-sets}
+
+Quản lý các [bộ thương hiệu](branding#branding-sets) khi đang chạy. Mọi route yêu cầu policy `IdentityAdmin`. Thay đổi có hiệu lực ở trang đăng nhập được phục vụ kế tiếp.
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+Một bộ được trả về như sau:
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| Route | Thành công | Lỗi |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`, bộ | `404` |
+| `POST /` | `201`, bộ, kèm header `Location` | `400 invalid_request`, `409 branding_set_exists` |
+| `PUT /{name}` | `200`, bộ | `404`, `400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` gồm 1 đến 64 chữ cái ASCII, chữ số, `-`, `_` và `.`, bắt đầu bằng chữ cái hoặc chữ số, và phân biệt hoa thường.
+- `branding` là một đối tượng JSON theo [cấu trúc của `branding.json`](branding#options). `PUT` nhận `{ "branding": { ... } }` và thay thế toàn bộ tài liệu.
+- `branding` dài tối đa 32.000 ký tự JSON. Dài hơn sẽ nhận `400 invalid_request`, và `error_description` nêu giới hạn.
+- `400 invalid_request` dành cho tên không hợp lệ, `branding` không phải đối tượng, hoặc một khóa đã biết có giá trị sai kiểu, khi đó `error_description` nêu tên khóa. Các khóa khác được lưu và không có tác dụng.
+- Có thể xóa một bộ khi vẫn còn client nêu tên nó. Các trang của chúng quay về thương hiệu của tenant.
+- Host không đăng ký `IBrandingSetStore` nào sẽ trả `501 not_supported` trên cả năm route, và từ chối `brandingSet` của client với `400 invalid_request`.
+
 ## Ứng dụng cấp phát {#provisioning-apps}
 
 Quản lý các đích cấp phát downstream lúc chạy. Mọi route đều yêu cầu policy `IdentityAdmin`.
@@ -426,7 +477,8 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
@@ -434,6 +486,7 @@ Content-Type: application/json
 - `tryTimeoutSeconds` bị kẹp trong khoảng 5–300.
 - **API key không bao giờ được trả về.** Phản hồi chỉ ra `hasApiKey` (một giá trị boolean) thay vì chính khóa. Khi cập nhật, bỏ trống `apiKey` giữ nguyên nó, chuỗi rỗng xóa nó, và một giá trị sẽ thay thế nó.
 - Việc tạo chịu một hạn mức có thể cấu hình cho mỗi bản triển khai (`IProvisioningAppQuota`); vượt hạn mức sẽ trả `400 provisioning_app_limit`. Phản hồi danh sách bao gồm `limit` hiện tại.
+- `receiveGroups` gửi cho ứng dụng [callback nhóm](provisioning#group-callbacks). Mặc định `false`; một lần cập nhật bỏ trống nó thì giữ nguyên giá trị. Mỗi ứng dụng được liệt kê đều hiển thị nó.
 
 ### Kiểm thử ứng dụng cấp phát {#test-a-provisioning-app}
 
@@ -544,7 +597,7 @@ Tổ chức, thành viên và miền email của chúng (xem [Tổ chức](organ
 
 Danh sách được phân trang bằng `?cursor={cursor}&limit={limit}`: `limit` bị giới hạn trong 1..200 (mặc định 50) và phản hồi là `{ "items": [...], "nextCursor": "..." }`, với `nextCursor` là null ở trang cuối. Hãy gửi lại `nextCursor` nguyên vẹn; một cursor mà danh sách không phát ra là `400 invalid_cursor`.
 
-Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`.
+Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật. `scim`, tức [cài đặt SCIM](#scim-settings) của tổ chức, được bỏ ra khi không có, và cũng chỉ thay đổi qua các route riêng của nó.
 
 ### Liệt kê tổ chức {#list-organizations}
 
@@ -606,7 +659,7 @@ Mọi trường đều tùy chọn và chỉ thay đổi chính nó: `name`, `br
 DELETE /api/v1/organizations/{id}
 ```
 
-Xóa mọi tư cách thành viên rồi xóa tổ chức. `204`; `404 organization_not_found`.
+Xóa mọi tư cách thành viên rồi xóa tổ chức. Xóa một tổ chức cũng xóa các nhóm SCIM `organization:{orgId}` của nó và thu hồi các token SCIM theo phạm vi tổ chức của nó. `204`; `404 organization_not_found`.
 
 ### Liệt kê thành viên {#list-members}
 
@@ -614,7 +667,7 @@ Xóa mọi tư cách thành viên rồi xóa tổ chức. `204`; `404 organizati
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `404 organization_not_found`, `400 invalid_cursor`.
+Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `roles` là các vai trò mà API này đặt. `groupRoles` là các vai trò mà [nhóm SCIM](scim#groups) của thành viên mang lại, được bỏ ra khi rỗng. `scim` là `{ "userName", "externalId", "createdAccount", "roleNames" }`, tức cách [thư mục](scim#members) của tổ chức gọi thành viên đó, được bỏ ra khi SCIM chưa từng động đến tư cách thành viên này. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Thêm thành viên {#add-member}
 
@@ -625,7 +678,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-Chỉ định một người dùng đã có bằng `userId` (được kiểm tra trước) hoặc `email`. `status` là `invited`, `active` (mặc định) hoặc `suspended`; `roles` là tùy chọn. Trả về `201` cùng header `Location` và tư cách thành viên.
+Chỉ định một người dùng đã có bằng `userId` (được kiểm tra trước) hoặc `email`. `status` là `invited`, `active` (mặc định) hoặc `suspended`; `roles` là tùy chọn. Trả về `201` cùng header `Location` và tư cách thành viên. Một vai trò là bất kỳ tên nào host dùng, chẳng hạn `Member`, `Administrator` hoặc `AccountOwner`; nó đi vào claim `roles` của thành viên và vượt qua phép kiểm tra của scope giới hạn theo vai trò tại `/connect/authorize` (xem [Scope giới hạn theo vai trò tại authorize](organizations#role-gated-scopes-at-authorize)).
 
 | Trạng thái | `error` | Khi nào |
 |---|---|---|
@@ -644,7 +697,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Cả hai trường đều tùy chọn. Trả về `200` cùng tư cách thành viên. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`.
+Cả hai trường đều tùy chọn. Trả về `200` cùng tư cách thành viên. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`. Chỉ đổi vai trò sẽ kích hoạt `organization.member.roles_changed`, còn đổi trạng thái sẽ kích hoạt `organization.member.invited`, `organization.member.joined` hoặc `organization.member.suspended`, khi sự kiện được bật.
 
 ### Gỡ thành viên {#remove-member}
 
@@ -652,7 +705,7 @@ Cả hai trường đều tùy chọn. Trả về `200` cùng tư cách thành v
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204`; `404 membership_not_found`.
+`204`; `404 membership_not_found`. Người dùng cũng bị gỡ khỏi các nhóm SCIM của tổ chức; không có [callback nhóm](provisioning#group-callbacks) nào được gửi.
 
 ### Thêm miền {#add-domain}
 
@@ -664,6 +717,17 @@ Content-Type: application/json
 ```
 
 Đăng ký miền, chưa xác minh. Miền được chuyển thành chữ thường và cắt khoảng trắng trước, và phải là một tên đơn giản như `acme.com`. Trả về `201` cùng header `Location` và `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; hãy công bố một bản ghi TXT tại `recordName` với giá trị `recordValue` (xem [Xác minh miền](organizations#domain-verification)).
+
+Để ghi nhận miền là đã xác minh ngay và không cần bằng chứng DNS (host có bằng chứng riêng hoặc đưa các miền đã xác minh từ hệ thống khác vào), thêm `"verified": true`:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` được đặt ngay lập tức, cho cả yêu cầu mới lẫn yêu cầu chưa xác minh đã có mà nếu không sẽ cho `409 domain_exists`; miền đã xác minh sẵn được trả về nguyên trạng. Phản hồi có cùng dạng `201`, với `verified: true`. Miền của một tổ chức khác vẫn trả về `409 domain_taken`, và nếu không có cờ này thì yêu cầu vẫn chưa được xác minh. Dòng kiểm toán là `organization.domain_added` (yêu cầu mới) hoặc `organization.domain_verified` (yêu cầu đã có); phần chi tiết kết thúc bằng `proof=none`.
 
 | Trạng thái | `error` | Khi nào |
 |---|---|---|
@@ -687,6 +751,83 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`. Thành viên không bị đụng tới. `404 organization_not_found`, `404 domain_not_found`.
+
+### Liệt kê sự kiện tổ chức {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+Các [sự kiện tổ chức](organizations#organization-events) đã ghi của tổ chức, dưới dạng một trang sự kiện, **mới nhất trước**: ngược với thứ tự chúng được chốt vào event store và chuyển đi, không bao giờ sắp theo `occurredAt` hay `version`. Phân trang như [Liệt kê thành viên](#list-members) (`limit` bị chặn trong 1..200, mặc định 50; kết quả là `{ "items": [...], "nextCursor": "..." }`, với `nextCursor` là null ở trang cuối) và sau cùng cơ chế ủy quyền admin. Một phần tử là `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`, trong đó `type` là một trong mười loại sự kiện (`organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified`, `organization.domain.removed`) còn `organization`, `membership` và `domain` được đặt theo đúng loại đó. Sự kiện đã chuyển được giữ trong `OrganizationEventOptions.Retention` (mặc định 30 ngày); sự kiện chưa chuyển được giữ cho đến khi chuyển. Một tổ chức đã bị xóa vẫn trả về các sự kiện đã ghi của nó, sự kiện `organization.deleted` đứng đầu (mới nhất trước), cho đến khi chúng bị dọn (một sự kiện đã chuyển bị dọn `Retention` sau `occurredAt` của nó); `organization_not_found` chỉ được trả về cho một id không có tổ chức, không có cursor và không có sự kiện. `organization`, `membership` và `domain` là `null` khi loại sự kiện không đặt giá trị nào, và chúng là các mô hình đã lưu, ở dạng camelCase, đúng như sink của host nhận được, không phải thân phản hồi của Admin API: `organization` của một sự kiện có `displayName` ở chỗ `GET /organizations/{id}` có `name`, và `domain` là `{ "domain", "verificationToken", "createdAt", "verifiedAt" }` ở chỗ domain của Admin API là `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`.
+
+| Trạng thái | `error` | Khi nào |
+|---|---|---|
+| 404 | `organization_not_found` | không có tổ chức như vậy, yêu cầu không có cursor và không có sự kiện nào được ghi cho id |
+| 404 | `organization_events_not_enabled` | sự kiện tổ chức chưa được bật: host chưa gọi `AddAuthagonalOrganizationEvents` |
+| 400 | `invalid_cursor` | một cursor mà danh sách không phát ra |
+
+### Quy tắc đăng nhập {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+Thành viên của một tổ chức được dùng những phương thức nào, và từ những tenant Entra và miền được lưu trữ nào; quy tắc làm gì được mô tả ở [Quy tắc đăng nhập](organizations#sign-in-rules). Nội dung của `PUT` và phản hồi của `GET` và `PUT`:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` liệt kê `password`, `passkey` và các id kết nối (cấp tenant hoặc riêng của tổ chức); `tenantPins` gán một id kết nối trong `methods` cho các id tenant Entra của nó; `hostedDomainPins` liệt kê các id kết nối trong `methods`. Cả hai pin đều tùy chọn và mặc định là rỗng. `PUT` cắt khoảng trắng từng giá trị, loại các giá trị lặp và trả về `200` cùng quy tắc đã lưu. `GET` trả về `404 sign_in_rules_not_found` khi tổ chức chưa có quy tắc nào (`GET` của chính tổ chức hiển thị `signInRules` là `null`), còn `DELETE` trả về `204` và là idempotent. Mỗi lần ghi được kiểm toán là `organization.sign_in_rules_set` hoặc `organization.sign_in_rules_cleared` và có hiệu lực ngay trên instance đã xử lý nó.
+
+| Trạng thái | `error` | Khi nào |
+|---|---|---|
+| 404 | `organization_not_found` | không có tổ chức như vậy |
+| 400 | `invalid_sign_in_rules` | `PUT` không có nội dung |
+| 400 | `methods_required` | `methods` rỗng |
+| 400 | `unknown_method` | một phương thức không phải `password`, không phải `passkey` và không phải kết nối mà tổ chức này được dùng |
+| 400 | `invalid_pin` | một pin nêu tên kết nối không có trong `methods` hoặc không phải OIDC |
+| 400 | `sign_in_rules_too_large` | quy tắc chiếm hơn 30.000 ký tự JSON |
+| 400 | `invalid_tenant_id` | một id tenant rỗng, hoặc một kết nối trong `tenantPins` không liệt kê id nào |
+
+### Cài đặt SCIM {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+Những gì [thư mục SCIM](scim#organization-scoped-scim) của một tổ chức cần: các tenant của nó tại [issuer bên ngoài](scim#external-issuers) và các tên vai trò của nó. Nội dung của `PUT` và phản hồi của `GET` và `PUT`:
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+Mọi thành phần đều tùy chọn, và thành phần nào không được đặt thì không có trong phản hồi. `issuer` là `Name` của một issuer đã được cấu hình. `DELETE` trả về `204` và là idempotent. Một thay đổi có hiệu lực ở request SCIM kế tiếp trên mọi instance, và `PUT` cùng `DELETE` tính lại vai trò nhóm của các thành viên. Các lần ghi được kiểm toán là `organization.scim_settings_set` và `organization.scim_settings_cleared`.
+
+| Trạng thái | `error` | Khi nào |
+|---|---|---|
+| 404 | `organization_not_found` | không có tổ chức như vậy |
+| 404 | `scim_settings_not_found` | `GET`, và tổ chức chưa có cài đặt nào |
+| 400 | `invalid_scim_settings` | `PUT` không có nội dung, hoặc có tên rỗng trong `roleMap` hay `groupRoles` |
+| 400 | `unknown_issuer` | `issuer` không phải issuer đã được cấu hình |
+| 400 | `invalid_tenant_id` | một `tenantId` rỗng |
+| 400 | `invalid_role` | một vai trò rỗng |
+| 400 | `role_reserved` | một vai trò bắt đầu bằng `tenant:` hoặc `platform:` |
+| 400 | `scim_settings_too_large` | phần cài đặt chiếm hơn 30.000 ký tự JSON |
+| 409 | `scim_tenant_taken` | một tổ chức khác đang nắm giữ tenant đó của issuer đó (so sánh không phân biệt hoa thường) |
 
 ### Tạo tổ chức bằng backfill {#backfill-organizations}
 
@@ -718,13 +859,15 @@ Content-Type: application/json
 
 `organizationId` là tùy chọn và gắn nhãn cho mọi người dùng mà token tạo ra (xem [Tổ chức](organizations#membership-from-a-scim-token)). Nó phải trỏ tới một tổ chức đã có: nếu không kết quả là `400 unknown_organization`, và giá trị sai định dạng cho `400 invalid_request`.
 
+`"organizationScoped": true` giới hạn token trong tổ chức đó: xem [SCIM theo phạm vi tổ chức](scim#organization-scoped-scim). Không có `organizationId` thì kết quả là `400 invalid_request`.
+
 ### Liệt kê token {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-Trả về metadata của token (ID, ngày tạo) mà không kèm giá trị token thô.
+Trả về metadata của token (ID, ngày tạo) mà không kèm giá trị token thô. Mỗi token đều hiển thị `organizationScoped`, là `true` hoặc `false`.
 
 ### Thu hồi token {#revoke-token}
 

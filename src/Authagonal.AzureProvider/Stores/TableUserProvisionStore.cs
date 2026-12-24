@@ -28,9 +28,11 @@ public sealed class TableUserProvisionStore(TableClient tableClient, EnvPartitio
         await tableClient.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
     }
 
-    public async Task RemoveAsync(string userId, string appId, CancellationToken ct = default)
+    public Task RemoveAsync(string userId, string appId, CancellationToken ct = default) =>
+        DeleteRowAsync(partitioner.PK(userId), appId, ct);
+
+    private async Task DeleteRowAsync(string pk, string appId, CancellationToken ct)
     {
-        var pk = partitioner.PK(userId);
         if (tombstoneWriter is not null)
             await tombstoneWriter.WriteAsync("UserProvisions", pk, appId, ct);
         try
@@ -46,12 +48,14 @@ public sealed class TableUserProvisionStore(TableClient tableClient, EnvPartitio
     public async Task RemoveAllByUserAsync(string userId, CancellationToken ct = default)
     {
         // Tombstone-first (F24e): record the batch before deleting anything.
-        var pk = partitioner.PK(userId);
         var keys = new List<(string, string)>();
-        await foreach (var entity in tableClient.QueryAsync<UserProvisionEntity>(
-            e => e.PartitionKey == pk, cancellationToken: ct))
+        foreach (var pk in new[] { partitioner.PK(userId), HoldPartition(userId) })
         {
-            keys.Add((entity.PartitionKey, entity.RowKey));
+            await foreach (var entity in tableClient.QueryAsync<UserProvisionEntity>(
+                e => e.PartitionKey == pk, cancellationToken: ct))
+            {
+                keys.Add((entity.PartitionKey, entity.RowKey));
+            }
         }
 
         if (tombstoneWriter is not null && keys.Count > 0)
@@ -66,4 +70,46 @@ public sealed class TableUserProvisionStore(TableClient tableClient, EnvPartitio
             catch (RequestFailedException ex) when (ex.Status == 404) { }
         }
     }
+
+    public async Task HoldAsync(ProvisionHold hold, CancellationToken ct = default)
+    {
+        var entity = new UserProvisionEntity
+        {
+            PartitionKey = HoldPartition(hold.UserId),
+            RowKey = HoldKey(hold.AppId, hold.TransactionId),
+            ProvisionedAt = hold.HeldAt,
+            Settled = hold.Settled,
+        };
+        await tableClient.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
+    }
+
+    public async Task<IReadOnlyList<ProvisionHold>> GetHoldsAsync(string userId, CancellationToken ct = default)
+    {
+        var pk = HoldPartition(userId);
+        var results = new List<ProvisionHold>();
+        await foreach (var entity in tableClient.QueryAsync<UserProvisionEntity>(
+            e => e.PartitionKey == pk, cancellationToken: ct))
+        {
+            var key = entity.RowKey;
+            var at = key.LastIndexOf('|');
+            results.Add(new ProvisionHold
+            {
+                UserId = userId,
+                AppId = key[..at],
+                TransactionId = key[(at + 1)..],
+                HeldAt = entity.ProvisionedAt,
+                Settled = entity.Settled == true,
+            });
+        }
+        return results;
+    }
+
+    public Task ReleaseHoldAsync(string userId, string appId, string transactionId, CancellationToken ct = default) =>
+        DeleteRowAsync(HoldPartition(userId), HoldKey(appId, transactionId), ct);
+
+    // Holds have a partition of their own per user. A server that knows no holds reads every row of the user's
+    // partition as a provision record, and would skip the app a hold names.
+    private string HoldPartition(string userId) => partitioner.PK("~hold|" + userId);
+
+    private static string HoldKey(string appId, string transactionId) => $"{appId}|{transactionId}";
 }

@@ -84,7 +84,8 @@ builder.Services.AddAuthagonal(builder.Configuration);
 | `ITenantContext` | `DefaultTenantContext` (reads from `IConfiguration`) | Tenant resolution for multi-tenant deployments |
 | `IKeyManager` | `ProtocolKeyManager` (singleton, from `Authagonal.Protocol`) | Signing key management; override for per-tenant key isolation |
 | `IProvisioningAppProvider` | `ConfigProvisioningAppProvider` (scoped) | Resolves available provisioning apps; override for dynamic or per-tenant app resolution |
-| `IAuditLogger` | `NullAuditLogger` (no-op) | Audit trail for configuration changes and security-relevant events |
+| `IAuditLogger` | `NullAuditLogger` (no-op) | Audit trail for configuration changes and security-relevant events; `LogAsync(AuditEntry)` carries the organization a row is about as `OrganizationId` |
+| `IOrganizationEventSink` | none; registered with `AddAuthagonalOrganizationEvents<TSink>()` (scoped), and nothing runs without it | Receives every change to organizations, memberships and domains, recorded durably first and delivered at least once, in order |
 | `IClientCredentialsClaimsTransformer` | `NullClientCredentialsClaimsTransformer` (singleton, from `Authagonal.Protocol`) | Validate caller-supplied context on a `client_credentials` mint and force claims onto the token, or refuse it |
 | `ITokenExchangeSubjectTransformer` | `NullTokenExchangeSubjectTransformer` (singleton, from `Authagonal.Protocol`) | Subject mapping for RFC 8693 token exchange; see [Agentic Auth](agentic-auth) |
 | `ITurnstileKeyProvider` | `OptionsTurnstileKeyProvider` (scoped, reads `TurnstileOptions`) | Which Turnstile sitekey and secret apply to this request |
@@ -233,6 +234,56 @@ public sealed class DomainRestrictionHook : IAuthHook
     // ... other methods return Task.CompletedTask
 }
 ```
+
+## IAuditLogger and AuditEntry
+
+`IAuditLogger` records the audit rows the library writes for configuration changes and security-relevant events. The library stores none itself: the rows go wherever your logger sends them.
+
+```csharp
+public interface IAuditLogger
+{
+    Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default);
+
+    // Default member: forwards to the method above unchanged
+    Task LogAsync(AuditEntry entry, CancellationToken ct = default);
+}
+
+public sealed record AuditEntry(string Actor, string Action, string EntityType,
+    string? EntityId = null, string? Detail = null, string? OrganizationId = null);
+```
+
+`AuditEntry` adds one field, `OrganizationId`, set on every row the library writes about one organization (the `organization.*` actions, the organization-scoped SCIM rows, `user.invite_resent` for an invitation into one organization, and the SSO connection and SCIM token rows of a connection or token bound to an organization; [Audit rows by organization](organizations#audit-rows-by-organization) has the full list). A logger that implements only the six-parameter method keeps compiling and sees every row exactly as before. To store and read rows by organization, override the `AuditEntry` member:
+
+```csharp
+public sealed class SqlAuditLogger(AuditDb db) : IAuditLogger
+{
+    public Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default)
+        => LogAsync(new AuditEntry(actor, action, entityType, entityId, detail), ct);
+
+    public Task LogAsync(AuditEntry entry, CancellationToken ct = default)
+        => db.InsertAsync(entry.Actor, entry.Action, entry.EntityType, entry.EntityId,
+                          entry.Detail, entry.OrganizationId, ct);   // index OrganizationId
+}
+```
+
+The rows and which of them carry `OrganizationId` are listed under [Organizations → Audit actions](organizations#audit-actions).
+
+## IOrganizationEventSink
+
+`IOrganizationEventSink` (`Authagonal.Core.Services`) is how a host hears of every change to an organization, one of its memberships or one of its domains: the ten event types `organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified` and `organization.domain.removed`. Unlike an `IAuthHook` notification, an event is recorded in the host's own store before it is delivered, so a crash or a failing handler does not lose it.
+
+```csharp
+public interface IOrganizationEventSink
+{
+    Task DeliverAsync(OrganizationEvent evt, CancellationToken ct);
+}
+```
+
+Turn it on by registering the sink with `AddAuthagonalOrganizationEvents<TSink>(Action<OrganizationEventOptions>? configure = null)`. Unlike the other extension points here it is called **after** `AddAuthagonal()` and after the storage provider's registration, because it decorates the organization stores already registered; it throws `InvalidOperationException` when they are not. Without the call nothing is recorded or dispatched and no table is created.
+
+The sink is resolved from a new scope for each dispatch pass and receives events one at a time in commit order. Return to acknowledge an event; throw to have the same event offered again after a backoff, with later events waiting behind it. Delivery is at least once, so apply each event idempotently by `Id` and, per subject, keep the state from the highest `Version`. `OrganizationEventOptions` (`PendingTimeout`, `PollInterval`, `RetryInitialDelay`, `RetryMaxDelay`, `Retention`), the event's fields and the rest of the delivery guarantees are in [Organizations → Organization events](organizations#organization-events). A provider's own storage implements `IOrganizationEventStore` (`Authagonal.Core.Stores`), registered as a singleton before the call.
 
 ## IClientCredentialsClaimsTransformer
 

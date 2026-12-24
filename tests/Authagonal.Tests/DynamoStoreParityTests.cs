@@ -4,6 +4,7 @@ using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
@@ -645,6 +646,41 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         await store.RemoveAllByUserAsync("u-none"); // no-op
     }
 
+    [Fact]
+    public async Task UserProvisionHolds_AreKeptApartFromTheRecords()
+    {
+        var env = new EnvPartitioner("hold" + Guid.NewGuid().ToString("N")[..8]);
+        var table = await T("pcUserProvisions");
+        await ProvisionHoldContract.HoldSettleRelease_AndAreNotProvisionRecords(
+            new DynamoUserProvisionStore(table, env),
+            async user =>
+            {
+                var rows = 0;
+                await foreach (var _ in table.QueryAsync(env.PK(user), consistentRead: true)) rows++;
+                return rows;
+            });
+    }
+
+    // ----- DynamoOwedCompensationStore ---------------------------------------------
+
+    [Fact]
+    public async Task OwedCompensation_RecordListRemove_AndIsNotAProvisionRecord()
+    {
+        // An env of its own, so the shared tables hold nothing of this test's from another and vice versa.
+        var env = new EnvPartitioner("owed" + Guid.NewGuid().ToString("N")[..8]);
+        await OwedCompensationStoreContract.RecordListRemove_AndIsNotAProvisionRecord(
+            new DynamoOwedCompensationStore(await T("pcOwedCompensations"), env),
+            new DynamoUserProvisionStore(await T("pcUserProvisions"), env));
+    }
+
+    [Fact]
+    public async Task OwedCompensation_ConditionalRemoveAndReplace_LeaveANewerDebt()
+    {
+        var env = new EnvPartitioner("owed" + Guid.NewGuid().ToString("N")[..8]);
+        await OwedCompensationStoreContract.ConditionalRemoveAndReplace_LeaveANewerDebt(
+            new DynamoOwedCompensationStore(await T("pcOwedCompensations"), env));
+    }
+
     // ----- DynamoOidcStateStore --------------------------------------------------
 
     [Fact]
@@ -653,8 +689,11 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         var store = new DynamoOidcStateStore(await T("pcOidcState"), TimeSpan.FromMinutes(10));
 
         await store.StoreAsync("state-1", "conn-okta", "/portal/home", "verifier-abc", "nonce-xyz");
-        var data = await store.ConsumeAsync("state-1");
+        var peeked = await store.PeekAsync("state-1");
+        var data = await store.ConsumeAsync("state-1"); // the peek left it
         Assert.NotNull(data);
+        Assert.Equal(data, peeked);
+        Assert.Null(await store.PeekAsync("state-1"));
         Assert.Equal("conn-okta", data!.ConnectionId);
         Assert.Equal("/portal/home", data.ReturnUrl);
         Assert.Equal("verifier-abc", data.CodeVerifier);
@@ -677,6 +716,7 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         await store.StoreAsync("state-old", "conn-a", "/", "v", "n");
         await Task.Delay(200);
 
+        Assert.Null(await store.PeekAsync("state-old"));
         Assert.Null(await store.ConsumeAsync("state-old")); // expired
         Assert.Null(await store.ConsumeAsync("state-old")); // and the row was deleted by the attempt
     }
@@ -760,5 +800,42 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         var mappingRows = new List<Dictionary<string, AttributeValue>>();
         await foreach (var item in log.QueryAsync("ScimGroupRoleMappings")) mappingRows.Add(item);
         Assert.Equal("D", Assert.Single(mappingRows)["op"].S);
+    }
+
+    [Fact]
+    public async Task OrganizationEventStore_matches_the_in_memory_store()
+    {
+        var memory = new Authagonal.Server.Services.OrganizationEvents.InMemoryOrganizationEventStore();
+        var dynamoStore = new DynamoOrganizationEventStore(
+            new DynamoTable(_db, $"pcOrgEvents{Guid.NewGuid():N}"[..30]), EnvPartitioner.Live);
+        var orgs = new[] { $"o1-{Guid.NewGuid():N}", $"o2-{Guid.NewGuid():N}" };
+        var ids = Enumerable.Range(0, 6).Select(i => $"ev{i}-{Guid.NewGuid():N}").ToList();
+        var t = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
+
+        async Task<(List<string> Undelivered, List<string> ByOrg0, List<string> ByOrg1)> Run(IOrganizationEventStore store)
+        {
+            for (var i = 0; i < ids.Count; i++)
+                await store.CommitAsync(new OrganizationEvent
+                {
+                    Id = ids[i], Type = OrganizationEventTypes.Updated, OrganizationId = orgs[i % 2],
+                    Version = 10 - i, OccurredAt = t.AddMinutes(-i),
+                });
+            await store.CommitAsync(new OrganizationEvent { Id = ids[0], Type = "dup", OrganizationId = orgs[0] });
+            var listed = await store.ListUndeliveredAsync(100);
+            foreach (var c in new[] { listed[1], listed[4] })
+                await store.MarkDeliveredAsync(c, t);
+            return (
+                (await store.ListUndeliveredAsync(100)).Select(c => c.Event.Id).ToList(),
+                (await store.ListByOrganizationAsync(orgs[0], null, 100)).Items.Select(e => e.Id).ToList(),
+                (await store.ListByOrganizationAsync(orgs[1], null, 100)).Items.Select(e => e.Id).ToList());
+        }
+
+        var expected = await Run(memory);
+        var actual = await Run(dynamoStore);
+
+        Assert.Equal(4, expected.Undelivered.Count);
+        Assert.Equal(expected.Undelivered, actual.Undelivered);
+        Assert.Equal(expected.ByOrg0, actual.ByOrg0);
+        Assert.Equal(expected.ByOrg1, actual.ByOrg1);
     }
 }

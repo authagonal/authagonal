@@ -6,7 +6,7 @@ namespace Authagonal.Server.Services;
 /// Default <see cref="IProvisioningAppProvider"/> for hosts that drive provisioning
 /// apps from <see cref="IConfiguration"/> and don't need runtime mutation. Apps are
 /// configured under <c>ProvisioningApps:{appId}:CallbackUrl</c> /
-/// <c>:ApiKey</c> / <c>:TryTimeoutSeconds</c>.
+/// <c>:ApiKey</c> / <c>:TryTimeoutSeconds</c> / <c>:ReceiveGroups</c>.
 ///
 /// Hosts that want runtime CRUD via <c>/api/v1/provisioning/apps</c> register
 /// <see cref="StoreProvisioningAppProvider"/> explicitly (it reads from
@@ -26,7 +26,11 @@ public sealed class ConfigProvisioningAppProvider(IConfiguration configuration) 
             if (string.IsNullOrWhiteSpace(callbackUrl)) continue;
 
             var tryTimeout = int.TryParse(child["TryTimeoutSeconds"], out var t) ? t : (int?)null;
-            apps.Add(new ProvisioningApp(child.Key, callbackUrl, child["ApiKey"], tryTimeout));
+            var receiveGroups = bool.TryParse(child["ReceiveGroups"], out var r) && r;
+            apps.Add(new ProvisioningApp(child.Key, callbackUrl, child["ApiKey"], tryTimeout)
+            {
+                ReceiveGroups = receiveGroups,
+            });
         }
 
         return Task.FromResult<IReadOnlyList<ProvisioningApp>>(apps);

@@ -240,6 +240,10 @@ public static class AuthagonalExtensions
 
         // Background services that depend on keyed TableClient or singleton stores
         services.AddHostedService<TokenCleanupService>();
+        // Pays the compensating DELETEs a failed provisioning transaction could not make (D-9). Resolves the
+        // provider's IOwedCompensationStore from a scope of its own and stops at once when there is none; with
+        // nothing owed it reads one partition every few minutes and calls nothing.
+        services.AddHostedService<OwedCompensationRetrier>();
         // Grant reconciliation scans the raw grant index tables directly (keyed TableClients), so it's
         // Azure-only; register it only when the Azure backend provided those clients. On other backends,
         // expiry cleanup is handled by TokenCleanupService via IGrantStore.RemoveExpiredAsync.
@@ -247,6 +251,8 @@ public static class AuthagonalExtensions
         if (services.Any(d => d.IsKeyedService && (d.ServiceKey as string) == "Grants"))
             services.AddHostedService<GrantReconciliationService>();
         services.AddHostedService<SigningKeyRotationService>();
+        // Before the client seeder, which checks the set a client names.
+        services.AddHostedService<BrandingSetSeedService>();
         services.AddHostedService<ClientSeedService>();
         services.AddHostedService<ProviderSeedService>();
         services.AddHostedService<ScopeSeedService>();
@@ -332,9 +338,15 @@ public static class AuthagonalExtensions
         // Multi-tenant hosts (e.g. Cloud) register their own scoped ITenantContext
         // before calling AddAuthagonal; TryAdd ensures it is not overwritten.
         // ---------------------------------------------------------------------------
+        //
+        // IssuerAliases (extra hosts this instance answers at, each as its own issuer) is read and checked
+        // here, once: an entry that is wrong stops the host from starting, naming the entry. DefaultTenantContext
+        // answers an alias host as that alias's issuer; the bearer scheme and the session cookie below follow.
+        // Absent or empty, the set is empty and nothing below consults it.
+        var issuerAliases = IssuerAliasSet.Read(configuration);
         services.TryAddSingleton<Authagonal.Core.Services.ITenantContext>(
             sp => new DefaultTenantContext(
-                sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHttpContextAccessor>()));
+                sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHttpContextAccessor>(), issuerAliases));
 
         // ---------------------------------------------------------------------------
         // Password policy
@@ -369,6 +381,15 @@ public static class AuthagonalExtensions
                 "the cost is recorded in the stored hash.")
             .ValidateOnStart();
         services.Configure<CacheOptions>(configuration.GetSection("Cache"));
+        // External SCIM issuers. Refused at startup when half-written, and an unknown key is refused too: a
+        // misspelled RequiredClaims would otherwise accept tokens the operator meant to keep out.
+        services.AddOptions<ScimOptions>()
+            .Configure(o => configuration.GetSection("Scim:ExternalIssuers")
+                .Bind(o.ExternalIssuers, binder => binder.ErrorOnUnknownConfiguration = true))
+            .Configure(o => o.DeactivateAccounts = configuration.GetValue("Scim:DeactivateAccounts", false))
+            .ValidateOnStart();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ScimOptions>, ScimOptionsValidator>());
+        services.TryAddSingleton<ScimExternalTokenValidator>();
         services.Configure<BackgroundServiceOptions>(configuration.GetSection("BackgroundServices"));
         // Cloudflare Turnstile — opt-in: verification on /login and /register is enforced
         // only when Turnstile:SecretKey is configured; otherwise the flow is unchanged.
@@ -402,12 +423,12 @@ public static class AuthagonalExtensions
         // the operator's own network is an ordinary deployment — so this one consults the allowlist. It is
         // still refused by default: an empty allowlist leaves the guard at full strength.
         services.AddHttpClient("Provisioning")
-            // No automatic redirect following, and a bounded timeout. The SSRF guard only ever inspected the
-            // URL the caller supplied, so an automatic 302 reached a host it never saw — see
-            // SafeOutboundHttp, which resolves hops manually and re-validates each one. The timeout matches
-            // every other outbound client in the codebase; these two were left at the 100-second default,
-            // which made a slow remote host a request-slot amplifier on anonymous endpoints.
-            .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(10))
+            // No automatic redirect following. The SSRF guard only ever inspected the URL the caller supplied,
+            // so an automatic 302 reached a host it never saw — see SafeOutboundHttp, which resolves hops
+            // manually and re-validates each one. The client has no timeout of its own, which would cut /try
+            // off before the app's TryTimeoutSeconds: every call on it carries its own deadline (see
+            // ProvisioningCallbacks, and the admin test route), so none is left unbounded.
+            .ConfigureHttpClient(c => c.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(OperatorConfiguredOutboundHandler);
 
         // The two clients that were named at their call sites and registered nowhere, so the factory
@@ -556,6 +577,22 @@ public static class AuthagonalExtensions
         // Organisation and membership administration (the admin API's /api/v1/organizations and any host
         // surface doing the same job). Scoped for the same reason; TryAdd so a host may substitute it.
         services.TryAddScoped<OrganizationOperations>();
+        // Reading, setting and clearing an organisation's sign-in rules, the same way.
+        services.TryAddScoped<OrganizationSignInRulesOperations>();
+        // Reading, setting and clearing an organisation's SCIM settings, the same way.
+        services.TryAddScoped<OrganizationScimOperations>();
+        // What an organisation-scoped SCIM credential writes: the members, and what of a request reaches an account.
+        services.TryAddScoped<Services.Scim.OrganizationScimWriter>();
+        // And the organisation's groups: the write, the host's apps' say in it, and the roles the groups give.
+        services.TryAddScoped<Services.Scim.OrganizationScimGroupWriter>();
+        services.TryAddScoped<Services.Scim.OrganizationGroupCallbacks>();
+        services.TryAddScoped<OrganizationGroupRoles>();
+        // Finding the rule that holds an email and judging a sign-in against it: every way in asks it, and the
+        // anonymous /api/auth/sign-in-methods lookup answers from it. Scoped for the stores; it reads the
+        // organisations through a per-process, per-tenant snapshot, a singleton the organisation operations
+        // drop on each write.
+        services.TryAddSingleton<SignInRuleSnapshots>();
+        services.TryAddScoped<SignInRuleService>();
         // Inviting someone by email and resending the invite, the same way: scoped, TryAdd so a host may
         // substitute it. The link the email carries is built by IInviteLinkBuilder, whose default is the
         // issuer's own /accept-invite page; a host serving the accept page elsewhere registers its own.
@@ -751,7 +788,15 @@ public static class AuthagonalExtensions
             // was never applied, so setting it cost the operator origin binding and bought them the
             // domain-scoped cookie they had asked for — strictly worse than leaving it unset.
             if (!string.IsNullOrEmpty(cookieDomain))
+            {
                 options.Cookie.Domain = cookieDomain;
+
+                // An alias host outside the cookie domain gets a cookie of its own, with no Domain: a browser
+                // refuses one whose Domain does not cover the host that set it, and the sign-in would never
+                // stick there. Inside the domain the cookie is as it always was.
+                if (issuerAliases.Count > 0)
+                    options.CookieManager = new CookieDomainScopedCookieManager(new ChunkingCookieManager());
+            }
 
             // __Host- binds the cookie to this exact origin: the browser refuses it unless it is
             // Secure, Path=/ and has no Domain attribute, which means a sibling subdomain — or anything
@@ -911,6 +956,32 @@ public static class AuthagonalExtensions
         })
         .AddScheme<AuthenticationSchemeOptions, ScimBearerAuthenticationHandler>("ScimBearer", null);
 
+        // With IssuerAliases configured, the bearer scheme accepts the issuer of the host the request arrived
+        // at — ITenantContext.Issuer, as userinfo, introspection and revocation already do — rather than the
+        // one Issuer read above at startup: a token minted at an alias host carries the alias's iss and is
+        // accepted there, and a token minted at one host is refused at another, as another issuer's. Every
+        // other rule of the issuer check is the library's own, run against that one expected issuer. With no
+        // aliases nothing here is registered and the scheme is exactly as above.
+        if (issuerAliases.Count > 0)
+        {
+            services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+                .Configure<IHttpContextAccessor>((options, httpContextAccessor) =>
+                {
+                    options.TokenValidationParameters.IssuerValidator = (tokenIssuer, securityToken, parameters) =>
+                    {
+                        var expected = httpContextAccessor.HttpContext?.RequestServices
+                            .GetService<Authagonal.Core.Services.ITenantContext>()?.Issuer
+                            ?? parameters.ValidIssuer;
+
+                        var forThisHost = parameters.Clone();
+                        forThisHost.IssuerValidator = null;
+                        forThisHost.ValidIssuer = expected;
+                        forThisHost.ValidIssuers = null;
+                        return Validators.ValidateIssuer(tokenIssuer, securityToken, forThisHost);
+                    };
+                });
+        }
+
         // ---------------------------------------------------------------------------
         // Authorization
         // ---------------------------------------------------------------------------
@@ -939,7 +1010,10 @@ public static class AuthagonalExtensions
             {
                 policy.AuthenticationSchemes.Add("ScimBearer");
                 policy.RequireAuthenticatedUser();
-                policy.RequireClaim("client_id");
+                // A library token names its client; an external issuer's token names only its organisation.
+                policy.RequireAssertion(context =>
+                    context.User.HasClaim(c => c.Type == "client_id")
+                    || ScimClaims.ScopedOrganizationId(context.User) is not null);
             });
         });
 
@@ -1458,6 +1532,7 @@ public static class AuthagonalExtensions
             app.MapRoleAdminEndpoints();
             app.MapScopeAdminEndpoints();
             app.MapClientAdminEndpoints();
+            app.MapBrandingSetAdminEndpoints();
             app.MapProvisioningAdminEndpoints();
             app.MapSsoAdminEndpoints();
             app.MapTokenAdminEndpoints();

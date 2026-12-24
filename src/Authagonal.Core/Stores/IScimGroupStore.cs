@@ -10,5 +10,18 @@ public interface IScimGroupStore
     Task<IReadOnlyList<ScimGroup>> GetGroupsByUserIdAsync(string userId, CancellationToken ct = default);
     Task CreateAsync(ScimGroup group, CancellationToken ct = default);
     Task UpdateAsync(ScimGroup group, CancellationToken ct = default);
+
+    /// <summary>
+    /// Writes <paramref name="group"/> only when the stored row is still the one it was read from
+    /// (<see cref="ScimGroup.ConcurrencyToken"/>), and answers whether it did. False when somebody changed or
+    /// deleted the group in between: nothing is written, and a deleted group is not brought back.
+    /// </summary>
+    /// <remarks>A store that has no conditional write overwrites, as <see cref="UpdateAsync"/> does.</remarks>
+    async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        await UpdateAsync(group, ct).ConfigureAwait(false);
+        return true;
+    }
+
     Task DeleteAsync(string groupId, CancellationToken ct = default);
 }

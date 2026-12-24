@@ -77,7 +77,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 
 | ソース (SQL Server) | ターゲット | 備考 |
 |---|---|---|
-| `AspNetUsers` + `AspNetUserClaims` | Users + メール/名前のインデックス | ID はそのまま保持されます。クレームの取り込み: `given_name`→FirstName、`family_name`→LastName、`company`→CompanyName、`org_id`→OrganizationId (xmlsoap の変種も対象)。メールのクレームは破棄され、それ以外はすべてカスタム属性になります。パスワードハッシュが null (外部 SSO 専用ユーザー) でも問題ありません。BCrypt / ASP.NET Identity V3 のハッシュはそのまま検証でき、次回ログイン時にネイティブの PBKDF2 にアップグレードされます。 |
+| `AspNetUsers` + `AspNetUserClaims` | Users + メール/名前のインデックス | ID はそのまま保持されます。クレームの取り込み: `given_name`→FirstName、`family_name`→LastName、`company`→CompanyName、`org_id`→OrganizationId (xmlsoap の変種も対象)。メールのクレームは破棄され、それ以外はすべてカスタム属性になります。クレームの種類は大文字小文字を区別せずに比較されるため、`Company`、`company`、`COMPANY` は 1 つのクレームとして扱われ、それ以外のクレームの種類も、たとえば `Industry` は、大文字小文字を問わず 1 つのカスタム属性として取り込まれます。クレームはクレームの `Id` の順に読み取られ、同じ種類が複数ある場合は最後の行が優先されます。パスワードハッシュが null (外部 SSO 専用ユーザー) でも問題ありません。ソースの `AspNetUsers` に存在する場合は、`FirstName`、`LastName`、`DateCreated`、`IsBlocked`、`IsDeleted`、`ChangePassword`、`PhoneNumberConfirmed` の各列も取り込まれます (IdentityExpress 形式のスキーマが対象です。これらの列を持たない通常の Duende のスキーマは、従来どおり移行されます)。空でない `FirstName`/`LastName` 列は `given_name`/`family_name` クレームより優先され、ブロックまたは削除されたユーザーは無効な状態で移行され (`IsActive = false`。そのためサインインできません)、`DateCreated` はユーザーの作成日になり (ない場合は移行時刻)、`ChangePassword` は、そのユーザーに最初のパスワードによるサインイン時のパスワード変更を求めるようになり、`PhoneNumberConfirmed` は電話番号と並べて保持されます (後述)。BCrypt、ASP.NET Identity V2、ASP.NET Identity V3 (Microsoft のすべての PRF: HMAC-SHA1、SHA256、SHA512) のハッシュはそのまま検証でき、次回ログイン時にネイティブの PBKDF2 にアップグレードされます。 |
 | `AspNetUserLogins` | UserLogins | `409 Conflict` = スキップ (冪等) |
 | `AspNetRoles` + `AspNetUserRoles` | Roles + ユーザーとロールの関連付け | ロール ID→名前のマップによってユーザーへの割り当てを解決します |
 | `ApiScopes` + `IdentityResources` | Scopes | 既存の (初期投入された) 名前はスキップされ、スコープのクレームはコピーされます |
@@ -87,6 +87,16 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | 同様にドメインを分割します |
 | `AspNetUserTokens` (`AuthenticatorKey`、`RecoveryCodes`) | MfaCredentials | TOTP シークレットは base32→保護された形式 (`duende-totp`)、リカバリーコードはハッシュ化されます (`duende-rc-{n}`)。すでに MFA を持つユーザーはスキップされます |
 | Duende の `PersistedGrants` (リフレッシュトークン) | Grants | **標準の Duende からは不可能です**。後述を参照してください。`MigrateRefreshTokens` *と* `SourceGrantKeysAreUnhashed` の両方が必要です。それ以外の場合は警告付きでスキップされ、ユーザーは再ログインします。 |
+
+### パスワード変更、電話番号の確認、クレーム、列の型 {#password-change-phone-confirmation-claims-and-column-types}
+
+以下の `AspNetUsers` の任意の列とクレームは、ソースにある場合に読み取られます。ない場合は、従来どおり移行されます。
+
+- **`ChangePassword` は必須のパスワード変更になります。** `ChangePassword` 列が設定されているユーザー (`bit` 型、または 0 以外が設定を意味する整数型。列がない場合や NULL は未設定として扱われます) は、`PasswordChangeRequired` のフラグが付いた状態で移行されます。このフラグはパスワードが使えなくなるわけではなく、セッションの発行を止めます。ユーザーが最初にパスワードでサインインしたとき、パスワードと、そのユーザーが持っている (または登録しなければならない) MFA の手順を通過した後で、セッションは発行されず、サインインは `403` と `password_change_required`、そして 1 回限り有効な `resetToken` を返します。これは、パスワードを忘れた場合のメールに含まれるものと同じ種類のトークンです。ログインアプリはこの応答を受けて、リセット用のページ (`/reset-password?p=<token>&reason=password_change_required`) に移動し、そのページがユーザーがそこにいる理由を説明します。そこで新しいパスワードを設定するとフラグが解除され、次回以降のサインインは通常どおりになります。ゲートの対象はパスワードによるサインインだけで、SAML、OIDC、パスキーによるサインインは対象外です。[認証 API](auth-api#login) を参照してください。
+- **`PhoneNumberConfirmed` も取り込まれます** (`ChangePassword` と同様に読み取られます)。管理 API は、これを `phone` と並べて返します。取得、一覧、検索、メールアドレスによる取得、更新の各応答の `phoneNumberConfirmed` です ([管理 API](admin-api#users) を参照)。トークンと userinfo は変わりません。`phone_number_verified` は出力されません。
+- **すべてのクレームの種類は大文字小文字を問いません。`Company` と `Industry` もその例です。** `Company`、`company`、`COMPANY` はいずれもユーザーの会社名を設定します。それ以外のクレームの種類はどれも、大文字小文字を問わず 1 つのカスタム属性になります。`Industry`、`industry`、`INDUSTRY` は 1 つとして取り込まれます (最後に読み取られたクレーム行の表記で保存されます)。
+- **読み取れないフラグ列があるとユーザーのパスは失敗します。** `ChangePassword`、`PhoneNumberConfirmed`、`IsBlocked`、`IsDeleted` のいずれかの列が `bit` 型でも整数型でもない場合、フラグが未設定であるかのようにユーザーを移行するのではなく、ユーザーのパスが失敗し、ユーザーは 1 件も書き込まれません。
+- **ソースの列の型。** `DateCreated` の型が `datetimeoffset`、`datetime`、`datetime2` のいずれであっても読み取られ (`datetime` と `datetime2` にはオフセットがないため UTC として読み取られます)、大文字小文字を区別する照合順序 (たとえば `Latin1_General_100_CS_AS`) で作成されたソースデータベースも、何も失われることなく移行されます。テストスイートでは、それぞれを 1 件ずつ移行しています。
 
 ## オプション {#options}
 
@@ -111,7 +121,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 ## 移行されない内容 {#what-is-not-migrated}
 
 - **標準の Duende からの有効なリフレッシュトークン。** Duende の `DefaultGrantStore` はリフレッシュトークンのハンドルを永続化しません。`PersistedGrants.Key` には `base64(SHA-256(handle + ":" + grantType))` が格納され、提示されたハンドルは検索時に再度ハッシュ化されます。したがってハンドルはソースデータベースから復元できず、移行した行は永久に引き換えられないものになります。これは移行しないよりも悪い結果です。レポートはそれらを作成済みとして数え、不具合は切り替え後の最初のトークンリフレッシュで初めて表面化するからです。1 回の再ログインを前提に切り替えを計画するか、移行期間中は両方を読み取るシムを動かしてください。`SourceGrantKeysAreUnhashed` は、グラントストアがハンドルをそのまま永続化するフォークのためだけに存在します。そのようなフォークでは、`PersistedGrants.Data` を Duende の `RefreshToken` の形から `RefreshTokenData` に変換する作業もフォーク側の責任になります。
-- **SCIM トークンとグループ**、**ユーザーのプロビジョニング情報**: Duende に相当するものがないため、空の状態から始まります。
+- **SCIM トークンとグループ**、**ユーザーのプロビジョニング情報**: Duende に相当するものがないため、空の状態から始まります。移行した利用者をアプリがすでに持っている場合、アプリはその利用者の `/try` に `alreadyExists: true` と答える必要があります。そうしないと、最初のプロビジョニングが失敗したときにアプリのアカウントが削除されます ([ユーザーがすでに持っていたアプリ](provisioning#apps-the-user-already-had)を参照)。
 - **署名鍵**: 自動化されていません。切り替えをまたいで既存のトークンを有効なままにするには、切り替えの直前に Duende から RSA 署名鍵をエクスポートし、`SigningKeys` テーブルにインポートしてください。
 
 ## 切り替えの手順 {#cutover-strategy}

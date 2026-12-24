@@ -69,7 +69,7 @@ GET /api/v1/profile/{userId}
 “他们忘记了密码”和“他们从来没有密码，而是通过 SSO 登录”这两种情况，
 而这两种情况需要的建议恰恰相反。
 
-返回用户详情，包括外部登录关联。
+返回用户详情，包括外部登录关联。`phone` 附带 `phoneNumberConfirmed`，表示该手机号是否已确认（由 [Duende 迁移](migration)从源的 `PhoneNumberConfirmed` 列带过来；其他所有用户均为 `false`）。它不是令牌或 userinfo 的声明：不会输出 `phone_number_verified`。
 
 ### 用户是否存在 {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` 是必需的；其他字段都是可选的，只更新提供了的字段。
+`userId` 是必需的；其他字段都是可选的，只更新提供了的字段。响应会在其他资料字段之外带上用户的 `phone` 和 `phoneNumberConfirmed`。
 
 `isActive` 用于停用或重新激活账户。`emailConfirmed`（也接受 `emailVerified`）
 会在不发送验证邮件的情况下将地址标记为已确认，适用于已通过其他方式确认
@@ -136,7 +136,7 @@ Content-Type: application/json
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-在邮箱和姓名索引上进行前缀搜索。返回 `{ "users": [ ... ] }`。
+在邮箱和姓名索引上进行前缀搜索。返回 `{ "users": [ ... ] }`。每个用户都带有 `phone` 和 `phoneNumberConfirmed`，[按邮箱获取用户](#get-user-by-email)和[列出用户](#list-users)中的用户也是如此。
 
 ### 按邮箱获取用户 {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 基于游标分页的目录列表；将返回的 `continuationToken` 传回以获取下一页，
 当它为 null 时停止。之所以使用游标而不是偏移量，是因为存储按令牌分页：使用偏移量
-会让每一页都从头重新扫描。
+会让每一页都从头重新扫描。页面中的每个用户都带有 `phone` 和 `phoneNumberConfirmed`。
 
 ### 哪些用户存在 {#which-users-exist}
 
@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-返回 `{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }`:用户拥有成员关系的每个组织,无论其状态如何。组织已不存在的成员关系会被省略。
+返回 `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`:用户拥有成员关系的每个组织,无论其状态如何。`groupRoles` 是用户的 [SCIM 组](scim#groups)授予的角色,为空时省略。组织已不存在的成员关系会被省略。
 
 ### 邀请用户 {#invite-user}
 
@@ -337,6 +337,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 创建时需要 `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl`。可选：`iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId`（含义与上文 SAML 连接上的相同）。客户端密钥在存储时受到保护，并且永远不会被返回。参见 [OIDC 联合](oidc-federation)。
 
+**租户级**的 SAML 或 OIDC 连接还接受 `registrationDomains`,即邮箱域名列表:注册时,属于其中之一(或其子域名)的地址会被以 `409 sso_required` 引导到该连接,其中的 `redirectUrl` 带着该地址作为 `loginHint`。这样 `["acme.com", "acme.co.uk"]` 之类的策略就成了配置。每一项都会去除首尾空白、转为小写并去重,并且必须是单纯的域名(`400 invalid_domain`)。它在创建时设置,更新时若给出则替换(省略则保持不变),并以 `registrationDomains` 读回。只有 SAML 连接可以更新;OIDC 连接的列表在创建时即固定。组织自己的连接不能带有它:`400 invalid_request`。与 `allowedDomains` 不同,它绝不会拒绝密码登录;见[注册域名](organizations#registration-domains)。
+
 ### SSO 域名 {#sso-domains}
 
 ```
@@ -377,6 +379,7 @@ Content-Type: application/json
 - **永远不返回密钥哈希。**`clientSecretHashes` 会从每个响应中剥离（列表、获取、创建、更新）。更新时，省略 `clientSecretHashes` 会保留已存储的密钥；提供新的哈希则会轮换密钥。
 - **管理作用域不能授予客户端。**在 `allowedScopes` 中请求 `AdminApi:Scope`（默认 `authagonal-admin`）会返回 `403 forbidden_scope`。任何客户端都不得持有管理作用域，否则 `client_credentials` 客户端就能无限期地签发管理令牌。
 - 添加调用方无权授予的作用域会返回 `403`。
+- **`brandingSet`** 指定客户端登录页面所使用的[品牌配置集](#branding-sets)。在 `PUT` 中省略它会保留已存储的值，`null` 或 `""` 会清除它。不对应任何配置集的名称会以 `400 invalid_request` 拒绝。仅当请求发送了该字段时才做此检查，因此配置集已被删除的客户端仍可编辑。将整条记录发回的 `PUT` 也会发送该字段。
 
 ## 作用域 {#scopes}
 
@@ -404,6 +407,54 @@ Content-Type: application/json
 
 创建时返回 `201`（如果作用域已存在则返回 `409`），获取/更新时返回作用域 JSON，删除时返回 `204`。
 
+## 品牌配置集 {#branding-sets}
+
+在运行时管理[品牌配置集](branding#branding-sets)。所有路由都要求 `IdentityAdmin` 策略。更改会在下一次提供的登录页面上显现。
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+配置集按如下形式返回：
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| 路由 | 成功 | 错误 |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`，该配置集 | `404` |
+| `POST /` | `201`，该配置集，带 `Location` 标头 | `400 invalid_request`、`409 branding_set_exists` |
+| `PUT /{name}` | `200`，该配置集 | `404`、`400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` 由 1 到 64 个 ASCII 字母、数字、`-`、`_` 和 `.` 组成，以字母或数字开头，区分大小写。
+- `branding` 是一个采用 [`branding.json` 结构](branding#options)的 JSON 对象。`PUT` 接收 `{ "branding": { ... } }` 并替换整个文档。
+- `branding` 最多为 32,000 个字符的 JSON。超出时返回 `400 invalid_request`，`error_description` 会指明上限。
+- `400 invalid_request` 用于名称无效、`branding` 不是对象，或已知键的值类型错误的情况，后一种情况下 `error_description` 会指明该键。其他键会被保存，但不产生任何效果。
+- 即使有客户端指定某个配置集，也可以删除它。这些客户端的页面回退到租户的品牌配置。
+- 未注册 `IBrandingSetStore` 的宿主在全部五个路由上返回 `501 not_supported`，并以 `400 invalid_request` 拒绝客户端的 `brandingSet`。
+
 ## 预配应用 {#provisioning-apps}
 
 在运行时管理下游预配目标。所有路由都要求 `IdentityAdmin` 策略。
@@ -426,12 +477,14 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
 - `name` 和 `callbackUrl` 是必需的；`callbackUrl` 必须是绝对的 `http(s)` URL。
 - `tryTimeoutSeconds` 会被限制在 5–300 的范围内。
+- `receiveGroups` 使应用收到[组回调](provisioning#group-callbacks)。默认 `false`；省略它的更新会保持不变。列出的每个应用都会显示它。
 - **永远不返回 API 密钥。**响应中公开的是 `hasApiKey`（布尔值），而不是密钥本身。更新时，省略 `apiKey` 会保持不变，空字符串会清除它，提供一个值则会替换它。
 - 创建受一个可按部署配置的配额（`IProvisioningAppQuota`）约束；超出时返回 `400 provisioning_app_limit`。列表响应中包含当前的 `limit`。
 
@@ -544,7 +597,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 列表使用 `?cursor={cursor}&limit={limit}` 分页:`limit` 限制在 1..200(默认 50),响应为 `{ "items": [...], "nextCursor": "..." }`,最后一页的 `nextCursor` 为 null。请原样传回 `nextCursor`;列表未发出过的游标返回 `400 invalid_cursor`。
 
-组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`。
+组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。`scim`,即组织的 [SCIM 设置](#scim-settings),在没有设置时省略,也只通过它自己的路由改变。
 
 ### 列出组织 {#list-organizations}
 
@@ -606,7 +659,7 @@ Content-Type: application/json
 DELETE /api/v1/organizations/{id}
 ```
 
-先删除所有成员关系,再删除组织。`204`;`404 organization_not_found`。
+先删除所有成员关系,再删除组织。删除组织还会删除它的 `organization:{orgId}` SCIM 组,并撤销它的组织范围 SCIM 令牌。`204`;`404 organization_not_found`。
 
 ### 列出成员 {#list-members}
 
@@ -614,7 +667,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`404 organization_not_found`、`400 invalid_cursor`。
+按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`roles` 是本 API 设置的角色。`groupRoles` 是成员的 [SCIM 组](scim#groups)授予的角色,为空时省略。`scim` 为 `{ "userName", "externalId", "createdAccount", "roleNames" }`,即组织的[目录](scim#members)对该成员的称呼,当 SCIM 从未触及该成员关系时省略。`404 organization_not_found`、`400 invalid_cursor`。
 
 ### 添加成员 {#add-member}
 
@@ -625,7 +678,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-通过 `userId`(优先检查)或 `email` 指定一个已有用户。`status` 为 `invited`、`active`(默认)或 `suspended`;`roles` 可选。返回 `201`,带有 `Location` 头和成员关系。
+通过 `userId`(优先检查)或 `email` 指定一个已有用户。`status` 为 `invited`、`active`(默认)或 `suspended`;`roles` 可选。返回 `201`,带有 `Location` 头和成员关系。角色可以是主机使用的任何名称，例如 `Member`、`Administrator` 或 `AccountOwner`；它会进入成员的 `roles` 声明，并通过 `/connect/authorize` 上受角色限制的作用域的检查（参见[授权时受角色限制的作用域](organizations#role-gated-scopes-at-authorize)）。
 
 | 状态 | `error` | 何时 |
 |---|---|---|
@@ -644,7 +697,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-两个字段都是可选的。返回 `200` 和成员关系。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。
+两个字段都是可选的。返回 `200` 和成员关系。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。只更改角色会触发 `organization.member.roles_changed`，更改状态会触发 `organization.member.invited`、`organization.member.joined` 或 `organization.member.suspended`（已启用事件时）。
 
 ### 移除成员 {#remove-member}
 
@@ -652,7 +705,7 @@ Content-Type: application/json
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204`;`404 membership_not_found`。
+`204`;`404 membership_not_found`。该用户也会从组织的 SCIM 组中移除;不会发送[组回调](provisioning#group-callbacks)。
 
 ### 添加域名 {#add-domain}
 
@@ -664,6 +717,17 @@ Content-Type: application/json
 ```
 
 申领该域名(未验证)。域名会先转为小写并去除空白,且必须是 `acme.com` 这样的简单名称。返回 `201`,带有 `Location` 头和 `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`;请在 `recordName` 处发布值为 `recordValue` 的 TXT 记录(参见[域名验证](organizations#domain-verification))。
+
+若要不经 DNS 证明、立即将域名记为已验证(适用于自己有证明的主机,或从其他系统带入已验证域名的主机),加上 `"verified": true`:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` 会立即设置,无论是新的申领,还是本会得到 `409 domain_exists` 的已有未验证申领;已经验证的域名会原样返回。响应的形式同样是 `201`,带 `verified: true`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领);其详情以 `proof=none` 结尾。
 
 | 状态 | `error` | 何时 |
 |---|---|---|
@@ -687,6 +751,83 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`。成员不受影响。`404 organization_not_found`、`404 domain_not_found`。
+
+### 列出组织事件 {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+组织已记录的[组织事件](organizations#organization-events)，以事件页的形式返回，**最新的在前**：与事件提交到事件存储并送达的顺序相反，从不按 `occurredAt` 或 `version` 排序。分页方式与[列出成员](#list-members)相同（`limit` 限制在 1..200，默认 50；返回 `{ "items": [...], "nextCursor": "..." }`，最后一页的 `nextCursor` 为 null），受同一管理员授权保护。每个条目为 `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`，其中 `type` 是十种事件类型之一（`organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed`），`organization`、`membership` 和 `domain` 按类型设置。已送达的事件保留 `OrganizationEventOptions.Retention`（默认 30 天）；未送达的事件保留到送达为止。已删除的组织在被清除之前仍会返回其已记录的事件，最新的在前，即其 `organization.deleted` 事件最先（已送达的事件在其 `occurredAt` 之后 `Retention` 清除）；只有既没有组织、没有游标也没有事件的 id 才返回 `organization_not_found`。`organization`、`membership` 和 `domain` 在该类型未设置时为 `null`，它们是已存储的模型，以 camelCase 表示，与主机的接收端收到的完全一致，而不是 Admin API 的响应正文：事件的 `organization` 带有 `displayName`，而 `GET /organizations/{id}` 带有 `name`；`domain` 是 `{ "domain", "verificationToken", "createdAt", "verifiedAt" }`，而 Admin API 的域名是 `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`。
+
+| 状态 | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | 没有这个组织，请求不带游标，也没有该 id 的已记录事件 |
+| 404 | `organization_events_not_enabled` | 未启用组织事件：主机没有调用 `AddAuthagonalOrganizationEvents` |
+| 400 | `invalid_cursor` | 列表未曾签发过的游标 |
+
+### 登录规则 {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+组织成员可以使用哪些方式,以及可以来自哪些 Entra 租户和托管域名;规则的作用见[登录规则](organizations#sign-in-rules)。`PUT` 的请求体,以及 `GET` 和 `PUT` 的响应:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` 列出 `password`、`passkey` 和连接 id(租户级或组织自己的);`tenantPins` 把 `methods` 中的某个连接 id 对应到它的 Entra 租户 id;`hostedDomainPins` 列出 `methods` 中的连接 id。两种固定值都是可选的,默认为空。`PUT` 会去除每个值的首尾空白、去掉重复项,并以 `200` 和保存后的规则作答。组织还没有规则时,`GET` 以 `404 sign_in_rules_not_found` 作答(组织自身的 `GET` 则把 `signInRules` 显示为 `null`),`DELETE` 以 `204` 作答并且是幂等的。每次写入都会审计为 `organization.sign_in_rules_set` 或 `organization.sign_in_rules_cleared`,并在处理它的实例上立即生效。
+
+| 状态 | `error` | 何时 |
+|---|---|---|
+| 404 | `organization_not_found` | 没有这个组织 |
+| 400 | `invalid_sign_in_rules` | `PUT` 没有请求体 |
+| 400 | `methods_required` | `methods` 为空 |
+| 400 | `unknown_method` | 某个方式既不是 `password`,也不是 `passkey`,也不是该组织可以使用的连接 |
+| 400 | `invalid_pin` | 某个固定值指向不在 `methods` 中的连接,或不是 OIDC 的连接 |
+| 400 | `sign_in_rules_too_large` | 规则的 JSON 超过 30,000 个字符 |
+| 400 | `invalid_tenant_id` | 某个租户 id 为空,或 `tenantPins` 中的某个连接没有列出任何一个 |
+
+### SCIM 设置 {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+组织的 [SCIM 目录](scim#organization-scoped-scim)所需的内容：它在[外部颁发者](scim#external-issuers)处的租户及其角色名称。`PUT` 的正文，以及 `GET` 和 `PUT` 的响应：
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+每个成员都是可选的，未设置的成员不会出现在响应中。`issuer` 是某个已配置颁发者的 `Name`。`DELETE` 以 `204` 作答并且是幂等的。更改在每个实例上从下一个 SCIM 请求起生效，`PUT` 和 `DELETE` 会重新计算成员的组角色。写入分别审计为 `organization.scim_settings_set` 和 `organization.scim_settings_cleared`。
+
+| 状态 | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | 没有这样的组织 |
+| 404 | `scim_settings_not_found` | `GET`，且该组织没有设置 |
+| 400 | `invalid_scim_settings` | `PUT` 没有正文，或 `roleMap` 或 `groupRoles` 中有空名称 |
+| 400 | `unknown_issuer` | `issuer` 不是已配置的颁发者 |
+| 400 | `invalid_tenant_id` | 某个 `tenantId` 为空 |
+| 400 | `invalid_role` | 某个角色为空 |
+| 400 | `role_reserved` | 某个角色以 `tenant:` 或 `platform:` 开头 |
+| 400 | `scim_settings_too_large` | 设置的 JSON 超过 30,000 个字符 |
+| 409 | `scim_tenant_taken` | 另一个组织持有该颁发者的这个租户（比较时忽略大小写） |
 
 ### 回填组织 {#backfill-organizations}
 
@@ -718,13 +859,15 @@ Content-Type: application/json
 
 `organizationId` 是可选的,会给令牌创建的每个用户打上标签(参见[组织](organizations#membership-from-a-scim-token))。它必须指向一个已存在的组织:否则结果为 `400 unknown_organization`,格式错误的值返回 `400 invalid_request`。
 
+`"organizationScoped": true` 把令牌限定在该组织内：参见[组织范围的 SCIM](scim#organization-scoped-scim)。没有 `organizationId` 时返回 `400 invalid_request`。
+
 ### 列出令牌 {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-返回令牌元数据（ID、创建日期），不包含原始令牌值。
+返回令牌元数据（ID、创建日期），不包含原始令牌值。每个令牌都会显示 `organizationScoped`，值为 `true` 或 `false`。
 
 ### 撤销令牌 {#revoke-token}
 

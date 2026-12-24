@@ -14,11 +14,17 @@ public sealed class UserProvisionEntity : ITableEntity
 
     public DateTimeOffset ProvisionedAt { get; set; }
 
+    /// <summary>On a row that is a transaction's hold rather than a record: whether it succeeded.</summary>
+    public bool? Settled { get; set; }
+
+    public string? TransactionId { get; set; }
+
     public static UserProvisionEntity FromModel(UserProvision model) => new()
     {
         PartitionKey = model.UserId,
         RowKey = model.AppId,
-        ProvisionedAt = model.ProvisionedAt
+        ProvisionedAt = model.ProvisionedAt,
+        TransactionId = model.TransactionId
     };
 
     /// <remarks>
@@ -32,6 +38,7 @@ public sealed class UserProvisionEntity : ITableEntity
     {
         UserId = partitioner.Strip(PartitionKey),
         AppId = RowKey,
-        ProvisionedAt = ProvisionedAt
+        ProvisionedAt = ProvisionedAt,
+        TransactionId = TransactionId
     };
 }

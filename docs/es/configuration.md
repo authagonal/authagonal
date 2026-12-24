@@ -17,6 +17,7 @@ El almacenamiento se puede configurar de dos maneras: indique **o bien** `Storag
 | `Storage:ConnectionString` | `Storage__ConnectionString` | Cadena de conexión de Azure Table Storage con una clave de cuenta. Adecuada para desarrollo / Azurite. |
 | `Storage:TableServiceUri` | `Storage__TableServiceUri` | Endpoint de Table Storage con identidad administrada, p. ej. `https://{account}.table.core.windows.net/`. Alternativa a `Storage:ConnectionString` y **preferible en producción**: se autentica mediante `DefaultAzureCredential`, de modo que ninguna clave de acceso acaba nunca en un secreto. El host debe conceder a la identidad de carga de trabajo el rol **Storage Table Data Contributor**. |
 | `Issuer` | `Issuer` | La URL base pública de este servidor (p. ej., `https://auth.example.com`) |
+| `IssuerAliases` | `IssuerAliases` | Lista de URL de emisor absolutas (`IssuerAliases:0`, `IssuerAliases:1`, ...; `IssuerAliases__0` en el entorno), p. ej. `https://sso.example.org`. Opcional; desactivado si no se define. Una solicitud cuyo host coincide con el de un alias (host exacto, sin distinguir mayúsculas, puerto ignorado, sin comodines) se responde como el emisor propio de ese alias: `issuer` de discovery, todos los endpoints y `jwks_uri`, el `iss` de todo token emitido allí y el esquema bearer de la API de ese host; el host de `Issuer` no cambia y las claves de firma son las mismas. El inicio se rechaza, nombrando la entrada, si una entrada no es una URL http(s) absoluta, tiene query o fragmento, tiene el host de `Issuer` o repite el host de otra entrada, o si `IssuerAliases` es un valor único en lugar de una lista. Un navegador inicia sesión una vez por host: con `Authentication:CookieDomain` definido, una cookie establecida en un host alias fuera de ese dominio no lleva el atributo `Domain`. Un alias necesita un `LoginAppUrl` relativo. El inicio de sesión externo en un alias vuelve a `{alias}/oidc/callback`, que debe registrarse antes en el proveedor. Además, el proveedor de identidad de cada conexión SAML debe aceptar `{alias}/saml/{connectionId}/acs` como dirección de respuesta. El proxy delante del host alias debe conservar el encabezado `Host` original: los alias se comparan con el host sin procesar de la solicitud y `X-Forwarded-Host` no se lee, y toda caché delante de discovery debe distinguir por host. |
 
 ## Almacenamiento {#storage}
 
@@ -68,7 +69,7 @@ El almacenamiento se puede configurar de dos maneras: indique **o bien** `Storag
 | `Auth:AllowedInternalTargets` | *(vacío)* | Destinos internos de los que Authagonal puede obtener datos en las vías en las que **usted** proporcionó la URL: metadatos SAML del IdP de origen, descubrimiento OIDC del IdP de origen, callbacks de aprovisionamiento. Vacío significa que se rechaza toda dirección interna. Consulte [Solicitudes salientes](#outbound-fetches-ssrf-guard). |
 | `Auth:AllowOutboundProxy` | `false` | Envía esas mismas solicitudes configuradas por el operador a través del proxy HTTP del entorno, aceptando que la comprobación de direcciones no puede ver a través de él. Nunca se aplica a un `jwks_uri` registrado por un cliente ni a un URI de cierre de sesión por back-channel. Consulte [Solicitudes salientes](#outbound-fetches-ssrf-guard). |
 | `Auth:AtRestBackfillEnabled` | `false` | Ejecuta una vez al iniciarse, en el líder del clúster, el relleno retroactivo del cifrado en reposo. Reescribe cada fila de usuario existente y sus filas de índice derivadas del perfil al esquema actual de cifrado en reposo, que es la vía de migración para habilitar `IFieldCipher` / `IIndexTokenizer` en un despliegue que ya tiene datos (consulte [Extensibilidad](extensibility#pii-field-encryption-ifieldcipher)). Registrar solo un cifrador cifra únicamente las filas escritas después. Supone un volumen real de escrituras, es idempotente y se ejecuta una vez por proceso, así que desactívelo cuando el registro indique una ejecución completa. |
-| `Auth:MaxScimGroupsPerClient` | `5000` | Número máximo de grupos SCIM que puede poseer un cliente de aprovisionamiento; por encima de él, la creación se rechaza. El almacenamiento de grupos no está indexado, por lo que una tabla sin límite haría que cada emisión de tokens pagara por ella. |
+| `Auth:MaxScimGroupsPerClient` | `5000` | Número máximo de grupos SCIM que puede poseer un cliente de aprovisionamiento, o una organización con [SCIM con alcance de organización](scim#organization-scoped-scim); por encima de él, la creación se rechaza. El almacenamiento de grupos no está indexado, por lo que una tabla sin límite haría que cada emisión de tokens pagara por ella. |
 | `Auth:MaxScimGroupMembers` | `10000` | Número máximo de miembros que puede tener un grupo SCIM; por encima de él, se rechazan la creación, la sustitución y la modificación parcial. |
 
 ## Data Protection {#data-protection}
@@ -97,12 +98,13 @@ El inicio lo impone a partir de las opciones *resueltas* del conjunto de claves,
 | Ajuste | Predeterminado | Descripción |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | Cuánto tiempo se almacenan en caché los orígenes CORS permitidos |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | Duración de la caché del documento de descubrimiento OIDC |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | Duración de la caché del documento de descubrimiento OIDC, y la de las claves de firma de los [emisores externos de SCIM](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Duración de la caché de los metadatos del IdP SAML |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Duración del parámetro de estado de la autorización OIDC |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Duración del ID de AuthnRequest de SAML (prevención de la reutilización) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Tiempo de espera de la comprobación de estado de Table Storage |
 | `Cache:HealthCheckCacheSeconds` | `5` | Cuánto tiempo se reutiliza la respuesta de `/health` antes de volver a consultar el almacenamiento (coincide con el `Cache-Control: max-age` que anuncia el endpoint). `0` sondea en cada solicitud, lo que vuelve a abrir la amplificación anónima que la caché cierra. |
+| `Cache:SignInRulesCacheSeconds` | `30` | Cuánto tiempo reutiliza este proceso su instantánea de las reglas de inicio de sesión y los dominios verificados de las organizaciones antes de volver a listar las organizaciones. Una escritura de este proceso en una organización descarta la instantánea al instante; el cambio de otra instancia aparece dentro de este número de segundos. `0` lista las organizaciones en cada inicio de sesión. Véase [Reglas de inicio de sesión](organizations#sign-in-rules). |
 
 ## Servicios en segundo plano {#background-services}
 
@@ -158,6 +160,53 @@ La carga desde la configuración es **aditiva e idempotente**. Nunca elimina un 
 no es la fuente de verdad sobre quién tiene qué, así que un rol concedido mediante la API de administración sobrevive al
 siguiente reinicio.
 
+## Conjuntos de marca {#branding-sets}
+
+Defina [conjuntos de marca](branding#branding-sets) en el array `BrandingSets`. Un cliente nombra uno con `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Campo | Descripción |
+|---|---|
+| `Name` | De 1 a 64 letras ASCII, dígitos, `-`, `_` y `.`, empezando por una letra o un dígito. Distingue mayúsculas de minúsculas |
+| `Branding` | La personalización de marca del conjunto, con la [forma de `branding.json`](branding#options). Un valor entre comillas, como `"true"`, se lee como el tipo que admite su clave. Como máximo 32 000 caracteres de JSON tal como se guarda; un documento más largo se rechaza |
+
+En variables de entorno:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__ClientId=reader-web
+Clients__0__BrandingSet=reader
+```
+
+Los conjuntos se guardan al arrancar, antes que los clientes.
+
+- A un conjunto que la sección nombra se le sustituye el documento, así que una edición hecha a ese conjunto mediante la API de administración dura hasta el siguiente arranque.
+- Un conjunto que la sección no nombra se deja como está. Quitar una entrada no elimina el conjunto guardado.
+- En .NET 9, cuya configuración no distingue `null` de una cadena vacía, una cadena vacía dada como valor propio de un campo de `Branding` se lee como `null`, igual que una lista vacía, así que un campo con cualquiera de ellas hereda. Dentro de un objeto localizado o de un elemento de idioma, una cadena vacía se conserva tal como se escribe. Para sustituir allí un campo por nada, use la API de administración. En .NET 10, `""` y `[]` se guardan tal como se escriben.
+- Una entrada con un nombre no válido, sin `Branding` o con un valor del tipo equivocado se registra como error y se omite. El servidor arranca.
+- Un cliente que nombra un conjunto que no existe se guarda con una advertencia. El conjunto puede crearse más tarde.
+- Un host que no registra ningún `IBrandingSetStore` ignora la sección, con una advertencia.
+
 ## Clientes {#clients}
 
 Los clientes se definen en la matriz `Clients` y se cargan al iniciar. Cada cliente puede tener:
@@ -205,6 +254,7 @@ Notas sobre los campos (de `ClientSeedService.ClientSeedConfig`):
 - **`BackChannelLogoutUri`**: adonde se envían por POST los tokens de cierre de sesión por back-channel; consulte [Cierre de sesión por back-channel](#back-channel-logout).
 - **`RestrictedToOrganizationIds`**: ids de las organizaciones con las que se puede usar el cliente. Vacío significa sin restricción; una sola entrada además selecciona esa organización para una solicitud que no nombre ninguna (consulte [Organizaciones](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`**: alimentan la lista de `/api/auth/apps` y el botón de continuar a la aplicación de la pantalla de inicio de sesión.
+- **`BrandingSet`**: el nombre del [conjunto de marca](#branding-sets) que visten las páginas de inicio de sesión de este cliente. Omitir la clave conserva el valor guardado; `null` o `""` lo borra.
 - **No se pueden cargar desde la configuración.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, el JWKS del cliente y los campos de cierre de sesión por front-channel no tienen clave en el formato de configuración, así que la configuración no puede establecerlos. Las claves desconocidas se ignoran sin advertencia.
 - Una entrada cuyos ámbitos o audiencias incumplan las reglas de ámbitos reservados o de audiencias se rechaza con un registro de error y se omite.
 
@@ -301,7 +351,20 @@ Defina las aplicaciones descendentes en las que se debe aprovisionar a los usuar
 }
 ```
 
+`ReceiveGroups` (`false` por defecto) además envía a una aplicación [callbacks de grupos](provisioning#group-callbacks).
+
 Consulte [Aprovisionamiento](provisioning) para la especificación completa del protocolo TCC.
+
+## SCIM {#scim}
+
+Ajustes de los endpoints de [SCIM](scim). De forma predeterminada, todos están desactivados o vacíos.
+
+| Ajuste | Predeterminado | Descripción |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(vacío)* | Proveedores de identidad cuyos propios tokens de acceso se aceptan, como una lista de entradas con `Name`, `MetadataAddress`, `Issuer`, `Audiences`, `TenantClaim`, `RequiredClaims` y `AllowDelegatedTokens`. Consulte [Emisores externos](scim#external-issuers). |
+| `Scim:DeactivateAccounts` | `false` | SCIM con alcance de organización también cierra y abre las cuentas que gestiona una organización. Consulte [Cuentas y `active`](scim#accounts-and-active). |
+| `Scim:RoleMap` | *(vacío)* | Los nombres de rol del directorio, cada uno con los roles de organización que da. El `roleMap` propio de una organización lo sustituye. Consulte [Roles](scim#roles). |
+| `Scim:DefaultRole` | `Member` | El rol de un miembro para el que el directorio no indica ningún otro. |
 
 ## Política de MFA {#mfa-policy}
 
@@ -660,7 +723,7 @@ Los límites de frecuencia integrados protegen los endpoints propensos al abuso:
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 hora (`Auth:PasswordResetWindowMinutes`) | Correo electrónico de destino |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 hora (`Auth:PasswordResetWindowMinutes`) | IP del cliente |
 | `POST /connect/register` (cuando está habilitado) | 10 | 1 hora | IP del cliente |
-| Endpoints SCIM | 200 | 1 minuto | Cliente SCIM |
+| Endpoints SCIM | 200 | 1 minuto | Cliente SCIM, u organización en el caso de una credencial con alcance de organización |
 
 Por defecto, los límites se imponen **en proceso, por nodo** (detrás del punto de extensión `IRateLimiter`), de modo que con N instancias el límite efectivo es N veces el valor configurado. Trátelos como una red de seguridad e imponga el límite global de referencia en el perímetro (WAF / ingress / CDN). Consulte [Escalado](scaling#rate-limiting).
 

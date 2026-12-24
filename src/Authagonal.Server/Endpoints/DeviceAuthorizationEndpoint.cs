@@ -5,6 +5,8 @@ using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace Authagonal.Server.Endpoints;
 
@@ -25,13 +27,18 @@ public static class DeviceAuthorizationEndpoint
         app.MapGet("/device", (HttpContext httpContext, IConfiguration configuration) =>
         {
             var loginApp = (configuration["LoginAppUrl"] ?? "/login").TrimEnd('/');
-            var userCode = httpContext.Request.Query["user_code"].FirstOrDefault();
 
-            var target = $"{loginApp}/device";
-            if (!string.IsNullOrWhiteSpace(userCode))
-                target += $"?user_code={Uri.EscapeDataString(userCode)}";
+            // client_id is what the page finds the client's branding set by. It comes from the complete URI
+            // alone: a typed code is never looked up here, which would let anyone test codes.
+            var carried = new[] { "user_code", "client_id" }
+                .Select(name => (Name: name, Value: httpContext.Request.Query[name].FirstOrDefault()))
+                .Where(p => !string.IsNullOrWhiteSpace(p.Value))
+                .Select(p => $"{p.Name}={Uri.EscapeDataString(p.Value!)}")
+                .ToList();
 
-            return Results.Redirect(target);
+            return Results.Redirect(carried.Count == 0
+                ? $"{loginApp}/device"
+                : $"{loginApp}/device?{string.Join('&', carried)}");
         })
         .AllowAnonymous()
         .WithTags("OAuth");
@@ -156,6 +163,11 @@ public static class DeviceAuthorizationEndpoint
             }, ct);
 
             var verificationUri = $"{tenantContext.Issuer}/device";
+            var completeUri = $"{verificationUri}?user_code={userCode}";
+            // Only for a client with a set, whose page is the one thing that reads it: every other client's
+            // URI stays as short as it was, which is what a device draws as a QR code.
+            if (!string.IsNullOrWhiteSpace(client.BrandingSet))
+                completeUri += $"&client_id={Uri.EscapeDataString(clientId)}";
 
             // no-store: this body IS the credential pair. device_code redeems for tokens and user_code is
             // what the user types to approve, so an intermediary caching it hands the next caller a live
@@ -166,7 +178,7 @@ public static class DeviceAuthorizationEndpoint
                 DeviceCode = deviceCode,
                 UserCode = userCode,
                 VerificationUri = verificationUri,
-                VerificationUriComplete = $"{verificationUri}?user_code={userCode}",
+                VerificationUriComplete = completeUri,
                 ExpiresIn = expiresIn,
             }, AuthagonalJsonContext.Default.DeviceAuthorizationResponse));
         })
@@ -190,6 +202,7 @@ public static class DeviceAuthorizationEndpoint
             IClientStore clientStore,
             IUserStore userStore,
             IScopeRoleGate scopeRoleGate,
+            OrganizationSelector organizationSelector,
             IRateLimiter rateLimiter,
             CancellationToken ct) =>
         {
@@ -227,7 +240,7 @@ public static class DeviceAuthorizationEndpoint
             var subjectId = httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
                 ?? httpContext.User.FindFirst("sub")?.Value;
             var approver = subjectId is null ? null : await userStore.GetAsync(subjectId, ct);
-            var entitled = await scopeRoleGate.FilterAsync(data.Scopes, approver?.Roles, ct);
+            var entitled = await FilterForDeviceAsync(scopeRoleGate, organizationSelector, data.Scopes, approver, client, ct);
 
             return TypedResults.Json(new DeviceInfoResponse
             {
@@ -376,8 +389,11 @@ public static class DeviceAuthorizationEndpoint
             IClientStore clientStore,
             IUserStore userStore,
             IScopeRoleGate scopeRoleGate,
+            OrganizationSelector organizationSelector,
             IRateLimiter rateLimiter,
             IEnumerable<IAuthHook> authHooks,
+            SignInRuleService signInRules,
+            ILogger<Program> logger,
             CancellationToken ct) =>
         {
             if (httpContext.User.Identity?.IsAuthenticated != true)
@@ -456,6 +472,23 @@ public static class DeviceAuthorizationEndpoint
             // would be a way around the gate.
             var approver = await userStore.GetAsync(subjectId, ct);
 
+            // The organisation sign-in rule, again (D-6), as /connect/authorize runs it on a cookie: an approving
+            // session whose way in the approver's organisation no longer allows is not signed in. Its cookie is
+            // signed out and the answer is the one an unauthenticated caller gets, before anything is written to
+            // the device record. Read only when some organisation has a rule.
+            if (approver is not null && await signInRules.AnyRuleAsync(ct))
+            {
+                var approvalRule = await signInRules.EvaluateSessionAsync(approver.Email, httpContext.User, ct);
+                if (!approvalRule.IsAllowed)
+                {
+                    logger.LogInformation(
+                        "Refusing device approval for {SubjectId}: the session's sign-in method is no longer allowed by the sign-in rule of organisation {OrganizationId} ({Error})",
+                        approver.Id, approvalRule.Rule?.OrganizationId, approvalRule.Error);
+                    await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    return JsonResults.Error("not_authenticated", 401);
+                }
+            }
+
             // MfaPolicy.Required, which this path did not consult at all.
             //
             // AuthorizeEndpoint enforces it with a comment naming its own scope — "enforced HERE, which is the
@@ -484,7 +517,7 @@ public static class DeviceAuthorizationEndpoint
                         }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 403);
             }
 
-            var entitledScopes = await scopeRoleGate.FilterAsync(data.Scopes, approver?.Roles, ct);
+            var entitledScopes = await FilterForDeviceAsync(scopeRoleGate, organizationSelector, data.Scopes, approver, deviceClient, ct);
             if (entitledScopes.Count == 0)
                 return TypedResults.Json(
                     new ErrorInfoResponse { Error = "access_denied", Message = "You are not entitled to any of the requested scopes" },
@@ -513,6 +546,11 @@ public static class DeviceAuthorizationEndpoint
             // authorize flow, so a device grant is bound exactly as an interactive one is.
             data.SessionId = httpContext.User.FindFirst("sid")?.Value;
             data.UpstreamConnectionId = httpContext.User.FindFirst("upstream_connection_id")?.Value;
+            data.SignInMethod = httpContext.User.FindFirst(Services.CookieSignInHelper.SignInMethodClaim)?.Value;
+            // The tid and hd of the federated sign-in, which a pin on the rule is judged against at refresh: the
+            // device subject has no FederationClaims to hold them. Never emitted.
+            data.SignInTenantId = httpContext.User.FindFirst(Services.SignInRuleService.FederatedTenantIdClaimType)?.Value;
+            data.SignInHostedDomain = httpContext.User.FindFirst(Services.SignInRuleService.FederatedHostedDomainClaimType)?.Value;
 
             if (DateTimeOffset.TryParse(
                     httpContext.User.FindFirst("session_max_exp")?.Value,
@@ -657,6 +695,27 @@ public static class DeviceAuthorizationEndpoint
         return new string(buffer, 0, length);
     }
 
+    /// <summary>
+    /// The role gate for a device approval: the approver's own roles plus, for a client restricted to
+    /// exactly one organisation, the grantable roles of the approver's active membership of it, the roles
+    /// the device-code exchange's token will carry. Found by the same read-only lookup
+    /// <c>/connect/authorize</c> uses, made only when the account's own roles already cost a scope.
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> FilterForDeviceAsync(
+        IScopeRoleGate scopeRoleGate, OrganizationSelector organizationSelector,
+        IEnumerable<string> scopes, AuthUser? approver, OAuthClient? client, CancellationToken ct)
+    {
+        var requested = scopes as IReadOnlyList<string> ?? [.. scopes];
+        var entitled = await scopeRoleGate.FilterAsync(requested, approver?.Roles, ct);
+        if (entitled.Count < requested.Count && approver is not null)
+        {
+            var organizationRoles = await organizationSelector.PeekGrantableRolesAsync(approver, client, null, null, ct);
+            if (organizationRoles.Count > 0)
+                entitled = await scopeRoleGate.FilterAsync(requested, approver.Roles.Concat(organizationRoles), ct);
+        }
+        return entitled;
+    }
+
     private static IResult DeviceError(string error, string description) =>
         // invalid_client is a 401, and RFC 6749 §5.2 requires a 401 from a client-authentication
         // failure to name the scheme in WWW-Authenticate — otherwise a device that guessed wrong
@@ -745,4 +804,25 @@ internal sealed class DeviceCodeData
 
     /// <inheritdoc cref="SessionId"/>
     public string? UpstreamConnectionId { get; set; }
+
+    /// <summary>
+    /// How the approving session signed in (its <c>sign_in_method</c> claim), carried onto the device grant's
+    /// subject so its refreshes are checked against the organisation's sign-in rule as an interactive grant's
+    /// are. Null on a grant written before this existed, or approved by a session from before the claim; such
+    /// a grant counts as <see cref="UpstreamConnectionId"/>'s connection, else as password.
+    /// </summary>
+    public string? SignInMethod { get; set; }
+
+    /// <summary>
+    /// The <c>tid</c> the approving session's federated sign-in carried (its <c>federated:tid</c> claim), carried
+    /// onto the device grant's subject as <see cref="Authagonal.Protocol.OidcSubject.SignInTenantId"/> so a rule
+    /// that pins a tenant is judged at refresh. Null when there was none, and on a grant written before this existed.
+    /// </summary>
+    public string? SignInTenantId { get; set; }
+
+    /// <summary>
+    /// The <c>hd</c> the approving session's federated sign-in carried (its <c>federated:hd</c> claim); as
+    /// <see cref="SignInTenantId"/>, for a rule that pins a hosted domain.
+    /// </summary>
+    public string? SignInHostedDomain { get; set; }
 }

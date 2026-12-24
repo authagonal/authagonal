@@ -90,7 +90,9 @@ env:
 
 バックアップツールは既定で Authagonal のすべてのテーブルを含めます (`BackupDefaults.Tables`)。
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `BrandingSets`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` には、失敗した[プロビジョニング](provisioning#compensating-deletes-and-owed-deletes)のトランザクションが下流のアプリに対してまだ履行していない補償の削除が保存されます。
 
 `AgentProfiles`、`UserRoles`、`UpstreamRefreshTokens` は意図的にこの集合に含まれています。これらがないと、リストアしたデプロイメントはバックアップ元より気付かないうちに弱くなります (エージェントクライアントは上限と同意の制限を失い、ロールは定義されていても誰も保持しておらず、上流のリフレッシュトークンは消えます)。
 
@@ -141,6 +143,8 @@ dotnet run --project tools/Authagonal.Restore -- \
 | `clean` | リストアの前に、各テーブルの既存データをすべて削除します。 |
 
 gzip で圧縮されたバックアップファイル (`.jsonl.gz`) は自動的に検出・展開されます。追加のフラグは不要です。
+
+リストアすると、[組織イベント](organizations#organization-events)のバージョンもほかのデータと一緒に戻ります。そのため、これらのイベントのコンシューマーはすべて、適用済みバージョンの記録を破棄し、[現在の状態を読み直して](organizations#applying-events-in-a-consumer)から次を適用する必要があります。
 
 ### トゥームストーンの再生 {#tombstone-replay}
 
@@ -194,7 +198,7 @@ Azure Table Storage がインデックスを作成するのは `PartitionKey` �
 
 | プリセット | 内容 |
 |---|---|
-| `BackupDefaults.ChangeLoggedTables` | 書き込みが変更ログに完全に記録されるテーブル: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
+| `BackupDefaults.ChangeLoggedTables` | 書き込みが変更ログに完全に記録されるテーブル: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `OwedCompensations`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
 | `BackupDefaults.ChangeLoggedTablesWithUsers` | 同じ集合に `Users` を加えたもの。Users のログイン状態の書き込みは意図的に記録されない (ホットパスで価値が低い) ため、このプリセットは**後述のフルスキャンによる補完も実行する場合にのみ安全**です |
 
 マニフェストの `ChangeLogTables` プロパティには、その実行で変更ログ経由で読み取ったテーブルが列挙されます。null または空は、その実行がフルスキャンでカバーされたこと (フルバックアップ、通常のスキャンによる増分、または補完のスキャン) を意味します。

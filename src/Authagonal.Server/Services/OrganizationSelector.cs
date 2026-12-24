@@ -2,6 +2,7 @@ using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol;
+using Authagonal.Server.Services.OrganizationEvents;
 using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Server.Services;
@@ -51,7 +52,8 @@ namespace Authagonal.Server.Services;
 public sealed class OrganizationSelector(
     IOrganizationStore organizations,
     IOrganizationMembershipStore memberships,
-    ILogger<OrganizationSelector> logger)
+    ILogger<OrganizationSelector> logger,
+    OrganizationGroupRoles? groupRoles = null)
 {
     /// <summary>
     /// Resolve and authorise the organisation for this request.
@@ -257,7 +259,8 @@ public sealed class OrganizationSelector(
         if (explicitlySelected && !activeMember && QualifiesForAutoMembership(organization, user, membership))
         {
             membership = await AutoJoinAsync(organization, user, membership, ct);
-            activeMember = true;
+            activeMember = membership is not null &&
+                string.Equals(membership.Status, MembershipStatus.Active, StringComparison.Ordinal);
         }
 
         if (explicitlySelected && organization.RequireMembershipForTokens && !activeMember)
@@ -278,6 +281,75 @@ public sealed class OrganizationSelector(
             // held in one organisation cannot reach a token issued for another.
             MembershipRoles = activeMember ? GrantableRoles(membership!, organization, user) : null,
         };
+    }
+
+    /// <summary>
+    /// The roles the token minted for this authorize request will gain from an explicitly selected
+    /// organisation, found by a READ-ONLY lookup, for the role gate at <c>/connect/authorize</c>.
+    /// </summary>
+    /// <remarks>
+    /// Resolves the organisation by precedence rules 2 to 4 (the organisation an organisation-scoped SSO
+    /// connection authenticated this session for, the <c>organization</c> parameter, a single-entry
+    /// <see cref="OAuthClient.RestrictedToOrganizationIds"/>) with the same lookups <see cref="SelectAsync"/>
+    /// makes, and returns that organisation's <see cref="GrantableRoles"/> for the user's ACTIVE membership.
+    /// It never writes (no auto-join, no upsert), never refuses and never throws. A membership that is
+    /// missing or invited, for a user who <see cref="QualifiesForAutoMembership"/> (which
+    /// <see cref="SelectAsync"/> will then auto-join), counts the roles the joined row will carry,
+    /// computed in memory from <see cref="Joined"/> (none for a missing row, the offered roles for an
+    /// invited one). An organisation that does not
+    /// resolve, is disabled, is not permitted for the client, names a different organisation than the
+    /// connection's, or a membership that is missing, invited or suspended and not auto-joinable, adds no role, and the request
+    /// goes on to <see cref="SelectAsync"/> (at subject resolution) exactly as before, which is where any
+    /// refusal and any auto-join happen. An organisation inherited from the account contributes none.
+    /// </remarks>
+    public async Task<IReadOnlyList<string>> PeekGrantableRolesAsync(
+        AuthUser user,
+        OAuthClient? client,
+        string? requestedOrganization,
+        string? connectionOrganizationId = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var restricted = client?.RestrictedToOrganizationIds ?? [];
+            Organization? organization;
+
+            if (!string.IsNullOrWhiteSpace(connectionOrganizationId))
+            {
+                organization = await organizations.GetAsync(connectionOrganizationId, ct);
+                if (organization is not null && !string.IsNullOrWhiteSpace(requestedOrganization))
+                {
+                    var requested = await ResolveBySlugThenIdAsync(requestedOrganization, ct);
+                    if (requested is null || !string.Equals(requested.Id, organization.Id, StringComparison.Ordinal))
+                        return [];
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(requestedOrganization))
+                organization = await ResolveBySlugThenIdAsync(requestedOrganization, ct);
+            else if (restricted.Count == 1)
+                organization = await organizations.GetAsync(restricted[0], ct);
+            else
+                return [];
+
+            if (organization is null || !organization.Enabled) return [];
+            if (restricted.Count > 0 && !restricted.Contains(organization.Id, StringComparer.Ordinal)) return [];
+
+            var membership = await memberships.GetAsync(organization.Id, user.Id, ct);
+            if (membership is null || !string.Equals(membership.Status, MembershipStatus.Active, StringComparison.Ordinal))
+            {
+                // A user SelectAsync will auto-join carries the joined row's roles on the token, so the
+                // gate counts them too; the row is built in memory and nothing is written.
+                if (!QualifiesForAutoMembership(organization, user, membership)) return [];
+                membership = Joined(organization, user, membership, DateTimeOffset.UtcNow);
+            }
+
+            return GrantableRoles(membership, organization, user) ?? [];
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Organization role lookup for the scope gate failed for {SubjectId}; no role added", user.Id);
+            return [];
+        }
     }
 
     /// <summary>
@@ -335,12 +407,13 @@ public sealed class OrganizationSelector(
     private IReadOnlyList<string>? GrantableRoles(
         OrganizationMembership membership, Organization organization, AuthUser user)
     {
-        if (membership.Roles.Count == 0) return null;
+        var held = membership.EffectiveRoles();
+        if (held.Count == 0) return null;
 
         List<string>? grantable = null;
         List<string>? stripped = null;
 
-        foreach (var role in membership.Roles)
+        foreach (var role in held)
         {
             if (ReservedRolePrefixes.IsReserved(role)) (stripped ??= []).Add(role);
             else (grantable ??= []).Add(role);
@@ -402,11 +475,16 @@ public sealed class OrganizationSelector(
         return email[(at + 1)..].ToLowerInvariant();
     }
 
-    private async Task<OrganizationMembership> AutoJoinAsync(
-        Organization organization, AuthUser user, OrganizationMembership? existing, CancellationToken ct)
-    {
-        var now = DateTimeOffset.UtcNow;
-        var joined = existing is null
+    /// <summary>
+    /// The membership an auto-join produces, built without writing: a missing row becomes Active with
+    /// no roles; an Invited row becomes Active keeping who invited them, when, its roles and its SCIM link. Shared by
+    /// <see cref="AutoJoinAsync"/> (which stores it) and <see cref="PeekGrantableRolesAsync"/> (which
+    /// only reads the roles off it), so the gate and the token cannot disagree.
+    /// </summary>
+    private static OrganizationMembership Joined(
+        Organization organization, AuthUser user, OrganizationMembership? existing, DateTimeOffset now)
+        =>
+        existing is null
             ? new OrganizationMembership
             {
                 OrganizationId = organization.Id,
@@ -424,6 +502,8 @@ public sealed class OrganizationSelector(
                 UserId = existing.UserId,
                 Status = MembershipStatus.Active,
                 Roles = [.. existing.Roles],
+                GroupRoles = [.. existing.GroupRoles],
+                Scim = existing.Scim,
                 InvitedByUserId = existing.InvitedByUserId,
                 InvitedAt = existing.InvitedAt,
                 JoinedAt = now,
@@ -431,13 +511,51 @@ public sealed class OrganizationSelector(
                 UpdatedAt = now,
             };
 
-        await memberships.UpsertAsync(joined, ct);
+    // The membership as it now stands: the one joined, or what was written since the caller read, which stands.
+    private async Task<OrganizationMembership?> AutoJoinAsync(
+        Organization organization, AuthUser user, OrganizationMembership? existing, CancellationToken ct)
+    {
+        var joined = Joined(organization, user, existing, DateTimeOffset.UtcNow);
+
+        // Bounded: a row that never holds still is answered as it was last read, unjoined.
+        for (var attempt = 1; !await memberships.ReplaceIfUnchangedAsync(existing, joined, ct); attempt++)
+        {
+            var current = await memberships.GetAsync(organization.Id, user.Id, ct);
+            var removed = current is null && existing is not null;
+            if (removed || attempt >= 5 || !QualifiesForAutoMembership(organization, user, current)
+                || string.Equals(current?.Status, MembershipStatus.Active, StringComparison.Ordinal))
+                return current;
+
+            existing = current;
+            joined = Joined(organization, user, existing, DateTimeOffset.UtcNow);
+        }
 
         logger.LogInformation(
             "Auto-joined {SubjectId} to organization {OrganizationId} through a verified email domain ({PriorStatus})",
             user.Id, organization.Id, existing is null ? "no prior membership" : "invitation accepted");
 
-        return joined;
+        // A new row carries no group roles. An invitation was read before it was saved back.
+        if (existing is null || groupRoles is null)
+            return joined;
+
+        IReadOnlyList<string>? given;
+        try
+        {
+            given = await groupRoles.RefreshMemberAsync(organization.Id, user.Id, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the group roles of {SubjectId} in organization {OrganizationId}; signing in without them",
+                user.Id, organization.Id);
+            given = [];
+        }
+
+        if (given is null)
+            return joined;
+        // A copy: a store may still hold the instance it was handed.
+        var checkedRow = OrganizationEventDiff.Clone(joined)!;
+        checkedRow.GroupRoles = [.. given];
+        return checkedRow;
     }
 
     private static void RequireClientPermits(

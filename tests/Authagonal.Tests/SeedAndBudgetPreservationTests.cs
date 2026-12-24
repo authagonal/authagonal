@@ -169,6 +169,215 @@ public sealed class SeedAndBudgetPreservationTests : IAsyncLifetime
         Assert.Equal(createdAt.ToUnixTimeSeconds(), after.CreatedAt.ToUnixTimeSeconds());
     }
 
+    /// <summary>
+    /// An OIDC connection an admin gave registration domains keeps them when a seed entry adopts it and the host
+    /// restarts: the seed has no key for them, and rebuilding the row from the seed used to empty them.
+    /// </summary>
+    [Fact]
+    public async Task ReSeedingAnOidcConnectionPreservesItsRegistrationDomains()
+    {
+        const string connectionId = "seeded-oidc";
+        await _factory.OidcProviderStore.UpsertAsync(new OidcProviderConfig
+        {
+            ConnectionId = connectionId,
+            ConnectionName = "Acme",
+            MetadataLocation = "https://idp.test/.well-known/openid-configuration",
+            ClientId = "client",
+            ClientSecret = "x",
+            RegistrationDomains = ["acme.test"],
+            CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+
+        var seeder = new Authagonal.Server.Services.ProviderSeedService(
+            _factory.SamlProviderStore,
+            _factory.OidcProviderStore,
+            _factory.SsoDomainStore,
+            _factory.Services.GetRequiredService<Authagonal.Core.Services.ISecretProvider>(),
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["OidcProviders:0:ConnectionId"] = connectionId,
+                    ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+                    ["OidcProviders:0:ClientId"] = "client",
+                    ["OidcProviders:0:ClientSecret"] = "secret",
+                })
+                .Build(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Authagonal.Server.Services.ProviderSeedService>.Instance);
+
+        await seeder.StartAsync(CancellationToken.None);
+
+        var after = await _factory.OidcProviderStore.GetAsync(connectionId);
+        Assert.NotNull(after);
+        Assert.Equal(["acme.test"], after.RegistrationDomains);
+    }
+
+    private Authagonal.Server.Services.ProviderSeedService SeederFor(Dictionary<string, string?> settings) => new(
+        _factory.SamlProviderStore,
+        _factory.OidcProviderStore,
+        _factory.SsoDomainStore,
+        _factory.Services.GetRequiredService<Authagonal.Core.Services.ISecretProvider>(),
+        new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<Authagonal.Server.Services.ProviderSeedService>.Instance);
+
+    /// <summary>
+    /// A host that used one of these names as a connection id before rules existed keeps its connection, and a
+    /// session through one called <c>password</c> or <c>passkey</c> is not judged as the built-in method.
+    /// </summary>
+    [Theory]
+    [InlineData("admin")]
+    [InlineData("password")]
+    [InlineData("passkey")]
+    [InlineData("PassKey")]
+    public async Task AConnectionSeededUnderAMethodNameIsStoredAndUpdated(string id)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["OidcProviders:0:ConnectionId"] = id,
+            ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+            ["OidcProviders:0:ClientId"] = "client",
+            ["OidcProviders:0:ClientSecret"] = "secret",
+            ["SamlProviders:0:ConnectionId"] = id,
+            ["SamlProviders:0:EntityId"] = "https://idp.test/entity",
+            ["SamlProviders:0:MetadataLocation"] = "https://idp.test/metadata",
+        };
+        await SeederFor(settings).StartAsync(CancellationToken.None);
+        settings["OidcProviders:0:ClientId"] = "rotated";
+        await SeederFor(settings).StartAsync(CancellationToken.None);
+
+        Assert.Equal("rotated", (await _factory.OidcProviderStore.GetAsync(id))?.ClientId);
+        Assert.NotNull(await _factory.SamlProviderStore.GetAsync(id));
+
+        var method = Authagonal.Server.Services.SignInRuleService.SessionMethod(null, id);
+        Assert.Equal(method, Authagonal.Server.Services.SignInRuleService.ConnectionMethod(id));
+        if (!id.Equals("admin", StringComparison.Ordinal))
+            Assert.False(method.Equals(id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// A connection the seed moves into an organisation gives up the registration domains it held as a
+    /// tenant-level one: the admin API refuses an organisation's own connection holding any.
+    /// </summary>
+    [Fact]
+    public async Task SeedingAConnectionIntoAnOrganisationDropsItsRegistrationDomains()
+    {
+        await _factory.OidcProviderStore.UpsertAsync(new OidcProviderConfig
+        {
+            ConnectionId = "moved-oidc", ConnectionName = "Acme", ClientId = "client", ClientSecret = "x",
+            MetadataLocation = "https://idp.test/.well-known/openid-configuration",
+            RegistrationDomains = ["acme.test"], CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+        await _factory.SamlProviderStore.UpsertAsync(new SamlProviderConfig
+        {
+            ConnectionId = "moved-saml", ConnectionName = "Acme", EntityId = "https://idp.test/entity",
+            MetadataLocation = "https://idp.test/metadata",
+            RegistrationDomains = ["acme.test"], CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+
+        await SeederFor(new()
+        {
+            ["OidcProviders:0:ConnectionId"] = "moved-oidc",
+            ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+            ["OidcProviders:0:ClientId"] = "client",
+            ["OidcProviders:0:ClientSecret"] = "secret",
+            ["OidcProviders:0:OrganizationId"] = "org-1",
+            ["SamlProviders:0:ConnectionId"] = "moved-saml",
+            ["SamlProviders:0:OrganizationId"] = "org-1",
+        }).StartAsync(CancellationToken.None);
+
+        Assert.Empty((await _factory.OidcProviderStore.GetAsync("moved-oidc"))!.RegistrationDomains);
+        Assert.Empty((await _factory.SamlProviderStore.GetAsync("moved-saml"))!.RegistrationDomains);
+    }
+
+    /// <summary>
+    /// A seed entry whose <c>OrganizationId</c> is an empty value (an empty environment variable) names no
+    /// organisation, and nor does a connection stored with one.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task ABlankSeededOrganisationId_LeavesRegistrationDomainsAlone(string? stored)
+    {
+        await _factory.OidcProviderStore.UpsertAsync(new OidcProviderConfig
+        {
+            ConnectionId = "blank-oidc", ConnectionName = "Acme", ClientId = "client", ClientSecret = "x",
+            MetadataLocation = "https://idp.test/.well-known/openid-configuration", OrganizationId = stored,
+            RegistrationDomains = ["acme.test"], CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+        await _factory.SamlProviderStore.UpsertAsync(new SamlProviderConfig
+        {
+            ConnectionId = "blank-saml", ConnectionName = "Acme", EntityId = "https://idp.test/entity",
+            MetadataLocation = "https://idp.test/metadata", OrganizationId = stored,
+            RegistrationDomains = ["acme.test"], CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+
+        await SeederFor(new()
+        {
+            ["OidcProviders:0:ConnectionId"] = "blank-oidc",
+            ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+            ["OidcProviders:0:ClientId"] = "client",
+            ["OidcProviders:0:ClientSecret"] = "secret",
+            ["OidcProviders:0:OrganizationId"] = "",
+            ["SamlProviders:0:ConnectionId"] = "blank-saml",
+            ["SamlProviders:0:OrganizationId"] = "",
+        }).StartAsync(CancellationToken.None);
+
+        var oidc = (await _factory.OidcProviderStore.GetAsync("blank-oidc"))!;
+        var saml = (await _factory.SamlProviderStore.GetAsync("blank-saml"))!;
+        Assert.Equal(["acme.test"], oidc.RegistrationDomains);
+        Assert.Equal(["acme.test"], saml.RegistrationDomains);
+        // Stored as the seed said it, so the login page and the domain index read it as before.
+        Assert.Equal("", oidc.OrganizationId);
+        Assert.Equal("", saml.OrganizationId);
+    }
+
+    [Fact]
+    public async Task ABlankSeededOrganisationId_ClaimsNoDomain_AndPasswordSignInStillWorks()
+    {
+        await SeederFor(new()
+        {
+            ["OidcProviders:0:ConnectionId"] = "blank-oidc",
+            ["OidcProviders:0:MetadataLocation"] = "https://idp.test/.well-known/openid-configuration",
+            ["OidcProviders:0:ClientId"] = "client",
+            ["OidcProviders:0:ClientSecret"] = "secret",
+            ["OidcProviders:0:OrganizationId"] = "",
+            ["OidcProviders:0:AllowedDomains:0"] = "oidc-corp.com",
+            ["SamlProviders:0:ConnectionId"] = "blank-saml",
+            ["SamlProviders:0:EntityId"] = "https://idp.test/entity",
+            ["SamlProviders:0:MetadataLocation"] = "https://idp.test/metadata",
+            ["SamlProviders:0:OrganizationId"] = "",
+            ["SamlProviders:0:AllowedDomains:0"] = "corp.com",
+        }).StartAsync(CancellationToken.None);
+
+        foreach (var domain in new[] { "corp.com", "oidc-corp.com" })
+        {
+            Assert.Null(await _factory.SsoDomainStore.GetAsync(domain));
+            var login = await _client.PostAsJsonAsync("/api/auth/login", new { email = $"x@{domain}", password = "Password1!" });
+            Assert.NotEqual(HttpStatusCode.Conflict, login.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task AnUpdateOfAConnectionStoredWithABlankOrganisation_AcceptsRegistrationDomains()
+    {
+        await _factory.SamlProviderStore.UpsertAsync(new SamlProviderConfig
+        {
+            ConnectionId = "stored-blank", ConnectionName = "Acme", EntityId = "https://idp.test/entity",
+            MetadataLocation = "https://idp.test/metadata", OrganizationId = "",
+            CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+        });
+        var request = new HttpRequestMessage(HttpMethod.Put, "/api/v1/saml/connections/stored-blank")
+        {
+            Content = JsonContent.Create(new { registrationDomains = new[] { "acme.test" } }),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _adminToken);
+
+        var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(["acme.test"], (await _factory.SamlProviderStore.GetAsync("stored-blank"))!.RegistrationDomains);
+        Assert.Equal("", (await _factory.SamlProviderStore.GetAsync("stored-blank"))!.OrganizationId);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private async Task<HttpResponseMessage> DeviceAuthorizeAsync(string from)

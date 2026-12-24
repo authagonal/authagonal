@@ -13,6 +13,11 @@ public sealed class TableOrganizationStore(
     EnvPartitioner partitioner,
     IChangeWriter? changeWriter = null) : IOrganizationStore
 {
+    private readonly TenantClaims _claims = new(organizationSlugsTable, partitioner, changeWriter);
+
+    public Task<Organization?> FindByScimTenantAsync(string issuer, string tenantId, CancellationToken ct = default) =>
+        ScimTenantClaims.FindAsync(_claims, issuer, tenantId, GetAsync, ct);
+
     public async Task<Organization?> GetAsync(string organizationId, CancellationToken ct = default)
     {
         try
@@ -132,7 +137,19 @@ public sealed class TableOrganizationStore(
         {
         }
 
-        if (existingOrg is null)
+        // External SCIM tenants are claimed around the writes below, so a tenant another organisation
+        // holds refuses the upsert before anything, the slug included, has been written.
+        await ScimTenantClaims.WriteAsync(
+            _claims, organization, existingOrg?.ToModel().Scim,
+            () => WriteRowsAsync(organization, isNew: existingOrg is null, ct), GetAsync, ct,
+            rewrite: () => WriteRowsAsync(organization, isNew: false, CancellationToken.None));
+    }
+
+    private async Task WriteRowsAsync(Organization organization, bool isNew, CancellationToken ct)
+    {
+        var slugsPk = partitioner.PK(OrganizationSlugEntity.SlugsPartition);
+
+        if (isNew)
         {
             // F4: uniqueness is enforced by the storage layer's own insert-only primitive rather than
             // a read-then-write check, so two concurrent creates racing on the same new slug can never
@@ -201,9 +218,93 @@ public sealed class TableOrganizationStore(
 
             // Memberships are NOT cascaded here — the caller owns that ordering (IOrganizationStore).
             await organizationsTable.DeleteEntityAsync(orgsPk, organizationId, cancellationToken: ct);
+            await ScimTenantClaims.ReleaseAllAsync(_claims, existing.Value.ToModel(), GetAsync, CancellationToken.None);
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
         }
+    }
+
+    /// <summary>External-tenant claims, a partition of their own in the slug table.</summary>
+    private sealed class TenantClaims(TableClient table, EnvPartitioner partitioner, IChangeWriter? changeWriter)
+        : IScimTenantClaimTable
+    {
+        private string Pk => partitioner.PK(OrganizationScimTenantEntity.ScimTenantsPartition);
+
+        public async Task<ScimTenantClaim?> GetAsync(string key, CancellationToken ct)
+        {
+            try
+            {
+                var entity = (await table.GetEntityAsync<OrganizationScimTenantEntity>(Pk, key, cancellationToken: ct)).Value;
+                return new ScimTenantClaim(entity.OrganizationId, entity.PendingUntil, entity.ETag.ToString());
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return null;
+            }
+        }
+
+        public async Task<bool> TryInsertAsync(
+            string key, string organizationId, DateTimeOffset? pendingUntil, CancellationToken ct)
+        {
+            try
+            {
+                await table.AddEntityAsync(Entity(key, organizationId, pendingUntil), ct);
+            }
+            catch (RequestFailedException ex) when (ex.Status == 409)
+            {
+                return false;
+            }
+
+            await RecordUpsertAsync(key, ct);
+            return true;
+        }
+
+        public async Task<bool> TryReplaceAsync(
+            string key, ScimTenantClaim current, string organizationId, DateTimeOffset? pendingUntil, CancellationToken ct)
+        {
+            try
+            {
+                await table.UpdateEntityAsync(
+                    Entity(key, organizationId, pendingUntil), new ETag(current.Stamp), TableUpdateMode.Replace, ct);
+            }
+            catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+            {
+                return false;
+            }
+
+            await RecordUpsertAsync(key, ct);
+            return true;
+        }
+
+        public async Task<bool> TryDeleteAsync(string key, ScimTenantClaim current, CancellationToken ct)
+        {
+            try
+            {
+                var response = await table.DeleteEntityAsync(Pk, key, new ETag(current.Stamp), ct);
+                if (response.IsError) return false;
+            }
+            catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+            {
+                return false;
+            }
+
+            // Recorded after the delete: it is conditional, and a tombstone for a row that stayed would
+            // remove it from a restore.
+            if (changeWriter is not null)
+                await changeWriter.WriteAsync("OrganizationSlugs", Pk, key, ct);
+            return true;
+        }
+
+        private OrganizationScimTenantEntity Entity(string key, string organizationId, DateTimeOffset? pendingUntil) => new()
+        {
+            PartitionKey = Pk,
+            RowKey = key,
+            OrganizationId = organizationId,
+            PendingUntil = pendingUntil,
+        };
+
+        private Task RecordUpsertAsync(string key, CancellationToken ct) =>
+            changeWriter?.WriteUpsertAsync("OrganizationSlugs", Pk, key, ct) ?? Task.CompletedTask;
     }
 }

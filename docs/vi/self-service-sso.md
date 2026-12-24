@@ -256,6 +256,8 @@ Khi một tổ chức đã được phân giải, và trước mọi quy tắc t
 - **Nhiều kết nối** → tên miền email trong hint chọn giữa chúng.
 - **Không khớp** → hành vi `login_hint` và thẻ đăng nhập toàn tenant, không thay đổi.
 
+Một [quy tắc đăng nhập](organizations#sign-in-rules) loại một kết nối cũng ngăn hai quy tắc về đúng một kết nối và khớp tên miền chọn kết nối đó, và request đi tiếp như thể không quy tắc nào khớp: quy tắc được áp dụng là quy tắc giữ địa chỉ trong `login_hint`, nếu không có thì là quy tắc của chính tổ chức. `idp_hint` vẫn được làm theo như trước.
+
 Một lần liên kết thất bại và quay về với `error=` trên query sẽ trả lỗi đó cho relying
 party thay vì liên kết lại, nên việc tự động challenge không thể lặp vô hạn.
 

@@ -396,6 +396,28 @@ public sealed class AdminScopeAndProvisioningEndpointTests_Provisioning : IAsync
     }
 
     [Fact]
+    public async Task ReceiveGroups_IsOffUntilAsked_AndLeftAloneWhenLeftOut()
+    {
+        var appId = await CreateAppAsync(new { name = "G", callbackUrl = "https://hooks.example.com/g" });
+        Assert.False((await _host.ProvisioningAppStore.GetAsync(appId))!.ReceiveGroups);
+
+        foreach (var (receiveGroups, expected) in new (bool? Asked, bool Kept)[] { (true, true), (null, true), (false, false), (null, false) })
+        {
+            object body = receiveGroups is { } asked
+                ? new { name = "G", callbackUrl = "https://hooks.example.com/g", receiveGroups = asked }
+                : new { name = "G", callbackUrl = "https://hooks.example.com/g" };
+            var response = await _client.PutAsync($"/api/v1/provisioning/apps/{appId}", Json(body));
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(expected, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("receiveGroups").GetBoolean());
+            Assert.Equal(expected, (await _host.ProvisioningAppStore.GetAsync(appId))!.ReceiveGroups);
+        }
+
+        var second = await CreateAppAsync(new { name = "G2", callbackUrl = "https://hooks.example.com/g", receiveGroups = true });
+        Assert.True((await _host.ProvisioningAppStore.GetAsync(second))!.ReceiveGroups);
+    }
+
+    [Fact]
     public async Task UpdateApp_InvalidCallbackUrl_Returns400()
     {
         var appId = await CreateAppAsync();

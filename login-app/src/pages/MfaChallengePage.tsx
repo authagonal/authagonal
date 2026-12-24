@@ -1,8 +1,10 @@
 import { useState, useCallback } from 'react';
-import { useSearchParams, Link } from 'react-router';
+import { useSearchParams, Link, useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { mfaVerify, ApiRequestError } from '../api';
 import { resolveRedirect } from '@/lib/returnUrl';
+import { passwordChangeResetPath } from '@/lib/passwordChange';
+import { signInPath } from '@/lib/signInPath';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -29,20 +31,21 @@ function bufferToBase64Url(buffer: ArrayBuffer): string {
 
 export default function MfaChallengePage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const challengeId = searchParams.get('challengeId') || '';
   const returnUrl = searchParams.get('returnUrl') || '';
+  const continueClient = searchParams.get('continue_client') || '';
   const methodsParam = searchParams.get('methods') || '';
   const availableMethods = methodsParam ? methodsParam.split(',') : [];
 
   // Escape hatch: the page state is driven entirely by the URL, so a stale/expired challengeId would
   // otherwise trap the user on this form (every submit re-POSTs the dead challenge). Always offer a
-  // way back to the login form, preserving the OIDC returnUrl so the flow resumes. The App router's
+  // way back to the login form, preserving the OIDC returnUrl so the flow resumes (and continue_client,
+  // for a sign-in that has no returnUrl). The App router's
   // basename is /login, so the target is app-relative "/" (LoginPage) — NOT "/login" (which would
   // resolve to /login/login, miss every route, and hit the catch-all redirect that drops the query).
-  const loginLink = returnUrl
-    ? `/?returnUrl=${encodeURIComponent(returnUrl)}`
-    : '/';
+  const loginLink = signInPath('/', returnUrl, continueClient);
 
   const hasWebAuthn = availableMethods.includes('webauthn');
   // Default to a device-independent factor (TOTP) when the user has one, so a login on a device that
@@ -64,6 +67,12 @@ export default function MfaChallengePage() {
   }, [returnUrl]);
 
   const handleError = useCallback((err: unknown) => {
+    // The code was right, but the user is flagged to change their password: no session, a reset instead.
+    const resetPath = passwordChangeResetPath(err, returnUrl, continueClient);
+    if (resetPath) {
+      navigate(resetPath);
+      return;
+    }
     if (err instanceof ApiRequestError) {
       switch (err.error) {
         case 'invalid_code':
@@ -82,7 +91,7 @@ export default function MfaChallengePage() {
     } else {
       setError(t('errorUnexpected'));
     }
-  }, [t]);
+  }, [t, navigate, returnUrl, continueClient]);
 
   async function handleWebAuthn() {
     setError('');

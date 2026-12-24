@@ -102,7 +102,9 @@ Cada filtro incremental por `Timestamp` subtrai uma pequena margem de segurança
 
 A ferramenta de cópia de segurança inclui por predefinição todas as tabelas da Authagonal (`BackupDefaults.Tables`):
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `BrandingSets`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` guarda as eliminações de compensação que uma transação de [aprovisionamento](provisioning#compensating-deletes-and-owed-deletes) falhada ainda deve a uma aplicação a jusante.
 
 `AgentProfiles`, `UserRoles` e `UpstreamRefreshTokens` estão no conjunto deliberadamente: sem elas, uma implementação restaurada fica, sem que se note, mais fraca do que a que foi copiada (os clientes de agente perdem o seu limite máximo e as verificações de consentimento, as funções estão definidas mas ninguém as detém, os tokens de atualização a montante desaparecem).
 
@@ -158,6 +160,8 @@ dotnet run --project tools/Authagonal.Restore -- \
 
 Os ficheiros de cópia de segurança comprimidos com gzip (`.jsonl.gz`) são detetados e descomprimidos automaticamente; não são necessárias flags adicionais.
 
+Um restauro também faz recuar as versões dos [eventos de organização](organizations#organization-events) juntamente com os restantes dados, pelo que cada consumidor desses eventos tem de descartar as suas marcas de versão aplicada e [voltar a ler o estado atual](organizations#applying-events-in-a-consumer) antes de aplicar mais.
+
 ### Reprodução de tombstones {#tombstone-replay}
 
 Depois dos ficheiros de dados, o restauro aplica o ficheiro `_tombstones` da cópia de segurança: cada chave registada é eliminada das tabelas restauradas (`RestoreOptions.ApplyTombstones`, predefinição `true`). As eliminações de uma incremental fazem tanto parte do seu estado como os seus upserts; ignorá-las ressuscitaria linhas eliminadas, incluindo as apagadas ao abrigo do RGPD, ao restaurar uma sequência de completa mais incrementais. As cópias de segurança completas não têm ficheiro de tombstones. Ao restaurar uma cópia de segurança completa seguida de incrementais, aplique-as da mais antiga para a mais recente, para que uma recriação posterior fique depois de uma eliminação anterior. O hash do ficheiro de tombstones é verificado contra o manifesto, tal como os ficheiros de dados.
@@ -210,7 +214,7 @@ Com o caminho do registo de alterações ativado, uma cópia de segurança incre
 
 | Predefinição | Conteúdo |
 |---|---|
-| `BackupDefaults.ChangeLoggedTables` | As tabelas cujas escritas são totalmente capturadas pelo registo de alterações: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
+| `BackupDefaults.ChangeLoggedTables` | As tabelas cujas escritas são totalmente capturadas pelo registo de alterações: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `OwedCompensations`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
 | `BackupDefaults.ChangeLoggedTablesWithUsers` | O mesmo conjunto mais `Users`. As escritas de estado de início de sessão de Users não são deliberadamente capturadas (caminho crítico, pouco valor), pelo que esta predefinição **só é segura quando também executa a varredura completa de salvaguarda descrita abaixo** |
 
 A propriedade `ChangeLogTables` do manifesto lista as tabelas que uma execução leu através do registo de alterações; nulo ou vazio significa que a execução teve cobertura por varredura completa (uma cópia de segurança completa, uma incremental simples por varredura ou uma varredura de salvaguarda).

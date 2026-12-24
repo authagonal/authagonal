@@ -175,6 +175,21 @@ public class StoreEnvPrefixTests(AzuriteFixture azurite)
     }
 
     [Fact]
+    public async Task UserProvisionHolds_AreKeptByTableStorage()
+    {
+        var table = T(Prefix(), "UserProvisions");
+        await ProvisionHoldContract.HoldSettleRelease_AndAreNotProvisionRecords(
+            new TableUserProvisionStore(table, Dev),
+            async user =>
+            {
+                var pk = Dev.PK(user);
+                var rows = 0;
+                await foreach (var _ in table.QueryAsync<Azure.Data.Tables.TableEntity>(e => e.PartitionKey == pk)) rows++;
+                return rows;
+            });
+    }
+
+    [Fact]
     public async Task UserReadBackCarriesTheNaturalId_OnEveryReadPath()
     {
         var p = Prefix();

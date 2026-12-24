@@ -65,7 +65,7 @@ GET /api/v1/profile/{userId}
 
 プロファイルに加えて、サポートコンソールがサインインの問題を診断するのに必要な情報を返します。`emailConfirmed`、`isActive`、`lockoutEnd`、`accessFailedCount`、`roles`、リンクされた `externalLogins`、そして `hasPassword` (有無のみで、ハッシュは決して返しません) です。最後の項目は、「パスワードを忘れた」のか「パスワードを持ったことがなく、SSO でサインインしている」のかを分けるもので、この 2 つに対する助言は正反対になります。
 
-外部ログインのリンクを含むユーザーの詳細を返します。
+外部ログインのリンクを含むユーザーの詳細を返します。`phone` には `phoneNumberConfirmed` が付き、電話番号が確認済みかどうかを示します (ソースの `PhoneNumberConfirmed` 列から [Duende の移行](migration)によって引き継がれます。それ以外のすべてのユーザーでは `false` です)。これはトークンや userinfo のクレームではありません。`phone_number_verified` は出力されません。
 
 ### ユーザーの存在確認 {#user-exists}
 
@@ -109,7 +109,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` は必須で、他のフィールドはすべてオプションです。指定したフィールドだけが更新されます。
+`userId` は必須で、他のフィールドはすべてオプションです。指定したフィールドだけが更新されます。応答には、他のプロファイルのフィールドと並んで、ユーザーの `phone` と `phoneNumberConfirmed` が含まれます。
 
 `isActive` はアカウントを無効化または再有効化します。`emailConfirmed` (`emailVerified` としても受け付けます) は、確認メールを送信せずにアドレスを確認済みにします。所有が別の方法で確認できている場合に使います。
 
@@ -125,7 +125,7 @@ Content-Type: application/json
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-メールアドレスと名前のインデックスに対する前方一致検索です。`{ "users": [ ... ] }` を返します。
+メールアドレスと名前のインデックスに対する前方一致検索です。`{ "users": [ ... ] }` を返します。各ユーザーには `phone` と `phoneNumberConfirmed` が含まれます。[メールアドレスによるユーザーの取得](#get-user-by-email)と[ユーザーの一覧表示](#list-users)のユーザーも同様です。
 
 ### メールアドレスによるユーザーの取得 {#get-user-by-email}
 
@@ -141,7 +141,7 @@ GET /api/v1/profile/by-email?email=jane@example.com
 GET /api/v1/profile?organizationId=&count=100&continuationToken=
 ```
 
-カーソルでページングされるディレクトリの一覧です。次のページを取得するには返された `continuationToken` を渡し、それが null になったら終了します。オフセットではなくカーソルを使うのは、ストアがトークン単位でページングするためです。オフセットでは、ページのたびに最初から再スキャンすることになります。
+カーソルでページングされるディレクトリの一覧です。次のページを取得するには返された `continuationToken` を渡し、それが null になったら終了します。オフセットではなくカーソルを使うのは、ストアがトークン単位でページングするためです。オフセットでは、ページのたびに最初から再スキャンすることになります。ページ内の各ユーザーには `phone` と `phoneNumberConfirmed` が含まれます。
 
 ### 存在するユーザーの判定 {#which-users-exist}
 
@@ -229,7 +229,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-`{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }` を返します。ユーザーがメンバーシップを持つすべての組織が、ステータスにかかわらず含まれます。組織がすでに存在しないメンバーシップは除外されます。
+`{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }` を返します。ユーザーがメンバーシップを持つすべての組織が、ステータスにかかわらず含まれます。`groupRoles` はユーザーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。組織がすでに存在しないメンバーシップは除外されます。
 
 ### ユーザーを招待 {#invite-user}
 
@@ -318,6 +318,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 作成には `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl` が必要です。オプション: `iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId` (前述の SAML 接続の場合と同じ意味)。クライアントシークレットは保存時に保護され、返されることはありません。[OIDC フェデレーション](oidc-federation) を参照してください。
 
+**テナントレベル**の SAML または OIDC 接続は `registrationDomains` も受け付けます。これはメールドメインのリストで、登録時にそのいずれか(またはそのサブドメイン)のアドレスは、`409 sso_required` と、アドレスを `loginHint` として運ぶ `redirectUrl` でこの接続へ誘導されます。これにより `["acme.com", "acme.co.uk"]` のようなポリシーが構成になります。各項目は前後の空白が除かれ、小文字にされ、重複が除かれ、ドメイン名だけでなければなりません(`400 invalid_domain`)。作成時に設定し、更新時は指定すれば置き換わり(省略すればそのまま)、`registrationDomains` として読み戻されます。更新できるのは SAML 接続だけです。OIDC 接続のリストは作成時に確定します。組織専用の接続は持てません。`400 invalid_request` です。`allowedDomains` と違い、パスワードによるサインインを拒否することはありません。[登録ドメイン](organizations#registration-domains)を参照してください。
+
 ### SSO ドメイン {#sso-domains}
 
 ```
@@ -358,6 +360,7 @@ Content-Type: application/json
 - **シークレットのハッシュは決して返されません。** `clientSecretHashes` はすべてのレスポンス (一覧、取得、作成、更新) から取り除かれます。更新時に `clientSecretHashes` を省略すると、保存済みのシークレットは保持されます。新しいハッシュを指定すると、シークレットがローテーションされます。
 - **管理スコープはクライアントに付与できません。** `allowedScopes` で `AdminApi:Scope` (既定値 `authagonal-admin`) を要求すると `403 forbidden_scope` が返されます。管理スコープを持てるクライアントはありません。そうでなければ、`client_credentials` クライアントが管理トークンを無期限に発行できてしまいます。
 - 呼び出し側が付与を許可されていないスコープを追加すると、`403` が返されます。
+- **`brandingSet`** は、クライアントのログインページに適用する[ブランディングセット](#branding-sets)を指定します。`PUT` では、省略すると保存された値が維持され、`null` または `""` で解除されます。どのセットでもない名前は `400 invalid_request` で拒否されます。この確認はリクエストがこのフィールドを送った場合にだけ行われるため、セットが削除されたクライアントも引き続き編集できます。レコード全体を送り返す `PUT` は、このフィールドも送ることになります。
 
 ## スコープ {#scopes}
 
@@ -385,6 +388,54 @@ Content-Type: application/json
 
 作成時は `201` (スコープが既に存在する場合は `409`)、取得/更新時はスコープの JSON、削除時は `204` を返します。
 
+## ブランディングセット {#branding-sets}
+
+[ブランディングセット](branding#branding-sets)を実行時に管理します。すべてのルートで `IdentityAdmin` ポリシーが必要です。変更は、次に配信されるログインページに反映されます。
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+セットは次の形で返されます。
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| ルート | 成功 | エラー |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`、セット | `404` |
+| `POST /` | `201`、セット (`Location` ヘッダー付き) | `400 invalid_request`、`409 branding_set_exists` |
+| `PUT /{name}` | `200`、セット | `404`、`400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` は 1 から 64 文字の ASCII の英字、数字、`-`、`_`、`.` で、英字か数字で始まり、大文字と小文字を区別します。
+- `branding` は [`branding.json` の形式](branding#options)の JSON オブジェクトです。`PUT` は `{ "branding": { ... } }` を受け取り、ドキュメント全体を置き換えます。
+- `branding` は JSON で最大 32,000 文字です。これより長い場合は `400 invalid_request` となり、`error_description` が上限を示します。
+- `400 invalid_request` は、名前が不正、`branding` がオブジェクトでない、または既知のキーの値の種類が誤っている場合に返されます。最後の場合は `error_description` がキーを示します。その他のキーは保持されますが、効果はありません。
+- セットは、クライアントが指定している間でも削除できます。それらのページはテナントのブランディングに戻ります。
+- `IBrandingSetStore` を登録しないホストは、5 つすべてのルートで `501 not_supported` を返し、クライアントの `brandingSet` を `400 invalid_request` で拒否します。
+
 ## プロビジョニングアプリ {#provisioning-apps}
 
 実行時に下流のプロビジョニング先を管理します。すべてのルートで `IdentityAdmin` ポリシーが必要です。
@@ -407,12 +458,14 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
 - `name` と `callbackUrl` は必須です。`callbackUrl` は絶対 `http(s)` URL でなければなりません。
 - `tryTimeoutSeconds` は 5～300 の範囲に収められます。
+- `receiveGroups` を指定すると、アプリに[グループコールバック](provisioning#group-callbacks)が送られます。既定値は `false` で、省略した更新では変更されません。一覧の各アプリに表示されます。
 - **API キーは決して返されません。** レスポンスはキーそのものではなく `hasApiKey` (ブール値) を公開します。更新時に `apiKey` を省略すると変更されず、空文字列ならクリアされ、値を指定すると置き換えられます。
 - 作成には、デプロイメントごとに構成可能なクォータ (`IProvisioningAppQuota`) が適用されます。超過すると `400 provisioning_app_limit` が返されます。一覧のレスポンスには現在の `limit` が含まれます。
 
@@ -506,7 +559,8 @@ GET /api/v1/roles/user/{userId}
 GET /api/v1/roles/{roleName}/users?maxResults=200
 ```
 
-上記の逆 (このロールを誰が持っているか) で、すべてのユーザーを読み取るのではなく、ロールのメンバーシップインデックスから回答します。`{ "roleName": "...", "members": [ { "userId", "email", "firstName", "lastName", "roles" } ] }` を返します。1 つのロールを一覧表示するコンソールは、ほぼ必ずそのメンバーが他に何を持っているかも表示したいので、各メンバーには完全なロールの集合が含まれます。
+上記の逆 (このロールを誰が持っているか) で、すべてのユーザーを読み取るのではなく、ロールのメンバーシップインデックスから回答します。`{ "roleName": "...", "members": [ { "userId", "email", "firstName",
+"lastName", "roles" } ] }` を返します。1 つのロールを一覧表示するコンソールは、ほぼ必ずそのメンバーが他に何を持っているかも表示したいので、各メンバーには完全なロールの集合が含まれます。
 
 存在しないロールには、空のリストではなく `404 role_not_found` を返します。「誰も持っていない」と「ロール名の綴りを間違えている」は別の問題だからです。構成されたストアがロールのメンバーシップのインデックスを作成しない場合は、同じ理由で `501 not_supported` を返します。空のメンバーシップのリストは「誰もこれを管理していない」と読めてしまうからです。
 
@@ -518,7 +572,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 一覧は `?cursor={cursor}&limit={limit}` でページ分割されます。`limit` は 1..200 に制限され(既定は 50)、応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null になります。`nextCursor` はそのまま返してください。一覧が発行していないカーソルは `400 invalid_cursor` です。
 
-組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }` です。
+組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。組織の [SCIM 設定](#scim-settings)である `scim` は、設定がない場合は省略され、これも専用のルートでのみ変わります。
 
 ### 組織の一覧 {#list-organizations}
 
@@ -580,7 +634,7 @@ Content-Type: application/json
 DELETE /api/v1/organizations/{id}
 ```
 
-すべてのメンバーシップを削除してから、組織を削除します。`204`、`404 organization_not_found`。
+すべてのメンバーシップを削除してから、組織を削除します。組織を削除すると、その `organization:{orgId}` の SCIM グループも削除され、組織スコープの SCIM トークンも失効します。`204`、`404 organization_not_found`。
 
 ### メンバーの一覧 {#list-members}
 
@@ -588,7 +642,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`404 organization_not_found`、`400 invalid_cursor`。
+ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`roles` はこの API が設定するロールです。`groupRoles` はメンバーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。`scim` は `{ "userName", "externalId", "createdAccount", "roleNames" }` で、組織の[ディレクトリ](scim#members)がそのメンバーをどう呼んでいるかを示し、SCIM がそのメンバーシップに触れたことがない場合は省略されます。`404 organization_not_found`、`400 invalid_cursor`。
 
 ### メンバーの追加 {#add-member}
 
@@ -599,7 +653,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-既存のユーザーを `userId`(先に確認されます)または `email` で指定します。`status` は `invited`、`active`(既定)、`suspended` のいずれかで、`roles` は任意です。`Location` ヘッダーとメンバーシップを伴って `201` を返します。
+既存のユーザーを `userId`(先に確認されます)または `email` で指定します。`status` は `invited`、`active`(既定)、`suspended` のいずれかで、`roles` は任意です。`Location` ヘッダーとメンバーシップを伴って `201` を返します。ロールにはホストが使う任意の名前を指定でき、たとえば `Member`、`Administrator`、`AccountOwner` です。ロールはメンバーの `roles` クレームに入り、`/connect/authorize` でのロール制限付きスコープの判定にも通ります([認可時のロール制限付きスコープ](organizations#role-gated-scopes-at-authorize)を参照)。
 
 | ステータス | `error` | 条件 |
 |---|---|---|
@@ -618,7 +672,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-どちらのフィールドも任意です。`200` でメンバーシップを返します。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。
+どちらのフィールドも任意です。`200` でメンバーシップを返します。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。ロールだけを変更すると `organization.member.roles_changed` が、状態を変更すると `organization.member.invited`、`organization.member.joined`、`organization.member.suspended` のいずれかが発生します(イベントが有効な場合)。
 
 ### メンバーの削除 {#remove-member}
 
@@ -626,7 +680,7 @@ Content-Type: application/json
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204`、`404 membership_not_found`。
+`204`、`404 membership_not_found`。ユーザーは組織の SCIM グループからも削除されます。[グループコールバック](provisioning#group-callbacks)は送られません。
 
 ### ドメインの追加 {#add-domain}
 
@@ -638,6 +692,17 @@ Content-Type: application/json
 ```
 
 未検証のままドメインを申請します。ドメインは先に小文字化され、空白が除去され、`acme.com` のような単純な名前である必要があります。`Location` ヘッダーと `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }` を伴って `201` を返します。`recordName` に値 `recordValue` の TXT レコードを公開してください([ドメインの検証](organizations#domain-verification)を参照)。
+
+DNS の証明なしにドメインをただちに検証済みとして登録するには(自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホスト向け)、`"verified": true` を加えます。
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` はその場で設定されます。新しい申請でも、本来なら `409 domain_exists` になる既存の未検証の申請でも同じで、すでに検証済みのドメインはそのまま返されます。応答は同じ `201` の形で、`verified: true` になります。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。
 
 | ステータス | `error` | 条件 |
 |---|---|---|
@@ -661,6 +726,83 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`。メンバーには触れません。`404 organization_not_found`、`404 domain_not_found`。
+
+### 組織イベントの一覧 {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+組織の記録済みの[組織イベント](organizations#organization-events)を、イベントのページとして**新しい順に**返します。これはイベントストアへのコミットと配信の順の逆で、`occurredAt` や `version` では並べません。[メンバーの一覧](#list-members)と同じ方式でページ分割され(`limit` は 1~200 に制限され、既定は 50。応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null)、同じ管理者の認可の下にあります。要素は `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }` で、`type` は 10 種類のイベント(`organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed`)のいずれかであり、`organization`、`membership`、`domain` は種類に応じて設定されます。配信済みのイベントは `OrganizationEventOptions.Retention`(既定は 30 日)の間保持され、未配信のイベントは配信されるまで保持されます。削除された組織も、消去されるまでは記録されたイベントを返します（配信済みのイベントは `occurredAt` から `Retention` 後に消えます）。最初（新しい順）は `organization.deleted` イベントです。`organization_not_found` を返すのは、組織もカーソルもイベントもない id だけです。`organization`、`membership`、`domain` は、その種類が設定しないときは `null` で、これらはホストのシンクが受け取るのと同じ、camelCase の保存済みモデルであり、Admin API の応答本文ではありません。イベントの `organization` は `GET /organizations/{id}` の `name` の代わりに `displayName` を持ち、`domain` は `{ "domain", "verificationToken", "createdAt", "verifiedAt" }` です(Admin API のドメインは `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`)。
+
+| ステータス | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | その組織がなく、リクエストにカーソルがなく、その id に記録されたイベントもない |
+| 404 | `organization_events_not_enabled` | 組織イベントが有効でない: ホストが `AddAuthagonalOrganizationEvents` を呼び出していない |
+| 400 | `invalid_cursor` | 一覧が発行していないカーソル |
+
+### サインインルール {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+組織のメンバーが使える方法と、どの Entra テナントやホスト型ドメインから入れるかを定めます。ルールの働きは[サインインルール](organizations#sign-in-rules)にあります。`PUT` の本文と、`GET` および `PUT` の応答は次のとおりです。
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` は `password`、`passkey`、接続 ID(テナントレベルまたは組織専用)を列挙します。`tenantPins` は `methods` にある接続 ID をその Entra テナント ID に対応付け、`hostedDomainPins` は `methods` にある接続 ID を列挙します。どちらのピンも省略可能で、既定は空です。`PUT` は各値の前後の空白を除き、重複を取り除き、`200` と保存されたルールで応答します。組織にルールがない間、`GET` は `404 sign_in_rules_not_found` で応答します(組織自体の `GET` は `signInRules` を `null` として示します)。`DELETE` は `204` で応答し、冪等です。書き込みはそれぞれ `organization.sign_in_rules_set` または `organization.sign_in_rules_cleared` として監査され、処理したインスタンスではただちに有効になります。
+
+| ステータス | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | そのような組織がない |
+| 400 | `invalid_sign_in_rules` | `PUT` に本文がない |
+| 400 | `methods_required` | `methods` が空 |
+| 400 | `unknown_method` | 方法が `password` でも `passkey` でも、この組織が使える接続でもない |
+| 400 | `invalid_pin` | ピンが `methods` にない接続、または OIDC でない接続を指している |
+| 400 | `sign_in_rules_too_large` | ルールの JSON が 30,000 文字を超える |
+| 400 | `invalid_tenant_id` | テナント ID が空、または `tenantPins` の接続が 1 つも挙げていない |
+
+### SCIM 設定 {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+組織の [SCIM ディレクトリ](scim#organization-scoped-scim)に必要なもの、つまり[外部発行者](scim#external-issuers)でのテナントと、ロール名です。`PUT` の本文と、`GET` および `PUT` の応答は次のとおりです。
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+どのメンバーも省略可能で、設定されていないものは応答に含まれません。`issuer` は構成された発行者の `Name` です。`DELETE` は `204` で応答し、冪等です。変更は、すべてのインスタンスで次の SCIM リクエストから適用され、`PUT` と `DELETE` はメンバーのグループロールを計算し直します。書き込みは `organization.scim_settings_set` と `organization.scim_settings_cleared` として監査されます。
+
+| ステータス | `error` | 条件 |
+|---|---|---|
+| 404 | `organization_not_found` | そのような組織がない |
+| 404 | `scim_settings_not_found` | `GET` で、組織に設定がない |
+| 400 | `invalid_scim_settings` | `PUT` に本文がない、または `roleMap` か `groupRoles` に空の名前がある |
+| 400 | `unknown_issuer` | `issuer` が構成された発行者ではない |
+| 400 | `invalid_tenant_id` | `tenantId` が空 |
+| 400 | `invalid_role` | ロールが空 |
+| 400 | `role_reserved` | ロールが `tenant:` または `platform:` で始まる |
+| 400 | `scim_settings_too_large` | 設定が JSON で 30,000 文字を超えている |
+| 409 | `scim_tenant_taken` | 別の組織がその発行者のテナントを保持している (大文字と小文字を区別せずに比較) |
 
 ### 組織のバックフィル {#backfill-organizations}
 
@@ -692,13 +834,15 @@ Content-Type: application/json
 
 `organizationId` は任意で、トークンが作成する各ユーザーにタグを付けます([組織](organizations#membership-from-a-scim-token)を参照)。既存の組織を指す必要があり、そうでない場合は `400 unknown_organization` となり、形式が不正な値は `400 invalid_request` になります。
 
+`"organizationScoped": true` を指定すると、トークンはその組織に限定されます。[組織スコープの SCIM](scim#organization-scoped-scim) を参照してください。`organizationId` がない場合は `400 invalid_request` になります。
+
 ### トークンの一覧表示 {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-生のトークンの値を含めずに、トークンのメタデータ (ID、作成日) を返します。
+生のトークンの値を含めずに、トークンのメタデータ (ID、作成日) を返します。各トークンには `organizationScoped` が `true` または `false` で示されます。
 
 ### トークンの失効 {#revoke-token}
 

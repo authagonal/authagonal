@@ -35,7 +35,8 @@ public sealed class DynamoOrganizationMembershipStore(
     public async Task<IReadOnlyList<OrganizationMembership>> ListByUserAsync(string userId, CancellationToken ct = default)
     {
         var results = new List<OrganizationMembership>();
-        await foreach (var item in userMemberships.QueryAsync(UserPk(userId), ct: ct).ConfigureAwait(false))
+        // Consistently: an empty answer deletes the account of a failed SCIM create.
+        await foreach (var item in userMemberships.QueryAsync(UserPk(userId), consistentRead: true, ct: ct).ConfigureAwait(false))
             results.Add(Read(item));
         return results;
     }
@@ -43,7 +44,8 @@ public sealed class DynamoOrganizationMembershipStore(
     public async Task<IReadOnlyList<OrganizationMembership>> ListByOrganizationAsync(string organizationId, CancellationToken ct = default)
     {
         var results = new List<OrganizationMembership>();
-        await foreach (var item in orgMembers.QueryAsync(OrgPk(organizationId), ct: ct).ConfigureAwait(false))
+        // Consistently: group roles are compared with these rows straight after members are written.
+        await foreach (var item in orgMembers.QueryAsync(OrgPk(organizationId), consistentRead: true, ct: ct).ConfigureAwait(false))
             results.Add(Read(item));
         return results;
     }
@@ -66,6 +68,71 @@ public sealed class DynamoOrganizationMembershipStore(
         {
             await tombstones.WriteUpsertAsync("OrganizationMembers", orgPk, membership.UserId, ct).ConfigureAwait(false);
             await tombstones.WriteUpsertAsync("UserMemberships", userPk, membership.OrganizationId, ct).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<bool> ReplaceIfUnchangedAsync(
+        OrganizationMembership? expected, OrganizationMembership membership, CancellationToken ct = default)
+    {
+        var json = JsonSerializer.Serialize(membership, AwsJsonContext.Default.OrganizationMembership);
+        var orgPk = OrgPk(membership.OrganizationId);
+        var userPk = UserPk(membership.UserId);
+        var forward = Dyn.Item(orgPk, membership.UserId);
+        forward.PutS("data", json);
+
+        // The forward row is the membership, so it carries the condition; the other follows it.
+        var written = expected is null
+            ? await orgMembers.PutIfAbsentAsync(forward, ct).ConfigureAwait(false)
+            : await orgMembers.GetAsync(orgPk, membership.UserId, ct).ConfigureAwait(false) is { } stored
+                && Read(stored).IsSameRowAs(expected)
+                && await orgMembers.PutIfAttrsEqualAsync(
+                    forward, new Dictionary<string, string> { ["data"] = stored.GetStr("data") }, ct).ConfigureAwait(false);
+        // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote, which
+        // the other row and the change log have still to follow.
+        if (!written && (await GetAsync(membership.OrganizationId, membership.UserId, ct).ConfigureAwait(false))?.IsSameRowAs(membership) != true)
+            return false;
+
+        var reverse = Dyn.Item(userPk, membership.OrganizationId);
+        reverse.PutS("data", json);
+        await userMemberships.PutAsync(reverse, ct).ConfigureAwait(false);
+
+        if (tombstones is not null)
+        {
+            await tombstones.WriteUpsertAsync("OrganizationMembers", orgPk, membership.UserId, ct).ConfigureAwait(false);
+            await tombstones.WriteUpsertAsync("UserMemberships", userPk, membership.OrganizationId, ct).ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    public async Task<bool> SetGroupRolesAsync(
+        string organizationId, string userId, IReadOnlyList<string> groupRoles, DateTimeOffset updatedAt,
+        CancellationToken ct = default)
+    {
+        // The forward row is the membership, and what a refresh compares: written last, so that one sent again after
+        // half a write still finds it wrong and repairs both. Each row is changed from what it holds itself.
+        await SetAsync(userMemberships, "UserMemberships", UserPk(userId), organizationId).ConfigureAwait(false);
+        return await SetAsync(orgMembers, "OrganizationMembers", OrgPk(organizationId), userId).ConfigureAwait(false);
+
+        async Task<bool> SetAsync(DynamoTable table, string logicalTable, string pk, string sk)
+        {
+            // These rows carry no version, and need none: the document itself is what the write must find
+            // unchanged. Losing it is another write landing, so going round again follows somebody's progress.
+            while (await table.GetAsync(pk, sk, ct).ConfigureAwait(false) is { } stored)
+            {
+                var membership = Read(stored);
+                membership.GroupRoles = [.. groupRoles];
+                membership.UpdatedAt = updatedAt;
+                var next = Dyn.Item(pk, sk);
+                next.PutS("data", JsonSerializer.Serialize(membership, AwsJsonContext.Default.OrganizationMembership));
+                if (!await table.PutIfAttrsEqualAsync(
+                        next, new Dictionary<string, string> { ["data"] = stored.GetStr("data") }, ct).ConfigureAwait(false))
+                    continue;
+
+                if (tombstones is not null)
+                    await tombstones.WriteUpsertAsync(logicalTable, pk, sk, ct).ConfigureAwait(false);
+                return true;
+            }
+            return false;
         }
     }
 

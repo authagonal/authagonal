@@ -65,6 +65,8 @@ public sealed class ClientEntity : ITableEntity
     // Defaulted rather than nullable, like every other list column: a row written before this existed
     // deserialises as an empty list, which is exactly what "unrestricted" means for this field.
     public string RestrictedToOrganizationIdsJson { get; set; } = "[]";
+    // Nullable so a row written before this existed reads as naming no set.
+    public string? BrandingSet { get; set; }
     public int MfaPolicy { get; set; }
     // Nullable so pre-existing rows read as "no JWKS" (secret-only client) without a migration.
     public string? JwksJson { get; set; }
@@ -110,6 +112,7 @@ public sealed class ClientEntity : ITableEntity
         RefreshTokenExpiration = (int)client.RefreshTokenExpiration,
         ProvisioningAppsJson = JsonSerializer.Serialize(client.ProvisioningApps, AzureJsonContext.Default.ListString),
         RestrictedToOrganizationIdsJson = JsonSerializer.Serialize(client.RestrictedToOrganizationIds, AzureJsonContext.Default.ListString),
+        BrandingSet = client.BrandingSet,
         MfaPolicy = (int)client.MfaPolicy,
         JwksJson = client.JwksJson,
         JwksUri = client.JwksUri,
@@ -161,6 +164,7 @@ public sealed class ClientEntity : ITableEntity
         RefreshTokenExpiration = (RefreshTokenExpiration)RefreshTokenExpiration,
         ProvisioningApps = JsonSerializer.Deserialize(ProvisioningAppsJson, AzureJsonContext.Default.ListString) ?? [],
         RestrictedToOrganizationIds = JsonSerializer.Deserialize(RestrictedToOrganizationIdsJson, AzureJsonContext.Default.ListString) ?? [],
+        BrandingSet = BrandingSet,
         MfaPolicy = (MfaPolicy)MfaPolicy,
         JwksJson = JwksJson,
         JwksUri = JwksUri,

@@ -188,6 +188,7 @@ public static class OidcEndpoints
         IOrganizationMembershipStore memberships,
         IConfiguration configuration,
         IOptions<AuthOptions> authOptions,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -202,8 +203,10 @@ public static class OidcEndpoints
             var idpErrorDescription = query["error_description"].ToString();
             logger.LogWarning("OIDC IdP returned error: {Error} - {Description}", idpError, idpErrorDescription);
 
-            // We don't have returnUrl without valid state, redirect to login with error
-            return Results.Redirect($"/login?error=oidc_error&error_description={Uri.EscapeDataString(idpErrorDescription ?? idpError)}");
+            var landing = $"/login?error=oidc_error&error_description={Uri.EscapeDataString(idpErrorDescription ?? idpError)}";
+            if (await ReturnUrlOfRefusedSignInAsync(httpContext, stateStore, state, logger, ct) is { } refusedReturnUrl)
+                landing += $"&returnUrl={Uri.EscapeDataString(refusedReturnUrl)}";
+            return Results.Redirect(landing);
         }
 
         if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(state))
@@ -211,10 +214,8 @@ public static class OidcEndpoints
 
         // F48d: the state must match the browser-bound cookie set at /oidc/{id}/login (login-CSRF defense).
         // Checked before consuming state so a cross-browser callback can't burn a victim's pending state.
-        var boundState = httpContext.Request.Cookies[StateCookieName];
         httpContext.Response.Cookies.Delete(StateCookieName, new CookieOptions { Path = "/oidc" });
-        if (string.IsNullOrEmpty(boundState) ||
-            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(boundState), Encoding.UTF8.GetBytes(state)))
+        if (!IsBoundToThisBrowser(httpContext, state))
         {
             logger.LogWarning("OIDC state cookie missing or mismatched — possible login CSRF");
             return Results.BadRequest(new { error = "invalid_state", error_description = "State binding validation failed" });
@@ -435,6 +436,24 @@ public static class OidcEndpoints
         var existingLogin = await userStore.FindLoginAsync(provider, providerKey, ct);
         var user = existingLogin is not null ? await userStore.GetAsync(existingLogin.UserId, ct) : null;
 
+        // The organisation sign-in rule (D-7): this connection, and the tenant and hosted domain its token names
+        // for a connection the rule pins (D-3). Against the stored user's address when the federated identity is
+        // already linked, else the upstream's — which is also the address an account adopted below is found
+        // by. Here, before adoption rewrites any binding and before a just-in-time user is created, so a refused
+        // sign-in leaves nothing behind; answered by redirect, as this callback's other refusals are.
+        var signInRule = await signInRules.EvaluateConnectionAsync(
+            user?.Email ?? email, stateData.ConnectionId, config.OrganizationId,
+            tenantId: Claim(validationResult.Claims, "tid"),
+            hostedDomain: Claim(validationResult.Claims, "hd"),
+            ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "OIDC sign-in through connection {ConnectionId} refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                stateData.ConnectionId, signInRule.Rule?.OrganizationId, signInRule.Error);
+            return RedirectWithError(returnUrl, signInRule.Error!, signInRule.ErrorDescription!);
+        }
+
         // Attach this IdP to an existing local account by email ONLY when the connection is explicitly
         // authorised for that email's domain (AllowedDomains vouches the IdP owns it). email_verified is
         // an upstream-controlled boolean and is NOT sufficient to seize a pre-existing (possibly admin)
@@ -585,7 +604,7 @@ public static class OidcEndpoints
             }
             catch (ProvisioningException ex)
             {
-                await userStore.DeleteAsync(user.Id, ct);
+                await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
                 logger.LogWarning(ex, "Provisioning rejected OIDC SSO user {Email}", email);
                 return Results.BadRequest(new { error = "provisioning_rejected", message = ex.Message });
             }
@@ -681,13 +700,19 @@ public static class OidcEndpoints
         // additionally guarded on the refresh token actually being present.
         federationClaims.Add(new Claim("upstream_connection_id", stateData.ConnectionId));
 
+        // How this session signed in (D-5): the connection. On the federation claims so the MFA verify or
+        // enrolment that may finish this sign-in carries it too (CookieSignInHelper.PendingSignInMethod). Not
+        // `federated:`-prefixed, so it never reaches a token.
+        federationClaims.Add(new Claim(CookieSignInHelper.SignInMethodClaim, SignInRuleService.ConnectionMethod(stateData.ConnectionId)));
+
         // An ORG-SCOPED connection binds this session to its organisation and makes the user a member of
         // it. On the federation claims so it survives the MFA park/resume path, where the resumed sign-in
         // mints org_id from exactly this claim.
         if (!string.IsNullOrWhiteSpace(config.OrganizationId))
         {
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
-                memberships, config.OrganizationId, user.Id, stateData.ConnectionId, logger, ct));
+                memberships, config.OrganizationId, user.Id, stateData.ConnectionId, logger,
+                httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
         }
 
         if (config.RevalidateOnRefresh && !string.IsNullOrEmpty(upstreamRefreshToken))
@@ -957,16 +982,60 @@ public static class OidcEndpoints
         return null;
     }
 
+    /// <summary>True when <paramref name="state"/> is the one the browser's cookie holds, set as its sign-in left.</summary>
+    private static bool IsBoundToThisBrowser(HttpContext httpContext, string state)
+    {
+        var boundState = httpContext.Request.Cookies[StateCookieName];
+        return !string.IsNullOrEmpty(boundState)
+            && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(boundState), Encoding.UTF8.GetBytes(state));
+    }
+
+    /// <summary>
+    /// The returnUrl of a sign-in its provider answered with an error, so a person who cancelled there is still
+    /// signing in to the app they came from. Reads the state and leaves it and the cookie as they were: pressing
+    /// Back to the provider and completing there finishes the same sign-in. Null when the state is not this
+    /// browser's, when the sign-in began with no returnUrl, and on a host with no branding sets.
+    /// </summary>
+    private static async Task<string?> ReturnUrlOfRefusedSignInAsync(
+        HttpContext httpContext, Authagonal.Core.Services.IOidcStateStore stateStore, string state, ILogger logger,
+        CancellationToken ct)
+    {
+        var brandingSets = httpContext.RequestServices.GetService<Authagonal.Core.Stores.IBrandingSetStore>();
+        if (brandingSets is null || string.IsNullOrEmpty(state) || !IsBoundToThisBrowser(httpContext, state))
+            return null;
+
+        try
+        {
+            if ((await brandingSets.ListAsync(ct)).Count == 0)
+                return null;
+
+            var returnUrl = (await stateStore.PeekAsync(state, ct))?.ReturnUrl;
+            return returnUrl == NoReturnUrl ? null : returnUrl;
+        }
+        catch (Exception ex)
+        {
+            // The person is owed the provider's error whether or not the stores can be read.
+            logger.LogWarning(ex, "A sign-in its OIDC provider refused could not be read back; landing without its returnUrl");
+            return null;
+        }
+    }
+
+    /// <summary>Where a sign-in that named nowhere to return to ends up.</summary>
+    private const string NoReturnUrl = "/login";
+
     /// <summary>See <see cref="Authagonal.Core.Services.LocalRedirect"/> — one shared implementation, and it
     /// rejects the control characters that defeated every local copy of this check.</summary>
     private static string SanitizeReturnUrl(string? url)
-        => Authagonal.Core.Services.LocalRedirect.Sanitize(url, "/login");
+        => Authagonal.Core.Services.LocalRedirect.Sanitize(url, NoReturnUrl);
 
     // F48c: appends the OAuth error to returnUrl with the correct separator. returnUrl is the original
     // /authorize URL, which already carries a query string — a naive "?error=" produced a malformed
     // double-"?" that swallowed the error params.
     private static IResult RedirectWithError(string returnUrl, string error, string description)
     {
+        // An error an earlier, failed federation appended is replaced, not added to: authorize reads two as one
+        // comma-joined value that matches no code.
+        returnUrl = AuthorizeEndpoint.WithoutErrorParameters(returnUrl);
         var sep = returnUrl.Contains('?') ? '&' : '?';
         return Results.Redirect($"{returnUrl}{sep}error={Uri.EscapeDataString(error)}&error_description={Uri.EscapeDataString(description)}");
     }

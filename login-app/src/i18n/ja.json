@@ -37,6 +37,7 @@
   "continueToApp": "{{app}}に進む",
   "invalidLink": "無効なリンク",
   "invalidOrExpiredLink": "このリセットリンクは無効か、有効期限が切れています。",
+  "passwordChangeRequired": "続行する前にパスワードを変更する必要があります。下で新しいパスワードを設定してください。",
   "requestNewResetLink": "新しいリセットリンクをリクエスト",
   "passwordNotMeetRequirements": "パスワードが要件を満たしていません",
   "passwordsDoNotMatch": "パスワードが一致しません",
@@ -181,5 +182,13 @@
   "invite.successTitle": "設定が完了しました",
   "invite.successMessage": "パスワードを設定しました。サインインできます。",
   "invite.invalidTitle": "招待が無効です",
-  "invite.invalidMessage": "この招待リンクは無効か、有効期限が切れています。招待した方に新しいリンクの送信を依頼してください。"
+  "invite.invalidMessage": "この招待リンクは無効か、有効期限が切れています。招待した方に新しいリンクの送信を依頼してください。",
+  "signInMethodsLimited": "お客様の組織ではサインイン方法が制限されています。このメールアドレスでは、以下の方法のみ利用できます。",
+  "signInMethodNotAllowed": "お客様の組織では、{{methods}}でのサインインが必要です。",
+  "signInMethodAnyAllowed": "組織が許可している方法",
+  "signInMethodPassword": "メールアドレスとパスワード",
+  "signInMethodPasskey": "パスキー",
+  "signInAccountNotManaged": "お客様の組織では、組織専用のアカウントでのサインインが必要です。",
+  "signInWithPasskey": "パスキーでサインイン",
+  "errorPasskeyFailed": "パスキーでのサインインを完了できませんでした。もう一度お試しください。"
 }

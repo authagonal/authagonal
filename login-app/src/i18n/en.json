@@ -37,6 +37,7 @@
   "continueToApp": "Continue to {{app}}",
   "invalidLink": "Invalid link",
   "invalidOrExpiredLink": "This reset link is invalid or has expired.",
+  "passwordChangeRequired": "Your password must be changed before you can continue. Choose a new password below.",
   "requestNewResetLink": "Request a new reset link",
   "passwordNotMeetRequirements": "Password does not meet the requirements",
   "passwordsDoNotMatch": "Passwords do not match",
@@ -181,5 +182,13 @@
   "invite.successTitle": "You're all set",
   "invite.successMessage": "Your password is set. You can sign in now.",
   "invite.invalidTitle": "Invalid invitation",
-  "invite.invalidMessage": "This invitation link is invalid or has expired. Ask the person who invited you to send a new one."
+  "invite.invalidMessage": "This invitation link is invalid or has expired. Ask the person who invited you to send a new one.",
+  "signInMethodsLimited": "Your organization limits how you can sign in. Only the methods below are available for this email address.",
+  "signInMethodNotAllowed": "Your organization requires you to sign in with {{methods}}.",
+  "signInMethodAnyAllowed": "a method your organization allows",
+  "signInMethodPassword": "your email and password",
+  "signInMethodPasskey": "a passkey",
+  "signInAccountNotManaged": "Your organization requires you to sign in with your organization's own account.",
+  "signInWithPasskey": "Sign in with a passkey",
+  "errorPasskeyFailed": "Passkey sign-in could not be completed. Please try again."
 }

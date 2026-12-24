@@ -60,6 +60,49 @@ public sealed class DeviceAuthorizationTests : IAsyncLifetime
         Assert.Matches(@"^[A-Z0-9]{4}-[A-Z0-9]{4}$", userCode);
     }
 
+    /// <summary>
+    /// The complete URI names the client only when that client has a set, which is all the page wants it for,
+    /// and following it opens the page under that set. The URI for typing the code names nobody.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeviceAuthorization_CompleteUri_LeadsToThePageOfTheClientsSet(bool withSet)
+    {
+        await _factory.NameClientAsync(AuthagonalTestFactory.AdminClientId, withSet);
+        var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["client_id"] = AuthagonalTestFactory.AdminClientId,
+            ["client_secret"] = AuthagonalTestFactory.AdminClientSecret,
+            ["scope"] = "openid"
+        });
+        var json = await (await _client.PostAsync("/connect/deviceauthorization", form)).Content.ReadFromJsonAsync<JsonElement>();
+        var userCode = json.GetProperty("user_code").GetString()!;
+        var carried = $"?user_code={userCode}" + (withSet ? $"&client_id={AuthagonalTestFactory.AdminClientId}" : "");
+
+        Assert.Equal($"{AuthagonalTestFactory.TestIssuer}/device", json.GetProperty("verification_uri").GetString());
+        var complete = json.GetProperty("verification_uri_complete").GetString()!;
+        Assert.Equal($"{AuthagonalTestFactory.TestIssuer}/device{carried}", complete);
+
+        var landing = (await _client.GetAsync(new Uri(complete).PathAndQuery)).Headers.Location!.ToString();
+        Assert.Equal($"/login/device{carried}", landing);
+        Assert.Equal(withSet ? LoginPageBranding.SetAppName : LoginPageBranding.TenantAppName, await _factory.AppNameAtAsync(landing));
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("?user_code=ABCD-EFGH", "?user_code=ABCD-EFGH")]
+    [InlineData("?client_id=reader", "?client_id=reader")]
+    [InlineData("?client_id=a%26b%3Dc&user_code=A%20B", "?user_code=A%20B&client_id=a%26b%3Dc")]
+    [InlineData("?user_code=&client_id=%20&other=1", "")]
+    public async Task Device_PassesOnTheCodeAndTheClient_AndNothingElse(string query, string passedOn)
+    {
+        var response = await _client.GetAsync("/device" + query);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/login/device" + passedOn, response.Headers.Location!.ToString());
+    }
+
     [Fact]
     public async Task DeviceAuthorization_UnknownClient_Returns401()
     {

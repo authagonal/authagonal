@@ -5,6 +5,7 @@ using Authagonal.Server.Endpoints.Scim;
 using Authagonal.Server.Middleware;
 using Authagonal.Server.Services;
 using Authagonal.Server.Services.Cluster;
+using Authagonal.Server.Services.Scim;
 
 namespace Authagonal.Server;
 
@@ -37,6 +38,7 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(ApiErrorDetail))]
 [JsonSerializable(typeof(SsoRedirectError))]
 [JsonSerializable(typeof(LockedOutError))]
+[JsonSerializable(typeof(PasswordChangeRequiredResponse))]
 [JsonSerializable(typeof(RegistrationSuccess))]
 [JsonSerializable(typeof(ScimError))]
 // Endpoint response DTOs (trim-safe replacements for anonymous types)
@@ -83,6 +85,8 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(UserExistsResponse))]
 [JsonSerializable(typeof(ScopeListResponse))]
 [JsonSerializable(typeof(Scope))]
+[JsonSerializable(typeof(BrandingSetResponse))]
+[JsonSerializable(typeof(BrandingSetListResponse))]
 [JsonSerializable(typeof(OAuthClient))]
 [JsonSerializable(typeof(List<OAuthClient>))]
 [JsonSerializable(typeof(Authagonal.Server.Endpoints.Admin.ProvisioningAppRequest))]
@@ -106,15 +110,23 @@ namespace Authagonal.Server;
 [JsonSerializable(typeof(ClientRegistrationResponse))]
 [JsonSerializable(typeof(ScimTokenCreatedResponse))]
 [JsonSerializable(typeof(ScimTokenListResponse))]
+// What the host's provisioning apps are told about an organisation's group, and what they answer
+[JsonSerializable(typeof(GroupChangeRequest))]
+[JsonSerializable(typeof(GroupCancelRequest))]
+[JsonSerializable(typeof(GroupTryResponse))]
 // Organisation operations (Services/OrganizationOperations.cs) and their admin endpoints
 [JsonSerializable(typeof(OrganizationDto))]
 [JsonSerializable(typeof(ResultPage<OrganizationDto>))]
 [JsonSerializable(typeof(MembershipDto))]
 [JsonSerializable(typeof(ResultPage<MembershipDto>))]
+[JsonSerializable(typeof(OrganizationEvent))]
+[JsonSerializable(typeof(ResultPage<OrganizationEvent>))]
 [JsonSerializable(typeof(Authagonal.Server.Endpoints.Admin.OrganizationEndpoints.UserOrganizationListResponse))]
 [JsonSerializable(typeof(OrganizationDomainDto))]
 [JsonSerializable(typeof(BackfillResultDto))]
 [JsonSerializable(typeof(OperationErrorResponse))]
+[JsonSerializable(typeof(OrganizationSignInRules))]
+[JsonSerializable(typeof(OrganizationScimSettings))]
 [JsonSerializable(typeof(InvitedUser))]
 [JsonSerializable(typeof(SentResult))]
 // Email

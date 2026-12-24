@@ -3,7 +3,7 @@ using Authagonal.Core.Models;
 
 namespace Authagonal.Server.Endpoints.Scim;
 
-public sealed class ScimUserResource
+public class ScimUserResource
 {
     [JsonPropertyName("schemas")]
     public string[] Schemas { get; set; } = ["urn:ietf:params:scim:schemas:core:2.0:User"];

@@ -22,6 +22,8 @@ Khi khởi động, SPA tải `/branding.json`. Nếu tệp không tồn tại h
 - Chân trang "Được cung cấp bởi Authagonal"
 - CSS tùy chỉnh để tạo kiểu sâu hơn
 
+Một host có nhiều ứng dụng có thể cho mỗi client OAuth một giao diện riêng bằng [bộ thương hiệu](#branding-sets).
+
 ## Tên tổ chức {#organisation-name}
 
 Trên một host multi-tenant có phân giải tổ chức cho request (ví dụ một tên miền tùy chỉnh được gắn cố định
@@ -45,7 +47,7 @@ với một khách hàng), payload `authagonal-boot` có thể mang thành phầ
 `organization` là `null` (hoặc không có thành phần này) khi request không phân giải được tổ chức nào:
 một triển khai single-tenant, hoặc một triển khai không gắn tổ chức nào với tên miền tùy chỉnh của host này. Bản thân thư viện phân giải tổ chức cho một request ẩn danh, trước khi xác thực, theo thứ tự nêu trong [Tổ chức](organizations#organizations-on-the-login-page): trước hết là ghim host có thẩm quyền, rồi tổ chức của request ủy quyền, rồi một giới hạn client chỉ có một mục. Host có cơ chế phân giải trước xác thực riêng (Authagonal Cloud gắn một tổ chức cho mỗi tên miền tùy chỉnh) đặt ghim đó qua `ITenantContext` (`OrganizationId` cùng với `OrganizationIdIsAuthoritative`), mà `LoginBootPayloadBuilder.BuildAsync` phân giải thông qua `PreAuthOrganizationResolver`, hoặc tự dựng một record `LoginBootPayload` rồi truyền cho `LoginBootPayloadBuilder.InjectIntoShell`. `BuildAsync` không nhận tham số tổ chức nào.
 
-Khi có `organization.name` và giá trị này khác `branding.appName` (không phân biệt hoa thường, đã cắt khoảng trắng,
+Khi có `organization.name` và giá trị này khác `branding.appName`, đọc sau khi đã trộn [bộ thương hiệu](#branding-sets) và thương hiệu tổ chức, nếu có (không phân biệt hoa thường, đã cắt khoảng trắng,
 để một tổ chức trùng tên với tenant không tạo ra "Acme / Đang đăng nhập vào Acme"),
 thẻ đăng nhập hiển thị một dòng phụ dưới tiêu đề: "Đang đăng nhập vào {name}"
 (`data-testid="login-org-name"`, khóa i18n `login.signingInTo`). Dòng này được hiển thị một lần, bởi phần đầu
@@ -56,7 +58,7 @@ và tài khoản) đều hiển thị giống hệt nhau. Không có gì đượ
 
 ## Thương hiệu tổ chức {#organisation-branding}
 
-Khi request được phân giải tới một tổ chức, `BrandingJson` của tổ chức đó được trộn theo từng trường đè lên thương hiệu của tenant, và kết quả là thành viên `branding` của boot payload. Trường null hoặc không có sẽ kế thừa giá trị của tenant, khóa không xác định bị bỏ qua, giá trị sai kiểu giữ giá trị của tenant cho khóa đó, `languages` thay thế danh sách của tenant, và một tài liệu sai định dạng cho ra thương hiệu của tenant nguyên vẹn. Tổ chức không thể đặt `showRegistration`. Các quy tắc nằm trong [Tổ chức](organizations#organization-branding) (`OrganizationBranding.Merge`).
+Khi request được phân giải tới một tổ chức, `BrandingJson` của tổ chức đó được trộn theo từng trường đè lên thương hiệu nằm bên dưới: của tenant, với [bộ thương hiệu](#branding-sets) của client đè lên trên khi trang có bộ đó. Kết quả là thành viên `branding` của boot payload. Trường null hoặc không có sẽ kế thừa giá trị bên dưới, khóa không xác định bị bỏ qua, giá trị sai kiểu giữ giá trị bên dưới cho khóa đó, `languages` thay thế danh sách bên dưới, và một tài liệu sai định dạng không thay đổi gì. Tổ chức không thể đặt `showRegistration`. Các quy tắc nằm trong [Tổ chức](organizations#organization-branding) (`OrganizationBranding.Merge`).
 
 Máy chủ độc lập dựng boot payload bằng `LoginBootPayloadBuilder` cho các route đăng nhập (`/login`, `/accept-invite` và các route SPA khác; đường dẫn gốc `/` được phục vụ dưới dạng `index.html` thuần, không có payload, nên không hiển thị tổ chức nào), và `MapAuthagonalLoginFallback()` nhúng nó dưới dạng `<script type="application/json" id="authagonal-boot">` ngay trước `</head>`. `branding.json` được đọc lại ở mỗi request, nên chỉnh sửa tệp đã mount có hiệu lực ngay; tệp không có hoặc sai định dạng được coi là `{}` (kèm cảnh báo nếu sai định dạng). Nếu có gì thất bại, `index.html` thuần được phục vụ và SPA lấy `/branding.json` như trước.
 
@@ -66,7 +68,114 @@ Máy chủ độc lập dựng boot payload bằng `LoginBootPayloadBuilder` cho
 
 Tiêu đề là tiêu đề lời mời đã bản địa hóa cùng tên ứng dụng, phần thân nêu tên tổ chức và mọi giá trị đều được mã hóa HTML. Một lời mời đơn giản (không có tổ chức) dùng các giá trị mặc định và nêu tên người gửi (`Email:SenderName`, nếu không thì `Authagonal`).
 
-Host có `IEmailService` riêng không bị ảnh hưởng. `SendUserInviteEmailAsync` mặc định của interface gửi email đặt lại mật khẩu kèm liên kết chấp nhận; hãy ghi đè để gửi lời mời mang thương hiệu của riêng bạn. Trang mà liên kết mở ra, `/accept-invite`, là một phần của ứng dụng đăng nhập và lấy `branding.json` của tenant như mọi trang khác, với thương hiệu của tổ chức mà tham số `organization` nêu tên được trộn đè lên ([ở trên](#organisation-branding)).
+Host có `IEmailService` riêng không bị ảnh hưởng. `SendUserInviteEmailAsync` mặc định của interface gửi email đặt lại mật khẩu kèm liên kết chấp nhận; hãy ghi đè để gửi lời mời mang thương hiệu của riêng bạn. Trang mà liên kết mở ra, `/accept-invite`, là một phần của ứng dụng đăng nhập và lấy `branding.json` của tenant, với thương hiệu của tổ chức mà tham số `organization` nêu tên được trộn đè lên ([ở trên](#organisation-branding)). Liên kết tích hợp sẵn không nêu client nào, nên trang không có [bộ thương hiệu](#branding-sets).
+
+## Bộ thương hiệu {#branding-sets}
+
+Bộ thương hiệu là một tập thiết lập thương hiệu có tên cho các trang đăng nhập. Host định nghĩa những bộ mình cần, và mỗi client OAuth nêu tên nhiều nhất một bộ. Nhiều client có thể dùng chung một bộ. Người đăng nhập vào một client có nêu tên một bộ sẽ thấy các trang đăng nhập theo bộ đó.
+
+Không trang nào đổi giao diện cho đến khi có một bộ và một client nêu tên nó. Bộ thương hiệu không thay đổi email nào.
+
+### Định nghĩa một bộ và nêu tên nó {#define-a-set-and-name-it}
+
+Một bộ có tên và một tài liệu thương hiệu cùng cấu trúc với `branding.json`. Định nghĩa các bộ trong [cấu hình](configuration#branding-sets) hoặc qua [admin API](admin-api#branding-sets). Client nêu tên bộ của mình trong `BrandingSet` (cấu hình) hoặc `brandingSet` (admin API):
+
+```json
+{
+  "BrandingSets": [
+    { "Name": "reader", "Branding": { "appName": "Reader", "primaryColor": "#0f766e" } },
+    { "Name": "planner", "Branding": { "appName": "Planner", "primaryColor": "#7c3aed" } }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" },
+    { "ClientId": "planner-web", "BrandingSet": "planner" }
+  ]
+}
+```
+
+Tên gồm 1 đến 64 chữ cái ASCII, chữ số, `-`, `_` và `.`, bắt đầu bằng chữ cái hoặc chữ số. Tên phân biệt hoa thường: `reader` và `Reader` là hai bộ. Đăng ký client động không thể gán bộ cho client.
+
+### Ba lớp {#the-three-layers}
+
+Thương hiệu của một trang được dựng theo từng trường, theo thứ tự sau:
+
+1. thương hiệu của tenant (`branding.json`);
+2. rồi đến bộ của client;
+3. rồi đến thương hiệu của [tổ chức](#organisation-branding).
+
+Lớp sau thắng ở mỗi trường mà nó đặt. Trường null hoặc không có sẽ kế thừa. `languages` thay thế toàn bộ danh sách.
+
+Ví dụ:
+
+| Trường | Tenant | Bộ `reader` | Tổ chức | Trang hiển thị |
+|---|---|---|---|---|
+| `appName` | `Acme Corp` | `Reader` | | `Reader` |
+| `primaryColor` | `#1a56db` | `#0f766e` | | `#0f766e` |
+| `logoUrl` | `/branding/acme.svg` | `/branding/reader.svg` | `/branding/widgets.svg` | `/branding/widgets.svg` |
+| `supportEmail` | `help@acme.com` | | | `help@acme.com` |
+
+Dòng "Đang đăng nhập vào {organisation}" theo [quy tắc thông thường](#organisation-name), so với `appName` sau khi trộn, ở đây là `Reader`.
+
+### Một bộ được đặt những gì {#what-a-set-may-set}
+
+Một bộ được đặt mọi trường mà `branding.json` đặt được, tức 19 trường trong [Tùy chọn](#options):
+
+`appName`, `logoUrl`, `primaryColor`, `supportEmail`, `showForgotPassword`, `showRegistration`, `customCssUrl`, `welcomeTitle`, `welcomeSubtitle`, `languages`, `poweredBy`, `darkMode`, `lightBg`, `lightCardBg`, `darkBg`, `darkCardBg`, `darkPrimaryColor`, `lightLogoBg`, `darkLogoBg`.
+
+Trong đó có `showRegistration`, trường mà tổ chức vẫn không đặt được. Mọi khóa khác được lưu cùng bộ và không có tác dụng. Các màu email thuộc số đó.
+
+### Trang tìm client của mình thế nào {#how-a-page-finds-its-client}
+
+Trang đăng nhập đọc client từ chính địa chỉ của nó. Nó dùng cái đầu tiên có mặt trong số sau:
+
+1. `client_id` trong `returnUrl` của trang;
+2. tham số `client_id` của chính trang (lần đăng nhập của một thiết bị);
+3. tham số `continue_client` của trang (liên kết từ một email).
+
+Cái đầu tiên có mặt sẽ quyết định. Nếu client đó không xác định, bị vô hiệu hóa hoặc không nêu tên bộ nào, trang không có bộ, và cái tiếp theo không được thử. Tổ chức được tìm giống như khi không có bộ nào.
+
+Một bộ không phải là riêng tư: bất kỳ ai biết client id đều có thể mở một trang đăng nhập mang bộ của client đó.
+
+Bộ đến được trang qua payload `authagonal-boot`. Máy chủ độc lập gửi payload này trên mọi route đăng nhập trừ đường dẫn gốc `/`. Host tự phục vụ ứng dụng đăng nhập cần payload đó, từ `LoginBootPayloadBuilder`, để hiển thị các bộ.
+
+### Những trang nào giữ client {#which-pages-keep-the-client}
+
+Client của lần đăng nhập được giữ trên:
+
+- các trang đăng nhập, đăng ký và quên mật khẩu, cùng các liên kết giữa chúng;
+- các trang thử thách và thiết lập MFA, và trang chấp thuận;
+- liên kết đặt lại mật khẩu gửi qua email. Trang đặt lại giữ lần đăng nhập trên các liên kết để đăng nhập và để yêu cầu lại;
+- các địa chỉ `/login` mà liên kết xác nhận email dẫn tới, kể cả khi thất bại, và liên kết đăng nhập trên trang nhỏ của chính nó;
+- lần quay về từ đăng nhập bên ngoài có `returnUrl`, kể cả khi nhà cung cấp OIDC trả lỗi, chẳng hạn đăng nhập bị hủy;
+- `verification_uri_complete` của một thiết bị. Nó mang `client_id` khi client nêu tên một bộ, và trang thiết bị giữ giá trị đó trong suốt quá trình đăng nhập.
+
+Những trường hợp sau không mang thương hiệu của client:
+
+- device code được gõ tại `verification_uri`. Người đó chưa nêu client nào, và việc tra mã trước khi đăng nhập sẽ cho phép bất kỳ ai dò mã;
+- yêu cầu đặt lại mật khẩu, hoặc đăng ký tài khoản, từ một trang chỉ có `continue_client`. Liên kết gửi qua email (để đặt lại mật khẩu hoặc xác nhận địa chỉ) mang theo `returnUrl`, mà trang đó không có;
+- trang chấp thuận cho agent, trừ khi `returnUrl` của nó nêu tên một client. Id trong đường dẫn là của agent, không phải của ứng dụng;
+- `/account` và `/grants` được mở riêng;
+- trang nhỏ của máy chủ mà liên kết xác nhận email mở ra, vốn không có thương hiệu;
+- host phục vụ ứng dụng đăng nhập mà không có boot payload.
+
+### Khi không lấy được bộ {#when-a-set-cannot-be-had}
+
+Một bộ không bao giờ chặn trang. Trang được phục vụ với thương hiệu của tenant, hoặc của tổ chức, khi:
+
+- client không xác định hoặc bị vô hiệu hóa, hoặc không nêu tên bộ nào;
+- client nêu tên một bộ không tồn tại. Log có cảnh báo nêu tên bộ;
+- một store bị lỗi, hoặc không trả lời trong vòng hai giây. Log có cảnh báo.
+
+Giá trị sai kiểu bên trong một bộ giữ giá trị bên dưới cho trường đó, kèm cảnh báo nêu tên bộ.
+
+Store của các bộ, `IBrandingSetStore` (`Authagonal.Core.Stores`), là tùy chọn. Các provider Azure, AWS và SQL đăng ký một store, và client store của chúng giữ tên bộ. Host có provider riêng mà muốn dùng bộ thì đăng ký interface đó, và giữ `OAuthClient.BrandingSet` trong client store của mình. Host có provider riêng không đăng ký store nào vẫn khởi động và phục vụ như trước: các trang không có bộ, các route quản trị trả `501`, và phần `BrandingSets` bị bỏ qua kèm cảnh báo.
+
+### Hoàn tác {#undo-it}
+
+- **Một client.** Gửi `"brandingSet": ""` hoặc `null` trong một `PUT` tới [client](admin-api#clients). Trong cấu hình, đặt `"BrandingSet": ""`; xóa khóa thì giá trị đã lưu được giữ nguyên. Một mục `Clients` trong cấu hình có nêu tên một bộ sẽ đặt lại bộ đó ở lần khởi động sau, nên hãy sửa cả ở đó.
+- **Một bộ.** `DELETE /api/v1/branding-sets/{name}`. Các client nêu tên nó vẫn giữ tên đó và quay về thương hiệu của tenant. Một bộ mới cùng tên sẽ lại áp dụng cho chúng. Hãy xóa nó cả khỏi phần `BrandingSets`, nếu không nó sẽ quay lại ở lần khởi động sau.
+
+Thay đổi qua admin API có hiệu lực ở trang được phục vụ kế tiếp, không cần khởi động lại.
 
 ## Cấu hình {#configuration}
 

@@ -17,6 +17,7 @@ Lưu trữ có thể được cấu hình theo một trong hai cách, cung cấp
 | `Storage:ConnectionString` | `Storage__ConnectionString` | Connection string của Azure Table Storage kèm account key. Phù hợp cho dev / Azurite. |
 | `Storage:TableServiceUri` | `Storage__TableServiceUri` | Endpoint Table Storage dùng managed identity, ví dụ `https://{account}.table.core.windows.net/`. Là lựa chọn thay thế cho `Storage:ConnectionString` và **được ưu tiên trong production**: xác thực qua `DefaultAzureCredential` nên không có access key nào phải nằm trong một secret. Host phải cấp cho workload identity vai trò **Storage Table Data Contributor**. |
 | `Issuer` | `Issuer` | URL gốc công khai của máy chủ này (ví dụ `https://auth.example.com`) |
+| `IssuerAliases` | `IssuerAliases` | Danh sách URL issuer tuyệt đối (`IssuerAliases:0`, `IssuerAliases:1`, ...; `IssuerAliases__0` trong môi trường), ví dụ `https://sso.example.org`. Tùy chọn; tắt nếu không đặt. Yêu cầu có host khớp với host của một alias (host chính xác, không phân biệt hoa thường, bỏ qua cổng, không có ký tự đại diện) được trả lời như issuer riêng của alias đó: `issuer` của discovery, mọi endpoint và `jwks_uri`, `iss` của mọi token được cấp tại đó, và bearer scheme của API tại host đó; host của `Issuer` không đổi và khóa ký dùng chung. Máy chủ từ chối khởi động, nêu tên mục, nếu một mục không phải URL http(s) tuyệt đối, có query hoặc fragment, có host của `Issuer`, hoặc lặp lại host của mục khác, hoặc nếu `IssuerAliases` là một giá trị đơn thay vì danh sách. Trình duyệt đăng nhập một lần cho mỗi host: khi đặt `Authentication:CookieDomain`, cookie được đặt tại host alias nằm ngoài miền đó không mang thuộc tính `Domain`. Alias cần `LoginAppUrl` tương đối. Đăng nhập bên ngoài tại alias quay về `{alias}/oidc/callback`, phải được đăng ký trước với nhà cung cấp. Nhà cung cấp danh tính của mỗi kết nối SAML cũng phải chấp nhận `{alias}/saml/{connectionId}/acs` làm địa chỉ trả về. Proxy đứng trước host alias phải giữ nguyên header `Host` gốc: alias được so khớp với host thô của yêu cầu và `X-Forwarded-Host` không được đọc, và mọi cache trước discovery phải phân biệt theo host. |
 
 ## Lưu trữ {#storage}
 
@@ -68,7 +69,7 @@ Lưu trữ có thể được cấu hình theo một trong hai cách, cung cấp
 | `Auth:AllowedInternalTargets` | *(rỗng)* | Các đích nội bộ mà Authagonal được phép lấy dữ liệu trên những đường mà **bạn** đã cung cấp URL: metadata SAML phía upstream, OIDC discovery phía upstream, callback cấp phát. Rỗng nghĩa là mọi địa chỉ nội bộ đều bị từ chối. Xem [Truy xuất ra ngoài](#outbound-fetches-ssrf-guard). |
 | `Auth:AllowOutboundProxy` | `false` | Gửi chính những lần truy xuất do người vận hành cấu hình đó qua HTTP proxy của môi trường, chấp nhận rằng phép kiểm tra địa chỉ không nhìn xuyên qua được proxy. Không bao giờ áp dụng cho một `jwks_uri` hay URI đăng xuất back-channel do client đăng ký. Xem [Truy xuất ra ngoài](#outbound-fetches-ssrf-guard). |
 | `Auth:AtRestBackfillEnabled` | `false` | Chạy việc bổ sung dữ liệu khi lưu trữ một lần lúc khởi động, trên leader của cụm. Nó viết lại mọi bản ghi người dùng hiện có và các dòng chỉ mục suy ra từ hồ sơ theo cơ chế lưu trữ hiện tại, đây là đường chuyển đổi để bật `IFieldCipher` / `IIndexTokenizer` trên một bản triển khai đã có dữ liệu (xem [Khả năng mở rộng](extensibility#pii-field-encryption-ifieldcipher)). Chỉ đăng ký một cipher thì chỉ mã hóa các dòng được ghi về sau. Đây là khối lượng ghi thực sự, lũy đẳng, và chạy một lần cho mỗi tiến trình, nên hãy tắt nó khi log báo đã chạy xong hoàn toàn. |
-| `Auth:MaxScimGroupsPerClient` | `5000` | Số nhóm SCIM tối đa mà một client cấp phát có thể sở hữu; thao tác tạo bị từ chối khi vượt quá. Bộ lưu trữ nhóm không có chỉ mục, nên một bảng không giới hạn sẽ khiến mọi lần phát hành token phải trả giá cho nó. |
+| `Auth:MaxScimGroupsPerClient` | `5000` | Số nhóm SCIM tối đa mà một client cấp phát, hoặc một tổ chức theo [SCIM theo phạm vi tổ chức](scim#organization-scoped-scim), có thể sở hữu; thao tác tạo bị từ chối khi vượt quá. Bộ lưu trữ nhóm không có chỉ mục, nên một bảng không giới hạn sẽ khiến mọi lần phát hành token phải trả giá cho nó. |
 | `Auth:MaxScimGroupMembers` | `10000` | Số thành viên tối đa mà một nhóm SCIM có thể chứa; các thao tác tạo, thay thế và patch bị từ chối khi vượt quá. |
 
 ## Data Protection {#data-protection}
@@ -97,12 +98,13 @@ Lúc khởi động, quy tắc này được áp đặt dựa trên các tùy ch
 | Thiết lập | Mặc định | Mô tả |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | Thời gian lưu đệm danh sách origin CORS được phép |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | Thời gian lưu đệm tài liệu OIDC discovery |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | Thời gian lưu đệm tài liệu OIDC discovery, và của các khóa ký của [issuer bên ngoài SCIM](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Thời gian lưu đệm metadata của SAML IdP |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Thời gian sống của tham số state trong ủy quyền OIDC |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Thời gian sống của ID AuthnRequest SAML (chống phát lại) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Thời gian chờ health check của Table Storage |
 | `Cache:HealthCheckCacheSeconds` | `5` | Thời gian câu trả lời của `/health` được dùng lại trước khi truy vấn bộ lưu trữ lần nữa (khớp với `Cache-Control: max-age` mà endpoint công bố). `0` thăm dò ở mọi request, điều này mở lại lỗ hổng khuếch đại ẩn danh mà cơ chế cache đã đóng lại. |
+| `Cache:SignInRulesCacheSeconds` | `30` | Thời gian tiến trình này dùng lại ảnh chụp các quy tắc đăng nhập và miền đã xác minh của các tổ chức trước khi liệt kê lại các tổ chức. Một lần ghi của tiến trình này vào tổ chức sẽ bỏ ảnh chụp ngay lập tức; thay đổi từ một instance khác xuất hiện trong khoảng số giây này. `0` liệt kê các tổ chức ở mỗi lần đăng nhập. Xem [Quy tắc đăng nhập](organizations#sign-in-rules). |
 
 ## Service chạy nền {#background-services}
 
@@ -158,6 +160,53 @@ Việc nạp sẵn là **chỉ cộng thêm và lũy đẳng**. Nó không bao g
 không phải là nguồn dữ liệu gốc về việc ai nắm giữ gì, nên một vai trò được cấp qua admin API vẫn còn sau
 lần khởi động lại tiếp theo.
 
+## Bộ thương hiệu {#branding-sets}
+
+Định nghĩa các [bộ thương hiệu](branding#branding-sets) trong mảng `BrandingSets`. Client nêu tên một bộ bằng `BrandingSet`.
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| Trường | Mô tả |
+|---|---|
+| `Name` | 1 đến 64 chữ cái ASCII, chữ số, `-`, `_` và `.`, bắt đầu bằng chữ cái hoặc chữ số. Phân biệt hoa thường |
+| `Branding` | Thương hiệu của bộ, theo [cấu trúc của `branding.json`](branding#options). Giá trị đặt trong dấu nháy, chẳng hạn `"true"`, được đọc theo kiểu mà khóa của nó nhận. Tối đa 32.000 ký tự JSON khi lưu; tài liệu dài hơn bị từ chối |
+
+Bằng biến môi trường:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__ClientId=reader-web
+Clients__0__BrandingSet=reader
+```
+
+Các bộ được lưu lúc khởi động, trước các client.
+
+- Bộ mà phần cấu hình nêu tên bị thay thế tài liệu, nên chỉnh sửa qua admin API đối với bộ đó chỉ tồn tại đến lần khởi động sau.
+- Bộ mà phần cấu hình không nêu tên được để nguyên. Xóa một mục không xóa bộ đã lưu.
+- Trên .NET 9, nơi cấu hình không phân biệt được `null` với chuỗi rỗng, chuỗi rỗng được đặt làm giá trị của chính một trường trong `Branding` được đọc là `null`, danh sách rỗng cũng vậy, nên trường nhận một trong hai giá trị đó sẽ kế thừa. Chuỗi rỗng bên trong một đối tượng bản địa hóa hoặc một mục ngôn ngữ được giữ đúng như đã viết. Để ghi đè một trường bằng giá trị rỗng ở đó, hãy dùng admin API. Trên .NET 10, `""` và `[]` được lưu đúng như đã viết.
+- Mục có tên không hợp lệ, không có `Branding`, hoặc có giá trị sai kiểu được ghi log lỗi và bị bỏ qua. Máy chủ vẫn khởi động.
+- Client nêu tên một bộ không tồn tại được lưu kèm cảnh báo. Bộ đó có thể được tạo sau.
+- Host không đăng ký `IBrandingSetStore` nào sẽ bỏ qua phần này, kèm cảnh báo.
+
 ## Client {#clients}
 
 Client được định nghĩa trong mảng `Clients` và được nạp sẵn lúc khởi động. Mỗi client có thể có:
@@ -205,6 +254,7 @@ Ghi chú về các trường (từ `ClientSeedService.ClientSeedConfig`):
 - **`BackChannelLogoutUri`**: nơi logout token back-channel được POST tới; xem [Đăng xuất back-channel](#back-channel-logout).
 - **`RestrictedToOrganizationIds`**: các id tổ chức mà client có thể được dùng cùng. Rỗng nghĩa là không giới hạn; một mục duy nhất còn chọn luôn tổ chức đó cho một request không nêu tổ chức nào (xem [Tổ chức](organizations)).
 - **`InitiateLoginUri`, `ClientUri`, `IsDefaultApplication`**: cung cấp dữ liệu cho danh sách `/api/auth/apps` và nút tiếp tục tới ứng dụng trên màn hình đăng nhập.
+- **`BrandingSet`**: tên [bộ thương hiệu](#branding-sets) mà các trang đăng nhập của client này mang. Bỏ khóa này thì giá trị đã lưu được giữ; `null` hoặc `""` sẽ xóa giá trị.
 - **Không nạp sẵn được.** `RequireConsent`, `ProvisioningApps`, `RequirePushedAuthorizationRequests`, JWKS của client và các trường đăng xuất front-channel không có khóa trong cấu trúc dữ liệu nạp sẵn, nên cấu hình không thể đặt chúng. Các khóa không xác định bị bỏ qua mà không có cảnh báo.
 - Một dữ liệu nạp sẵn có scope hoặc audience vi phạm quy tắc scope dành riêng hoặc quy tắc audience sẽ bị từ chối kèm một log lỗi và bị bỏ qua.
 
@@ -301,7 +351,20 @@ Một trường bạn đặt sẽ ghi đè giá trị đã lưu ở mỗi lần 
 }
 ```
 
+`ReceiveGroups` (mặc định `false`) còn gửi cho ứng dụng [callback nhóm](provisioning#group-callbacks).
+
 Xem [Cấp phát](provisioning) để biết đặc tả đầy đủ của giao thức TCC.
+
+## SCIM {#scim}
+
+Các thiết lập của các endpoint [SCIM](scim). Mặc định tất cả đều tắt hoặc rỗng.
+
+| Thiết lập | Mặc định | Mô tả |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(rỗng)* | Các identity provider mà access token của chính chúng được chấp nhận, dưới dạng danh sách các mục có `Name`, `MetadataAddress`, `Issuer`, `Audiences`, `TenantClaim`, `RequiredClaims` và `AllowDelegatedTokens`. Xem [Issuer bên ngoài](scim#external-issuers). |
+| `Scim:DeactivateAccounts` | `false` | SCIM theo phạm vi tổ chức còn đóng và mở các tài khoản mà tổ chức quản lý. Xem [Tài khoản và `active`](scim#accounts-and-active). |
+| `Scim:RoleMap` | *(rỗng)* | Các tên vai trò của thư mục, mỗi tên kèm các vai trò tổ chức mà nó mang lại. `roleMap` riêng của một tổ chức thay thế nó. Xem [Vai trò](scim#roles). |
+| `Scim:DefaultRole` | `Member` | Vai trò của một thành viên mà thư mục không nêu vai trò nào khác. |
 
 ## Chính sách MFA {#mfa-policy}
 
@@ -660,7 +723,7 @@ Các giới hạn tần suất dựng sẵn bảo vệ những endpoint dễ b�
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 giờ (`Auth:PasswordResetWindowMinutes`) | Email đích |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 giờ (`Auth:PasswordResetWindowMinutes`) | IP của client |
 | `POST /connect/register` (khi được bật) | 10 | 1 giờ | IP của client |
-| Các endpoint SCIM | 200 | 1 phút | Client SCIM |
+| Các endpoint SCIM | 200 | 1 phút | Client SCIM, hoặc tổ chức với thông tin xác thực theo phạm vi tổ chức |
 
 Theo mặc định, các giới hạn được áp đặt **trong tiến trình, theo từng node** (phía sau điểm nối `IRateLimiter`), nên với N instance, mức trần hiệu lực là N lần giá trị đã cấu hình. Hãy coi chúng là lớp chặn dự phòng và áp đặt giới hạn toàn cục chính thức ở biên (WAF / ingress / CDN). Xem [Mở rộng quy mô](scaling#rate-limiting).
 

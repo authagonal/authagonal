@@ -255,6 +255,8 @@ Ist eine Organisation aufgelöst, gilt vor jeder mandantenweiten Regel:
 - **Mehrere Verbindungen** → die Domain der im Hint genannten E-Mail-Adresse wählt zwischen ihnen.
 - **Kein Treffer** → das mandantenweite Verhalten für `login_hint` und die Login-Karte, unverändert.
 
+Eine [Anmeldungsregel](organizations#sign-in-rules), die eine Verbindung auslässt, verhindert auch, dass die beiden Regeln für genau eine Verbindung und für die passende Domain sie wählen; die Anfrage läuft weiter, als hätte keine gegriffen. Maßgeblich ist die Regel, die die Adresse aus `login_hint` hält, ohne diese die der Organisation selbst. Einem `idp_hint` wird wie bisher gefolgt.
+
 Eine fehlgeschlagene Föderation, die mit `error=` in der Query zurückkommt, gibt diesen Fehler an die Relying
 Party zurück, statt erneut zu föderieren, sodass eine automatische Ansteuerung keine Schleife bilden kann.
 

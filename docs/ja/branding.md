@@ -22,6 +22,8 @@ locale: ja
 - 「Powered by Authagonal」フッター
 - より踏み込んだスタイル調整のためのカスタム CSS
 
+複数のアプリを持つホストは、[ブランディングセット](#branding-sets)を使って OAuth クライアントに独自の外観を与えられます。
+
 ## 組織名 {#organisation-name}
 
 リクエストに対して組織を解決するマルチテナントのホスト (たとえば 1 社の顧客に固定されたカスタムドメイン) では、`authagonal-boot` ペイロードに `branding` と `providers` に加えて 3 つ目のメンバーを含めることができます。
@@ -42,11 +44,11 @@ locale: ja
 
 リクエストがどの組織にも解決されなかった場合 (シングルテナントのデプロイや、このホストにカスタムドメインの固定がないデプロイ)、`organization` は `null` になります (またはメンバー自体が存在しません)。ライブラリ自体が、匿名の認証前リクエストに対して組織を解決します。順序は [組織](organizations#organizations-on-the-login-page)に記載のとおりで、まず権威あるホストの固定、次に認可リクエストの組織、次にエントリが 1 つだけのクライアント制限です。独自の認証前の解決手段を持つホスト (Authagonal Cloud はカスタムドメインごとに 1 つの組織を固定します) は、`ITenantContext` (`OrganizationId` と `OrganizationIdIsAuthoritative`) でその固定を設定します。これは `LoginBootPayloadBuilder.BuildAsync` が `PreAuthOrganizationResolver` を通じて解決します。あるいは、自分で `LoginBootPayload` レコードを構築して `LoginBootPayloadBuilder.InjectIntoShell` に渡します。`BuildAsync` は組織の引数を取りません。
 
-`organization.name` が存在し、かつ `branding.appName` と異なる場合 (大文字小文字を区別せず、前後の空白を除いて比較するため、テナントと同じ名前の組織で「Acme / Acmeにサインインしています」のような表示にはなりません)、ログインカードは見出しの下に「{name}にサインインしています」というサブタイトルを表示します (`data-testid="login-org-name"`、i18n キー `login.signingInTo`)。これは共有の `AuthLayout` ヘッダーで 1 回だけ描画されるため、それを通じてマウントされるすべてのルート (サインイン、登録、パスワードを忘れた場合/リセット、MFA のチャレンジとセットアップのページ、デバイスページ、同意とエージェント同意、グラント、アカウント) で同じように表示されます。`organization` が存在しない、`null` である、またはその名前が `branding.appName` と一致する場合は何も描画されず、ヘッダーは通常の余白を保ちます。
+`organization.name` が存在し、かつ `branding.appName` (存在すれば[ブランディングセット](#branding-sets)と組織のブランディングをマージした後の値を読みます) と異なる場合 (大文字小文字を区別せず、前後の空白を除いて比較するため、テナントと同じ名前の組織で「Acme / Acmeにサインインしています」のような表示にはなりません)、ログインカードは見出しの下に「{name}にサインインしています」というサブタイトルを表示します (`data-testid="login-org-name"`、i18n キー `login.signingInTo`)。これは共有の `AuthLayout` ヘッダーで 1 回だけ描画されるため、それを通じてマウントされるすべてのルート (サインイン、登録、パスワードを忘れた場合/リセット、MFA のチャレンジとセットアップのページ、デバイスページ、同意とエージェント同意、グラント、アカウント) で同じように表示されます。`organization` が存在しない、`null` である、またはその名前が `branding.appName` と一致する場合は何も描画されず、ヘッダーは通常の余白を保ちます。
 
 ## 組織のブランディング {#organisation-branding}
 
-リクエストが組織に解決される場合、その組織の `BrandingJson` がテナントのブランディングの上にフィールド単位でマージされ、その結果がブートペイロードの `branding` メンバーになります。null または存在しないフィールドはテナントの値を継承し、不明なキーは無視され、種類が誤っている値はそのキーについてテナントの値が維持され、`languages` はテナントのリストを置き換え、不正な形式のドキュメントはテナントのブランディングをそのまま返します。組織は `showRegistration` を設定できません。ルールは [組織](organizations#organization-branding) (`OrganizationBranding.Merge`) にあります。
+リクエストが組織に解決される場合、その組織の `BrandingJson` が下にあるブランディング (テナントのものと、ページにあればその上に重ねたクライアントの[ブランディングセット](#branding-sets)) の上にフィールド単位でマージされ、その結果がブートペイロードの `branding` メンバーになります。null または存在しないフィールドは下の値を継承し、不明なキーは無視され、種類が誤っている値はそのキーについて下の値が維持され、`languages` は下のリストを置き換え、不正な形式のドキュメントは何も変更しません。組織は `showRegistration` を設定できません。ルールは [組織](organizations#organization-branding) (`OrganizationBranding.Merge`) にあります。
 
 スタンドアロンサーバーは、ログインのルート (`/login`、`/accept-invite`、その他の SPA ルート) に対して `LoginBootPayloadBuilder` でブートペイロードを構築し (ルートそのもの `/` はペイロードなしのプレーンな `index.html` として返されるため、組織は表示されません)、`MapAuthagonalLoginFallback()` がそれを `<script type="application/json" id="authagonal-boot">` として `</head>` の直前にインラインで埋め込みます。`branding.json` はリクエストのたびに再読み込みされるため、マウントしたファイルの編集は即座に反映されます。ファイルが存在しない、または不正な形式の場合は `{}` として扱われます (不正な形式の場合は警告が出ます)。何かが失敗した場合はプレーンな `index.html` が返され、SPA はこれまでどおり `/branding.json` を取得します。
 
@@ -56,7 +58,114 @@ locale: ja
 
 件名は、ローカライズされた招待のタイトルとアプリ名で、本文には組織名が入り、すべての値は HTML エンコードされます。単純な招待(組織なし)は既定値を使い、送信者の名前(`Email:SenderName`、なければ `Authagonal`)を表示します。
 
-独自の `IEmailService` を持つホストには影響しません。インターフェースの既定の `SendUserInviteEmailAsync` は、承認リンク付きのパスワードリセットメールを送信します。独自のブランディングを施した招待を送るには、オーバーライドしてください。リンクが開くページ `/accept-invite` はログインアプリの一部で、他のページと同様にテナントの `branding.json` を使用し、その上に `organization` パラメーターで指定された組織のブランディングがマージされます([上記](#organisation-branding))。
+独自の `IEmailService` を持つホストには影響しません。インターフェースの既定の `SendUserInviteEmailAsync` は、承認リンク付きのパスワードリセットメールを送信します。独自のブランディングを施した招待を送るには、オーバーライドしてください。リンクが開くページ `/accept-invite` はログインアプリの一部で、テナントの `branding.json` を使用し、その上に `organization` パラメーターで指定された組織のブランディングがマージされます([上記](#organisation-branding))。組み込みのリンクはクライアントを指定しないため、このページには[ブランディングセット](#branding-sets)がありません。
+
+## ブランディングセット {#branding-sets}
+
+ブランディングセットは、ログインページのブランディングに名前を付けてまとめたものです。ホストは必要なセットを定義し、各 OAuth クライアントは最大で 1 つを指定します。複数のクライアントが 1 つのセットを共有できます。セットを指定するクライアントにサインインする人には、そのセットを適用したログインページが表示されます。
+
+セットが存在し、クライアントがそれを指定するまで、どのページの外観も変わりません。セットによってメールが変わることはありません。
+
+### セットを定義して指定する {#define-a-set-and-name-it}
+
+セットには名前と、`branding.json` と同じ形式のブランディングドキュメントがあります。セットは[構成](configuration#branding-sets)または[管理 API](admin-api#branding-sets) で定義します。クライアントは `BrandingSet` (構成) または `brandingSet` (管理 API) でセットを指定します。
+
+```json
+{
+  "BrandingSets": [
+    { "Name": "reader", "Branding": { "appName": "Reader", "primaryColor": "#0f766e" } },
+    { "Name": "planner", "Branding": { "appName": "Planner", "primaryColor": "#7c3aed" } }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" },
+    { "ClientId": "planner-web", "BrandingSet": "planner" }
+  ]
+}
+```
+
+名前は 1 から 64 文字の ASCII の英字、数字、`-`、`_`、`.` で、英字か数字で始まります。名前は大文字と小文字を区別します。`reader` と `Reader` は別のセットです。動的クライアント登録では、クライアントにセットを指定できません。
+
+### 3 つの層 {#the-three-layers}
+
+ページのブランディングは、次の順序でフィールドごとに組み立てられます。
+
+1. テナントのブランディング (`branding.json`)
+2. 次にクライアントのセット
+3. 次に[組織](#organisation-branding)のブランディング
+
+後の層は、自身が設定するフィールドごとに優先されます。null または存在しないフィールドは継承します。`languages` はリスト全体を置き換えます。
+
+例:
+
+| フィールド | テナント | セット `reader` | 組織 | ページの表示 |
+|---|---|---|---|---|
+| `appName` | `Acme Corp` | `Reader` | | `Reader` |
+| `primaryColor` | `#1a56db` | `#0f766e` | | `#0f766e` |
+| `logoUrl` | `/branding/acme.svg` | `/branding/reader.svg` | `/branding/widgets.svg` | `/branding/widgets.svg` |
+| `supportEmail` | `help@acme.com` | | | `help@acme.com` |
+
+「{organisation}にサインインしています」の行は[通常のルール](#organisation-name)に従い、マージ後の `appName` (この例では `Reader`) と比較されます。
+
+### セットで設定できるもの {#what-a-set-may-set}
+
+セットは、`branding.json` で設定できるすべてのフィールド、つまり[オプション](#options)の 19 個を設定できます。
+
+`appName`、`logoUrl`、`primaryColor`、`supportEmail`、`showForgotPassword`、`showRegistration`、`customCssUrl`、`welcomeTitle`、`welcomeSubtitle`、`languages`、`poweredBy`、`darkMode`、`lightBg`、`lightCardBg`、`darkBg`、`darkCardBg`、`darkPrimaryColor`、`lightLogoBg`、`darkLogoBg`。
+
+これには、組織では引き続き設定できない `showRegistration` も含まれます。それ以外のキーはセットとともに保持されますが、効果はありません。メールの色もその 1 つです。
+
+### ページがクライアントを特定する方法 {#how-a-page-finds-its-client}
+
+ログインページは、自身のアドレスからクライアントを読み取ります。次のうち、存在する最初のものを使います。
+
+1. `returnUrl` 内の `client_id`
+2. ページ自身の `client_id` パラメーター (デバイスのサインイン)
+3. `continue_client` パラメーター (メール内のリンク)
+
+最初に存在するものが決め手になります。そのクライアントが不明、無効、またはセットを指定していない場合、ページにセットはなく、次のものは試されません。組織は、セットがない場合と同じように特定されます。
+
+セットは非公開ではありません。クライアント ID を知っていれば、誰でもそのセットを適用したログインページを開けます。
+
+セットは `authagonal-boot` ペイロードでページに届きます。スタンドアロンサーバーは、ルートそのもの `/` を除くすべてのログインルートでこれを送ります。ログインアプリを自分で配信するホストがセットを表示するには、`LoginBootPayloadBuilder` が作るこのペイロードが必要です。
+
+### クライアントが引き継がれるページ {#which-pages-keep-the-client}
+
+サインインのクライアントは、次の場所で引き継がれます。
+
+- サインイン、登録、パスワードを忘れた場合の各ページと、それらの間のリンク
+- MFA のチャレンジとセットアップの各ページ、および同意ページ
+- メールで送られるパスワードのリセットリンク。リセットページは、サインインへのリンクと再要求のリンクにサインインを保持します
+- メール確認リンクの遷移先の `/login` アドレス (失敗した場合を含む) と、その小さな確認ページ上のサインインリンク
+- `returnUrl` を持つ外部サインインからの戻り (サインインのキャンセルなど、OIDC プロバイダーのエラーを含む)
+- デバイスの `verification_uri_complete`。クライアントがセットを指定している場合は `client_id` が含まれ、デバイスページはサインインの間それを保持します
+
+次のものには、クライアントのブランディングは適用されません。
+
+- `verification_uri` で入力するデバイスコード。その人はクライアントを指定しておらず、サインイン前にコードを照会すると、誰でもコードを試せてしまいます
+- `continue_client` しか持たないページで要求したパスワードのリセットや、そのページで行ったアカウント登録。メールのリンク (パスワードのリセット用、またはアドレスの確認用) が引き継ぐのは `returnUrl` ですが、そのページにはありません
+- エージェント同意ページ (`returnUrl` がクライアントを指定している場合を除く)。パス内の ID はアプリではなくエージェントのものです
+- 単独で開いた `/account` と `/grants`
+- メール確認リンクが開く小さなサーバーページ (ブランディングはありません)
+- ブートペイロードなしでログインアプリを配信するホスト
+
+### セットを取得できない場合 {#when-a-set-cannot-be-had}
+
+セットが原因でページが表示されなくなることはありません。次の場合、ページはテナントまたは組織のブランディングで表示されます。
+
+- クライアントが不明または無効であるか、セットを指定していない
+- クライアントが存在しないセットを指定している。ログにはセット名を示す警告が出ます
+- ストアが失敗するか、2 秒以内に応答しない。ログには警告が出ます
+
+セット内の種類が誤っている値は、そのフィールドについて下の値が維持され、セット名を示す警告が出ます。
+
+セットのストアである `IBrandingSetStore` (`Authagonal.Core.Stores`) は省略可能です。Azure、AWS、SQL の各プロバイダーはこれを登録し、それらのクライアントストアはセット名を保持します。独自のプロバイダーを持つホストでセットを使いたい場合は、このインターフェースを登録し、クライアントストアで `OAuthClient.BrandingSet` を保持してください。独自のプロバイダーがストアを登録しないホストは、これまでどおり起動して動作します。ページにセットはなく、管理ルートは `501` を返し、`BrandingSets` セクションは警告とともに無視されます。
+
+### 元に戻す {#undo-it}
+
+- **1 つのクライアント。** [クライアント](admin-api#clients)への `PUT` で `"brandingSet": ""` または `null` を送ります。構成では `"BrandingSet": ""` を設定します。キーを削除した場合は、保存された値が維持されます。構成の `Clients` のエントリがセットを指定している場合は、次の起動でそのセットに戻るため、そちらも変更してください。
+- **1 つのセット。** `DELETE /api/v1/branding-sets/{name}`。そのセットを指定しているクライアントは名前を保持し、テナントのブランディングに戻ります。同じ名前の新しいセットは、再びそれらに適用されます。`BrandingSets` セクションからも削除してください。そうしないと、次の起動で復活します。
+
+管理 API による変更は、再起動なしで、次に配信されるページに反映されます。
 
 ## 設定 {#configuration}
 

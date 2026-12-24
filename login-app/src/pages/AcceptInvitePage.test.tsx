@@ -13,9 +13,11 @@ vi.mock('../api', () => ({
   // Same constructor shape as the real class: it takes the server's { error, message } body.
   ApiRequestError: class ApiRequestError extends Error {
     error: string;
-    constructor(apiError: { error: string; message?: string }) {
+    allowedMethods?: unknown[];
+    constructor(apiError: { error: string; message?: string; allowedMethods?: unknown[] }) {
       super(apiError.message || apiError.error);
       this.error = apiError.error;
+      this.allowedMethods = apiError.allowedMethods;
     }
   },
 }));
@@ -97,6 +99,20 @@ describe('AcceptInvitePage', () => {
     fireEvent.change(confirmation(), { target: { value: 'Passw0rd!x1' } });
     fireEvent.submit(document.querySelector('form')!);
     await screen.findByText('invite.invalidMessage');
+  });
+
+  it('shows the sign-in-rule refusal sentence, never the raw code, when the rule leaves password out', async () => {
+    const { ApiRequestError } = await import('../api');
+    vi.mocked(resetPassword).mockRejectedValue(new ApiRequestError({
+      error: 'sign_in_method_not_allowed',
+      allowedMethods: [{ id: 'conn-1', type: 'oidc', name: 'Contoso Entra' }],
+    }));
+    await renderAt('?p=tok');
+    fireEvent.change(password(), { target: { value: 'Passw0rd!x1' } });
+    fireEvent.change(confirmation(), { target: { value: 'Passw0rd!x1' } });
+    fireEvent.submit(document.querySelector('form')!);
+    await screen.findByText('signInMethodNotAllowed');
+    expect(screen.queryByText('sign_in_method_not_allowed')).toBeNull();
   });
 
   it("shows the server's own message for weak_password", async () => {

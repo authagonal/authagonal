@@ -69,10 +69,23 @@ Client nên chuyển hướng tới một trang thiết lập MFA. Setup token x
 | `locked_out` | 423 | Quá nhiều lần thử thất bại. Có kèm `retryAfter` (giây). |
 | `account_disabled` | 403 | Tài khoản đã bị vô hiệu hóa (chỉ được báo sau khi nhập đúng mật khẩu) |
 | `email_not_confirmed` | 403 | Email chưa được xác minh (chỉ được báo sau khi nhập đúng mật khẩu) |
+| `password_change_required` | 403 | Mật khẩu đúng, nhưng người dùng phải đổi nó trước khi được cấp phiên (chỉ được báo sau khi nhập đúng mật khẩu và hoàn tất mọi bước MFA). Body mang `resetToken`, một token đặt lại dùng một lần. Xem bên dưới. |
 | `sso_required` | 409 | Tên miền yêu cầu SSO. `redirectUrl` trỏ tới trang đăng nhập SSO. |
+| `sign_in_method_not_allowed` | 403 | Tổ chức của người dùng không cho phép đăng nhập bằng mật khẩu với email này. Phản hồi còn có `allowedMethods` (xem [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals)). Được kiểm tra trước mật khẩu, nên mật khẩu sai cũng nhận mã này. |
 | `captcha_failed` | 400 | Xác minh Turnstile thất bại (chỉ khi Turnstile được cấu hình; khi đó request cần có trường `turnstileToken`) |
 | `email_required` | 400 | Trường email trống |
 | `password_required` | 400 | Trường mật khẩu trống |
+
+**Yêu cầu đổi mật khẩu (403):** Một người dùng bị gắn cờ phải đổi mật khẩu (người dùng được di chuyển từ nguồn Duende có cờ `ChangePassword` được đặt, xem [Di chuyển dữ liệu](migration)) sẽ không được cấp phiên khi đăng nhập bằng mật khẩu. Sau khi đã qua mật khẩu và mọi bước MFA mà người dùng có hoặc phải đăng ký, câu trả lời là:
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` được tạo giống cách tạo token trong email quên mật khẩu: hãy dùng nó tại `POST /api/auth/reset-password` làm `token`. Giao diện đăng nhập mặc định đưa người dùng tới `/reset-password?p={resetToken}&reason=password_change_required`, nơi trang đặt lại nói rõ vì sao họ ở đó. Đặt lại thành công sẽ đặt mật khẩu mới và xóa yêu cầu; lần đăng nhập kế tiếp là một lần đăng nhập bình thường. Cùng câu trả lời này cũng đến từ `POST /api/auth/mfa/verify` (xem bên dưới) và từ các bước xác nhận thiết lập TOTP và WebAuthn khi chúng kết thúc một lần đăng nhập bằng mật khẩu. Đăng nhập SAML, OIDC và passkey không bị chặn.
 
 ### Đăng ký {#register}
 
@@ -92,6 +105,8 @@ Tạo một tài khoản người dùng mới và gửi email xác minh. Trả v
 
 Việc đăng ký cố ý được thiết kế **trung lập trước việc dò tìm tài khoản**: nếu email đã được đăng ký, phản hồi vẫn là cùng một `201` trung lập (kèm một `userId` dùng một lần rồi bỏ) và chủ sở hữu thật sẽ nhận một email thông báo đăng nhập/đặt lại mật khẩu thay vào đó. Việc đăng ký cũng bị giới hạn tần suất theo IP, trả `429 rate_limited` khi vượt quá (cửa sổ thời gian và mức trần có thể cấu hình qua `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes`).
 
+Một địa chỉ email thuộc [quy tắc đăng nhập](organizations#sign-in-rules) của một tổ chức hoặc `registrationDomains` của một kết nối được trả lời trước khi tạo bất cứ thứ gì: `409 sso_required` với một `redirectUrl` mang địa chỉ dưới dạng `loginHint` khi quy tắc loại mật khẩu và cho phép đúng một phương thức bên ngoài, hoặc khi không quy tắc nào áp dụng cho địa chỉ và một kết nối sở hữu miền của nó, và `403` ở [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals) khi quy tắc loại mật khẩu và không cho phép phương thức bên ngoài nào hoặc cho phép nhiều phương thức. Nó chỉ phụ thuộc vào miền của địa chỉ, nên không tiết lộ gì về việc tài khoản có tồn tại hay không.
+
 ### Xác nhận email {#confirm-email}
 
 ```
@@ -99,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Xác nhận địa chỉ email của người dùng bằng token trong email xác minh. `GET` là liên kết bấm được trong email, nó chuyển hướng tới `/login?email_confirmed=1` (cộng thêm tham số `continue_client` khi việc đăng ký bắt nguồn từ một luồng OAuth). `POST` là đường dành cho chương trình và trả về JSON (token cũng có thể được gửi trong body JSON dưới dạng `{ "token": "..." }`); phản hồi có thể kèm một `appLink` tùy chọn (đích "tiếp tục tới ứng dụng").
+Xác nhận địa chỉ email của người dùng bằng token trong email xác minh. `GET` là liên kết bấm được trong email: nó hiển thị một trang một-cú-bấm và không thay đổi gì. Nút trên trang gửi token bằng `POST`, và trình duyệt được chuyển hướng tới `/login?email_confirmed=1`. Chương trình gọi `POST` nhận JSON (token cũng có thể được gửi trong body JSON dưới dạng `{ "token": "..." }`); phản hồi có thể kèm một `appLink` tùy chọn (đích "tiếp tục tới ứng dụng").
+
+Khi việc đăng ký bắt nguồn từ một lần đăng nhập, mọi địa chỉ `/login` mà trình duyệt được dẫn tới đều giữ lần đăng nhập đó: `continue_client` nêu client và `returnUrl` chứa request cần quay lại, mỗi tham số có mặt khi lần đăng ký có giá trị đó. `returnUrl` dài hơn 2048 ký tự sẽ bị bỏ qua. Điều này áp dụng cho chuyển hướng thành công, các chuyển hướng `error=` và liên kết đăng nhập trên các phản hồi đã hết hạn và đã xác nhận của trang một-cú-bấm.
 
 ### Provider {#providers}
 
@@ -150,6 +167,16 @@ Content-Type: application/json
 
 Luôn trả về `200` (chống dò tìm tài khoản). Nếu người dùng tồn tại, một email đặt lại mật khẩu sẽ được gửi.
 
+Tham số query tùy chọn `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) là lần đăng nhập mà người dùng đang rời đi. Giao diện đăng nhập mặc định gửi tham số này. Liên kết đặt lại mang nó theo:
+
+| `returnUrl` được gửi | Liên kết đặt lại thêm |
+|---|---|
+| Một đường dẫn trên máy chủ này, hoặc URL tuyệt đối thuộc origin của issuer, tối đa 2048 ký tự, không có `request_uri` (request được đẩy lên hết hạn sau vài phút) | `&returnUrl=...` |
+| Giá trị khác bất kỳ có nêu `client_id` | `&continue_client=...` |
+| Giá trị khác nữa, hoặc không có | Không thêm gì |
+
+Nếu [quy tắc đăng nhập](organizations#sign-in-rules) của tổ chức chứa địa chỉ loại mật khẩu, yêu cầu bị từ chối với `403` ở [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals), và không có email nào được gửi. Lời từ chối dựa trên miền, nên vẫn không tiết lộ gì về việc tài khoản có tồn tại hay không.
+
 ### Đặt lại mật khẩu {#reset-password}
 
 ```
@@ -167,6 +194,9 @@ Content-Type: application/json
 | `weak_password` | Không đáp ứng yêu cầu về độ mạnh |
 | `invalid_token` | Token sai định dạng |
 | `token_expired` | Token đã hết hạn (mặc định có hiệu lực 60 phút, có thể cấu hình qua `Auth:PasswordResetExpiryMinutes`) |
+| `sign_in_method_not_allowed` | Tổ chức của người dùng đã lưu không cho phép mật khẩu (`403`, kèm `allowedMethods`). Được kiểm tra khi dùng token, nên cũng bao phủ liên kết gửi trước quy tắc, và token không bị tiêu hao. |
+
+Đặt lại thành công cũng xóa cờ `password_change_required` trên người dùng.
 
 ### Phiên {#session}
 
@@ -259,6 +289,53 @@ Nếu không yêu cầu SSO:
 }
 ```
 
+### Phương thức đăng nhập {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+Ẩn danh như bước kiểm tra SSO và chỉ đọc từ miền của email, nên không bao giờ cho biết tài khoản có tồn tại hay không. Nó trả lời [quy tắc đăng nhập](organizations#sign-in-rules) của một tổ chức cho phép địa chỉ này dùng những phương thức nào, để ứng dụng đăng nhập chỉ hiển thị những phương thức đó, kèm thông báo rằng tổ chức giới hạn cách thành viên đăng nhập:
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` là `password`, `passkey`, `oidc` hoặc `saml`; `id` là `password`, `passkey` hoặc id của kết nối, và `name` là tên hiển thị của kết nối. Không có gì khác về quy tắc được trả về: không có id tenant, không có pin, không có tổ chức. Địa chỉ không có quy tắc, địa chỉ sai định dạng và địa chỉ bị thiếu đều trả lời `{ "restricted": false, "methods": [] }`, và ứng dụng đăng nhập hiển thị mọi phương thức như trước. Truy vấn này chỉ là gợi ý cho giao diện đăng nhập. Việc thực thi không phụ thuộc vào nó, vì mỗi lối vào tự hỏi quy tắc.
+
+### Từ chối do quy tắc đăng nhập {#sign-in-rule-refusals}
+
+Khi [quy tắc đăng nhập](organizations#sign-in-rules) của một tổ chức từ chối một lần đăng nhập, đăng nhập bằng mật khẩu, hoàn tất đăng nhập không mật khẩu, đăng ký, quên mật khẩu và đặt lại mật khẩu đều trả về `403`:
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | Ý nghĩa |
+|---|---|
+| `sign_in_method_not_allowed` | Phương thức không nằm trong số được quy tắc cho phép. `error_description` nêu các phương thức được phép. |
+| `sign_in_account_not_managed` | Kết nối được phép, nhưng token của nó không đến từ tenant Entra đã ghim (`tid`) hoặc miền được lưu trữ (`hd`) của tổ chức, hoặc không mang claim đó. `error_description` nêu tài khoản cần dùng thay thế. |
+
+`allowedMethods` liệt kê những gì quy tắc cho phép, theo dạng của truy vấn ở trên: kết nối trước, rồi passkey, rồi mật khẩu. `error_description` bằng tiếng Anh; giao diện đăng nhập nên hiển thị bản dịch riêng của `error`.
+
+Callback OIDC và ACS của SAML từ chối bằng chuyển hướng, trước khi tạo bất kỳ người dùng nào, đến địa chỉ quay về của chính lần đăng nhập đó. Trong luồng thông thường, đó là `/connect/authorize`, nơi gửi cho ứng dụng đăng nhập `?error=<code>` mà không kèm mô tả, nên giao diện đăng nhập tự xây dựng phải hiển thị câu của riêng nó cho mã đó. Lần đăng nhập bắt đầu bằng `idp_hint`, hoặc được định tuyến đến kết nối của một tổ chức trước khi có ai đăng nhập, thì trả lỗi về cho ứng dụng, trên `redirect_uri` của nó.
+
+Một phiên hiện có được kiểm tra lại theo quy tắc. Tại `/connect/authorize`, phiên có phương thức không còn được phép sẽ bị đăng xuất và chuyển đến đăng nhập (`login_required` với `prompt=none`), và refresh bị từ chối bằng `invalid_grant` mà vẫn giữ grant, nên phiên quay lại khi quy tắc cho phép lại phương thức của phiên. Token do `POST /api/v1/token` phát hành được miễn. Xem [Phiên được kiểm tra lại](organizations#a-session-is-checked-again).
+
 ### Chính sách mật khẩu {#password-policy}
 
 ```
@@ -309,7 +386,7 @@ Content-Type: application/json
 }
 ```
 
-Xác minh một thử thách MFA. Khi thành công, đặt auth cookie và trả về thông tin người dùng.
+Xác minh một thử thách MFA. Khi thành công, đặt auth cookie và trả về thông tin người dùng. Nếu thử thách đến từ một lần đăng nhập bằng mật khẩu của người dùng bị gắn cờ phải đổi mật khẩu, một mã đúng sẽ được trả lời bằng `403 password_change_required` kèm một `resetToken` thay vào đó (thử thách bị tiêu thụ và không có cookie nào được đặt; xem [Đăng nhập](#login)).
 
 **Phương thức:**
 
@@ -351,6 +428,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Khi bước xác nhận là bước cuối của một lần đăng nhập bằng mật khẩu của người dùng bị gắn cờ phải đổi mật khẩu (nó được thực hiện bằng setup token), việc đăng ký vẫn có hiệu lực, setup token bị tiêu thụ, và câu trả lời là `403 password_change_required` kèm một `resetToken` (xem [Đăng nhập](#login)). Bước xác nhận WebAuthn bên dưới cũng làm như vậy.
 
 ### Thiết lập WebAuthn / passkey {#webauthn--passkey-setup}
 
@@ -396,6 +475,8 @@ POST /api/auth/mfa/passwordless/complete
 
 Đăng nhập bằng thông tin xác thực có thể khám phá (passkey lưu trên thiết bị) mà không cần ngữ cảnh người dùng từ trước: `begin` phát hành một thử thách assertion với danh sách `allowCredentials` rỗng, và `complete` phân giải người dùng **từ** passkey được chọn, xác minh assertion, rồi đăng nhập cho họ (phiên mang dấu MFA, vì passkey là xác thực mạnh chống phishing). Vì chưa có người dùng nào được xác định trước nghi thức này, bước 6 của WebAuthn §7.2 khiến user handle của authenticator trở thành bắt buộc ở đây: một assertion không có user handle bị từ chối với `401 user_handle_required`, và một assertion nêu một tài khoản khác với chủ sở hữu của thông tin xác thực bị từ chối với `401 credential_not_found`. Nếu tên miền email của người dùng được phân giải định tuyến qua SSO, việc đăng nhập bị từ chối với `409 sso_required` + `redirectUrl` để một passkey cục bộ không thể lách qua một IdP bắt buộc.
 
+Nếu [quy tắc đăng nhập](organizations#sign-in-rules) của tổ chức người dùng loại passkey, `complete` bị từ chối với `403` ở [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals), sau bước kiểm tra `sso_required`. Đăng nhập bằng passkey được tính là `passkey`.
+
 ## Ủy quyền thiết bị (RFC 8628) {#device-authorization-rfc-8628}
 
 ### Yêu cầu device code {#request-device-code}
@@ -419,6 +500,8 @@ Trả về một device code, một user code, và một verification URI:
   "interval": 5
 }
 ```
+
+Khi client nêu tên một [bộ thương hiệu](branding#branding-sets), `verification_uri_complete` còn kết thúc bằng `&client_id=...`, để các trang đăng nhập mang được bộ đó. `GET /device` chuyển `user_code` và `client_id` tiếp tới trang `/device` của ứng dụng đăng nhập. `verification_uri` không bao giờ mang client.
 
 `expires_in` lấy từ `DeviceCodeLifetimeSeconds` của client (mặc định 300). Thiết bị hiển thị `verification_uri` và `user_code` cho người dùng, rồi thăm dò token endpoint với `device_code`, không nhanh hơn mỗi `interval` giây một lần, nếu không token endpoint sẽ trả lời `slow_down` (RFC 8628 §3.5). Khi người dùng chưa chấp thuận, token endpoint trả về `authorization_pending`. Người dùng truy cập verification URI, đăng nhập, và nhập user code để chấp thuận.
 
@@ -645,7 +728,9 @@ SPA mặc định (`login-app/`) là một bản cài đặt của API này. Đ�
 1. Phục vụ giao diện của bạn tại các đường dẫn `/login`, `/forgot-password`, `/reset-password`, `/consent`, `/device`
 2. Authorize endpoint chuyển hướng người dùng chưa xác thực tới `/login?returnUrl={encoded-authorize-url}`
 3. Sau khi đăng nhập thành công (cookie đã được đặt), chuyển hướng người dùng tới `returnUrl`
-4. Liên kết đặt lại mật khẩu dùng `{Issuer}/login/reset-password?p={token}` (SPA đăng nhập được gắn dưới `/login`)
+4. Liên kết đặt lại mật khẩu dùng `{Issuer}/login/reset-password?p={token}` (SPA đăng nhập được gắn dưới `/login`), theo sau là `&returnUrl=...` hoặc `&continue_client=...` khi yêu cầu đến kèm một lần đăng nhập (xem [Quên mật khẩu](#forgot-password)). Hãy giữ nó trên các liên kết quay lại đăng nhập và yêu cầu lại của bạn
+5. Giữ `returnUrl`, `continue_client` và `client_id` của trang thiết bị trên các liên kết của riêng bạn, kể cả `returnUrl` mà bạn dùng khi đưa một người chưa đăng nhập đi đăng nhập. [Bộ thương hiệu](branding#how-a-page-finds-its-client) tìm client dựa vào chúng
+6. Lỗi mà nhà cung cấp OIDC trả về khi quay lại sẽ đến `/login?error=oidc_error&error_description=...`, kèm `returnUrl` của lần đăng nhập nếu host có [bộ thương hiệu](branding#branding-sets), lần đăng nhập đó có `returnUrl` và `state` được trả về khớp với cookie của trình duyệt
 
 Giao diện của bạn phải được phục vụ từ **cùng origin** với API vì:
 - Xác thực bằng cookie dùng `SameSite=Lax` + `HttpOnly`

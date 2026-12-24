@@ -255,6 +255,8 @@ With an organization resolved, and before any tenant-wide rule:
 - **Several connections** → the hinted email domain picks between them.
 - **No match** → the tenant-wide `login_hint` and login-card behaviour, unchanged.
 
+A [sign-in rule](organizations#sign-in-rules) that leaves a connection out also stops the two rules above from choosing it, and the request goes on as if neither had matched: the rule holding the `login_hint` address, or without one the organization's own. An `idp_hint` is followed as before.
+
 A federation that failed and bounced back with `error=` on the query returns that error to the relying
 party rather than federating again, so an auto-challenge cannot loop.
 

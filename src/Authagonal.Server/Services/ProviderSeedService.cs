@@ -35,6 +35,14 @@ public sealed class ProviderSeedService(
                 continue;
             }
 
+            if (SignInRuleService.IsReservedMethodId(seed.ConnectionId))
+            {
+                logger.LogError(
+                    "Skipping SAML provider seed entry '{ConnectionId}': that id is a mark the server itself writes on a session",
+                    seed.ConnectionId);
+                continue;
+            }
+
             // Read, then merge — do NOT rebuild from the seed.
             //
             // This constructed a brand-new SamlProviderConfig and upserted it, and SamlProviderSeed has no
@@ -64,7 +72,11 @@ public sealed class ProviderSeedService(
             config.MetadataLocation = seed.MetadataLocation ?? (existing?.MetadataLocation is { Length: > 0 } m ? m
                 : throw new InvalidOperationException(
                     $"SAML provider '{seed.ConnectionId}' is missing required MetadataLocation"));
+            // Stored as given: a blank one keeps the connection off the login page and out of the domain index.
             config.OrganizationId = seed.OrganizationId ?? existing?.OrganizationId;
+            // An organisation's own connection holds no registration domains (the admin API refuses them), so a
+            // connection the seed moves into one gives up what it held as a tenant-level connection.
+            if (!string.IsNullOrWhiteSpace(config.OrganizationId)) config.RegistrationDomains = [];
             config.AllowedDomains = seed.AllowedDomains ?? existing?.AllowedDomains ?? [];
             config.JitProvisioningEnabled = seed.JitProvisioningEnabled;
             config.ChallengeMfaAfterLogin = seed.ChallengeMfaAfterLogin;
@@ -112,6 +124,14 @@ public sealed class ProviderSeedService(
                 continue;
             }
 
+            if (SignInRuleService.IsReservedMethodId(seed.ConnectionId))
+            {
+                logger.LogError(
+                    "Skipping OIDC provider seed entry '{ConnectionId}': that id is a mark the server itself writes on a session",
+                    seed.ConnectionId);
+                continue;
+            }
+
             var protectedSecret = await secretProvider.ProtectAsync(
                 $"oidc-{seed.ConnectionId}-client-secret",
                 seed.ClientSecret ?? throw new InvalidOperationException(
@@ -138,6 +158,7 @@ public sealed class ProviderSeedService(
                     seed.ConnectionId, seed.RedirectUrl, derivedCallback);
             }
 
+            var organizationId = seed.OrganizationId ?? existingOidc?.OrganizationId;
             var config = new OidcProviderConfig
             {
                 ConnectionId = seed.ConnectionId,
@@ -153,7 +174,7 @@ public sealed class ProviderSeedService(
                 // not be right for every tenant sharing a connection. Kept as supplied so an existing row
                 // round-trips unchanged; a supplied value that is not the derived one is warned about below.
                 RedirectUrl = seed.RedirectUrl ?? "",
-                OrganizationId = seed.OrganizationId ?? existingOidc?.OrganizationId,
+                OrganizationId = organizationId,
                 AllowedDomains = seed.AllowedDomains ?? [],
                 JitProvisioningEnabled = seed.JitProvisioningEnabled,
                 UseUpstreamSubjectAsUserId = seed.UseUpstreamSubjectAsUserId,
@@ -167,6 +188,11 @@ public sealed class ProviderSeedService(
                 IsExternalConnection = seed.IsExternalConnection,
                 SessionExpClaim = seed.SessionExpClaim,
                 InteractionPath = seed.InteractionPath,
+                // Admin-managed (the seed has no key for it), so an adopted connection keeps its registration domains.
+                // Dropped when the connection belongs to an organisation: the admin API refuses them there.
+                RegistrationDomains = string.IsNullOrWhiteSpace(organizationId)
+                    ? existingOidc?.RegistrationDomains ?? []
+                    : [],
                 CreatedAt = existingOidc?.CreatedAt ?? DateTimeOffset.UtcNow,
                 UpdatedAt = existingOidc is null ? null : DateTimeOffset.UtcNow,
             };

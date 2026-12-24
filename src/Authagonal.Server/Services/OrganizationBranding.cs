@@ -6,12 +6,14 @@ using Microsoft.Extensions.Logging;
 namespace Authagonal.Server.Services;
 
 /// <summary>
-/// Merges an <see cref="Organization.BrandingJson"/> over a tenant's branding, field by field.
+/// Merges an <see cref="Organization.BrandingJson"/>, or a client's <see cref="BrandingSet"/>, over the
+/// branding beneath it, field by field.
 /// </summary>
 /// <remarks>
 /// The contract is <see cref="Organization.BrandingJson"/>'s own: null means inherit everything, and a
 /// host that renders it merges field by field, so an organisation that sets only a logo keeps the
-/// tenant's colours.
+/// tenant's colours. A login page's branding is the tenant's, then the set of the client that sent the
+/// person there, then the organisation's.
 /// <para>
 /// It works on JSON rather than a typed model because the branding a host hands the login page is not
 /// a shape this library owns. The standalone server's is an operator's <c>branding.json</c>, whose keys
@@ -20,7 +22,7 @@ namespace Authagonal.Server.Services;
 /// </remarks>
 public static class OrganizationBranding
 {
-    private enum Kind
+    internal enum Kind
     {
         String,
         Boolean,
@@ -31,18 +33,18 @@ public static class OrganizationBranding
     }
 
     /// <summary>
-    /// What an organisation may set, by the name the login app reads it under: <c>BrandingConfig</c> in
-    /// <c>login-app/src/branding.ts</c>, plus the five email-surface colours a multi-tenant host also
-    /// keeps, and less <c>showRegistration</c>. The tenant's own policy decides whether the login page
-    /// advertises registration, and an organisation is not the authority for that decision.
-    /// <c>showForgotPassword</c> is not policy and an organisation may set it.
+    /// What a branding set may set, by the name the login app reads it under, with the kind each takes: every
+    /// field of <c>BrandingConfig</c> in <c>login-app/src/branding.ts</c>, <c>showRegistration</c> among them,
+    /// and no email colour, because emails keep the tenant's branding. The admin API and configuration check a
+    /// set against this list, and a merge of a set reads it, so a set that is accepted is one a page shows.
     /// </summary>
-    private static readonly Dictionary<string, (string Name, Kind Kind)> AllowedKeys = Build(
+    internal static readonly IReadOnlyDictionary<string, (string Name, Kind Kind)> BrandingSetKeys = Build(
         ("appName", Kind.String),
         ("logoUrl", Kind.String),
         ("primaryColor", Kind.String),
         ("supportEmail", Kind.String),
         ("showForgotPassword", Kind.Boolean),
+        ("showRegistration", Kind.Boolean),
         ("customCssUrl", Kind.String),
         ("welcomeTitle", Kind.Localized),
         ("welcomeSubtitle", Kind.Localized),
@@ -55,28 +57,39 @@ public static class OrganizationBranding
         ("darkCardBg", Kind.String),
         ("darkPrimaryColor", Kind.String),
         ("lightLogoBg", Kind.String),
-        ("darkLogoBg", Kind.String),
+        ("darkLogoBg", Kind.String));
+
+    /// <summary>
+    /// What an organisation may set: the fields of <see cref="BrandingSetKeys"/>, plus the five email-surface
+    /// colours a multi-tenant host also keeps, and less <c>showRegistration</c>. The tenant's own policy decides
+    /// whether the login page advertises registration, and an organisation is not the authority for that
+    /// decision. <c>showForgotPassword</c> is not policy and an organisation may set it.
+    /// </summary>
+    private static readonly Dictionary<string, (string Name, Kind Kind)> AllowedKeys = Build(
+    [
+        .. BrandingSetKeys.Values.Where(k => k.Name != "showRegistration"),
         ("emailBg", Kind.String),
         ("emailHeaderColor", Kind.String),
         ("emailCardBg", Kind.String),
         ("emailFooterColor", Kind.String),
-        ("emailLogoBg", Kind.String));
+        ("emailLogoBg", Kind.String),
+    ]);
 
     private static Dictionary<string, (string Name, Kind Kind)> Build(params (string Name, Kind Kind)[] keys) =>
         keys.ToDictionary(k => k.Name, k => k, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Returns a new object holding <paramref name="tenantBranding"/> with the organisation's branding
-    /// merged over it. The input is never changed.
+    /// Returns a new object holding <paramref name="tenantBranding"/>, or the tenant's with a client's set
+    /// already merged over it, with the organisation's branding merged over that. The input is never changed.
     /// </summary>
     /// <remarks>
     /// A key that is present and not null overrides; one that is absent or null inherits and does not
     /// clear. A key that is not an allowed one is ignored, because the organisation record is shared
     /// with hosts whose branding model is not this one. Names are matched without regard to case and
-    /// written under their canonical name. A value of the wrong kind keeps the tenant's value for that
-    /// key and nothing else. <c>languages</c> replaces the tenant's list.
+    /// written under their canonical name. A value of the wrong kind keeps the value beneath it for that
+    /// key and nothing else. <c>languages</c> replaces the list beneath it.
     /// <para>
-    /// Every failure degrades to the tenant's branding rather than to an exception: malformed JSON, a
+    /// Every failure degrades to the branding beneath rather than to an exception: malformed JSON, a
     /// document that is not an object, and an unusable value are operator mistakes on a record nobody
     /// validated at write time, and a login page that renders unstyled is recoverable where one that
     /// fails is not.
@@ -87,20 +100,45 @@ public static class OrganizationBranding
         ArgumentNullException.ThrowIfNull(tenantBranding);
         ArgumentNullException.ThrowIfNull(organization);
 
-        var merged = (JsonObject)tenantBranding.DeepClone();
-        if (string.IsNullOrWhiteSpace(organization.BrandingJson))
+        return Merge(tenantBranding, organization.BrandingJson, AllowedKeys, "Organization", organization.Id, logger);
+    }
+
+    /// <summary>
+    /// The same merge for a client's branding set, whose fields are <see cref="BrandingSetKeys"/>. What a set
+    /// holds is checked when it is written, but a set written around the API is read as forgivingly as an
+    /// organisation's branding.
+    /// </summary>
+    internal static JsonObject Merge(JsonObject tenantBranding, BrandingSet set, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(tenantBranding);
+        ArgumentNullException.ThrowIfNull(set);
+
+        return Merge(tenantBranding, set.BrandingJson, BrandingSetKeys, "Branding set", set.Name, logger);
+    }
+
+    /// <param name="beneath">The branding merged over.</param>
+    /// <param name="brandingJson">The layer's own document.</param>
+    /// <param name="keys">What the layer may set.</param>
+    /// <param name="layer">What kind of record the document belongs to, for the log.</param>
+    /// <param name="id">Which record, for the log.</param>
+    /// <param name="logger">Told of every value that could not be used.</param>
+    private static JsonObject Merge(
+        JsonObject beneath, string? brandingJson, IReadOnlyDictionary<string, (string Name, Kind Kind)> keys,
+        string layer, string id, ILogger logger)
+    {
+        var merged = (JsonObject)beneath.DeepClone();
+        if (string.IsNullOrWhiteSpace(brandingJson))
             return merged;
 
         JsonDocument document;
         try
         {
-            document = JsonDocument.Parse(organization.BrandingJson);
+            document = JsonDocument.Parse(brandingJson);
         }
         catch (JsonException ex)
         {
             logger.LogWarning(ex,
-                "Organization {OrganizationId} has malformed brandingJson; rendering tenant branding",
-                organization.Id);
+                "{Layer} {Id} has malformed branding JSON; rendering the branding beneath it", layer, id);
             return merged;
         }
 
@@ -109,8 +147,8 @@ public static class OrganizationBranding
             if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
                 logger.LogWarning(
-                    "Organization {OrganizationId} has a brandingJson that is not a JSON object ({Kind}); rendering tenant branding",
-                    organization.Id, document.RootElement.ValueKind);
+                    "{Layer} {Id} has branding that is not a JSON object ({Kind}); rendering the branding beneath it",
+                    layer, id, document.RootElement.ValueKind);
                 return merged;
             }
 
@@ -118,16 +156,19 @@ public static class OrganizationBranding
             {
                 try
                 {
-                    MergeField(merged, field, organization, logger);
+                    if (MergeField(merged, field, keys)) continue;
+
+                    logger.LogWarning(
+                        "{Layer} {Id} has an unusable branding value for {Field}; keeping the one beneath it",
+                        layer, id, field.Name);
                 }
                 catch (InvalidOperationException)
                 {
                     // A key or string value holding a lone surrogate escape parses but cannot be decoded;
-                    // that field fails alone and the tenant's value stays. The name is not logged, being
+                    // that field fails alone and the value beneath it stays. The name is not logged, being
                     // the thing that may be undecodable.
                     logger.LogWarning(
-                        "Organization {OrganizationId} has an undecodable brandingJson key or value; keeping the tenant's",
-                        organization.Id);
+                        "{Layer} {Id} has an undecodable branding key or value; keeping the one beneath it", layer, id);
                 }
             }
 
@@ -135,20 +176,15 @@ public static class OrganizationBranding
         }
     }
 
-    private static void MergeField(JsonObject merged, JsonProperty field, Organization organization, ILogger logger)
+    /// <summary>False when the field is one the layer may set and its value is of another kind.</summary>
+    private static bool MergeField(
+        JsonObject merged, JsonProperty field, IReadOnlyDictionary<string, (string Name, Kind Kind)> keys)
     {
-        if (field.Value.ValueKind == JsonValueKind.Null) return;
-        if (!AllowedKeys.TryGetValue(field.Name, out var key)) return;
+        if (field.Value.ValueKind == JsonValueKind.Null) return true;
+        if (!keys.TryGetValue(field.Name, out var key)) return true;
+        if (ToNode(field.Value, key.Kind) is not { } value) return false;
 
-        if (ToNode(field.Value, key.Kind) is not { } value)
-        {
-            logger.LogWarning(
-                "Organization {OrganizationId} has an unusable brandingJson value for {Field}; keeping the tenant's",
-                organization.Id, field.Name);
-            return;
-        }
-
-        // The tenant's document may carry the key under another casing; leaving it would
+        // The document beneath may carry the key under another casing; leaving it would
         // leave two keys the SPA would read as one.
         foreach (var existing in merged.Select(p => p.Key)
                      .Where(k => !string.Equals(k, key.Name, StringComparison.Ordinal)
@@ -157,10 +193,11 @@ public static class OrganizationBranding
             merged.Remove(existing);
 
         merged[key.Name] = value;
+        return true;
     }
 
     /// <summary>The element as a node of the kind the key takes, or null when it is another kind.</summary>
-    private static JsonNode? ToNode(JsonElement element, Kind kind)
+    internal static JsonNode? ToNode(JsonElement element, Kind kind)
     {
         switch (kind)
         {

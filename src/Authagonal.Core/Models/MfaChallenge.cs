@@ -46,4 +46,19 @@ public sealed class MfaChallenge
     /// and the challenge is consumed (forcing a fresh login) only once a bounded budget is exhausted.
     /// Bounds TOTP brute-force while allowing an honest retry after a mistyped digit.</summary>
     public int Attempts { get; set; }
+
+    /// <summary>The sign-in that made this challenge, or null when it is not recorded. A challenge is
+    /// minted by the password sign-in and by the federated (SAML / OIDC) sign-ins, and what the bearer is
+    /// entitled to differs: a user flagged <see cref="AuthUser.PasswordChangeRequired"/> must change their
+    /// password after a PASSWORD sign-in, and is not gated after a federated one. Only
+    /// <see cref="PasswordSignInMethod"/> is ever written today. A challenge stored before this field
+    /// existed reads back null, i.e. not from a password sign-in.</summary>
+    public string? SignInMethod { get; set; }
+
+    /// <summary>The <see cref="SignInMethod"/> of a challenge made by the email-and-password sign-in.</summary>
+    public const string PasswordSignInMethod = "password";
+
+    /// <summary>True when <see cref="SignInMethod"/> says the password sign-in made this challenge.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsFromPasswordSignIn => SignInMethod == PasswordSignInMethod;
 }

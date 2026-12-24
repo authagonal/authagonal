@@ -90,7 +90,8 @@ o URL não consumam o token). É **premir o botão** dessa página que submete
 `POST /api/auth/confirm-email` e que promove a credencial preparada e executa a promoção. O mesmo
 `POST` aceita também o token como parâmetro de consulta ou num corpo JSON (`{ "token": "..." }`); um chamador JSON
 recebe `{ "message": "Email confirmed successfully.", "appLink": ... }`, enquanto o envio do formulário a partir da página
-redireciona para `/login?email_confirmed=1`. Depois disso, o utilizador inicia sessão normalmente com a sua nova palavra-passe.
+redireciona para `/login?email_confirmed=1`, com o `continue_client` e o `returnUrl` do registo quando este os tinha. Um `returnUrl` com mais de 2048 caracteres é omitido.
+Depois disso, o utilizador inicia sessão normalmente com a sua nova palavra-passe.
 
 ### O que o servidor faz {#what-the-server-does}
 
@@ -109,7 +110,7 @@ redireciona para `/login?email_confirmed=1`. Depois disso, o utilizador inicia s
 
 Se for submetida uma segunda reivindicação antes de a primeira ser confirmada, esta substitui a credencial preparada e a
 primeira hiperligação deixa de funcionar: confirmá-la responde `claim_superseded` (JSON `400`, ou um redirecionamento para
-`/login?error=claim_superseded` a partir da página de confirmação). Uma hiperligação sem resumo `pc=`, como uma proveniente
+`/login?error=claim_superseded` a partir da página de confirmação, com os mesmos dois parâmetros). Uma hiperligação sem resumo `pc=`, como uma proveniente
 de uma ação de administração "enviar email de verificação", também falha desta forma enquanto houver uma credencial preparada. Em ambos os casos,
 o utilizador pede uma nova hiperligação registando-se de novo.
 

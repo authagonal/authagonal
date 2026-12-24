@@ -591,15 +591,19 @@ public sealed class DuendeMigrationEngine(
         if (await sql.TableExistsAsync("AspNetUserClaims", ct))
         {
             await using var cmd = sql.CreateCommand();
-            cmd.CommandText = "SELECT UserId, ClaimType, ClaimValue FROM AspNetUserClaims";
+            // Claim-Id order, so when two rows name the same claim type the later row is the one read last.
+            cmd.CommandText = "SELECT UserId, ClaimType, ClaimValue FROM AspNetUserClaims ORDER BY Id";
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
                 if (reader.IsDBNull(0) || reader.IsDBNull(1)) continue;
                 var uid = reader.GetString(0);
                 if (!userClaims.TryGetValue(uid, out var map))
-                    userClaims[uid] = map = new Dictionary<string, string>(StringComparer.Ordinal);
-                map[reader.GetString(1)] = reader.IsDBNull(2) ? "" : reader.GetString(2);
+                    userClaims[uid] = map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                // Claim types equal but for case are one claim: the last row, spelling and value both, wins.
+                var claimType = reader.GetString(1);
+                map.Remove(claimType);
+                map[claimType] = reader.IsDBNull(2) ? "" : reader.GetString(2);
             }
         }
 
@@ -611,7 +615,7 @@ public sealed class DuendeMigrationEngine(
         // when the source has them; a vanilla Duende schema reads exactly the 12 columns it always did.
         var userColumns = await sql.GetColumnNamesAsync("AspNetUsers", ct);
         var optionalColumns = OptionalUserColumns.Where(userColumns.ContainsKey).ToList();
-        report.UserStateColumns.AddRange(optionalColumns.Select(c => userColumns[c]));
+        report.UserStateColumns.AddRange(optionalColumns.Where(UserStateColumnNames.Contains).Select(c => userColumns[c]));
 
         await using (var cmd = sql.CreateCommand())
         {
@@ -703,7 +707,8 @@ public sealed class DuendeMigrationEngine(
     private static readonly DateTime TableStorageMinDate = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     // Optional AspNetUsers columns carried when present (the Drawboard / IdentityExpress-style schema).
-    private static readonly string[] OptionalUserColumns = ["FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated"];
+    private static readonly string[] UserStateColumnNames = ["FirstName", "LastName", "IsBlocked", "IsDeleted", "DateCreated"];
+    private static readonly string[] OptionalUserColumns = [.. UserStateColumnNames, "ChangePassword", "PhoneNumberConfirmed"];
 
     /// <summary>
     /// Checks the optional columns' types once, before any row is read. A flag column (IsBlocked/IsDeleted)
@@ -715,14 +720,14 @@ public sealed class DuendeMigrationEngine(
     private static void ValidateOptionalColumnTypes(
         SqlDataReader reader, Dictionary<string, int> ordinals, DuendeMigrationReport report)
     {
-        foreach (var flag in new[] { "IsBlocked", "IsDeleted" })
+        foreach (var flag in new[] { "IsBlocked", "IsDeleted", "ChangePassword", "PhoneNumberConfirmed" })
         {
             if (!ordinals.TryGetValue(flag, out var o)) continue;
             var type = reader.GetFieldType(o);
             if (!IsFlagType(type))
                 throw new InvalidOperationException(
-                    $"AspNetUsers.{flag} has type {type.Name}, which cannot be read as a blocked/deleted flag " +
-                    "(expected bit or an integer type). Refusing to migrate users with an unreadable flag as active.");
+                    $"AspNetUsers.{flag} has type {type.Name}, which cannot be read as a user-state flag " +
+                    "(expected bit or an integer type). Refusing to migrate users with an unreadable flag as if it were clear.");
         }
 
         if (ordinals.TryGetValue("DateCreated", out var created))
@@ -780,6 +785,8 @@ public sealed class DuendeMigrationEngine(
         if (!string.IsNullOrWhiteSpace(lastName)) user.LastName = lastName;
 
         user.IsActive = !(ReadFlag("IsBlocked") || ReadFlag("IsDeleted"));
+        user.PasswordChangeRequired = ReadFlag("ChangePassword");
+        user.PhoneNumberConfirmed = ReadFlag("PhoneNumberConfirmed");
 
         if (ordinals.TryGetValue("DateCreated", out var created) && !reader.IsDBNull(created))
         {

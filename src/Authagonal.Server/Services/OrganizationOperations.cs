@@ -6,6 +6,7 @@ using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services.OrganizationEvents;
 
 namespace Authagonal.Server.Services;
 
@@ -25,12 +26,30 @@ public sealed partial class OrganizationOperations(
     IUserStore userStore,
     IAuditLogger audit,
     ITxtResolver txtResolver,
-    ILogger<OrganizationOperations> logger)
+    ILogger<OrganizationOperations> logger,
+    SignInRuleSnapshots? signInRuleSnapshots = null,
+    ITenantContext? tenantContext = null,
+    IScimGroupStore? groupStore = null,
+    IScimTokenStore? tokenStore = null,
+    IClientStore? clientStore = null,
+    OrganizationGroupRoles? groupRoles = null)
 {
+    /// <summary>
+    /// Discards this tenant's snapshot of the organisations' sign-in rules on this process
+    /// (<see cref="SignInRuleSnapshots"/>), so a change to an organisation, its domains or its existence holds at
+    /// the next sign-in rather than when the snapshot ages out. Called after every write that can change which
+    /// rule holds an address; creating an organisation (here and in the backfill) writes one with no rule and no
+    /// verified domain, which changes none. A host that builds these operations without the snapshots (the
+    /// optional parameters) gets the snapshot's age instead.
+    /// </summary>
+    private void DropSignInRuleSnapshot() => signInRuleSnapshots?.Drop(tenantContext);
+
     /// <summary>Page size when the caller names none.</summary>
     public const int DefaultPageSize = 50;
 
-    private const string InvalidCursorMessage =
+    private const int GroupDeletionPageSize = 100;
+
+    internal const string InvalidCursorMessage =
         "The cursor is not one this listing issued. Start again without a cursor, then pass each page's nextCursor unchanged.";
 
     /// <summary>
@@ -111,7 +130,7 @@ public sealed partial class OrganizationOperations(
             return OperationResult<OrganizationDto>.Conflict("slug_taken");
         }
 
-        await audit.LogAsync(actor, "organization.created", "organization", org.Id, org.Slug, ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.created", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDto>.Ok(OrganizationDto.From(org));
     }
@@ -169,29 +188,103 @@ public sealed partial class OrganizationOperations(
         org.UpdatedAt = DateTimeOffset.UtcNow;
 
         await orgStore.UpsertAsync(org, ct);
-        await audit.LogAsync(actor, "organization.updated", "organization", org.Id, org.Slug, ct);
+        DropSignInRuleSnapshot();
+        await audit.LogAsync(new AuditEntry(actor, "organization.updated", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
         return OperationResult<OrganizationDto>.Ok(OrganizationDto.From(org));
     }
 
     /// <summary>
-    /// Deletes an organisation and every membership pointing at it, memberships first: the store does not
-    /// cascade, and a half-deleted organisation that still has members is recoverable where orphaned
-    /// memberships are not.
+    /// Deletes an organisation with every membership pointing at it and the SCIM groups it owns, and revokes the
+    /// SCIM tokens confined to it. The stores do not cascade, so the organisation's own row goes last: a deletion
+    /// that failed half way still finds it, and sent again finishes, where rows left behind an organisation that
+    /// is gone are not recoverable.
     /// </summary>
+    /// <remarks>
+    /// The host's apps are not asked about the groups: they are told of the deletion by the organisation's own
+    /// event. A token that only tags its users with the organisation is another credential's business and stays.
+    /// </remarks>
     public async Task<OperationResult<bool>> DeleteAsync(string id, string actor, CancellationToken ct)
     {
         var org = await orgStore.GetAsync(id, ct);
         if (org is null)
             return OperationResult<bool>.NotFound("organization_not_found");
 
+        // The credentials first, so that a directory stops writing into what is being emptied.
+        await RevokeScopedTokensAsync(id, actor, ct);
         foreach (var membership in await membershipStore.ListByOrganizationAsync(id, ct))
             await membershipStore.DeleteAsync(id, membership.UserId, ct);
+        await DeleteGroupsAsync(id, ct);
 
-        await orgStore.DeleteAsync(id, ct);
-        await audit.LogAsync(actor, "organization.deleted", "organization", id, org.Slug, ct);
+        try
+        {
+            await orgStore.DeleteAsync(id, ct);
+        }
+        catch (Exception ex)
+        {
+            // A store can fail after the row has gone, freeing what hung off it. That is a deletion that happened
+            // and cannot be sent again, so the rest of it still runs.
+            if (await orgStore.GetAsync(id, CancellationToken.None) is not null)
+                throw;
+            logger.LogError(ex, "Organization {OrganizationId} was deleted, but its store failed afterwards", id);
+        }
+        DropSignInRuleSnapshot();
+        // Again, for a member saved by a request that had read the organisation before its row went. Not on the
+        // caller's token: the organisation is gone, so this deletion cannot be sent again.
+        // Its failure does not fail the deletion, for the same reason.
+        try
+        {
+            foreach (var membership in await membershipStore.ListByOrganizationAsync(id, CancellationToken.None))
+                await membershipStore.DeleteAsync(id, membership.UserId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the memberships of organization {OrganizationId} after its deletion", id);
+        }
+        await audit.LogAsync(new AuditEntry(actor, "organization.deleted", "organization", id, org.Slug, OrganizationId: id), CancellationToken.None);
 
         return OperationResult<bool>.Ok(true);
+    }
+
+    // A token store finds by hash or by client alone, so the organisation's tokens are found through the clients.
+    // A client since deleted takes its tokens out of reach, and they no longer authenticate: the client is gone.
+    private async Task RevokeScopedTokensAsync(string organizationId, string actor, CancellationToken ct)
+    {
+        if (tokenStore is null || clientStore is null)
+            return;
+
+        foreach (var client in await clientStore.GetAllAsync(ct))
+        {
+            foreach (var token in await tokenStore.GetByClientAsync(client.ClientId, ct))
+            {
+                if (!token.OrganizationScoped || token.IsRevoked || token.OrganizationId != organizationId)
+                    continue;
+
+                await tokenStore.RevokeAsync(token.TokenId, token.ClientId, ct);
+                await audit.LogAsync(new AuditEntry(actor, "scim_token.revoked", "scim_token", token.TokenId, token.ClientId,
+                    OrganizationId: organizationId), ct);
+            }
+        }
+    }
+
+    private async Task DeleteGroupsAsync(string organizationId, CancellationToken ct)
+    {
+        if (groupStore is null)
+            return;
+
+        var ownerKey = ScimClaims.OwnerKeyOf(organizationId);
+        var deleted = new HashSet<string>(StringComparer.Ordinal);
+        while (true)
+        {
+            // The first page each time, because every deletion moves the rest up. A store that still lists what
+            // it deleted ends the loop rather than holding it.
+            var (page, _) = await groupStore.ListAsync(ownerKey, 1, GroupDeletionPageSize, ct);
+            var found = page.Where(group => deleted.Add(group.Id)).ToList();
+            if (found.Count == 0)
+                return;
+            foreach (var group in found)
+                await groupStore.DeleteAsync(group.Id, ct);
+        }
     }
 
     /// <summary>
@@ -267,8 +360,10 @@ public sealed partial class OrganizationOperations(
             CreatedAt = now,
         };
 
-        await membershipStore.UpsertAsync(membership, ct);
-        await audit.LogAsync(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", ct);
+        // Only where there is still none: a directory may have created one since the look above.
+        if (!await membershipStore.ReplaceIfUnchangedAsync(null, membership, ct))
+            return OperationResult<MembershipDto>.Conflict("membership_exists");
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(MembershipDto.From(membership, user));
     }
@@ -279,43 +374,85 @@ public sealed partial class OrganizationOperations(
         string organizationId, string userId, string? status, List<string>? roles, string actor,
         CancellationToken ct)
     {
-        var membership = await membershipStore.GetAsync(organizationId, userId, ct);
-        if (membership is null)
-            return OperationResult<MembershipDto>.NotFound("membership_not_found");
-
-        if (!string.IsNullOrWhiteSpace(status))
+        OrganizationMembership membership;
+        // Written only where the row is still the one read: a directory may suspend or remove the member at any
+        // moment, and saving the old copy would undo it. Where it has changed, the request's own fields are applied
+        // to the row as it now is.
+        for (var attempt = 1; ; attempt++)
         {
-            if (!IsValidStatus(status))
-                return OperationResult<MembershipDto>.Invalid("invalid_status");
-            if (status == MembershipStatus.Active && membership.Status != MembershipStatus.Active)
-                membership.JoinedAt ??= DateTimeOffset.UtcNow;
-            membership.Status = status;
+            var read = await membershipStore.GetAsync(organizationId, userId, ct);
+            if (read is null)
+                return OperationResult<MembershipDto>.NotFound("membership_not_found");
+
+            // A copy: a store may hand out the instance it holds, which is what the write compares against.
+            membership = OrganizationEventDiff.Clone(read)!;
+
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                if (!IsValidStatus(status))
+                    return OperationResult<MembershipDto>.Invalid("invalid_status");
+                if (status == MembershipStatus.Active && membership.Status != MembershipStatus.Active)
+                    membership.JoinedAt ??= DateTimeOffset.UtcNow;
+                membership.Status = status;
+                membership.NeverAdmitted = false;
+            }
+
+            if (roles is not null)
+            {
+                if (roles.Any(ReservedRolePrefixes.IsReserved))
+                    return OperationResult<MembershipDto>.Invalid("invalid_role");
+                membership.Roles = roles;
+            }
+
+            membership.UpdatedAt = DateTimeOffset.UtcNow;
+            if (await membershipStore.ReplaceIfUnchangedAsync(read, membership, ct))
+                break;
+            if (attempt == 5)
+                return OperationResult<MembershipDto>.Conflict("membership_changed");
         }
 
-        if (roles is not null)
-        {
-            if (roles.Any(ReservedRolePrefixes.IsReserved))
-                return OperationResult<MembershipDto>.Invalid("invalid_role");
-            membership.Roles = roles;
-        }
-
-        membership.UpdatedAt = DateTimeOffset.UtcNow;
-        await membershipStore.UpsertAsync(membership, ct);
-        await audit.LogAsync(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
+        // The row was read before it was saved, so the group roles saved with it may be ones a group has since
+        // taken away. It is saved whether or not the one who asked is still there, and so is this.
+        if (groupRoles is not null
+            && await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None) is { } given)
+            membership.GroupRoles = [.. given];
 
         return OperationResult<MembershipDto>.Ok(
             MembershipDto.From(membership, await userStore.GetAsync(userId, ct)));
     }
 
-    /// <summary>Removes a membership outright (not a status change).</summary>
+    /// <summary>
+    /// Removes a membership outright (not a status change), and the person's places in the organisation's groups
+    /// with it: left there, they would give the same person the groups' roles again if ever added back.
+    /// </summary>
     public async Task<OperationResult<bool>> RemoveMemberAsync(
         string organizationId, string userId, string actor, CancellationToken ct)
     {
         if (await membershipStore.GetAsync(organizationId, userId, ct) is null)
             return OperationResult<bool>.NotFound("membership_not_found");
 
+        // The membership last, because it is what a repeated removal is allowed by.
+        if (groupStore is not null)
+            await AccountArtefactPurge.RemoveFromGroupsAsync(userId, groupStore, ScimClaims.OwnerKeyOf(organizationId), ct);
         await membershipStore.DeleteAsync(organizationId, userId, ct);
-        await audit.LogAsync(actor, "organization.member.removed", "organization", organizationId, $"user={userId}", ct);
+        // Again, for a group they were put in between the two, by somebody who still saw a member. Not on the
+        // caller's token, and its failure does not fail the removal: the membership is gone, so none can be repeated.
+        if (groupStore is not null)
+        {
+            try
+            {
+                await AccountArtefactPurge.RemoveFromGroupsAsync(
+                    userId, groupStore, ScimClaims.OwnerKeyOf(organizationId), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Could not check the groups of {UserId} after their removal from organization {OrganizationId}",
+                    userId, organizationId);
+            }
+        }
+
+        await audit.LogAsync(new AuditEntry(actor, "organization.member.removed", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
 
         return OperationResult<bool>.Ok(true);
     }
@@ -332,6 +469,9 @@ public sealed partial class OrganizationOperations(
         {
             var org = await orgStore.GetAsync(membership.OrganizationId, ct);
             if (org is null) continue;
+            // This list reads the copy kept by user, which a group change writes apart from the membership: a half-made
+            // or a crossed write leaves it with other group roles, and the membership's are the ones tokens carry.
+            var held = (await membershipStore.GetAsync(membership.OrganizationId, userId, ct) ?? membership).GroupRoles;
             results.Add(new UserOrganizationDto
             {
                 OrganizationId = org.Id,
@@ -339,6 +479,7 @@ public sealed partial class OrganizationOperations(
                 Name = org.DisplayName,
                 Status = membership.Status,
                 Roles = membership.Roles,
+                GroupRoles = held.Count > 0 ? held : null,
             });
         }
         return results;
@@ -353,10 +494,12 @@ public sealed partial class OrganizationOperations(
     /// <summary>
     /// Claims <paramref name="domain"/> for an organisation, unverified, minting the token its proof
     /// record must carry. One domain belongs to at most one organisation, verified or not: otherwise a
-    /// user's email could qualify them for two organisations at once.
+    /// user's email could qualify them for two organisations at once. With <paramref name="verified"/> the
+    /// claim is recorded as verified with no DNS proof, on a new claim and on an existing unverified one; a
+    /// domain another organisation holds is still refused.
     /// </summary>
     public async Task<OperationResult<OrganizationDomainDto>> AddDomainAsync(
-        string organizationId, string? domain, string actor, CancellationToken ct)
+        string organizationId, string? domain, string actor, CancellationToken ct, bool verified = false)
     {
         var org = await orgStore.GetAsync(organizationId, ct);
         if (org is null)
@@ -366,13 +509,34 @@ public sealed partial class OrganizationOperations(
             return OperationResult<OrganizationDomainDto>.Invalid("domain_invalid",
                 "Enter a bare domain such as acme.com: no scheme, path, port, wildcard or @.");
 
-        if (org.Domains.Any(d => d.Domain == normalized))
+        var existing = org.Domains.FirstOrDefault(d => d.Domain == normalized);
+        if (existing is not null && !verified)
             return OperationResult<OrganizationDomainDto>.Conflict("domain_exists",
                 $"{normalized} is already on this organization.");
 
         if (await FindOtherHolderAsync(org.Id, normalized, ct) is { } holder)
             return OperationResult<OrganizationDomainDto>.Conflict("domain_taken",
                 $"{normalized} is already claimed by the organization '{holder.Slug}'. Remove it there first.");
+
+        // verified: the caller says the domain is proven, so the claim is stamped now with no DNS check
+        // (the admin route's `"verified": true`). An existing claim already carrying a stamp is left as it is.
+        if (existing is not null)
+        {
+            if (existing.VerifiedAt is null)
+            {
+                existing.VerifiedAt = DateTimeOffset.UtcNow;
+                org.UpdatedAt = DateTimeOffset.UtcNow;
+                await orgStore.UpsertAsync(org, ct);
+                DropSignInRuleSnapshot();
+                if (await WithdrawIfTakenAsync(org.Id, normalized, remove: false) is { } rival)
+                    return DomainTaken(normalized, rival);
+
+                await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id,
+                    $"domain={normalized} verified=true proof=none", OrganizationId: org.Id), CancellationToken.None);
+            }
+
+            return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(existing));
+        }
 
         var claim = new OrganizationDomain
         {
@@ -381,12 +545,18 @@ public sealed partial class OrganizationOperations(
             // record tells nobody another's.
             VerificationToken = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)),
             CreatedAt = DateTimeOffset.UtcNow,
+            VerifiedAt = verified ? DateTimeOffset.UtcNow : null,
         };
         org.Domains.Add(claim);
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
+        if (verified && await WithdrawIfTakenAsync(org.Id, normalized, remove: true) is { } winner)
+            return DomainTaken(normalized, winner);
 
-        await audit.LogAsync(actor, "organization.domain_added", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_added", "organization", org.Id,
+            verified ? $"domain={normalized} verified=true proof=none" : $"domain={normalized}", OrganizationId: org.Id),
+            verified ? CancellationToken.None : ct);
 
         return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
     }
@@ -433,8 +603,11 @@ public sealed partial class OrganizationOperations(
         claim.VerifiedAt ??= DateTimeOffset.UtcNow;
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
+        if (await WithdrawIfTakenAsync(org.Id, normalized, remove: false) is { } rival)
+            return DomainTaken(normalized, rival);
 
-        await audit.LogAsync(actor, "organization.domain_verified", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_verified", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), CancellationToken.None);
 
         return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
     }
@@ -454,11 +627,58 @@ public sealed partial class OrganizationOperations(
 
         org.UpdatedAt = DateTimeOffset.UtcNow;
         await orgStore.UpsertAsync(org, ct);
+        DropSignInRuleSnapshot();
 
-        await audit.LogAsync(actor, "organization.domain_removed", "organization", org.Id, $"domain={normalized}", ct);
+        await audit.LogAsync(new AuditEntry(actor, "organization.domain_removed", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
 
         return OperationResult<bool>.Ok(true);
     }
+
+    /// <summary>
+    /// Looks again once a verified claim is saved, because the holder check before it is read-then-write. When
+    /// another organisation holds the domain verified too, this claim gives way: removed, or unstamped. At most
+    /// one of two racing claims survives, as whichever saves later sees the other; where each saves before
+    /// either looks, both give way and either can be made again.
+    /// </summary>
+    /// <remarks>
+    /// Not on the caller's token, and a failure is logged rather than thrown: the claim is saved, a repeat of
+    /// the request neither looks again nor audits, and the caller's audit row has still to be written.
+    /// </remarks>
+    private async Task<Organization?> WithdrawIfTakenAsync(string organizationId, string domain, bool remove)
+    {
+        try
+        {
+            Organization? rival = null;
+            foreach (var other in await orgStore.ListAsync(CancellationToken.None))
+                if (other.Id != organizationId && other.Domains.Any(d => d.Domain == domain && d.VerifiedAt is not null))
+                    rival = other;
+            if (rival is null)
+                return null;
+
+            if (await orgStore.GetAsync(organizationId, CancellationToken.None) is { } org)
+            {
+                if (remove)
+                    org.Domains.RemoveAll(d => d.Domain == domain);
+                else if (org.Domains.FirstOrDefault(d => d.Domain == domain) is { } claim)
+                    claim.VerifiedAt = null;
+                org.UpdatedAt = DateTimeOffset.UtcNow;
+                await orgStore.UpsertAsync(org, CancellationToken.None);
+                DropSignInRuleSnapshot();
+            }
+
+            return rival;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check whether another organization holds {Domain}, claimed verified by {OrganizationId}",
+                domain, organizationId);
+            return null;
+        }
+    }
+
+    private static OperationResult<OrganizationDomainDto> DomainTaken(string domain, Organization holder) =>
+        OperationResult<OrganizationDomainDto>.Conflict("domain_taken",
+            $"{domain} is already claimed by the organization '{holder.Slug}'. Remove it there first.");
 
     /// <summary>Another organisation holding <paramref name="domain"/>, verified or not. A full listing:
     /// domain claims are not indexed, and this runs only on an operator's add/verify.</summary>

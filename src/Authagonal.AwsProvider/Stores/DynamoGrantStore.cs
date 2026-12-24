@@ -463,6 +463,7 @@ public sealed class DynamoGrantStore(
             ExpiresAt = grant.ExpiresAt,
             ConsumedAt = grant.ConsumedAt,
             SessionId = grant.SessionId,
+            Issuer = grant.Issuer,
         }, AwsJsonContext.Default.PersistedGrant);
 
     /// <summary>The hashed key embedded in a subject-index sort key.</summary>

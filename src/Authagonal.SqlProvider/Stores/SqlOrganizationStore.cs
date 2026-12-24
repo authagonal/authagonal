@@ -36,6 +36,11 @@ public sealed class SqlOrganizationStore(
     private const string OrgPartition = "org";
     private const string SlugPartition = "orgslug";
 
+    private readonly TenantClaims _claims = new(slugs, partitioner, tombstones);
+
+    public Task<Organization?> FindByScimTenantAsync(string issuer, string tenantId, CancellationToken ct = default) =>
+        ScimTenantClaims.FindAsync(_claims, issuer, tenantId, GetAsync, ct);
+
     public async Task<Organization?> GetAsync(string organizationId, CancellationToken ct = default)
     {
         var row = await organizations.GetAsync(partitioner.PK(OrgPartition), organizationId, ct: ct).ConfigureAwait(false);
@@ -80,13 +85,9 @@ public sealed class SqlOrganizationStore(
                     $"Organization '{organization.Id}' slug is immutable; cannot change '{existing.Slug}' to '{organization.Slug}'.");
             }
 
-            var updatedRow = new SqlRow(orgPk, organization.Id)
-            {
-                Data = JsonSerializer.Serialize(organization, SqlJsonContext.Default.Organization),
-            };
-            await organizations.PutAsync(updatedRow, ct).ConfigureAwait(false);
-            if (tombstones is not null)
-                await tombstones.WriteUpsertAsync("Organizations", orgPk, organization.Id, ct).ConfigureAwait(false);
+            await ScimTenantClaims.WriteAsync(
+                _claims, organization, existing.Scim, () => PutDocumentAsync(organization, ct), GetAsync, ct)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -103,6 +104,18 @@ public sealed class SqlOrganizationStore(
             var owner = slugClash.GetStr("organizationId");
             throw new InvalidOperationException($"Id '{organization.Id}' is already held by organization '{owner}' as its slug.");
         }
+
+        // External SCIM tenants are claimed around the two writes, so a tenant another organisation holds
+        // refuses the create before the slug is taken.
+        await ScimTenantClaims.WriteAsync(
+            _claims, organization, previous: null, () => CreateAsync(organization, ct), GetAsync, ct,
+            rewrite: () => PutDocumentAsync(organization, CancellationToken.None))
+            .ConfigureAwait(false);
+    }
+
+    private async Task CreateAsync(Organization organization, CancellationToken ct)
+    {
+        var slugPk = partitioner.PK(SlugPartition);
 
         // Insert-only: exactly one concurrent creator of the same brand-new slug wins. This is the
         // real uniqueness guarantee — the read above (slugClash) is a fast, friendlier rejection for
@@ -127,6 +140,12 @@ public sealed class SqlOrganizationStore(
                 throw new InvalidOperationException($"Slug '{organization.Slug}' is already held by another organization.");
         }
 
+        await PutDocumentAsync(organization, ct).ConfigureAwait(false);
+    }
+
+    private async Task PutDocumentAsync(Organization organization, CancellationToken ct)
+    {
+        var orgPk = partitioner.PK(OrgPartition);
         var orgRow = new SqlRow(orgPk, organization.Id)
         {
             Data = JsonSerializer.Serialize(organization, SqlJsonContext.Default.Organization),
@@ -147,12 +166,78 @@ public sealed class SqlOrganizationStore(
             await tombstones.WriteAsync("Organizations", orgPk, organizationId, ct).ConfigureAwait(false);
 
         var slugPk = partitioner.PK(SlugPartition);
-        var slug = Read(old).Slug;
+        var deleted = Read(old);
+        var slug = deleted.Slug;
         var removedSlug = await slugs.DeleteIfExistsReturningAsync(slugPk, slug, ct).ConfigureAwait(false);
         if (removedSlug is not null && tombstones is not null)
             await tombstones.WriteAsync("OrganizationSlugs", slugPk, slug, ct).ConfigureAwait(false);
+
+        // Last: the organisation is gone, so this is not run again, and a claim left behind is ignored by the lookup
+        // where a slug left behind is taken for good.
+        await ScimTenantClaims.ReleaseAllAsync(_claims, deleted, GetAsync, CancellationToken.None).ConfigureAwait(false);
     }
 
     private static Organization Read(SqlRow row)
         => JsonSerializer.Deserialize(row.DataOrEmpty, SqlJsonContext.Default.Organization)!;
+
+    /// <summary>External-tenant claims, a partition of their own in the slug table.</summary>
+    private sealed class TenantClaims(SqlTable table, EnvPartitioner partitioner, IChangeWriter? changes)
+        : IScimTenantClaimTable
+    {
+        private string Pk => partitioner.PK("orgscim");
+
+        public async Task<ScimTenantClaim?> GetAsync(string key, CancellationToken ct)
+        {
+            var row = await table.GetAsync(Pk, key, ct: ct).ConfigureAwait(false);
+            return row is null
+                ? null
+                : new ScimTenantClaim(row.GetStr("organizationId"), row.GetDateOrNull("pendingUntil"), row.GetStr("stamp"));
+        }
+
+        public async Task<bool> TryInsertAsync(
+            string key, string organizationId, DateTimeOffset? pendingUntil, CancellationToken ct)
+        {
+            if (!await table.PutIfAbsentAsync(Row(key, organizationId, pendingUntil), ct).ConfigureAwait(false))
+                return false;
+
+            await RecordUpsertAsync(key, ct).ConfigureAwait(false);
+            return true;
+        }
+
+        public async Task<bool> TryReplaceAsync(
+            string key, ScimTenantClaim current, string organizationId, DateTimeOffset? pendingUntil, CancellationToken ct)
+        {
+            if (!await table.UpdateIfAttrsEqualAsync(
+                    Row(key, organizationId, pendingUntil),
+                    new Dictionary<string, string> { ["stamp"] = current.Stamp }, ct).ConfigureAwait(false))
+                return false;
+
+            await RecordUpsertAsync(key, ct).ConfigureAwait(false);
+            return true;
+        }
+
+        public async Task<bool> TryDeleteAsync(string key, ScimTenantClaim current, CancellationToken ct)
+        {
+            if (!await table.DeleteIfAttrEqualsAsync(Pk, key, "stamp", current.Stamp, ct).ConfigureAwait(false))
+                return false;
+
+            // Recorded after the delete: it is conditional, and a tombstone for a row that stayed would
+            // remove it from a restore.
+            if (changes is not null)
+                await changes.WriteAsync("OrganizationSlugs", Pk, key, ct).ConfigureAwait(false);
+            return true;
+        }
+
+        private SqlRow Row(string key, string organizationId, DateTimeOffset? pendingUntil)
+        {
+            var row = new SqlRow(Pk, key);
+            row.PutS("organizationId", organizationId);
+            row.PutDate("pendingUntil", pendingUntil);
+            row.PutS("stamp", Guid.NewGuid().ToString("N"));
+            return row;
+        }
+
+        private Task RecordUpsertAsync(string key, CancellationToken ct) =>
+            changes?.WriteUpsertAsync("OrganizationSlugs", Pk, key, ct) ?? Task.CompletedTask;
+    }
 }

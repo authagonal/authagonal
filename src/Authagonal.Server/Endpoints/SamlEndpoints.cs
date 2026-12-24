@@ -172,6 +172,7 @@ public static class SamlEndpoints
         IOptions<AuthOptions> authOptions,
         IOptions<CacheOptions> cacheOptions,
         Authagonal.Core.Services.IRateLimiter rateLimiter,
+        SignInRuleService signInRules,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -531,6 +532,22 @@ public static class SamlEndpoints
         var existingLogin = await userStore.FindLoginAsync(provider, providerKey, ct);
         var user = existingLogin is not null ? await userStore.GetAsync(existingLogin.UserId, ct) : null;
 
+        // The organisation sign-in rule (D-7): this connection. Against the stored user's address when the
+        // federated identity is already linked, else the asserted one, which is also the address an account
+        // adopted below is found by. Before adoption and before a just-in-time user is created, so a refused
+        // sign-in leaves nothing behind; answered by redirect, as this endpoint's other refusals are. A SAML
+        // assertion carries no tid or hd, so a pin on a SAML connection refuses it as not managed.
+        var signInRule = await signInRules.EvaluateConnectionAsync(user?.Email ?? email, connectionId, config.OrganizationId, ct: ct);
+        if (!signInRule.IsAllowed)
+        {
+            logger.LogInformation(
+                "SAML sign-in through connection {ConnectionId} refused by the sign-in rule of organisation {OrganizationId} ({Error})",
+                connectionId, signInRule.Rule?.OrganizationId, signInRule.Error);
+            // "/" is a sign-in that named nowhere to return to, and nothing there shows the refusal: it goes to the
+            // login app, as the OIDC callback's does.
+            return RedirectWithError(relayState == "/" ? "/login" : relayState, signInRule.Error!, signInRule.ErrorDescription!);
+        }
+
         // Match an existing local account by email only when the connection is explicitly authorised
         // for that email's domain (AllowedDomains vouches the IdP owns it). Without that vouching we
         // refuse to attach this IdP to a pre-existing account, preventing account takeover.
@@ -671,7 +688,7 @@ public static class SamlEndpoints
             }
             catch (ProvisioningException ex)
             {
-                await userStore.DeleteAsync(user.Id, ct);
+                await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
                 logger.LogWarning(ex, "Provisioning rejected SAML SSO user {Email}", email);
                 return Results.BadRequest(new { error = "provisioning_rejected", message = ex.Message });
             }
@@ -736,6 +753,8 @@ public static class SamlEndpoints
             // SessionIndex) and IdP-initiated SLO can be matched to this browser's session.
             new("saml_connection", connectionId),
             new("saml_name_id", parseResult.NameId!),
+            // How this session signed in (D-5): the connection, carried through an MFA challenge like the rest.
+            new(CookieSignInHelper.SignInMethodClaim, SignInRuleService.ConnectionMethod(connectionId)),
         };
         if (!string.IsNullOrEmpty(parseResult.NameIdFormat))
             federationClaims.Add(new Claim("saml_name_id_format", parseResult.NameIdFormat));
@@ -747,7 +766,8 @@ public static class SamlEndpoints
         if (!string.IsNullOrWhiteSpace(config.OrganizationId))
         {
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
-                memberships, config.OrganizationId, user.Id, connectionId, logger, ct));
+                memberships, config.OrganizationId, user.Id, connectionId, logger,
+                httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
         }
         // The IdP's own session bound, carried onto the cookie as session_max_exp — the claim the subject
         // resolver reads, which clamps every access, id and refresh token issued from this session.
@@ -1461,6 +1481,9 @@ public static class SamlEndpoints
     // /authorize URL and already carries a query, so a naive "?error=" produced a malformed double-"?").
     private static IResult RedirectWithError(string relayState, string error, string description)
     {
+        // An error an earlier, failed federation appended is replaced, not added to: authorize reads two as one
+        // comma-joined value that matches no code.
+        relayState = AuthorizeEndpoint.WithoutErrorParameters(relayState);
         var sep = relayState.Contains('?') ? '&' : '?';
         return Results.Redirect($"{relayState}{sep}error={Uri.EscapeDataString(error)}&error_description={Uri.EscapeDataString(description)}");
     }

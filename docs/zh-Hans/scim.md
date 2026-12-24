@@ -14,20 +14,20 @@ Authagonal 支持 SCIM 2.0（System for Cross-domain Identity Management，跨�
 SCIM 是一种入站预配协议：由你的身份提供方将用户和组的变更推送到 Authagonal。它与现有的 TCC（Try-Confirm-Cancel）出站预配互为补充，后者负责将用户推送到下游应用。
 
 **支持的操作：**
-- 用户 CRUD（创建、读取、更新，以及通过软停用实现的删除）
+- 用户 CRUD（创建、读取、更新，以及删除：软停用，或在[组织范围](#organization-scoped-scim)中从组织移除）
 - 组 CRUD 及成员管理
 - 过滤（对 `userName`、`externalId`、`displayName` 使用 `eq` 和 `co` 运算符）
-- 分页：用户和组都使用基于游标的分页（`cursor`/`nextCursor`）；为兼容现有客户端，组仍接受 `startIndex`，但不对外公布
+- 分页：用户和组都使用基于游标的分页（`cursor`/`nextCursor`）；为兼容现有客户端，组以及组织范围的用户仍接受 `startIndex`，但不对外公布
 - 用于部分更新的 PATCH（包括 `active=false` 停用）
 - 在令牌签发时解析组到角色的映射
 
 **不支持：**批量操作、排序、ETag、通过 SCIM 管理密码。
 
-所有资源都限定在预配它们的那个 SCIM 客户端范围内：由某个 SCIM 令牌所属客户端创建的用户或组，对其他任何 SCIM 客户端都不可见（404）。
+令牌限定在其 SCIM 客户端范围内：由某个客户端创建的用户或组，对其他任何客户端都不可见（404）。[组织范围](#organization-scoped-scim)的凭据则限定在一个组织范围内。
 
 ## 生成 SCIM 令牌 {#generating-a-scim-token}
 
-SCIM 端点使用静态 Bearer 令牌进行身份验证。通过 Admin API 生成令牌：
+SCIM 端点使用静态 Bearer 令牌，或[外部颁发者](#external-issuers)的令牌进行身份验证。通过 Admin API 生成令牌：
 
 ```http
 POST /api/v1/scim/tokens
@@ -83,13 +83,15 @@ Content-Type: application/json
 > **标记不等于隔离。**所有权按**客户端**而不是按令牌来强制执行。针对同一客户端
 > 签发的两个令牌是同一个身份、两个密钥，每一个都可以读取、重命名、停用和
 > 删除另一个创建的内容。如果所有令牌都由同一方持有，这没有问题。如果互不信任的
-> 多个连接器各自持有令牌，请为它们各分配一个客户端。
+> 多个连接器各自持有令牌，请为它们各分配一个客户端，并保持令牌为客户端范围。
+> [组织范围](#organization-scoped-scim)的令牌只有在分属不同组织时才能隔离连接器：同一组织的两个令牌共享所有成员和组，
+> 无论各自是针对哪个客户端签发的。
 
 ### 限定连接器可以创建哪些身份 {#bounding-which-identities-a-connector-may-create}
 
 `allowedEmailDomains` 是唯一能控制 SCIM 凭据可以预配**哪些**用户的手段。请设置它。
 
-省略它会得到一个不受限制的令牌，而“不受限制”的范围比听起来更大。SCIM 创建的用户在写入时
+省略它会得到一个不受限制的令牌，而“不受限制”的范围比听起来更大。客户端范围的令牌创建的用户在写入时
 带有 `EmailConfirmed = true`（从那一刻起，该地址即被视为已证明），因此不受限制的
 连接器可以把 `ceo@some-other-company.example` 创建为一个预先验证的账户。当真正的
 所有者之后通过联合登录时，一个没有任何现有外部登录的记录会被接管而不是被
@@ -147,7 +149,7 @@ https://your-authagonal-instance/scim/v2
 
 ### 身份验证 {#authentication}
 
-使用 **OAuth Bearer Token**，填入上面生成的令牌。
+使用 **OAuth Bearer Token**，填入上面生成的令牌，或接受身份提供方自己的令牌（参见[外部颁发者](#external-issuers)）。
 
 ### Microsoft Entra ID {#microsoft-entra-id}
 
@@ -182,7 +184,7 @@ https://your-authagonal-instance/scim/v2
 | POST | `/scim/v2/Users` | 创建用户 |
 | PUT | `/scim/v2/Users/{id}` | 替换用户 |
 | PATCH | `/scim/v2/Users/{id}` | 部分更新 |
-| DELETE | `/scim/v2/Users/{id}` | 写入墓碑（停用；之后的 GET 返回 404） |
+| DELETE | `/scim/v2/Users/{id}` | 写入墓碑（停用；之后的 GET 返回 404）。在组织范围中则移除该成员 |
 | GET | `/scim/v2/Groups` | 列出/过滤组 |
 | GET | `/scim/v2/Groups/{id}` | 获取组 |
 | POST | `/scim/v2/Groups` | 创建组 |
@@ -195,7 +197,7 @@ https://your-authagonal-instance/scim/v2
 
 每个端点也都映射了不带 `/v2` 段的版本（例如 `/scim/Users`），以兼容会自行追加路径的身份提供方。发现端点（`ServiceProviderConfig`、`Schemas`、`ResourceTypes`，以及返回 ServiceProviderConfig 的裸 `/scim/` 和 `/scim/v2/` 基础 URL）允许匿名访问；其余所有端点都需要 SCIM Bearer 令牌。
 
-用户和组端点按每个 SCIM 客户端每分钟 200 个请求进行限流；超出的请求会收到状态为 `429` 的 SCIM 错误。
+用户和组端点按每个 SCIM 客户端（组织范围时按每个组织）每分钟 200 个请求进行限流；超出的请求会收到状态为 `429` 的 SCIM 错误。
 
 ## 属性映射 {#attribute-mapping}
 
@@ -240,6 +242,8 @@ PATCH 都是如此。Entra 和 Okta 的默认属性映射中包含其中几项�
 
 ## 行为细节 {#behavior-details}
 
+这里的用户创建和停用是客户端范围令牌的行为。另一种凭据参见[组织范围的 SCIM](#organization-scoped-scim)。
+
 ### 用户创建 {#user-creation}
 - 通过 SCIM 预配的用户在创建时带有 `EmailConfirmed = true`（仅 SSO，无密码）。
 - `ScimProvisionedByClientId` 字段记录是哪个 SCIM 客户端创建了该用户。
@@ -276,7 +280,7 @@ meta.lastModified gt "2026-01-01T00:00:00Z"
 ### 分页 {#pagination}
 用户列表使用**游标分页**。`GET /scim/v2/Users` 的每一页都会在列表响应中返回一个 `nextCursor` 属性；将它作为 `?cursor=` 传回即可获取下一页。当 `nextCursor` 不存在时，列表即已完整。页面大小由 `count` 控制（默认 100，最大 200）。
 
-在 Users 端点上请求大于 1 的 `startIndex` 会返回 `400` 错误，并引导你改用游标分页；不提供越过第一页的偏移分页。只要存在 `nextCursor`，`totalResults` 就会被**完全省略**，只有在最后一页才携带准确的总数。它有意不报告所返回页面的大小：曾有同步客户端读取 `totalResults`，发现它等于刚收到的资源数量，便断定自己已拿到整个目录，结果悄无声息地漏读了租户的数据。请以 `nextCursor` 驱动循环，永远不要以 `totalResults` 驱动，并把缺失的 `totalResults` 视为“尚未知晓”，而不是零。
+对于客户端范围的令牌，在 Users 端点上请求大于 1 的 `startIndex` 会返回 `400` 错误，并引导你改用游标分页；不提供越过第一页的偏移分页。只要存在 `nextCursor`，`totalResults` 就会被**完全省略**，只有在最后一页才携带准确的总数。它有意不报告所返回页面的大小：曾有同步客户端读取 `totalResults`，发现它等于刚收到的资源数量，便断定自己已拿到整个目录，结果悄无声息地漏读了租户的数据。请以 `nextCursor` 驱动循环，永远不要以 `totalResults` 驱动，并把缺失的 `totalResults` 视为“尚未知晓”，而不是零。
 
 **组列表同样使用游标分页。**`GET /scim/v2/Groups` 无论是否带过滤器都会返回 `nextCursor`；
 以同样的方式跟随它即可。为兼容已在使用的客户端，Groups 仍接受 `startIndex`，
@@ -308,9 +312,195 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 
 此外，启用了 `IncludeGroupsInTokens` 的客户端还会在签发的令牌中以 `groups` 声明收到用户所属 SCIM 组的显示名称。
 
+## 组织范围的 SCIM {#organization-scoped-scim}
+
+组织范围的凭据为一个[组织](organizations)执行预配。它的用户是该组织的成员，它的组属于该组织。在本页其他位置，凡两种凭据有差别之处，正文描述的是客户端范围的令牌。
+
+### 范围 {#scope}
+
+| 凭据 | 创建方式 | 限定于 |
+|---|---|---|
+| `organizationScoped` 的库令牌 | `POST /api/v1/scim/tokens` | 它的 `organizationId` |
+| 来自[外部颁发者](#external-issuers)的令牌 | 由身份提供方签名 | 持有其租户的组织 |
+
+```json
+{ "clientId": "your-client-id", "organizationId": "org_acme", "organizationScoped": true }
+```
+
+- 只有 `organizationScoped` 而没有 `organizationId` 会返回 `400 invalid_request`。不指向任何组织的 `organizationId` 返回 `400 unknown_organization`。
+- 只带 `organizationId` 的令牌**不是**限定范围的。它会为自己创建的内容[打标记](#tagging-a-connectors-users-with-an-organization)，所有权仍按客户端划分。在 `organizationScoped` 出现之前创建的令牌不是限定范围的。
+- 列出的每个令牌都会显示 `organizationScoped`。
+- 限定到组织的令牌值以 `authagonal_org_` 开头，运行 v0.32.0 或更早版本的节点对它返回 `401`。
+
+两种凭据看到的是其组织的同一批成员和同一批组，看不到任何其他组织的内容。客户端范围的令牌永远看不到组织范围的令牌创建的账户或组。
+
+限定范围的库令牌仍然有它的 `clientId`，因此它的 `allowedEmailDomains` 和 `Scim:Clients:{clientId}:AllowedEmailDomains` 仍然约束 `userName` 和 `email`：超出这些域名的 `POST` 返回 `400`，`PUT` 或 `PATCH` 也不会把地址移到这些域名之外。外部颁发者的令牌没有这样的约束。
+
+| 状态 | 条件 |
+|---|---|
+| `401` | 令牌未知、已撤销或已过期；其客户端不存在或已禁用；其组织已不存在；外部令牌未通过某项检查，或没有组织持有其租户 |
+| `403` | 组织已禁用 |
+| `429` | 一个组织的所有凭据合计，一分钟内超过 200 个请求 |
+| `503` | 无法读取颁发者的密钥或某个存储；`Retry-After: 30` |
+
+### 外部颁发者 {#external-issuers}
+
+身份提供方可以发送它自己的访问令牌，而不是库令牌。在 `Scim:ExternalIssuers` 下列出你接受的颁发者。下面的配置接受 Microsoft Entra 的 v1 令牌：
+
+```json
+{
+  "Scim": {
+    "ExternalIssuers": [
+      {
+        "Name": "entra-v1",
+        "MetadataAddress": "https://login.microsoftonline.com/common/.well-known/openid-configuration",
+        "Issuer": "https://sts.windows.net/{tenantid}/",
+        "Audiences": ["api://your-scim-application-id"],
+        "TenantClaim": "tid",
+        "RequiredClaims": { "appid": "the-provisioning-application-id" },
+        "AllowDelegatedTokens": false
+      }
+    ]
+  }
+}
+```
+
+`Audiences` 和 `appid` 的值请从你的目录发送的令牌中获取。
+
+| 键 | 含义 |
+|---|---|
+| `Name` | 必填，忽略大小写后唯一。组织的设置用它来指称该颁发者。 |
+| `MetadataAddress` | 必填。指明签名密钥的 OpenID 元数据文档的 `https` 地址。 |
+| `Issuer` | 必填。预期的 `iss`，其中 `{tenantid}` 恰好出现一次。 |
+| `Audiences` | 至少一个。令牌必须携带其中之一。 |
+| `TenantClaim` | 保存租户 ID 的声明。默认 `tid`。 |
+| `RequiredClaims` | 令牌必须携带的声明，每个声明只允许一个值。 |
+| `AllowDelegatedTokens` | 默认 `false`：为已登录用户签发的令牌（无论是访问令牌还是 ID 令牌）会被拒绝。 |
+
+如果 `Scim:ExternalIssuers` 下有不完整的条目或拼写错误的键，宿主不会启动。
+
+当以下条件全部满足时，令牌会被接受：
+
+- 它由颁发者的某个密钥使用 `RS256`、`RS384`、`RS512`、`PS256`、`PS384`、`PS512`、`ES256`、`ES384` 或 `ES512` 签名；
+- 它带有 `exp`，处于有效期内，并携带 `Audiences` 中的一个；
+- `iss` 等于把 `{tenantid}` 替换为令牌自身租户声明后的 `Issuer`；
+- 除非启用了 `AllowDelegatedTokens`，否则它没有 `scp`，并且表明自己是应用程序本身的令牌：它没有 `nonce`，并且要么标明 `idtyp: app`，要么指明了一个客户端（`appid`、`azp` 或 `client_id`）且它没有 `sub`、其 `sub` 就是该客户端，或者在令牌没有 `scope` 声明的情况下其 `sub` 等于其 `oid`。如果某个提供方的应用程序令牌两者都不符合，请启用 `AllowDelegatedTokens`，并配合只有该应用程序的令牌才携带的 `RequiredClaims`；
+- `RequiredClaims` 中的每个声明都匹配。
+
+请设置 `RequiredClaims`。如果不设置，任何能为某个组织所持有的租户取得此类令牌的应用都会被接受。
+
+签名密钥缓存 `Cache:OidcDiscoveryCacheMinutes`。遇到未知的密钥 ID 会重新获取密钥，但 30 秒内最多一次。如果无法获取，缓存的密钥最长可继续使用 24 小时。
+
+### 组织设置 {#organization-settings}
+
+组织在 `/api/v1/organizations/{id}/scim` 处说明哪些租户属于它，以及它的目录中的名称如何映射到角色（路由和错误码见 [Admin API](admin-api#scim-settings)）：
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+一个颁发者的一个租户只属于一个组织。更改在每个实例上从下一个 SCIM 请求起生效。
+
+### 成员 {#members}
+
+- `GET /scim/v2/Users` 列出组织的每一个成员，无论其以何种方式加入。当成员资格为 `active` 且账户未关闭时，`active` 为 `true`。
+- 成员资格在 `scim` 中保存目录对此人的称呼：`userName`、`externalId` 和 `createdAccount`（账户由 SCIM 创建）。[成员 API](admin-api#list-members) 会显示它。SCIM 中的 `userName` 就是该值，没有时为账户的邮箱。一旦某个请求更改了此人的 `roles`，`roleNames` 就会保存目录分配的名称：移除其中一个名称时，只会去掉其他已分配名称都未授予的角色。
+- `userName eq` 先匹配该值，再匹配邮箱，忽略大小写。`externalId eq` 精确匹配该值。
+- `startIndex` 和 `count` 可用（默认 100，最大 200；`count=0` 只返回总数），`cursor` 也可用。`totalResults` 始终是总数。
+
+### 添加人员 {#adding-people}
+
+当 `POST /scim/v2/Users` 创建了账户、添加了已有账户，或关联了目录此前从未指称过的成员时，返回 `201`。
+
+- `userName` 是必需的。它的域名必须是本组织的[已验证域名](organizations#verified-domains-and-automatic-membership)，或没有其他组织验证过的子域名。否则返回 `400 invalidValue`。
+- 账户的邮箱依次取主邮箱、工作邮箱，最后取 `userName`。
+- 使用该邮箱的已有账户会加入。如果该账户不是成员、其邮箱不在本组织的域名内，且它不是为本组织创建的，则返回 `409 uniqueness`。
+- 已经关联过的成员返回 `409`。本组织另一个成员已使用的 `userName` 或 `externalId` 也是如此。但停用该用户的 `PUT` 或 `PATCH` 例外(见下文)。
+- 新账户的 `organizationId` 设置为该组织，除非其邮箱位于另一个组织的已验证域名内。只有当其邮箱位于组织的域名内，或某个预配应用回应 `emailVerified` 时，邮箱才会被确认。
+- 对于位于另一个组织域名上的账户，本目录绝不会更改其姓名或邮箱，也不能将账户移到这样的地址。这样的人被删除后，再次添加会返回 `409`。
+- 对被添加的人，省略 `active` 表示 `true`。它接受布尔值或字符串 `"True"` 和 `"False"`。
+
+### 修改人员 {#changing-people}
+
+对非成员执行 `PUT` 和 `PATCH` 返回 `404`。
+
+- `active: false` 暂停成员资格；`active: true` 使其变为 `active`。
+- `PUT` 会清除它省略的姓名、语言和 `externalId`；`PATCH` 则保留它们。两者都不会清除 `userName`，并且只有发送了 `roles` 时角色才会改变。
+- `PATCH` 支持带或不带 `path` 的 `add` 和 `replace`、必须带 `path` 的 `remove`，也支持 `emails[type eq "work"].value` 这样的过滤路径。移除 `userName` 或 `active`，或写入 `id`、`meta` 或 `groups`，返回 `400 mutability`。
+- 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。
+- 别人已经使用的 `userName`、`externalId` 或邮箱返回 `409`。例外是带有 `active: false` 的 `PUT` 或 `PATCH`:其他成员已占用的 `userName` 或 `externalId` 保持原样、不予应用,其他账户已占用或格式无效的邮箱也同样保持原样(不返回 `400 invalidValue`),请求的其余部分照常生效,响应显示实际存储的值。
+
+一个账户可以属于多个组织。只有当账户的邮箱以及新邮箱都在本组织的已验证域名内，或账户是 SCIM 为本组织创建的、两个邮箱都不在另一个组织的已验证域名内且没有其他组织拥有此人时，本组织才能写入**姓名、语言和邮箱**。否则这些更改会被接受但不应用，响应中显示的是账户现有的内容。`active`、`roles`、`userName` 和 `externalId` 仍然会应用。
+
+库不保存来自 SCIM 的企业属性、地址、电话号码或照片。这些属性以及库不保存的其他属性会被接受并忽略。
+
+### 账户与 `active` {#accounts-and-active}
+
+`Scim:DeactivateAccounts`（默认 `false`）决定目录是否还会关闭账户：
+
+| 请求 | 关闭时 | 开启时，针对由该组织管理的账户 |
+|---|---|---|
+| `active: false` | 暂停成员资格 | 同时关闭账户 |
+| `DELETE` | 移除成员资格 | 同时关闭账户 |
+| `active: true`，或添加此人的 `POST` | 使成员资格变为 `active` | 同时重新开启已关闭的账户 |
+
+已关闭的账户无法登录，其会话和授权会被撤销。**账户一旦关闭，此人在每个组织中都会停用。**账户永远不会被删除。
+
+组织是否管理某个账户，由账户的**邮箱**决定，而不是它的 `userName`：
+
+- 邮箱在本组织的已验证域名内：受管理；
+- 邮箱在另一个组织的已验证域名内：不受管理，无论 `userName` 是什么；
+- 邮箱不在任何已验证域名内：仅当账户是为本组织创建的（`createdAccount`，或账户的 `organizationId`）时才受管理。导入人员的宿主必须设置两者之一。
+
+对于不受组织管理的账户，`active` 和 `DELETE` 只更改成员资格，两者都不会开启已关闭的账户。对于受组织管理的已关闭账户，无论是谁关闭的，组织都会开启。再次关闭该设置不会开启任何账户。客户端范围的令牌不受该设置影响。
+
+`DELETE` 还会把此人从组织的组中移除，返回 `204`，重复执行时返回 `404`。它不调用任何预配应用：应用通过 `organization.member.removed` [事件](organizations#organization-events)得知此事。当该设置关闭且 `AllowAutoMembership` 开启时，拥有符合条件的邮箱的被移除者会在下次登录时重新加入。被暂停的成员仍然不会加入。
+
+### 席位检查 {#seat-check}
+
+当 `active` 使某人启用时（新成员、受邀或被暂停的成员，或重新开启已关闭的账户），会先询问每一个预配应用：参见[组织准入](provisioning#organization-admission)。拒绝返回 `400 invalidValue`，并附带应用给出的原因。任何其他失败返回 `503`，请求可以重新发送。
+
+### 角色 {#roles}
+
+组织范围的用户带有 `roles`。角色映射把目录中的名称转换为[组织角色](organizations#organization-scoped-roles)。宿主为所有组织设置默认值：
+
+```json
+{ "Scim": { "RoleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] }, "DefaultRole": "Member" } }
+```
+
+- 组织自己的 `roleMap` 会整个取代 `Scim:RoleMap`。它的 `defaultRole` 优先于 `Scim:DefaultRole`，两者都未设置时使用 `Member`。名称匹配忽略大小写。库不附带任何映射。
+- 目录只管理映射中指明的角色和默认角色。其他任何角色（例如 `AccountOwner`）永远不会被添加或移除。
+- 映射中没有指明的值会被忽略并记录日志。没有任何受管理角色的成员会获得默认角色。
+- 响应中的 `roles` 按映射中的名称列出此人持有的角色。第一个标记为 `primary`。
+- 按过滤器执行的 `remove` 接受 `roles[value eq "…"]` 或 `roles[primary eq "…"]`。其他任何过滤器均返回 `400 invalidFilter`。
+
+### 组 {#groups}
+
+- 组属于组织。该组织的所有组织范围凭据看到的是同一批组；任何其他组返回 `404`。
+- 组的每个成员都必须是该组织的成员。`POST` 和 `PUT` 会以 `400 invalidValue` 整体拒绝，并指明每个被拒绝的成员。`PATCH` 会应用其余成员，然后返回 `400`。
+- `externalId` 在组织内唯一。`Auth:MaxScimGroupsPerClient` 是一个组织最多可拥有的组数量（`403`），`Auth:MaxScimGroupMembers` 同样适用。
+- 组织设置中的 `groupRoles` 把组的 `displayName`（忽略大小写）映射到角色。这些角色与成员的其他角色同样计数，但单独保存：参见[组织范围的角色](organizations#organization-scoped-roles)。SCIM 的 `roles` 不显示它们。
+- 租户级的[组到角色的映射](#group-to-role-mapping)永远不会读取组织的组。
+- 只有为某个组织向其 `active` 成员签发的令牌，其 `groups` 声明才会列出该组织的组。
+- 启用了 `ReceiveGroups` 的应用会就每一项更改被询问：参见[组回调](provisioning#group-callbacks)。
+- `503` 表示某个应用或存储失败。请重新发送请求。
+
+### 审计与事件 {#audit-and-events}
+
+库令牌的审计操作者是 `scim:{clientId}/token/{tokenId}`，外部令牌的是 `scim:organization:{orgId}`。操作有 `scim.organization_member_added`、`scim.organization_member_linked`、`scim.user_created`、`scim.user_replaced`、`scim.user_patched`、`scim.user_deleted`、`scim.group_created`、`scim.group_replaced`、`scim.group_patched` 和 `scim.group_deleted`，每一条都带有组织的 ID。
+
+`IAuthHook` 会获知新账户和发生变更的账户，但从不获知删除。成员资格的变更会触发[组织事件](organizations#organization-events)。仅更改 `userName` 或 `externalId` 不会触发任何事件，被拒绝的请求也不会。
+
 ## 已知限制 {#known-limitations}
 
 - **没有批量操作：**用户和组必须逐个预配。
 - **没有排序：**在游标分页下，用户列表按存储顺序返回；组列表按创建日期排序。
 - **没有密码管理：**通过 SCIM 预配的用户只能通过 SSO 进行身份验证。
 - **写入墓碑而不是抹除：**`DELETE` 会停用资源并为其写入墓碑（根据 RFC 7644 §3.6，之后的 `GET` 返回 404），而不是永久删除本地用户记录。如需抹除，请使用管理 API。
+- **客户端 ID：**不要让客户端 ID 以 `organization:` 开头。组织的组就存储在该前缀之下。
+- **并发创建：**同一时刻的两个 `POST` 可能让一个组织的两个成员得到同一个 `externalId`。

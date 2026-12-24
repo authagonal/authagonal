@@ -69,7 +69,7 @@ Liefert das Profil sowie das, was eine Support-Konsole zur Diagnose eines Anmeld
 zwischen „Die Person hat ihr Passwort vergessen“ und „Die Person hatte nie eines, sie meldet sich per SSO an“,
 und das sind gegensätzliche Ratschläge.
 
-Liefert die Benutzerdetails einschließlich der Verknüpfungen zu externen Anmeldungen.
+Liefert die Benutzerdetails einschließlich der Verknüpfungen zu externen Anmeldungen. `phone` kommt zusammen mit `phoneNumberConfirmed`, ob die Telefonnummer bestätigt ist (von der [Duende-Migration](migration) aus der Spalte `PhoneNumberConfirmed` einer Quelle übernommen; bei jedem anderen Benutzer `false`). Es ist kein Claim in Tokens oder Userinfo: `phone_number_verified` wird nicht ausgegeben.
 
 ### Existiert der Benutzer? {#user-exists}
 
@@ -117,7 +117,7 @@ Content-Type: application/json
 }
 ```
 
-`userId` ist erforderlich; jedes andere Feld ist optional, und nur übergebene Felder werden aktualisiert.
+`userId` ist erforderlich; jedes andere Feld ist optional, und nur übergebene Felder werden aktualisiert. Die Antwort enthält `phone` und `phoneNumberConfirmed` neben den übrigen Profilfeldern des Benutzers.
 
 `isActive` deaktiviert oder reaktiviert das Konto. `emailConfirmed` (auch als `emailVerified`
 akzeptiert) markiert die Adresse als bestätigt, ohne eine Bestätigungsmail zu senden, für den Fall, dass der Besitz
@@ -136,7 +136,7 @@ auf den Ablauf zu warten.
 GET /api/v1/profile/search?q=jane&maxResults=20
 ```
 
-Präfixsuche über die Indizes für E-Mail-Adresse und Namen. Liefert `{ "users": [ ... ] }`.
+Präfixsuche über die Indizes für E-Mail-Adresse und Namen. Liefert `{ "users": [ ... ] }`. Jeder Benutzer enthält `phone` und `phoneNumberConfirmed`, ebenso wie die Benutzer aus [Benutzer per E-Mail abrufen](#get-user-by-email) und [Benutzer auflisten](#list-users).
 
 ### Benutzer per E-Mail abrufen {#get-user-by-email}
 
@@ -155,7 +155,7 @@ GET /api/v1/profile?organizationId=&count=100&continuationToken=
 
 Cursorbasiert paginierte Verzeichnisauflistung; übergeben Sie das zurückgegebene `continuationToken` für die nächste Seite zurück und
 hören Sie auf, wenn es null ist. Cursor statt Offsets, weil der Store per Token paginiert: Ein Offset würde bei jeder Seite
-erneut von vorn scannen.
+erneut von vorn scannen. Jeder Benutzer auf der Seite enthält `phone` und `phoneNumberConfirmed`.
 
 ### Welche Benutzer existieren {#which-users-exist}
 
@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-Liefert `{ "items": [ { "organizationId", "slug", "name", "status", "roles" } ] }`: jede Organisation, in der der Benutzer eine Mitgliedschaft hat, unabhängig vom Status. Eine Mitgliedschaft, deren Organisation nicht mehr existiert, wird übersprungen.
+Liefert `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: jede Organisation, in der der Benutzer eine Mitgliedschaft hat, unabhängig vom Status. `groupRoles`, die Rollen, die die [SCIM-Gruppen](scim#groups) des Benutzers geben, wird weggelassen, wenn es leer ist. Eine Mitgliedschaft, deren Organisation nicht mehr existiert, wird übersprungen.
 
 ### Benutzer einladen {#invite-user}
 
@@ -337,6 +337,8 @@ DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 
 Das Anlegen erfordert `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Optional: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (gleiche Bedeutung wie bei einer SAML-Verbindung, siehe oben). Das Client-Secret wird im Ruhezustand geschützt und nie zurückgegeben. Siehe [OIDC-Föderation](oidc-federation).
 
+Eine SAML- oder OIDC-Verbindung **auf Mandantenebene** nimmt außerdem `registrationDomains` entgegen, eine Liste von E-Mail-Domains: Bei der Registrierung wird eine Adresse in einer davon (oder in einer Subdomain davon) mit `409 sso_required` und einer `redirectUrl`, die die Adresse als `loginHint` trägt, zu dieser Verbindung geleitet. So wird eine Vorgabe wie `["acme.com", "acme.co.uk"]` zur Konfiguration. Jeder Eintrag wird getrimmt, kleingeschrieben und dedupliziert und muss eine reine Domain sein (`400 invalid_domain`). Sie wird beim Anlegen gesetzt, beim Aktualisieren ersetzt, wenn sie angegeben ist (weggelassen lässt sie unverändert), und als `registrationDomains` zurückgelesen. Nur eine SAML-Verbindung lässt sich aktualisieren; bei einer OIDC-Verbindung steht die Liste mit dem Anlegen fest. Eine organisationseigene Verbindung kann keine tragen: `400 invalid_request`. Anders als `allowedDomains` lehnt sie nie eine Passwort-Anmeldung ab; siehe [Registrierungs-Domains](organizations#registration-domains).
+
 ### SSO-Domains {#sso-domains}
 
 ```
@@ -377,6 +379,7 @@ Hinweise:
 - **Secret-Hashes werden nie zurückgegeben.** `clientSecretHashes` wird aus jeder Antwort entfernt (Auflisten, Abrufen, Anlegen, Aktualisieren). Wird `clientSecretHashes` beim Aktualisieren weggelassen, bleibt das gespeicherte Secret erhalten; neue Hashes rotieren es.
 - **Der Admin-Scope kann keinem Client gewährt werden.** Wird `AdminApi:Scope` (Standard `authagonal-admin`) in `allowedScopes` angefordert, ergibt das `403 forbidden_scope`. Kein Client darf den Admin-Scope halten, sonst könnte ein `client_credentials`-Client unbegrenzt Admin-Tokens ausstellen.
 - Das Hinzufügen von Scopes, die der Aufrufer nicht vergeben darf, ergibt `403`.
+- **`brandingSet`** nennt das [Branding-Set](#branding-sets), das die Anmeldeseiten des Clients tragen. Bei `PUT` bleibt der gespeicherte Wert erhalten, wenn das Feld weggelassen wird, und `null` oder `""` löscht ihn. Ein Name, der zu keinem Set gehört, wird mit `400 invalid_request` abgelehnt. Das wird nur geprüft, wenn der Request das Feld sendet; ein Client, dessen Set gelöscht wurde, lässt sich also weiterhin bearbeiten. Ein `PUT`, das den ganzen Datensatz zurücksendet, sendet auch das Feld.
 
 ## Scopes {#scopes}
 
@@ -404,6 +407,54 @@ Content-Type: application/json
 
 Liefert beim Anlegen `201` (`409`, wenn der Scope bereits existiert), beim Abrufen und Aktualisieren das JSON des Scopes und beim Löschen `204`.
 
+## Branding-Sets {#branding-sets}
+
+Verwalten Sie [Branding-Sets](branding#branding-sets) zur Laufzeit. Alle Routen erfordern die Richtlinie `IdentityAdmin`. Eine Änderung zeigt sich auf der nächsten ausgelieferten Anmeldeseite.
+
+```
+GET    /api/v1/branding-sets           # List all sets
+GET    /api/v1/branding-sets/{name}    # Get one set
+POST   /api/v1/branding-sets           # Create a set
+PUT    /api/v1/branding-sets/{name}    # Replace a set's branding
+DELETE /api/v1/branding-sets/{name}    # Delete a set
+```
+
+```
+POST /api/v1/branding-sets
+Content-Type: application/json
+
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" }
+}
+```
+
+Ein Set kommt so zurück:
+
+```json
+{
+  "name": "reader",
+  "branding": { "appName": "Reader", "primaryColor": "#0f766e" },
+  "createdAt": "2026-01-15T09:30:00+00:00",
+  "updatedAt": "2026-01-15T09:30:00+00:00"
+}
+```
+
+| Route | Erfolg | Fehler |
+|---|---|---|
+| `GET /` | `200` `{ "brandingSets": [ ... ] }` | |
+| `GET /{name}` | `200`, das Set | `404` |
+| `POST /` | `201`, das Set, mit einem `Location`-Header | `400 invalid_request`, `409 branding_set_exists` |
+| `PUT /{name}` | `200`, das Set | `404`, `400 invalid_request` |
+| `DELETE /{name}` | `204` | `404` |
+
+- `name` besteht aus 1 bis 64 ASCII-Buchstaben, Ziffern, `-`, `_` und `.`, beginnt mit einem Buchstaben oder einer Ziffer, und Groß-/Kleinschreibung wird unterschieden.
+- `branding` ist ein JSON-Objekt in der [Form von `branding.json`](branding#options). `PUT` nimmt `{ "branding": { ... } }` entgegen und ersetzt das ganze Dokument.
+- `branding` umfasst höchstens 32.000 Zeichen JSON. Ein längeres ergibt `400 invalid_request`, und `error_description` nennt die Grenze.
+- `400 invalid_request` steht für einen ungültigen Namen, ein `branding`, das kein Objekt ist, oder einen bekannten Schlüssel mit einem Wert der falschen Art; dann nennt `error_description` den Schlüssel. Andere Schlüssel werden gespeichert und haben keine Wirkung.
+- Ein Set kann gelöscht werden, während Clients es nennen. Deren Seiten fallen auf das Branding des Mandanten zurück.
+- Ein Host, der keinen `IBrandingSetStore` registriert, antwortet auf allen fünf Routen mit `501 not_supported` und lehnt das `brandingSet` eines Clients mit `400 invalid_request` ab.
+
 ## Provisionierungs-Apps {#provisioning-apps}
 
 Verwalten Sie nachgelagerte Provisionierungsziele zur Laufzeit. Alle Routen erfordern die Richtlinie `IdentityAdmin`.
@@ -426,12 +477,14 @@ Content-Type: application/json
   "name": "Backend",
   "callbackUrl": "https://api.example.com/provisioning",
   "apiKey": "secret-api-key",
-  "tryTimeoutSeconds": 30
+  "tryTimeoutSeconds": 30,
+  "receiveGroups": false
 }
 ```
 
 - `name` und `callbackUrl` sind erforderlich; `callbackUrl` muss eine absolute `http(s)`-URL sein.
 - `tryTimeoutSeconds` wird auf den Bereich 5–300 begrenzt.
+- `receiveGroups` sendet der App [Gruppen-Callbacks](provisioning#group-callbacks). Standard `false`; eine Aktualisierung, die es weglässt, lässt es unverändert. Jede aufgelistete App zeigt den Wert.
 - **Der API-Schlüssel wird nie zurückgegeben.** Antworten enthalten statt des Schlüssels `hasApiKey` (einen booleschen Wert). Beim Aktualisieren lässt ein weggelassenes `apiKey` ihn unverändert, eine leere Zeichenkette löscht ihn, und ein Wert ersetzt ihn.
 - Das Anlegen unterliegt einem konfigurierbaren Kontingent pro Deployment (`IProvisioningAppQuota`); bei Überschreitung wird `400 provisioning_app_limit` geliefert. Die Antwort der Auflistung enthält das aktuelle `limit`.
 
@@ -544,7 +597,7 @@ Organisationen, ihre Mitglieder und ihre E-Mail-Domains (was sie bedeuten, steht
 
 Listen sind mit `?cursor={cursor}&limit={limit}` paginiert: `limit` wird auf 1..200 begrenzt (Standard 50), und die Antwort ist `{ "items": [...], "nextCursor": "..." }`, auf der letzten Seite mit `nextCursor` gleich null. Geben Sie `nextCursor` unverändert zurück; ein Cursor, den die Liste nicht ausgegeben hat, ergibt `400 invalid_cursor`.
 
-Eine Organisation ist `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains" }`.
+Eine Organisation ist `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` ist die [Anmelderegel](#sign-in-rules) der Organisation, `null`, wenn es keine gibt; sie ändert sich nur über diese Routen, nie über eine Aktualisierung. `scim`, die [SCIM-Einstellungen](#scim-settings) der Organisation, wird weggelassen, wenn es keine gibt, und ändert sich ebenfalls nur über eigene Routen.
 
 ### Organisationen auflisten {#list-organizations}
 
@@ -606,7 +659,7 @@ Jedes Feld ist optional und ändert nur sich selbst: `name`, `brandingJson`, `en
 DELETE /api/v1/organizations/{id}
 ```
 
-Löscht zuerst alle Mitgliedschaften, dann die Organisation. `204`; `404 organization_not_found`.
+Löscht zuerst alle Mitgliedschaften, dann die Organisation. Das Löschen einer Organisation löscht auch ihre SCIM-Gruppen `organization:{orgId}` und widerruft ihre organisationsbezogenen SCIM-Tokens. `204`; `404 organization_not_found`.
 
 ### Mitglieder auflisten {#list-members}
 
@@ -614,7 +667,7 @@ Löscht zuerst alle Mitgliedschaften, dann die Organisation. `204`; `404 organiz
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Eine Seite, nach Benutzer-ID sortiert, mit `{ "organizationId", "userId", "email", "name", "status", "roles", "createdAt", "updatedAt" }`; `email` und `name` stammen aus dem Benutzerdatensatz und sind null, wenn er nicht mehr existiert. `404 organization_not_found`, `400 invalid_cursor`.
+Eine Seite, nach Benutzer-ID sortiert, mit `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` und `name` stammen aus dem Benutzerdatensatz und sind null, wenn er nicht mehr existiert. `roles` sind die Rollen, die diese API setzt. `groupRoles` sind die, die die [SCIM-Gruppen](scim#groups) des Mitglieds geben; wird weggelassen, wenn leer. `scim` ist `{ "userName", "externalId", "createdAccount", "roleNames" }`, so wie das [Verzeichnis](scim#members) der Organisation das Mitglied nennt; wird weggelassen, wenn SCIM die Mitgliedschaft nie berührt hat. `404 organization_not_found`, `400 invalid_cursor`.
 
 ### Mitglied hinzufügen {#add-member}
 
@@ -625,7 +678,7 @@ Content-Type: application/json
 { "userId": "user-id", "status": "active", "roles": ["Auditor"] }
 ```
 
-Bezeichnet einen vorhandenen Benutzer über `userId` (wird zuerst geprüft) oder `email`. `status` ist `invited`, `active` (Standard) oder `suspended`; `roles` ist optional. Liefert `201` mit einem `Location`-Header und der Mitgliedschaft.
+Bezeichnet einen vorhandenen Benutzer über `userId` (wird zuerst geprüft) oder `email`. `status` ist `invited`, `active` (Standard) oder `suspended`; `roles` ist optional. Liefert `201` mit einem `Location`-Header und der Mitgliedschaft. Eine Rolle ist ein beliebiger Name, den der Host verwendet, etwa `Member`, `Administrator` oder `AccountOwner`; sie gelangt in den Claim `roles` des Mitglieds und besteht die Prüfung eines rollengebundenen Scopes an `/connect/authorize` (siehe [Rollengebundene Scopes bei der Autorisierung](organizations#role-gated-scopes-at-authorize)).
 
 | Status | `error` | Wann |
 |---|---|---|
@@ -644,7 +697,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Beide Felder sind optional. Liefert `200` mit der Mitgliedschaft. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`.
+Beide Felder sind optional. Liefert `200` mit der Mitgliedschaft. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`. Eine Änderung allein der Rollen löst `organization.member.roles_changed` aus, und eine Statusänderung löst `organization.member.invited`, `organization.member.joined` oder `organization.member.suspended` aus, sofern Ereignisse aktiviert sind.
 
 ### Mitglied entfernen {#remove-member}
 
@@ -652,7 +705,7 @@ Beide Felder sind optional. Liefert `200` mit der Mitgliedschaft. `404 membershi
 DELETE /api/v1/organizations/{id}/members/{userId}
 ```
 
-`204`; `404 membership_not_found`.
+`204`; `404 membership_not_found`. Der Benutzer wird außerdem aus den SCIM-Gruppen der Organisation entfernt; es wird kein [Gruppen-Callback](provisioning#group-callbacks) gesendet.
 
 ### Domain hinzufügen {#add-domain}
 
@@ -664,6 +717,17 @@ Content-Type: application/json
 ```
 
 Beansprucht die Domain, unverifiziert. Die Domain wird zuvor in Kleinbuchstaben umgewandelt und von Leerzeichen befreit und muss ein einfacher Name wie `acme.com` sein. Liefert `201` mit einem `Location`-Header und `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; veröffentlichen Sie unter `recordName` einen TXT-Eintrag mit dem Wert `recordValue` (siehe [Domain-Verifizierung](organizations#domain-verification)).
+
+Um die Domain sofort und ohne DNS-Nachweis als verifiziert einzutragen (ein Host, der einen eigenen Nachweis hat oder verifizierte Domains aus einem anderen System übernimmt), fügen Sie `"verified": true` hinzu:
+
+```
+POST /api/v1/organizations/{id}/domains
+Content-Type: application/json
+
+{ "domain": "acme.com", "verified": true }
+```
+
+`VerifiedAt` wird sofort gesetzt, bei einem neuen Anspruch und bei einem bestehenden unverifizierten, der sonst `409 domain_exists` ergibt; eine bereits verifizierte Domain wird unverändert zurückgegeben. Die Antwort hat dieselbe `201`-Form, mit `verified: true`. Die Domain einer anderen Organisation bleibt `409 domain_taken`, und ohne das Flag bleibt ein Anspruch unverifiziert. Die Audit-Zeile ist `organization.domain_added` (neuer Anspruch) oder `organization.domain_verified` (bestehender Anspruch); ihr Detail endet auf `proof=none`.
 
 | Status | `error` | Wann |
 |---|---|---|
@@ -687,6 +751,83 @@ DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
 `204`. Die Mitglieder bleiben unberührt. `404 organization_not_found`, `404 domain_not_found`.
+
+### Organisationsereignisse auflisten {#list-organization-events}
+
+```
+GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}
+```
+
+Die aufgezeichneten [Organisationsereignisse](organizations#organization-events) der Organisation als Seite von Ereignissen, **neueste zuerst**: die Umkehrung der Reihenfolge, in der sie im Ereignis-Store festgeschrieben und zugestellt wurden, nie nach `occurredAt` oder `version` geordnet. Paginiert wie [Mitglieder auflisten](#list-members) (`limit` wird auf 1..200 begrenzt, Standard 50; die Antwort ist `{ "items": [...], "nextCursor": "..." }`, mit `nextCursor` null auf der letzten Seite) und mit derselben Admin-Autorisierung. Ein Element ist `{ "id", "type", "organizationId", "version", "occurredAt", "organization", "membership", "domain" }`, wobei `type` einer der zehn Ereignistypen ist (`organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`, `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`, `organization.member.roles_changed`, `organization.domain.verified`, `organization.domain.removed`) und `organization`, `membership` und `domain` so gesetzt sind, wie der Typ es vorgibt. Zugestellte Ereignisse werden für `OrganizationEventOptions.Retention` aufbewahrt (standardmäßig 30 Tage); nicht zugestellte, bis sie zugestellt sind. Eine gelöschte Organisation liefert weiterhin ihre aufgezeichneten Ereignisse, zuerst (neueste zuerst) ihr Ereignis `organization.deleted`, bis sie bereinigt werden (ein zugestelltes Ereignis geht `Retention` nach seinem `occurredAt`); `organization_not_found` wird nur für eine Id ohne Organisation, ohne Cursor und ohne Ereignisse geliefert. `organization`, `membership` und `domain` sind `null`, wo der Typ keines setzt, und sie sind die gespeicherten Modelle in camelCase, genau wie die Senke des Hosts sie erhält, nicht die Antworttexte der Admin-API: Die `organization` eines Ereignisses trägt `displayName`, wo `GET /organizations/{id}` `name` liefert, und eine `domain` ist `{ "domain", "verificationToken", "createdAt", "verifiedAt" }`, wo die Domain der Admin-API `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }` ist.
+
+| Status | `error` | Wann |
+|---|---|---|
+| 404 | `organization_not_found` | keine solche Organisation, kein Cursor in der Anfrage und keine aufgezeichneten Ereignisse für die Id |
+| 404 | `organization_events_not_enabled` | Organisationsereignisse sind nicht aktiviert: Der Host hat `AddAuthagonalOrganizationEvents` nicht aufgerufen |
+| 400 | `invalid_cursor` | ein Cursor, den die Auflistung nicht ausgestellt hat |
+
+### Anmelderegeln {#sign-in-rules}
+
+```
+GET    /api/v1/organizations/{id}/sign-in-rules    # Show
+PUT    /api/v1/organizations/{id}/sign-in-rules    # Set (replaces the whole rule)
+DELETE /api/v1/organizations/{id}/sign-in-rules    # Clear
+```
+
+Welche Methoden die Mitglieder einer Organisation verwenden dürfen und aus welchen Entra-Mandanten und gehosteten Domains; was eine Regel bewirkt, steht unter [Anmelderegeln](organizations#sign-in-rules). Der Body von `PUT` und die Antwort auf `GET` und `PUT`:
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+`methods` listet `password`, `passkey` und Verbindungs-IDs (auf Mandantenebene oder eigene der Organisation); `tenantPins` ordnet eine Verbindungs-ID aus `methods` ihren Entra-Mandanten-IDs zu; `hostedDomainPins` listet Verbindungs-IDs aus `methods`. Beide Pins sind optional und standardmäßig leer. `PUT` trimmt jeden Wert, entfernt Wiederholungen und antwortet mit `200` und der gespeicherten Regel. `GET` antwortet mit `404 sign_in_rules_not_found`, solange die Organisation keine hat (das `GET` der Organisation selbst zeigt stattdessen `signInRules` als `null`), und `DELETE` antwortet mit `204` und ist idempotent. Jeder Schreibzugriff wird als `organization.sign_in_rules_set` oder `organization.sign_in_rules_cleared` auditiert und gilt sofort auf der Instanz, die ihn bearbeitet hat.
+
+| Status | `error` | Wann |
+|---|---|---|
+| 404 | `organization_not_found` | keine solche Organisation |
+| 400 | `invalid_sign_in_rules` | `PUT` hat keinen Body |
+| 400 | `methods_required` | `methods` ist leer |
+| 400 | `unknown_method` | eine Methode ist weder `password` noch `passkey` noch eine Verbindung, die diese Organisation verwenden darf |
+| 400 | `invalid_pin` | ein Pin nennt eine Verbindung, die nicht in `methods` steht oder keine OIDC-Verbindung ist |
+| 400 | `sign_in_rules_too_large` | die Regel braucht mehr als 30.000 Zeichen JSON |
+| 400 | `invalid_tenant_id` | eine Mandanten-ID ist leer, oder eine Verbindung in `tenantPins` führt keine auf |
+
+### SCIM-Einstellungen {#scim-settings}
+
+```
+GET    /api/v1/organizations/{id}/scim    # Show
+PUT    /api/v1/organizations/{id}/scim    # Set (replaces all the settings)
+DELETE /api/v1/organizations/{id}/scim    # Clear
+```
+
+Was das [SCIM-Verzeichnis](scim#organization-scoped-scim) einer Organisation braucht: ihre Mandanten bei [externen Issuern](scim#external-issuers) und ihre Rollennamen. Der Body von `PUT` und die Antwort auf `GET` und `PUT`:
+
+```json
+{
+  "externalTenants": [{ "issuer": "entra-v1", "tenantId": "a-tenant-guid" }],
+  "roleMap": { "OrgAdmin": ["Administrator"], "User": ["Member"] },
+  "defaultRole": "Member",
+  "groupRoles": { "Billing team": ["Auditor"] }
+}
+```
+
+Jedes Feld ist optional, und eines, das nicht gesetzt ist, wird in der Antwort weggelassen. `issuer` ist der `Name` eines konfigurierten Issuers. `DELETE` antwortet mit `204` und ist idempotent. Eine Änderung gilt ab der nächsten SCIM-Anfrage auf jeder Instanz, und `PUT` und `DELETE` berechnen die Gruppenrollen der Mitglieder neu. Die Schreibvorgänge werden als `organization.scim_settings_set` und `organization.scim_settings_cleared` im Audit-Log protokolliert.
+
+| Status | `error` | Wann |
+|---|---|---|
+| 404 | `organization_not_found` | keine solche Organisation |
+| 404 | `scim_settings_not_found` | `GET`, und die Organisation hat keine Einstellungen |
+| 400 | `invalid_scim_settings` | `PUT` hat keinen Body, oder einen leeren Namen in `roleMap` oder `groupRoles` |
+| 400 | `unknown_issuer` | `issuer` ist kein konfigurierter Issuer |
+| 400 | `invalid_tenant_id` | eine `tenantId` ist leer |
+| 400 | `invalid_role` | eine Rolle ist leer |
+| 400 | `role_reserved` | eine Rolle beginnt mit `tenant:` oder `platform:` |
+| 400 | `scim_settings_too_large` | die Einstellungen umfassen mehr als 30.000 Zeichen JSON |
+| 409 | `scim_tenant_taken` | eine andere Organisation hält den Mandanten dieses Issuers (ohne Beachtung der Groß- und Kleinschreibung verglichen) |
 
 ### Organisationen per Backfill anlegen {#backfill-organizations}
 
@@ -718,13 +859,15 @@ Content-Type: application/json
 
 `organizationId` ist optional und kennzeichnet jeden Benutzer, den das Token anlegt (siehe [Organisationen](organizations#membership-from-a-scim-token)). Sie muss eine vorhandene Organisation bezeichnen: Andernfalls ergibt sich `400 unknown_organization`, und ein fehlerhaft geformter Wert ergibt `400 invalid_request`.
 
+`"organizationScoped": true` beschränkt das Token auf diese Organisation: siehe [Organisationsbezogenes SCIM](scim#organization-scoped-scim). Ohne `organizationId` ergibt es `400 invalid_request`.
+
 ### Tokens auflisten {#list-tokens}
 
 ```
 GET /api/v1/scim/tokens?clientId=client-id
 ```
 
-Liefert die Metadaten der Tokens (ID, Erstellungsdatum) ohne den Rohwert des Tokens.
+Liefert die Metadaten der Tokens (ID, Erstellungsdatum) ohne den Rohwert des Tokens. Jedes Token zeigt `organizationScoped`, `true` oder `false`.
 
 ### Token widerrufen {#revoke-token}
 

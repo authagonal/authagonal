@@ -18,12 +18,14 @@ public static class ScimUserEndpoints
             var group = app.MapGroup(prefix)
                 .RequireAuthorization("ScimProvisioning");
 
-            group.MapGet("/", ListUsersAsync);
-            group.MapGet("/{id}", GetUserAsync);
-            group.MapPost("/", CreateUserAsync).DisableAntiforgery();
-            group.MapPut("/{id}", ReplaceUserAsync).DisableAntiforgery();
-            group.MapPatch("/{id}", PatchUserAsync).DisableAntiforgery();
-            group.MapDelete("/{id}", DeleteUserAsync);
+            // An organisation-scoped credential is answered by OrganizationScimUserEndpoints on every route, so the
+            // handlers below only ever see a client.
+            group.MapGet("/", ListUsersAsync).WithOrganizationScope(OrganizationScimUserEndpoints.ListAsync);
+            group.MapGet("/{id}", GetUserAsync).WithOrganizationScope(OrganizationScimUserEndpoints.GetAsync);
+            group.MapPost("/", CreateUserAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimUserEndpoints.CreateAsync);
+            group.MapPut("/{id}", ReplaceUserAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimUserEndpoints.ReplaceAsync);
+            group.MapPatch("/{id}", PatchUserAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimUserEndpoints.PatchAsync);
+            group.MapDelete("/{id}", DeleteUserAsync).WithOrganizationScope(OrganizationScimUserEndpoints.DeleteAsync);
         }
 
         return app;
@@ -57,7 +59,7 @@ public static class ScimUserEndpoints
     /// every IdP provisioning agent sends before a create, and the only one that maps to a blind-index
     /// point lookup. Anything richer is evaluated in memory over a paged scan.
     /// </summary>
-    private static bool TryIndexedEquality(
+    internal static bool TryIndexedEquality(
         ScimFilterExpression? expression, out string attribute, out string value)
     {
         attribute = "";
@@ -243,11 +245,14 @@ public static class ScimUserEndpoints
     /// could not write it. The shipped path therefore produced an unrestricted directory-wide credential.
     /// </para>
     /// </remarks>
-    private static IResult? EmailDomainRefusal(
+    internal static IResult? EmailDomainRefusal(
         HttpContext httpContext, string email, string clientId, IConfiguration configuration, ILogger logger)
     {
-        var fromConfig = configuration
-            .GetSection($"Scim:Clients:{clientId}:AllowedEmailDomains").Get<string[]>() ?? [];
+        // The operator's bound is per client, so it follows the token's own client, which an organisation-scoped
+        // token still has although it does not own by it. An external issuer's token has none.
+        var fromConfig = httpContext.User.FindFirst("client_id")?.Value is { Length: > 0 } tokenClient
+            ? configuration.GetSection($"Scim:Clients:{tokenClient}:AllowedEmailDomains").Get<string[]>() ?? []
+            : [];
 
         var fromToken = httpContext.User
             .FindAll(Authagonal.Server.Services.ScimClaims.AllowedEmailDomain)
@@ -455,7 +460,7 @@ public static class ScimUserEndpoints
         }
         catch (ProvisioningException ex)
         {
-            await userStore.DeleteAsync(user.Id, ct);
+            await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
             logger.LogWarning(ex, "Provisioning rejected SCIM user {UserId}", user.Id);
             // A SCIM error body, not an ad-hoc one, and with a fixed message. The exception text comes
             // from a downstream provisioning app, so echoing it returned an internal message to an
@@ -486,8 +491,9 @@ public static class ScimUserEndpoints
                 JoinedAt = joinedAt,
                 CreatedAt = joinedAt,
             }, ct);
-            await audit.LogAsync(
-                ScimActor.Of(httpContext), "scim.organization_member_added", "organization", organization.Id, user.Id, ct);
+            await audit.LogAsync(new AuditEntry(
+                ScimActor.Of(httpContext), "scim.organization_member_added", "organization", organization.Id, user.Id,
+                OrganizationId: organization.Id), ct);
         }
 
         logger.LogInformation("SCIM user created: {UserId} ({Email}) by client {ClientId}", user.Id, email, clientId);

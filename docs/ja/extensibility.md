@@ -85,7 +85,8 @@ builder.Services.AddAuthagonal(builder.Configuration);
 | `ITenantContext` | `DefaultTenantContext` (`IConfiguration` から読み取る) | マルチテナントのデプロイメントにおけるテナントの解決 |
 | `IKeyManager` | `ProtocolKeyManager` (シングルトン、`Authagonal.Protocol` 由来) | 署名鍵の管理。テナントごとに鍵を分離するにはオーバーライドします |
 | `IProvisioningAppProvider` | `ConfigProvisioningAppProvider` (スコープ付き) | 利用可能なプロビジョニング先アプリの解決。動的またはテナントごとのアプリ解決にはオーバーライドします |
-| `IAuditLogger` | `NullAuditLogger` (何もしない) | 構成の変更とセキュリティ上重要なイベントの監査証跡 |
+| `IAuditLogger` | `NullAuditLogger` (何もしない) | 構成の変更とセキュリティ上重要なイベントの監査証跡。`LogAsync(AuditEntry)` は、行が対象とする組織を `OrganizationId` として持つ |
+| `IOrganizationEventSink` | なし。`AddAuthagonalOrganizationEvents<TSink>()` で登録する(scoped)。呼び出さなければ何も動かない | 組織、メンバーシップ、ドメインへのあらゆる変更を、まず永続的に記録したうえで、少なくとも 1 回、順序どおりに受け取る |
 | `IClientCredentialsClaimsTransformer` | `NullClientCredentialsClaimsTransformer` (シングルトン、`Authagonal.Protocol` 由来) | `client_credentials` による発行で呼び出し側が渡したコンテキストを検証し、クレームをトークンに強制的に付与するか、発行を拒否します |
 | `ITokenExchangeSubjectTransformer` | `NullTokenExchangeSubjectTransformer` (シングルトン、`Authagonal.Protocol` 由来) | RFC 8693 のトークン交換におけるサブジェクトのマッピング。[エージェント認証](agentic-auth) を参照 |
 | `ITurnstileKeyProvider` | `OptionsTurnstileKeyProvider` (スコープ付き、`TurnstileOptions` を読み取る) | このリクエストに適用する Turnstile のサイトキーとシークレット |
@@ -234,6 +235,56 @@ public sealed class DomainRestrictionHook : IAuthHook
     // ... other methods return Task.CompletedTask
 }
 ```
+
+## IAuditLogger と AuditEntry {#iauditlogger-and-auditentry}
+
+`IAuditLogger` は、構成の変更やセキュリティ上重要なイベントについてライブラリが書く監査行を記録します。ライブラリ自身は何も保存せず、行はロガーの送る先に渡ります。
+
+```csharp
+public interface IAuditLogger
+{
+    Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default);
+
+    // Default member: forwards to the method above unchanged
+    Task LogAsync(AuditEntry entry, CancellationToken ct = default);
+}
+
+public sealed record AuditEntry(string Actor, string Action, string EntityType,
+    string? EntityId = null, string? Detail = null, string? OrganizationId = null);
+```
+
+`AuditEntry` はフィールドを 1 つ追加します。`OrganizationId` で、ライブラリが 1 つの組織について書くすべての行(`organization.*` アクション、組織スコープの SCIM の行、1 つの組織への招待に対する `user.invite_resent`、そして組織に結び付けられた接続またはトークンの SSO 接続と SCIM トークンの行。全一覧は[組織ごとの監査行](organizations#audit-rows-by-organization)にあります)に設定されます。6 パラメーターのメソッドだけを実装するロガーはそのままコンパイルでき、各行がこれまでとまったく同じ形で届きます。組織ごとに行を保存して読み取るには、`AuditEntry` のメンバーをオーバーライドします。
+
+```csharp
+public sealed class SqlAuditLogger(AuditDb db) : IAuditLogger
+{
+    public Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default)
+        => LogAsync(new AuditEntry(actor, action, entityType, entityId, detail), ct);
+
+    public Task LogAsync(AuditEntry entry, CancellationToken ct = default)
+        => db.InsertAsync(entry.Actor, entry.Action, entry.EntityType, entry.EntityId,
+                          entry.Detail, entry.OrganizationId, ct);   // index OrganizationId
+}
+```
+
+どの行が `OrganizationId` を持つかを含む行の一覧は、[組織 → 監査アクション](organizations#audit-actions)にあります。
+
+## IOrganizationEventSink {#iorganizationeventsink}
+
+`IOrganizationEventSink`(`Authagonal.Core.Services`)は、組織、そのメンバーシップ、そのドメインへのあらゆる変更をホストが知るための手段です。対象は 10 種類のイベント `organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified`、`organization.domain.removed` です。`IAuthHook` の通知と違い、イベントは配信される前にホスト自身のストアに記録されるため、クラッシュやハンドラーの失敗でイベントが失われることはありません。
+
+```csharp
+public interface IOrganizationEventSink
+{
+    Task DeliverAsync(OrganizationEvent evt, CancellationToken ct);
+}
+```
+
+有効にするには、シンクを `AddAuthagonalOrganizationEvents<TSink>(Action<OrganizationEventOptions>? configure = null)` で登録します。ここにあるほかの拡張ポイントと違い、登録済みの組織ストアをデコレートするため、`AddAuthagonal()` とストレージプロバイダーの登録の**後で**呼び出します。それらがない場合は `InvalidOperationException` をスローします。呼び出さなければ、何も記録も配信もされず、テーブルも作成されません。
+
+シンクはディスパッチの 1 巡ごとに新しいスコープから解決され、イベントをコミット順に 1 件ずつ受け取ります。イベントを受理するには戻り、同じイベントを待ち時間の後にもう一度受け取るにはスローします。後続のイベントはその後ろで待ちます。配信は少なくとも 1 回なので、各イベントを `Id` で冪等に適用し、サブジェクトごとに最も高い `Version` の状態を保持してください。`OrganizationEventOptions`(`PendingTimeout`、`PollInterval`、`RetryInitialDelay`、`RetryMaxDelay`、`Retention`)、イベントのフィールド、そのほかの配信の保証は、[組織 → 組織イベント](organizations#organization-events)にあります。プロバイダー独自のストレージは `IOrganizationEventStore`(`Authagonal.Core.Stores`)を実装し、呼び出しの前に singleton として登録します。
 
 ## IClientCredentialsClaimsTransformer {#iclientcredentialsclaimstransformer}
 

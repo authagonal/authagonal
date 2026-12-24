@@ -83,12 +83,14 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     internal InMemoryProvisioningAppStore ProvisioningAppStore { get; } = new();
     public InMemoryOidcProviderStore OidcProviderStore { get; } = new();
     public InMemoryUserProvisionStore UserProvisionStore { get; } = new();
+    public InMemoryOwedCompensationStore OwedCompensationStore { get; } = new();
     public InMemoryMfaStore MfaStore { get; } = new();
     public InMemoryScimTokenStore ScimTokenStore { get; } = new();
     public InMemoryScimGroupStore ScimGroupStore { get; } = new();
     public WritableScimGroupRoleMappingStore ScimGroupRoleMappingStore { get; } = new();
     public InMemoryRoleStore RoleStore { get; } = new();
     public InMemoryScopeStore ScopeStore { get; } = new();
+    public InMemoryBrandingSetStore BrandingSetStore { get; } = new();
     public InMemoryRevokedTokenStore RevokedTokenStore { get; } = new();
     public InMemoryAgentProfileStore AgentProfileStore { get; } = new();
     public WritableOrganizationStore OrganizationStore { get; } = new();
@@ -137,8 +139,19 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// <summary>Set to an Azurite connection string to enable SAML/OIDC state storage.</summary>
     public string? AzuriteConnectionString { get; set; }
 
+    /// <summary>Set before starting the factory to serve a fault in place of the OIDC state store's answer.</summary>
+    public Func<Authagonal.Core.Services.IOidcStateStore, Authagonal.Core.Services.IOidcStateStore>? WrapOidcStateStore { get; set; }
+
     /// <summary>Optional mutator applied to AuthOptions at DI configuration time.</summary>
     public Action<AuthOptions>? ConfigureAuthOptions { get; set; }
+
+    /// <summary>
+    /// Registrations applied right after <c>AddAuthagonalCore</c>, where a host calls what has to come
+    /// after it: the organisation stores above are already registered, so a test turns organisation
+    /// events on here (<c>s =&gt; s.AddAuthagonalOrganizationEvents&lt;TSink&gt;(...)</c>). Set it before the
+    /// host starts.
+    /// </summary>
+    public Action<IServiceCollection>? AfterAuthagonalCore { get; set; }
 
     /// <summary>
     /// Configuration keys applied to the host before it starts, for settings read straight from
@@ -154,6 +167,18 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// <see cref="Configuration"/>.
     /// </summary>
     public bool UseDefaultTenantContext { get; set; }
+
+    /// <summary>
+    /// Register no <see cref="IUserProvisionStore"/>, as a host that composes with <c>AddAuthagonalCore</c> and its own
+    /// stores, with no provisioning app, does. Set it before the host starts.
+    /// </summary>
+    public bool OmitUserProvisionStore { get; set; }
+
+    /// <summary>
+    /// Register no <see cref="IBrandingSetStore"/>, as a host whose own storage provider was written before
+    /// there were branding sets does. Set it before the host starts.
+    /// </summary>
+    public bool OmitBrandingSetStore { get; set; }
 
     private WebApplication? _app;
     private bool _started;
@@ -241,7 +266,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     public async Task<(string ClientId, string RawToken)> SeedScimClientAsync(
         string clientId = "scim-client",
         string? orgId = null,
-        IEnumerable<string>? allowedEmailDomains = null)
+        IEnumerable<string>? allowedEmailDomains = null,
+        bool organizationScoped = false)
     {
         EnsureStarted();
 
@@ -256,10 +282,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         });
 
         // Generate and store a SCIM token
-        var rawTokenBytes = RandomNumberGenerator.GetBytes(32);
-        var rawToken = Convert.ToBase64String(rawTokenBytes);
-        var tokenHash = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant();
+        var rawToken = ScimTokenValue.Create(organizationScoped);
+        var tokenHash = ScimTokenValue.Hash(rawToken);
 
         var scimToken = new ScimToken
         {
@@ -272,6 +296,7 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
             // Was accepted and silently dropped; it now binds the credential to an organization, which is
             // what every user it provisions gets tagged with.
             OrganizationId = orgId,
+            OrganizationScoped = organizationScoped,
         };
 
         await ScimTokenStore.StoreAsync(scimToken);
@@ -363,7 +388,9 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         services.AddSingleton<ISsoDomainStore>(SsoDomainStore);
         services.AddSingleton<ISamlProviderStore>(SamlProviderStore);
         services.AddSingleton<IOidcProviderStore>(OidcProviderStore);
-        services.AddSingleton<IUserProvisionStore>(UserProvisionStore);
+        if (!OmitUserProvisionStore)
+            services.AddSingleton<IUserProvisionStore>(UserProvisionStore);
+        services.AddSingleton<IOwedCompensationStore>(OwedCompensationStore);
         // Every provider package registers one, and without it the admin provisioning endpoints cannot be
         // reached at all — minimal-API binding treats the unregistered interface parameter as an inferred
         // body parameter and 400s before the handler. Its absence here is also why the store-backed
@@ -375,6 +402,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         services.AddSingleton<IScimGroupRoleMappingStore>(ScimGroupRoleMappingStore);
         services.AddSingleton<IRoleStore>(RoleStore);
         services.AddSingleton<IScopeStore>(ScopeStore);
+        if (!OmitBrandingSetStore)
+            services.AddSingleton<IBrandingSetStore>(BrandingSetStore);
         services.AddSingleton<IRevokedTokenStore>(RevokedTokenStore);
         services.AddSingleton<IAgentProfileStore>(AgentProfileStore);
         // Writable, unlike the shipped in-memory defaults, so a test can create organizations and
@@ -439,6 +468,9 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         // Tests asserts the remainder against a container built from the full AddAuthagonal.
         // ---------------------------------------------------------------------------
         services.AddAuthagonalCore(builder.Configuration);
+
+        // A test's own post-Core registrations (organisation events). Null for every other test.
+        AfterAuthagonalCore?.Invoke(services);
 
         // ---------------------------------------------------------------------------
         // Deliberate deviations, applied AFTER the real registration so they override it. Each one is
@@ -514,7 +546,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         services.AddSingleton<OidcStateStore>(sp =>
             new OidcStateStore(sp.GetRequiredKeyedService<TableClient>("OidcStateStore"), sp.GetRequiredService<IOptions<CacheOptions>>()));
         services.AddSingleton<Authagonal.Core.Services.ISamlReplayCache>(sp => sp.GetRequiredService<SamlReplayCache>());
-        services.AddSingleton<Authagonal.Core.Services.IOidcStateStore>(sp => sp.GetRequiredService<OidcStateStore>());
+        services.AddSingleton<Authagonal.Core.Services.IOidcStateStore>(sp =>
+            WrapOidcStateStore?.Invoke(sp.GetRequiredService<OidcStateStore>()) ?? sp.GetRequiredService<OidcStateStore>());
 
         // The storage health check.
         services.TryAddSingleton<TableStorageHealthCheck>();

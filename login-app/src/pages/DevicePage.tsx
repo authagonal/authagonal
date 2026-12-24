@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useSearchParams, useNavigate, useHref } from 'react-router';
 import { getSession } from '../api';
+import { signInRefusalMessage } from '../lib/signInRefusal';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -39,6 +41,7 @@ export default function DevicePage() {
   const navigate = useNavigate();
   const devicePath = useHref('/device');
   const [searchParams] = useSearchParams();
+  const { t, i18n } = useTranslation();
   const [userCode, setUserCode] = useState(formatUserCode(searchParams.get('user_code') || ''));
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -123,6 +126,10 @@ export default function DevicePage() {
 
       if (res.ok) {
         setApproved(true);
+      } else if (res.status === 401) {
+        // The session is over (a sign-in rule ended it, or it expired): every further press would be
+        // refused too, so offer sign in, whose return address carries the code.
+        setAuthenticated(false);
       } else {
         const body = await res.json().catch(() => ({}));
         if (body.error === 'invalid_user_code') {
@@ -182,13 +189,21 @@ export default function DevicePage() {
     // navigation, so it has to carry the router's basename. A bare "/device" resolves outside
     // basename="/login", where no route matches and the user_code is dropped. useHref applies the
     // basename, so this stays correct if the app is ever mounted somewhere else.
-    const returnUrl = userCode
-      ? `${devicePath}?user_code=${encodeURIComponent(userCode)}`
-      : devicePath;
+    // The client the device's link named stays with it, so the sign-in page wears that client's branding.
+    const query: string[] = [];
+    if (userCode) query.push(`user_code=${encodeURIComponent(userCode)}`);
+    const clientId = searchParams.get('client_id');
+    if (clientId) query.push(`client_id=${encodeURIComponent(clientId)}`);
+    const returnUrl = query.length ? `${devicePath}?${query.join('&')}` : devicePath;
+
+    // A sign-in begun here that the organization's rule refused comes back here with `?error=`. The sentence is
+    // chosen by the code, never taken from `error_description`, which anyone can write into a link.
+    const refusal = signInRefusalMessage(t, i18n.language, searchParams.get('error'));
 
     return (
       <div className="text-center">
         <CardTitle className="mb-4">Sign in to continue</CardTitle>
+        {refusal && <Alert variant="error" className="mb-4">{refusal}</Alert>}
         <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
           Sign in to approve access for your device.
         </p>

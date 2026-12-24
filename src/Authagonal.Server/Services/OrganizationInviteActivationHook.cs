@@ -1,6 +1,7 @@
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services.OrganizationEvents;
 
 namespace Authagonal.Server.Services;
 
@@ -54,7 +55,7 @@ public sealed class OrganizationInviteActivationHook(
         }
     }
 
-    private static async Task ActivateAsync(IServiceProvider services, string userId, CancellationToken ct)
+    private async Task ActivateAsync(IServiceProvider services, string userId, CancellationToken ct)
     {
         var memberships = services.GetService<IOrganizationMembershipStore>();
         if (memberships is null) return;
@@ -62,16 +63,47 @@ public sealed class OrganizationInviteActivationHook(
 
         foreach (var membership in await memberships.ListByUserAsync(userId, ct))
         {
-            if (membership.Status != MembershipStatus.Invited) continue;
-
-            var now = DateTimeOffset.UtcNow;
-            membership.Status = MembershipStatus.Active;
-            membership.JoinedAt ??= now;
-            membership.UpdatedAt = now;
-            await memberships.UpsertAsync(membership, ct);
+            if (!await TryActivateAsync(memberships, membership, ct)) continue;
+            await RefreshGroupRolesAsync(services, membership.OrganizationId, userId);
             if (audit is not null)
-                await audit.LogAsync(userId, "organization.member.joined", "organization", membership.OrganizationId,
-                    $"user={userId}", ct);
+                await audit.LogAsync(new AuditEntry(userId, "organization.member.joined", "organization", membership.OrganizationId,
+                    $"user={userId}", OrganizationId: membership.OrganizationId), ct);
+        }
+    }
+
+    // Written only where the row is still the one read: a suspension or a removal made since stands.
+    private static async Task<bool> TryActivateAsync(
+        IOrganizationMembershipStore memberships, OrganizationMembership? read, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 5 && read is { Status: MembershipStatus.Invited }; attempt++)
+        {
+            // A copy: a store may hand out the instance it holds, which is what the write compares against.
+            var next = OrganizationEventDiff.Clone(read)!;
+            var now = DateTimeOffset.UtcNow;
+            next.Status = MembershipStatus.Active;
+            next.JoinedAt ??= now;
+            next.UpdatedAt = now;
+            if (await memberships.ReplaceIfUnchangedAsync(read, next, ct))
+                return true;
+
+            read = await memberships.GetAsync(read.OrganizationId, read.UserId, ct);
+        }
+        return false;
+    }
+
+    // The row just saved was read before it, with whatever group roles it held then. A failure is this
+    // membership's alone: the others still move.
+    private async Task RefreshGroupRolesAsync(IServiceProvider services, string organizationId, string userId)
+    {
+        try
+        {
+            if (services.GetService<OrganizationGroupRoles>() is { } groupRoles)
+                await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the group roles of {UserId} in organization {OrganizationId}",
+                userId, organizationId);
         }
     }
 

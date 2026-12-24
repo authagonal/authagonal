@@ -34,6 +34,7 @@ public static class ServiceCollectionExtensions
     private const string SamlReplayCacheTableName = "SamlReplayCache";
     private const string OidcStateStoreTableName = "OidcStateStore";
     private const string UserProvisionsTableName = "UserProvisions";
+    private const string OwedCompensationsTableName = "OwedCompensations";
     private const string MfaCredentialsTableName = "MfaCredentials";
     private const string MfaChallengesTableName = "MfaChallenges";
     private const string MfaWebAuthnIndexTableName = "MfaWebAuthnIndex";
@@ -46,6 +47,7 @@ public static class ServiceCollectionExtensions
     private const string ScimGroupRoleMappingsTableName = "ScimGroupRoleMappings";
     private const string RolesTableName = "Roles";
     private const string ScopesTableName = "Scopes";
+    private const string BrandingSetsTableName = "BrandingSets";
     private const string RevokedTokensTableName = "RevokedTokens";
     private const string ProvisioningAppsTableName = "ProvisioningApps";
     private const string AgentProfilesTableName = "AgentProfiles";
@@ -53,6 +55,7 @@ public static class ServiceCollectionExtensions
     private const string OrganizationSlugsTableName = "OrganizationSlugs";
     private const string OrganizationMembersTableName = "OrganizationMembers";
     private const string UserMembershipsTableName = "UserMemberships";
+    private const string OrganizationEventsTableName = "OrganizationEvents";
 
     public static IServiceCollection AddTableStorage(this IServiceCollection services, string connectionString, bool nameIndexesEnabled = true)
     {
@@ -109,6 +112,7 @@ public static class ServiceCollectionExtensions
         var samlReplayCache = EnsureTable(serviceClient, SamlReplayCacheTableName);
         var oidcStateStore = EnsureTable(serviceClient, OidcStateStoreTableName);
         var userProvisions = EnsureTable(serviceClient, UserProvisionsTableName);
+        var owedCompensations = EnsureTable(serviceClient, OwedCompensationsTableName);
         var mfaCredentials = EnsureTable(serviceClient, MfaCredentialsTableName);
         var mfaChallenges = EnsureTable(serviceClient, MfaChallengesTableName);
         var mfaWebAuthnIndex = EnsureTable(serviceClient, MfaWebAuthnIndexTableName);
@@ -120,6 +124,7 @@ public static class ServiceCollectionExtensions
         var scimGroupRoleMappings = EnsureTable(serviceClient, ScimGroupRoleMappingsTableName);
         var roles = EnsureTable(serviceClient, RolesTableName);
         var scopes = EnsureTable(serviceClient, ScopesTableName);
+        var brandingSets = EnsureTable(serviceClient, BrandingSetsTableName);
         var revokedTokens = EnsureTable(serviceClient, RevokedTokensTableName);
         var provisioningApps = EnsureTable(serviceClient, ProvisioningAppsTableName);
         var agentProfiles = EnsureTable(serviceClient, AgentProfilesTableName);
@@ -173,12 +178,15 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ISamlProviderStore>(new TableSamlProviderStore(samlProviders, live, changeWriter));
         services.TryAddSingleton<IOidcProviderStore>(new TableOidcProviderStore(oidcProviders, live, changeWriter));
         services.TryAddSingleton<IUserProvisionStore>(new TableUserProvisionStore(userProvisions, live, changeWriter));
+        services.TryAddSingleton<IOwedCompensationStore>(new TableOwedCompensationStore(owedCompensations, live, changeWriter));
         services.TryAddSingleton<IMfaStore>(new TableMfaStore(mfaCredentials, mfaChallenges, mfaWebAuthnIndex, live, changeWriter));
         services.TryAddSingleton<IScimTokenStore>(new TableScimTokenStore(scimTokens, live, changeWriter));
-        services.TryAddSingleton<IScimGroupStore>(new TableScimGroupStore(scimGroups, scimGroupExternalIds, live, changeWriter));
+        services.TryAddSingleton<IScimGroupStore>(sp => new TableScimGroupStore(scimGroups, scimGroupExternalIds, live, changeWriter,
+            sp.GetService<ILogger<TableScimGroupStore>>()));
         services.TryAddSingleton<IScimGroupRoleMappingStore>(new TableScimGroupRoleMappingStore(scimGroupRoleMappings, live, changeWriter));
         services.TryAddSingleton<IRoleStore>(new TableRoleStore(roles, live, changeWriter));
         services.TryAddSingleton<IScopeStore>(new TableScopeStore(scopes, live, changeWriter));
+        services.TryAddSingleton<IBrandingSetStore>(new TableBrandingSetStore(brandingSets, live, changeWriter));
         services.TryAddSingleton<IRevokedTokenStore>(new TableRevokedTokenStore(revokedTokens, live));
         // The ApiKey is the outbound Bearer credential the orchestrator sends to a provisioning app —
         // reversible, and encrypted at rest when a cipher is registered. It was not being passed.
@@ -188,6 +196,11 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IUpstreamRefreshTokenStore>(sp => new TableUpstreamRefreshTokenStore(upstreamRefreshTokens, live, sp.GetService<IFieldCipher>()));
         services.TryAddSingleton<IOrganizationStore>(new TableOrganizationStore(organizations, organizationSlugs, live, changeWriter));
         services.TryAddSingleton<IOrganizationMembershipStore>(new TableOrganizationMembershipStore(organizationMembers, userMemberships, live, changeWriter));
+        // Registered unconditionally, as the rate-limit counters are, but unlike every table above its table
+        // is NOT ensured here: the store creates it on first use, so a host that never turns organisation
+        // events on gets no new table. GetTableClient does no I/O.
+        services.TryAddSingleton<IOrganizationEventStore>(
+            new TableOrganizationEventStore(serviceClient.GetTableClient(OrganizationEventsTableName), live, changeWriter));
 
         // Register grant table clients as keyed singletons for the reconciliation service.
         services.AddKeyedSingleton("Grants", grants);

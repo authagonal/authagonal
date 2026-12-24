@@ -17,6 +17,7 @@ Authagonal は `appsettings.json` または環境変数で構成します。環�
 | `Storage:ConnectionString` | `Storage__ConnectionString` | アカウントキーを含む Azure Table Storage の接続文字列。開発環境や Azurite に適しています。 |
 | `Storage:TableServiceUri` | `Storage__TableServiceUri` | マネージド ID を使う Table Storage のエンドポイント。例: `https://{account}.table.core.windows.net/`。`Storage:ConnectionString` の代わりとなるもので、**本番環境ではこちらを推奨します**。`DefaultAzureCredential` で認証するため、アクセスキーがシークレットに入ることは一切ありません。ホストはワークロード ID に **Storage Table Data Contributor** ロールを付与する必要があります。 |
 | `Issuer` | `Issuer` | このサーバーの公開ベース URL (例: `https://auth.example.com`) |
+| `IssuerAliases` | `IssuerAliases` | 絶対発行者 URL のリスト (`IssuerAliases:0`、`IssuerAliases:1`、...。環境変数では `IssuerAliases__0`)。例: `https://sso.example.org`。省略可能で、設定しない限り無効です。ホストがエイリアスのホストと一致するリクエスト (ホスト完全一致、大文字小文字を区別しない、ポートは無視、ワイルドカードなし) は、そのエイリアス自身の発行者として応答されます。対象は discovery の `issuer`、すべてのエンドポイントと `jwks_uri`、そこで発行される全トークンの `iss`、そのホストの API の bearer スキームです。`Issuer` のホストは変わらず、署名キーは共通です。エントリが絶対 http(s) URL でない、クエリまたはフラグメントを含む、`Issuer` のホストと同じ、または他のエントリとホストが重複する場合、あるいは `IssuerAliases` がリストでなく単一の値の場合、エントリ名を示して起動が拒否されます。ブラウザーはホストごとに 1 回サインインします。`Authentication:CookieDomain` を設定している場合、そのドメイン外のエイリアスホストで設定される Cookie には `Domain` 属性が付きません。エイリアスには相対 `LoginAppUrl` が必要です。エイリアスでの外部サインインは `{alias}/oidc/callback` に戻るため、プロバイダー側で事前に登録しておく必要があります。また、各 SAML 接続の ID プロバイダーは、応答先として `{alias}/saml/{connectionId}/acs` も受け付ける必要があります。エイリアスホストの前段のプロキシは元の `Host` ヘッダーを保持する必要があります（エイリアスは生のリクエストホストと照合され、`X-Forwarded-Host` は読み取られません）。また、discovery の前段のキャッシュはホストをキーにしなければなりません。 |
 
 ## ストレージ {#storage}
 
@@ -68,7 +69,7 @@ Authagonal は `appsettings.json` または環境変数で構成します。環�
 | `Auth:AllowedInternalTargets` | *(空)* | **あなた**が URL を指定した経路 (上流の SAML メタデータ、上流の OIDC ディスカバリー、プロビジョニングのコールバック) で、Authagonal が取得を行ってよい内部の宛先。空の場合、すべての内部アドレスが拒否されます。[外部への取得](#outbound-fetches-ssrf-guard) を参照してください。 |
 | `Auth:AllowOutboundProxy` | `false` | オペレーターが構成したそれらの取得を、環境の HTTP プロキシ経由で送信します。アドレスのチェックがプロキシの先を見通せないことを受け入れたうえで使います。クライアントが登録した `jwks_uri` やバックチャネルログアウトの URI には決して適用されません。[外部への取得](#outbound-fetches-ssrf-guard) を参照してください。 |
 | `Auth:AtRestBackfillEnabled` | `false` | 起動時に 1 回、クラスターのリーダーで保存データのバックフィルを実行します。既存のすべてのユーザー行と、プロファイルから導かれるインデックス行を現在の保存時の方式で書き直します。これは、既にデータを持つデプロイメントで `IFieldCipher` / `IIndexTokenizer` を有効にするための移行手段です ([拡張性](extensibility#pii-field-encryption-ifieldcipher) を参照)。暗号を登録しただけでは、その後に書き込まれる行しか暗号化されません。実際に大量の書き込みが発生し、冪等で、プロセスごとに 1 回実行されるため、ログに完了が報告されたらオフにしてください。 |
-| `Auth:MaxScimGroupsPerClient` | `5000` | 1 つのプロビジョニングクライアントが所有できる SCIM グループの最大数。これを超える作成は拒否されます。グループのストレージにはインデックスがないため、テーブルが無制限に大きくなると、トークンの発行のたびにそのコストを払うことになります。 |
+| `Auth:MaxScimGroupsPerClient` | `5000` | 1 つのプロビジョニングクライアント、または[組織スコープの SCIM](scim#organization-scoped-scim) での 1 つの組織が所有できる SCIM グループの最大数。これを超える作成は拒否されます。グループのストレージにはインデックスがないため、テーブルが無制限に大きくなると、トークンの発行のたびにそのコストを払うことになります。 |
 | `Auth:MaxScimGroupMembers` | `10000` | 1 つの SCIM グループが持てるメンバーの最大数。これを超える作成、置換、パッチは拒否されます。 |
 
 ## データ保護 {#data-protection}
@@ -97,12 +98,13 @@ AWS バックエンドでは、S3 クライアントとバケットを `AddAutha
 | 設定 | 既定値 | 説明 |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `60` | CORS で許可されたオリジンをキャッシュする期間 |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC ディスカバリードキュメントのキャッシュ期間 |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC ディスカバリードキュメントのキャッシュ期間。[SCIM の外部発行者](scim#external-issuers)の署名鍵のキャッシュ期間でもあります |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP メタデータのキャッシュ期間 |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC の認可における state パラメーターの有効期間 |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID の有効期間 (リプレイ防止) |
 | `Cache:HealthCheckTimeoutSeconds` | `5` | Table Storage のヘルスチェックのタイムアウト |
 | `Cache:HealthCheckCacheSeconds` | `5` | ストレージに再度問い合わせるまで `/health` の応答を再利用する期間 (エンドポイントが公開する `Cache-Control: max-age` と一致します)。`0` にするとリクエストごとに確認するため、キャッシュが塞いでいる匿名の増幅攻撃が再び可能になります。 |
+| `Cache:SignInRulesCacheSeconds` | `30` | このプロセスが、組織のサインインルールと検証済みドメインのスナップショットを、組織を再び一覧する前に再利用する時間。このプロセスによる組織への書き込みはスナップショットをただちに破棄し、別のインスタンスでの変更はこの秒数以内に反映されます。`0` はサインインのたびに組織を一覧します。[サインインルール](organizations#sign-in-rules)を参照してください。 |
 
 ## バックグラウンドサービス {#background-services}
 
@@ -156,6 +158,53 @@ Azure Table Storage には TTL がないため、Azure バックエンドでは�
 初期投入は**追加のみで冪等**です。ロールを削除したり、メンバーシップを取り消したりすることは決してありません。
 構成は誰が何を持っているかの記録のシステムではないため、管理 API を通じて付与されたロールは、次の再起動後も残ります。
 
+## ブランディングセット {#branding-sets}
+
+[ブランディングセット](branding#branding-sets)は `BrandingSets` 配列で定義します。クライアントは `BrandingSet` で 1 つを指定します。
+
+```json
+{
+  "BrandingSets": [
+    {
+      "Name": "reader",
+      "Branding": {
+        "appName": "Reader",
+        "logoUrl": "/branding/reader.svg",
+        "primaryColor": "#0f766e",
+        "showRegistration": true
+      }
+    }
+  ],
+  "Clients": [
+    { "ClientId": "reader-web", "BrandingSet": "reader" }
+  ]
+}
+```
+
+| フィールド | 説明 |
+|---|---|
+| `Name` | 1 から 64 文字の ASCII の英字、数字、`-`、`_`、`.`。英字か数字で始まります。大文字と小文字を区別します |
+| `Branding` | セットのブランディング。[`branding.json` の形式](branding#options)です。`"true"` のような引用符で囲んだ値は、そのキーが取る種類として読み取られます。保存される JSON で最大 32,000 文字です。これより長いドキュメントは拒否されます |
+
+環境変数の場合:
+
+```bash
+BrandingSets__0__Name=reader
+BrandingSets__0__Branding__appName=Reader
+BrandingSets__0__Branding__showRegistration=true
+Clients__0__ClientId=reader-web
+Clients__0__BrandingSet=reader
+```
+
+セットは起動時に、クライアントより先に保存されます。
+
+- セクションが指定するセットはドキュメントが置き換えられるため、管理 API でそのセットに加えた編集は次の起動まで有効です。
+- セクションが指定しないセットはそのまま残ります。エントリを削除しても、保存されたセットは削除されません。
+- .NET 9 の構成は `null` と空文字列を区別できないため、`Branding` のフィールド自体の値として指定した空文字列は `null` として読み取られます。空のリストも同様です。そのため、いずれかを指定したフィールドは継承します。ローカライズされたオブジェクトや言語項目の中の空文字列は、記述どおりに保持されます。そこでフィールドを空の値で上書きするには、管理 API を使用してください。.NET 10 では `""` と `[]` は記述どおりに保存されます。
+- 名前が不正、`Branding` がない、または値の種類が誤っているエントリは、エラーとしてログに記録され、スキップされます。サーバーは起動します。
+- 存在しないセットを指定するクライアントは、警告とともに保存されます。セットは後から作成できます。
+- `IBrandingSetStore` を登録しないホストは、このセクションを警告とともに無視します。
+
 ## クライアント {#clients}
 
 クライアントは `Clients` 配列で定義し、起動時に初期投入されます。各クライアントは次の項目を持てます。
@@ -203,6 +252,7 @@ Azure Table Storage には TTL がないため、Azure バックエンドでは�
 - **`BackChannelLogoutUri`**: バックチャネルログアウトトークンを POST する先です。[バックチャネルログアウト](#back-channel-logout) を参照してください。
 - **`RestrictedToOrganizationIds`**: そのクライアントを使える組織の ID です。空の場合は制限なしです。エントリが 1 つの場合は、組織を何も指定していないリクエストに対してその組織を選択することも兼ねます ([組織](organizations) を参照)。
 - **`InitiateLoginUri`、`ClientUri`、`IsDefaultApplication`**: `/api/auth/apps` の一覧と、ログイン画面の「アプリに進む」ボタンに使われます。
+- **`BrandingSet`**: このクライアントのログインページに適用する[ブランディングセット](#branding-sets)の名前です。キーを省略すると保存された値が維持され、`null` または `""` で解除されます。
 - **初期投入できないもの。** `RequireConsent`、`ProvisioningApps`、`RequirePushedAuthorizationRequests`、クライアントの JWKS、フロントチャネルログアウトのフィールドは、初期投入のデータの形式にキーがないため、構成では設定できません。不明なキーは警告なしに無視されます。
 - スコープやオーディエンスが予約済みスコープのルールやオーディエンスのルールに違反している初期投入のデータは、エラーのログとともに拒否され、スキップされます。
 
@@ -300,6 +350,19 @@ Azure Table Storage には TTL がないため、Azure バックエンドでは�
 ```
 
 TCC プロトコルの完全な仕様については [プロビジョニング](provisioning) を参照してください。
+
+`ReceiveGroups` (既定値 `false`) を指定すると、アプリに[グループコールバック](provisioning#group-callbacks)も送られます。
+
+## SCIM {#scim}
+
+[SCIM](scim) エンドポイントの設定です。すべて、既定ではオフまたは空です。
+
+| 設定 | 既定値 | 説明 |
+|---|---|---|
+| `Scim:ExternalIssuers` | *(空)* | 自身のアクセストークンが受け付けられる ID プロバイダー。`Name`、`MetadataAddress`、`Issuer`、`Audiences`、`TenantClaim`、`RequiredClaims`、`AllowDelegatedTokens` を持つエントリのリストです。[外部発行者](scim#external-issuers)を参照してください。 |
+| `Scim:DeactivateAccounts` | `false` | 組織スコープの SCIM が、組織の管理するアカウントの閉鎖と再開も行います。[アカウントと `active`](scim#accounts-and-active)を参照してください。 |
+| `Scim:RoleMap` | *(空)* | ディレクトリのロール名と、それぞれが付与する組織ロール。組織独自の `roleMap` がこれを置き換えます。[ロール](scim#roles)を参照してください。 |
+| `Scim:DefaultRole` | `Member` | ディレクトリが他のロールを指定しないメンバーのロール。 |
 
 ## MFA ポリシー {#mfa-policy}
 
@@ -658,7 +721,7 @@ BFF の外向きのクライアントと、メールの配信です。`Authagona
 | `POST /api/auth/forgot-password` | 3 (`Auth:MaxPasswordResetsPerEmail`) | 1 時間 (`Auth:PasswordResetWindowMinutes`) | 送信先のメールアドレス |
 | `POST /api/auth/forgot-password` | 15 (`Auth:MaxPasswordResetsPerIp`) | 1 時間 (`Auth:PasswordResetWindowMinutes`) | クライアントの IP |
 | `POST /connect/register` (有効な場合) | 10 | 1 時間 | クライアントの IP |
-| SCIM のエンドポイント | 200 | 1 分 | SCIM クライアント |
+| SCIM のエンドポイント | 200 | 1 分 | SCIM クライアント。組織スコープの資格情報では組織 |
 
 既定では、制限は (`IRateLimiter` の拡張点の背後で) **ノードごとにインプロセスで**適用されるため、N 個のインスタンスがある場合、実際の上限は構成された値の N 倍になります。これらは最後の防衛線として扱い、正式なグローバルの制限はエッジ (WAF、イングレス、CDN) で適用してください。[スケーリング](scaling#rate-limiting) を参照してください。
 

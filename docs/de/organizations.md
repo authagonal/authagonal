@@ -23,10 +23,6 @@ Eine `Organization` gibt ihr einen Datensatz: eine unveränderliche, opake ID, e
 
 - **Keine Organisationsauswahl.** Ein Benutzer, der mehreren Organisationen angehört, erhält bei einer Anfrage, die keine nennt, `account_selection_required`, einen Fehler, auf den die Relying Party reagieren kann, indem sie es mit einem Parameter erneut versucht. Es gibt keine gehostete Seite, die ihn zur Auswahl auffordert.
 - **Keine delegierte Verwaltung von Organisationen.** Es gibt keine Berechtigung, mit der der eigene Administrator eines Kunden dessen Mitglieder verwalten könnte.
-- **Keine organisationsbezogene SCIM-Isolation.** Ein an eine Organisation gebundenes SCIM-Token (`ScimToken.OrganizationId`) kennzeichnet die Benutzer, die es anlegt, und macht sie, wenn die ID eine reale Organisation bezeichnet, zu aktiven Mitgliedern (siehe [Mitgliedschaft über ein SCIM-Token](#membership-from-a-scim-token)). Die Prüfungen der Zugehörigkeit richten sich weiterhin nach dem OAuth-Client, nicht nach der Organisation; die Bindung entscheidet also über die Kennzeichnung, nicht über den Zugriff.
-- **Keine organisationsbezogenen Gruppen.** Der Claim `groups` und die SCIM-Gruppenmitgliedschaft bleiben mandantenweit; nur Rollen sind organisationsbezogen.
-- **Keine Webhook-Ereignisse für Organisationen und kein organisationsbezogenes Audit.** `IAuthHook` kennt keine Lebenszyklusereignisse von Organisationen (angelegt, Mitgliedschaft gewährt oder entzogen), bestehende Hook-Nutzlasten tragen kein `organizationId`, und das Audit-Log hat weder eine Organisationsspalte noch einen Organisationsindex.
-- **Rollengebundene Scopes werden bei der Autorisierung gegen Mandantenrollen gefiltert.** `Scope.AllowedRoles` wird an `/connect/authorize` gegen die dem Konto direkt zugewiesenen Rollen angewendet, bevor die Organisation aufgelöst ist. Ein Scope, dessen `AllowedRoles` nur durch eine organisationsbezogene Rolle erfüllt wird, wird bei der Autorisierung daher verworfen, oder mit `access_denied` abgelehnt, falls kein angeforderter Scope übrig bleibt. Beim Refresh läuft dieselbe Prüfung gegen die Rollen des aufgelösten Subjekts, die die der Organisation durchaus enthalten. Solange beide nicht übereinstimmen, binden Sie Scopes an Mandantenrollen.
 
 ## Eine Organisation anlegen {#creating-an-organization}
 
@@ -79,7 +75,7 @@ Eine `suspended`-Zeile wird auf keinem dieser Wege hochgestuft und durch eine An
 
 ### Verifizierte Domains und automatische Mitgliedschaft {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` enthält die E-Mail-Domains, die die Organisation beansprucht hat, jede als `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` wird in Kleinbuchstaben, ohne umgebende Leerzeichen und ohne abschließenden Punkt gespeichert. Die Admin-API speichert den Anspruch, weist die Kontrolle über einen DNS-TXT-Eintrag mit dem `VerificationToken` nach und setzt `VerifiedAt` ([Domain-Verifizierung](#domain-verification)); ein Host mit eigenem Nachweis kann `VerifiedAt` selbst setzen.
+`Organization.Domains` enthält die E-Mail-Domains, die die Organisation beansprucht hat, jede als `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` wird in Kleinbuchstaben, ohne umgebende Leerzeichen und ohne abschließenden Punkt gespeichert. Die Admin-API speichert den Anspruch, weist die Kontrolle über einen DNS-TXT-Eintrag mit dem `VerificationToken` nach und setzt `VerifiedAt` ([Domain-Verifizierung](#domain-verification)); ein Host mit eigenem Nachweis kann die Domain mit `"verified": true` als verifiziert eintragen, was `VerifiedAt` ohne DNS-Prüfung setzt.
 
 `Organization.AllowAutoMembership` (standardmäßig aus) lässt einen Benutzer ohne Einladung beitreten. Wenn die Organisation **explizit** ausgewählt ist (ein mitgeführter Refresh-Grant, der Parameter `organization`, eine organisationsbezogene Verbindung oder ein Client, der auf genau diese Organisation beschränkt ist) und der Benutzer keine aktive Mitgliedschaft hat, wird er Mitglied, wenn **alle** folgenden Bedingungen erfüllt sind:
 
@@ -93,11 +89,13 @@ Eine fehlende Zeile wird als `active` ohne Rollen angelegt; eine `invited`-Zeile
 
 Ein mit `organizationId` erzeugtes SCIM-Token stempelt diesen Wert als `org_id` auf jeden Benutzer, den es anlegt. `POST /api/v1/scim/tokens` weist eine `organizationId`, die keine Organisation bezeichnet, mit `400 unknown_organization` ab (eine fehlerhaft geformte mit `400 invalid_request`), genau wie eine SSO-Verbindung; ein über die Admin-API erzeugtes Token trägt also nie eine Kennzeichnung, die keine Organisation auflistet. Bezeichnet die ID eine Organisation, schreibt das Anlegen außerdem eine `active`-Mitgliedschaft ohne Rollen und protokolliert `scim.organization_member_added` im Audit-Log. Ein Token, das bereits eine ID trägt, die nichts bezeichnet, bleibt eine bloße Kennzeichnung. Nur beim Anlegen: Eine spätere Synchronisierung kennzeichnet nicht neu und fügt keine Mitglieder hinzu. Siehe [SCIM](scim#tagging-a-connectors-users-with-an-organization).
 
+Ein solches Token ist nicht auf die Organisation beschränkt. Ein [organisationsbezogener](scim#organization-scoped-scim) Berechtigungsnachweis ist es, und er provisioniert ihre Mitglieder und Gruppen.
+
 ### Auflisten und Löschen {#listing-and-deleting}
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` und `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` liefern eine Seite (`Items` und einen opaken `NextCursor`, auf der letzten Seite null). `limit` wird auf 1..200 begrenzt, und ein fehlerhafter Cursor löst `ArgumentException` aus. Der Cursor ist schlüsselbasiert (Keyset), sodass eine zwischen zwei Lesevorgängen hinzugefügte oder entfernte Zeile nie eine Seite verschiebt oder wiederholt. Beide haben Standardimplementierungen auf Basis der nicht paginierten Auflistungen, sodass ein eigener Store weiterhin kompiliert; die Azure-Table-Stores überschreiben sie mit einer serverseitigen Bereichsabfrage.
 
-Das Löschen eines Benutzers über das Admin-`DELETE /api/v1/profile/{userId}`, SCIM-`DELETE /scim/v2/Users/{id}` oder den SCIM-Reclaim-Pfad löscht auch jede Mitgliedschaft, die er hält (`AccountArtefactPurge.PurgeAsync` mit einem `IOrganizationMembershipStore`; die Überladung mit drei Stores entfernt keine). Ein Host mit eigenem Löschpfad muss den Mitgliedschafts-Store ebenfalls übergeben, sonst listen Organisationen das gelöschte Mitglied weiterhin auf.
+Das Löschen eines Benutzers über das Admin-`DELETE /api/v1/profile/{userId}`, das SCIM-`DELETE /scim/v2/Users/{id}` eines client-bezogenen Tokens oder den SCIM-Reclaim-Pfad löscht auch jede Mitgliedschaft, die er hält (`AccountArtefactPurge.PurgeAsync` mit einem `IOrganizationMembershipStore`; die Überladung mit drei Stores entfernt keine). Ein Host mit eigenem Löschpfad muss den Mitgliedschafts-Store ebenfalls übergeben, sonst listen Organisationen das gelöschte Mitglied weiterhin auf.
 
 ## Organisationen über HTTP verwalten {#administering-over-http}
 
@@ -106,9 +104,12 @@ Die Admin-API (`AdminApi:Enabled`, der Admin-Scope) verwaltet Organisationen, Mi
 | Routen | Zweck |
 |---|---|
 | `GET /api/v1/organizations`, `POST /api/v1/organizations` | Auflisten (paginiert) und Anlegen |
-| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Lesen, Aktualisieren, Löschen (die Mitglieder werden mitgelöscht) |
+| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Lesen, Aktualisieren, Löschen (die Mitglieder, die SCIM-Gruppen der Organisation und ihre organisationsbezogenen SCIM-Tokens werden mitgelöscht) |
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | Auflisten, Hinzufügen, Status und Rollen ändern, Entfernen |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Eine E-Mail-Domain beanspruchen, nachweisen und freigeben |
+| `GET /api/v1/organizations/{id}/events` | Die aufgezeichneten [Ereignisse](#organization-events) der Organisation, neueste zuerst (404, solange Ereignisse nicht aktiviert sind) |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Die Anmelderegeln der Organisation lesen, setzen und löschen |
+| `GET /api/v1/organizations/{id}/scim`, `PUT /api/v1/organizations/{id}/scim`, `DELETE /api/v1/organizations/{id}/scim` | Die [SCIM-Einstellungen](admin-api#scim-settings) der Organisation lesen, setzen und löschen |
 | `POST /api/v1/organizations/backfill` | Alte `OrganizationId`-Werte in Organisationen überführen |
 | `GET /api/v1/profile/{userId}/organizations` | Die Organisationen, denen ein Benutzer angehört |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Jemanden per E-Mail einladen, die Einladung erneut senden |
@@ -122,6 +123,8 @@ Ein Fehler wird als `{ "error": "<code>", "error_description": "..." }` beantwor
 Ein Treffer setzt `VerifiedAt` und schreibt `organization.domain_verified`. Ein Fehlschlag ist `409 verification_failed`, nie ein `200` mit `verified: false`; seine Beschreibung nennt Namen und Wert des zu veröffentlichenden Eintrags und was dort gefunden wurde. Eine bereits verifizierte Domain wird unverändert zurückgegeben. Eine Domain gehört höchstens einer Organisation, verifiziert oder nicht (`domain_taken`). Das Entfernen einer Domain beendet künftige automatische Beitritte und wirft niemanden hinaus.
 
 Der DNS-Zugriff läuft über `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` liefert die unter einem Namen veröffentlichten TXT-Werte, eine leere Liste, wenn es keine gibt, und löst eine Ausnahme aus, wenn die Abfrage fehlschlägt (gemeldet als `verification_failed`; der Text der Ausnahme selbst wird nie zurückgegeben). Der Standard liest echtes DNS über DnsClient und fügt die Zeichenketten eines Eintrags zu einem Wert zusammen. Er wird mit `TryAdd` registriert; ein Resolver, den Sie vor `AddAuthagonal()` registrieren (ein interner, DNS-over-HTTPS), hat also Vorrang.
+
+**Verifiziert ohne DNS-Nachweis.** Ein Host, der selbst über einen Nachweis für eine Domain verfügt oder verifizierte Domains aus einem anderen System übernimmt, überspringt den TXT-Eintrag: `POST /api/v1/organizations/{id}/domains` mit `{ "domain": "acme.com", "verified": true }` trägt den Anspruch sofort als verifiziert ein, bei einem neuen Anspruch wie bei einem bestehenden unverifizierten, und setzt `VerifiedAt`. Die Domain einer anderen Organisation bleibt `409 domain_taken`, und ohne das Flag bleibt ein Anspruch unverifiziert. Die Audit-Zeile ist `organization.domain_added` (neuer Anspruch) oder `organization.domain_verified` (bestehender Anspruch); ihr Detail endet auf `proof=none`.
 
 ## Backfill {#backfill}
 
@@ -147,9 +150,71 @@ Die Login-App liefert `/accept-invite` im Stammverzeichnis des Hosts aus, außer
 
 ## Die Dienste aus dem Code aufrufen {#calling-the-services-from-code}
 
-Die Endpunkte sind dünn: `OrganizationOperations` und `UserInviteOperations` (`Authagonal.Server.Services`, scoped mit `TryAdd` registriert) besitzen jede Regel, jeden Fehlercode und jede Audit-Zeile, sodass eine eigene Oberfläche des Hosts (eine Portal-Route, ein Werkzeug) sie aufrufen und dieselben Zeilen schreiben kann. `OrganizationOperations` bietet `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` und `BackfillAsync`; `UserInviteOperations` bietet `InviteAsync` und `ResendInviteAsync`. Sie nehmen den Audit-Akteur als Zeichenkette und keinen HTTP-Typ entgegen; wer sie aufrufen darf (wer in eine Organisation einladen darf, wie oft eine Einladung erneut gesendet werden darf), ist Richtlinie des Hosts.
+Die Endpunkte sind dünn: `OrganizationOperations` und `UserInviteOperations` (`Authagonal.Server.Services`, scoped mit `TryAdd` registriert) besitzen jede Regel, jeden Fehlercode und jede Audit-Zeile, sodass eine eigene Oberfläche des Hosts (eine Portal-Route, ein Werkzeug) sie aufrufen und dieselben Zeilen schreiben kann. `OrganizationOperations` bietet `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` und `BackfillAsync`; `UserInviteOperations` bietet `InviteAsync` und `ResendInviteAsync`. `OrganizationScimOperations` bietet `GetSettingsAsync`, `SetSettingsAsync` und `ClearSettingsAsync`. Sie nehmen den Audit-Akteur als Zeichenkette und keinen HTTP-Typ entgegen; wer sie aufrufen darf (wer in eine Organisation einladen darf, wie oft eine Einladung erneut gesendet werden darf), ist Richtlinie des Hosts.
 
 Jede liefert `OperationResult<T>`: `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` oder `Failed`), `Value`, `Error` (der Code), `Message`, `Fields` und `Succeeded`. Die Admin-API bildet die Ergebnisse auf `400`, `404`, `409` und `502` ab. Eine Liste liefert `ResultPage<T>` (`Items` und `NextCursor`). `ListUserOrganizationsAsync` und `BackfillAsync` liefern ihren Wert direkt.
+
+## Anmelderegeln {#sign-in-rules}
+
+Eine Organisation kann festlegen, mit welchen Anmeldemethoden ihre Mitglieder sich anmelden dürfen. Die Regel ist `Organization.SignInRules`; sie wird über HTTP gesetzt ([Admin-API](admin-api#sign-in-rules)) und zusammen mit der Organisation in jedem Speicher abgelegt. Null bedeutet keine Regel: Jede Methode, die der Host anbietet, ist erlaubt, genau wie vor der Einführung der Eigenschaft, und eine davor geschriebene Zeile wird als null gelesen. Ein Host, der keine Regel setzt und keine `registrationDomains` angibt, sieht nirgends eine geänderte Antwort.
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` listet, was erlaubt ist: `password`, `passkey` oder die ID einer OIDC- oder SAML-Verbindung, einer auf Mandantenebene oder einer eigenen der Organisation. Die Microsoft-, Google- und Apple-Anmeldungen des Hosts sind OIDC-Verbindungen und werden daher mit den IDs benannt, die der Host ihnen gegeben hat (`entra` und `google` oben sind nur Beispiele). Mindestens eine ist erforderlich.
+- `tenantPins` ordnet einer OIDC-Verbindung aus `methods` die Entra-Mandanten-IDs zu, die sie zulässt: Eine Anmeldung über diese Verbindung gelingt nur, wenn das `tid` des id_token eine davon ist (Groß- und Kleinschreibung wird ignoriert). Mandanten werden in der Regel angegeben und nie nachgeschlagen.
+- `hostedDomainPins` listet OIDC-Verbindungen aus `methods`, die nur ein id_token zulassen, dessen `hd` eine der verifizierten Domains der Organisation ist. Ein privates Google-Konto trägt kein `hd` und wird abgelehnt.
+
+Ein Pin liest einen Claim des id_token, daher kann nur eine OIDC-Verbindung einen tragen: Ein Pin auf einer SAML-Verbindung ergibt `400 invalid_pin`. Wird eine Verbindung in eine andere Organisation verschoben, fällt sie faktisch aus der Regel der ersten heraus, und Anmeldungen darüber werden für deren Adressen abgelehnt; richten Sie deshalb zuerst eine neue Regel ein.
+
+### Welche Regel eine Adresse erfasst {#which-rule-holds-an-address}
+
+Eine Adresse wird von der Regel der Organisation erfasst, deren **verifizierte** Domain die längste Übereinstimmung mit der Domain der Adresse ist, wobei die Labels von rechts nach oben durchlaufen werden: `p@eng.acme.com` wird von einer verifizierten `eng.acme.com` erfasst, bevor eine verifizierte `acme.com` greift. Nur eine Organisation mit Regel nimmt teil, eine unverifizierte Domain erfasst niemanden, und eine Regel gilt unabhängig davon, ob die Organisation aktiviert ist. Eine Adresse ohne Regel ist uneingeschränkt.
+
+Jeder Prozess hält einen Schnappschuss der Regeln und verifizierten Domains der Organisationen und baut ihn neu auf, sobald er älter ist als `Cache:SignInRulesCacheSeconds` (Standard `30`, siehe [Konfiguration](configuration)); zwischen zwei Neuaufbauten liest eine Anmeldung also keinen Organisationsspeicher. Ein Schreibzugriff dieses Prozesses auf eine Organisation verwirft den Schnappschuss sofort; eine Änderung einer anderen Instanz zeigt sich innerhalb dieser Zeit. Ein fehlgeschlagener Neuaufbau lässt die Anmeldung scheitern, die ihn brauchte, statt sie gegen keine Regel zu beurteilen.
+
+### Was eine Ablehnung sagt {#what-a-refusal-says}
+
+Eine Methode, die die Regel nicht erlaubt, wird mit dem Code `sign_in_method_not_allowed` und einer `error_description` abgelehnt, die die erlaubten Methoden mit ihrem Anzeigenamen nennt: "Your organization requires you to sign in with Acme Entra, a passkey or your email and password." (die Antwort der API ist englisch). Verbindungen stehen zuerst, dann der Passkey, dann das Passwort. Eine Verbindung, die die Regel erlaubt, deren Token aber nicht aus dem gepinnten Mandanten oder der gepinnten gehosteten Domain stammt (oder gar kein `tid` oder `hd` trägt), wird mit `sign_in_account_not_managed` und "Your organization requires you to sign in with your organization's Acme Entra account." abgelehnt. Die Antworten enthalten `allowedMethods`, und die Login-App zeigt ihre eigene Übersetzung des Codes. Siehe [Auth-API](auth-api#sign-in-rule-refusals).
+
+### Wo eine Regel durchgesetzt wird {#where-a-rule-is-enforced}
+
+| Zugang | Zählt als | Eine Ablehnung ist |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`, nach der Prüfung `sso_required` und vor der Passwortprüfung, sodass ein falsches Passwort dieselbe Antwort erhält wie ein richtiges |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`, nach der Prüfung `sso_required` |
+| Der OIDC-Callback | die Verbindung, mit ihren Pins `tid` und `hd` | eine Weiterleitung mit dem Fehler, der die Login-App als `?error=<code>` erreicht (nach `idp_hint`, oder wenn die Anmeldung zur Verbindung einer Organisation geleitet wurde, die Anwendung selbst), bevor ein Just-in-Time-Benutzer angelegt wird |
+| Der SAML-ACS | die Verbindung | dieselbe Weiterleitung, bevor ein Benutzer angelegt wird |
+| `POST /api/auth/register` | `password` | `409 sso_required` zur Verbindung hin, wenn genau eine externe Methode erlaubt ist, sonst `403` |
+| `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | `password` | `403`, und es wird keine E-Mail gesendet |
+
+Die Regel wird über die Adresse des gespeicherten Benutzers gefunden, sofern es einen gibt, sonst über die Adresse, die die Anmeldung mitbringt; eine Ablehnung hinterlässt nichts: keinen Benutzer, keine Sitzung. Das Zurücksetzen des Passworts wird bei der Einlösung des Tokens geprüft: Ein Link zum Zurücksetzen oder eine Einladung, die vor der Regel verschickt wurde, wird nach ihr abgelehnt, das Passwort bleibt unverändert und das Token wird nicht verbraucht. Die Annahme einer Einladung läuft über das Zurücksetzen des Passworts, daher gilt die Regel auch für Eingeladene.
+
+### Eine Sitzung wird erneut geprüft {#a-session-is-checked-again}
+
+Eine Sitzung merkt sich, wie sie angemeldet wurde: Ihr Cookie trägt einen Claim `sign_in_method` (`password`, `passkey`, eine Verbindungs-ID oder `urn:authagonal:admin-token` bei einem Token, das ein Administrator ausgestellt hat; eine Verbindung mit der ID `password` oder `passkey` trägt stattdessen `urn:authagonal:connection:password` oder `...:passkey`, was in keiner Liste einer Regel vorkommt, sodass eine Regel sie ablehnt und sie nie als die eingebaute Methode gezählt wird), der nie auf ein Token gelangt. Der MFA-Schritt, der eine Anmeldung abschließt, behält die Methode, die er abschließt; eine Passwort-Anmeldung, die mit TOTP abgeschlossen wird, bleibt also `password`. Ein Cookie aus der Zeit vor dem Claim zählt als die Verbindung seiner `upstream_connection_id`, wenn es eine hat, sonst als `password`.
+
+- **Bei `/connect/authorize`** wird eine Cookie-Sitzung, deren Methode die Regel nicht mehr erlaubt oder deren föderiertes `tid` oder `hd` einen Pin nicht mehr besteht, abgemeldet und als nicht angemeldet behandelt: `login_required` bei `prompt=none`, sonst die Login-App, mit der Adresse des Benutzers als `login_hint`, wenn die Anfrage keinen angab. Eine Sitzung, deren Methode noch besteht, bleibt unberührt. Ein Host, der Authorize aus `Authagonal.Protocol` bedient, erhält dieselbe Antwort von `UserStoreOidcSubjectResolver.ResolveAsync`, das mit `OidcRejection.LoginRequired` ablehnt.
+- **Beim Refresh** lehnt `ResolveRefreshAsync` mit `OidcRejection.AccessDenied` ab; das verweigert diesen Refresh (`400 invalid_grant`), ohne den Grant zu widerrufen, sodass die Sitzung zurückkehrt, wenn die Regel die Methode der Sitzung wieder erlaubt. Die Methode reist als `OidcSubject.SignInMethod` im Grant mit, und das föderierte `tid` und `hd`, die die Pins prüfen, reisen daneben als `OidcSubject.SignInTenantId` und `OidcSubject.SignInHostedDomain`; keines davon gelangt je auf ein Token. Ein Device-Grant übernimmt die der freigebenden Sitzung.
+- **Bei der Geräte-Freigabe** (`POST /api/auth/device/approve`) wird die freigebende Cookie-Sitzung wie bei `/connect/authorize` geprüft: Eine Sitzung, deren Methode oder Pins nicht mehr bestehen, wird abgemeldet und mit `401 not_authenticated` beantwortet, wie ein Aufrufer ohne Sitzung, und der Device-Code bleibt unfreigegeben.
+- **Ein Token, das ein Administrator ausgestellt hat** (`POST /api/v1/token`), ist mit `urn:authagonal:admin-token` markiert und ausgenommen: Niemand hat sich angemeldet, was geprüft werden könnte.
+
+Ein Code-Austausch wird nicht erneut geprüft, weil ein Code von einem Authorize ausgestellt wird, das gerade geprüft hat.
+
+### Registrierungs-Domains {#registration-domains}
+
+Eine OIDC- oder SAML-Verbindung auf Mandantenebene kann `registrationDomains` angeben, die E-Mail-Domains, deren Inhaber bei der Registrierung dorthin geleitet werden. So wird eine Vorgabe wie "alle Mitarbeitenden dieser Firma registrieren sich über ihre Microsoft-Verbindung" zur Konfiguration (`["acme.com", "acme.co.uk"]`). Sie gilt nur bei der Registrierung und nach den Organisationsregeln: Zuerst entscheidet die Regel einer Organisation, und eine Regel, die Passwort erlaubt, lässt die Adresse sich registrieren, was auch immer eine Verbindung angibt. Eine aufgeführte Domain erfasst ihre Subdomains, die längste Übereinstimmung gewinnt, und anders als `allowedDomains` lehnt sie nie eine Passwort-Anmeldung ab. Die Antwort ist das eigene `409 sso_required` des Logins mit einer `redirectUrl`, die die Adresse als `loginHint` trägt. Eine organisationseigene Verbindung kann keine tragen (`400 invalid_request`).
+
+### Die Abfrage sign-in-methods {#the-sign-in-methods-lookup}
+
+`GET /api/auth/sign-in-methods?email=` ist anonym und beantwortet, welche Methoden eine Adresse verwenden darf, damit die Login-App nur diese anzeigen kann, mit einem Hinweis, dass die Organisation die Anmeldung ihrer Mitglieder einschränkt. Sie liest nur die Domain der Adresse und sagt nie, ob ein Konto existiert. Siehe [Auth-API](auth-api#sign-in-methods).
+
+Die Endpunkte sind auch hier dünn: `OrganizationSignInRulesOperations` hat `GetSignInRulesAsync`, `SetSignInRulesAsync` und `ClearSignInRulesAsync`, und `AddDomainAsync` nimmt ein optionales `verified` entgegen. `SignInRuleService` ist die eine Stelle, die jeder Zugang fragt: `FindAsync`, `EvaluateAsync` und `EvaluateRegistrationAsync` beurteilen, und `GetSignInMethodsAsync` beantwortet die Abfrage. Ein Host, der Organisationen auf einem anderen Weg schreibt, ruft `Invalidate()` auf oder wartet das Alter des Schnappschusses ab.
 
 ## Audit-Aktionen {#audit-actions}
 
@@ -168,9 +233,142 @@ Jeder Schreibvorgang läuft über `IAuditLogger`, mit dem Entitätstyp `organiza
 | `organization.domain_added` | eine Domain beansprucht wird | `domain=<domain>` |
 | `organization.domain_verified` | eine Domain nachgewiesen wird | `domain=<domain>` |
 | `organization.domain_removed` | eine Domain freigegeben wird | `domain=<domain>` |
+| `organization.sign_in_rules_set` | eine Anmelderegel wird gesetzt | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | eine Anmelderegel wird gelöscht | der Slug |
 | `organization.backfill` | ein Backfill, der kein Probelauf ist | `organizationsCreated=<n> membershipsCreated=<n>` |
+| `organization.scim_settings_set` | SCIM-Einstellungen werden gesetzt | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | SCIM-Einstellungen werden gelöscht | der Slug |
+| `scim.organization_member_added` | ein SCIM-Verzeichnis ein Mitglied hinzufügt | `<userId>` |
+| `scim.organization_member_linked` | ein SCIM-Verzeichnis ein Mitglied verknüpft | `<userId>` |
 | `user.invited` | jemand eingeladen wird | die Adresse mit maskiertem lokalem Teil (`***@acme.com`) |
 | `user.invite_resent` | eine Einladung erneut gesendet wird | dasselbe |
+
+Die obigen Zeilen laufen über `AuditEntry` (`Authagonal.Core.Services`), das die Organisation, auf die sich eine Zeile bezieht, als eigenes Feld trägt: `OrganizationId`. Siehe [Audit-Zeilen nach Organisation](#audit-rows-by-organization). Die `scim.`-Zeilen haben den SCIM-Berechtigungsnachweis als Akteur, und [organisationsbezogenes SCIM](scim#audit-and-events) schreibt weitere davon.
+
+### Audit-Zeilen nach Organisation {#audit-rows-by-organization}
+
+`IAuditLogger` hat ein Default-Interface-Member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, das unverändert an das sechsparametrige `LogAsync(actor, action, entityType, entityId, detail, ct)` weiterleitet. `AuditEntry` ist `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Jede Zeile, die die Bibliothek über genau eine Organisation schreibt, läuft über das neue Member mit gesetzter `OrganizationId`: die `organization.*`-Aktionen oben (einschließlich `organization.member.invited` der Einladung und `organization.member.joined` der Aktivierung), die Zeile `scim.organization_member_added` und die übrigen Zeilen des [organisationsbezogenen SCIM](scim#audit-and-events) sowie die Zeilen zu SSO-Verbindungen und SCIM-Tokens (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` und `scim_token.revoked`) einer an eine Organisation gebundenen Verbindung oder eines solchen Tokens; ist sie nicht gebunden, ist `OrganizationId` null. Zwei Zeilen tragen keine: `organization.backfill`, das viele Organisationen umfasst, sowie `user.invited`, das den Benutzer betrifft (die Zeile der Organisation wird im selben Aufruf geschrieben). `user.invite_resent` trägt die Id der Organisation, für die die ausstehende Einladung gilt, und keine, wenn keine einzelne Organisation aussteht.
+
+Ein Logger, der das Member überschreibt, kann Zeilen nach Organisation speichern und lesen; einer, der nur die sechsparametrige Methode implementiert, erhält jede Zeile genau wie zuvor, ein Host, der nichts ändert, sieht also keine Änderung. Die Bibliothek speichert selbst keine Audit-Zeilen, das Lesen nach Organisation ist daher Sache des Loggers des Hosts. Für das, was die Bibliothek selbst speichert, siehe [Die Ereignisse einer Organisation lesen](#reading-an-organizations-events).
+
+## Organisationsereignisse {#organization-events}
+
+Ein Host, der etwas Eigenes mit den Organisationen im Gleichlauf halten muss (Lizenzplätze, Abrechnung, einen Cache der Berechtigungen), kann sich von der Bibliothek über jede Änderung informieren lassen. Jede Änderung an einer Organisation, einer ihrer Mitgliedschaften oder einer ihrer Domains wird im eigenen Speicher des Hosts aufgezeichnet und dann an eine Senke (Sink) übergeben, die der Host registriert, gleichgültig, was die Änderung ausgelöst hat: die Admin-API, eine Einladung und ihre Aktivierung, die automatische Mitgliedschaft, eine organisationsbezogene Anmeldung, SCIM, das Bereinigen eines gelöschten Kontos oder ein Aufruf des Hosts an `OrganizationOperations` oder an die Stores.
+
+**Ereignisse sind aus, bis ein Host sie aktiviert.** Ohne den folgenden Aufruf wird nichts aufgezeichnet, dekoriert oder zugestellt, es wird keine Tabelle angelegt, und Organisationen verhalten sich wie immer.
+
+### Ereignisse aktivieren {#turning-events-on}
+
+Implementieren Sie `IOrganizationEventSink` (`Authagonal.Core.Services`) und registrieren Sie es mit `AddAuthagonalOrganizationEvents<TSink>`:
+
+```csharp
+public sealed class SeatSink(ISeatLedger seats) : IOrganizationEventSink
+{
+    public Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+        => seats.ApplyAsync(evt, ct);   // throw to have the event offered again
+}
+
+builder.Services.AddAuthagonal(builder.Configuration);
+builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
+{
+    o.RetryMaxDelay = TimeSpan.FromMinutes(1);
+});
+```
+
+**Die Reihenfolge des Aufrufs ist wichtig.** Rufen Sie ihn nach `AddAuthagonal` (oder `AddAuthagonalCore`) und nach der Registrierung des Storage-Providers auf. Er dekoriert die zu diesem Zeitpunkt registrierten `IOrganizationStore` und `IOrganizationMembershipStore` (jeweils die letzte Registrierung, gleich welcher Lebensdauer); ein Store, der nach dem Aufruf registriert wird, wird nicht erfasst. Ist einer der beiden Stores nicht registriert, wirft er eine `InvalidOperationException`, die diese Reihenfolge nennt, und er wirft auch, wenn er zweimal aufgerufen wird. Er registriert die Senke als Scoped (ein neuer Scope pro Zustellungsdurchlauf), die konfigurierten `OrganizationEventOptions` als Singleton (an seiner Anwesenheit erkennen die Ereignisroute und die übrigen Komponenten, dass Ereignisse aktiv sind), den Dispatcher als Hosted Service und einen In-Memory-`IOrganizationEventStore` nur dann, wenn der Storage-Provider keinen registriert hat; der In-Memory-Store verliert seine Ereignisse mit dem Prozess, verwenden Sie also einen Provider, der sie behält (siehe [Wo Ereignisse gespeichert werden](#where-events-are-stored)).
+
+**Ihre Organisations-Stores müssen auch außerhalb einer Anfrage funktionieren.** Ereignisse sind für Hosts gedacht, deren Organisations-Stores außerhalb einer Anfrage dieselben Daten liefern. Der Dispatcher löst die Stores in einem Hintergrund-Scope ohne Anfrage auf; Stores, die ihren Mandanten aus der aktuellen Anfrage ableiten, würden Einträge daher gegen den falschen oder gar keinen Mandanten auflösen.
+
+`OrganizationEventOptions` hat fünf Einstellungen, alle vom Typ `TimeSpan` und alle positiv, wobei `RetryMaxDelay` nicht kürzer als `RetryInitialDelay` sein darf:
+
+| Einstellung | Standard | Bedeutung |
+|---|---|---|
+| `PendingTimeout` | 30 Sekunden | Wie alt ein angekündigter, aber nie festgeschriebener Schreibvorgang sein muss, bevor der Dispatcher ihn anhand des aktuellen Zustands im Store auflöst |
+| `PollInterval` | 2 Sekunden | Wie oft der Dispatcher nach Arbeit sucht |
+| `RetryInitialDelay` | 1 Sekunde | Die Wartezeit, bevor ein Ereignis, bei dem die Senke geworfen hat, erneut angeboten wird; jeder weitere Fehlschlag desselben Ereignisses verdoppelt sie |
+| `RetryMaxDelay` | 5 Minuten | Die längste Wartezeit zwischen Versuchen für ein Ereignis |
+| `Retention` | 30 Tage | Wie lange ein zugestelltes Ereignis aufbewahrt wird, gerechnet ab seinem `OccurredAt`, bevor es bereinigt wird; mindestens 1 Stunde |
+
+`PollInterval` darf höchstens 1 Tag betragen, die anderen vier höchstens 36500 Tage; die Registrierung lehnt einen längeren Wert ab, ebenso eine `Retention` unter 1 Stunde.
+
+### Das Ereignis {#the-event}
+
+`OrganizationEvent` (`Authagonal.Core.Models`) trägt:
+
+| Eigenschaft | Bedeutung |
+|---|---|
+| `Id` | Eindeutig und bei jeder erneuten Zustellung desselben Ereignisses gleich |
+| `Type` | Einer der zehn Typen unten (die Konstanten von `OrganizationEventTypes`) |
+| `OrganizationId` | Die Organisation, zu der die Änderung gehört. Immer gesetzt |
+| `Version` | Die Version des Subjekts nach der Änderung: je Subjekt streng aufsteigend, Lücken sind erlaubt. Eine [Wiederherstellung](backup-restore) setzt sie zurück |
+| `OccurredAt` | Wann der Zustand, den das Ereignis trägt, nach dem Schreibvorgang aus dem Store zurückgelesen wurde |
+| `Organization` | Die Felder der Organisation, bei `organization.*`- und `organization.domain.*`-Ereignissen |
+| `Membership` | `UserId`, `Status`, `Roles` und `GroupRoles`, bei `organization.member.*`-Ereignissen. `EffectiveRoles()` liefert die Rollen, die zählen |
+| `Domain` | `Domain` und `VerifiedAt`, bei `organization.domain.*`-Ereignissen |
+
+Ein **Subjekt** ist eine Organisation (über ihre ID) oder eine Mitgliedschaft (über Organisations-ID und Benutzer-ID). Versionen zählen je Subjekt: Die Ereignisse der Organisation teilen sich einen Zähler, die jedes Mitglieds je einen eigenen.
+
+| `Type` | Ausgelöst, wenn | Trägt |
+|---|---|---|
+| `organization.created` | eine Organisation angelegt wird | `Organization` nach der Änderung |
+| `organization.updated` | ein Feld der Organisation sich ändert, eine Domain hinzukommt oder sich Felder einer Domain ändern (auch eine aufgehobene oder neu gestempelte `VerifiedAt`) | `Organization` nach der Änderung |
+| `organization.deleted` | eine Organisation gelöscht wird | `Organization` wie sie war |
+| `organization.member.invited` | eine Mitgliedschaft `invited` wird (aus nicht vorhanden, `active` oder `suspended`) | `Membership` nach der Änderung |
+| `organization.member.joined` | eine Mitgliedschaft `active` wird (aus nicht vorhanden, `invited` oder `suspended`) | `Membership` nach der Änderung |
+| `organization.member.suspended` | eine Mitgliedschaft `suspended` wird | `Membership` nach der Änderung |
+| `organization.member.removed` | eine Mitgliedschaft gelöscht wird | `Membership` wie sie vor dem Entfernen war |
+| `organization.member.roles_changed` | sich die Menge der Rollen ändert, die zählen (`EffectiveRoles()`), und der Status nicht | `Membership` nach der Änderung |
+| `organization.domain.verified` | `VerifiedAt` einer Domain von null auf einen Wert wechselt oder eine Domain bereits verifiziert hinzukommt (dann wird auch `organization.updated` ausgelöst) | `Organization` nach der Änderung und `Domain` als verifiziert |
+| `organization.domain.removed` | eine Domain aus der Organisation entfernt wird | `Organization` nach der Änderung und `Domain` wie sie war (einen Zustand danach gibt es nicht) |
+
+Das sind die Ereignistypen. Es sind nicht die Audit-Aktionen: `organization.domain_verified` ist die Audit-Zeile, die eine Domain-Verifizierung schreibt, `organization.domain.verified` ist das Ereignis.
+
+Welcher Typ bei einer Änderung ausgelöst wird, ergibt sich aus dem Zustand vor und nach einem Schreibvorgang im Store. Eine Statusänderung, die zugleich Rollen ändert, löst allein das Statusereignis aus, das die neuen Rollen trägt. Ein Schreibvorgang, der nichts ändert, löst nichts aus. Ausnahme: Schreibt eine andere Instanz dieselbe Organisation oder Mitgliedschaft, während ein Schreibvorgang läuft, löst dieser ein Ereignis mit dem gespeicherten Zustand aus, auch wenn er selbst nichts geändert hat, damit das Ereignis der anderen Instanz nicht das letzte Wort behält. Ein Schreibvorgang auf eine Organisation kann `organization.updated` zusammen mit Domain-Ereignissen auslösen; ein Schreibvorgang, dessen einzige Änderungen Domain-Verifizierungen oder -Entfernungen (und `UpdatedAt`) sind, löst allein diese Domain-Ereignisse aus; ein Schreibvorgang, der nur `UpdatedAt` ändert, löst nichts aus. Domains werden über den Namen zugeordnet, und `CreatedAt` und `UpdatedAt` sind Buchführung, die der Vergleich ignoriert.
+
+### Zustellungsgarantien {#delivery-guarantees}
+
+- **Vor der Zustellung aufgezeichnet.** Das Ereignis wird in den Ereignis-Store geschrieben, bevor die Senke davon erfährt, und erst weitergereicht, wenn die Änderung selbst gespeichert ist. Ein Schreibvorgang, der fehlschlägt oder bei dem der Prozess auf halbem Weg stirbt, erzeugt kein Ereignis, es sei denn, der gespeicherte Zustand hat sich tatsächlich geändert: Nach `PendingTimeout` vergleicht der Dispatcher den aktuellen Zustand der Organisation oder Mitgliedschaft mit dem Zustand vor dem Schreibvorgang und zeichnet ein Ereignis auf, wenn sie sich unterscheiden.
+- **Mindestens einmal.** Ein Ereignis gilt erst als zugestellt, wenn `DeliverAsync` zurückkehrt. Eine Senke, die wirft, erhält dasselbe Ereignis nach einer Wartezeit erneut (`RetryInitialDelay`, sich bis `RetryMaxDelay` verdoppelnd), und spätere Ereignisse warten dahinter. Keines wird übersprungen, also geht keines verloren; der Store bewahrt ein zugestelltes Ereignis für `Retention` auf.
+- **In Festschreibungsreihenfolge.** Ereignisse werden einzeln in der Reihenfolge zugestellt, in der sie im Store festgeschrieben wurden, von einem einzigen Dispatcher. Ist Clustering konfiguriert, stellt nur der Leader zu. Ohne Clustering stellt jede Instanz zu, was ein Ereignis doppelt zustellen, aber nie eines verlieren kann.
+- **Möglicherweise doppelt zugestellt.** Ein Absturz, nachdem die Senke ein Ereignis angenommen hat und bevor es als zugestellt markiert wurde, ein Failover oder eine zweite Instanz stellt es erneut zu, mit derselben `Id`.
+
+Schreibvorgänge nebenläufiger Schreiber auf ein Subjekt erhalten aufsteigende Versionen, und die höchste Version trägt den neuesten gespeicherten Zustand, gleich welches Ereignis einen Konsumenten zuerst erreicht.
+
+### Ereignisse in einem Konsumenten anwenden {#applying-events-in-a-consumer}
+
+Behandeln Sie `DeliverAsync` als idempotent. Überspringen Sie ein Ereignis, dessen `Id` Sie schon angewendet haben, und behalten Sie je Subjekt den Zustand der höchsten angewendeten `Version`; ein Ereignis mit niedrigerer oder gleicher Version für dasselbe Subjekt ist älterer Zustand und ändert nichts. So bleibt der Konsument beim neuesten Zustand, ob ein Ereignis doppelt oder in falscher Reihenfolge eintrifft. Versionen können Nummern überspringen und steigen nur, bis eine Sicherung wiederhergestellt wird; warten Sie also nie auf eine fehlende.
+
+**Eine Wiederherstellung setzt die Versionen zurück.** Das Wiederherstellen einer Sicherung bringt die Versionen zusammen mit den übrigen Daten auf den Stand zum Zeitpunkt der Sicherung zurück. Spätere Änderungen werden von dort aus nummeriert und können gleich oder niedriger sein als die höchste Version, die Sie kennen. Verwerfen Sie nach einer Wiederherstellung Ihre gemerkten Versionsstände und lesen Sie den aktuellen Zustand der Organisationen und Mitglieder neu ein, bevor Sie weitere Ereignisse anwenden.
+
+```csharp
+public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+{
+    var subject = evt.Membership is { } m ? $"{evt.OrganizationId}/{m.UserId}" : evt.OrganizationId;
+    if (!await ledger.TryAdvanceAsync(subject, evt.Version, ct)) return;   // already applied, or older
+
+    switch (evt.Type)
+    {
+        case OrganizationEventTypes.MemberRemoved:
+            await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
+        case OrganizationEventTypes.MemberJoined:
+        case OrganizationEventTypes.MemberRolesChanged:
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
+        // ...
+    }
+}
+```
+
+`TryAdvanceAsync` ist hier die eigene Methode des Hosts: ein atomares Compare-and-Set der höchsten angewendeten Version des Subjekts. Ein Entfernen oder Löschen trägt den Zustand, wie er war; wenden Sie es als Löschung an und merken Sie sich seine Version, damit ein später eintreffendes älteres Ereignis des Subjekts es nicht zurückbringt.
+
+### Wo Ereignisse gespeichert werden {#where-events-are-stored}
+
+Jeder Provider bewahrt Ereignisse in seinem eigenen Store auf und implementiert dazu `IOrganizationEventStore` (`Authagonal.Core.Stores`): Azure Table Storage in `Authagonal.AzureProvider`, DynamoDB in `Authagonal.AwsProvider` sowie Postgres und SQLite in `Authagonal.SqlProvider`. Der Store hält die ausstehenden Einträge, einen Versionszähler je Subjekt, die festgeschriebenen Ereignisse mit ihren Zustellmarkierungen und eine storeweite Festschreibungsfolge. Der Versionszähler wird durch einen einzigen atomaren Schreibvorgang erhöht (ein ETag-geprüftes Update bei Azure, ein `UpdateItem` mit `ADD` bei DynamoDB, eine einzelne `UPDATE`-Anweisung bei SQL), und das Festschreiben eines Ereignisses ist über seine `Id` idempotent.
+
+**Seine Tabellen werden erst angelegt, wenn Ereignisse aktiviert werden.** Jeder Provider registriert seinen Ereignis-Store neben seinen Organisations-Stores, legt die Tabellen des Stores aber erst bei der ersten Verwendung an, die nur die Dekoratoren und der Dispatcher auslösen. Ein Host, der `AddAuthagonalOrganizationEvents` nie aufruft, erhält keine neue Tabelle, keinen Dekorator und keinen Hosted Service. Ein Host mit einem eigenen Store implementiert das Interface und registriert es vor dem Aufruf als Singleton.
+
+### Die Ereignisse einer Organisation lesen {#reading-an-organizations-events}
+
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` beantwortet die aufgezeichneten Ereignisse einer Organisation, neueste zuerst (die Umkehrung der Reihenfolge, in der sie festgeschrieben wurden, nie nach `OccurredAt` oder `Version` geordnet), als `{ "items": [...], "nextCursor": "..." }`, paginiert wie [Mitglieder auflisten](admin-api#list-members) und mit derselben Admin-Autorisierung. Sie antwortet mit `404`, wenn Ereignisse nicht aktiviert sind. Siehe [Admin-API](admin-api#list-organization-events). Das `404` bei nicht aktivierten Ereignissen trägt den Fehler `organization_events_not_enabled`. Die Ereignisse einer gelöschten Organisation bleiben lesbar, neueste zuerst, bis sie bereinigt werden; `organization_not_found` wird nur für eine Id ohne Organisation, ohne Cursor und ohne Ereignisse geliefert.
 
 ## Organisationsbezogene Rollen {#organization-scoped-roles}
 
@@ -180,6 +378,8 @@ Jeder Schreibvorgang läuft über `IAuditLogger`, mit dem Entitätstyp `organiza
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` enthält die Rollen, die die [SCIM-Gruppen](scim#groups) der Organisation geben. Sie wird getrennt geführt, sodass das Speichern von `Roles` die Rolle einer Gruppe nie dauerhaft macht. `EffectiveRoles()` ist beides zusammen und ist das, was überall zählt, wo dieser Abschnitt von Rollen spricht.
+
 Sie werden im Claim `roles` mit den dem Benutzer direkt zugewiesenen Rollen und den über eine SCIM-Gruppenmitgliedschaft gewährten Rollen vereinigt, unter derselben Prüfung des Scopes `roles`. Ein Resource Server muss nicht wissen, ob eine Rolle mandantenweit oder pro Organisation gewährt wurde, er **muss** aber `org_id` zusammen mit `roles` lesen, denn derselbe Rollenname bedeutet jetzt „in dieser Organisation“.
 
 Vier Regeln begrenzen das:
@@ -187,11 +387,27 @@ Vier Regeln begrenzen das:
 - **Nur eine explizit ausgewählte Organisation steuert Rollen bei**: eine, die über den Parameter `organization` oder eine Client-Beschränkung mit einem einzigen Eintrag benannt wird. Eine über `AuthUser.OrganizationId` geerbte Organisation steuert keine bei, dieselbe Asymmetrie wie bei der Mitgliedschaftsprüfung.
 - **Nur eine `active`-Mitgliedschaft steuert Rollen bei.** Ein eingeladenes, aber nicht angenommenes oder ein gesperrtes Mitglied gewährt nichts, genau wie es nichts autorisiert.
 - **Rollen überschreiten nie Organisationsgrenzen.** Sie werden aus der Mitgliedschaftszeile gelesen, die über die ausgewählte Organisation adressiert ist; eine in einer Organisation gehaltene Rolle kann also kein Token erreichen, das für eine andere ausgestellt wird.
-- **Reservierte Präfixe werden entfernt.** Eine Rolle, die mit `tenant:` oder `platform:` beginnt, wird bei der Vereinigung verworfen und auf Stufe Warning protokolliert. Eine Mitgliedschaftszeile sind kundenbezogene Daten; eine Mitgliedschaft, die `tenant:admin` gewähren könnte, würde aus „darf meine eigene Organisation verwalten“ ein „darf den Mandanten administrieren“ machen. Direkt zugewiesene Rollen und SCIM-Zuordnungen von Gruppen zu Rollen sind nicht betroffen: Diese schreibt ein Betreiber über eine authentifizierte Admin-Oberfläche, und das ist die Befugnis, die eine Mitgliedschaftszeile nicht hat.
+- **Reservierte Präfixe werden entfernt.** Eine Rolle, die mit `tenant:` oder `platform:` beginnt, wird bei der Vereinigung verworfen und auf Stufe Warning protokolliert. Eine Mitgliedschaftszeile sind kundenbezogene Daten; eine Mitgliedschaft, die `tenant:admin` gewähren könnte, würde aus „darf meine eigene Organisation verwalten“ ein „darf den Mandanten administrieren“ machen. Direkt zugewiesene Rollen und die mandantenweiten SCIM-Zuordnungen von Gruppen zu Rollen, die nie die Gruppen einer Organisation lesen, sind nicht betroffen: Diese schreibt ein Betreiber über eine authentifizierte Admin-Oberfläche, und das ist die Befugnis, die eine Mitgliedschaftszeile nicht hat.
 
 Rollen werden bei jeder Refresh-Rotation erneut aus der Mitgliedschaftszeile gelesen; eine Änderung erreicht eine laufende Sitzung also beim nächsten Refresh.
 
 Mandantenweite Rollen werden mit denen der Organisation **vereinigt**, nicht durch sie ersetzt: `tenant:admin` ist Portal-Befugnis und bleibt erhalten, wenn eine Organisation ausgewählt wird.
+
+### Member, Administrator und AccountOwner {#member-administrator-and-accountowner}
+
+Eine Anwendung, deren Organisationen gewöhnliche Mitglieder, Administratoren und einen Eigentümer haben, hält diese Rollen hier, ohne ein eigenes Rollenmodell: Die Rollennamen `Member`, `Administrator` und `AccountOwner` werden wie jede andere organisationsbezogene Rolle in `OrganizationMembership.Roles` geschrieben und gelangen unter den vier obigen Regeln in den Claim `roles` eines Mitglieds, das sich für diese Organisation anmeldet.
+
+```csharp
+membership.Roles = ["AccountOwner"];
+```
+
+Die Bibliothek gibt den drei Namen keine eigene Bedeutung: Sie prüft sie nicht, ordnet sie nicht in eine Rangfolge und lässt keine eine andere einschließen; ein Mitglied, das `Administrator` und `AccountOwner` halten soll, hat daher beide in der Liste. Was jede erlaubt, entscheidet der Resource Server. Eine Änderung der Rollen eines Mitglieds über die [Admin-API](admin-api#update-member) (oder einen anderen Schreiber) löst `organization.member.roles_changed` aus, sobald [Ereignisse](#organization-events) aktiviert sind.
+
+### Rollengebundene Scopes bei der Autorisierung {#role-gated-scopes-at-authorize}
+
+Ein Scope mit `Scope.AllowedRoles` wird nur einem Benutzer gewährt, der eine dieser Rollen hält. An `/connect/authorize` wird die Prüfung gegen die Rollen angewendet, die das Token des Codes im Claim `roles` tragen wird: die eigenen Rollen des Kontos und, nur wenn eine Organisation **explizit ausgewählt** ist (der Parameter `organization`, eine organisationsbezogene SSO-Verbindung oder ein Client, der auf genau eine Organisation beschränkt ist; siehe [Rangfolge](#precedence)), die Rollen, die eine SCIM-Gruppenzuordnung gewährt, sowie die Rollen der `active`-Mitgliedschaft in ihr. Ist keine Organisation ausgewählt, sieht die Prüfung nur die eigenen Rollen des Kontos. Ein an `Administrator` oder `AccountOwner` gebundener Scope wird bei der Autorisierung daher einem Mitglied gewährt, das die Rolle in der ausgewählten Organisation hält, wie es beim Refresh schon der Fall ist. Es gelten dieselben vier Regeln: Eine über `AuthUser.OrganizationId` geerbte Organisation steuert keine Rollen bei, ein eingeladenes oder gesperrtes Mitglied steuert keine bei, eine deaktivierte Organisation oder eine, die der Client nicht nutzen darf, steuert keine bei, und eine Rolle mit reserviertem Präfix wird entfernt. Die zweite Regel hat eine Ausnahme: Eine fehlende oder `invited`-Mitgliedschaft eines Benutzers, den die [automatische Mitgliedschaft](#verified-domains-and-automatic-membership) bei der Subjektauflösung aufnehmen wird, zählt die Rollen, die die beigetretene Zeile tragen wird (keine bei fehlender Zeile, die angebotenen Rollen bei einer eingeladenen), im Speicher berechnet und nie geschrieben, sodass Gate und Token nicht voneinander abweichen können.
+
+Die Abfrage liest nur. Sie läuft nur, wenn die eigenen Rollen des Kontos bereits einen angeforderten Scope kosten; ein Host, dessen Scopes keine Organisationsrolle nennen, liest also nichts zusätzlich und sieht keinen Unterschied. Sie schreibt, lehnt ab und wirft nie: Die automatische Mitgliedschaft und jede Ablehnung bleiben dort, wo sie waren, bei der Auflösung des Subjekts. Ein Scope, auf den der Benutzer weiterhin keinen Anspruch hat, wird verworfen, oder die Anfrage wird mit `access_denied` abgelehnt, wenn kein angeforderter Scope übrig bleibt. Der [Device Flow](#device-flow) kennt weder den Parameter `organization` noch eine SSO-Verbindung, aber ein auf genau eine Organisation beschränkter Device-Client wählt diese aus (siehe [Vorrang](#precedence)); an beiden Device-Prüfungen (Freigabe-Bildschirm und Freigabe selbst) kommen daher zu den Rollen des Freigebenden die Rollen seiner `active`-Mitgliedschaft in dieser Organisation hinzu, gefunden mit derselben Suche. Ein Device-Client ohne Beschränkung oder mit mehreren Organisationen wählt keine aus, und seine Prüfungen sehen nur die Rollen des Kontos.
 
 ## Eine Organisation in einer Autorisierungsanfrage auswählen {#selecting-an-organization-on-an-authorization-request}
 
@@ -301,20 +517,20 @@ Ablehnungen, die die Endpunkte nach der Wahl der Organisation ohnehin aussprache
 
 ### Organisations-Branding {#organization-branding}
 
-`Organization.BrandingJson` wird von `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` Feld für Feld über das Branding des Mandanten gelegt. Die Methode gibt ein neues `JsonObject` zurück und verändert ihre Eingabe nicht. Die Regeln:
+`Organization.BrandingJson` wird von `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` Feld für Feld über das darunterliegende Branding gelegt. Auf einer Anmeldeseite ist das das Branding des Mandanten, darüber das [Branding-Set](branding#branding-sets) des Clients, wenn die Seite eines hat. Die Methode gibt ein neues `JsonObject` zurück und verändert ihre Eingabe nicht. Die Regeln:
 
-- Ein Schlüssel, der null ist oder fehlt, erbt den Wert des Mandanten.
+- Ein Schlüssel, der null ist oder fehlt, erbt den darunterliegenden Wert.
 - Unbekannte Schlüssel werden ignoriert. Schlüssel werden ohne Beachtung der Groß-/Kleinschreibung zugeordnet.
-- Ein Wert mit der falschen JSON-Art für seinen Schlüssel behält nur für diesen Schlüssel den Wert des Mandanten.
-- `languages` ersetzt die Liste des Mandanten; sie wird nicht zusammengeführt.
-- Ein `BrandingJson`, das fehlerhaft oder kein JSON-Objekt ist, ergibt das Branding des Mandanten.
-- `showRegistration` kann von einer Organisation nicht gesetzt werden; es behält immer den Wert des Mandanten.
+- Ein Wert mit der falschen JSON-Art für seinen Schlüssel behält nur für diesen Schlüssel den darunterliegenden Wert.
+- `languages` ersetzt die darunterliegende Liste; sie wird nicht zusammengeführt.
+- Ein `BrandingJson`, das fehlerhaft oder kein JSON-Objekt ist, ändert nichts.
+- `showRegistration` kann von einer Organisation nicht gesetzt werden; es behält immer den darunterliegenden Wert.
 
 Eine Organisation darf die Branding-Optionen der Login-App setzen (siehe [Branding](branding)) sowie die fünf E-Mail-Farben (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### Die Boot-Nutzlast der Anmeldeseite {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` führt eine Auflösung für die Anmeldeseite durch und liefert `{ branding, providers, organization }`: das zusammengeführte Branding (das des Mandanten, wenn keine Organisation aufgelöst wurde), die Anbieterliste dieser Organisation und `organization` als `{ id, slug, name }` oder `null`. `MapAuthagonalLoginFallback()` liefert die `index.html` der Login-App mit dieser Nutzlast aus, eingebettet als `<script type="application/json" id="authagonal-boot">` unmittelbar vor `</head>`; der eigenständige Server ruft sie auf. Siehe [Branding](branding#organisation-name).
+`LoginBootPayloadBuilder` führt eine Auflösung für die Anmeldeseite durch und liefert `{ branding, providers, organization }`: das zusammengeführte Branding (das des Mandanten, dann das [Branding-Set](branding#branding-sets) des Clients, dann das der Organisation), die Anbieterliste dieser Organisation und `organization` als `{ id, slug, name }` oder `null`. `MapAuthagonalLoginFallback()` liefert die `index.html` der Login-App mit dieser Nutzlast aus, eingebettet als `<script type="application/json" id="authagonal-boot">` unmittelbar vor `</head>`; der eigenständige Server ruft sie auf. Siehe [Branding](branding#organisation-name).
 
 ## Die Claims {#the-claims}
 
@@ -418,6 +634,10 @@ Nichts ändert sich, solange keine Organisation existiert. Ohne Datensätze gilt
 - keine Anfrage kann eine Organisation auswählen,
 - keine Mitgliedschaftsprüfung greift,
 - ein Konto mit einer bestehenden `OrganizationId` gibt `org_id` weiterhin aus dem Benutzerdatensatz aus, genau wie bisher,
-- ein Token für einen Benutzer ohne Organisation trägt keinen der drei Claims.
+- ein Token für einen Benutzer ohne Organisation trägt keinen der drei Claims,
+- rollengebundene Scopes werden bei der Autorisierung wie bisher allein gegen die eigenen Rollen des Kontos gefiltert,
+- es werden keine Organisationsereignisse aufgezeichnet oder zugestellt, und es existiert keine Tabelle dafür, bis ein Host `AddAuthagonalOrganizationEvents` aufruft.
 
 Sobald Sie Organisationen anlegen, gewähren Sie Mitgliedschaften, **bevor** Sie einen Client oder eine Relying Party auf eine davon ausrichten: Eine explizite Auswahl verlangt eine aktive Mitgliedschaft, und ein Kunde, dessen Benutzer Datensätze, aber keine Mitgliedschaften haben, wird abgelehnt.
+
+Anmelderegeln und Registrierungs-Domains sind aus, bis sie konfiguriert werden. Ohne sie antworten jede Anmeldung, Registrierung und jedes Zurücksetzen des Passworts wie zuvor, der Claim `sign_in_method` der Sitzung ändert kein Token, und eine vorher gespeicherte Organisation oder Verbindung wird ohne Regel und ohne Registrierungs-Domains gelesen.

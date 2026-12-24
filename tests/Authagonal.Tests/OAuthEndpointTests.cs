@@ -497,6 +497,58 @@ public sealed class OAuthEndpointTests : IAsyncLifetime
         Assert.Equal(user.Id, formUserinfo.GetProperty("sub").GetString());
     }
 
+    /// <summary>
+    /// The user's PhoneNumberConfirmed is an admin-API field only: userinfo and the tokens stay as they were,
+    /// with phone_number under the phone scope and no phone_number_verified, because adding the claim would
+    /// change every existing host's tokens.
+    /// </summary>
+    [Fact]
+    public async Task Userinfo_PhoneScope_DoesNotCarryPhoneNumberVerified()
+    {
+        var user = await _factory.SeedTestUserAsync();
+        user.Phone = "+15550100";
+        user.PhoneNumberConfirmed = true;
+        await _factory.UserStore.UpdateAsync(user);
+        var testClient = await _factory.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId);
+        testClient!.AllowedScopes.Add("phone");
+        await _factory.ClientStore.UpsertAsync(testClient);
+        await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+
+        var (codeVerifier, codeChallenge) = GeneratePkce();
+        var authorizeResponse = await _client.GetAsync(BuildAuthorizeUrl(
+            AuthagonalTestFactory.TestClientId, "https://app.test/callback",
+            scope: "openid phone", codeChallenge: codeChallenge));
+        var code = HttpUtility.ParseQueryString(authorizeResponse.Headers.Location!.Query)["code"]!;
+
+        var tokenResponse = await _client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "authorization_code",
+            ["code"] = code,
+            ["redirect_uri"] = "https://app.test/callback",
+            ["code_verifier"] = codeVerifier,
+            ["client_id"] = AuthagonalTestFactory.TestClientId,
+        }));
+        tokenResponse.EnsureSuccessStatusCode();
+        var tokens = await tokenResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var accessToken = tokens.GetProperty("access_token").GetString()!;
+
+        var request = new HttpRequestMessage(HttpMethod.Get, "/connect/userinfo");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        var userinfoResponse = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, userinfoResponse.StatusCode);
+        var userinfo = await userinfoResponse.Content.ReadFromJsonAsync<JsonElement>();
+
+        // The phone scope still releases the number, exactly as before ...
+        Assert.Equal("+15550100", userinfo.GetProperty("phone_number").GetString());
+        // ... and nothing says whether it is confirmed: not userinfo, not the ID token, not the access token.
+        Assert.False(userinfo.TryGetProperty("phone_number_verified", out _));
+        foreach (var jwt in new[] { tokens.GetProperty("id_token").GetString()!, accessToken })
+        {
+            var payload = Encoding.UTF8.GetString(Microsoft.IdentityModel.Tokens.Base64UrlEncoder.DecodeBytes(jwt.Split('.')[1]));
+            Assert.DoesNotContain("phone_number_verified", payload, StringComparison.Ordinal);
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------

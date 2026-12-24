@@ -101,7 +101,9 @@ env:
 
 备份工具默认包含所有 Authagonal 表（`BackupDefaults.Tables`）：
 
-`Users`、`UserEmails`、`UserFirstNames`、`UserLastNames`、`UserLogins`、`UserExternalIds`、`UserEmailDomains`、`UserEmailLocalPrefixes`、`UserOrganizations`、`Clients`、`Grants`、`GrantsBySubject`、`GrantsByExpiry`、`SigningKeys`、`SsoDomains`、`SamlProviders`、`OidcProviders`、`UpstreamRefreshTokens`、`UserProvisions`、`MfaCredentials`、`MfaChallenges`、`MfaWebAuthnIndex`、`ScimTokens`、`ScimGroups`、`ScimGroupExternalIds`、`ScimGroupRoleMappings`、`Roles`、`UserRoles`、`Scopes`、`AgentProfiles`、`ProvisioningApps`、`Organizations`、`OrganizationSlugs`、`OrganizationMembers`、`UserMemberships`
+`Users`、`UserEmails`、`UserFirstNames`、`UserLastNames`、`UserLogins`、`UserExternalIds`、`UserEmailDomains`、`UserEmailLocalPrefixes`、`UserOrganizations`、`Clients`、`Grants`、`GrantsBySubject`、`GrantsByExpiry`、`SigningKeys`、`SsoDomains`、`SamlProviders`、`OidcProviders`、`UpstreamRefreshTokens`、`UserProvisions`、`OwedCompensations`、`MfaCredentials`、`MfaChallenges`、`MfaWebAuthnIndex`、`ScimTokens`、`ScimGroups`、`ScimGroupExternalIds`、`ScimGroupRoleMappings`、`Roles`、`UserRoles`、`Scopes`、`BrandingSets`、`AgentProfiles`、`ProvisioningApps`、`Organizations`、`OrganizationSlugs`、`OrganizationMembers`、`UserMemberships`、`OrganizationEvents`
+
+`OwedCompensations` 保存着一次失败的[预配](provisioning#compensating-deletes-and-owed-deletes)事务仍欠下游应用的补偿删除。
 
 `AgentProfiles`、`UserRoles` 和 `UpstreamRefreshTokens` 是有意纳入的：没有它们，恢复后的部署会在不知不觉中比备份时的部署更弱（智能体客户端失去其权限上限和同意检查，角色虽有定义却没有任何人持有，上游刷新令牌全部消失）。
 
@@ -157,6 +159,8 @@ dotnet run --project tools/Authagonal.Restore -- \
 
 gzip 压缩的备份文件（`.jsonl.gz`）会被自动检测并解压，无需额外的标志。
 
+恢复也会使[组织事件](organizations#organization-events)的版本与其余数据一起回退，因此这些事件的每个消费方都必须丢弃已应用版本的记录，并[重新读取当前状态](organizations#applying-events-in-a-consumer)，然后再应用后续事件。
+
 ### 墓碑记录重放 {#tombstone-replay}
 
 在处理完数据文件之后，恢复会应用备份的 `_tombstones` 文件：从恢复后的表中删除每个记录的键（`RestoreOptions.ApplyTombstones`，默认 `true`）。增量备份中的删除与其中的 upsert 一样，都是其状态的一部分；如果跳过它们，在恢复“全量加增量”序列时，已删除的行就会复活，包括那些依据 GDPR 抹除的行。全量备份不带墓碑记录文件。在恢复一个全量备份及其后续增量备份时，请按从旧到新的顺序应用，使后面的重新创建发生在前面的删除之后。墓碑记录文件的哈希与数据文件一样，会根据清单进行验证。
@@ -209,7 +213,7 @@ Azure Table Storage 只对 `PartitionKey` 和 `RowKey` 建立索引，因此按 
 
 | 预设 | 内容 |
 |---|---|
-| `BackupDefaults.ChangeLoggedTables` | 写入已被变更日志完整捕获的表：`UserEmails`、`UserFirstNames`、`UserLastNames`、`UserLogins`、`UserExternalIds`、`UserEmailDomains`、`UserEmailLocalPrefixes`、`UserOrganizations`、`ScimGroupRoleMappings`、`ProvisioningApps`、`Organizations`、`OrganizationSlugs`、`OrganizationMembers`、`UserMemberships` |
+| `BackupDefaults.ChangeLoggedTables` | 写入已被变更日志完整捕获的表：`UserEmails`、`UserFirstNames`、`UserLastNames`、`UserLogins`、`UserExternalIds`、`UserEmailDomains`、`UserEmailLocalPrefixes`、`UserOrganizations`、`ScimGroupRoleMappings`、`ProvisioningApps`、`OwedCompensations`、`Organizations`、`OrganizationSlugs`、`OrganizationMembers`、`UserMemberships` |
 | `BackupDefaults.ChangeLoggedTablesWithUsers` | 同一集合外加 `Users`。Users 表中登录状态的写入有意不被捕获（热路径，价值低），因此该预设**只有在同时运行下文的全量扫描兜底时才是安全的** |
 
 清单的 `ChangeLogTables` 属性列出了本次运行中哪些表是通过变更日志读取的；为 null 或空表示本次运行具有全量扫描覆盖（全量备份、普通的扫描式增量备份，或兜底扫描）。

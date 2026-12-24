@@ -255,6 +255,8 @@ Une fois une organisation résolue, et avant toute règle à l'échelle du locat
 - **Plusieurs connexions** → le domaine de l'e-mail indiqué départage.
 - **Aucune correspondance** → le comportement à l'échelle du locataire pour `login_hint` et la carte de connexion, inchangé.
 
+Une [règle de connexion](organizations#sign-in-rules) qui écarte une connexion empêche aussi les règles de connexion unique et de correspondance de domaine de la choisir, et la requête se poursuit comme si aucune n'avait correspondu : c'est la règle qui couvre l'adresse du `login_hint` ou, à défaut, celle de l'organisation elle-même. Un `idp_hint` est suivi comme auparavant.
+
 Une fédération qui a échoué et qui revient avec `error=` dans la requête renvoie cette erreur à la partie de confiance
 au lieu de fédérer de nouveau, de sorte qu'un défi automatique ne peut pas tourner en boucle.
 

@@ -77,7 +77,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 
 | 来源（SQL Server） | 目标 | 说明 |
 |---|---|---|
-| `AspNetUsers` + `AspNetUserClaims` | 用户 + 邮箱/姓名索引 | ID 原样保留。声明折叠：`given_name`→FirstName，`family_name`→LastName，`company`→CompanyName，`org_id`→OrganizationId（xmlsoap 变体同样适用）；邮箱声明被丢弃；其余一切 → 自定义属性。空的密码哈希（仅使用外部 SSO 的用户）没有问题。BCrypt / ASP.NET Identity V3 哈希可直接验证，并在下次登录时升级为原生 PBKDF2。 |
+| `AspNetUsers` + `AspNetUserClaims` | 用户 + 邮箱/姓名索引 | ID 原样保留。声明折叠：`given_name`→FirstName，`family_name`→LastName，`company`→CompanyName，`org_id`→OrganizationId（xmlsoap 变体同样适用）；邮箱声明被丢弃；其余一切 → 自定义属性。声明类型的比较不区分大小写，因此 `Company`、`company` 和 `COMPANY` 是同一个声明，其他任何声明类型（例如 `Industry`）无论大小写，都会作为同一个自定义属性迁移过来；声明按声明的 `Id` 顺序读取，同一类型有多行时以最后一行为准。空的密码哈希（仅使用外部 SSO 的用户）没有问题。如果源 `AspNetUsers` 中存在这些列，`FirstName`、`LastName`、`DateCreated`、`IsBlocked`、`IsDeleted`、`ChangePassword` 和 `PhoneNumberConfirmed` 列也会一并迁移（适用于 IdentityExpress 风格的架构；没有这些列的普通 Duende 架构仍照常迁移）：非空的 `FirstName`/`LastName` 列优先于 `given_name`/`family_name` 声明；被封禁或已删除的用户会以停用状态迁移（`IsActive = false`，因此无法登录）；`DateCreated` 成为用户的创建日期（否则为迁移时间）；`ChangePassword` 会让用户在首次使用密码登录时必须修改密码；`PhoneNumberConfirmed` 与电话号码一并保存（见下文）。BCrypt、ASP.NET Identity V2 和 ASP.NET Identity V3（Microsoft 的所有 PRF：HMAC-SHA1、SHA256、SHA512）哈希可直接验证，并在下次登录时升级为原生 PBKDF2。 |
 | `AspNetUserLogins` | UserLogins | `409 Conflict` = 跳过（幂等） |
 | `AspNetRoles` + `AspNetUserRoles` | 角色 + 用户角色关联 | 角色 ID→名称映射用于解析用户的角色分配 |
 | `ApiScopes` + `IdentityResources` | 作用域 | 跳过已存在（预置）的名称；复制作用域声明 |
@@ -87,6 +87,16 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | 同样拆分域名 |
 | `AspNetUserTokens`（`AuthenticatorKey`、`RecoveryCodes`） | MfaCredentials | TOTP 密钥从 base32 转为受保护形式（`duende-totp`）；恢复码经过哈希（`duende-rc-{n}`）；如果用户已存在 MFA 则跳过该用户 |
 | Duende `PersistedGrants`（刷新令牌） | 授权 | **针对标准 Duende 无法实现**，见下文。需要同时设置 `MigrateRefreshTokens` *和* `SourceGrantKeysAreUnhashed`；否则会跳过并给出警告，用户需要重新登录。 |
+
+### 密码修改、手机号确认、声明与列类型 {#password-change-phone-confirmation-claims-and-column-types}
+
+源中存在下列 `AspNetUsers` 可选列和声明时才会读取；没有这些列和声明的源仍照常迁移。
+
+- **`ChangePassword` 会变成强制修改密码。** `ChangePassword` 列已设置的用户（`bit` 类型，或非零即表示已设置的整数类型；列不存在或为 NULL 视为未设置）迁移后会带上 `PasswordChangeRequired` 标记。该标记并不会让密码失效，而是阻止会话的建立：用户首次使用密码登录时，在通过密码以及该用户已有或必须注册的所有 MFA 步骤之后，不会签发会话，登录会返回 `403`，其中包含 `password_change_required` 和一个一次性的 `resetToken`，这与忘记密码邮件中所带的令牌是同一类。登录应用会将该响应引导到它的重置页面（`/reset-password?p=<token>&reason=password_change_required`），页面会说明用户为何来到这里；在那里设置新密码即可清除该标记，之后的登录就是普通登录。只有密码登录会受到限制：SAML、OIDC 和通行密钥登录不受影响。参见[认证 API](auth-api#login)。
+- **`PhoneNumberConfirmed` 也会迁移过来**（读取方式与 `ChangePassword` 相同），管理 API 会将它与 `phone` 一起返回：在获取、列表、搜索、按邮箱查询和更新的响应中为 `phoneNumberConfirmed`（参见[管理 API](admin-api#users)）。令牌和 userinfo 不变：不会输出 `phone_number_verified`。
+- **所有声明类型都不区分大小写，`Company` 和 `Industry` 只是其中的例子。** `Company`、`company` 和 `COMPANY` 都会设置用户的公司名称；其他任何声明类型无论大小写都是同一个自定义属性：`Industry`、`industry` 和 `INDUSTRY` 会作为一个属性迁移过来（以最后读取的那一行声明的拼写为准）。
+- **无法读取的标志列会导致用户这一轮失败。** 如果 `ChangePassword`、`PhoneNumberConfirmed`、`IsBlocked` 或 `IsDeleted` 列既不是 `bit` 也不是整数类型，用户这一轮会失败且不会写入任何用户，而不是把这些用户当作标志未设置来迁移。
+- **源列类型。** 类型为 `datetimeoffset`、`datetime` 或 `datetime2` 的 `DateCreated` 都可以读取（`datetime` 和 `datetime2` 不带偏移量，按 UTC 读取），以区分大小写的排序规则（例如 `Latin1_General_100_CS_AS`）创建的源数据库也能完整迁移，不会丢失任何内容。测试套件对每种情况各迁移一例。
 
 ## 选项 {#options}
 
@@ -111,7 +121,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 ## 不会迁移的内容 {#what-is-not-migrated}
 
 - **针对标准 Duende 的有效刷新令牌。** Duende 的 `DefaultGrantStore` 从不持久化刷新令牌的句柄：`PersistedGrants.Key` 保存的是 `base64(SHA-256(handle + ":" + grantType))`，查找时会对提交的句柄再次进行哈希。因此无法从来源数据库中恢复句柄，迁移过来的记录将永远无法兑换，这比不迁移更糟糕，因为报告会把它们计为已创建，而问题直到切换后的第一次令牌刷新时才会暴露出来。请按照用户需要重新登录一次来规划切换，或者在过渡期间运行一个双读兼容层。`SourceGrantKeysAreUnhashed` 只为授权存储原样持久化句柄的 fork 版本而存在，并且这样的 fork 版本还需要自行负责把 `PersistedGrants.Data` 从 Duende 的 `RefreshToken` 结构转换为 `RefreshTokenData`。
-- **SCIM 令牌和组**、**用户预配记录**：Duende 中没有对应项；从空开始。
+- **SCIM 令牌和组**、**用户预配记录**：Duende 中没有对应项；从空开始。如果你的应用已经持有迁移过来的用户，它必须在这些用户的 `/try` 答复中返回 `alreadyExists: true`，否则首次预配失败时会删除他们的应用账户（参见[用户已有的应用](provisioning#apps-the-user-already-had)）。
 - **签名密钥**：没有自动化。若要让现有令牌在切换后继续有效，请从 Duende 导出 RSA 签名密钥，并在临近切换时将其导入 `SigningKeys` 表。
 
 ## 切换策略 {#cutover-strategy}

@@ -460,6 +460,7 @@ public sealed class SqlGrantStore(
             ExpiresAt = grant.ExpiresAt,
             ConsumedAt = grant.ConsumedAt,
             SessionId = grant.SessionId,
+            Issuer = grant.Issuer,
         }, SqlJsonContext.Default.PersistedGrant);
 
     /// <summary>The hashed key embedded in a subject-index sort key.</summary>

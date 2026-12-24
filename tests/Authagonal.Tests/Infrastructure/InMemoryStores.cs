@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Authagonal.Core.Models;
@@ -48,6 +49,8 @@ public sealed class InMemoryUserStore : IUserStore
         LastName = u.LastName,
         CompanyName = u.CompanyName,
         Phone = u.Phone,
+        PhoneNumberConfirmed = u.PhoneNumberConfirmed,
+        PasswordChangeRequired = u.PasswordChangeRequired,
         Locale = u.Locale,
         OrganizationId = u.OrganizationId,
         AccessFailedCount = u.AccessFailedCount,
@@ -303,6 +306,7 @@ public sealed class InMemoryGrantStore : IGrantStore
         ExpiresAt = grant.ExpiresAt,
         ConsumedAt = grant.ConsumedAt,
         SessionId = grant.SessionId,
+        Issuer = grant.Issuer,
     };
 
     public Task ConsumeAsync(string key, CancellationToken ct = default)
@@ -572,6 +576,23 @@ public sealed class InMemoryOidcProviderStore : IOidcProviderStore
 public sealed class InMemoryUserProvisionStore : IUserProvisionStore
 {
     private readonly ConcurrentDictionary<string, UserProvision> _provisions = new(); // key: userId|appId
+    private readonly ConcurrentDictionary<(string, string, string), ProvisionHold> _holds = new();
+
+    // Its own holds, not the process-wide defaults: every test is its own server, and they share user ids.
+    public Task HoldAsync(ProvisionHold hold, CancellationToken ct = default)
+    {
+        _holds[(hold.UserId, hold.AppId, hold.TransactionId)] = hold;
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<ProvisionHold>> GetHoldsAsync(string userId, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<ProvisionHold>>(_holds.Values.Where(h => h.UserId == userId).ToList());
+
+    public Task ReleaseHoldAsync(string userId, string appId, string transactionId, CancellationToken ct = default)
+    {
+        _holds.TryRemove((userId, appId, transactionId), out _);
+        return Task.CompletedTask;
+    }
 
     public Task<IReadOnlyList<UserProvision>> GetByUserAsync(string userId, CancellationToken ct = default)
     {
@@ -597,6 +618,65 @@ public sealed class InMemoryUserProvisionStore : IUserProvisionStore
             _provisions.TryRemove(key, out _);
         return Task.CompletedTask;
     }
+}
+
+/// <summary>
+/// Owed compensating deletes, kept apart from <see cref="InMemoryUserProvisionStore"/> as every provider keeps
+/// them. Hands back and keeps detached copies, as a real store does, so a caller that changes a record it
+/// listed changes nothing until it records it.
+/// </summary>
+public sealed class InMemoryOwedCompensationStore : IOwedCompensationStore
+{
+    private readonly ConcurrentDictionary<string, OwedCompensation> _owed = new(); // key: OwedCompensation.KeyFor
+
+    public Task RecordAsync(OwedCompensation owed, CancellationToken ct = default)
+    {
+        _owed[OwedCompensation.KeyFor(owed.UserId, owed.AppId)] = Copy(owed);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<OwedCompensation>> ListAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<OwedCompensation>>(_owed.Values.Select(Copy).ToList());
+
+    public Task RemoveAsync(string userId, string appId, CancellationToken ct = default)
+    {
+        _owed.TryRemove(OwedCompensation.KeyFor(userId, appId), out _);
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> RemoveIfUnchangedAsync(OwedCompensation expected, CancellationToken ct = default)
+    {
+        lock (_owed)
+        {
+            var key = OwedCompensation.KeyFor(expected.UserId, expected.AppId);
+            if (!_owed.TryGetValue(key, out var cur) || cur.TransactionId != expected.TransactionId || cur.OwedSince != expected.OwedSince)
+                return Task.FromResult(false);
+            return Task.FromResult(_owed.TryRemove(key, out _));
+        }
+    }
+
+    public Task<bool> ReplaceIfUnchangedAsync(OwedCompensation expected, OwedCompensation replacement, CancellationToken ct = default)
+    {
+        lock (_owed)
+        {
+            var key = OwedCompensation.KeyFor(expected.UserId, expected.AppId);
+            if (!_owed.TryGetValue(key, out var cur) || cur.TransactionId != expected.TransactionId || cur.OwedSince != expected.OwedSince)
+                return Task.FromResult(false);
+            _owed[key] = Copy(replacement);
+            return Task.FromResult(true);
+        }
+    }
+
+    private static OwedCompensation Copy(OwedCompensation o) => new()
+    {
+        UserId = o.UserId,
+        AppId = o.AppId,
+        TransactionId = o.TransactionId,
+        OwedSince = o.OwedSince,
+        Attempts = o.Attempts,
+        NextAttemptAt = o.NextAttemptAt,
+        LastError = o.LastError,
+    };
 }
 
 public sealed class InMemoryMfaStore : IMfaStore
@@ -860,7 +940,18 @@ public sealed class InMemoryScimGroupStore : IScimGroupStore
         MemberUserIds = [.. g.MemberUserIds],
         CreatedAt = g.CreatedAt,
         UpdatedAt = g.UpdatedAt,
+        ConcurrencyToken = g.ConcurrencyToken,
+        WriteId = g.WriteId,
+        Unconfirmed = g.Unconfirmed is null ? null : JsonSerializer.Deserialize<ScimGroupUnconfirmed>(JsonSerializer.Serialize(g.Unconfirmed)),
     };
+
+    /// <summary>What is stored: a copy at a version no reader has seen yet.</summary>
+    private static ScimGroup Store(ScimGroup g)
+    {
+        var stored = Detach(g)!;
+        stored.ConcurrencyToken = Guid.NewGuid().ToString("N");
+        return stored;
+    }
 
     public Task<ScimGroup?> GetAsync(string groupId, CancellationToken ct = default)
         => Task.FromResult(Detach(_groups.GetValueOrDefault(groupId)));
@@ -899,14 +990,30 @@ public sealed class InMemoryScimGroupStore : IScimGroupStore
 
     public Task CreateAsync(ScimGroup group, CancellationToken ct = default)
     {
-        _groups[group.Id] = Detach(group)!;
+        group.WriteId = Guid.NewGuid().ToString("N");
+        _groups[group.Id] = Store(group);
         return Task.CompletedTask;
     }
 
     public Task UpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
-        _groups[group.Id] = Detach(group)!;
+        group.WriteId = Guid.NewGuid().ToString("N");
+        _groups[group.Id] = Store(group);
         return Task.CompletedTask;
+    }
+
+    public Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        group.WriteId = Guid.NewGuid().ToString("N");
+        var next = Store(group);
+        if (!_groups.TryGetValue(group.Id, out var current) || current.ConcurrencyToken != group.ConcurrencyToken
+            || !_groups.TryUpdate(group.Id, next, current))
+        {
+            return Task.FromResult(false);
+        }
+
+        group.ConcurrencyToken = next.ConcurrencyToken;
+        return Task.FromResult(true);
     }
 
     public Task DeleteAsync(string groupId, CancellationToken ct = default)
@@ -948,6 +1055,44 @@ public sealed class InMemoryRoleStore : IRoleStore
     public Task DeleteAsync(string roleId, CancellationToken ct = default)
     {
         _roles.TryRemove(roleId, out _);
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class InMemoryBrandingSetStore : IBrandingSetStore
+{
+    // Ordinal, as every shipped store compares set names.
+    private readonly ConcurrentDictionary<string, BrandingSet> _sets = new(StringComparer.Ordinal);
+
+    /// <summary>How many of the next reads miss, as a read does that another writer's create overtakes.</summary>
+    public int StaleReads { get; set; }
+
+    public Task<BrandingSet?> GetAsync(string name, CancellationToken ct = default)
+    {
+        if (StaleReads > 0)
+        {
+            StaleReads--;
+            return Task.FromResult<BrandingSet?>(null);
+        }
+
+        return Task.FromResult(_sets.GetValueOrDefault(name));
+    }
+
+    public Task<IReadOnlyList<BrandingSet>> ListAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<BrandingSet>>(_sets.Values.OrderBy(s => s.Name, StringComparer.Ordinal).ToList());
+
+    public Task<bool> CreateAsync(BrandingSet set, CancellationToken ct = default)
+        => Task.FromResult(_sets.TryAdd(set.Name, set));
+
+    public Task UpdateAsync(BrandingSet set, CancellationToken ct = default)
+    {
+        _sets[set.Name] = set;
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteAsync(string name, CancellationToken ct = default)
+    {
+        _sets.TryRemove(name, out _);
         return Task.CompletedTask;
     }
 }

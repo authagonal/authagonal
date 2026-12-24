@@ -239,6 +239,8 @@ public static class UserEndpoints
         EmailConfirmed = user.EmailConfirmed,
         FirstName = user.FirstName,
         LastName = user.LastName,
+        Phone = user.Phone,
+        PhoneNumberConfirmed = user.PhoneNumberConfirmed,
         OrganizationId = user.OrganizationId,
         IsActive = user.IsActive,
         LockoutEnd = user.LockoutEnd,
@@ -269,6 +271,7 @@ public static class UserEndpoints
             LastName = user.LastName,
             CompanyName = user.CompanyName,
             Phone = user.Phone,
+            PhoneNumberConfirmed = user.PhoneNumberConfirmed,
             Locale = user.Locale,
             OrganizationId = user.OrganizationId,
             LockoutEnabled = user.LockoutEnabled,
@@ -397,8 +400,28 @@ public static class UserEndpoints
             }
             catch (ProvisioningException ex)
             {
-                await userStore.DeleteAsync(user.Id, ct);
+                await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
                 return TypedResults.Json(new ErrorInfoResponse { Error = "provisioning_rejected", Message = ex.Message }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 422);
+            }
+        }
+        else if (httpContext.RequestServices.GetService<IOwedCompensationStore>() is { } owed)
+        {
+            // The caller has made the account in its app, so a DELETE still owed for this id from an earlier
+            // rolled-back create would delete it.
+            var provisions = httpContext.RequestServices.GetService<IUserProvisionStore>();
+            try
+            {
+                // A host with no provisioning app is not asked for access to the owed table.
+                if (httpContext.RequestServices.GetService<IProvisioningAppProvider>() is { } appProvider
+                    && (await appProvider.GetAppsAsync(ct)).Count > 0)
+                    await OwedDeletes.DischargeAsync(userId, owed, provisions,
+                        httpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System, ct);
+            }
+            catch
+            {
+                // Left standing, the debt would delete the account, and a retry of this create would answer 409.
+                await ProvisioningRollback.RollBackAsync(user, userStore, provisions);
+                throw;
             }
         }
 
@@ -464,7 +487,12 @@ public static class UserEndpoints
         if (request.FirstName is not null) user.FirstName = request.FirstName;
         if (request.LastName is not null) user.LastName = request.LastName;
         if (request.CompanyName is not null) user.CompanyName = request.CompanyName;
-        if (request.Phone is not null) user.Phone = request.Phone;
+        if (request.Phone is not null)
+        {
+            // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
+            if (!string.Equals(user.Phone, request.Phone, StringComparison.Ordinal)) user.PhoneNumberConfirmed = false;
+            user.Phone = request.Phone;
+        }
         if (request.Locale is not null) user.Locale = request.Locale;
         if (request.OrganizationId is not null) user.OrganizationId = request.OrganizationId;
 
@@ -506,6 +534,7 @@ public static class UserEndpoints
             LastName = user.LastName,
             CompanyName = user.CompanyName,
             Phone = user.Phone,
+            PhoneNumberConfirmed = user.PhoneNumberConfirmed,
             Locale = user.Locale,
             OrganizationId = user.OrganizationId,
             UpdatedAt = user.UpdatedAt ?? user.CreatedAt

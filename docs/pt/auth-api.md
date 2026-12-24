@@ -69,10 +69,23 @@ O cliente deve redirecionar para uma página de configuração de MFA. O token d
 | `locked_out` | 423 | Demasiadas tentativas falhadas. É incluído `retryAfter` (em segundos). |
 | `account_disabled` | 403 | A conta está desativada (só é revelado depois de uma palavra-passe correta) |
 | `email_not_confirmed` | 403 | O email ainda não foi verificado (só é revelado depois de uma palavra-passe correta) |
+| `password_change_required` | 403 | A palavra-passe estava correta, mas o utilizador tem de a alterar antes de obter uma sessão (só é revelado depois de uma palavra-passe correta e de qualquer passo de MFA). O corpo inclui `resetToken`, um token de reposição de utilização única. Ver abaixo. |
 | `sso_required` | 409 | O domínio exige SSO. `redirectUrl` aponta para o início de sessão SSO. |
+| `sign_in_method_not_allowed` | 403 | A organização do usuário não permite login com senha para este e-mail. A resposta inclui também `allowedMethods` (veja [Recusas por regras de login](#sign-in-rule-refusals)). É verificado antes da senha, então também é devolvido para uma senha errada. |
 | `captcha_failed` | 400 | A verificação do Turnstile falhou (só quando o Turnstile está configurado; os pedidos precisam então de um campo `turnstileToken`) |
 | `email_required` | 400 | O campo de email está vazio |
 | `password_required` | 400 | O campo de palavra-passe está vazio |
+
+**Alteração de palavra-passe obrigatória (403):** um início de sessão com palavra-passe não emite nenhuma sessão a um utilizador assinalado para alterar a palavra-passe (um utilizador migrado de uma origem Duende cujo indicador `ChangePassword` estava ativo; consulte [Migração](migration)). Depois de a palavra-passe e qualquer passo de MFA que o utilizador tenha ou tenha de registar serem superados, a resposta é:
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` é gerado da mesma forma que o token do email de palavra-passe esquecida: é resgatado em `POST /api/auth/reset-password` como `token`. A interface de início de sessão predefinida envia o utilizador para `/reset-password?p={resetToken}&reason=password_change_required`, onde a página de reposição explica porque é que ele ali está. Uma reposição bem-sucedida define a nova palavra-passe e limpa a exigência; o início de sessão seguinte é um normal. A mesma resposta vem de `POST /api/auth/mfa/verify` (ver abaixo) e das confirmações de configuração de TOTP e WebAuthn quando concluem um início de sessão com palavra-passe. Os inícios de sessão com SAML, OIDC e passkey não são controlados.
 
 ### Registo {#register}
 
@@ -92,6 +105,8 @@ Cria uma nova conta de utilizador e envia um email de verificação. Devolve `20
 
 O registo é deliberadamente **neutro face à enumeração**: se o email já estiver registado, a resposta é o mesmo `201` neutro (com um `userId` descartável) e, em vez disso, o verdadeiro titular recebe por email um aviso de início de sessão/reposição. O registo tem também limite de taxa por IP, com `429 rate_limited` quando é excedido (janela e limite configuráveis através de `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes`).
 
+Um endereço de e-mail sob a [regra de login](organizations#sign-in-rules) de uma organização ou nos `registrationDomains` de uma conexão é respondido antes de criar qualquer coisa: `409 sso_required` com uma `redirectUrl` que leva o endereço como `loginHint` quando a regra exclui a senha e permite exatamente um método externo, ou quando nenhuma regra alcança o endereço e uma conexão é dona do domínio dele, e o `403` de [Recusas por regras de login](#sign-in-rule-refusals) quando a regra exclui a senha e permite nenhum ou vários. Depende só do domínio do endereço, então não revela nada sobre se a conta existe.
+
 ### Confirmar email {#confirm-email}
 
 ```
@@ -99,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Confirma o endereço de email do utilizador com o token do email de verificação. `GET` é a hiperligação clicável do email e redireciona para `/login?email_confirmed=1` (com um parâmetro `continue_client` quando o registo teve origem num fluxo OAuth). `POST` é o caminho programático e devolve JSON (o token também pode ser enviado num corpo JSON como `{ "token": "..." }`); a resposta inclui um `appLink` opcional (destino "continuar para a aplicação").
+Confirma o endereço de email do utilizador com o token do email de verificação. `GET` é a hiperligação clicável do email: apresenta uma página de um só clique e não altera nada. O botão da página envia o token por `POST`, e o navegador é redirecionado para `/login?email_confirmed=1`. Um programa que chame `POST` recebe JSON (o token também pode ser enviado num corpo JSON como `{ "token": "..." }`); a resposta inclui um `appLink` opcional (destino "continuar para a aplicação").
+
+Quando o registo veio de um início de sessão, todos os endereços `/login` para onde o navegador é levado mantêm-no: `continue_client` indica o cliente e `returnUrl` contém o pedido ao qual regressar, cada um quando o registo o tinha. Um `returnUrl` com mais de 2048 caracteres é omitido. Isso abrange o redirecionamento de sucesso, os redirecionamentos com `error=` e a hiperligação de início de sessão nas respostas de expirado e de já confirmado da página de um só clique.
 
 ### Fornecedores {#providers}
 
@@ -150,6 +167,16 @@ Content-Type: application/json
 
 Devolve sempre `200` (proteção contra enumeração). Se o utilizador existir, envia um email de reposição.
 
+O parâmetro de consulta opcional `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) é o início de sessão que a pessoa está a deixar. A interface de início de sessão predefinida envia-o. A ligação de reposição leva-o consigo:
+
+| O `returnUrl` enviado | A ligação de reposição acrescenta |
+|---|---|
+| Um caminho neste servidor, ou um URL absoluto da origem do emissor, com 2048 caracteres no máximo, sem `request_uri` (um pedido enviado por PAR expira em minutos) | `&returnUrl=...` |
+| Qualquer outro que indique um `client_id` | `&continue_client=...` |
+| Qualquer outra coisa, ou nada | Nada |
+
+Se a [regra de login](organizations#sign-in-rules) da organização do endereço exclui a senha, a solicitação é recusada com o `403` de [Recusas por regras de login](#sign-in-rule-refusals), e nenhum e-mail é enviado. A recusa é sobre o domínio, então continua sem revelar nada sobre se a conta existe.
+
 ### Repor palavra-passe {#reset-password}
 
 ```
@@ -167,6 +194,9 @@ Content-Type: application/json
 | `weak_password` | Não cumpre os requisitos de robustez |
 | `invalid_token` | O token está malformado |
 | `token_expired` | O token expirou (validade predefinida de 60 minutos, configurável através de `Auth:PasswordResetExpiryMinutes`) |
+| `sign_in_method_not_allowed` | A organização do usuário armazenado não permite senha (`403`, com `allowedMethods`). É verificado no resgate do token, então também cobre um link enviado antes da regra, e o token não é gasto. |
+
+Uma reposição bem-sucedida também limpa o indicador `password_change_required` do utilizador.
 
 ### Sessão {#session}
 
@@ -259,6 +289,53 @@ Se o SSO não for exigido:
 }
 ```
 
+### Métodos de login {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+Anônima como a verificação de SSO e lida apenas a partir do domínio do e-mail, então nunca diz se existe uma conta. Responde quais métodos a [regra de login](organizations#sign-in-rules) de uma organização permite a esse endereço, para que o aplicativo de login mostre só esses, com um aviso de que a organização limita como seus membros entram:
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` é `password`, `passkey`, `oidc` ou `saml`; `id` é `password`, `passkey` ou o id da conexão, e `name` o nome de exibição da conexão. Nada mais da regra é devolvido: nem ids de locatário, nem pins, nem a organização. Um endereço sem regra, um malformado e um ausente respondem `{ "restricted": false, "methods": [] }`, e o aplicativo de login mostra todos os métodos como antes. A consulta é uma dica para uma interface de login. A aplicação da regra não depende dela, porque cada porta de entrada consulta a regra por conta própria.
+
+### Recusas por regras de login {#sign-in-rule-refusals}
+
+Quando a [regra de login](organizations#sign-in-rules) de uma organização recusa um login, o login com senha, a conclusão do login sem senha, o registro, o esqueci a senha e a redefinição de senha respondem `403`:
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | Significado |
+|---|---|
+| `sign_in_method_not_allowed` | O método não está entre os que a regra permite. `error_description` nomeia os permitidos. |
+| `sign_in_account_not_managed` | A conexão é permitida, mas seu token não vem do locatário Entra fixado (`tid`) nem do domínio hospedado (`hd`) da organização, ou não traz essa declaração. `error_description` nomeia a conta a usar no lugar. |
+
+`allowedMethods` lista o que a regra permite, na forma da consulta acima: primeiro as conexões, depois a passkey, depois a senha. `error_description` está em inglês; uma interface de login deve mostrar a própria tradução de `error`.
+
+O callback OIDC e o ACS do SAML recusam por redirecionamento, antes de criar qualquer usuário, para o endereço de retorno do próprio login. No fluxo normal esse endereço é `/connect/authorize`, que envia ao aplicativo de login `?error=<code>` sem a descrição, portanto uma interface de login própria deve mostrar a sua própria frase para o código. Um login iniciado com `idp_hint`, ou encaminhado para a conexão de uma organização antes de alguém ter feito login, devolve o erro à aplicação, no `redirect_uri` dela.
+
+Uma sessão existente é verificada de novo contra a regra. Em `/connect/authorize`, uma sessão cujo método já não é permitido é desconectada e enviada para o login (`login_required` com `prompt=none`), e um refresh é recusado com `invalid_grant` mantendo a concessão, então a sessão volta quando a regra voltar a permitir o método da sessão. Um token emitido por `POST /api/v1/token` é isento. Veja [Uma sessão é verificada de novo](organizations#a-session-is-checked-again).
+
 ### Política de palavras-passe {#password-policy}
 
 ```
@@ -309,7 +386,7 @@ Content-Type: application/json
 }
 ```
 
-Verifica um desafio de MFA. Em caso de sucesso, define o cookie de autenticação e devolve as informações do utilizador.
+Verifica um desafio de MFA. Em caso de sucesso, define o cookie de autenticação e devolve as informações do utilizador. Se o desafio provier de um início de sessão com palavra-passe de um utilizador assinalado para alterar a palavra-passe, um código correto é respondido com `403 password_change_required` e um `resetToken` em vez disso (o desafio é consumido e não é definido nenhum cookie; ver [Início de sessão](#login)).
 
 **Métodos:**
 
@@ -351,6 +428,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+Quando a confirmação é o último passo de um início de sessão com palavra-passe de um utilizador assinalado para alterar a palavra-passe (foi feita com um token de configuração), o registo mantém-se, o token de configuração é consumido e a resposta é `403 password_change_required` com um `resetToken` (ver [Início de sessão](#login)). A confirmação de WebAuthn que se segue faz o mesmo.
 
 ### Configuração de WebAuthn / chave de acesso {#webauthn--passkey-setup}
 
@@ -396,6 +475,8 @@ POST /api/auth/mfa/passwordless/complete
 
 Início de sessão com credencial detetável (chave de acesso residente) sem contexto de utilizador prévio: `begin` emite um desafio de asserção com uma lista `allowCredentials` vazia, e `complete` resolve o utilizador **a partir da** chave de acesso escolhida, verifica a asserção e inicia a sessão (a sessão contém o marcador de MFA, já que uma chave de acesso é uma autenticação forte resistente a phishing). Como nenhum utilizador foi identificado antes da cerimónia, o passo 6 da WebAuthn §7.2 torna aqui obrigatório o user handle do autenticador: uma asserção sem ele é recusada com `401 user_handle_required`, e uma que indique uma conta diferente da do titular da credencial com `401 credential_not_found`. Se o domínio de email do utilizador resolvido for encaminhado para SSO, o início de sessão é recusado com `409 sso_required` + `redirectUrl`, para que uma chave de acesso local não possa contornar um IdP obrigatório.
 
+Se a [regra de login](organizations#sign-in-rules) da organização do usuário exclui a passkey, `complete` é recusado com o `403` de [Recusas por regras de login](#sign-in-rule-refusals), depois da verificação `sso_required`. Um login com passkey conta como `passkey`.
+
 ## Autorização de dispositivos (RFC 8628) {#device-authorization-rfc-8628}
 
 ### Pedir um código de dispositivo {#request-device-code}
@@ -419,6 +500,8 @@ Devolve um código de dispositivo, um código de utilizador e um URI de verifica
   "interval": 5
 }
 ```
+
+Quando o cliente indica um [conjunto de personalização](branding#branding-sets), `verification_uri_complete` termina também em `&client_id=...`, para que as páginas de início de sessão possam usar esse conjunto. `GET /device` passa `user_code` e `client_id` à página `/device` da aplicação de início de sessão. `verification_uri` nunca leva um cliente.
 
 `expires_in` provém do `DeviceCodeLifetimeSeconds` do cliente (predefinição 300). O dispositivo apresenta ao utilizador o `verification_uri` e o `user_code` e depois consulta periodicamente o endpoint de token com o `device_code`, com um intervalo nunca inferior a `interval` segundos, caso contrário o endpoint de token responde `slow_down` (RFC 8628 §3.5). Enquanto o utilizador ainda não tiver aprovado, o endpoint de token devolve `authorization_pending`. O utilizador visita o URI de verificação, inicia sessão e introduz o código de utilizador para aprovar.
 
@@ -645,7 +728,9 @@ A SPA predefinida (`login-app/`) é uma implementação desta API. Para construi
 1. Sirva a sua interface nos caminhos `/login`, `/forgot-password`, `/reset-password`, `/consent`, `/device`
 2. O endpoint de autorização redireciona os utilizadores não autenticados para `/login?returnUrl={encoded-authorize-url}`
 3. Depois de um início de sessão bem-sucedido (cookie definido), redirecione o utilizador para o `returnUrl`
-4. As ligações de reposição da palavra-passe utilizam `{Issuer}/login/reset-password?p={token}` (a SPA de início de sessão está montada em `/login`)
+4. As ligações de reposição da palavra-passe utilizam `{Issuer}/login/reset-password?p={token}` (a SPA de início de sessão está montada em `/login`), seguido de `&returnUrl=...` ou `&continue_client=...` quando o pedido veio com um início de sessão (ver [Palavra-passe esquecida](#forgot-password)). Mantenha-o nas suas ligações para voltar ao início de sessão e para pedir de novo
+5. Mantenha `returnUrl`, `continue_client` e o `client_id` da página de dispositivo nas suas próprias ligações, incluindo o `returnUrl` com que envia uma pessoa sem sessão iniciar sessão. Os [conjuntos de personalização](branding#how-a-page-finds-its-client) encontram o cliente através deles
+6. O erro de um fornecedor OIDC no regresso chega a `/login?error=oidc_error&error_description=...`, com o `returnUrl` do início de sessão quando o host tem [conjuntos de personalização](branding#branding-sets), o havia e o `state` devolvido corresponde ao cookie do navegador
 
 A sua interface tem de ser servida a partir da **mesma origem** que a API, porque:
 - A autenticação por cookie utiliza `SameSite=Lax` + `HttpOnly`

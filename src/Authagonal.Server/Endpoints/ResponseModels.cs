@@ -387,6 +387,9 @@ public sealed class UserDetailResponse
     [JsonPropertyName("lastName")] public string? LastName { get; set; }
     [JsonPropertyName("companyName")] public string? CompanyName { get; set; }
     [JsonPropertyName("phone")] public string? Phone { get; set; }
+    /// <summary>Whether the phone number is confirmed (carried across by the Duende migrator). Not a token or
+    /// userinfo claim: <c>phone_number_verified</c> is not emitted.</summary>
+    [JsonPropertyName("phoneNumberConfirmed")] public bool PhoneNumberConfirmed { get; set; }
     [JsonPropertyName("locale")] public string? Locale { get; set; }
     [JsonPropertyName("organizationId")] public string? OrganizationId { get; set; }
     [JsonPropertyName("lockoutEnabled")] public bool LockoutEnabled { get; set; }
@@ -430,6 +433,9 @@ public sealed class UserUpdateResponse
     [JsonPropertyName("lastName")] public string? LastName { get; set; }
     [JsonPropertyName("companyName")] public string? CompanyName { get; set; }
     [JsonPropertyName("phone")] public string? Phone { get; set; }
+    /// <summary>Whether the phone number is confirmed (carried across by the Duende migrator). Not a token or
+    /// userinfo claim: <c>phone_number_verified</c> is not emitted.</summary>
+    [JsonPropertyName("phoneNumberConfirmed")] public bool PhoneNumberConfirmed { get; set; }
     [JsonPropertyName("locale")] public string? Locale { get; set; }
     [JsonPropertyName("organizationId")] public string? OrganizationId { get; set; }
     [JsonPropertyName("updatedAt")] public DateTimeOffset UpdatedAt { get; set; }
@@ -480,6 +486,10 @@ public sealed class UserSummary
     [JsonPropertyName("emailConfirmed")] public bool EmailConfirmed { get; set; }
     [JsonPropertyName("firstName")] public string? FirstName { get; set; }
     [JsonPropertyName("lastName")] public string? LastName { get; set; }
+    [JsonPropertyName("phone")] public string? Phone { get; set; }
+    /// <summary>Whether the phone number is confirmed (carried across by the Duende migrator). Not a token or
+    /// userinfo claim: <c>phone_number_verified</c> is not emitted.</summary>
+    [JsonPropertyName("phoneNumberConfirmed")] public bool PhoneNumberConfirmed { get; set; }
     [JsonPropertyName("organizationId")] public string? OrganizationId { get; set; }
     [JsonPropertyName("isActive")] public bool IsActive { get; set; }
     [JsonPropertyName("lockoutEnd")] public DateTimeOffset? LockoutEnd { get; set; }
@@ -547,6 +557,19 @@ public sealed class RoleMemberResponse
 public sealed class ScopeListResponse
 {
     [JsonPropertyName("scopes")] public IEnumerable<Authagonal.Core.Models.Scope> Scopes { get; set; } = [];
+}
+
+public sealed class BrandingSetResponse
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("branding")] public System.Text.Json.JsonElement Branding { get; set; }
+    [JsonPropertyName("createdAt")] public DateTimeOffset CreatedAt { get; set; }
+    [JsonPropertyName("updatedAt")] public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public sealed class BrandingSetListResponse
+{
+    [JsonPropertyName("brandingSets")] public IEnumerable<BrandingSetResponse> BrandingSets { get; set; } = [];
 }
 
 // --- Dynamic Client Registration (RFC 7591) ---
@@ -620,6 +643,7 @@ public sealed class ScimTokenInfo
     [JsonPropertyName("createdAt")] public DateTimeOffset CreatedAt { get; set; }
     [JsonPropertyName("expiresAt")] public DateTimeOffset ExpiresAt { get; set; }
     [JsonPropertyName("isRevoked")] public bool IsRevoked { get; set; }
+    [JsonPropertyName("organizationScoped")] public bool OrganizationScoped { get; set; }
 }
 
 public sealed class ScimTokenListResponse

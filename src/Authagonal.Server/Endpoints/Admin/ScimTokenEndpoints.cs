@@ -1,8 +1,7 @@
-using System.Security.Cryptography;
-using System.Text;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services;
 
 namespace Authagonal.Server.Endpoints.Admin;
 
@@ -80,6 +79,14 @@ public static class ScimTokenEndpoints
                 ErrorDescription = $"organizationId must be {MaxOrganizationIdLength} characters or fewer.",
             }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
+        var organizationScoped = request.OrganizationScoped == true;
+        if (organizationScoped && organizationId is null)
+            return TypedResults.Json(new ErrorInfoResponse
+            {
+                Error = "invalid_request",
+                ErrorDescription = "organizationScoped needs an organizationId to confine the token to.",
+            }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
+
         // Must name a real organisation: the library turns a resolvable binding into an Active membership for
         // every user this credential provisions, and an unresolvable one into a bare org_id tag that no
         // organisation lists, so a typo here silently produced members of nothing. The same refusal, in the
@@ -88,11 +95,10 @@ public static class ScimTokenEndpoints
             return organizationError;
 
         // Generate a cryptographically secure token
-        var rawTokenBytes = RandomNumberGenerator.GetBytes(32);
-        var rawToken = Convert.ToBase64String(rawTokenBytes);
+        var rawToken = ScimTokenValue.Create(organizationScoped);
 
         // Hash for storage
-        var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant();
+        var tokenHash = ScimTokenValue.Hash(rawToken);
 
         var token = new ScimToken
         {
@@ -106,6 +112,7 @@ public static class ScimTokenEndpoints
                 : null,
             AllowedEmailDomains = allowedDomains,
             OrganizationId = organizationId,
+            OrganizationScoped = organizationScoped,
         };
 
         await scimTokenStore.StoreAsync(token, ct);
@@ -114,7 +121,8 @@ public static class ScimTokenEndpoints
         // recorded only as an unstructured log line with no actor, so the audit trail — which faithfully
         // records who renamed a client — held nothing about who minted the credential that can rewrite
         // every user in the tenant.
-        await audit.LogAsync(AdminActor.Of(http), "scim_token.created", "scim_token", token.TokenId, token.ClientId, ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "scim_token.created", "scim_token", token.TokenId, token.ClientId,
+            OrganizationId: token.OrganizationId), ct);
 
         logger.LogInformation("SCIM token generated: {TokenId} for client {ClientId}", token.TokenId, token.ClientId);
 
@@ -162,6 +170,7 @@ public static class ScimTokenEndpoints
             CreatedAt = t.CreatedAt,
             ExpiresAt = t.ExpiresAt ?? default,
             IsRevoked = t.IsRevoked,
+            OrganizationScoped = t.OrganizationScoped,
         });
 
         return TypedResults.Json(new ScimTokenListResponse { Tokens = result }, AuthagonalJsonContext.Default.ScimTokenListResponse);
@@ -179,11 +188,15 @@ public static class ScimTokenEndpoints
         if (string.IsNullOrWhiteSpace(clientId))
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = "clientId query parameter is required" }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
+        // Read before revoking, so the audit row can carry the organisation the token is bound to.
+        var token = (await scimTokenStore.GetByClientAsync(clientId, ct)).FirstOrDefault(t => t.TokenId == tokenId);
+
         await scimTokenStore.RevokeAsync(tokenId, clientId, ct);
 
         // Revocation is the other half: cutting a connector's access is exactly the change an operator
         // later has to prove was deliberate rather than an attacker disabling provisioning.
-        await audit.LogAsync(AdminActor.Of(http), "scim_token.revoked", "scim_token", tokenId, clientId, ct);
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "scim_token.revoked", "scim_token", tokenId, clientId,
+            OrganizationId: token?.OrganizationId), ct);
 
         logger.LogInformation("SCIM token revoked: {TokenId} for client {ClientId}", tokenId, clientId);
 
@@ -202,6 +215,12 @@ public sealed class GenerateScimTokenRequest
     /// Surfaces on their tokens as the <c>org_id</c> claim.
     /// </summary>
     public string? OrganizationId { get; set; }
+
+    /// <summary>
+    /// Confines the token to <see cref="OrganizationId"/>, which it then requires: the token reads and writes
+    /// that organisation's users and groups only. Omit to keep the token owning by client.
+    /// </summary>
+    public bool? OrganizationScoped { get; set; }
 
     /// <summary>
     /// Email domains this credential may provision into. Omit or leave empty for unrestricted.

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Authagonal.Core.Models;
 
 namespace Authagonal.Server.Services;
@@ -42,6 +43,15 @@ public sealed class OrganizationDto
     /// through the domain operations, never through an organisation update.</summary>
     public List<OrganizationDomainDto> Domains { get; set; } = [];
 
+    /// <summary>See <see cref="Organization.SignInRules"/>. Read-only through this DTO: the rule changes only
+    /// through the sign-in-rules operations, never through an organisation update. Null when there is none.</summary>
+    public OrganizationSignInRules? SignInRules { get; set; }
+
+    /// <summary>See <see cref="Organization.Scim"/>. Read-only through this DTO: the settings change only through
+    /// the SCIM settings operations, never through an organisation update. Left out when there are none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OrganizationScimSettings? Scim { get; set; }
+
     /// <summary>The DTO for <paramref name="org"/>.</summary>
     public static OrganizationDto From(Organization org) => new()
     {
@@ -56,6 +66,8 @@ public sealed class OrganizationDto
         CreatedAt = org.CreatedAt,
         UpdatedAt = org.UpdatedAt,
         Domains = org.Domains.Select(OrganizationDomainDto.From).ToList(),
+        SignInRules = org.SignInRules,
+        Scim = org.Scim,
     };
 }
 
@@ -137,8 +149,17 @@ public sealed class MembershipDto
     /// <summary>See <see cref="OrganizationMembership.Status"/> and <see cref="MembershipStatus"/>.</summary>
     public string Status { get; set; } = "";
 
-    /// <summary>See <see cref="OrganizationMembership.Roles"/>.</summary>
+    /// <summary>See <see cref="OrganizationMembership.Roles"/>: the roles this API sets, and no group's.</summary>
     public List<string> Roles { get; set; } = [];
+
+    /// <summary>See <see cref="OrganizationMembership.GroupRoles"/>. Left out when there are none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? GroupRoles { get; set; }
+
+    /// <summary>See <see cref="OrganizationMembership.Scim"/>. Left out when SCIM has never linked the
+    /// membership.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OrganizationMembershipScim? Scim { get; set; }
 
     /// <summary>See <see cref="OrganizationMembership.CreatedAt"/>.</summary>
     public DateTimeOffset CreatedAt { get; set; }
@@ -156,6 +177,8 @@ public sealed class MembershipDto
         Name = user is null ? null : $"{user.FirstName} {user.LastName}".Trim(),
         Status = membership.Status,
         Roles = membership.Roles,
+        GroupRoles = membership.GroupRoles.Count > 0 ? membership.GroupRoles : null,
+        Scim = membership.Scim is { Unlinked: false } ? membership.Scim : null,
         CreatedAt = membership.CreatedAt,
         UpdatedAt = membership.UpdatedAt,
     };
@@ -178,6 +201,11 @@ public sealed class UserOrganizationDto
 
     /// <summary>See <see cref="OrganizationMembership.Roles"/>: this user's roles within this organisation.</summary>
     public List<string> Roles { get; set; } = [];
+
+    /// <summary>See <see cref="OrganizationMembership.GroupRoles"/>: the roles this user's groups in this
+    /// organisation give beside them. Left out when there are none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? GroupRoles { get; set; }
 }
 
 /// <summary>Result of <see cref="OrganizationOperations.BackfillAsync"/>.</summary>

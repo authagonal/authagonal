@@ -22,10 +22,6 @@ An `Organization` gives it a record: an immutable opaque id, an immutable tenant
 
 - **No organization picker.** A user who belongs to several organizations, on a request that names none, gets `account_selection_required`, an error the relying party can act on by retrying with a parameter. There is no hosted screen that asks them to choose.
 - **No delegated organization administration.** There is no permission that lets a customer's own administrator manage their members.
-- **No organization-scoped SCIM isolation.** A SCIM token bound to an organization (`ScimToken.OrganizationId`) tags the users it creates and, when the id names a real organization, makes them active members (see [Membership from a SCIM token](#membership-from-a-scim-token)). Ownership checks still key on the OAuth client, not the organization, so the binding decides tagging, not access.
-- **No organization-scoped groups.** The `groups` claim and SCIM group membership stay tenant-wide; only roles are organization-scoped.
-- **No organization webhook events, and no organization-scoped audit.** `IAuthHook` has no organization lifecycle events (created, membership granted or revoked), existing hook payloads carry no `organizationId`, and there is no organization column or index on the audit log.
-- **Role-gated scopes are filtered against tenant roles at authorize.** `Scope.AllowedRoles` is applied on `/connect/authorize` against the account's directly-assigned roles, before the organization is resolved, so a scope whose `AllowedRoles` is satisfied only by an organization-scoped role is dropped at authorize, or refused with `access_denied` if no requested scope survives. On refresh the same gate runs against the resolved subject's roles, which do include the organization's. Until the two agree, gate scopes on tenant roles.
 
 ## Creating an organization
 
@@ -78,7 +74,7 @@ A `suspended` row is never promoted by any of these routes and never modified by
 
 ### Verified domains and automatic membership
 
-`Organization.Domains` holds the email domains the organization has claimed, each an `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` is stored lowercase, trimmed, with no trailing dot. The admin API stores the claim, proves control with a DNS TXT record carrying `VerificationToken`, and stamps `VerifiedAt` ([Domain verification](#domain-verification)); a host with its own proof can stamp `VerifiedAt` itself.
+`Organization.Domains` holds the email domains the organization has claimed, each an `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` is stored lowercase, trimmed, with no trailing dot. The admin API stores the claim, proves control with a DNS TXT record carrying `VerificationToken`, and stamps `VerifiedAt` ([Domain verification](#domain-verification)); a host with its own proof can record the domain as verified with `"verified": true`, which stamps `VerifiedAt` with no DNS check.
 
 `Organization.AllowAutoMembership` (off by default) lets a user join without an invitation. When the organization is **explicitly** selected (a carried refresh grant, the `organization` parameter, an organization-scoped connection, or a client restricted to exactly that organization) and the user has no active membership, they are made a member if **all** of these hold:
 
@@ -92,11 +88,13 @@ A missing row is created `active` with no roles; an `invited` row is promoted; a
 
 A SCIM token minted with `organizationId` stamps that value as `org_id` on every user it creates. `POST /api/v1/scim/tokens` refuses an `organizationId` that names no organization with `400 unknown_organization` (a malformed one with `400 invalid_request`), the same refusal an SSO connection gets, so a token minted through the admin API never carries a tag no organization lists. When the id names an organization, the create also writes an `active` membership with no roles and audits `scim.organization_member_added`. A token that already carries an id naming nothing stays a bare tag. Creation only: a later sync does not re-tag or add members. See [SCIM](scim#tagging-a-connectors-users-with-an-organization).
 
+Such a token is not confined to the organization. An [organization-scoped](scim#organization-scoped-scim) credential is, and provisions its members and groups.
+
 ### Listing and deleting
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` and `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` return a page (`Items` and an opaque `NextCursor`, null on the last page). `limit` is clamped to 1..200 and a malformed cursor throws `ArgumentException`. The cursor is keyset-based, so a row added or removed between reads never shifts or repeats a page. Both have default implementations over the unpaged listings, so a custom store keeps compiling; the Azure Table stores override them with a server-side range query.
 
-Deleting a user through the admin `DELETE /api/v1/profile/{userId}`, SCIM `DELETE /scim/v2/Users/{id}` or the SCIM reclaim path also deletes every membership they hold (`AccountArtefactPurge.PurgeAsync` with an `IOrganizationMembershipStore`; the three-store overload purges none). A host with its own delete path must pass the membership store too, or organizations keep listing the deleted member.
+Deleting a user through the admin `DELETE /api/v1/profile/{userId}`, a client-scoped token's SCIM `DELETE /scim/v2/Users/{id}` or the SCIM reclaim path also deletes every membership they hold (`AccountArtefactPurge.PurgeAsync` with an `IOrganizationMembershipStore`; the three-store overload purges none). A host with its own delete path must pass the membership store too, or organizations keep listing the deleted member.
 
 ## Administering organizations over HTTP
 
@@ -105,9 +103,12 @@ The admin API (`AdminApi:Enabled`, the admin scope) manages organizations, membe
 | Routes | Purpose |
 |---|---|
 | `GET /api/v1/organizations`, `POST /api/v1/organizations` | List (paged) and create |
-| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Read, update, delete (the members go with it) |
+| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Read, update, delete (the members, the organization's SCIM groups and its organization-scoped SCIM tokens go with it) |
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | List, add, change status and roles, remove |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Claim, prove and release an email domain |
+| `GET /api/v1/organizations/{id}/events` | The organization's recorded [events](#organization-events), newest first (404 unless events are on) |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Read, set and clear the organization's sign-in rules |
+| `GET /api/v1/organizations/{id}/scim`, `PUT /api/v1/organizations/{id}/scim`, `DELETE /api/v1/organizations/{id}/scim` | Read, set and clear the organization's [SCIM settings](admin-api#scim-settings) |
 | `POST /api/v1/organizations/backfill` | Turn legacy `OrganizationId` values into organizations |
 | `GET /api/v1/profile/{userId}/organizations` | The organizations one user belongs to |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Invite someone by email, send the invitation again |
@@ -121,6 +122,8 @@ A failure answers `{ "error": "<code>", "error_description": "..." }` with `400`
 A match stamps `VerifiedAt` and writes `organization.domain_verified`. A miss is `409 verification_failed`, never a `200` with `verified: false`, and its description spells out the record name and value to publish and what was found there. Verifying a verified domain returns it unchanged. One domain belongs to at most one organization, verified or not (`domain_taken`). Removing a domain stops future auto-joins and evicts nobody.
 
 The DNS read goes through `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` returns the TXT values published at a name, an empty list when there are none, and throws when the lookup fails (reported as `verification_failed`; the exception's own text is never returned). The default reads real DNS through DnsClient and joins the character-strings of a record into one value. It is registered with `TryAdd`, so a resolver you register before `AddAuthagonal()` (an internal one, DNS-over-HTTPS) wins.
+
+**Verified without a DNS proof.** A host that already holds its own proof of a domain, or is carrying verified domains in from another system, skips the TXT record: `POST /api/v1/organizations/{id}/domains` with `{ "domain": "acme.com", "verified": true }` records the claim as verified at once, on a new claim and on an existing unverified one, and stamps `VerifiedAt`. Another organization's domain is still `409 domain_taken`, and without the flag a claim stays unverified. The audit row is `organization.domain_added` (a new claim) or `organization.domain_verified` (an existing one), its detail ending `proof=none`.
 
 ## Backfill
 
@@ -146,9 +149,71 @@ The login app serves `/accept-invite` at the host root, outside the `/login` bas
 
 ## Calling the services from code
 
-The endpoints are thin: `OrganizationOperations` and `UserInviteOperations` (`Authagonal.Server.Services`, registered scoped with `TryAdd`) own every rule, error code and audit row, so a host surface of its own (a portal route, a tool) can call them and write the same rows. `OrganizationOperations` has `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` and `BackfillAsync`; `UserInviteOperations` has `InviteAsync` and `ResendInviteAsync`. They take the audit actor as a string and no HTTP type, and who may call them (who may invite into an organization, how often an invite may be resent) is the host's policy.
+The endpoints are thin: `OrganizationOperations` and `UserInviteOperations` (`Authagonal.Server.Services`, registered scoped with `TryAdd`) own every rule, error code and audit row, so a host surface of its own (a portal route, a tool) can call them and write the same rows. `OrganizationOperations` has `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` and `BackfillAsync`; `UserInviteOperations` has `InviteAsync` and `ResendInviteAsync`. `OrganizationScimOperations` has `GetSettingsAsync`, `SetSettingsAsync` and `ClearSettingsAsync`. They take the audit actor as a string and no HTTP type, and who may call them (who may invite into an organization, how often an invite may be resent) is the host's policy.
 
 Each returns `OperationResult<T>`: `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` or `Failed`), `Value`, `Error` (the code), `Message`, `Fields` and `Succeeded`. The admin API maps the outcomes to `400`, `404`, `409` and `502`. A list returns `ResultPage<T>` (`Items` and `NextCursor`). `ListUserOrganizationsAsync` and `BackfillAsync` return their value directly.
+
+## Sign-in rules
+
+An organization can say which sign-in methods its people may use. The rule is `Organization.SignInRules`, set over HTTP ([Admin API](admin-api#sign-in-rules)) and stored with the organization on every store. Null is no rule: every method the host offers is allowed, exactly as before the property existed, and a row written before it reads back as null. A host that sets no rule and lists no `registrationDomains` sees no answer change anywhere.
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` lists what is allowed: `password`, `passkey`, or the id of an OIDC or SAML connection, a tenant-level one or one of the organization's own. The host's Microsoft, Google and Apple sign-ins are OIDC connections, so they are named by whatever ids the host gave them (`entra` and `google` above are only illustrations). At least one is required.
+- `tenantPins` maps an OIDC connection in `methods` to the Entra tenant ids it admits: a sign-in through that connection passes only when the id_token's `tid` is one of them, compared ignoring case. Tenants are given in the rule and never looked up.
+- `hostedDomainPins` lists OIDC connections in `methods` that admit only an id_token whose `hd` is one of the organization's verified domains. A consumer Google account carries no `hd` and is refused.
+
+A pin reads a claim of an id_token, so only an OIDC connection can carry one: a pin on a SAML connection is `400 invalid_pin`. Moving a connection to another organization takes it out of the first one's rule in effect, and sign-ins through it for that organization's addresses are refused, so put a new rule in place first.
+
+### Which rule holds an address
+
+An address is held by the rule of the organization whose **verified** domain is the longest match for the address's domain, walking up its labels: `p@eng.acme.com` is held by a verified `eng.acme.com` before a verified `acme.com`. Only an organization that has a rule takes part, an unverified domain holds nobody, and a rule holds whether or not the organization is enabled. An address under no rule is unrestricted.
+
+Each process keeps a snapshot of the organizations' rules and verified domains and rebuilds it once it is older than `Cache:SignInRulesCacheSeconds` (default `30`, see [Configuration](configuration)), so a sign-in reads no organization store between rebuilds. A write this process makes to an organization drops the snapshot at once; a change another instance makes shows within that time. A rebuild that fails fails the sign-in that needed it, rather than judging it against no rule.
+
+### What a refusal says
+
+A method the rule does not allow is refused with the code `sign_in_method_not_allowed` and an `error_description` that names the allowed methods by display name: "Your organization requires you to sign in with Acme Entra, a passkey or your email and password." Connections come first, then the passkey, then password. A connection the rule allows, whose token is not from the pinned tenant or hosted domain (or carries no `tid` or `hd` at all), is refused with `sign_in_account_not_managed` and "Your organization requires you to sign in with your organization's Acme Entra account." The answers carry `allowedMethods`, and the login app shows its own translation of the code. See [Auth API](auth-api#sign-in-rule-refusals).
+
+### Where a rule is enforced
+
+| Way in | Counts as | A refusal is |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`, after the `sso_required` check and before the password is checked, so a wrong password gets the same answer as a right one |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`, after the `sso_required` check |
+| The OIDC callback | the connection, with its `tid` and `hd` pins | a redirect carrying the error, which reaches the login app as `?error=<code>` (the application itself after `idp_hint`, or when the sign-in was routed to an organization's connection), before any just-in-time user is created |
+| The SAML ACS | the connection | the same redirect, before any user is created |
+| `POST /api/auth/register` | `password` | `409 sso_required` toward the connection when exactly one external method is allowed, otherwise `403` |
+| `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | `password` | `403`, and no mail is sent |
+
+The rule is found by the stored user's address when there is one, otherwise by the address the sign-in carries, and a refusal leaves nothing behind: no user, no session. Reset password is held when the token is redeemed, so a reset link or an invitation sent before the rule existed is refused after it, with the password unchanged and the token not spent. Accepting an invitation goes through reset password, so an invitee is held there too.
+
+### A session is checked again
+
+A session remembers how it signed in: its cookie carries a `sign_in_method` claim (`password`, `passkey`, a connection id, or `urn:authagonal:admin-token` on a token an administrator minted; a connection whose id is `password` or `passkey` carries `urn:authagonal:connection:password` or `...:passkey` instead, which no rule's list names, so a rule refuses it and it is never counted as the built-in method), which is never put on any token. The MFA step that finishes a sign-in keeps the method it finishes, so a password sign-in completed by TOTP stays `password`. A cookie from before the claim counts as the connection of its `upstream_connection_id` when it has one, and as `password` otherwise.
+
+- **At `/connect/authorize`**, a cookie session whose method the rule no longer allows, or whose federated `tid` or `hd` no longer passes a pin, is signed out and treated as not signed in: `login_required` under `prompt=none`, otherwise the login app, with the user's address as `login_hint` when the request gave none. A session whose method still passes is untouched. A host that serves authorize from `Authagonal.Protocol` gets the same answer from `UserStoreOidcSubjectResolver.ResolveAsync`, which rejects with `OidcRejection.LoginRequired`.
+- **On refresh**, `ResolveRefreshAsync` rejects with `OidcRejection.AccessDenied`, which refuses that refresh (`400 invalid_grant`) without revoking the grant, so the session returns when the rule allows the session's method again. The method rides on the grant as `OidcSubject.SignInMethod`, and the federated `tid` and `hd` the pins read ride beside it as `OidcSubject.SignInTenantId` and `OidcSubject.SignInHostedDomain`, none of them ever put on a token. A device grant carries the approving session's.
+- **At device approval** (`POST /api/auth/device/approve`), the approving cookie session is checked as at `/connect/authorize`: one whose method or pins no longer pass is signed out and answered `401 not_authenticated`, as a caller with no session is, and the device code stays unapproved.
+- **A token an administrator minted** (`POST /api/v1/token`) is marked `urn:authagonal:admin-token` and exempt: no one signed in to be checked.
+
+A code exchange is not checked again, because a code is minted by an authorize that has just checked.
+
+### Registration domains
+
+A tenant-level OIDC or SAML connection can list `registrationDomains`, the email domains whose owners are sent to it when they register, so a default such as "everyone at this company registers through its Microsoft connection" is configuration (`["acme.com", "acme.co.uk"]`). It applies at registration only, after the organization rules: an organization's rule decides first, and a rule that allows password lets the address register whatever a connection lists. A listed domain matches its subdomains, the longest match wins, and it never refuses a password sign-in, unlike `allowedDomains`. The answer is the login's own `409 sso_required` with a `redirectUrl` that carries the address as `loginHint`. An organization's own connection cannot carry any (`400 invalid_request`).
+
+### The sign-in-methods lookup
+
+`GET /api/auth/sign-in-methods?email=` is anonymous and answers which methods an address may use, so the login app can show only those, with a notice that the organization limits how its people sign in. It reads the address's domain alone and never says whether an account exists. See [Auth API](auth-api#sign-in-methods).
+
+The endpoints are thin here too: `OrganizationSignInRulesOperations` has `GetSignInRulesAsync`, `SetSignInRulesAsync` and `ClearSignInRulesAsync`, and `AddDomainAsync` takes an optional `verified`. `SignInRuleService` is the one place every way in asks: `FindAsync`, `EvaluateAsync` and `EvaluateRegistrationAsync` judge, and `GetSignInMethodsAsync` answers the lookup. A host that writes organizations by another route calls `Invalidate()` or waits out the snapshot.
 
 ## Audit actions
 
@@ -167,9 +232,142 @@ Every write goes through `IAuditLogger`, with entity type `organization` (`user`
 | `organization.domain_added` | a domain is claimed | `domain=<domain>` |
 | `organization.domain_verified` | a domain is proved | `domain=<domain>` |
 | `organization.domain_removed` | a domain is released | `domain=<domain>` |
+| `organization.sign_in_rules_set` | a sign-in rule is set | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | a sign-in rule is cleared | the slug |
 | `organization.backfill` | a backfill that is not a dry run | `organizationsCreated=<n> membershipsCreated=<n>` |
+| `organization.scim_settings_set` | SCIM settings are set | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | SCIM settings are cleared | the slug |
+| `scim.organization_member_added` | a SCIM directory adds a member | `<userId>` |
+| `scim.organization_member_linked` | a SCIM directory links a member | `<userId>` |
 | `user.invited` | someone is invited | the address with its local part masked (`***@acme.com`) |
 | `user.invite_resent` | an invitation is sent again | the same |
+
+The rows above go through `AuditEntry` (`Authagonal.Core.Services`), which carries the organization a row is about as a field of its own: `OrganizationId`. See [Audit rows by organization](#audit-rows-by-organization). The `scim.` rows have the SCIM credential as the actor, and [organization-scoped SCIM](scim#audit-and-events) writes more of them.
+
+### Audit rows by organization
+
+`IAuditLogger` has a default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, that forwards to the six-parameter `LogAsync(actor, action, entityType, entityId, detail, ct)` unchanged. `AuditEntry` is `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Every row the library writes about one organization goes through the new member with `OrganizationId` set: the `organization.*` actions above (the invitation's `organization.member.invited` and the activation's `organization.member.joined` included), the `scim.organization_member_added` row and the other rows of [organization-scoped SCIM](scim#audit-and-events), and the SSO connection and SCIM token rows (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` and `scim_token.revoked`) of a connection or token bound to an organization, whose `OrganizationId` is null when it is not. Two rows carry none: `organization.backfill`, which spans many organizations, and `user.invited`, which is about the user (the organization's own row is written in the same call). `user.invite_resent` carries the id of the organization the pending invitation is for, and none when no single organization is pending.
+
+A logger that overrides the member can store and read rows by organization; one that implements only the six-parameter method gets every row exactly as before, so a host that changes nothing sees nothing change. The library keeps no audit rows of its own, so reading them by organization is the host's logger's job. For what the library itself stores, see [Reading an organization's events](#reading-an-organizations-events).
+
+## Organization events
+
+A host that keeps something of its own in step with organizations (seats, billing, a cache of who may do what) can have the library tell it about every change. Each change to an organization, to one of its memberships or to one of its domains is recorded in the host's own store and then handed to a sink the host registers, whatever made the change: the admin API, an invitation and its activation, automatic membership, an organization-scoped sign-in, SCIM, the purge of a deleted account, or a call a host makes to `OrganizationOperations` or to the stores.
+
+**Events are off until a host turns them on.** Without the call below nothing is recorded, decorated or dispatched, no table is created, and organizations behave as they always did.
+
+### Turning events on
+
+Implement `IOrganizationEventSink` (`Authagonal.Core.Services`) and register it with `AddAuthagonalOrganizationEvents<TSink>`:
+
+```csharp
+public sealed class SeatSink(ISeatLedger seats) : IOrganizationEventSink
+{
+    public Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+        => seats.ApplyAsync(evt, ct);   // throw to have the event offered again
+}
+
+builder.Services.AddAuthagonal(builder.Configuration);
+builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
+{
+    o.RetryMaxDelay = TimeSpan.FromMinutes(1);
+});
+```
+
+**Call order matters.** Call it after `AddAuthagonal` (or `AddAuthagonalCore`) and after the storage provider's registration. It decorates the `IOrganizationStore` and `IOrganizationMembershipStore` registered at that moment (the last registration of each, whatever its lifetime), so a store registered after the call is not captured. With either store unregistered it throws `InvalidOperationException` naming this order, and it throws if it is called twice. It registers the sink scoped (a new scope per dispatch pass), the configured `OrganizationEventOptions` as a singleton (its presence is how the events route and the other components tell events are on), the dispatcher as a hosted service, and an in-memory `IOrganizationEventStore` only when the storage provider registered none; the in-memory store loses its events with the process, so use a provider that keeps them (see [Where events are stored](#where-events-are-stored)).
+
+**Your organization stores must work outside a request.** Events are for a host whose organization stores resolve the same data outside a request. The dispatcher resolves them in a background scope with no request, so stores that pick their tenant from the current request would have entries resolved against the wrong tenant, or none.
+
+`OrganizationEventOptions` has five settings, all `TimeSpan`, all of which must be positive, with `RetryMaxDelay` no shorter than `RetryInitialDelay`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `PendingTimeout` | 30 seconds | How old a write announced but never committed must be before the dispatcher resolves it from the store's current state |
+| `PollInterval` | 2 seconds | How often the dispatcher looks for work |
+| `RetryInitialDelay` | 1 second | The wait before an event the sink threw on is offered again; each further failure of the same event doubles it |
+| `RetryMaxDelay` | 5 minutes | The longest wait between attempts at one event |
+| `Retention` | 30 days | How long a delivered event is kept, counted from its `OccurredAt`, before it is purged; at least 1 hour |
+
+`PollInterval` can be at most 1 day and the other four at most 36500 days; registration refuses a longer one, and a `Retention` under 1 hour.
+
+### The event
+
+`OrganizationEvent` (`Authagonal.Core.Models`) carries:
+
+| Property | Meaning |
+|---|---|
+| `Id` | Unique, and the same on every redelivery of the event |
+| `Type` | One of the ten types below (the constants of `OrganizationEventTypes`) |
+| `OrganizationId` | The organization the change belongs to. Always set |
+| `Version` | The subject's version after the change: strictly increasing per subject, with gaps allowed. A [restore](backup-restore) takes it back |
+| `OccurredAt` | When the state the event carries was read back from the store after the write |
+| `Organization` | The organization's fields, on `organization.*` and `organization.domain.*` events |
+| `Membership` | `UserId`, `Status`, `Roles` and `GroupRoles`, on `organization.member.*` events. `EffectiveRoles()` gives the roles that count |
+| `Domain` | `Domain` and `VerifiedAt`, on `organization.domain.*` events |
+
+A **subject** is an organization (by its id) or a membership (by organization id and user id). Versions count per subject: the organization's events share one counter, and each member's events another.
+
+| `Type` | Fired when | Carries |
+|---|---|---|
+| `organization.created` | an organization is created | `Organization` after the change |
+| `organization.updated` | a field of the organization changes, a domain is added, or a domain's fields change (an un-verified or re-stamped `VerifiedAt` included) | `Organization` after the change |
+| `organization.deleted` | an organization is deleted | `Organization` as it was |
+| `organization.member.invited` | a membership becomes `invited` (from none, `active` or `suspended`) | `Membership` after the change |
+| `organization.member.joined` | a membership becomes `active` (from none, `invited` or `suspended`) | `Membership` after the change |
+| `organization.member.suspended` | a membership becomes `suspended` | `Membership` after the change |
+| `organization.member.removed` | a membership is deleted | `Membership` as it was before the removal |
+| `organization.member.roles_changed` | the set of roles that count (`EffectiveRoles()`) changes and the status does not | `Membership` after the change |
+| `organization.domain.verified` | a domain's `VerifiedAt` goes from null to set, or a domain is added already verified (`organization.updated` fires too) | `Organization` after the change, and `Domain` as verified |
+| `organization.domain.removed` | a domain is removed from the organization | `Organization` after the change, and `Domain` as it was (there is no state after) |
+
+These are the event types. They are not the audit actions: `organization.domain_verified` is the audit row a domain verification writes, `organization.domain.verified` is the event.
+
+Which type a change fires is decided from the state before and after one store write. A status change that also changes roles fires the status event alone, which carries the new roles. A write that changes nothing fires nothing. The exception: when another instance writes the same organization or membership while a write is under way, that write fires an event carrying the stored state even if it changed nothing itself, so the other instance's event is not left as the last word. One write to an organization can fire `organization.updated` together with domain events; a write whose only changes are domain verifications or removals (and `UpdatedAt`) fires those domain events alone; a write that changes nothing but `UpdatedAt` fires nothing. Domains are matched by name, and `CreatedAt` and `UpdatedAt` are bookkeeping the comparison ignores.
+
+### Delivery guarantees
+
+- **Recorded before delivery.** The event is written to the event store before the sink hears of it, and it is handed on only once the change itself is stored. A write that fails, or whose process dies halfway, produces no event unless the stored state did change: after `PendingTimeout` the dispatcher compares the organization's or membership's current state with its state before the write, and records an event if they differ.
+- **At least once.** An event is marked delivered only after `DeliverAsync` returns. A sink that throws gets the same event again after a backoff (`RetryInitialDelay`, doubling to `RetryMaxDelay`), and later events wait behind it. None is skipped, so none is lost; the store keeps a delivered event for `Retention`.
+- **Ordered per commit.** Events are delivered one at a time in the order they were committed to the store, by a single dispatcher. With clustering configured only the leader dispatches. Without it every instance dispatches, which can deliver an event twice and never loses one.
+- **Possibly delivered twice.** A crash after the sink took an event and before it was marked delivered, a failover, or a second instance delivers it again, with the same `Id`.
+
+Writes to one subject by concurrent writers get increasing versions, and the highest version carries the latest stored state, whichever event reaches a consumer first.
+
+### Applying events in a consumer
+
+Treat `DeliverAsync` as idempotent. Skip an event whose `Id` you have already applied, and keep for each subject the state from the highest `Version` applied; an event with a lower or equal version for the same subject is older state and changes nothing. That leaves the consumer at the latest state whether an event arrives twice or out of order. Versions may skip numbers and only go up until a backup is restored, so never wait for a missing one.
+
+**A restore takes versions back.** Restoring a backup returns the versions to what they were when it was taken, along with the rest of the data, so later changes are numbered from there and can be at or below the highest version you hold. After a restore, discard your applied-version marks and read the organizations' and members' current state again before applying any more events.
+
+```csharp
+public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+{
+    var subject = evt.Membership is { } m ? $"{evt.OrganizationId}/{m.UserId}" : evt.OrganizationId;
+    if (!await ledger.TryAdvanceAsync(subject, evt.Version, ct)) return;   // already applied, or older
+
+    switch (evt.Type)
+    {
+        case OrganizationEventTypes.MemberRemoved:
+            await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
+        case OrganizationEventTypes.MemberJoined:
+        case OrganizationEventTypes.MemberRolesChanged:
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
+        // ...
+    }
+}
+```
+
+`TryAdvanceAsync` here is the host's own: one atomic compare-and-set of the subject's highest applied version. A removal or deletion carries the state as it was, so apply it as a delete and remember its version, so that an older event for the subject arriving later does not bring it back.
+
+### Where events are stored
+
+Each provider keeps events in its own store, implementing `IOrganizationEventStore` (`Authagonal.Core.Stores`): Azure Table Storage in `Authagonal.AzureProvider`, DynamoDB in `Authagonal.AwsProvider`, and Postgres and SQLite in `Authagonal.SqlProvider`. The store keeps the pending entries, a version counter per subject, the committed events with their delivery marks and a store-wide commit sequence. The version counter is incremented by one atomic write (an ETag-checked update on Azure, an `UpdateItem` with `ADD` on DynamoDB, a single `UPDATE` statement on SQL), and committing an event is idempotent by its `Id`.
+
+**Its tables are created only when events are turned on.** Each provider registers its event store beside its organization stores, but creates the store's tables on its first use, which only the decorators and the dispatcher make. A host that never calls `AddAuthagonalOrganizationEvents` gets no new table, no decorator and no hosted service. A host with a store of its own implements the interface and registers it as a singleton before the call.
+
+### Reading an organization's events
+
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` answers an organization's recorded events, newest first (the reverse of the order they were committed in, never ordered by `OccurredAt` or `Version`), as `{ "items": [...], "nextCursor": "..." }`, paged as [List Members](admin-api#list-members) is and behind the same admin authorization. It answers `404` when events are not turned on. See [Admin API](admin-api#list-organization-events). The `404` for events that are not turned on carries the error `organization_events_not_enabled`. A deleted organization's events stay readable, newest first, until they are purged; `organization_not_found` is answered only for an id with no organization, no cursor and no events.
 
 ## Organization-scoped roles
 
@@ -179,6 +377,8 @@ Every write goes through `IAuditLogger`, with entity type `organization` (`user`
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` holds those that the organization's [SCIM groups](scim#groups) give. It is kept apart, so that saving `Roles` never makes a group's role permanent. `EffectiveRoles()` is the two together, and is what counts wherever this section says roles.
+
 They are unioned into the `roles` claim alongside the user's directly-assigned roles and any granted by SCIM group membership, under the same `roles` scope gate. A resource server does not have to know whether a role was granted tenant-wide or per organization, but it **does** have to read `org_id` alongside `roles`, because the same role name now means "in this organization".
 
 Four rules bound it:
@@ -186,11 +386,27 @@ Four rules bound it:
 - **Only an explicitly selected organization contributes roles**: one named by the `organization` parameter or by a single-entry client restriction. An organization inherited from `AuthUser.OrganizationId` contributes none, the same asymmetry the membership gate has.
 - **Only an `active` membership contributes.** An invited-but-unaccepted or suspended member grants nothing, exactly as they authorize nothing.
 - **Roles never cross organizations.** They are read from the membership row keyed by the selected organization, so a role held in one cannot reach a token issued for another.
-- **Reserved prefixes are stripped.** A role beginning `tenant:` or `platform:` is dropped at the union and logged at Warning. A membership row is customer-scoped data, so a membership able to grant `tenant:admin` would turn "may manage my own organization" into "may administer the tenant". Directly-assigned roles and SCIM group→role mappings are unaffected: those are written by an operator through an authenticated admin surface, which is the authority a membership row does not have.
+- **Reserved prefixes are stripped.** A role beginning `tenant:` or `platform:` is dropped at the union and logged at Warning. A membership row is customer-scoped data, so a membership able to grant `tenant:admin` would turn "may manage my own organization" into "may administer the tenant". Directly-assigned roles and the tenant-wide SCIM group→role mappings, which never read an organization's groups, are unaffected: those are written by an operator through an authenticated admin surface, which is the authority a membership row does not have.
 
 Roles are re-read from the membership row on every refresh rotation, so changing them reaches a live session at its next refresh.
 
 Tenant-wide roles are **unioned with**, not replaced by, the organization's: `tenant:admin` is portal authority and survives selecting an organization.
+
+### Member, Administrator and AccountOwner
+
+An application whose organizations have ordinary members, administrators and an owner holds those roles here, with no role model of their own: the role names `Member`, `Administrator` and `AccountOwner` are written to `OrganizationMembership.Roles` like any other organization-scoped role, and reach the `roles` claim of a member signing in for that organization under the four rules above.
+
+```csharp
+membership.Roles = ["AccountOwner"];
+```
+
+The library gives the three names no meaning of its own: it does not check them, rank them, or let one imply another, so a member who is to hold both `Administrator` and `AccountOwner` has both in the list. What each allows is the resource server's decision. A change to a member's roles through the [admin API](admin-api#update-member) (or any other writer) fires `organization.member.roles_changed` when [events](#organization-events) are on.
+
+### Role-gated scopes at authorize
+
+A scope with `Scope.AllowedRoles` is granted only to a user who holds one of them. At `/connect/authorize` the gate is applied to the roles the code's token will carry in `roles`: the account's own roles and, only where an organization is **explicitly selected** (the `organization` parameter, an organization-scoped SSO connection, or a client restricted to exactly one organization; see [Precedence](#precedence)), the roles a SCIM group mapping grants plus the roles of the `active` membership of it. With no organization selected the gate sees the account's own roles alone. A scope gated to `Administrator` or `AccountOwner` is therefore granted at authorize to a member holding it in the selected organization, as it already is at refresh. The same four rules apply: an organization inherited from `AuthUser.OrganizationId` contributes none, an invited or suspended member contributes none, a disabled organization or one the client may not use contributes none, and a reserved-prefix role is stripped. The second rule has one exception: a missing or `invited` membership of a user whom [automatic membership](#verified-domains-and-automatic-membership) will join at subject resolution counts the roles the joined row will carry (none for a missing row, the offered roles of an invited one), worked out in memory and never written, so the gate and the token cannot disagree.
+
+The lookup only reads. It runs only when the account's own roles already cost a requested scope, so a host whose scopes name no organization role reads nothing more and sees no difference. It never writes, refuses or throws: automatic membership and every refusal stay where they were, at subject resolution. A scope the user is still not entitled to is dropped, or the request is refused with `access_denied` if no requested scope survives. The [device flow](#device-flow) has no `organization` parameter and no SSO connection, but a device client restricted to exactly one organization selects it (see [Precedence](#precedence)), so at both device gates (the approval screen and the approval itself) the approver's roles are joined by the roles of their `active` membership of that organization, found by the same lookup. A device client with no restriction, or one naming several organizations, selects none and its gates see the account's roles only.
 
 ## Selecting an organization on an authorization request
 
@@ -300,20 +516,20 @@ Refusals the endpoints already made once the organization is chosen (no membersh
 
 ### Organization branding
 
-`Organization.BrandingJson` is merged field by field over the tenant's branding by `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)`. It returns a new `JsonObject` and does not change its input. The rules:
+`Organization.BrandingJson` is merged field by field over the branding beneath it by `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)`. On a login page that is the tenant's branding, with the client's [branding set](branding#branding-sets) over it when the page has one. It returns a new `JsonObject` and does not change its input. The rules:
 
-- A key that is null or absent inherits the tenant's value.
+- A key that is null or absent inherits the value beneath.
 - Unknown keys are ignored. Keys match case-insensitively.
-- A value of the wrong JSON kind for its key keeps the tenant's value for that key only.
-- `languages` replaces the tenant's list; it is not merged.
-- A `BrandingJson` that is malformed, or is not a JSON object, gives the tenant's branding.
-- `showRegistration` cannot be set by an organization; it always keeps the tenant's value.
+- A value of the wrong JSON kind for its key keeps the value beneath for that key only.
+- `languages` replaces the list beneath; it is not merged.
+- A `BrandingJson` that is malformed, or is not a JSON object, changes nothing.
+- `showRegistration` cannot be set by an organization; it always keeps the value beneath.
 
 The keys an organization may set are the login app's branding options (see [Branding](branding)) and the five email colours (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### The login boot payload
 
-`LoginBootPayloadBuilder` makes one login-page resolution and returns `{ branding, providers, organization }`: the merged branding (the tenant's when no organization resolved), the provider list for that organization, and `organization` as `{ id, slug, name }` or `null`. `MapAuthagonalLoginFallback()` serves the login app's `index.html` with that payload inlined as `<script type="application/json" id="authagonal-boot">` just before `</head>`; the standalone server calls it. See [Branding](branding#organisation-name).
+`LoginBootPayloadBuilder` makes one login-page resolution and returns `{ branding, providers, organization }`: the merged branding (the tenant's, then the client's [branding set](branding#branding-sets), then the organization's), the provider list for that organization, and `organization` as `{ id, slug, name }` or `null`. `MapAuthagonalLoginFallback()` serves the login app's `index.html` with that payload inlined as `<script type="application/json" id="authagonal-boot">` just before `</head>`; the standalone server calls it. See [Branding](branding#organisation-name).
 
 ## The claims
 
@@ -417,6 +633,10 @@ Nothing changes until an organization exists. With no records:
 - no request can select an organization,
 - no membership gate engages,
 - an account carrying a legacy `OrganizationId` keeps emitting `org_id` from the user record, exactly as before,
-- a token for a user with no organization carries none of the three claims.
+- a token for a user with no organization carries none of the three claims,
+- role-gated scopes are filtered at authorize against the account's own roles alone, as before,
+- no organization event is recorded or delivered, and no table for events exists, until a host calls `AddAuthagonalOrganizationEvents`.
 
 Once you create organizations, grant memberships **before** pointing a client or a relying party at one: an explicit selection demands an active membership, and a customer whose users have records but no memberships will be refused.
+
+Sign-in rules and registration domains are off until configured. With none, every sign-in, registration and password reset answers as it did before, the session's `sign_in_method` claim changes no token, and an organization or connection stored before them reads back with no rule and no registration domains.

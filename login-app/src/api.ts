@@ -1,4 +1,4 @@
-import type { ApiError, SessionResponse, AppLinkResponse, SsoCheckResponse, ProvidersResponse, PasswordPolicyResponse, MfaLoginResponse, MfaVerifyResponse, MfaStatusResponse, MfaTotpSetupResponse, MfaRecoveryGenerateResponse, MfaWebAuthnSetupResponse, MfaWebAuthnConfirmResponse, RegisterResponse, ProfileResponse, ProfileUpdateRequest, ActiveSessionsResponse, RevokeSessionsResponse } from './types';
+import type { ApiError, SessionResponse, AppLinkResponse, SsoCheckResponse, SignInMethodsResponse, SignInMethodOption, ProvidersResponse, PasswordPolicyResponse, MfaLoginResponse, MfaVerifyResponse, MfaStatusResponse, MfaTotpSetupResponse, MfaRecoveryGenerateResponse, MfaWebAuthnSetupResponse, MfaWebAuthnConfirmResponse, RegisterResponse, ProfileResponse, ProfileUpdateRequest, ActiveSessionsResponse, RevokeSessionsResponse } from './types';
 
 import type { AssertionOptionsJson } from './webauthn';
 import { getBoot } from './branding';
@@ -9,6 +9,9 @@ class ApiRequestError extends Error {
   public error: string;
   public retryAfter?: number;
   public redirectUrl?: string;
+  public resetToken?: string;
+  /** Set on a sign-in rule's refusal: the methods the organization allows. */
+  public allowedMethods?: SignInMethodOption[];
 
   constructor(apiError: ApiError) {
     super(apiError.message || apiError.error);
@@ -16,6 +19,8 @@ class ApiRequestError extends Error {
     this.error = apiError.error;
     this.retryAfter = apiError.retryAfter;
     this.redirectUrl = apiError.redirectUrl;
+    this.resetToken = apiError.resetToken;
+    this.allowedMethods = apiError.allowedMethods;
   }
 }
 
@@ -181,6 +186,15 @@ export function getApps(): Promise<AppLinkResponse[]> {
 
 export function ssoCheck(email: string): Promise<SsoCheckResponse> {
   return api<SsoCheckResponse>(`/api/auth/sso-check?email=${encodeURIComponent(email)}`);
+}
+
+/**
+ * Which sign-in methods an email may use. Anonymous, answered from the address's domain alone (like
+ * sso-check). `restricted: false` means no organization's rule holds the address and the page shows what
+ * it always showed; the server enforces the rule at every way in whether or not this is asked.
+ */
+export function getSignInMethods(email: string): Promise<SignInMethodsResponse> {
+  return api<SignInMethodsResponse>(`/api/auth/sign-in-methods?email=${encodeURIComponent(email)}`);
 }
 
 export function getProviders(): Promise<ProvidersResponse> {

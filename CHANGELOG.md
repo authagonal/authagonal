@@ -2,7 +2,219 @@
 
 ## [Unreleased]
 
+### Upgrading
+- **Finish the upgrade before a directory sends a very large group to Azure Table Storage.** A SCIM group of more
+  members than one table property holds (about 900) is stored across several, and a node on v0.32.0 or earlier reads,
+  and writes back, only the first part of it.
+
+### Added
+- **`alreadyExists` in a provisioning app's `/try` answer.** An approved answer with `alreadyExists: true` says the app
+  held the user before this transaction (people brought over by the migration tool, for one). A transaction that then
+  fails sends that app `/cancel` and never `DELETE`. Absent means `false`. A host whose app already holds its migrated
+  people must answer it, and a successful `/confirm` means the app holds the account, whatever it answered to `/try`.
+  See [TCC Provisioning](docs/provisioning.md#apps-the-user-already-had).
+- **`IssuerAliases`: one instance answers at extra host names, each as its own issuer.** Apps built for an old sign-in
+  address keep signing in against the same instance: a request at an alias host gets that host as its discovery
+  `issuer`, endpoints, `jwks_uri` and token `iss` (and its own API bearer scheme), while the instance's own `Issuer`
+  host is unchanged. Off until `IssuerAliases` is configured; see the Configuration page for the startup checks, cookie
+  and `LoginAppUrl` rules, and the upstream `{alias}/oidc/callback` registration.
+- **Organization events.** A host turns them on with `services.AddAuthagonalOrganizationEvents<TSink>(configure)`, where
+  `TSink : IOrganizationEventSink` (`Authagonal.Core.Services`, `Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)`).
+  Every change to an organization, a membership or a domain, whatever made it (the admin API, invitations and their
+  activation, auto-membership, organization-scoped sign-in, SCIM, account purge and the operations a host calls), is
+  recorded in the host's own store and then handed to the sink, one event at a time in commit order. The ten types are
+  `organization.created`, `organization.updated`, `organization.deleted`, `organization.member.invited`,
+  `organization.member.joined`, `organization.member.suspended`, `organization.member.removed`,
+  `organization.member.roles_changed`, `organization.domain.verified` and `organization.domain.removed`
+  (`OrganizationEventTypes`). Each `OrganizationEvent` carries the `OrganizationId`, a unique `Id` that is stable across
+  redelivery, a per-subject `Version` and the subject's state after the change (before it, for the three removals).
+  An event is recorded before it is delivered, delivered only once the change is stored, retried with a backoff until the
+  sink returns, and may be delivered twice, so a consumer applies it by `Id` and keeps the state of the highest `Version`.
+  `OrganizationEventOptions` sets `PendingTimeout` (30 seconds), `PollInterval` (2 seconds), `RetryInitialDelay` (1 second),
+  `RetryMaxDelay` (5 minutes) and `Retention` (30 days). Call it after `AddAuthagonal` (or `AddAuthagonalCore`) and the
+  storage provider's registration: it decorates the organization stores registered at that moment and throws
+  `InvalidOperationException` naming the order when either is missing. Without the call nothing is recorded or
+  dispatched. See [Organizations](docs/organizations.md#organization-events).
+- **`IOrganizationEventStore` on every provider.** `Authagonal.AzureProvider` (tables), `Authagonal.AwsProvider`
+  (DynamoDB) and `Authagonal.SqlProvider` (Postgres and SQLite) each keep events in their own store, and
+  `Authagonal.Server` has an in-memory default. The tables are created when events are first used, never at
+  registration, so a host that does not turn events on gets no new table.
+- **`GET /api/v1/organizations/{id}/events?cursor=&limit=`.** The organization's recorded events, newest first, as a
+  page `{ items, nextCursor }` paged like the members listing, behind the admin policy; `404` with `organization_events_not_enabled`
+  when events are not turned on. A deleted organization's events stay readable until they are purged, and
+  `organization_not_found` answers only for an id with no organization, no cursor and no events.
+- **`AuditEntry` and `OrganizationId` on audit rows.** `IAuditLogger` gains a default member
+  `LogAsync(AuditEntry entry, CancellationToken ct = default)` that forwards to the six-parameter `LogAsync`
+  unchanged. `AuditEntry` carries `Actor`, `Action`, `EntityType`, `EntityId`, `Detail` and `OrganizationId`, and every
+  row the library writes about one organization (the `organization.*` actions, `scim.organization_member_added`, and the
+  SSO connection and SCIM token rows of a connection or token bound to an organization) goes through it with
+  `OrganizationId` set. A logger that does not override the member sees every row as before.
+- **Roles at authorize.** A scope gated by `Scope.AllowedRoles` is now checked at `/connect/authorize` against the roles
+  the token will carry wherever an organization is explicitly selected (the `organization` parameter, an
+  organization-scoped SSO connection, or a single-entry client restriction): the account's own roles, those a SCIM
+  group mapping grants and those of the `active` membership of that organization, as it already is at refresh. With
+  none selected the gate sees the account's own roles alone, as before; a missing or `invited` membership that automatic membership will join counts the
+  roles the joined row will carry, worked out in memory. The organization roles, `Member`, `Administrator` and `AccountOwner`,
+  are held as membership roles with no new role model. An organization inherited from `AuthUser.OrganizationId`
+  contributes none, a device client restricted to exactly one organization has that organization's membership roles counted at its approval gates, and a host that selects no organization sees no difference at authorize.
+
+- **A user the Duende source flags `ChangePassword` must change their password at their first password sign-in.** The
+  migrator reads the optional `ChangePassword` column of `AspNetUsers` (a `bit`, or an integer type where non-zero is
+  set; an absent column or a NULL is clear) onto the new `AuthUser.PasswordChangeRequired`, which all three stores keep.
+  A password sign-in by a flagged user issues no session: once the password, and any MFA step the user has or must
+  enrol, are right, the answer is `403` `password_change_required` with a single-use `resetToken`, minted as a
+  forgot-password email's token is, and a successful reset clears the flag. `POST /api/auth/mfa/verify` and the TOTP
+  and WebAuthn setup confirms give the same answer when they finish a password sign-in. SAML, OIDC and passkey sign-ins
+  are not gated, and a host with no flagged user sees no change.
+- **The login app takes a `password_change_required` answer to its reset page.** From the sign-in, MFA challenge and
+  MFA setup pages it goes to `/reset-password?p=<resetToken>&reason=password_change_required`, which says why the user
+  is there, in the new `passwordChangeRequired` string of all eleven locales. Any other failure stays on its own page.
+- **`PhoneNumberConfirmed` comes across in a Duende migration, and the admin API shows it.** The optional column is read
+  as `ChangePassword` is, and the new `AuthUser.PhoneNumberConfirmed` is kept by all three stores. `phoneNumberConfirmed`
+  is returned by the admin API's get, list, search, by-email and update answers, and list and search (and by-email) now
+  return `phone` too. Tokens and userinfo do not change: `phone_number_verified` is not emitted.
+- **The Duende migrator reads every claim type whatever its case.** Claim types compare ignoring case, so `Company`,
+  `company` and `COMPANY` all set the user's company name, and any other claim type, `Industry` for one, comes across
+  as one custom attribute however each row spells it. Claims are read in claim-`Id` order and the last row of a type
+  wins, spelling and value both.
+- **The suite migrates a Duende source whose `DateCreated` is `datetime`, one whose is `datetime2`, and a database
+  with a case-sensitive collation**, each with nothing lost.
+- **Deletes a failed provisioning transaction could not make are owed, and a retrier pays them.** A compensating
+  `DELETE {callback}/users/{id}` the app does not answer `2xx` or `404` is sent once more at once, and if that fails too
+  it is recorded as owed in the new `IOwedCompensationStore` (the `OwedCompensations` table of the Azure, AWS and SQL
+  providers, and one of the backup tool's default tables). `OwedCompensationRetrier`, registered by `AddAuthagonal`,
+  sends it again with a backoff from one minute up to an hour until the app answers, and never gives up. An owed delete
+  is never read as the user being provisioned into that app.
+  On DynamoDB the table is made when the first debt is recorded, not at startup. A host whose role may not create
+  tables makes `OwedCompensations` itself (partition key `pk`, sort key `sk`, both strings) before it configures a
+  provisioning app; without the table a debt cannot be recorded.
+  A host that composes with `AddAuthagonalCore` and registers no `IOwedCompensationStore` has no way to owe one: a
+  compensating DELETE that fails twice is only logged at Error and dropped, and the app account must be removed by
+  hand. Such a host should register an `IOwedCompensationStore`. A transaction clears the debt owed for a user and
+  app just before it confirms that app, and the retrier re-reads a debt before it sends, removes or reschedules it,
+  so a late retry cannot delete an account a newer transaction made.
+- **Per-organization sign-in rules.** An organization can say which sign-in methods its people may use: `password`,
+  `passkey`, or any tenant-level OIDC or SAML connection or its own (the host's Microsoft, Google and Apple sign-ins
+  are OIDC connections). Microsoft can be pinned to Entra tenant ids (`tenantPins`, against the id_token's `tid`) and
+  Google to the organization's verified domains (`hostedDomainPins`, against `hd`). The rule is `Organization.SignInRules`
+  and is set with `GET`, `PUT` and `DELETE /api/v1/organizations/{id}/sign-in-rules` (400 `methods_required`,
+  `unknown_method`, `invalid_pin` or `invalid_tenant_id` for a malformed one; 404 `sign_in_rules_not_found` when
+  there is none), shown as `signInRules` on the organization, and stored on the Azure, SQL and DynamoDB stores; a row
+  written before reads back with no rule. An address is held by the longest verified domain of an organization that
+  has a rule, whether or not the organization is enabled. A host that configures no sign-in rules behaves exactly as
+  before.
+  A seeded connection whose id is `password` or `passkey` is still seeded; its sessions are marked as that
+  connection's, never as the built-in method, so a rule refuses them.
+- **Sign-in rules are enforced at every way in, and say why.** Password login, passwordless passkey completion,
+  registration, forgot password and reset password (which invitation acceptance goes through) answer `403` with
+  `sign_in_method_not_allowed` or `sign_in_account_not_managed`, an English `error_description` naming the allowed
+  methods, and `allowedMethods`; the OIDC callback (with its `tid` and `hd` pins) and the SAML ACS refuse by
+  redirect, before any user is created, to the sign-in's own return address. In the ordinary flow that is
+  `/connect/authorize`, which sends the login app `?error=<code>` without the description; a sign-in started with
+  `idp_hint`, or routed to an organization's connection before anyone signed in, returns the error to the application
+  instead, on its `redirect_uri`. Registration under a rule that leaves out
+  `password` and allows exactly one external method answers `409 sso_required` toward it, with the address as `loginHint`.
+- **Sessions are checked against the rule again.** A session remembers how it signed in as a `sign_in_method` cookie
+  claim and `OidcSubject.SignInMethod`, neither ever put on a token. At `/connect/authorize` a session whose method is
+  no longer allowed is signed out and sent to sign in (`login_required` under `prompt=none`); a refresh is refused
+  (`OidcRejection.AccessDenied`, the grant kept, so the session returns when a rule allows its method again; the
+  rejection sets the new `OidcSubjectResult.Rejected.KeepsGrant`, off by default, so a retry inside the reuse grace
+  window keeps it too); approving a device code re-checks the approving session the same way; a token minted by
+  `POST /api/v1/token` is exempt.
+- **`GET /api/auth/sign-in-methods?email=`.** An anonymous lookup, read from the address's domain alone, of the methods
+  a sign-in rule lets an address use: `{ restricted, methods: [{ id, type, name }] }`. The login app uses it to show
+  only those methods, with a notice that the organization limits how its people sign in, and shows each refusal's
+  reason in all eleven locales. `Cache:SignInRulesCacheSeconds` (default `30`) is how long a process reuses its snapshot
+  of the organizations' rules and verified domains.
+- **`RegistrationDomains` on tenant-level connections.** A tenant-level OIDC or SAML connection can list
+  `registrationDomains` (set and read through the connection admin API; 400 on an organization's own connection):
+  an address in one of them, or a subdomain, is sent to that connection at registration with `409 sso_required`, so a
+  default connection by domain is configuration. An organization's rule holding the address decides first: one that
+  allows `password` registers it, and one that leaves it out answers by its own methods. It never refuses a password
+  sign-in.
+- **A domain can be recorded as verified without a DNS proof.** `POST /api/v1/organizations/{id}/domains` takes
+  `"verified": true`, which stamps `VerifiedAt` at once on a new claim or an existing unverified one, for a host that
+  holds its own proof or is carrying verified domains in from another system; another organization's domain is still
+  `409 domain_taken`. `OrganizationOperations.AddDomainAsync` takes an optional `verified`.
+- **Branding sets: a client can wear its own login pages.** A host defines named sets in a `BrandingSets`
+  configuration section or through `/api/v1/branding-sets`, and each client names at most one (`brandingSet`). A
+  person signing in to that client sees the tenant's branding, then the set, then the organization's, field by field.
+  A set changes no email. Off until a set is configured and a client names it. The store,
+  `IBrandingSetStore`, is optional: the Azure, AWS and SQL providers register one, and a host whose own provider
+  registers none starts and serves as before. The new table is `BrandingSets`, one of the backup tool's default tables.
+  On DynamoDB it is made when the first set is written, not at startup, so a host with no sets needs no table and no
+  permission to make one; a host that provisions its tables itself needs it before it defines a set. See [Branding](docs/branding.md#branding-sets).
+- **Organization-scoped SCIM.** A token made with `organizationScoped: true` and an `organizationId` reads and writes
+  that organization's members and groups only. Every credential of one organization sees the same ones. Deleting an
+  organization also deletes its SCIM groups and revokes its organization-scoped tokens. Nothing is scoped until a
+  host makes such a token or configures an issuer. Such a token's value begins `authagonal_org_`, and a node on
+  v0.32.0 or earlier answers it `401`. See `docs/scim.md`.
+- **`Scim:ExternalIssuers`: an identity provider's own access token is accepted,** beside library tokens, and
+  confined to the organization that holds its tenant. Microsoft Entra's v1 tokens are one example. Empty by default.
+  A misspelled key under it stops startup.
+- **`GET`, `PUT` and `DELETE /api/v1/organizations/{id}/scim`** set an organization's SCIM tenants, `roleMap`,
+  `defaultRole` and `groupRoles`. The host's defaults are `Scim:RoleMap` and `Scim:DefaultRole`. A tenant belongs to
+  one organization (`409 scim_tenant_taken`).
+- **A directory manages members, not accounts.** Organization-scoped SCIM lists every member, adds people whose
+  `userName` is in the organization's verified domain, and writes a shared account's name, language and email only
+  where the organization has shown the person is its own. A membership records `userName`, `externalId` and
+  `createdAccount` (`scim`).
+- **`Scim:DeactivateAccounts`** (default off). On, `active: false` and `DELETE` from an organization's directory also
+  close the accounts it manages, and `active: true` opens them.
+- **Apps are asked before SCIM lets somebody into an organization.**
+  `IProvisioningOrchestrator.ProvisionOrganizationMemberAsync` runs Try and Confirm with the organization's id. An
+  app's refusal reaches the directory as `400` with its reason (`ProvisioningException.Refused`). The default member
+  keeps an existing orchestrator compiling, but does not tell the apps the organization.
+- **Group roles.** An organization's SCIM groups can give roles, held as `OrganizationMembership.GroupRoles` beside
+  `Roles`. Both count in tokens, at authorize and in organization events, and the members API returns both.
+- **`ReceiveGroups`: group callbacks.** A provisioning app that sets it receives `/groups/try`, `/groups/confirm`
+  and `/groups/cancel` for an organization's SCIM groups, and can refuse a change or single members.
+- **New store members, each with a default implementation:** `IOrganizationStore.FindByScimTenantAsync`,
+  `IOrganizationMembershipStore.SetGroupRolesAsync` and `IScimGroupStore.TryUpdateAsync`.
+
+### Changed
+- **A failed Try sends `/cancel` to every app already tried.** The app whose Try was refused, failed or timed out is
+  now cancelled as well as the apps whose Try succeeded: it may have done work before the answer reached us. A
+  `/cancel` that fails is sent once more and then logged, as the app's own expiry of unconfirmed records covers it.
+- **A failed `/confirm` is compensated.** The failing app and every app not yet confirmed are sent `/cancel`, and the
+  failing app and every app confirmed before it are sent `DELETE`. A failure after the confirms, writing the provision
+  records or saving the values the apps merged onto the user (which used to be logged and swallowed), compensates the
+  confirmed apps the same way. An app the user already had a provision record for (a forced reprovision) is sent
+  `/cancel` and never `DELETE`.
+- **The five callers that create a user share one rollback.** Register, admin create, SAML ACS, OIDC callback and SCIM
+  POST now call `ProvisioningRollback.RollBackAsync`, which removes the user's provision records, the SCIM external-id
+  index entry the create set, and the user, on `CancellationToken.None`, so the user ends up in Authagonal and every
+  provisioned app or in none. Each caller keeps its own answer: `422 provisioning_rejected` for register and admin
+  create, `400 provisioning_rejected` for SAML and OIDC, SCIM `400` `invalidValue`.
+- **The documentation no longer lists role-gated scopes at authorize, and organization events and audit, as not
+  supported.** `docs/organizations.md`, `docs/admin-api.md` and `docs/extensibility.md`, and their translations, describe
+  the roles, the events, `AuditEntry` and the events route above.
+- **Emailed links and their landings keep the sign-in, on every host, with branding sets or without.** The
+  password-reset link adds `returnUrl` when it is a path on this server or a URL of the issuer's origin of at most 2048
+  characters and names no pushed `request_uri`, and otherwise `continue_client` when the sign-in names a client. Every `/login` address a confirm-email
+  link leads to, failed ones included, adds the `continue_client` and `returnUrl` its token names. The login app keeps
+  them, and the device page's `client_id`, on its own links.
+- **A cancelled external sign-in keeps its `returnUrl` on a host with branding sets.** When an OIDC provider answers
+  with an error and the `state` matches the browser's cookie, the `/login` landing adds the sign-in's `returnUrl`. The
+  state and the cookie are left as they were, so pressing Back to the provider and completing there still signs in.
+  `IOidcStateStore` gains a default member, `PeekAsync`, which reads a state without consuming it; a store that does not
+  implement it lands without the `returnUrl`. A host with no branding sets lands as before.
+- **`verification_uri_complete` names the client when the client has a branding set**, as `client_id`, and `/device`
+  passes it on to the login app. Other clients' URIs are unchanged.
+- **A store failure while a SCIM token is checked answers `503`** with `Retry-After`, where it was an unhandled
+  `500`.
+- **Seven new fields show with nothing configured:** a client has `brandingSet: null`, an organization has
+  `signInRules: null`, a SAML or OIDC connection has `registrationDomains: []`, a listed SCIM token has
+  `organizationScoped: false`, a listed provisioning app has `receiveGroups: false`, and an admin user answer has
+  `phoneNumberConfirmed: false` (get, list, search, by-email and update) and, where it had no `phone` before (list,
+  search and by-email), `phone: null`.
+- **The login app is on i18next 27 and react-i18next 18** (from 25 and 15), which clears the open i18next advisories.
+  Its wording is unchanged in all 11 languages. Both packages ask for Node 22 or later when `@authagonal/login` is
+  installed, and a host that calls the exported `i18n` directly should read i18next's migration notes for 26 and 27.
+
 ### Fixed
+- **A passwordless claim's confirmation link keeps its client and `returnUrl`.** The link's credential binding was read
+  as the client, and the client as the `returnUrl`, so the page after confirming led to neither.
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
   logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when
   the users pass failed (for example an `IsBlocked` column of a type that cannot be read as a flag) the run still wrote
@@ -3825,6 +4037,16 @@ this a minor bump.
 - Full refresh of the GitHub Pages docs against the current source, with the CHANGELOG backfilled from 0.4.1 and the dead `Authagonal.Storage` package references corrected to `Authagonal.AzureProvider`.
 - All six non-English locales (de, es, fr, pt, vi, zh-Hans) brought to full parity with the English docs.
 
+## [0.7.8], 2026-07-15
+
+### Added
+
+- **Logo background per theme**: `lightLogoBg` and `darkLogoBg` in branding put a background behind the logo. Unset leaves it as before.
+
+### Fixed
+
+- **Back to sign in from the MFA challenge**: the link led to a wrong path and lost the return URL.
+
 ## [0.7.7] – [0.7.8], 2026-07-15
 
 ### Fixed
@@ -3836,12 +4058,25 @@ this a minor bump.
 
 - **Login logo background chip**: optional per-mode (`lightLogoBg`/`darkLogoBg`) background behind the login logo so white/transparent artwork stays visible on light cards. Non-regressive when unset.
 
+## [0.7.6], 2026-07-15
+
+### Fixed
+
+- **AWS provider package restores again**: its `Microsoft.Extensions` abstraction references now float on `10.*`, fixing a package downgrade error that failed packing and publishing.
+
 ## [0.7.5] – [0.7.6], 2026-07-15
 
 ### Fixed
 
 - **Login-page CSP**: the server-inlined boot payload is now a non-executable `<script type="application/json">` tag (no longer blocked by `script-src`), and `font-src 'self' data:` allows inlined font subsets.
 - **Packaging**: `Authagonal.AwsProvider` floats its `Microsoft.Extensions.*.Abstractions` references on `10.*`, fixing the NU1605 that blocked the whole NuGet publish. Note: the v0.7.5 NuGets were never published because of that failure (only npm went out), use v0.7.6 as the effective release.
+
+## [0.7.4], 2026-07-15
+
+### Added
+
+- **Encrypted SAML assertions and signed requests**: a SAML connection created through the admin API gets its own SP keypair, used to decrypt assertions (AES-GCM is not supported) and to sign requests when the IdP or `SignAuthnRequests` asks. Earlier connections have no keypair.
+- **SAML single logout**: `/saml/{id}/logout` and `/saml/{id}/slo` handle SP and IdP initiated logout, and SP metadata publishes the logout endpoints and certificates.
 
 ## [0.7.3] – [0.7.4], 2026-07-14 → 07-15
 
@@ -3850,6 +4085,31 @@ this a minor bump.
 - **SAML vendor-quirk readiness**: pasted-metadata support with a condensing parser (vendor metadata routinely exceeds storage limits), friendly-name + OID attribute aliases, multi-valued group attributes, per-connection `NameIdFormat` (including ADFS-safe omission), signature-failure metadata refetch, and the post-login return URL riding the stored AuthnRequest instead of RelayState.
 - **SAML SP keypair**: per-connection self-signed SP certificate: signed AuthnRequests (auto-enabled when the IdP wants them), `EncryptedAssertion` decryption (RSA-OAEP/1.5 + AES-CBC/3DES; AES-GCM is not supported by .NET's `EncryptedXml` and reports a clear error), and SP metadata publishing signing + encryption key descriptors.
 - **SAML Single Logout**: SP-initiated `/saml/{id}/logout` and IdP-initiated `/saml/{id}/slo` (Redirect + POST bindings), with session-bound safety for unsigned IdP logout requests.
+
+## [0.7.2], 2026-07-13
+
+### Changed
+
+- **BREAKING: custom grant stores must add `TryMarkConsumedAsync`**: `IGrantStore` gains it with no default implementation.
+
+### Security
+
+- **Refresh tokens and device codes are single use under concurrency**: the grant is consumed atomically.
+- **OIDC needs an allowed domain to attach to an existing account**: the connection's `AllowedDomains` must include the email's domain, and `email_verified` alone is no longer enough.
+- **Federated sign-in honours local MFA**: SAML and OIDC users who are enrolled in or required to use MFA now get the local challenge or setup.
+- **Open redirects closed**: return URLs containing a backslash are rejected, and authorize errors no longer redirect to an unregistered `redirect_uri` for a missing, unknown or disabled client.
+- **Tighter OIDC and SAML handling**: state is bound to the browser and used once, userinfo must match `sub`, only standard scopes are sent upstream, and SAML metadata is cached per metadata URL.
+- **MFA recovery code hashes are encrypted at rest**: through `ISecretProvider`, and existing codes still verify.
+
+### Fixed
+
+- **Protocol and provisioning fixes**: fast device token polling gets `slow_down`, SCIM group PATCH handles member removal and replacement, SSO icon URLs are saved in Table Storage, and removing expired grants writes backup tombstones.
+
+## [0.7.1], 2026-07-12
+
+### Added
+
+- **"Your data" on the account page**: users can download their data or request account deletion, with a 30 day cancel link. The library server does not serve the two endpoints it calls (`/api/v1/account/export` and `/api/v1/account/erasure`), so the host must.
 
 ## [0.7.0] – [0.7.2], 2026-07-12 → 07-13
 
@@ -3863,6 +4123,56 @@ this a minor bump.
 
 - **OIDC/federation + grant-store hardening (F32–F48)**: atomic grant consumption (`TryMarkConsumedAsync`), recovery-code encryption at rest, open-redirect fixes (backslash bypass; disabled/unknown-client redirect guard on both authorize endpoints), upstream-IdP scope filtering, federated logins now route MFA-enrolled users through the MFA challenge, device-flow `slow_down`, OIDC state atomicity + subject consistency checks, and tombstone-first expired-grant removal.
 
+## [0.6.6], 2026-07-12
+
+### Fixed
+
+- **Restore keeps column types**: backups record type annotations, so strings that look like GUIDs or dates restore as strings.
+- **Restore applies deletions**: tombstones are applied after the data, so deleted rows do not come back. This is on by default through `RestoreOptions.ApplyTombstones`.
+- **Changes near a backup boundary are not missed**: incremental backups allow a 5 minute clock skew margin, tombstones are written before the delete, and their time comes from the storage clock.
+
+## [0.6.5], 2026-07-12
+
+### Added
+
+- **Caller-chosen backup id**: merge and rollup take an optional `newBackupId`.
+
+### Fixed
+
+- **Missing tables are now backed up**: email domains, email local-part prefixes, SCIM group role mappings and provisioning apps were not in the default backup set, and are now in it and in the change-logged sets.
+
+## [0.6.4], 2026-07-12
+
+### Fixed
+
+- **Incremental backup keeps keys containing `|`**: such keys were split in the wrong place, silently dropping rows and writing wrong tombstones. The change log now stores both keys in their own columns.
+
+## [0.6.3], 2026-07-11
+
+### Fixed
+
+- **Novelty locale left out of default language pickers**: Klingon (`tlh`) is listed only when `branding.languages` names it, and `?lng=tlh` still works. The account page picker now honours `branding.languages`.
+
+## [0.6.2], 2026-07-11
+
+### Added
+
+- **Login boot payload can be inlined**: the login app uses `window.__AUTHAGONAL_BOOT__` (branding and providers) when a host puts it in the page, and `AuthEndpoints.BuildProvidersResponseAsync` is public to build it.
+
+### Changed
+
+- **Faster provider list**: its two reads now run concurrently.
+
+## [0.6.1], 2026-07-10
+
+### Added
+
+- **Full-scan backup backstop**: `BackupOptions.WatermarkOverride` lets a host schedule a full scan to catch changes the change log missed, and the manifest records which tables used the change log.
+
+### Fixed
+
+- **Merges no longer drop recreated rows**: a tombstone is applied during merge or rollup only if it is not older than the row, so a row deleted and then created again survives.
+
 ## [0.6.0] – [0.6.6], 2026-07-10 → 07-12
 
 ### Added
@@ -3874,6 +4184,20 @@ this a minor bump.
 
 - **BREAKING: `ITombstoneWriter` → `IChangeWriter`**: the change-log seam gained upsert capture (`WriteUpsertAsync`/`WriteUpsertBatchAsync`) and was renamed. Implementations and registrations must follow.
 
+## [0.5.1], 2026-07-10
+
+### Changed
+
+- **Storing a grant with no key throws**: `TableGrantStore.StoreAsync` now raises `ArgumentException`.
+
+### Security
+
+- **Used refresh tokens could be replayed**: with the Table Storage grant store, since 0.4.30 the consumed marker was never saved on rotation, so an old refresh token stayed usable.
+
+### Fixed
+
+- **Device sign-in and refresh retries work again**: with the Table Storage grant store, since 0.4.30 an approved device stayed `authorization_pending`, and a refresh retried within the grace window got an empty refresh token.
+
 ## [0.5.0] – [0.5.1], 2026-07-10
 
 ### Changed
@@ -3884,6 +4208,24 @@ this a minor bump.
 
 - **Grant re-key on re-store**: fetched grants are re-keyed before persisting, restoring device approval + refresh rotation (the store never persists the plaintext handle).
 
+## [0.4.41], 2026-07-10
+
+### Changed
+
+- **Fewer round trips with encryption on**: blind index tokens for a profile write, delete or search are computed in one batch, as is login encryption, and search point reads run in parallel.
+
+## [0.4.40], 2026-07-07
+
+### Added
+
+- **Provisioning app API keys encrypted at rest**: `TableProvisioningAppStore` takes an optional `IFieldCipher`, and `MigrateProvisioningAppsAsync` backfills existing keys, with a dry run.
+
+## [0.4.39], 2026-07-07
+
+### Added
+
+- **External logins encrypted at rest**: with a tokenizer and cipher, external login rows are keyed by token and the provider key and display name are encrypted. `IUserStore.MigrateUserLoginsAsync` backfills existing rows, with a dry run.
+
 ## [0.4.38] – [0.4.41], 2026-07-07 → 07-10
 
 ### Added
@@ -3893,6 +4235,117 @@ this a minor bump.
 ### Changed
 
 - **Perf**: blind-index tokenization + login encryption batched into single Vault round-trips.
+
+## [0.4.37], 2026-07-06
+
+### Added
+
+- **The originating app is remembered through sign-up and password reset**: register and forgot-password take a return URL, email confirmation leads back to that app after sign-in, and the reset page offers a link to continue to it.
+
+## [0.4.36], 2026-07-06
+
+### Fixed
+
+- **Back to app button is styled**: on the account page it asked for a button variant that does not exist, and now uses the secondary style.
+
+## [0.4.35], 2026-07-06
+
+### Added
+
+- **Back to app from hosted pages**: clients gain `InitiateLoginUri` and `IsDefaultApplication`, the new `GET /api/auth/apps` lists them for a signed-in user, and the account page links back to them.
+
+### Changed
+
+- **Client home URLs are validated**: the admin API rejects a `client_uri` or `initiate_login_uri` that is not absolute HTTPS (HTTP is allowed for loopback).
+
+### Fixed
+
+- **Language pickers list every locale**: they are now built from the locale registry. The footer picker was missing Hindi and Afrikaans, and the account page was also missing Arabic.
+
+## [0.4.34], 2026-07-06
+
+### Added
+
+- **`IAuthHook.OnMfaVerifyFailedAsync`**: fires when a TOTP code, recovery code or WebAuthn assertion fails, including passwordless passkey sign-in. The default does nothing.
+
+## [0.4.33], 2026-07-05
+
+### Added
+
+- **Email starts-with search under tokenization**: an index of email local-part prefixes restores it for the part before the `@` when the host passes the new table to the store. Existing users need `ReindexUserAsync`.
+
+## [0.4.32], 2026-07-05
+
+### Changed
+
+- **Email domain index is spread across 16 buckets**: writes for one large domain no longer land in a single partition. Searches still read the older unbucketed rows.
+
+## [0.4.31], 2026-07-04
+
+### Added
+
+- **`IUserStore.RecordSuccessfulLoginAsync`**: login records success through it, and `TableUserStore` writes only the authentication columns instead of decrypting and re-encrypting the whole user.
+
+### Changed
+
+- **Batched field encryption**: `IFieldCipher` gains `ProtectManyAsync` and `ResolveManyAsync`, so a user's personal fields can be handled in one Vault round trip.
+
+## [0.4.30], 2026-07-03
+
+### Security
+
+- **Raw token handles are no longer stored**: the Table Storage grant store stops persisting the handle, so grants read back have an empty `Key`.
+- **Grant data can be encrypted at rest**: the Table Storage and DynamoDB grant stores encrypt it when given an `IFieldCipher`. Existing plaintext grants still read.
+
+## [0.4.29], 2026-07-03
+
+### Added
+
+- **`IUserStore.EnumerateUserIdsAsync`**: a paged stream of user ids for running backfills. The default implementation yields nothing.
+
+### Changed
+
+- **Faster name index writes**: they now run concurrently.
+
+### Fixed
+
+- **One undecryptable user no longer fails a user list**: `ListAsync` and `ListByScimClientAsync` skip the row and return the rest.
+
+## [0.4.28], 2026-07-03
+
+### Fixed
+
+- **A failed user update no longer strands the user**: `UpdateAsync` writes the new email, domain and name index rows before deleting the old ones. Before, a failure part way could leave the user unfindable or unable to sign in.
+
+## [0.4.27], 2026-07-03
+
+### Fixed
+
+- **Creating a Vault HMAC key works**: the request now sends the key size. It previously returned a server error, which broke email lookup and login with tokenization on.
+
+## [0.4.26], 2026-07-03
+
+### Added
+
+- **Blind indexes for user lookups**: when the host supplies an `IIndexTokenizer` to `TableUserStore`, the email and external id indexes are keyed by token, not plaintext, and existing plaintext index rows are still read. `VaultTransitClient` gains keyed HMAC, single and batched.
+- **Encrypted email and names**: with an `IFieldCipher` on `TableUserStore`, email, normalized email, first name and last name are also encrypted at rest. `IUserStore.ReindexUserAsync` backfills existing users.
+- **Search by email domain and name prefix**: `IUserStore.SearchByEmailDomainAsync` is new, implemented by `TableUserStore` only (other stores return nothing), and name prefixes of 2 to 16 characters are searchable through tokenized indexes. The domain index needs its table passed to the store.
+
+### Changed
+
+- **Email prefix search stops under tokenization**: with an index tokenizer configured, email lookup is exact match only.
+
+## [0.4.25], 2026-07-03
+
+### Added
+
+- **Field encryption seam for user profile data**: when the host supplies an `IFieldCipher` to `TableUserStore`, phone, company name and custom attributes are encrypted at rest. Existing plaintext rows still read, and the default cipher changes nothing.
+
+## [0.4.24], 2026-07-03
+
+### Fixed
+
+- **Symmetric Vault Transit keys can be read**: reading an `aes256-gcm96` key no longer fails to deserialize, which broke the key-exists check and ensure-key for these keys.
 
 ## [0.4.23] – [0.4.37], 2026-07-03 → 07-06
 
@@ -3906,6 +4359,61 @@ this a minor bump.
 
 - **Language pickers**: derive from the locale registry (hi/af/ar were missing).
 
+## [0.4.22], 2026-07-02
+
+### Added
+
+- **Passwordless passkey sign-in**: the login page offers a saved passkey through the email field's autofill, backed by `/api/auth/mfa/passwordless/begin` and `/complete`.
+
+### Security
+
+- **SSO-routed users cannot use local passkeys**: for an email domain routed to an identity provider, passwordless sign-in answers `409 sso_required` and passkey enrolment `400 sso_managed`.
+
+## [0.4.21], 2026-07-02
+
+### Added
+
+- **Multiple passkeys**: the setup page offers to add another passkey after the first.
+
+### Changed
+
+- **Passkeys require TOTP first**: passkey enrolment is refused with `400 totp_required_first` until the user has a confirmed authenticator app. The MFA challenge now defaults to TOTP.
+
+## [0.4.20], 2026-07-02
+
+### Fixed
+
+- **Passkey setup and passkey login challenge**: both failed with a 500 while serializing the WebAuthn options.
+- **Half-finished enrolments**: pending TOTP or passkey setups are no longer offered at login, and a failure to build passkey options no longer blocks sign-in with another factor.
+
+## [0.4.19], 2026-07-01
+
+### Changed
+
+- **MFA setup hidden when MFA is off**: `/api/auth/mfa/status` returns `offered`, and when every client's `MfaPolicy` is `Disabled` the account and setup pages no longer offer voluntary enrolment.
+
+### Fixed
+
+- **Passkeys on multi-host servers**: the WebAuthn relying-party ID and origin come from each request's host instead of the configured `Issuer`, and `IFido2` is no longer registered in the container.
+
+## [0.4.18], 2026-07-01
+
+### Added
+
+- **Manage account button**: the already-signed-in screen links to the account page.
+
+## [0.4.17], 2026-07-01
+
+### Added
+
+- **Two-factor setup from the account page**: a Security section links to `/login/mfa-setup`.
+
+## [0.4.16], 2026-07-01
+
+### Added
+
+- **Signing with a chosen Transit key version**: Vault Transit signing uses the key's `KeyVersion` rather than always the latest, which allows publish-ahead rotation. `VaultTransitClient.SignAsync` gains a `keyVersion` parameter, so an override must be updated.
+
 ## [0.4.15] – [0.4.22], 2026-07-01 → 07-02
 
 ### Added
@@ -3913,6 +4421,59 @@ this a minor bump.
 - **Passkeys (WebAuthn)**: passwordless passkey login via conditional mediation, multiple passkeys per user, passkey enrollment gated behind TOTP, per-request relying-party config (multi-tenant-safe), and tenant-policy gating on self-service setup.
 - **Edge-cacheable discovery**: `Cache-Control` on the OIDC discovery + JWKS documents.
 - **Publish-ahead key rotation**: sign with a specific Transit key version.
+
+## [0.4.14], 2026-06-28
+
+### Added
+
+- **Auth-hook events for self-service changes**: `OnMfaEnrolledAsync`, `OnMfaCredentialRemovedAsync`, `OnRecoveryCodesRegeneratedAsync` and `OnPasswordChangedAsync` (fired by password reset). All are no-ops unless implemented.
+
+## [0.4.13], 2026-06-27
+
+### Added
+
+- **Hindi and Afrikaans**: the login app ships `hi` and `af` translations. The built-in language picker does not list them yet.
+
+## [0.4.12], 2026-06-27
+
+### Added
+
+- **Per-theme branding colours**: `darkPrimaryColor`, `lightBg`, `lightCardBg`, `darkBg` and `darkCardBg` set the login page's colours for light and dark mode separately.
+
+## [0.4.11], 2026-06-27
+
+### Fixed
+
+- **`branding.darkMode` applied**: it now sets the login page's default theme (`off` light, `auto` follows the system, `force` dark). A visitor's own choice still wins.
+
+## [0.4.10], 2026-06-25
+
+### Changed
+
+- **A password reset confirms the email**: completing a reset marks an unconfirmed address as confirmed and fires `OnEmailConfirmedAsync`.
+
+### Fixed
+
+- **Email verification link**: `/api/auth/confirm-email` now answers `GET` as well as `POST`, so clicking the emailed link confirms the address and redirects to the login page.
+- **Password-reset link**: the emailed link points at `/login/reset-password`, where the page is, instead of a blank page.
+
+## [0.4.9], 2026-06-25
+
+### Added
+
+- **`Turnstile` export**: `@authagonal/login` now exports the `Turnstile` component and `TurnstileProps`.
+
+## [0.4.8], 2026-06-25
+
+### Added
+
+- **`extraRoutes` on the login app**: a host can pass its own routes to `App`, rendered inside the same layout as the auth pages.
+
+## [0.4.7], 2026-06-24
+
+### Added
+
+- **Relaxing the confirmed-email login gate**: a host can set `ITenantContext.RequireConfirmedEmailForLogin` to `false` (default `true`) per tenant, and `IAuthHook.OnEmailConfirmedAsync` fires when a user confirms their address.
 
 ## [0.4.6] – [0.4.14], 2026-06-24 → 06-28
 
@@ -3928,6 +4489,36 @@ this a minor bump.
 ### Fixed
 
 - **Email verification links**: served on GET (were POST-only) and the reset-password link prefix corrected.
+
+## [0.4.5], 2026-06-23
+
+### Added
+
+- **Arabic**: the hosted pages are translated, and the document direction switches to right-to-left when it is selected.
+
+### Changed
+
+- **Language picker**: the row of language buttons is now a single dropdown.
+
+## [0.4.4], 2026-06-23
+
+### Added
+
+- **Account page**: a signed-in user can edit their name, company, phone and preferred language at `/login/account`.
+- **SCIM `preferredLanguage`**: stored as the user's locale (falling back to `locale`) on create, replace and patch, and returned on the user resource. A replace that sends neither clears it.
+
+## [0.4.3], 2026-06-23
+
+### Added
+
+- **User locale**: `AuthUser.Locale` is stored by both providers, settable at registration, password reset and through the admin user API, editable by the signed-in user at `GET`/`PATCH /api/auth/profile`, and issued as the `locale` claim under the `profile` scope.
+
+## [0.4.2], 2026-06-23
+
+### Fixed
+
+- **Doubled card on consent and grants**: those pages no longer wrap themselves in a second `AuthLayout`.
+- **Docker image builds**: the Dockerfiles, solution file and migration tool point at `Authagonal.AzureProvider`, so they build again after the rename.
 
 ## [0.4.1] – [0.4.5], 2026-06-21 → 06-23
 
@@ -3951,6 +4542,15 @@ this a minor bump.
 
 - **`Authagonal.Storage` → `Authagonal.AzureProvider`**: the Azure Table Storage implementation moved to a provider-named package alongside `Authagonal.AwsProvider`. Update package references and service registration accordingly.
 
+## [0.3.19], 2026-06-17
+
+### Security
+
+- **Account enumeration**: disabled or unconfirmed accounts are now reported only after a correct password, and an unknown email now costs a password hash, as a wrong password does. `OnLoginFailedAsync` now fires for unknown emails too, with reason `user_not_found`; a locked account still answers `423` first.
+- **Registering a taken email**: `/register` returns the same `201` as a new account instead of `409`, and the owner is emailed through the new `IEmailService.SendAccountExistsEmailAsync`. The built-in `EmailService` sends it, but the default `NullEmailService` and custom implementations that do not add it send nothing.
+- **Password-reset and lockout limits**: reset emails are capped per address (3 per 60 minutes by default), and the Azure user store counts failed logins atomically (`IUserStore.RecordFailedLoginAsync`), so parallel guesses no longer overwrite each other's count.
+- **Token audience**: when `Audience` or `Audiences` is configured, the server's bearer authentication rejects tokens for any other audience. Unconfigured, any audience is still accepted.
+
 ## [0.3.18] – [0.3.19], 2026-06-17
 
 ### Security
@@ -3963,6 +4563,24 @@ A second hardening pass:
 - **Token audience validation**: issued tokens are validated against the configured `Audience(s)`.
 - **Auth-hook ordering**: `IAuthHook`s now run *before* the session is established.
 
+## [0.3.17], 2026-06-17
+
+### Fixed
+
+- **Very narrow screens**: the hosted login layout keeps a minimum width of 320px and scrolls sideways, where the card used to collapse.
+
+## [0.3.16], 2026-06-17
+
+### Fixed
+
+- **Login page accessibility**: the auth pages have a `main` landmark, higher-contrast grey text and controls, and larger tap targets for the language and theme buttons.
+
+## [0.3.15], 2026-06-16
+
+### Fixed
+
+- **Login sub-pages under `/login`**: the login app's router is mounted at `/login`, so `/login/consent` and the other sub-routes render and no longer redirect back to sign in. Clients that require consent can complete sign-in.
+
 ## [0.3.14] – [0.3.17], 2026-06-16 → 06-17
 
 ### Fixed
@@ -3970,6 +4588,36 @@ A second hardening pass:
 - **Accessibility**: `main` landmark, WCAG AA contrast, tap-target sizing, and a sensible min-width on the hosted login layout.
 - **Login routing**: login-app router mounted at basename `/login` so sub-routes resolve.
 - **Backup**: don't dispose the hash before reading it.
+
+## [0.3.13], 2026-06-15
+
+### Fixed
+
+- **SCIM user listing with a very large count**: listing all users no longer overflows the Azure Table page size and fails with a 500.
+
+## [0.3.12], 2026-06-15
+
+### Added
+
+- **SCIM group to role mapping**: a user's token roles are now their own roles plus those mapped to their SCIM groups, through the new `IScimGroupRoleMappingStore`; with no mappings, nothing changes. `AddAuthagonal` registers the in-memory store even with Azure Table storage, so a host that wants mappings kept registers its own store first.
+
+## [0.3.11], 2026-06-15
+
+### Fixed
+
+- **Turnstile blocked by the CSP**: when a Turnstile site key is configured, the Content-Security-Policy now allows `challenges.cloudflare.com` scripts and frames. Before, the widget never loaded and the gated forms could not be submitted.
+
+## [0.3.10], 2026-06-15
+
+### Changed
+
+- **Clearer captcha error**: the login, register, forgot-password and reset-password pages show a translated "Verification failed" message when Turnstile verification fails.
+
+## [0.3.9], 2026-06-15
+
+### Added
+
+- **Turnstile on password reset**: when Cloudflare Turnstile is configured, the forgot-password and reset-password endpoints and pages require a token and answer `400 captcha_failed` without one.
 
 ## [0.3.8] – [0.3.13], 2026-06-15
 
@@ -3982,6 +4630,29 @@ A second hardening pass:
 
 - **SCIM**: fixed user-listing overflow when fetching all users.
 
+## [0.3.7], 2026-06-15
+
+### Fixed
+
+- **SAML signature verification on Linux**: responses are verified against the certificate's RSA or ECDSA public key, fixing RSA-SHA256 signatures from Entra ID that failed to verify.
+
+## [0.3.6], 2026-06-14
+
+### Fixed
+
+- **SAML sign-in with Entra ID**: the `AuthnRequest` no longer carries a `Subject` element, which Entra rejects. The login hint still travels as the `login_hint` query parameter.
+
+## [0.3.5], 2026-06-14
+
+### Changed
+
+- **Clustering is pluggable**: gossip and multicast peer discovery are replaced by `IClusterEventBus` and lease-based leader election, with an Azure Storage backend chosen through the new `configureClustering` argument of `AddAuthagonalCore`. The default is in-process, where every node considers itself leader.
+- **Rate limits are per node**: counters are no longer shared between nodes, so enforce any global limit at the edge.
+
+### Removed
+
+- **Gossip endpoint and settings**: `/_internal/cluster/gossip` and the `Cluster` multicast, internal URL, gossip, discovery and peer-staleness settings are gone.
+
 ## [0.3.4] – [0.3.7], 2026-06-13 → 06-15
 
 ### Added
@@ -3993,6 +4664,18 @@ A second hardening pass:
 
 - **SAML (Entra)**: fixed RSA-SHA256 signature verification on .NET/Linux; removed the unsupported SAML `Subject` from `AuthnRequest`.
 - **Build**: fixed a CS0433 break by bumping Azure.Identity to 1.21.0; net10.0 Docker publish.
+
+## [0.3.3], 2026-05-31
+
+### Added
+
+- **More exports from `@authagonal/login`**: `ConsentPage`, `DevicePage`, `GrantsPage`, the `register` API call and the `RegisterResponse` type can now be imported by a host.
+
+## [0.3.2], 2026-05-30
+
+### Added
+
+- **`Authagonal.Server` targets net9.0**: the server package now builds for net9.0 as well as net10.0, with the matching JwtBearer package version for each.
 
 ## [0.3.1] – [0.3.3], 2026-05-30 → 05-31
 

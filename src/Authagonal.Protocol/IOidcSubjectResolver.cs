@@ -72,7 +72,16 @@ public abstract record OidcSubjectResult
 
     public sealed record Allowed(OidcSubject Subject) : OidcSubjectResult;
 
-    public sealed record Rejected(OidcRejection Reason, string? Description) : OidcSubjectResult;
+    public sealed record Rejected(OidcRejection Reason, string? Description) : OidcSubjectResult
+    {
+        /// <summary>
+        /// Set on a refresh rejection that must leave the grant family standing even on a grace-window retry of an
+        /// already-consumed refresh token, because the condition it refuses on can be put back (an organisation's
+        /// sign-in rule, say). Off by default: such a retry is then handled as a replay, which revokes the family
+        /// and its access tokens. A refusal of an unconsumed refresh token revokes nothing either way.
+        /// </summary>
+        public bool KeepsGrant { get; init; }
+    }
 }
 
 /// <summary>
@@ -233,4 +242,33 @@ public sealed record OidcSubject
     /// <summary>Connection id whose token endpoint <see cref="UpstreamRefreshToken"/> is redeemed
     /// against. Set together with <see cref="UpstreamRefreshToken"/>.</summary>
     public string? UpstreamConnectionId { get; init; }
+
+    /// <summary>
+    /// How the session this subject was resolved from signed in: <c>password</c>, <c>passkey</c>, the id of the
+    /// OIDC or SAML connection it came through, or <c>urn:authagonal:admin-token</c> for a token an administrator minted. NEVER
+    /// emitted into any issued token. It is persisted in the authorization code and the refresh grant with the
+    /// rest of the subject, and carried across refresh rotations, so a host can check the session against
+    /// rules that name sign-in methods each time it is re-resolved.
+    /// </summary>
+    /// <remarks>
+    /// Null on a subject resolved, or a grant written, before this property existed, and on a subject a host
+    /// builds without one. A host decides what null counts as. Authagonal's own resolver counts it as
+    /// <see cref="UpstreamConnectionId"/> when that is set, and otherwise as <c>password</c>.
+    /// </remarks>
+    public string? SignInMethod { get; init; }
+
+    /// <summary>
+    /// The <c>tid</c> (tenant id) the federated sign-in this subject came through carried, for a subject that has
+    /// no <see cref="FederationClaims"/> to hold it: a device-flow grant, whose approving cookie is the only place
+    /// it was seen. Read by the sign-in rule's re-check at refresh when <see cref="FederationClaims"/> has none.
+    /// NEVER emitted into any issued token. Persisted and carried across refresh rotations as
+    /// <see cref="SignInMethod"/> is; null where there was none, and on a grant written before this existed.
+    /// </summary>
+    public string? SignInTenantId { get; init; }
+
+    /// <summary>
+    /// The <c>hd</c> (hosted domain) the federated sign-in this subject came through carried, for the same
+    /// subjects and the same use as <see cref="SignInTenantId"/>. NEVER emitted into any issued token.
+    /// </summary>
+    public string? SignInHostedDomain { get; init; }
 }

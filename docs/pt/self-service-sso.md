@@ -255,6 +255,8 @@ Com uma organização resolvida, e antes de qualquer regra de todo o inquilino:
 - **Várias ligações** → o domínio do email indicado escolhe entre elas.
 - **Nenhuma correspondência** → o comportamento de `login_hint` e do cartão de início de sessão de todo o inquilino, inalterado.
 
+Uma [regra de início de sessão](organizations#sign-in-rules) que deixa uma ligação de fora também impede que as regras de ligação única e de correspondência de domínio a escolham, e o pedido prossegue como se nenhuma tivesse correspondido: é a regra que abrange o endereço do `login_hint` ou, sem ele, a da própria organização. Um `idp_hint` é seguido como antes.
+
 Uma federação que falhou e regressou com `error=` na consulta devolve esse erro à relying
 party em vez de federar de novo, pelo que um desafio automático não pode entrar em ciclo.
 

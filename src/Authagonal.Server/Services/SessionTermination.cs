@@ -1,4 +1,5 @@
 using Authagonal.Core.Constants;
+using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol.Services;
@@ -89,7 +90,7 @@ public static class SessionTermination
         {
             var grants = await grantStore.GetBySubjectAsync(subjectId);
             (frontChannelUris, notifications) = await BuildNotificationsAsync(
-                grants.Select(g => g.ClientId).Distinct(), subjectId, sessionId,
+                grants, subjectId, sessionId,
                 clientStore, keyManager, tenantContext, logger, ct);
 
             // Session-bound grants ONLY. RemoveAllBySubjectAsync would delete the user's recorded `consent` and
@@ -128,7 +129,7 @@ public static class SessionTermination
     /// </remarks>
     private static async Task<(List<string> FrontChannel, List<(string Uri, string Token)> BackChannel)>
         BuildNotificationsAsync(
-            IEnumerable<string> clientIds,
+            IEnumerable<PersistedGrant> grants,
             string subjectId,
             string? sessionId,
             IClientStore clientStore,
@@ -140,8 +141,10 @@ public static class SessionTermination
         var frontChannelUris = new List<string>();
         List<(string Uri, string Token)> notifications = [];
 
-        foreach (var clientIdGrant in clientIds)
+        foreach (var clientGrants in grants.GroupBy(g => g.ClientId))
         {
+                var clientIdGrant = clientGrants.Key;
+                var issuer = IssuerOf(clientGrants, sessionId, tenantContext);
                 var c = await clientStore.GetAsync(clientIdGrant, ct);
                 if (c is null) continue;
 
@@ -160,7 +163,7 @@ public static class SessionTermination
                     if (c.FrontChannelLogoutSessionRequired)
                     {
                         var sep = uri.Contains('?') ? '&' : '?';
-                        uri = $"{uri}{sep}iss={Uri.EscapeDataString(tenantContext.Issuer)}";
+                        uri = $"{uri}{sep}iss={Uri.EscapeDataString(issuer)}";
                         if (!string.IsNullOrEmpty(sessionId))
                             uri += $"&sid={Uri.EscapeDataString(sessionId)}";
                     }
@@ -184,10 +187,29 @@ public static class SessionTermination
 
                 var tokenSid = c.BackChannelLogoutSessionRequired ? sessionId : null;
                 notifications.Add((c.BackChannelLogoutUri,
-                    CreateBackChannelLogoutToken(tenantContext.Issuer, clientIdGrant, subjectId, tokenSid, keyManager)));
+                    CreateBackChannelLogoutToken(issuer, clientIdGrant, subjectId, tokenSid, keyManager)));
             }
 
         return (frontChannelUris, notifications);
+    }
+
+    /// <summary>
+    /// The issuer to tell one client about a sign-out: the one the ended session's newest grant was minted under,
+    /// since that is the issuer it validates that session against, whichever host the sign-out arrived at and
+    /// however newer another session's grants are. Without such a grant, the newest of the client's other
+    /// session-bound grants, and without any, this request's issuer. A grant that records no issuer is the main
+    /// one's. Device code and pushed authorization request grants record none whatever host they came through, so
+    /// they do not count. A standing record such as a consent names no session's issuer: it can be years old.
+    /// </summary>
+    internal static string IssuerOf(
+        IEnumerable<PersistedGrant> clientGrants, string? sessionId, ITenantContext tenantContext)
+    {
+        var issued = clientGrants
+            .Where(g => g.Type is PersistedGrantTypes.RefreshToken or PersistedGrantTypes.AuthorizationCode)
+            .ToList();
+        var ofSession = issued.Where(g => sessionId is not null && g.SessionId == sessionId).ToList();
+        var newest = (ofSession.Count > 0 ? ofSession : issued).MaxBy(g => g.CreatedAt);
+        return newest is null ? tenantContext.Issuer : newest.Issuer ?? tenantContext.PrimaryIssuer;
     }
 
     /// <summary>
@@ -221,13 +243,11 @@ public static class SessionTermination
         try
         {
             var grants = await grantStore.GetBySubjectAsync(subjectId, ct);
-            var clientIds = grants
-                .Where(g => string.Equals(g.SessionId, sessionId, StringComparison.Ordinal))
-                .Select(g => g.ClientId)
-                .Distinct();
+            var sessionGrants = grants
+                .Where(g => string.Equals(g.SessionId, sessionId, StringComparison.Ordinal));
 
             var (_, notifications) = await BuildNotificationsAsync(
-                clientIds, subjectId, sessionId, clientStore, keyManager, tenantContext, logger, ct);
+                sessionGrants, subjectId, sessionId, clientStore, keyManager, tenantContext, logger, ct);
 
             // Front-channel URIs are dropped deliberately: a front-channel logout is an iframe the USER's
             // browser must load, and the browser here belongs to a different session on a different device.

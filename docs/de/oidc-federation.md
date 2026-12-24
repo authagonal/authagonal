@@ -104,7 +104,7 @@ Ist `AllowedDomains` angegeben (in der Konfiguration oder über die API zum Anle
 | Endpunkt | Beschreibung |
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Startet die OIDC-Anmeldung. Erzeugt PKCE, State und Nonce, leitet den Upstream-Scope und die durchgereichten Parameter aus `returnUrl` ab und leitet an den Autorisierungsendpunkt des IdP weiter (`loginHint` wird, sofern vorhanden, als `login_hint` an den Upstream gesendet). `404` bei einer unbekannten Verbindung. |
-| `GET /oidc/callback` | Verarbeitet den Callback des IdP. Tauscht den Code gegen Tokens, validiert das id_token, übernimmt jeden Claim, der kein Protokoll-Claim ist, als `federated:*` in das Cookie und legt den Benutzer an bzw. meldet ihn an. |
+| `GET /oidc/callback` | Verarbeitet den Callback des IdP. Tauscht den Code gegen Tokens, validiert das id_token, übernimmt jeden Claim, der kein Protokoll-Claim ist, als `federated:*` in das Cookie und legt den Benutzer an bzw. meldet ihn an. Antwortet der IdP mit einem Fehler (etwa bei einer abgebrochenen Anmeldung), landet der Browser auf `/login?error=oidc_error&error_description=...`. Auf einem Host mit [Branding-Sets](branding#branding-sets) wird, wenn der `state` mit dem State-Cookie des Browsers übereinstimmt, die `returnUrl` der Anmeldung an diese Adresse angehängt. Der `state` wird nicht verbraucht: Wer mit „Zurück“ zum Anbieter geht und die Anmeldung dort abschließt, wird weiterhin angemeldet. |
 
 ## Durchreichen von Scopes und Claims {#scope-and-claim-flow-through}
 

@@ -1,6 +1,10 @@
+using Authagonal.Core.Stores;
+using Authagonal.Core.Models;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
 using System.Text.Json;
 using Authagonal.Tests.Infrastructure;
 
@@ -104,6 +108,80 @@ public sealed class AdminEndpointTests : IAsyncLifetime
         Assert.NotNull(await _factory.UserStore.GetAsync(id!));
         // ...and nothing was asked to provision it.
         Assert.DoesNotContain(id, _factory.Provisioning.Provisioned);
+    }
+
+    /// <summary>
+    /// The calling app has made the account itself, so a DELETE still owed to it for that id would delete what it
+    /// has just made: the create discharges it, waiting out a DELETE already being sent.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegisterUser_SkipProvisioning_DischargesTheDeleteOwedForTheId(bool deleteUnderWay)
+    {
+        SetAdminAuth();
+        await _factory.ProvisioningAppStore.UpsertAsync(new ProvisioningAppConfig
+        {
+            AppId = "app-a", Name = "App A", CallbackUrl = "https://hooks.example.com/prov/",
+        });
+        await _factory.OwedCompensationStore.RecordAsync(new OwedCompensation
+        {
+            UserId = "made-by-the-app", AppId = "app-a", TransactionId = "earlier",
+            OwedSince = DateTimeOffset.UtcNow.AddMinutes(-5), NextAttemptAt = DateTimeOffset.UtcNow.AddHours(1),
+        });
+        if (deleteUnderWay)
+            await _factory.UserProvisionStore.HoldAsync(new ProvisionHold
+            {
+                UserId = "made-by-the-app", AppId = "app-a", TransactionId = "deleting-retrier", HeldAt = DateTimeOffset.UtcNow,
+            });
+
+        var create = _client.PostAsJsonAsync("/api/v1/profile/", new
+        {
+            userId = "made-by-the-app",
+            email = "made-by-the-app@example.com",
+            password = "Str0ng!Pass",
+            skipProvisioning = true
+        });
+        if (deleteUnderWay)
+        {
+            await Task.Delay(500);
+            Assert.False(create.IsCompleted);
+            await _factory.UserProvisionStore.ReleaseHoldAsync("made-by-the-app", "app-a", "deleting-retrier");
+        }
+
+        Assert.Equal(HttpStatusCode.Created, (await create).StatusCode);
+        Assert.Null(await ((IOwedCompensationStore)_factory.OwedCompensationStore).GetAsync("made-by-the-app", "app-a"));
+        Assert.Empty(await _factory.UserProvisionStore.GetHoldsAsync("made-by-the-app"));
+    }
+
+    /// <summary>A host with no provisioning app configured is off: its owed table is never read.</summary>
+    [Fact]
+    public async Task RegisterUser_SkipProvisioning_WithNoProvisioningApp_DoesNotReadTheOwedTable()
+    {
+        await using var factory = new AuthagonalTestFactory
+        {
+            AfterAuthagonalCore = services => services.AddSingleton(
+                DispatchProxy.Create<IOwedCompensationStore, UnreadableOwedStore>()),
+        };
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await factory.SeedTestDataAsync();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await factory.GetAdminTokenAsync(client));
+
+        var response = await client.PostAsJsonAsync("/api/v1/profile/", new
+        {
+            email = "no-apps@example.com",
+            password = "Str0ng!Pass",
+            skipProvisioning = true
+        });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    public class UnreadableOwedStore : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => throw new InvalidOperationException("the owed table cannot be read");
     }
 
     [Fact]
@@ -214,6 +292,28 @@ public sealed class AdminEndpointTests : IAsyncLifetime
         var json = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("Updated", json.GetProperty("firstName").GetString());
         Assert.Equal("Acme Inc", json.GetProperty("companyName").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateUser_ChangedPhone_ClearsPhoneNumberConfirmed_AndSameNumberKeepsIt()
+    {
+        SetAdminAuth();
+        var user = await _factory.SeedTestUserAsync(email: "phone-admin@example.com");
+        user.Phone = "+61400000001";
+        user.PhoneNumberConfirmed = true; // as a Duende migration carries it
+        await _factory.UserStore.UpdateAsync(user);
+
+        // The same number again changes nothing about what was confirmed.
+        var same = await _client.PutAsJsonAsync("/api/v1/profile/", new { userId = user.Id, phone = "+61400000001" });
+        Assert.Equal(HttpStatusCode.OK, same.StatusCode);
+        Assert.True((await same.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("phoneNumberConfirmed").GetBoolean());
+
+        var response = await _client.PutAsJsonAsync("/api/v1/profile/", new { userId = user.Id, phone = "+61400000002" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("+61400000002", json.GetProperty("phone").GetString());
+        Assert.False(json.GetProperty("phoneNumberConfirmed").GetBoolean(), "a new number was never confirmed");
+        Assert.False((await _factory.UserStore.GetAsync(user.Id))!.PhoneNumberConfirmed);
     }
 
     [Fact]
@@ -458,6 +558,54 @@ public sealed class AdminEndpointTests : IAsyncLifetime
         Assert.Equal(0, stored.AccessFailedCount);
     }
 
+    // -----------------------------------------------------------------------
+    // PhoneNumberConfirmed — carried across by the Duende migrator, read back by the admin API beside phone
+    // -----------------------------------------------------------------------
+
+    [Fact]
+    public async Task GetUser_ReturnsPhoneNumberConfirmedBesidePhone()
+    {
+        SetAdminAuth();
+        var confirmed = await _factory.SeedTestUserAsync(email: "phone-confirmed@example.com");
+        confirmed.Phone = "+15550100";
+        confirmed.PhoneNumberConfirmed = true;
+        await _factory.UserStore.UpdateAsync(confirmed);
+        var unconfirmed = await _factory.SeedTestUserAsync(email: "phone-unconfirmed@example.com");
+        unconfirmed.Phone = "+15550101";
+        await _factory.UserStore.UpdateAsync(unconfirmed);
+
+        var yes = await (await _client.GetAsync($"/api/v1/profile/{confirmed.Id}")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("+15550100", yes.GetProperty("phone").GetString());
+        Assert.True(yes.GetProperty("phoneNumberConfirmed").GetBoolean());
+
+        var no = await (await _client.GetAsync($"/api/v1/profile/{unconfirmed.Id}")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("+15550101", no.GetProperty("phone").GetString());
+        Assert.False(no.GetProperty("phoneNumberConfirmed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ListUsers_ReturnsPhoneNumberConfirmedBesidePhone()
+    {
+        SetAdminAuth();
+        var confirmed = await _factory.SeedTestUserAsync(email: "list-confirmed@example.com");
+        confirmed.Phone = "+15550100";
+        confirmed.PhoneNumberConfirmed = true;
+        await _factory.UserStore.UpdateAsync(confirmed);
+        var unconfirmed = await _factory.SeedTestUserAsync(email: "list-unconfirmed@example.com");
+        unconfirmed.Phone = "+15550101";
+        await _factory.UserStore.UpdateAsync(unconfirmed);
+
+        var list = await (await _client.GetAsync("/api/v1/profile/")).Content.ReadFromJsonAsync<JsonElement>();
+        var users = list.GetProperty("users").EnumerateArray().ToList();
+
+        var yes = users.Single(u => u.GetProperty("id").GetString() == confirmed.Id);
+        Assert.Equal("+15550100", yes.GetProperty("phone").GetString());
+        Assert.True(yes.GetProperty("phoneNumberConfirmed").GetBoolean());
+        var no = users.Single(u => u.GetProperty("id").GetString() == unconfirmed.Id);
+        Assert.Equal("+15550101", no.GetProperty("phone").GetString());
+        Assert.False(no.GetProperty("phoneNumberConfirmed").GetBoolean());
+    }
+
     /// <summary>
     /// A support console needs to tell "forgotten their password" from "never had one, they use
     /// SSO" — opposite advice for someone who cannot get in. Presence only; the hash never leaves.
@@ -506,4 +654,28 @@ public sealed class AdminEndpointTests : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(json.GetProperty("continuationToken").GetString()));
     }
 
+    /// <summary>
+    /// Provisioning refuses an admin-created user: 422 provisioning_rejected, the user is rolled back out of
+    /// every store, and the same request sent again, once provisioning succeeds, creates it.
+    /// </summary>
+    [Fact]
+    public async Task RegisterUser_ProvisioningFailure_LeavesUserInNoPlace_Answers422_AndRetrySucceeds()
+    {
+        SetAdminAuth();
+        const string email = "rolled-back-admin@example.com";
+        var body = new { email, password = "Str0ng!Pass", firstName = "Jane" };
+        _factory.RefuseAfterARecord();
+
+        var refused = await _client.PostAsJsonAsync("/api/v1/profile/", body);
+
+        Assert.Equal((HttpStatusCode)422, refused.StatusCode);
+        Assert.Equal("provisioning_rejected", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        await _factory.AssertUserInNoPlaceAsync(_factory.Provisioning.Provisioned.Single(), email);
+
+        _factory.ProvisionSuccessfully();
+        var retry = await _client.PostAsJsonAsync("/api/v1/profile/", body);
+
+        Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
+        Assert.NotNull(await _factory.UserStore.FindByEmailAsync(email));
+    }
 }

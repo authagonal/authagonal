@@ -112,6 +112,16 @@ public sealed class SamlProviderConfig
     /// </summary>
     public bool AllowUninvitedJit { get; set; }
 
+    /// <summary>
+    /// Email domains whose people are sent to this connection when they register. An address under one,
+    /// matched by walking its labels up (<c>a.northfield.edu.au</c> matches <c>northfield.edu.au</c>), is
+    /// answered with this connection's <c>sso_required</c> at registration instead of creating a password
+    /// account. It never refuses a password sign-in, unlike <see cref="AllowedDomains"/>. Tenant-level
+    /// connections only: the admin API refuses it on an organisation's own connection. Empty by default,
+    /// and what a stored row written before the property existed reads back as.
+    /// </summary>
+    public List<string> RegistrationDomains { get; set; } = [];
+
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }
 }

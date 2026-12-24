@@ -16,8 +16,11 @@ namespace Authagonal.SqlProvider;
 [JsonSerializable(typeof(AuthUser))]
 [JsonSerializable(typeof(Role))]
 [JsonSerializable(typeof(Scope))]
+[JsonSerializable(typeof(BrandingSet))]
 [JsonSerializable(typeof(ProvisioningAppConfig))]
 [JsonSerializable(typeof(UserProvision))]
+[JsonSerializable(typeof(ProvisionHold))]
+[JsonSerializable(typeof(OwedCompensation))]
 [JsonSerializable(typeof(OidcProviderConfig))]
 [JsonSerializable(typeof(SamlProviderConfig))]
 [JsonSerializable(typeof(SsoDomain))]
@@ -30,4 +33,5 @@ namespace Authagonal.SqlProvider;
 [JsonSerializable(typeof(OrganizationMembership))]
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(OrganizationSignInRules))]
 internal partial class SqlJsonContext : JsonSerializerContext;

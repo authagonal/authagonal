@@ -18,10 +18,10 @@ public static class ScimGroupEndpoints
 
             group.MapGet("/", ListGroupsAsync);
             group.MapGet("/{id}", GetGroupAsync);
-            group.MapPost("/", CreateGroupAsync).DisableAntiforgery();
-            group.MapPut("/{id}", ReplaceGroupAsync).DisableAntiforgery();
-            group.MapPatch("/{id}", PatchGroupAsync).DisableAntiforgery();
-            group.MapDelete("/{id}", DeleteGroupAsync);
+            group.MapPost("/", CreateGroupAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimGroupEndpoints.CreateAsync);
+            group.MapPut("/{id}", ReplaceGroupAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimGroupEndpoints.ReplaceAsync);
+            group.MapPatch("/{id}", PatchGroupAsync).DisableAntiforgery().WithOrganizationScope(OrganizationScimGroupEndpoints.PatchAsync);
+            group.MapDelete("/{id}", DeleteGroupAsync).WithOrganizationScope(OrganizationScimGroupEndpoints.DeleteAsync);
         }
 
         return app;
@@ -30,11 +30,11 @@ public static class ScimGroupEndpoints
     private static string GetBaseUrl(Authagonal.Core.Services.ITenantContext tenantContext) =>
         tenantContext.Issuer;
 
-    // SCIM groups are owned by the SCIM client that created them (stored in OrganizationId).
-    // Every read/write must verify the caller owns the group, otherwise one SCIM client could
-    // read, modify the membership of, or delete another client's groups.
+    // SCIM groups are owned by the key that created them (stored in OrganizationId): the SCIM client, or
+    // organization:{orgId} for a credential confined to an organisation. Every read/write must verify the
+    // caller owns the group, otherwise one caller could read, modify the membership of, or delete another's.
     private static string? CallerClientId(HttpContext httpContext) =>
-        httpContext.User.FindFirst("client_id")?.Value;
+        ScimClaims.OwnerKey(httpContext.User);
 
     private static bool OwnedByCaller(ScimGroup group, HttpContext httpContext) =>
         !string.IsNullOrEmpty(group.OrganizationId) &&
@@ -56,12 +56,12 @@ public static class ScimGroupEndpoints
     /// cost the applier has, and the membership applier is quadratic in the ids supplied. A real provisioning
     /// connector sends a handful of operations per resource.
     /// </remarks>
-    private const int MaxPatchOperations = 100;
+    internal const int MaxPatchOperations = 100;
 
     /// <summary>
     /// How many member ids an operation's <c>value</c> names, so the cost can be bounded before it is paid.
     /// </summary>
-    private static int CountSuppliedMembers(ScimPatchApplier.PatchOperation operation)
+    internal static int CountSuppliedMembers(ScimPatchApplier.PatchOperation operation)
     {
         if (operation.Value is not { } value) return 0;
         return value.ValueKind == System.Text.Json.JsonValueKind.Array ? value.GetArrayLength() : 1;
@@ -205,6 +205,13 @@ public static class ScimGroupEndpoints
         if (filterExpression is null)
         {
             var (page, total) = await groupStore.ListAsync(clientId, start, pageSize, ct);
+            // A group being deleted is not there to see. Only an organisation's can be, and one in an organisation's
+            // whole list moves every page after it, so then the pages are cut from the list without it.
+            if (ScimClaims.IsOrganizationKey(clientId))
+            {
+                var there = (await groupStore.ListAsync(clientId, 1, int.MaxValue, ct)).Groups.Where(g => !g.IsBeingDeleted).ToList();
+                (page, total) = (there.Skip(start - 1).Take(pageSize).ToList(), there.Count);
+            }
             var pageResources = page.Select(g => ScimGroupResource.FromGroup(g, baseUrl)).ToList();
             var nextStart = start + pageResources.Count;
             return ScimResults.Success(new ScimListResponse<object>
@@ -246,7 +253,7 @@ public static class ScimGroupEndpoints
             foreach (var group in groups)
             {
                 var resource = ScimGroupResource.FromGroup(group, baseUrl);
-                if (!ScimFilterEvaluator.Matches(filterExpression, resource))
+                if (group.IsBeingDeleted || !ScimFilterEvaluator.Matches(filterExpression, resource))
                     continue;
                 matched++;
                 if (matched > skip && matches.Count < pageSize)
@@ -299,7 +306,7 @@ public static class ScimGroupEndpoints
             return ScimResults.Error(429, "tooMany", "Too many SCIM requests. Please try again later.");
 
         var group = await groupStore.GetAsync(id, ct);
-        if (group is null || !OwnedByCaller(group, httpContext))
+        if (group is null || group.IsBeingDeleted || !OwnedByCaller(group, httpContext))
             return ScimResults.NotFound($"Group '{id}' not found");
 
         var baseUrl = GetBaseUrl(tenantContext);

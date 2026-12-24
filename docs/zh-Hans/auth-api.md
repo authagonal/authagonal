@@ -69,10 +69,23 @@ Content-Type: application/json
 | `locked_out` | 423 | 失败尝试次数过多。会包含 `retryAfter`（秒）。 |
 | `account_disabled` | 403 | 账户已停用（仅在密码正确后才会显示） |
 | `email_not_confirmed` | 403 | 邮箱尚未验证（仅在密码正确后才会显示） |
+| `password_change_required` | 403 | 密码正确，但用户必须先修改密码才能获得会话（仅在密码正确且通过任何 MFA 步骤之后才会显示）。响应正文包含一次性重置令牌 `resetToken`。见下文。 |
 | `sso_required` | 409 | 该域名要求使用 SSO。`redirectUrl` 指向 SSO 登录。 |
+| `sign_in_method_not_allowed` | 403 | 用户所在的组织不允许对此邮箱使用密码登录。响应还包含 `allowedMethods`(见[登录规则的拒绝](#sign-in-rule-refusals))。它在密码之前检查,因此错误的密码也会得到这个响应。 |
 | `captcha_failed` | 400 | Turnstile 验证失败（仅在配置了 Turnstile 时出现；此时请求需要携带 `turnstileToken` 字段） |
 | `email_required` | 400 | 邮箱字段为空 |
 | `password_required` | 400 | 密码字段为空 |
+
+**需要修改密码（403）：**被标记为需要修改密码的用户（从 `ChangePassword` 标志已设置的 Duende 源迁移而来的用户，参见[迁移](migration)），通过密码登录不会获得会话。在通过密码以及该用户已有或必须注册的任何 MFA 步骤之后，返回的响应为：
+
+```json
+{
+  "error": "password_change_required",
+  "resetToken": "base64url-token"
+}
+```
+
+`resetToken` 的签发方式与忘记密码邮件中的令牌相同：以 `token` 的形式在 `POST /api/auth/reset-password` 兑换它。默认登录界面会将用户带到 `/reset-password?p={resetToken}&reason=password_change_required`，重置页面会说明他们为何来到这里。重置成功后会设置新密码并清除该要求；之后的登录就是普通登录。`POST /api/auth/mfa/verify`（见下文）以及 TOTP 和 WebAuthn 设置确认在完成密码登录时，也会返回同样的响应。SAML、OIDC 和通行密钥登录不受此限制。
 
 ### 注册账户 {#register}
 
@@ -92,6 +105,8 @@ Content-Type: application/json
 
 注册有意设计为**不暴露枚举信息**：如果该邮箱已注册，响应同样是中立的 `201`（附带一个一次性的 `userId`），而真正的所有者会收到一封登录/重置通知邮件。注册还按 IP 限流，超出时返回 `429 rate_limited`（时间窗口和上限可通过 `Auth:MaxRegistrationsPerIp` / `Auth:RegistrationWindowMinutes` 配置）。
 
+受某个组织的[登录规则](organizations#sign-in-rules)约束、或属于某个连接的 `registrationDomains` 的邮箱地址,会在创建任何东西之前得到答复:规则排除密码且恰好允许一种外部方式时,或者没有规则约束该地址而某个连接拥有其域名时,为 `409 sso_required`,其中的 `redirectUrl` 以 `loginHint` 携带该地址;规则排除密码,且不允许任何外部方式或允许多种外部方式时,为[登录规则的拒绝](#sign-in-rule-refusals)中的 `403`。它只取决于地址的域名,因此不会泄露账户是否存在。
+
 ### 确认邮箱 {#confirm-email}
 
 ```
@@ -99,7 +114,9 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-使用验证邮件中的令牌确认用户的邮箱地址。`GET` 是邮件中可点击的链接，它会重定向到 `/login?email_confirmed=1`（当注册源自 OAuth 流程时，还会附加 `continue_client` 参数）。`POST` 是程序化路径，返回 JSON（令牌也可以在 JSON 正文中以 `{ "token": "..." }` 的形式提供）；响应包含一个可选的 `appLink`（“继续前往应用”的目标）。
+使用验证邮件中的令牌确认用户的邮箱地址。`GET` 是邮件中可点击的链接：它显示一个一键页面，不做任何更改。页面上的按钮以 `POST` 提交令牌，浏览器随后被重定向到 `/login?email_confirmed=1`。调用 `POST` 的程序会收到 JSON（令牌也可以在 JSON 正文中以 `{ "token": "..." }` 的形式提供）；响应包含一个可选的 `appLink`（“继续前往应用”的目标）。
+
+当注册来自某次登录时，浏览器被引导到的每个 `/login` 地址都会保留它：`continue_client` 指明客户端，`returnUrl` 保存要返回的请求，注册时有哪一项就带哪一项。超过 2048 个字符的 `returnUrl` 会被省略。这涵盖成功重定向、`error=` 重定向，以及一键页面的“已过期”和“已确认”响应上的登录链接。
 
 ### 提供方 {#providers}
 
@@ -150,6 +167,16 @@ Content-Type: application/json
 
 始终返回 `200`（防止枚举）。如果用户存在，则发送重置邮件。
 
+可选的查询参数 `returnUrl`（`POST /api/auth/forgot-password?returnUrl=...`）是用户正在离开的那次登录。默认登录界面会发送它。重置链接会将其沿用下去：
+
+| 发送的 `returnUrl` | 重置链接附加 |
+|---|---|
+| 本服务器上的路径，或颁发者来源的绝对 URL，最多 2048 个字符，且不含 `request_uri`（推送的请求几分钟后即过期） | `&returnUrl=...` |
+| 其他指定了 `client_id` 的值 | `&continue_client=...` |
+| 其他任何值，或未提供 | 不附加任何内容 |
+
+如果该地址所属组织的[登录规则](organizations#sign-in-rules)排除了密码,请求会以[登录规则的拒绝](#sign-in-rule-refusals)中的 `403` 被拒绝,并且不发送任何邮件。拒绝针对的是域名,因此仍然不会泄露账户是否存在。
+
 ### 重置密码 {#reset-password}
 
 ```
@@ -167,6 +194,9 @@ Content-Type: application/json
 | `weak_password` | 不满足强度要求 |
 | `invalid_token` | 令牌格式错误 |
 | `token_expired` | 令牌已过期（默认有效期 60 分钟，可通过 `Auth:PasswordResetExpiryMinutes` 配置） |
+| `sign_in_method_not_allowed` | 已存储用户所在的组织不允许密码(`403`,带 `allowedMethods`)。它在兑换令牌时检查,因此也覆盖规则之前发出的链接,并且令牌不会被消耗。 |
+
+重置成功也会清除用户身上的 `password_change_required` 标志。
 
 ### 会话 {#session}
 
@@ -259,6 +289,53 @@ GET /api/auth/sso-check?email=user@acme.com
 }
 ```
 
+### 登录方式 {#sign-in-methods}
+
+```
+GET /api/auth/sign-in-methods?email=user@acme.com
+```
+
+与 SSO 检查一样是匿名的,并且只根据邮箱的域名读取,因此绝不会说明账户是否存在。它回答组织的[登录规则](organizations#sign-in-rules)允许这个地址使用哪些方式,这样登录应用就只显示这些方式,并附上一条说明组织限制了成员登录方式的提示:
+
+```json
+{
+  "restricted": true,
+  "methods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" }
+  ]
+}
+```
+
+`type` 是 `password`、`passkey`、`oidc` 或 `saml`;`id` 是 `password`、`passkey` 或连接的 id,`name` 是连接的显示名称。关于规则不会返回其他任何内容:没有租户 id,没有固定值,也没有组织。没有规则的地址、格式错误的地址和缺失的地址都回答 `{ "restricted": false, "methods": [] }`,登录应用像以前一样显示所有方式。这个查询只是给登录界面的提示。执行并不依赖它,因为每个入口都会自己询问规则。
+
+### 登录规则的拒绝 {#sign-in-rule-refusals}
+
+当组织的[登录规则](organizations#sign-in-rules)拒绝一次登录时,密码登录、无密码登录的完成、注册、忘记密码和重置密码都以 `403` 作答:
+
+```json
+{
+  "error": "sign_in_method_not_allowed",
+  "error_description": "Your organization requires you to sign in with Acme Entra, a passkey or your email and password.",
+  "allowedMethods": [
+    { "id": "acme-entra", "type": "oidc", "name": "Acme Entra" },
+    { "id": "passkey", "type": "passkey", "name": "Passkey" },
+    { "id": "password", "type": "password", "name": "Email and password" }
+  ]
+}
+```
+
+| `error` | 含义 |
+|---|---|
+| `sign_in_method_not_allowed` | 该方式不在规则允许的方式之中。`error_description` 列出允许的方式。 |
+| `sign_in_account_not_managed` | 该连接是允许的,但它的令牌并非来自组织固定的 Entra 租户(`tid`)或托管域名(`hd`),或不带该声明。`error_description` 指明应改用的账户。 |
+
+`allowedMethods` 以上面查询的形式列出规则允许的内容:先是连接,然后是通行密钥,然后是密码。`error_description` 是英文的;登录界面应显示它自己对 `error` 的翻译。
+
+OIDC 回调和 SAML ACS 通过重定向拒绝（发生在创建任何用户之前），重定向到本次登录自身的返回地址。在普通流程中，该地址是 `/connect/authorize`，它只向登录应用发送 `?error=<code>`，不带描述，因此自建的登录界面应针对该代码显示自己的句子。用 `idp_hint` 发起的登录，或在任何人登录之前就被路由到某个组织的连接的登录，则改为在应用的 `redirect_uri` 上把错误返回给应用。
+
+已有的会话会依据规则再次检查。在 `/connect/authorize` 处,方式已不再被允许的会话会被登出并送去登录(`prompt=none` 时为 `login_required`),刷新则以 `invalid_grant` 被拒绝但保留授权,因此规则再次允许该会话的方式时,会话就回来了。`POST /api/v1/token` 签发的令牌获得豁免。见[会话会被再次检查](organizations#a-session-is-checked-again)。
+
 ### 密码策略 {#password-policy}
 
 ```
@@ -309,7 +386,7 @@ Content-Type: application/json
 }
 ```
 
-验证一个 MFA 质询。成功时设置身份验证 Cookie 并返回用户信息。
+验证一个 MFA 质询。成功时设置身份验证 Cookie 并返回用户信息。如果该质询来自一个被标记为需要修改密码的用户的密码登录，则正确的验证码得到的是 `403 password_change_required` 和一个 `resetToken`（质询被消耗，不会设置 Cookie；参见[登录](#login)）。
 
 **方法：**
 
@@ -351,6 +428,8 @@ POST /api/auth/mfa/totp/confirm
 { "setupToken": "...", "code": "123456" }
 → { "success": true }
 ```
+
+当该确认是一个被标记为需要修改密码的用户的密码登录的最后一步时（使用设置令牌完成），注册会保留，设置令牌随即作废，响应为 `403 password_change_required` 和一个 `resetToken`（参见[登录](#login)）。下面的 WebAuthn 确认也是如此。
 
 ### WebAuthn / 通行密钥设置 {#webauthn--passkey-setup}
 
@@ -396,6 +475,8 @@ POST /api/auth/mfa/passwordless/complete
 
 无需任何预先用户上下文的可发现凭据（常驻通行密钥）登录：`begin` 签发一个 `allowCredentials` 列表为空的断言质询，`complete` 则**根据**所选的通行密钥解析出用户，验证断言并让其登录（会话带有 MFA 标记，因为通行密钥是抗网络钓鱼的强身份验证）。由于在该流程之前没有识别出任何用户，WebAuthn §7.2 第 6 步规定此处身份验证器的用户句柄是必需的：不带用户句柄的断言会被拒绝并返回 `401 user_handle_required`，而用户句柄指向凭据所有者以外账户的断言会被拒绝并返回 `401 credential_not_found`。如果解析出的用户的邮箱域名被路由到 SSO，登录会被拒绝并返回 `409 sso_required` + `redirectUrl`，使本地通行密钥无法绕开强制使用的 IdP。
 
+如果用户所在组织的[登录规则](organizations#sign-in-rules)排除了通行密钥,`complete` 会在 `sso_required` 检查之后,以[登录规则的拒绝](#sign-in-rule-refusals)中的 `403` 被拒绝。通行密钥登录计为 `passkey`。
+
 ## 设备授权（RFC 8628） {#device-authorization-rfc-8628}
 
 ### 请求设备代码 {#request-device-code}
@@ -419,6 +500,8 @@ client_id=my-cli&scope=openid+profile
   "interval": 5
 }
 ```
+
+当客户端指定了[品牌配置集](branding#branding-sets)时，`verification_uri_complete` 末尾还会带有 `&client_id=...`，以便登录页面使用该配置集。`GET /device` 将 `user_code` 和 `client_id` 传递给登录应用的 `/device` 页面。`verification_uri` 从不携带客户端。
 
 `expires_in` 来自客户端的 `DeviceCodeLifetimeSeconds`（默认 300）。设备向用户显示 `verification_uri` 和 `user_code`，然后使用 `device_code` 轮询令牌端点，间隔不得短于 `interval` 秒，否则令牌端点会返回 `slow_down`（RFC 8628 §3.5）。在用户尚未批准时，令牌端点返回 `authorization_pending`。用户访问验证 URI、登录，并输入用户代码以批准。
 
@@ -645,7 +728,9 @@ GET /.well-known/openid-configuration/jwks
 1. 在路径 `/login`、`/forgot-password`、`/reset-password`、`/consent`、`/device` 上提供你的界面
 2. 授权端点会将未通过身份验证的用户重定向到 `/login?returnUrl={encoded-authorize-url}`
 3. 登录成功（Cookie 已设置）后，将用户重定向到 `returnUrl`
-4. 密码重置链接使用 `{Issuer}/login/reset-password?p={token}`（登录 SPA 挂载在 `/login` 之下）
+4. 密码重置链接使用 `{Issuer}/login/reset-password?p={token}`（登录 SPA 挂载在 `/login` 之下）；当请求来自某次登录时，其后跟有 `&returnUrl=...` 或 `&continue_client=...`（参见[忘记密码](#forgot-password)）。在返回登录和重新申请的链接上保留它
+5. 在你自己的链接上保留 `returnUrl`、`continue_client` 和设备页面的 `client_id`，包括让未登录用户去登录时使用的 `returnUrl`。[品牌配置集](branding#how-a-page-finds-its-client)依靠它们确定客户端
+6. 返回时，OIDC 提供方的错误会到达 `/login?error=oidc_error&error_description=...`；如果主机配置了[品牌配置集](branding#branding-sets)、这次登录带有 `returnUrl`，且返回的 `state` 与浏览器的 Cookie 匹配，也会一并附上
 
 你的界面必须与 API 位于**同一来源**，因为：
 - Cookie 身份验证使用 `SameSite=Lax` + `HttpOnly`

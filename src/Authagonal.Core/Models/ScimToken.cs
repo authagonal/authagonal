@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Authagonal.Core.Models;
 
 public sealed class ScimToken
@@ -36,6 +38,15 @@ public sealed class ScimToken
     /// </para>
     /// </remarks>
     public string? OrganizationId { get; set; }
+
+    /// <summary>
+    /// Confines this credential to <see cref="OrganizationId"/>: it reads and writes that organisation's
+    /// users and groups and no others, and stops working when the organisation is disabled or deleted.
+    /// False leaves the token as it has always been, owning by client and only tagging with the id —
+    /// which is what a row written before the property existed reads back.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OrganizationScoped { get; set; }
 
     /// <summary>
     /// Email domains this credential may provision into. Empty means unrestricted.

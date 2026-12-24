@@ -27,6 +27,9 @@ public sealed class GrantEntity : ITableEntity
     /// <summary>The sign-in session this grant was minted under. Null on rows written before this column.</summary>
     public string? SessionId { get; set; }
 
+    /// <summary>The issuer the grant was minted under. Null on rows written before this column.</summary>
+    public string? Issuer { get; set; }
+
     public static GrantEntity FromModel(PersistedGrant grant, string hashedKey) => new()
     {
         PartitionKey = hashedKey,
@@ -39,6 +42,7 @@ public sealed class GrantEntity : ITableEntity
         ExpiresAt = grant.ExpiresAt,
         ConsumedAt = grant.ConsumedAt,
         SessionId = grant.SessionId,
+        Issuer = grant.Issuer,
     };
 
     public PersistedGrant ToModel() => new()
@@ -52,5 +56,6 @@ public sealed class GrantEntity : ITableEntity
         ExpiresAt = ExpiresAt,
         ConsumedAt = ConsumedAt,
         SessionId = SessionId,
+        Issuer = Issuer,
     };
 }

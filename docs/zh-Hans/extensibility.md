@@ -85,7 +85,8 @@ builder.Services.AddAuthagonal(builder.Configuration);
 | `ITenantContext` | `DefaultTenantContext`（从 `IConfiguration` 读取） | 多租户部署中的租户解析 |
 | `IKeyManager` | `ProtocolKeyManager`（单例，来自 `Authagonal.Protocol`） | 签名密钥管理；覆盖它以实现按租户的密钥隔离 |
 | `IProvisioningAppProvider` | `ConfigProvisioningAppProvider`（作用域） | 解析可用的预配应用；覆盖它以实现动态或按租户的应用解析 |
-| `IAuditLogger` | `NullAuditLogger`（空操作） | 配置变更和安全相关事件的审计记录 |
+| `IAuditLogger` | `NullAuditLogger`（空操作） | 配置变更和安全相关事件的审计记录；`LogAsync(AuditEntry)` 以 `OrganizationId` 携带某一行所涉及的组织 |
+| `IOrganizationEventSink` | 无；通过 `AddAuthagonalOrganizationEvents<TSink>()` 注册（scoped），不调用则什么都不会运行 | 接收对组织、成员资格和域名的每一次变更，先持久记录，再至少送达一次，并保持顺序 |
 | `IClientCredentialsClaimsTransformer` | `NullClientCredentialsClaimsTransformer`（单例，来自 `Authagonal.Protocol`） | 在 `client_credentials` 签发时校验调用方提供的上下文，并将声明强制写入令牌，或拒绝签发 |
 | `ITokenExchangeSubjectTransformer` | `NullTokenExchangeSubjectTransformer`（单例，来自 `Authagonal.Protocol`） | RFC 8693 令牌交换的主体映射；参见[智能体身份验证](agentic-auth) |
 | `ITurnstileKeyProvider` | `OptionsTurnstileKeyProvider`（作用域，读取 `TurnstileOptions`） | 本次请求适用哪个 Turnstile 站点密钥和密钥 |
@@ -234,6 +235,56 @@ public sealed class DomainRestrictionHook : IAuthHook
     // ... other methods return Task.CompletedTask
 }
 ```
+
+## IAuditLogger 和 AuditEntry {#iauditlogger-and-auditentry}
+
+`IAuditLogger` 记录库为配置变更和安全相关事件写入的审计行。库自身不保存任何审计行：这些行去往你的日志记录器发送的地方。
+
+```csharp
+public interface IAuditLogger
+{
+    Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default);
+
+    // Default member: forwards to the method above unchanged
+    Task LogAsync(AuditEntry entry, CancellationToken ct = default);
+}
+
+public sealed record AuditEntry(string Actor, string Action, string EntityType,
+    string? EntityId = null, string? Detail = null, string? OrganizationId = null);
+```
+
+`AuditEntry` 增加了一个字段 `OrganizationId`，库写入的每一条涉及某个组织的行（`organization.*` 操作、组织范围的 SCIM 行、针对单一组织邀请的 `user.invite_resent`，以及绑定到某个组织的连接或令牌的 SSO 连接行和 SCIM 令牌行；完整列表见[按组织划分的审计行](organizations#audit-rows-by-organization)）都会设置它。只实现六个参数方法的日志记录器仍可编译，并且看到的每一行与以前完全相同。要按组织存储和读取行，请重写 `AuditEntry` 成员：
+
+```csharp
+public sealed class SqlAuditLogger(AuditDb db) : IAuditLogger
+{
+    public Task LogAsync(string actor, string action, string entityType,
+        string? entityId = null, string? detail = null, CancellationToken ct = default)
+        => LogAsync(new AuditEntry(actor, action, entityType, entityId, detail), ct);
+
+    public Task LogAsync(AuditEntry entry, CancellationToken ct = default)
+        => db.InsertAsync(entry.Actor, entry.Action, entry.EntityType, entry.EntityId,
+                          entry.Detail, entry.OrganizationId, ct);   // index OrganizationId
+}
+```
+
+各行以及其中哪些带有 `OrganizationId`，列在[组织 → 审计操作](organizations#audit-actions)中。
+
+## IOrganizationEventSink {#iorganizationeventsink}
+
+`IOrganizationEventSink`（`Authagonal.Core.Services`）是主机获知对组织、其成员资格或其域名的每一次变更的途径：十种事件类型为 `organization.created`、`organization.updated`、`organization.deleted`、`organization.member.invited`、`organization.member.joined`、`organization.member.suspended`、`organization.member.removed`、`organization.member.roles_changed`、`organization.domain.verified` 和 `organization.domain.removed`。与 `IAuthHook` 的通知不同，事件在送达之前会先记录在主机自己的存储中，因此崩溃或处理程序失败都不会使它丢失。
+
+```csharp
+public interface IOrganizationEventSink
+{
+    Task DeliverAsync(OrganizationEvent evt, CancellationToken ct);
+}
+```
+
+通过 `AddAuthagonalOrganizationEvents<TSink>(Action<OrganizationEventOptions>? configure = null)` 注册接收器来启用它。与这里的其他扩展点不同，它要在 `AddAuthagonal()` 和存储提供程序的注册**之后**调用，因为它会装饰已注册的组织存储；缺少它们时会抛出 `InvalidOperationException`。不调用它，就不会记录或分发任何内容，也不会创建任何表。
+
+接收器在每个分发轮次从新的作用域解析，并按提交顺序逐个接收事件。返回表示确认事件；抛出异常则表示让同一事件在一段等待后再次提供，后面的事件在它之后等待。送达是至少一次，因此请按 `Id` 幂等地应用每个事件，并为每个主体保留最高 `Version` 对应的状态。`OrganizationEventOptions`（`PendingTimeout`、`PollInterval`、`RetryInitialDelay`、`RetryMaxDelay`、`Retention`）、事件的字段以及其余的送达保证，见[组织 → 组织事件](organizations#organization-events)。提供程序自己的存储实现 `IOrganizationEventStore`（`Authagonal.Core.Stores`），并在调用之前注册为单例。
 
 ## IClientCredentialsClaimsTransformer {#iclientcredentialsclaimstransformer}
 

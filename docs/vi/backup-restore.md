@@ -102,7 +102,9 @@ Mọi bộ lọc `Timestamp` tăng dần đều trừ đi một biên an toàn n
 
 Công cụ sao lưu mặc định bao gồm mọi bảng của Authagonal (`BackupDefaults.Tables`):
 
-`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`
+`Users`, `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `Clients`, `Grants`, `GrantsBySubject`, `GrantsByExpiry`, `SigningKeys`, `SsoDomains`, `SamlProviders`, `OidcProviders`, `UpstreamRefreshTokens`, `UserProvisions`, `OwedCompensations`, `MfaCredentials`, `MfaChallenges`, `MfaWebAuthnIndex`, `ScimTokens`, `ScimGroups`, `ScimGroupExternalIds`, `ScimGroupRoleMappings`, `Roles`, `UserRoles`, `Scopes`, `BrandingSets`, `AgentProfiles`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships`, `OrganizationEvents`
+
+`OwedCompensations` chứa các lệnh xóa bù trừ mà một giao dịch [cấp phát](provisioning#compensating-deletes-and-owed-deletes) thất bại vẫn còn nợ một ứng dụng downstream.
 
 `AgentProfiles`, `UserRoles` và `UpstreamRefreshTokens` được đưa vào tập này có chủ đích: thiếu chúng, một bản triển khai được khôi phục sẽ âm thầm yếu hơn bản đã được sao lưu (agent client mất giới hạn trần và các cổng chấp thuận, vai trò được định nghĩa nhưng không ai nắm giữ, refresh token phía trên biến mất).
 
@@ -158,6 +160,8 @@ dotnet run --project tools/Authagonal.Restore -- \
 
 Các tệp sao lưu nén gzip (`.jsonl.gz`) được tự động phát hiện và giải nén; không cần thêm cờ nào.
 
+Khôi phục cũng đưa phiên bản của [sự kiện tổ chức](organizations#organization-events) lùi lại cùng với phần dữ liệu còn lại, nên mọi consumer của các sự kiện đó phải bỏ các mốc phiên bản đã áp dụng và [đọc lại trạng thái hiện tại](organizations#applying-events-in-a-consumer) trước khi áp dụng thêm.
+
 ### Phát lại tombstone {#tombstone-replay}
 
 Sau các tệp dữ liệu, bước khôi phục áp dụng tệp `_tombstones` của bản sao lưu: mỗi khóa được ghi lại sẽ bị xóa khỏi các bảng đã khôi phục (`RestoreOptions.ApplyTombstones`, mặc định `true`). Các thao tác xóa của một bản tăng dần cũng là một phần trạng thái của nó không kém các thao tác upsert; bỏ qua chúng sẽ làm sống lại các hàng đã xóa, kể cả những hàng đã bị xóa theo GDPR, khi khôi phục một chuỗi gồm bản đầy đủ cộng các bản tăng dần. Bản sao lưu đầy đủ không mang tệp tombstone. Khi khôi phục một bản đầy đủ theo sau là các bản tăng dần, hãy áp dụng chúng từ cũ nhất tới mới nhất để một lần tạo lại về sau được ghi sau một lần xóa trước đó. Hash của tệp tombstone được kiểm tra với manifest giống như các tệp dữ liệu.
@@ -210,7 +214,7 @@ Khi bật đường change-log, một bản sao lưu tăng dần liệt kê các
 
 | Preset | Nội dung |
 |---|---|
-| `BackupDefaults.ChangeLoggedTables` | Các bảng có mọi thao tác ghi đều được change-log ghi nhận đầy đủ: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
+| `BackupDefaults.ChangeLoggedTables` | Các bảng có mọi thao tác ghi đều được change-log ghi nhận đầy đủ: `UserEmails`, `UserFirstNames`, `UserLastNames`, `UserLogins`, `UserExternalIds`, `UserEmailDomains`, `UserEmailLocalPrefixes`, `UserOrganizations`, `ScimGroupRoleMappings`, `ProvisioningApps`, `OwedCompensations`, `Organizations`, `OrganizationSlugs`, `OrganizationMembers`, `UserMemberships` |
 | `BackupDefaults.ChangeLoggedTablesWithUsers` | Cùng tập đó cộng thêm `Users`. Các thao tác ghi trạng thái đăng nhập của Users cố ý không được ghi nhận (đường nóng, giá trị thấp), nên preset này **chỉ an toàn khi bạn cũng chạy lượt quét toàn bộ làm lưới an toàn bên dưới** |
 
 Thuộc tính `ChangeLogTables` của manifest liệt kê những bảng mà một lần chạy đã đọc qua change-log; null hoặc rỗng nghĩa là lần chạy có độ phủ quét toàn bộ (một bản sao lưu đầy đủ, một bản tăng dần quét thông thường, hoặc một lượt quét lưới an toàn).

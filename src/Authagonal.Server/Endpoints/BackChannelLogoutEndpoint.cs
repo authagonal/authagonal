@@ -89,7 +89,9 @@ public static class BackChannelLogoutEndpoint
             try
             {
                 var logoutToken = CreateLogoutToken(
-                    tenantContext.Issuer,
+                    SessionTermination.IssuerOf(
+                        grants.Where(g => string.Equals(g.ClientId, clientId, StringComparison.OrdinalIgnoreCase)),
+                        sessionId: null, tenantContext),
                     clientId,
                     request.SubjectId,
                     keyManager);

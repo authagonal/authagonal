@@ -17,6 +17,8 @@ namespace Authagonal.Server.Services;
 /// </remarks>
 public static class FederatedOrganizationBinding
 {
+    private const int MaxAttempts = 5;
+
     /// <summary>
     /// Ensures this user holds an active membership of <paramref name="organizationId"/>, creating one
     /// if they hold none and accepting a pending invitation, and returns the claim that binds the
@@ -45,63 +47,117 @@ public static class FederatedOrganizationBinding
     /// which is the one thing suspension has to prevent.
     /// </para>
     /// </remarks>
+    public static Task<Claim> BindAsync(
+        IOrganizationMembershipStore memberships,
+        string organizationId,
+        string userId,
+        string connectionId,
+        ILogger logger,
+        CancellationToken ct = default) =>
+        BindAsync(memberships, organizationId, userId, connectionId, logger, null, ct);
+
+    /// <inheritdoc cref="BindAsync(IOrganizationMembershipStore, string, string, string, ILogger, CancellationToken)"/>
     public static async Task<Claim> BindAsync(
         IOrganizationMembershipStore memberships,
         string organizationId,
         string userId,
         string connectionId,
         ILogger logger,
+        OrganizationGroupRoles? groupRoles,
         CancellationToken ct = default)
     {
+        // Written only where the row is still the one read: a directory or an administrator may have suspended,
+        // removed or made it since, and that stands. Bounded; a row that never holds still is left as it is.
         var existing = await memberships.GetAsync(organizationId, userId, ct);
-        if (existing is null)
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
-            var now = DateTimeOffset.UtcNow;
-            await memberships.UpsertAsync(new OrganizationMembership
-            {
-                OrganizationId = organizationId,
-                UserId = userId,
-                Status = MembershipStatus.Active,
-                JoinedAt = now,
-                CreatedAt = now,
-            }, ct);
+            if (await TryBindAsync(existing))
+                break;
 
-            logger.LogInformation(
-                "Created an active membership of organization {OrganizationId} for {UserId}, who signed in "
-                + "through organization-scoped connection {ConnectionId}",
-                organizationId, userId, connectionId);
-        }
-        else if (string.Equals(existing.Status, MembershipStatus.Invited, StringComparison.Ordinal))
-        {
-            var now = DateTimeOffset.UtcNow;
-            await memberships.UpsertAsync(new OrganizationMembership
+            var current = await memberships.GetAsync(organizationId, userId, ct);
+            if (current is null && existing is not null)
             {
-                OrganizationId = existing.OrganizationId,
-                UserId = existing.UserId,
-                Status = MembershipStatus.Active,
-                Roles = [.. existing.Roles],
-                InvitedByUserId = existing.InvitedByUserId,
-                InvitedAt = existing.InvitedAt,
-                JoinedAt = now,
-                CreatedAt = existing.CreatedAt,
-                UpdatedAt = now,
-            }, ct);
-
-            logger.LogInformation(
-                "Accepted {UserId}'s invitation to organization {OrganizationId}: they signed in through "
-                + "organization-scoped connection {ConnectionId}",
-                userId, organizationId, connectionId);
-        }
-        else if (!string.Equals(existing.Status, MembershipStatus.Active, StringComparison.Ordinal))
-        {
-            // Left exactly as it is — see the remarks. Logged because the sign-in succeeds and the
-            // token mint then refuses, which is otherwise an unexplained access_denied.
-            logger.LogInformation(
-                "{UserId} signed in through organization-scoped connection {ConnectionId} but their "
-                + "membership of organization {OrganizationId} is '{Status}', which authorises no token",
-                userId, connectionId, organizationId, existing.Status);
+                logger.LogInformation(
+                    "{UserId}'s membership of organization {OrganizationId} was removed as they signed in, and stays removed",
+                    userId, organizationId);
+                break;
+            }
+            existing = current;
         }
 
         return new Claim(CookieSignInHelper.ConnectionOrganizationClaim, organizationId);
+
+        async Task<bool> TryBindAsync(OrganizationMembership? existing)
+        {
+            if (existing is null)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var written = await memberships.ReplaceIfUnchangedAsync(null, new OrganizationMembership
+                {
+                    OrganizationId = organizationId,
+                    UserId = userId,
+                    Status = MembershipStatus.Active,
+                    JoinedAt = now,
+                    CreatedAt = now,
+                }, ct);
+                if (!written)
+                    return false;
+
+                logger.LogInformation(
+                    "Created an active membership of organization {OrganizationId} for {UserId}, who signed in "
+                    + "through organization-scoped connection {ConnectionId}",
+                    organizationId, userId, connectionId);
+            }
+            else if (string.Equals(existing.Status, MembershipStatus.Invited, StringComparison.Ordinal))
+            {
+                var now = DateTimeOffset.UtcNow;
+                var written = await memberships.ReplaceIfUnchangedAsync(existing, new OrganizationMembership
+                {
+                    OrganizationId = existing.OrganizationId,
+                    UserId = existing.UserId,
+                    Status = MembershipStatus.Active,
+                    Roles = [.. existing.Roles],
+                    GroupRoles = [.. existing.GroupRoles],
+                    Scim = existing.Scim,
+                    InvitedByUserId = existing.InvitedByUserId,
+                    InvitedAt = existing.InvitedAt,
+                    JoinedAt = now,
+                    CreatedAt = existing.CreatedAt,
+                    UpdatedAt = now,
+                }, ct);
+                if (!written)
+                    return false;
+
+                logger.LogInformation(
+                    "Accepted {UserId}'s invitation to organization {OrganizationId}: they signed in through "
+                    + "organization-scoped connection {ConnectionId}",
+                    userId, organizationId, connectionId);
+
+                // The invitation was read before it was saved back, with whatever group roles it held then.
+                if (groupRoles is not null)
+                {
+                    try
+                    {
+                        await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "Could not check the group roles of {UserId} in organization {OrganizationId}",
+                            userId, organizationId);
+                    }
+                }
+            }
+            else if (!string.Equals(existing.Status, MembershipStatus.Active, StringComparison.Ordinal))
+            {
+                // Left exactly as it is — see the remarks. Logged because the sign-in succeeds and the
+                // token mint then refuses, which is otherwise an unexplained access_denied.
+                logger.LogInformation(
+                    "{UserId} signed in through organization-scoped connection {ConnectionId} but their "
+                    + "membership of organization {OrganizationId} is '{Status}', which authorises no token",
+                    userId, connectionId, organizationId, existing.Status);
+            }
+
+            return true;
+        }
     }
 }

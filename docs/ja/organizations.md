@@ -23,10 +23,6 @@ locale: ja
 
 - **組織選択画面はありません。** 複数の組織に所属するユーザーが、どの組織も指定していないリクエストを送ると、`account_selection_required` を受け取ります。これはリライングパーティーがパラメーターを付けて再試行することで対処できるエラーです。ユーザーに選択を求めるホスト型の画面はありません。
 - **組織の管理の委任はありません。** 顧客自身の管理者が自分たちのメンバーを管理できるようにする権限はありません。
-- **組織スコープの SCIM の分離はありません。** 組織に結び付けられた SCIM トークン (`ScimToken.OrganizationId`) は、それが作成するユーザーにタグを付け、ID が実在する組織を指している場合はそのユーザーを有効なメンバーにします ([SCIM トークンによるメンバーシップ](#membership-from-a-scim-token) を参照)。所有権のチェックは引き続き組織ではなく OAuth クライアントをキーとしているため、結び付けが決めるのはタグ付けであり、アクセスではありません。
-- **組織スコープのグループはありません。** `groups` クレームと SCIM グループのメンバーシップはテナント全体のままです。組織スコープになるのはロールだけです。
-- **組織の Webhook イベントも、組織スコープの監査もありません。** `IAuthHook` には組織のライフサイクルのイベント (作成、メンバーシップの付与や取り消し) がなく、既存のフックのペイロードは `organizationId` を含まず、監査ログには組織の列もインデックスもありません。
-- **ロールで制限されたスコープは、認可時にテナントのロールに対してフィルタリングされます。** `Scope.AllowedRoles` は `/connect/authorize` で、組織が解決される前に、アカウントに直接割り当てられたロールに対して適用されます。そのため、`AllowedRoles` が組織スコープのロールでしか満たされないスコープは認可時に除外され、要求したスコープが 1 つも残らなければ `access_denied` で拒否されます。リフレッシュ時には同じ制限が、解決されたサブジェクトのロール (組織のロールを含みます) に対して実行されます。この 2 つが一致するまでは、スコープの制限はテナントのロールに基づいて行ってください。
 
 ## 組織の作成 {#creating-an-organization}
 
@@ -79,7 +75,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 ### 検証済みドメインと自動メンバーシップ {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` は組織が申請したメールドメインを保持します。各要素は `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }` です。`Domain` は小文字で、空白と末尾のドットなしで保存されます。管理 API は申請されたドメインを保存し、`VerificationToken` を含む DNS TXT レコードで管理権限を証明し、`VerifiedAt` を設定します([ドメインの検証](#domain-verification))。独自の検証を持つホストは、自分で `VerifiedAt` を設定できます。
+`Organization.Domains` は組織が申請したメールドメインを保持します。各要素は `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }` です。`Domain` は小文字で、空白と末尾のドットなしで保存されます。管理 API は申請されたドメインを保存し、`VerificationToken` を含む DNS TXT レコードで管理権限を証明し、`VerifiedAt` を設定します([ドメインの検証](#domain-verification))。独自の検証を持つホストは、`"verified": true` でドメインを検証済みとして登録でき、DNS の確認なしに `VerifiedAt` が設定されます。
 
 `Organization.AllowAutoMembership` (既定では無効) を使うと、ユーザーは招待なしで参加できます。組織が**明示的に**選択され (引き継がれたリフレッシュグラント、`organization` パラメーター、組織スコープの接続、またはまさにその組織だけに制限されたクライアント)、ユーザーが有効なメンバーシップを持っていない場合、次の条件が**すべて**満たされればユーザーはメンバーになります。
 
@@ -93,11 +89,13 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 `organizationId` 付きで発行された SCIM トークンは、その値を作成する各ユーザーの `org_id` として刻印します。`POST /api/v1/scim/tokens` は、SSO 接続と同様に、どの組織も指さない `organizationId` を `400 unknown_organization` で拒否し(形式が不正なものは `400 invalid_request`)、管理 API で発行したトークンが、どの組織にも載っていないタグを持つことはありません。ID が組織を指す場合、作成時にロールなしの `active` メンバーシップも書き込まれ、`scim.organization_member_added` が監査に記録されます。すでに何も指さない ID を持つトークンは、単なるタグのままです。作成時のみで、その後の同期でタグの付け直しやメンバーの追加は行われません。[SCIM](scim#tagging-a-connectors-users-with-an-organization) を参照してください。
 
+このようなトークンは組織に限定されません。[組織スコープ](scim#organization-scoped-scim)の資格情報は限定され、その組織のメンバーとグループをプロビジョニングします。
+
 ### 一覧表示と削除 {#listing-and-deleting}
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` と `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` は 1 ページ分 (`Items` と不透明な `NextCursor`。最後のページでは null) を返します。`limit` は 1..200 の範囲に収められ、不正な形式のカーソルは `ArgumentException` をスローします。カーソルはキーセットに基づくため、読み取りの合間に行が追加・削除されても、ページがずれたり重複したりすることはありません。どちらにもページングなしの一覧に基づく既定の実装があるため、独自のストアもそのままコンパイルできます。Azure Table のストアは、サーバー側の範囲クエリでこれらをオーバーライドしています。
 
-管理用の `DELETE /api/v1/profile/{userId}`、SCIM の `DELETE /scim/v2/Users/{id}`、または SCIM の再利用の経路でユーザーを削除すると、そのユーザーが持つすべてのメンバーシップも削除されます (`IOrganizationMembershipStore` を伴う `AccountArtefactPurge.PurgeAsync`。ストアを 3 つ取るオーバーロードはメンバーシップを何も消去しません)。独自の削除経路を持つホストもメンバーシップのストアを渡さなければなりません。そうしないと、組織は削除されたメンバーを一覧に表示し続けます。
+管理用の `DELETE /api/v1/profile/{userId}`、クライアントスコープのトークンの SCIM の `DELETE /scim/v2/Users/{id}`、または SCIM の再利用の経路でユーザーを削除すると、そのユーザーが持つすべてのメンバーシップも削除されます (`IOrganizationMembershipStore` を伴う `AccountArtefactPurge.PurgeAsync`。ストアを 3 つ取るオーバーロードはメンバーシップを何も消去しません)。独自の削除経路を持つホストもメンバーシップのストアを渡さなければなりません。そうしないと、組織は削除されたメンバーを一覧に表示し続けます。
 
 ## HTTP で組織を管理する {#administering-over-http}
 
@@ -106,9 +104,12 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 | ルート | 目的 |
 |---|---|
 | `GET /api/v1/organizations`、`POST /api/v1/organizations` | 一覧(ページ分割)と作成 |
-| `GET /api/v1/organizations/{idOrSlug}`、`PUT /api/v1/organizations/{id}`、`DELETE /api/v1/organizations/{id}` | 取得、更新、削除(メンバーも一緒に削除) |
+| `GET /api/v1/organizations/{idOrSlug}`、`PUT /api/v1/organizations/{id}`、`DELETE /api/v1/organizations/{id}` | 取得、更新、削除(メンバー、組織の SCIM グループ、組織スコープの SCIM トークンも一緒に削除) |
 | `GET /api/v1/organizations/{id}/members`、`POST /api/v1/organizations/{id}/members`、`PUT /api/v1/organizations/{id}/members/{userId}`、`DELETE /api/v1/organizations/{id}/members/{userId}` | 一覧、追加、ステータスとロールの変更、削除 |
 | `POST /api/v1/organizations/{id}/domains`、`POST /api/v1/organizations/{id}/domains/{domain}/verify`、`DELETE /api/v1/organizations/{id}/domains/{domain}` | メールドメインの申請、証明、解放 |
+| `GET /api/v1/organizations/{id}/events` | 組織の記録済み[イベント](#organization-events)を新しい順に返す(イベントが有効でない場合は 404) |
+| `GET /api/v1/organizations/{id}/scim`、`PUT /api/v1/organizations/{id}/scim`、`DELETE /api/v1/organizations/{id}/scim` | 組織の [SCIM 設定](admin-api#scim-settings)の取得、設定、削除 |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | 組織のサインインルールの取得、設定、削除 |
 | `POST /api/v1/organizations/backfill` | 従来の `OrganizationId` の値を組織に変換 |
 | `GET /api/v1/profile/{userId}/organizations` | ユーザーが所属する組織 |
 | `POST /api/v1/profile/invite`、`POST /api/v1/profile/{userId}/resend-invite` | メールで招待、招待の再送 |
@@ -122,6 +123,8 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 一致すると `VerifiedAt` が設定され、`organization.domain_verified` が書き込まれます。失敗は `409 verification_failed` で、`verified: false` を伴う `200` になることはなく、その説明には公開すべきレコードの名前と値、および見つかったものが記されます。検証済みのドメインを検証すると、変更なしで返されます。ドメインは、検証済みかどうかにかかわらず、最大で 1 つの組織にしか属せません(`domain_taken`)。ドメインを削除すると、今後の自動参加は止まりますが、誰も除外されません。
 
 DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由します。`ResolveTxtAsync(name, ct)` は、ある名前に公開された TXT の値を返し、何もなければ空のリストを返し、クエリが失敗したときは例外を投げます(`verification_failed` として報告され、例外のテキストは返されません)。既定は DnsClient で実際の DNS を読み取り、1 つのレコードの文字列を 1 つの値に連結します。`TryAdd` で登録されるため、`AddAuthagonal()` より前に登録したリゾルバー(社内のもの、DNS over HTTPS など)が優先されます。
+
+**DNS の証明なしで検証済みにする。** ドメインについて自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホストは、TXT レコードを省略できます。`{ "domain": "acme.com", "verified": true }` を付けた `POST /api/v1/organizations/{id}/domains` は、新しい申請でも既存の未検証の申請でも、ただちに検証済みとして登録し、`VerifiedAt` を設定します。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。
 
 ## バックフィル {#backfill}
 
@@ -147,9 +150,71 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 
 ## コードからサービスを呼び出す {#calling-the-services-from-code}
 
-エンドポイントは薄く作られています。`OrganizationOperations` と `UserInviteOperations`(`Authagonal.Server.Services`、スコープ付きで `TryAdd` により登録)がすべてのルール、エラーコード、監査行を担うため、ホスト独自の画面(ポータルのルートやツール)からこれらを呼び出して、同じ行を書き込めます。`OrganizationOperations` には `ListPageAsync`、`GetAsync`、`CreateAsync`、`UpdateAsync`、`DeleteAsync`、`ListMembersPageAsync`、`AddMemberAsync`、`UpdateMemberAsync`、`RemoveMemberAsync`、`AddDomainAsync`、`VerifyDomainAsync`、`RemoveDomainAsync`、`ListUserOrganizationsAsync`、`BackfillAsync` があり、`UserInviteOperations` には `InviteAsync` と `ResendInviteAsync` があります。監査の操作者は文字列として受け取り、HTTP の型は一切使いません。誰がこれらを呼び出せるか(誰が組織に招待できるか、招待をどのくらいの頻度で再送できるか)は、ホストのポリシーです。
+エンドポイントは薄く作られています。`OrganizationOperations` と `UserInviteOperations`(`Authagonal.Server.Services`、スコープ付きで `TryAdd` により登録)がすべてのルール、エラーコード、監査行を担うため、ホスト独自の画面(ポータルのルートやツール)からこれらを呼び出して、同じ行を書き込めます。`OrganizationOperations` には `ListPageAsync`、`GetAsync`、`CreateAsync`、`UpdateAsync`、`DeleteAsync`、`ListMembersPageAsync`、`AddMemberAsync`、`UpdateMemberAsync`、`RemoveMemberAsync`、`AddDomainAsync`、`VerifyDomainAsync`、`RemoveDomainAsync`、`ListUserOrganizationsAsync`、`BackfillAsync` があり、`UserInviteOperations` には `InviteAsync` と `ResendInviteAsync` があります。`OrganizationScimOperations` には `GetSettingsAsync`、`SetSettingsAsync`、`ClearSettingsAsync` があります。監査の操作者は文字列として受け取り、HTTP の型は一切使いません。誰がこれらを呼び出せるか(誰が組織に招待できるか、招待をどのくらいの頻度で再送できるか)は、ホストのポリシーです。
 
 それぞれ `OperationResult<T>` を返します。`Outcome`(`Ok`、`Invalid`、`NotFound`、`Conflict`、`Failed` のいずれか)、`Value`、`Error`(コード)、`Message`、`Fields`、`Succeeded` です。管理 API は結果を `400`、`404`、`409`、`502` に対応付けます。一覧は `ResultPage<T>`(`Items` と `NextCursor`)を返します。`ListUserOrganizationsAsync` と `BackfillAsync` は値をそのまま返します。
+
+## サインインルール {#sign-in-rules}
+
+組織は、メンバーがどのサインイン方法で入れるかを定められます。ルールは `Organization.SignInRules` で、HTTP で設定し([管理 API](admin-api#sign-in-rules))、組織とともに各ストアに保存されます。null はルールなしを意味し、ホストが提供するすべての方法が許可されます。これはプロパティができる前と同じで、それ以前に書かれた行は null として読まれます。ルールを設定せず `registrationDomains` も指定しないホストでは、どの応答も変わりません。
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` は許可するものを列挙します。`password`、`passkey`、またはテナントレベルか組織専用の OIDC または SAML 接続の ID です。ホストの Microsoft、Google、Apple のサインインは OIDC 接続なので、ホストが付けた ID で指定します(上の `entra` と `google` は例にすぎません)。少なくとも 1 つ必要です。
+- `tenantPins` は、`methods` にある OIDC 接続に、その接続が受け入れる Entra のテナント ID を対応付けます。その接続でのサインインは、id_token の `tid` がそのいずれかである場合にのみ成功します(大文字小文字は区別しません)。テナントはルールで指定するもので、検索はされません。
+- `hostedDomainPins` は、`methods` にある OIDC 接続のうち、`hd` が組織の検証済みドメインのいずれかである id_token だけを受け入れるものを列挙します。個人の Google アカウントには `hd` がないため拒否されます。
+
+ピンは id_token のクレームを読むので、ピンを持てるのは OIDC 接続だけです。SAML 接続にピンを付けると `400 invalid_pin` になります。接続を別の組織に移すと、実質的に元の組織のルールから外れ、元の組織のアドレスはその接続でサインインできなくなります。そのため、先に新しいルールを設定してください。
+
+### どのルールがアドレスに適用されるか {#which-rule-holds-an-address}
+
+アドレスには、**検証済み**ドメインがそのアドレスのドメインと最も長く一致する組織のルールが適用されます。ラベルは右から順にたどり、`p@eng.acme.com` には、検証済みの `acme.com` より先に検証済みの `eng.acme.com` が適用されます。参加するのはルールを持つ組織だけで、未検証のドメインは誰にも適用されず、組織が有効かどうかにかかわらずルールは適用されます。ルールのないアドレスは制限されません。
+
+各プロセスは組織のルールと検証済みドメインのスナップショットを保持し、`Cache:SignInRulesCacheSeconds`(既定は `30`、[構成](configuration)を参照)より古くなると作り直します。作り直しの合間のサインインは組織ストアを読みません。このプロセスによる組織への書き込みはスナップショットをただちに破棄し、別のインスタンスでの変更はこの時間内に反映されます。作り直しに失敗した場合は、ルールなしとして判定せず、その作り直しを必要としたサインインを失敗させます。
+
+### 拒否が伝える内容 {#what-a-refusal-says}
+
+ルールが許可しない方法は、コード `sign_in_method_not_allowed` と、許可された方法を表示名で示す `error_description` で拒否されます。"Your organization requires you to sign in with Acme Entra, a passkey or your email and password."(API の応答は英語です)。接続が先、次にパスキー、最後にパスワードの順です。ルールが許可している接続でも、そのトークンがピン留めされたテナントやホスト型ドメインのものでない場合(あるいは `tid` も `hd` もない場合)は、`sign_in_account_not_managed` と "Your organization requires you to sign in with your organization's Acme Entra account." で拒否されます。応答には `allowedMethods` が含まれ、サインインアプリはコードに対する独自の翻訳を表示します。[認証 API](auth-api#sign-in-rule-refusals) を参照してください。
+
+### ルールが適用される場所 {#where-a-rule-is-enforced}
+
+| 入口 | 扱い | 拒否の形 |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`。`sso_required` の確認の後、パスワードの確認の前なので、誤ったパスワードにも正しいパスワードと同じ応答を返します |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`。`sso_required` の確認の後 |
+| OIDC コールバック | 接続。`tid` と `hd` のピン付き | エラーを付けたリダイレクト。サインインアプリには `?error=<code>` として届き(`idp_hint` の場合、またはサインインが組織の接続へルーティングされた場合はアプリケーション自身に届く)、ジャストインタイムのユーザー作成の前 |
+| SAML ACS | 接続 | 同じリダイレクト。ユーザー作成の前 |
+| `POST /api/auth/register` | `password` | 外部の方法がちょうど 1 つ許可されている場合はその接続へ向けた `409 sso_required`、それ以外は `403` |
+| `POST /api/auth/forgot-password`、`POST /api/auth/reset-password` | `password` | `403`。メールは送信されません |
+
+ルールは、保存されたユーザーがいればそのアドレスで、いなければサインインが持ってくるアドレスで見つけます。拒否では何も残りません。ユーザーもセッションも作られません。パスワードリセットはトークンの使用時に確認されます。ルールより前に送られたリセットリンクや招待はルールの後では拒否され、パスワードは変わらず、トークンは消費されません。招待の受諾はパスワードリセットを経由するので、ルールは招待された人にも及びます。
+
+### セッションの再確認 {#a-session-is-checked-again}
+
+セッションは自分がどうサインインしたかを覚えています。そのクッキーには `sign_in_method` クレーム(`password`、`passkey`、接続 ID、または管理者が発行したトークンでは `urn:authagonal:admin-token`。ID が `password` または `passkey` の接続は、代わりに `urn:authagonal:connection:password` または `...:passkey` を持ちます。どのルールの一覧にもこの値は含まれないため、ルールはそれを拒否し、組み込みの方法として数えられることはありません)があり、これがトークンに入ることはありません。サインインを完了させる MFA の手順は、完了させる方法をそのまま保ちます。TOTP で完了したパスワードのサインインは `password` のままです。クレームより前のクッキーは、`upstream_connection_id` があればその接続として、なければ `password` として扱われます。
+
+- **`/connect/authorize` では**、クッキーのセッションの方法がルールで許可されなくなった場合、あるいはフェデレーションされた `tid` や `hd` がピンを通らなくなった場合、セッションはサインアウトされ、サインインしていないものとして扱われます。`prompt=none` なら `login_required`、そうでなければサインインアプリで、リクエストに指定がなければユーザーのアドレスを `login_hint` にします。方法が今も通るセッションには触れません。`Authagonal.Protocol` から authorize を提供するホストは、`UserStoreOidcSubjectResolver.ResolveAsync` から同じ応答を得ます。これは `OidcRejection.LoginRequired` で拒否します。
+- **リフレッシュでは**、`ResolveRefreshAsync` が `OidcRejection.AccessDenied` で拒否します。これはそのリフレッシュを拒否し(`400 invalid_grant`)、グラントは取り消さないので、ルールがそのセッションの方法を再び許可すれば、セッションは戻ります。方法は `OidcSubject.SignInMethod` としてグラントに載り、ピンが読むフェデレーションされた `tid` と `hd` も、`OidcSubject.SignInTenantId` と `OidcSubject.SignInHostedDomain` としてそのそばに載ります。いずれもトークンに入ることはありません。デバイスグラントは承認したセッションのものを引き継ぎます。
+- **デバイスの承認では**(`POST /api/auth/device/approve`)、承認するクッキーのセッションが `/connect/authorize` と同じように確認されます。方法またはピンが通らなくなったセッションはサインアウトされ、セッションのない呼び出し元と同じく `401 not_authenticated` で応答され、デバイスコードは未承認のままです。
+- **管理者が発行したトークン**(`POST /api/v1/token`)は `urn:authagonal:admin-token` と記され、対象外です。サインインした人がいないので、確認するものがありません。
+
+コード交換は再確認されません。コードは、直前に確認した authorize が発行するからです。
+
+### 登録ドメイン {#registration-domains}
+
+テナントレベルの OIDC または SAML 接続は `registrationDomains` を指定できます。これは、登録時にその所有者をこの接続へ誘導するメールドメインです。これにより、「この会社の全従業員は Microsoft 接続で登録する」というポリシーが構成になります(`["acme.com", "acme.co.uk"]`)。適用されるのは登録時だけで、組織のルールの後です。まず組織のルールが決め、パスワードを許可するルールがあれば、接続が何を述べていてもそのアドレスは登録できます。列挙されたドメインはそのサブドメインにも及び、最も長い一致が優先されます。`allowedDomains` と違い、パスワードによるサインインを拒否することはありません。応答はサインイン自身の `409 sso_required` で、`redirectUrl` はアドレスを `loginHint` として運びます。組織専用の接続は持てません(`400 invalid_request`)。
+
+### sign-in-methods の照会 {#the-sign-in-methods-lookup}
+
+`GET /api/auth/sign-in-methods?email=` は匿名で、アドレスが使える方法を答えます。これによりサインインアプリは該当する方法だけを表示でき、組織がメンバーのサインイン方法を制限していることを知らせる通知も出せます。読むのはアドレスのドメインだけで、アカウントが存在するかどうかは決して答えません。[認証 API](auth-api#sign-in-methods) を参照してください。
+
+ここでもエンドポイントは薄く作られています。`OrganizationSignInRulesOperations` には `GetSignInRulesAsync`、`SetSignInRulesAsync`、`ClearSignInRulesAsync` があり、`AddDomainAsync` は任意の `verified` を受け取ります。`SignInRuleService` は、すべての入口が問い合わせる唯一の場所です。`FindAsync`、`EvaluateAsync`、`EvaluateRegistrationAsync` が判定し、`GetSignInMethodsAsync` が照会に答えます。別の経路で組織を書き込むホストは、`Invalidate()` を呼ぶか、スナップショットが古くなるのを待ちます。
 
 ## 監査アクション {#audit-actions}
 
@@ -168,9 +233,142 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 | `organization.domain_added` | ドメインが申請されたとき | `domain=<domain>` |
 | `organization.domain_verified` | ドメインが証明されたとき | `domain=<domain>` |
 | `organization.domain_removed` | ドメインが解放されたとき | `domain=<domain>` |
+| `organization.sign_in_rules_set` | サインインルールが設定されたとき | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | サインインルールが削除されたとき | スラッグ |
+| `organization.scim_settings_set` | SCIM 設定が設定されたとき | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | SCIM 設定が削除されたとき | スラッグ |
+| `scim.organization_member_added` | SCIM ディレクトリがメンバーを追加したとき | `<userId>` |
+| `scim.organization_member_linked` | SCIM ディレクトリがメンバーをリンクしたとき | `<userId>` |
 | `organization.backfill` | ドライランではないバックフィル | `organizationsCreated=<n> membershipsCreated=<n>` |
 | `user.invited` | 誰かが招待されたとき | ローカル部をマスクしたアドレス(`***@acme.com`) |
 | `user.invite_resent` | 招待が再送されたとき | 同上 |
+
+上の行は `AuditEntry`(`Authagonal.Core.Services`)を通します。`AuditEntry` は、その行が対象とする組織を専用のフィールド `OrganizationId` として持ちます。[組織ごとの監査行](#audit-rows-by-organization)を参照してください。`scim.` の行は SCIM の資格情報が操作者で、[組織スコープの SCIM](scim#audit-and-events) はさらに多くの行を書き込みます。
+
+### 組織ごとの監査行 {#audit-rows-by-organization}
+
+`IAuditLogger` には既定のインターフェイスメンバー `LogAsync(AuditEntry entry, CancellationToken ct = default)` があり、6 つのパラメーターを取る `LogAsync(actor, action, entityType, entityId, detail, ct)` へそのまま転送します。`AuditEntry` は `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }` です。ライブラリが 1 つの組織について書く監査行はすべて、`OrganizationId` を設定してこの新しいメンバーを通ります。対象は、上の `organization.*` アクション(招待の `organization.member.invited` と有効化の `organization.member.joined` を含みます)、`scim.organization_member_added` の行と[組織スコープの SCIM](scim#audit-and-events) のその他の行、そして組織に結び付けられた接続またはトークンの SSO 接続と SCIM トークンの行(`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.deleted`、`scim_token.created`、`scim_token.revoked`)です。結び付けられていない場合、`OrganizationId` は null です。次の 2 つの行には組織が付きません。多数の組織にまたがる `organization.backfill` と、ユーザーを対象とする `user.invited`(組織自身の行は同じ呼び出しの中で書かれます)です。`user.invite_resent` は保留中の招待の組織の id を持ち、単一の組織が保留中でないときは持ちません。
+
+このメンバーをオーバーライドしたロガーは、組織ごとに行を保存して読み取れます。6 パラメーターのメソッドだけを実装するロガーには、これまでとまったく同じ形で各行が届くため、何も変更しないホストには何の変化もありません。ライブラリ自身は監査行を保存しないので、組織ごとの読み取りはホストのロガーの役目です。ライブラリ自身が保存するものについては、[組織のイベントを読み取る](#reading-an-organizations-events)を参照してください。
+
+## 組織イベント {#organization-events}
+
+自分の側のデータ(シート、課金、誰が何をできるかのキャッシュなど)を組織と同期させておく必要があるホストは、あらゆる変更をライブラリから通知してもらえます。組織、そのメンバーシップ、そのドメインへの変更は、何が引き起こしたかにかかわらず(管理 API、招待とその有効化、自動メンバーシップ、組織スコープのサインイン、SCIM、削除されたアカウントの消去、ホストによる `OrganizationOperations` やストアの呼び出し)、ホスト自身のストアに記録され、そのうえでホストが登録するシンク(sink)に渡されます。
+
+**イベントは、ホストが有効にするまでオフです。** 下の呼び出しがなければ、何も記録されず、デコレートされず、配信されず、テーブルも作成されず、組織はこれまでどおりに動作します。
+
+### イベントを有効にする {#turning-events-on}
+
+`IOrganizationEventSink`(`Authagonal.Core.Services`)を実装し、`AddAuthagonalOrganizationEvents<TSink>` で登録します。
+
+```csharp
+public sealed class SeatSink(ISeatLedger seats) : IOrganizationEventSink
+{
+    public Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+        => seats.ApplyAsync(evt, ct);   // throw to have the event offered again
+}
+
+builder.Services.AddAuthagonal(builder.Configuration);
+builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
+{
+    o.RetryMaxDelay = TimeSpan.FromMinutes(1);
+});
+```
+
+**呼び出しの順序が重要です。** `AddAuthagonal`(または `AddAuthagonalCore`)と、ストレージプロバイダーの登録の後で呼び出してください。この呼び出しは、その時点で登録されている `IOrganizationStore` と `IOrganizationMembershipStore`(それぞれ最後の登録。ライフタイムは問いません)をデコレートするため、呼び出しの後に登録されたストアは対象になりません。どちらかのストアが未登録の場合、この順序を示した `InvalidOperationException` をスローし、2 回呼び出した場合もスローします。シンクを scoped として(ディスパッチの 1 巡ごとに新しいスコープで)、構成済みの `OrganizationEventOptions` を singleton として(その存在によって、イベントのルートやほかのコンポーネントがイベントの有効を知ります)、ディスパッチャーをホステッドサービスとして、そしてストレージプロバイダーが登録していない場合に限りインメモリの `IOrganizationEventStore` を登録します。インメモリのストアはプロセスとともにイベントを失うため、イベントを保持するプロバイダーを使ってください([イベントの保存場所](#where-events-are-stored)を参照)。
+
+**組織のストアはリクエストの外でも動作する必要があります。** イベントは、組織のストアがリクエストの外でも同じデータを解決できるホスト向けです。ディスパッチャーはリクエストのないバックグラウンドのスコープでストアを解決するため、現在のリクエストからテナントを選ぶストアでは、エントリが誤ったテナントに対して、またはテナントなしで解決されてしまいます。
+
+`OrganizationEventOptions` には 5 つの設定があり、すべて `TimeSpan` で、すべて正の値でなければならず、`RetryMaxDelay` は `RetryInitialDelay` より短くできません。
+
+| 設定 | 既定値 | 意味 |
+|---|---|---|
+| `PendingTimeout` | 30 秒 | 通知されたがコミットされなかった書き込みが、ディスパッチャーによってストアの現在の状態から解決されるまでの経過時間 |
+| `PollInterval` | 2 秒 | ディスパッチャーが処理待ちを調べる間隔 |
+| `RetryInitialDelay` | 1 秒 | シンクが例外をスローしたイベントが再び渡されるまでの待ち時間。同じイベントが失敗するたびに 2 倍になります |
+| `RetryMaxDelay` | 5 分 | 1 つのイベントに対する試行の間隔の上限 |
+| `Retention` | 30 日 | 配信済みのイベントが、その `OccurredAt` から数えて消去されるまで保持される期間。最小 1 時間 |
+
+`PollInterval` は最大 1 日、ほかの 4 つは最大 36500 日です。それより長い値、および 1 時間未満の `Retention` は登録時に拒否されます。
+
+### イベント {#the-event}
+
+`OrganizationEvent`(`Authagonal.Core.Models`)は次を持ちます。
+
+| プロパティ | 意味 |
+|---|---|
+| `Id` | 一意で、同じイベントを再配信しても変わりません |
+| `Type` | 下の 10 種類のいずれか(`OrganizationEventTypes` の定数) |
+| `OrganizationId` | 変更が属する組織。常に設定されます |
+| `Version` | 変更後のサブジェクトのバージョン。サブジェクトごとに厳密に増加し、欠番があってもかまいません。[リストア](backup-restore)すると戻ります |
+| `OccurredAt` | イベントが持つ状態が、書き込みの後にストアから読み戻された時刻 |
+| `Organization` | 組織のフィールド。`organization.*` と `organization.domain.*` のイベントに付きます |
+| `Membership` | `UserId`、`Status`、`Roles`、`GroupRoles`。`organization.member.*` のイベントに付きます。有効になるロールは `EffectiveRoles()` が返します |
+| `Domain` | `Domain` と `VerifiedAt`。`organization.domain.*` のイベントに付きます |
+
+**サブジェクト**とは、組織(その ID で特定)またはメンバーシップ(組織 ID とユーザー ID で特定)です。バージョンはサブジェクトごとに数えます。組織のイベントは 1 つのカウンターを共有し、各メンバーのイベントはそれぞれ別のカウンターを持ちます。
+
+| `Type` | 発生する場合 | 持つもの |
+|---|---|---|
+| `organization.created` | 組織が作成されたとき | 変更後の `Organization` |
+| `organization.updated` | 組織のフィールドが変わったとき、ドメインが追加されたとき、またはドメインのフィールドが変わったとき（`VerifiedAt` の検証解除や再スタンプを含む） | 変更後の `Organization` |
+| `organization.deleted` | 組織が削除されたとき | 削除前の `Organization` |
+| `organization.member.invited` | メンバーシップが `invited` になったとき(未存在、`active`、`suspended` から) | 変更後の `Membership` |
+| `organization.member.joined` | メンバーシップが `active` になったとき(未存在、`invited`、`suspended` から) | 変更後の `Membership` |
+| `organization.member.suspended` | メンバーシップが `suspended` になったとき | 変更後の `Membership` |
+| `organization.member.removed` | メンバーシップが削除されたとき | 削除前の `Membership` |
+| `organization.member.roles_changed` | 有効になるロール (`EffectiveRoles()`) の集合が変わり、状態は変わらないとき | 変更後の `Membership` |
+| `organization.domain.verified` | ドメインの `VerifiedAt` が null から値に変わったとき、または検証済みのドメインが追加されたとき（`organization.updated` も発火します） | 変更後の `Organization` と、検証済みの `Domain` |
+| `organization.domain.removed` | ドメインが組織から削除されたとき | 変更後の `Organization` と、削除前の `Domain`(変更後の状態はありません) |
+
+これらはイベントの種類です。監査アクションではありません。`organization.domain_verified` はドメインの検証が書き込む監査行であり、`organization.domain.verified` はイベントです。
+
+変更がどの種類を発生させるかは、1 回のストア書き込みの前後の状態から決まります。状態の変更がロールの変更も伴う場合は、状態のイベントだけが発生し、そのイベントが新しいロールを持ちます。何も変えない書き込みは何も発生させません。ただし例外として、ある書き込みの実行中に別のインスタンスが同じ組織またはメンバーシップに書き込んだ場合、その書き込み自体が何も変えていなくても、保存されている状態を持つイベントを発生させます。別のインスタンスのイベントが最後の情報として残らないようにするためです。組織への 1 回の書き込みで、`organization.updated` とドメインのイベントが一緒に発生することがあります。変更がドメインの検証または削除(と `UpdatedAt`)だけの書き込みは、それらのドメインのイベントだけを発生させ、`UpdatedAt` だけを変える書き込みは何も発生させません。ドメインは名前で対応付けられ、`CreatedAt` と `UpdatedAt` は比較の対象にならない記録用の値です。
+
+### 配信の保証 {#delivery-guarantees}
+
+- **配信の前に記録されます。** イベントは、シンクが知るより前にイベントストアへ書き込まれ、変更そのものが保存されてから初めて引き渡されます。失敗した書き込み、または途中でプロセスが終了した書き込みは、保存された状態が実際に変わっていない限りイベントを生みません。`PendingTimeout` の経過後、ディスパッチャーが組織またはメンバーシップの現在の状態を書き込み前の状態と比べ、異なっていればイベントを記録します。
+- **少なくとも 1 回。** イベントは `DeliverAsync` が戻って初めて配信済みと記録されます。例外をスローしたシンクには、待ち時間(`RetryInitialDelay`。`RetryMaxDelay` まで 2 倍ずつ増えます)の後に同じイベントが再び渡され、後続のイベントはその後ろで待ちます。飛ばされるイベントはないため、失われるイベントもありません。ストアは配信済みのイベントを `Retention` の間保持します。
+- **コミット順。** イベントは、ストアにコミットされた順に、単一のディスパッチャーによって 1 件ずつ配信されます。クラスタリングが構成されている場合は、リーダーだけが配信します。構成されていなければ、すべてのインスタンスが配信するため、イベントが 2 回配信されることはあっても失われることはありません。
+- **2 回配信される可能性があります。** シンクがイベントを受け取った後、配信済みと記録される前のクラッシュ、フェイルオーバー、または 2 つ目のインスタンスによって、同じ `Id` のイベントが再び配信されます。
+
+1 つのサブジェクトに対する同時書き込みには増加するバージョンが割り当てられ、どのイベントがコンシューマーに先に届くかにかかわらず、最も高いバージョンが保存された最新の状態を持ちます。
+
+### コンシューマーでイベントを適用する {#applying-events-in-a-consumer}
+
+`DeliverAsync` は冪等にしてください。すでに適用した `Id` のイベントは飛ばし、サブジェクトごとに、適用した最も高い `Version` の状態を保持します。同じサブジェクトで、より低い、または等しいバージョンのイベントは古い状態であり、何も変えません。こうすれば、イベントが 2 回届いても順序が入れ替わって届いても、コンシューマーは最新の状態になります。バージョンは番号が飛ぶことがあり、バックアップがリストアされない限り増える一方なので、欠けている番号を待たないでください。
+
+**リストアするとバージョンは戻ります。** バックアップをリストアすると、バージョンはほかのデータと一緒に取得時点の値に戻ります。以後の変更はそこから番号が振られるため、保持している最も高いバージョン以下になることがあります。リストアの後は、適用済みバージョンの記録を破棄し、組織とメンバーの現在の状態を読み直してから、次のイベントを適用してください。
+
+```csharp
+public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+{
+    var subject = evt.Membership is { } m ? $"{evt.OrganizationId}/{m.UserId}" : evt.OrganizationId;
+    if (!await ledger.TryAdvanceAsync(subject, evt.Version, ct)) return;   // already applied, or older
+
+    switch (evt.Type)
+    {
+        case OrganizationEventTypes.MemberRemoved:
+            await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
+        case OrganizationEventTypes.MemberJoined:
+        case OrganizationEventTypes.MemberRolesChanged:
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
+        // ...
+    }
+}
+```
+
+ここでの `TryAdvanceAsync` はホスト側の独自のメソッドで、サブジェクトの適用済み最大バージョンをアトミックに比較して設定します。削除はその前の状態を持つので、削除として適用し、そのバージョンを記憶しておいてください。そうすれば、後から届くそのサブジェクトの古いイベントが削除を取り消してしまうことはありません。
+
+### イベントの保存場所 {#where-events-are-stored}
+
+各プロバイダーは、`IOrganizationEventStore`(`Authagonal.Core.Stores`)を実装した自前のストアにイベントを保持します。Azure Table Storage は `Authagonal.AzureProvider`、DynamoDB は `Authagonal.AwsProvider`、Postgres と SQLite は `Authagonal.SqlProvider` です。ストアは、保留中のエントリ、サブジェクトごとのバージョンカウンター、配信済みの印を付けたコミット済みイベント、そしてストア全体で共通のコミット順序を保持します。バージョンカウンターは 1 回のアトミックな書き込み(Azure では ETag を確認する更新、DynamoDB では `ADD` を使う `UpdateItem`、SQL では単一の `UPDATE` 文)で増やされ、イベントのコミットは `Id` に関して冪等です。
+
+**テーブルが作成されるのは、イベントが有効にされたときだけです。** 各プロバイダーはイベントストアを組織のストアと並べて登録しますが、ストアのテーブルを作るのは最初に使われたときで、それを行うのはデコレーターとディスパッチャーだけです。`AddAuthagonalOrganizationEvents` を呼び出さないホストには、新しいテーブルも、デコレーターも、ホステッドサービスもありません。独自のストアを持つホストは、インターフェイスを実装し、呼び出しの前に singleton として登録します。
+
+### 組織のイベントを読み取る {#reading-an-organizations-events}
+
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` は、組織の記録済みイベントを新しい順に(コミットされた順の逆で、`OccurredAt` や `Version` では並べません)、`{ "items": [...], "nextCursor": "..." }` として返します。[メンバーの一覧](admin-api#list-members)と同じ方式でページ分割され、同じ管理者の認可の下にあります。イベントが有効でない場合は `404` を返します。[Admin API](admin-api#list-organization-events)を参照してください。イベントが有効でないときの `404` は、エラー `organization_events_not_enabled` を返します。削除された組織のイベントは、消去されるまで新しい順に読み取れます。`organization_not_found` を返すのは、組織もカーソルもイベントもない id だけです。
 
 ## 組織スコープのロール {#organization-scoped-roles}
 
@@ -180,6 +378,8 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` は、組織の [SCIM グループ](scim#groups)が付与するロールを保持します。`Roles` を保存してもグループのロールが恒久化されないように、別に保持されます。`EffectiveRoles()` はこの 2 つを合わせたもので、この節でロールと言う箇所ではこれが有効になります。
+
 これらは、同じ `roles` スコープによる制限のもとで、ユーザーに直接割り当てられたロールや SCIM グループのメンバーシップによって付与されたロールと合わせて、`roles` クレームに統合されます。リソースサーバーは、ロールがテナント全体で付与されたのか組織ごとに付与されたのかを知る必要はありませんが、`roles` と合わせて `org_id` を読み取る必要は**あります**。同じロール名が、今では「この組織において」という意味を持つからです。
 
 これには 4 つの制約があります。
@@ -187,11 +387,27 @@ membership.Roles = ["Auditor", "Site Manager"];
 - **ロールに寄与するのは、明示的に選択された組織だけです。** `organization` パラメーターまたはエントリが 1 つだけのクライアント制限で指定された組織です。`AuthUser.OrganizationId` から引き継がれた組織は何も寄与しません。メンバーシップによる制限にあるのと同じ非対称性です。
 - **寄与するのは `active` のメンバーシップだけです。** 招待されたもののまだ受諾していないメンバーや停止されたメンバーは、何も認可しないのとまったく同じく、何も付与しません。
 - **ロールが組織をまたぐことはありません。** ロールは選択された組織をキーとするメンバーシップの行から読み取られるため、ある組織で持つロールが別の組織向けに発行されたトークンに届くことはありません。
-- **予約済みのプレフィックスは取り除かれます。** `tenant:` または `platform:` で始まるロールは統合の際に除外され、Warning レベルでログに記録されます。メンバーシップの行は顧客のスコープのデータなので、メンバーシップが `tenant:admin` を付与できると、「自分の組織を管理してよい」が「テナントを管理してよい」に変わってしまいます。直接割り当てられたロールと、SCIM グループからロールへのマッピングは影響を受けません。これらは認証された管理画面を通じてオペレーターが書き込むものであり、それこそがメンバーシップの行が持たない権限だからです。
+- **予約済みのプレフィックスは取り除かれます。** `tenant:` または `platform:` で始まるロールは統合の際に除外され、Warning レベルでログに記録されます。メンバーシップの行は顧客のスコープのデータなので、メンバーシップが `tenant:admin` を付与できると、「自分の組織を管理してよい」が「テナントを管理してよい」に変わってしまいます。直接割り当てられたロールと、テナント全体の SCIM グループからロールへのマッピング (組織のグループを読み取ることはありません) は影響を受けません。これらは認証された管理画面を通じてオペレーターが書き込むものであり、それこそがメンバーシップの行が持たない権限だからです。
 
 ロールはリフレッシュのローテーションのたびにメンバーシップの行から読み直されるため、ロールの変更は、有効なセッションにも次のリフレッシュの時点で反映されます。
 
 テナント全体のロールは、組織のロールに置き換えられるのではなく、組織のロールと**統合されます**。`tenant:admin` はポータルの権限であり、組織を選択しても残ります。
+
+### Member、Administrator、AccountOwner {#member-administrator-and-accountowner}
+
+組織に一般のメンバー、管理者、所有者がいるアプリケーションは、独自のロールモデルを持たずに、それらのロールをここで保持します。ロール名 `Member`、`Administrator`、`AccountOwner` は、ほかの組織スコープのロールと同じように `OrganizationMembership.Roles` に書き込まれ、上記の 4 つの規則に従って、その組織にサインインするメンバーの `roles` クレームに入ります。
+
+```csharp
+membership.Roles = ["AccountOwner"];
+```
+
+ライブラリはこの 3 つの名前に独自の意味を与えません。名前を検証せず、順位付けもせず、一方が他方を含意することもありません。そのため、`Administrator` と `AccountOwner` の両方を持たせたいメンバーには、両方をリストに入れます。各ロールで何を許可するかはリソースサーバーが決めます。管理 API([Admin API](admin-api#update-member))など、どの書き込み元からでもメンバーのロールを変更すると、[イベント](#organization-events)が有効な場合は `organization.member.roles_changed` が発生します。
+
+### 認可時のロール制限付きスコープ {#role-gated-scopes-at-authorize}
+
+`Scope.AllowedRoles` を持つスコープは、そのいずれかのロールを持つユーザーにのみ付与されます。`/connect/authorize` では、コードのトークンが `roles` に載せるロールに対してこの制限が適用されます。つまり、アカウント自身のロールに加え、組織が**明示的に選択された**場合(`organization` パラメーター、組織スコープの SSO 接続、またはちょうど 1 つの組織に制限されたクライアント。[優先順位](#precedence)を参照)に限り、SCIM グループのマッピングが付与するロールと、その組織の `active` なメンバーシップのロールを加えたものです。組織が選択されていない場合、この制限はアカウント自身のロールだけを参照します。したがって、`Administrator` または `AccountOwner` に制限されたスコープは、リフレッシュ時と同じように、認可時にも、選択された組織でそのロールを持つメンバーに付与されます。同じ 4 つの規則が適用されます。`AuthUser.OrganizationId` から引き継がれた組織は何も寄与せず、招待中または停止中のメンバーも何も寄与せず、無効化された組織やクライアントが使用できない組織も何も寄与せず、予約済みプレフィックスを持つロールは取り除かれます。2 番目の規則には 1 つ例外があります。[自動メンバーシップ](#verified-domains-and-automatic-membership)がサブジェクト解決時に参加させるユーザーの、存在しない、または `invited` のメンバーシップは、参加後の行が持つロール（行がなければなし、招待済みなら提示されたロール）を数えます。これはメモリ上で計算され、書き込まれないため、ゲートとトークンが食い違うことはありません。
+
+この参照は読み取りだけを行います。アカウント自身のロールだけでは、要求されたスコープが 1 つ以上失われる場合にだけ実行されるため、スコープに組織のロールを挙げていないホストは、余計な読み取りをせず、違いも見えません。書き込み、拒否、例外のスローは決して行いません。自動メンバーシップと各種の拒否は、これまでどおりサブジェクトの解決の時点に残ります。それでもユーザーに資格がないスコープは除外され、要求されたスコープが 1 つも残らなければ `access_denied` で拒否されます。[デバイスフロー](#device-flow)には `organization` パラメーターも SSO 接続もありませんが、ちょうど 1 つの組織に制限されたデバイスクライアントはその組織を選択します([優先順位](#precedence)を参照)。そのため 2 つのデバイスの制限(承認画面と承認そのもの)では、承認者のロールに、その組織での `active` なメンバーシップのロールが同じ検索で加わります。制限のない、または複数の組織を指定するデバイスクライアントは組織を選択せず、その制限はアカウントのロールだけを見ます。
 
 ## 認可リクエストでの組織の選択 {#selecting-an-organization-on-an-authorization-request}
 
@@ -301,20 +517,20 @@ Cache-Control: no-store
 
 ### 組織のブランディング {#organization-branding}
 
-`Organization.BrandingJson` は、`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` によって、テナントのブランディングの上にフィールド単位でマージされます。新しい `JsonObject` を返し、入力は変更しません。ルールは次のとおりです。
+`Organization.BrandingJson` は、`OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` によって、下にあるブランディングの上にフィールド単位でマージされます。ログインページでは、それはテナントのブランディングと、ページにあればその上に重ねたクライアントの[ブランディングセット](branding#branding-sets)です。新しい `JsonObject` を返し、入力は変更しません。ルールは次のとおりです。
 
-- null または存在しないキーは、テナントの値を継承します。
+- null または存在しないキーは、下の値を継承します。
 - 不明なキーは無視されます。キーは大文字小文字を区別せずに照合されます。
-- キーに対して JSON の種類が誤っている値は、そのキーに限ってテナントの値が維持されます。
-- `languages` はテナントのリストを置き換えます。マージはされません。
-- 不正な形式、または JSON オブジェクトではない `BrandingJson` は、テナントのブランディングになります。
-- `showRegistration` は組織では設定できません。常にテナントの値が維持されます。
+- キーに対して JSON の種類が誤っている値は、そのキーに限って下の値が維持されます。
+- `languages` は下のリストを置き換えます。マージはされません。
+- 不正な形式、または JSON オブジェクトではない `BrandingJson` は、何も変更しません。
+- `showRegistration` は組織では設定できません。常に下の値が維持されます。
 
 組織が設定できるキーは、ログインアプリのブランディングオプション ([ブランディング](branding)を参照) と、5 つのメールの色 (`emailBg`、`emailHeaderColor`、`emailCardBg`、`emailFooterColor`、`emailLogoBg`) です。
 
 ### ログインのブートペイロード {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` はログインページ向けの解決を 1 回行い、`{ branding, providers, organization }` を返します。マージ済みのブランディング (組織が解決されなかった場合はテナントのもの)、その組織のプロバイダー一覧、そして `{ id, slug, name }` または `null` としての `organization` です。`MapAuthagonalLoginFallback()` は、このペイロードを `<script type="application/json" id="authagonal-boot">` として `</head>` の直前にインラインで埋め込んだログインアプリの `index.html` を返します。スタンドアロンサーバーはこれを呼び出します。[ブランディング](branding#organisation-name)を参照してください。
+`LoginBootPayloadBuilder` はログインページ向けの解決を 1 回行い、`{ branding, providers, organization }` を返します。マージ済みのブランディング (テナントのもの、次にクライアントの[ブランディングセット](branding#branding-sets)、次に組織のもの)、その組織のプロバイダー一覧、そして `{ id, slug, name }` または `null` としての `organization` です。`MapAuthagonalLoginFallback()` は、このペイロードを `<script type="application/json" id="authagonal-boot">` として `</head>` の直前にインラインで埋め込んだログインアプリの `index.html` を返します。スタンドアロンサーバーはこれを呼び出します。[ブランディング](branding#organisation-name)を参照してください。
 
 ## クレーム {#the-claims}
 
@@ -419,5 +635,9 @@ public Task OnTokenIssuingAsync(TokenIssuanceContext context, CancellationToken 
 - メンバーシップによる制限は働きません。
 - 旧来の `OrganizationId` を持つアカウントは、これまでとまったく同じく、ユーザーのレコードから `org_id` を出力し続けます。
 - 組織を持たないユーザーのトークンには、3 つのクレームのいずれも含まれません。
+- 認可時のロール制限付きスコープは、これまでどおりアカウント自身のロールだけに対してフィルタリングされます。
+- ホストが `AddAuthagonalOrganizationEvents` を呼び出すまで、組織のイベントは記録も配信もされず、そのためのテーブルも存在しません。
 
 組織を作成したら、クライアントやリライングパーティーをその組織に向ける**前に**メンバーシップを付与してください。明示的な選択には有効なメンバーシップが必要であり、ユーザーのレコードはあってもメンバーシップのない顧客は拒否されます。
+
+サインインルールと登録ドメインは、構成するまでオフです。構成しなければ、すべてのサインイン、登録、パスワードリセットはこれまでと同じように応答し、セッションの `sign_in_method` クレームはどのトークンも変えず、以前に保存された組織や接続はルールも登録ドメインもないものとして読まれます。

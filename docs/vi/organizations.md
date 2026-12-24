@@ -23,10 +23,6 @@ Một `Organization` cho nó một bản ghi: một id mờ bất biến, một 
 
 - **Không có bộ chọn tổ chức.** Một người dùng thuộc nhiều tổ chức, trên một request không nêu tổ chức nào, sẽ nhận `account_selection_required`, một lỗi mà relying party có thể xử lý bằng cách thử lại kèm một tham số. Không có màn hình được host nào yêu cầu họ chọn.
 - **Không có quản trị tổ chức được ủy quyền.** Không có quyền nào cho phép quản trị viên của chính khách hàng quản lý thành viên của họ.
-- **Không có cô lập SCIM theo phạm vi tổ chức.** Một SCIM token gắn với một tổ chức (`ScimToken.OrganizationId`) gắn nhãn cho những người dùng mà nó tạo ra và, khi id đó trỏ tới một tổ chức có thật, biến họ thành thành viên đang hoạt động (xem [Tư cách thành viên từ một SCIM token](#membership-from-a-scim-token)). Các phép kiểm tra quyền sở hữu vẫn dựa trên OAuth client, không dựa trên tổ chức, nên việc gắn quyết định việc gắn nhãn chứ không quyết định quyền truy cập.
-- **Không có nhóm theo phạm vi tổ chức.** Claim `groups` và tư cách thành viên nhóm SCIM vẫn áp dụng trên toàn tenant; chỉ vai trò mới theo phạm vi tổ chức.
-- **Không có sự kiện webhook cho tổ chức, và không có audit theo phạm vi tổ chức.** `IAuthHook` không có sự kiện vòng đời tổ chức (tạo, cấp hoặc thu hồi tư cách thành viên), các payload hook hiện có không mang `organizationId`, và audit log không có cột hay chỉ mục nào cho tổ chức.
-- **Các scope giới hạn theo vai trò được lọc theo vai trò của tenant tại authorize.** `Scope.AllowedRoles` được áp dụng trên `/connect/authorize` dựa vào các vai trò được gán trực tiếp cho tài khoản, trước khi tổ chức được phân giải, nên một scope mà `AllowedRoles` chỉ được thỏa mãn bởi một vai trò theo phạm vi tổ chức sẽ bị loại bỏ tại authorize, hoặc bị từ chối với `access_denied` nếu không còn scope được yêu cầu nào. Khi refresh, cùng phép kiểm tra đó chạy với các vai trò của chủ thể đã phân giải, vốn có bao gồm vai trò của tổ chức. Cho tới khi hai bên thống nhất, hãy giới hạn scope theo vai trò của tenant.
 
 ## Tạo một tổ chức {#creating-an-organization}
 
@@ -79,7 +75,7 @@ Một dòng `suspended` không bao giờ được nâng lên bởi bất kỳ đ
 
 ### Tên miền đã xác minh và tư cách thành viên tự động {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` chứa các miền email mà tổ chức đã đăng ký, mỗi miền là một `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` được lưu dưới dạng chữ thường, không có khoảng trắng và không có dấu chấm cuối. API quản trị lưu miền được đăng ký, chứng minh quyền kiểm soát bằng một bản ghi DNS TXT mang `VerificationToken` và đặt `VerifiedAt` ([Xác minh miền](#domain-verification)); một host có cách kiểm tra riêng có thể tự đặt `VerifiedAt`.
+`Organization.Domains` chứa các miền email mà tổ chức đã đăng ký, mỗi miền là một `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` được lưu dưới dạng chữ thường, không có khoảng trắng và không có dấu chấm cuối. API quản trị lưu miền được đăng ký, chứng minh quyền kiểm soát bằng một bản ghi DNS TXT mang `VerificationToken` và đặt `VerifiedAt` ([Xác minh miền](#domain-verification)); một host có cách kiểm tra riêng có thể ghi nhận miền là đã xác minh bằng `"verified": true`, thao tác này đặt `VerifiedAt` mà không cần kiểm tra DNS.
 
 `Organization.AllowAutoMembership` (mặc định tắt) cho phép người dùng tham gia mà không cần lời mời. Khi tổ chức được chọn **một cách tường minh** (một refresh grant được mang theo, tham số `organization`, một kết nối theo phạm vi tổ chức, hoặc một client bị giới hạn vào đúng tổ chức đó) và người dùng chưa có tư cách thành viên đang hoạt động, họ được biến thành thành viên nếu **tất cả** các điều kiện sau đều đúng:
 
@@ -93,11 +89,13 @@ Nếu chưa có bản ghi, một bản ghi `active` không có vai trò nào s�
 
 Một token SCIM được cấp với `organizationId` sẽ gắn giá trị đó làm `org_id` trên mọi người dùng mà nó tạo. `POST /api/v1/scim/tokens` từ chối bằng `400 unknown_organization` một `organizationId` không trỏ tới tổ chức nào (bằng `400 invalid_request` nếu sai định dạng), giống như một kết nối SSO, nên token cấp qua API quản trị không bao giờ mang nhãn mà không tổ chức nào liệt kê. Khi id trỏ tới một tổ chức, việc tạo cũng ghi một tư cách thành viên `active` không có vai trò và ghi kiểm toán `scim.organization_member_added`. Một token đã mang sẵn id không trỏ tới đâu vẫn chỉ là một nhãn. Chỉ khi tạo: một lần đồng bộ sau đó không gắn nhãn lại hay thêm thành viên. Xem [SCIM](scim#tagging-a-connectors-users-with-an-organization).
 
+Một token như vậy không bị giới hạn trong tổ chức. Một thông tin xác thực [theo phạm vi tổ chức](scim#organization-scoped-scim) thì bị giới hạn, và cấp phát các thành viên cùng nhóm của tổ chức.
+
 ### Liệt kê và xóa {#listing-and-deleting}
 
 `IOrganizationStore.ListPageAsync(cursor, limit)` và `IOrganizationMembershipStore.ListByOrganizationPageAsync(organizationId, cursor, limit)` trả về một trang (`Items` và một `NextCursor` mờ, là null ở trang cuối). `limit` bị kẹp trong khoảng 1..200 và một cursor sai định dạng sẽ ném `ArgumentException`. Cursor dựa trên keyset, nên một bản ghi được thêm hoặc xóa giữa các lần đọc không bao giờ làm lệch hay lặp lại một trang. Cả hai đều có bản cài đặt mặc định dựa trên các phép liệt kê không phân trang, nên một store tùy chỉnh vẫn biên dịch được; các store Azure Table ghi đè chúng bằng một truy vấn khoảng phía máy chủ.
 
-Xóa một người dùng qua `DELETE /api/v1/profile/{userId}` của admin, `DELETE /scim/v2/Users/{id}` của SCIM hoặc đường thu hồi lại của SCIM cũng xóa mọi tư cách thành viên mà người đó nắm giữ (`AccountArtefactPurge.PurgeAsync` với một `IOrganizationMembershipStore`; overload ba store không xóa tư cách thành viên nào). Host có đường xóa riêng cũng phải truyền membership store vào, nếu không các tổ chức sẽ tiếp tục liệt kê thành viên đã bị xóa.
+Xóa một người dùng qua `DELETE /api/v1/profile/{userId}` của admin, `DELETE /scim/v2/Users/{id}` của SCIM do một token theo phạm vi client gọi, hoặc đường thu hồi lại của SCIM cũng xóa mọi tư cách thành viên mà người đó nắm giữ (`AccountArtefactPurge.PurgeAsync` với một `IOrganizationMembershipStore`; overload ba store không xóa tư cách thành viên nào). Host có đường xóa riêng cũng phải truyền membership store vào, nếu không các tổ chức sẽ tiếp tục liệt kê thành viên đã bị xóa.
 
 ## Quản trị tổ chức qua HTTP {#administering-over-http}
 
@@ -106,9 +104,12 @@ API quản trị (`AdminApi:Enabled`, phạm vi quản trị) quản lý tổ ch
 | Route | Mục đích |
 |---|---|
 | `GET /api/v1/organizations`, `POST /api/v1/organizations` | Liệt kê (có phân trang) và tạo |
-| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Đọc, cập nhật, xóa (thành viên bị xóa cùng) |
+| `GET /api/v1/organizations/{idOrSlug}`, `PUT /api/v1/organizations/{id}`, `DELETE /api/v1/organizations/{id}` | Đọc, cập nhật, xóa (thành viên, các nhóm SCIM của tổ chức và các token SCIM theo phạm vi tổ chức của nó bị xóa cùng) |
 | `GET /api/v1/organizations/{id}/members`, `POST /api/v1/organizations/{id}/members`, `PUT /api/v1/organizations/{id}/members/{userId}`, `DELETE /api/v1/organizations/{id}/members/{userId}` | Liệt kê, thêm, đổi trạng thái và vai trò, gỡ |
 | `POST /api/v1/organizations/{id}/domains`, `POST /api/v1/organizations/{id}/domains/{domain}/verify`, `DELETE /api/v1/organizations/{id}/domains/{domain}` | Đăng ký, chứng minh và giải phóng một miền email |
+| `GET /api/v1/organizations/{id}/events` | Các [sự kiện](#organization-events) đã ghi của tổ chức, mới nhất trước (404 trừ khi sự kiện được bật) |
+| `GET /api/v1/organizations/{id}/sign-in-rules`, `PUT /api/v1/organizations/{id}/sign-in-rules`, `DELETE /api/v1/organizations/{id}/sign-in-rules` | Đọc, đặt và xóa quy tắc đăng nhập của tổ chức |
+| `GET /api/v1/organizations/{id}/scim`, `PUT /api/v1/organizations/{id}/scim`, `DELETE /api/v1/organizations/{id}/scim` | Đọc, đặt và xóa [cài đặt SCIM](admin-api#scim-settings) của tổ chức |
 | `POST /api/v1/organizations/backfill` | Biến các giá trị `OrganizationId` cũ thành tổ chức |
 | `GET /api/v1/profile/{userId}/organizations` | Các tổ chức mà một người dùng thuộc về |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Mời ai đó qua email, gửi lại lời mời |
@@ -122,6 +123,8 @@ Một lỗi trả về `{ "error": "<code>", "error_description": "..." }` với
 Khi khớp, `VerifiedAt` được đặt và `organization.domain_verified` được ghi. Thất bại là `409 verification_failed`, không bao giờ là `200` với `verified: false`, và mô tả của nó nêu tên và giá trị bản ghi cần công bố cùng những gì đã tìm thấy. Xác minh một miền đã xác minh sẽ trả về nguyên trạng. Một miền thuộc về tối đa một tổ chức, dù đã xác minh hay chưa (`domain_taken`). Gỡ một miền chấm dứt việc tự động tham gia về sau và không loại ai ra.
 
 Việc đọc DNS đi qua `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` trả về các giá trị TXT được công bố tại một tên, một danh sách rỗng khi không có, và ném ngoại lệ khi truy vấn thất bại (được báo là `verification_failed`; nội dung ngoại lệ không bao giờ được trả về). Mặc định đọc DNS thật qua DnsClient và nối các chuỗi ký tự của một bản ghi thành một giá trị. Nó được đăng ký bằng `TryAdd`, nên một resolver bạn đăng ký trước `AddAuthagonal()` (một resolver nội bộ, DNS qua HTTPS) sẽ được ưu tiên.
+
+**Đã xác minh mà không cần bằng chứng DNS.** Một host đã có bằng chứng riêng về một miền, hoặc đang đưa các miền đã xác minh từ hệ thống khác vào, sẽ bỏ qua bản ghi TXT: `POST /api/v1/organizations/{id}/domains` với `{ "domain": "acme.com", "verified": true }` ghi nhận yêu cầu là đã xác minh ngay, dù là yêu cầu mới hay yêu cầu chưa xác minh đã có, và đặt `VerifiedAt`. Miền của một tổ chức khác vẫn trả về `409 domain_taken`, và nếu không có cờ này thì yêu cầu vẫn chưa được xác minh. Dòng kiểm toán là `organization.domain_added` (yêu cầu mới) hoặc `organization.domain_verified` (yêu cầu đã có); phần chi tiết kết thúc bằng `proof=none`.
 
 ## Backfill {#backfill}
 
@@ -147,9 +150,71 @@ Email đi qua `IEmailService.SendUserInviteEmailAsync(toEmail, tenantName, accep
 
 ## Gọi các dịch vụ từ mã {#calling-the-services-from-code}
 
-Các endpoint rất mỏng: `OrganizationOperations` và `UserInviteOperations` (`Authagonal.Server.Services`, đăng ký theo scope và `TryAdd`) nắm từng quy tắc, từng mã lỗi và từng dòng kiểm toán, nên một bề mặt riêng của host (một route cổng thông tin, một công cụ) có thể gọi chúng và ghi đúng những dòng đó. `OrganizationOperations` có `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` và `BackfillAsync`; `UserInviteOperations` có `InviteAsync` và `ResendInviteAsync`. Chúng nhận tác nhân kiểm toán dưới dạng chuỗi và không dùng kiểu HTTP nào; ai được gọi chúng (ai được mời vào tổ chức, một lời mời được gửi lại thường xuyên đến đâu) là chính sách của host.
+Các endpoint rất mỏng: `OrganizationOperations` và `UserInviteOperations` (`Authagonal.Server.Services`, đăng ký theo scope và `TryAdd`) nắm từng quy tắc, từng mã lỗi và từng dòng kiểm toán, nên một bề mặt riêng của host (một route cổng thông tin, một công cụ) có thể gọi chúng và ghi đúng những dòng đó. `OrganizationOperations` có `ListPageAsync`, `GetAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`, `ListMembersPageAsync`, `AddMemberAsync`, `UpdateMemberAsync`, `RemoveMemberAsync`, `AddDomainAsync`, `VerifyDomainAsync`, `RemoveDomainAsync`, `ListUserOrganizationsAsync` và `BackfillAsync`; `UserInviteOperations` có `InviteAsync` và `ResendInviteAsync`. `OrganizationScimOperations` có `GetSettingsAsync`, `SetSettingsAsync` và `ClearSettingsAsync`. Chúng nhận tác nhân kiểm toán dưới dạng chuỗi và không dùng kiểu HTTP nào; ai được gọi chúng (ai được mời vào tổ chức, một lời mời được gửi lại thường xuyên đến đâu) là chính sách của host.
 
 Mỗi hàm trả về `OperationResult<T>`: `Outcome` (`Ok`, `Invalid`, `NotFound`, `Conflict` hoặc `Failed`), `Value`, `Error` (mã), `Message`, `Fields` và `Succeeded`. API quản trị ánh xạ các kết quả sang `400`, `404`, `409` và `502`. Một danh sách trả về `ResultPage<T>` (`Items` và `NextCursor`). `ListUserOrganizationsAsync` và `BackfillAsync` trả về giá trị trực tiếp.
+
+## Quy tắc đăng nhập {#sign-in-rules}
+
+Một tổ chức có thể quy định thành viên của mình được đăng nhập bằng những phương thức nào. Quy tắc là `Organization.SignInRules`; nó được đặt qua HTTP ([API quản trị](admin-api#sign-in-rules)) và được lưu cùng tổ chức trong mọi kho lưu trữ. Null nghĩa là không có quy tắc: mọi phương thức mà host cung cấp đều được phép, như trước khi thuộc tính này tồn tại, và một dòng được ghi trước đó được đọc là null. Một host không đặt quy tắc nào và không cung cấp `registrationDomains` sẽ không thấy phản hồi nào thay đổi.
+
+```json
+{
+  "methods": ["password", "entra"],
+  "tenantPins": { "entra": ["a-tenant-guid"] },
+  "hostedDomainPins": ["google"]
+}
+```
+
+- `methods` liệt kê những gì được phép: `password`, `passkey` hoặc id của một kết nối OIDC hay SAML, ở cấp tenant hoặc riêng của tổ chức. Các đăng nhập Microsoft, Google và Apple của host là kết nối OIDC, nên được gọi bằng các id mà host đã đặt cho chúng (`entra` và `google` ở trên chỉ là ví dụ). Cần ít nhất một phương thức.
+- `tenantPins` gán cho một kết nối OIDC trong `methods` các id tenant Entra mà nó chấp nhận: đăng nhập qua kết nối đó chỉ thành công nếu `tid` của id_token là một trong số đó (không phân biệt hoa thường). Các tenant được nêu trong quy tắc và không bao giờ được tra cứu.
+- `hostedDomainPins` liệt kê các kết nối OIDC trong `methods` chỉ chấp nhận id_token có `hd` là một trong các miền đã xác minh của tổ chức. Tài khoản Google cá nhân không có `hd` và bị từ chối.
+
+Một pin đọc một claim của id_token, nên chỉ kết nối OIDC mới có thể mang pin: pin trên kết nối SAML cho `400 invalid_pin`. Chuyển một kết nối sang tổ chức khác trên thực tế sẽ loại nó khỏi quy tắc của tổ chức đầu tiên, và việc đăng nhập qua nó bị từ chối đối với các địa chỉ của tổ chức đó, vì vậy hãy đặt quy tắc mới trước.
+
+### Quy tắc nào áp dụng cho một địa chỉ {#which-rule-holds-an-address}
+
+Một địa chỉ thuộc quy tắc của tổ chức có miền **đã xác minh** khớp dài nhất với miền của địa chỉ, duyệt các nhãn từ phải sang trái: `p@eng.acme.com` thuộc `eng.acme.com` đã xác minh trước khi thuộc `acme.com` đã xác minh. Chỉ tổ chức có quy tắc mới tham gia, miền chưa xác minh không bao phủ ai, và quy tắc có hiệu lực dù tổ chức có được bật hay không. Địa chỉ không có quy tắc thì không bị hạn chế.
+
+Mỗi tiến trình giữ một ảnh chụp các quy tắc và miền đã xác minh của các tổ chức và dựng lại khi nó cũ hơn `Cache:SignInRulesCacheSeconds` (mặc định `30`, xem [Cấu hình](configuration)); giữa hai lần dựng lại, một lần đăng nhập không đọc kho tổ chức. Một lần ghi của tiến trình này vào tổ chức sẽ bỏ ảnh chụp ngay lập tức; thay đổi từ một instance khác xuất hiện trong khoảng thời gian đó. Nếu việc dựng lại thất bại, lần đăng nhập cần nó sẽ thất bại, thay vì bị xét như không có quy tắc nào.
+
+### Một lời từ chối nói gì {#what-a-refusal-says}
+
+Một phương thức mà quy tắc không cho phép bị từ chối với mã `sign_in_method_not_allowed` và một `error_description` nêu các phương thức được phép bằng tên hiển thị: "Your organization requires you to sign in with Acme Entra, a passkey or your email and password." (phản hồi của API bằng tiếng Anh). Các kết nối đứng trước, rồi passkey, rồi mật khẩu. Một kết nối được quy tắc cho phép nhưng token của nó không đến từ tenant hay miền được lưu trữ đã ghim (hoặc không mang `tid` hay `hd`) bị từ chối với `sign_in_account_not_managed` và "Your organization requires you to sign in with your organization's Acme Entra account.". Các phản hồi có `allowedMethods`, và ứng dụng đăng nhập hiển thị bản dịch riêng của mã. Xem [API xác thực](auth-api#sign-in-rule-refusals).
+
+### Quy tắc được áp dụng ở đâu {#where-a-rule-is-enforced}
+
+| Lối vào | Được tính là | Lời từ chối là |
+|---|---|---|
+| `POST /api/auth/login` | `password` | `403`, sau bước kiểm tra `sso_required` và trước bước kiểm tra mật khẩu, nên mật khẩu sai nhận cùng phản hồi với mật khẩu đúng |
+| `POST /api/auth/mfa/passwordless/complete` | `passkey` | `403`, sau bước kiểm tra `sso_required` |
+| Callback OIDC | kết nối, cùng các pin `tid` và `hd` của nó | một chuyển hướng mang theo lỗi, đến ứng dụng đăng nhập dưới dạng `?error=<code>` (đến chính ứng dụng sau `idp_hint`, hoặc khi lần đăng nhập được định tuyến đến kết nối của một tổ chức), trước khi tạo người dùng just-in-time |
+| ACS của SAML | kết nối | cùng chuyển hướng đó, trước khi tạo người dùng |
+| `POST /api/auth/register` | `password` | `409 sso_required` hướng tới kết nối khi chỉ có đúng một phương thức bên ngoài được phép, nếu không thì `403` |
+| `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | `password` | `403`, và không có email nào được gửi |
+
+Quy tắc được tìm theo địa chỉ của người dùng đã lưu khi có, nếu không thì theo địa chỉ mà lần đăng nhập mang theo; một lời từ chối không để lại gì: không có người dùng, không có phiên. Việc đặt lại mật khẩu được kiểm tra khi dùng token: liên kết đặt lại hoặc lời mời gửi trước quy tắc sẽ bị từ chối sau quy tắc, mật khẩu không đổi và token không bị tiêu hao. Chấp nhận lời mời đi qua việc đặt lại mật khẩu, nên quy tắc cũng bao phủ người được mời.
+
+### Phiên được kiểm tra lại {#a-session-is-checked-again}
+
+Một phiên nhớ cách nó được đăng nhập: cookie của nó mang một claim `sign_in_method` (`password`, `passkey`, id kết nối, hoặc `urn:authagonal:admin-token` trên token do quản trị viên phát hành; một kết nối có id là `password` hoặc `passkey` thì mang `urn:authagonal:connection:password` hoặc `...:passkey`, không danh sách nào của quy tắc nêu tên, nên quy tắc từ chối nó và nó không bao giờ được tính là phương thức tích hợp sẵn) không bao giờ đi vào token nào. Bước MFA hoàn tất một lần đăng nhập giữ nguyên phương thức mà nó hoàn tất, nên đăng nhập bằng mật khẩu hoàn tất bằng TOTP vẫn là `password`. Một cookie có trước claim được tính là kết nối của `upstream_connection_id` nếu có, nếu không thì là `password`.
+
+- **Tại `/connect/authorize`**, một phiên cookie mà quy tắc không còn cho phép phương thức của nó, hoặc `tid` hay `hd` liên kết không còn qua được pin, sẽ bị đăng xuất và coi như chưa đăng nhập: `login_required` với `prompt=none`, nếu không thì ứng dụng đăng nhập, với địa chỉ của người dùng làm `login_hint` khi yêu cầu không có. Phiên có phương thức vẫn hợp lệ thì không bị động đến. Một host phục vụ authorize từ `Authagonal.Protocol` nhận cùng phản hồi từ `UserStoreOidcSubjectResolver.ResolveAsync`, hàm từ chối bằng `OidcRejection.LoginRequired`.
+- **Khi refresh**, `ResolveRefreshAsync` từ chối bằng `OidcRejection.AccessDenied`; điều này từ chối lần refresh đó (`400 invalid_grant`) mà không thu hồi grant, nên phiên quay lại khi quy tắc cho phép lại phương thức của phiên. Phương thức đi theo grant dưới dạng `OidcSubject.SignInMethod`, còn `tid` và `hd` liên kết mà các pin đọc đi kèm bên cạnh dưới dạng `OidcSubject.SignInTenantId` và `OidcSubject.SignInHostedDomain`, không cái nào được đưa vào token. Grant thiết bị kế thừa giá trị của phiên phê duyệt nó.
+- **Khi phê duyệt thiết bị** (`POST /api/auth/device/approve`), phiên cookie phê duyệt được kiểm tra như tại `/connect/authorize`: phiên có phương thức hoặc pin không còn hợp lệ sẽ bị đăng xuất và trả lời `401 not_authenticated`, như với người gọi không có phiên, và mã thiết bị vẫn chưa được phê duyệt.
+- **Token do quản trị viên phát hành** (`POST /api/v1/token`) được đánh dấu `urn:authagonal:admin-token` và được miễn: không ai đăng nhập, nên không có gì để kiểm tra.
+
+Việc đổi mã không được kiểm tra lại, vì mã do một authorize vừa kiểm tra phát hành.
+
+### Miền đăng ký {#registration-domains}
+
+Một kết nối OIDC hoặc SAML cấp tenant có thể cung cấp `registrationDomains`, các miền email mà chủ sở hữu được hướng tới nó khi đăng ký. Nhờ vậy, một chính sách như "toàn bộ nhân viên công ty này đăng ký bằng kết nối Microsoft" trở thành cấu hình (`["acme.com", "acme.co.uk"]`). Nó chỉ áp dụng khi đăng ký và sau các quy tắc của tổ chức: quy tắc của tổ chức quyết định trước, và một quy tắc cho phép mật khẩu để địa chỉ đăng ký bất kể kết nối nói gì. Một miền được liệt kê bao phủ các miền con của nó, khớp dài nhất thắng, và khác với `allowedDomains`, nó không bao giờ từ chối đăng nhập bằng mật khẩu. Phản hồi là `409 sso_required` của chính lần đăng nhập, với một `redirectUrl` mang địa chỉ dưới dạng `loginHint`. Kết nối riêng của tổ chức không thể mang miền nào (`400 invalid_request`).
+
+### Truy vấn sign-in-methods {#the-sign-in-methods-lookup}
+
+`GET /api/auth/sign-in-methods?email=` là ẩn danh và trả lời địa chỉ được dùng những phương thức nào, để ứng dụng đăng nhập chỉ hiển thị những phương thức đó, kèm thông báo rằng tổ chức giới hạn cách thành viên đăng nhập. Nó chỉ đọc miền của địa chỉ và không bao giờ cho biết tài khoản có tồn tại hay không. Xem [API xác thực](auth-api#sign-in-methods).
+
+Các endpoint ở đây cũng mỏng như vậy: `OrganizationSignInRulesOperations` có `GetSignInRulesAsync`, `SetSignInRulesAsync` và `ClearSignInRulesAsync`, còn `AddDomainAsync` nhận một `verified` tùy chọn. `SignInRuleService` là nơi duy nhất mà mọi lối vào hỏi: `FindAsync`, `EvaluateAsync` và `EvaluateRegistrationAsync` đánh giá, còn `GetSignInMethodsAsync` trả lời truy vấn. Một host ghi tổ chức bằng đường khác thì gọi `Invalidate()` hoặc chờ ảnh chụp cũ đi.
 
 ## Hành động kiểm toán {#audit-actions}
 
@@ -168,9 +233,142 @@ Mỗi lần ghi đi qua `IAuditLogger`, với loại thực thể `organization`
 | `organization.domain_added` | một miền được đăng ký | `domain=<domain>` |
 | `organization.domain_verified` | một miền được chứng minh | `domain=<domain>` |
 | `organization.domain_removed` | một miền được giải phóng | `domain=<domain>` |
+| `organization.sign_in_rules_set` | một quy tắc đăng nhập được đặt | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
+| `organization.sign_in_rules_cleared` | một quy tắc đăng nhập bị xóa | slug |
 | `organization.backfill` | một backfill không phải chạy thử | `organizationsCreated=<n> membershipsCreated=<n>` |
+| `organization.scim_settings_set` | cài đặt SCIM được đặt | `externalTenants=<issuer/tenant,...> roleMap=<n> defaultRole=<role> groupRoles=<n>` |
+| `organization.scim_settings_cleared` | cài đặt SCIM bị xóa | slug |
+| `scim.organization_member_added` | một thư mục SCIM thêm một thành viên | `<userId>` |
+| `scim.organization_member_linked` | một thư mục SCIM liên kết một thành viên | `<userId>` |
 | `user.invited` | ai đó được mời | địa chỉ với phần local bị che (`***@acme.com`) |
 | `user.invite_resent` | lời mời được gửi lại | như trên |
+
+Các dòng ở trên đi qua `AuditEntry` (`Authagonal.Core.Services`), vốn mang tổ chức mà một dòng nói đến như một trường riêng: `OrganizationId`. Xem [Dòng audit theo tổ chức](#audit-rows-by-organization). Các dòng `scim.` có thông tin xác thực SCIM là tác nhân, và [SCIM theo phạm vi tổ chức](scim#audit-and-events) ghi thêm nhiều dòng như vậy.
+
+### Dòng audit theo tổ chức {#audit-rows-by-organization}
+
+`IAuditLogger` có một default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, chuyển tiếp nguyên trạng tới `LogAsync(actor, action, entityType, entityId, detail, ct)` sáu tham số. `AuditEntry` là `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Mọi dòng thư viện ghi về một tổ chức đều đi qua member mới này với `OrganizationId` được đặt: các action `organization.*` ở trên (gồm `organization.member.invited` của lời mời và `organization.member.joined` của bước kích hoạt), dòng `scim.organization_member_added` và các dòng khác của [SCIM theo phạm vi tổ chức](scim#audit-and-events), và các dòng của kết nối SSO và token SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` và `scim_token.revoked`) của một kết nối hoặc token gắn với tổ chức, trong đó `OrganizationId` là null khi chúng không gắn. Hai dòng không mang tổ chức nào: `organization.backfill`, vốn trải qua nhiều tổ chức, cùng `user.invited`, vốn nói về người dùng (dòng riêng của tổ chức được ghi trong cùng lời gọi). `user.invite_resent` mang id của tổ chức mà lời mời đang chờ thuộc về, và không mang id nào khi không có một tổ chức duy nhất đang chờ.
+
+Một logger ghi đè member này có thể lưu và đọc các dòng theo tổ chức; logger chỉ triển khai phương thức sáu tham số nhận mọi dòng đúng như trước, nên một host không đổi gì sẽ không thấy gì thay đổi. Thư viện không tự lưu dòng audit nào, vì vậy việc đọc chúng theo tổ chức là việc của logger của host. Với những gì chính thư viện lưu, xem [Đọc các sự kiện của một tổ chức](#reading-an-organizations-events).
+
+## Sự kiện tổ chức {#organization-events}
+
+Một host cần giữ thứ gì đó của riêng mình đồng bộ với các tổ chức (số ghế, thanh toán, bộ nhớ đệm về ai được làm gì) có thể nhờ thư viện báo cho mình mọi thay đổi. Mỗi thay đổi đối với một tổ chức, một tư cách thành viên của nó hoặc một miền của nó đều được ghi vào store riêng của host rồi chuyển cho một sink mà host đăng ký, bất kể điều gì gây ra thay đổi: Admin API, lời mời và bước kích hoạt, tư cách thành viên tự động, đăng nhập theo phạm vi tổ chức, SCIM, việc dọn một tài khoản đã xóa, hay một lời gọi của host tới `OrganizationOperations` hoặc các store.
+
+**Sự kiện tắt cho đến khi host bật chúng.** Không có lời gọi dưới đây thì không có gì được ghi, bọc (decorate) hay phát đi, không bảng nào được tạo, và các tổ chức hoạt động như mọi khi.
+
+### Bật sự kiện {#turning-events-on}
+
+Triển khai `IOrganizationEventSink` (`Authagonal.Core.Services`) và đăng ký nó bằng `AddAuthagonalOrganizationEvents<TSink>`:
+
+```csharp
+public sealed class SeatSink(ISeatLedger seats) : IOrganizationEventSink
+{
+    public Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+        => seats.ApplyAsync(evt, ct);   // throw to have the event offered again
+}
+
+builder.Services.AddAuthagonal(builder.Configuration);
+builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
+{
+    o.RetryMaxDelay = TimeSpan.FromMinutes(1);
+});
+```
+
+**Thứ tự gọi rất quan trọng.** Hãy gọi nó sau `AddAuthagonal` (hoặc `AddAuthagonalCore`) và sau phần đăng ký storage provider. Nó bọc `IOrganizationStore` và `IOrganizationMembershipStore` đang được đăng ký vào thời điểm đó (đăng ký cuối cùng của mỗi loại, bất kể vòng đời), nên một store đăng ký sau lời gọi sẽ không được bắt. Nếu thiếu một trong hai store, nó ném `InvalidOperationException` nêu rõ thứ tự này, và nó cũng ném nếu bị gọi hai lần. Nó đăng ký sink theo scoped (một scope mới cho mỗi lượt phát), `OrganizationEventOptions` đã cấu hình dưới dạng singleton (sự hiện diện của nó là cách route sự kiện và các thành phần khác biết sự kiện đang bật), bộ phát (dispatcher) dưới dạng hosted service, và một `IOrganizationEventStore` trong bộ nhớ chỉ khi storage provider chưa đăng ký cái nào; store trong bộ nhớ mất sự kiện cùng tiến trình, nên hãy dùng provider có lưu giữ chúng (xem [Sự kiện được lưu ở đâu](#where-events-are-stored)).
+
+**Các store tổ chức của bạn phải hoạt động được ngoài một request.** Sự kiện dành cho host có store tổ chức phân giải ra cùng dữ liệu khi ở ngoài request. Dispatcher phân giải chúng trong một scope chạy nền không có request, nên các store chọn tenant theo request hiện tại sẽ khiến các mục được phân giải nhầm tenant, hoặc không có tenant nào.
+
+`OrganizationEventOptions` có năm thiết lập, đều là `TimeSpan` và đều phải dương, với `RetryMaxDelay` không được ngắn hơn `RetryInitialDelay`:
+
+| Thiết lập | Mặc định | Ý nghĩa |
+|---|---|---|
+| `PendingTimeout` | 30 giây | Một lần ghi đã được thông báo nhưng chưa bao giờ được chốt phải cũ đến mức nào thì dispatcher giải quyết nó từ trạng thái hiện tại của store |
+| `PollInterval` | 2 giây | Tần suất dispatcher tìm việc |
+| `RetryInitialDelay` | 1 giây | Thời gian chờ trước khi một sự kiện mà sink đã ném ngoại lệ được đưa lại; mỗi lần thất bại tiếp theo của cùng sự kiện nhân đôi thời gian này |
+| `RetryMaxDelay` | 5 phút | Thời gian chờ dài nhất giữa các lần thử với một sự kiện |
+| `Retention` | 30 ngày | Thời gian một sự kiện đã chuyển được giữ, tính từ `OccurredAt` của nó, trước khi bị dọn; tối thiểu 1 giờ |
+
+`PollInterval` tối đa là 1 ngày và bốn thiết lập còn lại tối đa là 36500 ngày; phần đăng ký từ chối giá trị dài hơn, và `Retention` dưới 1 giờ.
+
+### Sự kiện {#the-event}
+
+`OrganizationEvent` (`Authagonal.Core.Models`) mang:
+
+| Thuộc tính | Ý nghĩa |
+|---|---|
+| `Id` | Duy nhất, và giữ nguyên ở mọi lần chuyển lại cùng một sự kiện |
+| `Type` | Một trong mười loại bên dưới (các hằng của `OrganizationEventTypes`) |
+| `OrganizationId` | Tổ chức mà thay đổi thuộc về. Luôn được đặt |
+| `Version` | Phiên bản của chủ thể sau thay đổi: tăng chặt theo từng chủ thể, cho phép có khoảng trống. [Khôi phục](backup-restore) sẽ đưa nó lùi lại |
+| `OccurredAt` | Thời điểm trạng thái mà sự kiện mang được đọc lại từ store sau lần ghi |
+| `Organization` | Các trường của tổ chức, trên sự kiện `organization.*` và `organization.domain.*` |
+| `Membership` | `UserId`, `Status`, `Roles` và `GroupRoles`, trên sự kiện `organization.member.*`. `EffectiveRoles()` cho ra các vai trò được tính |
+| `Domain` | `Domain` và `VerifiedAt`, trên sự kiện `organization.domain.*` |
+
+**Chủ thể** là một tổ chức (theo id của nó) hoặc một tư cách thành viên (theo id tổ chức và id người dùng). Phiên bản được đếm theo từng chủ thể: các sự kiện của tổ chức dùng chung một bộ đếm, và mỗi thành viên có một bộ đếm riêng.
+
+| `Type` | Kích hoạt khi | Mang |
+|---|---|---|
+| `organization.created` | một tổ chức được tạo | `Organization` sau thay đổi |
+| `organization.updated` | một trường của tổ chức thay đổi, một miền được thêm, hoặc các trường của một miền thay đổi (kể cả `VerifiedAt` bị hủy xác minh hoặc đóng dấu lại) | `Organization` sau thay đổi |
+| `organization.deleted` | một tổ chức bị xóa | `Organization` như trước đó |
+| `organization.member.invited` | một tư cách thành viên trở thành `invited` (từ chưa có, `active` hoặc `suspended`) | `Membership` sau thay đổi |
+| `organization.member.joined` | một tư cách thành viên trở thành `active` (từ chưa có, `invited` hoặc `suspended`) | `Membership` sau thay đổi |
+| `organization.member.suspended` | một tư cách thành viên trở thành `suspended` | `Membership` sau thay đổi |
+| `organization.member.removed` | một tư cách thành viên bị xóa | `Membership` như trước khi bị gỡ |
+| `organization.member.roles_changed` | tập vai trò được tính (`EffectiveRoles()`) thay đổi còn trạng thái thì không | `Membership` sau thay đổi |
+| `organization.domain.verified` | `VerifiedAt` của một miền đổi từ null sang có giá trị, hoặc một miền được thêm vào đã được xác minh (`organization.updated` cũng được kích hoạt) | `Organization` sau thay đổi, và `Domain` như đã xác minh |
+| `organization.domain.removed` | một miền bị gỡ khỏi tổ chức | `Organization` sau thay đổi, và `Domain` như trước đó (không có trạng thái sau) |
+
+Đây là các loại sự kiện. Chúng không phải các action audit: `organization.domain_verified` là dòng audit do việc xác minh miền ghi, còn `organization.domain.verified` là sự kiện.
+
+Một thay đổi kích hoạt loại nào được quyết định từ trạng thái trước và sau một lần ghi vào store. Thay đổi trạng thái mà đồng thời đổi vai trò chỉ kích hoạt sự kiện trạng thái, mang các vai trò mới. Một lần ghi không thay đổi gì thì không kích hoạt gì. Ngoại lệ: khi một instance khác ghi vào cùng tổ chức hoặc tư cách thành viên trong lúc một lần ghi đang diễn ra, lần ghi đó kích hoạt một sự kiện mang trạng thái đã lưu dù bản thân nó không thay đổi gì, để sự kiện của instance kia không phải là tiếng nói cuối cùng. Một lần ghi vào tổ chức có thể kích hoạt `organization.updated` cùng với các sự kiện miền; một lần ghi mà thay đổi duy nhất là xác minh hoặc gỡ miền (và `UpdatedAt`) chỉ kích hoạt các sự kiện miền đó; một lần ghi chỉ đổi `UpdatedAt` thì không kích hoạt gì. Các miền được ghép theo tên, còn `CreatedAt` và `UpdatedAt` là dữ liệu sổ sách mà phép so sánh bỏ qua.
+
+### Bảo đảm chuyển phát {#delivery-guarantees}
+
+- **Ghi trước khi chuyển.** Sự kiện được ghi vào event store trước khi sink biết đến nó, và chỉ được chuyển đi khi chính thay đổi đã được lưu. Một lần ghi thất bại, hoặc tiến trình chết giữa chừng, không tạo ra sự kiện nào trừ khi trạng thái được lưu thực sự đã đổi: sau `PendingTimeout`, dispatcher so sánh trạng thái hiện tại của tổ chức hoặc tư cách thành viên với trạng thái trước lần ghi và ghi một sự kiện nếu chúng khác nhau.
+- **Ít nhất một lần.** Một sự kiện chỉ được đánh dấu đã chuyển sau khi `DeliverAsync` trả về. Sink ném ngoại lệ sẽ nhận lại cùng sự kiện đó sau một khoảng chờ (`RetryInitialDelay`, nhân đôi đến `RetryMaxDelay`), và các sự kiện sau chờ phía sau nó. Không sự kiện nào bị bỏ qua, nên không sự kiện nào bị mất; store giữ một sự kiện đã chuyển trong `Retention`.
+- **Theo thứ tự chốt.** Các sự kiện được chuyển từng cái một theo thứ tự chúng được chốt vào store, bởi một dispatcher duy nhất. Khi đã cấu hình clustering, chỉ leader phát. Không có clustering thì mỗi instance đều phát, điều này có thể chuyển một sự kiện hai lần nhưng không bao giờ làm mất sự kiện nào.
+- **Có thể được chuyển hai lần.** Một sự cố sau khi sink đã nhận sự kiện và trước khi nó được đánh dấu đã chuyển, một lần failover, hoặc một instance thứ hai sẽ chuyển lại nó, với cùng `Id`.
+
+Các lần ghi của những bên ghi đồng thời lên một chủ thể nhận được phiên bản tăng dần, và phiên bản cao nhất mang trạng thái được lưu mới nhất, bất kể sự kiện nào đến phía consumer trước.
+
+### Áp dụng sự kiện ở consumer {#applying-events-in-a-consumer}
+
+Hãy coi `DeliverAsync` là idempotent. Bỏ qua một sự kiện có `Id` bạn đã áp dụng, và với mỗi chủ thể giữ trạng thái của `Version` cao nhất đã áp dụng; một sự kiện có phiên bản thấp hơn hoặc bằng cho cùng chủ thể là trạng thái cũ hơn và không thay đổi gì. Nhờ vậy consumer luôn ở trạng thái mới nhất dù sự kiện đến hai lần hay không đúng thứ tự. Phiên bản có thể nhảy số và chỉ tăng cho đến khi một bản sao lưu được khôi phục, nên đừng bao giờ chờ một phiên bản còn thiếu.
+
+**Khôi phục sẽ đưa phiên bản lùi lại.** Khôi phục một bản sao lưu sẽ đưa các phiên bản, cùng với phần dữ liệu còn lại, về đúng như lúc sao lưu, nên các thay đổi sau đó được đánh số từ đấy và có thể bằng hoặc thấp hơn phiên bản cao nhất bạn đang giữ. Sau khi khôi phục, hãy bỏ các mốc phiên bản đã áp dụng và đọc lại trạng thái hiện tại của các tổ chức và thành viên trước khi áp dụng thêm sự kiện.
+
+```csharp
+public async Task DeliverAsync(OrganizationEvent evt, CancellationToken ct)
+{
+    var subject = evt.Membership is { } m ? $"{evt.OrganizationId}/{m.UserId}" : evt.OrganizationId;
+    if (!await ledger.TryAdvanceAsync(subject, evt.Version, ct)) return;   // already applied, or older
+
+    switch (evt.Type)
+    {
+        case OrganizationEventTypes.MemberRemoved:
+            await seats.ReleaseAsync(evt.OrganizationId, evt.Membership!.UserId, ct); break;
+        case OrganizationEventTypes.MemberJoined:
+        case OrganizationEventTypes.MemberRolesChanged:
+            await seats.SetRolesAsync(evt.OrganizationId, evt.Membership!.UserId, evt.Membership.EffectiveRoles(), ct); break;
+        // ...
+    }
+}
+```
+
+`TryAdvanceAsync` ở đây là của riêng host: một thao tác compare-and-set nguyên tử trên phiên bản cao nhất đã áp dụng của chủ thể. Một lần gỡ hoặc xóa mang trạng thái như trước đó; hãy áp dụng nó như một lần xóa và ghi nhớ phiên bản của nó, để một sự kiện cũ hơn của chủ thể đến sau không làm nó sống lại.
+
+### Sự kiện được lưu ở đâu {#where-events-are-stored}
+
+Mỗi provider giữ sự kiện trong store riêng của mình, triển khai `IOrganizationEventStore` (`Authagonal.Core.Stores`): Azure Table Storage trong `Authagonal.AzureProvider`, DynamoDB trong `Authagonal.AwsProvider`, và Postgres cùng SQLite trong `Authagonal.SqlProvider`. Store giữ các mục đang chờ, một bộ đếm phiên bản cho mỗi chủ thể, các sự kiện đã chốt cùng dấu đã chuyển và một chuỗi số thứ tự chốt dùng chung cho toàn store. Bộ đếm phiên bản được tăng bằng một lần ghi nguyên tử duy nhất (cập nhật kiểm tra ETag trên Azure, `UpdateItem` với `ADD` trên DynamoDB, một câu lệnh `UPDATE` duy nhất trên SQL), và việc chốt một sự kiện là idempotent theo `Id` của nó.
+
+**Các bảng của nó chỉ được tạo khi sự kiện được bật.** Mỗi provider đăng ký event store cạnh các store tổ chức của mình, nhưng chỉ tạo các bảng của store ở lần dùng đầu tiên, mà chỉ các decorator và dispatcher mới gây ra. Một host không bao giờ gọi `AddAuthagonalOrganizationEvents` sẽ không có bảng mới, không có decorator và không có hosted service. Một host có store riêng thì triển khai interface và đăng ký nó dưới dạng singleton trước lời gọi.
+
+### Đọc các sự kiện của một tổ chức {#reading-an-organizations-events}
+
+`GET /api/v1/organizations/{id}/events?cursor={cursor}&limit={limit}` trả về các sự kiện đã ghi của một tổ chức, mới nhất trước (ngược với thứ tự chúng được chốt, không bao giờ sắp theo `OccurredAt` hay `Version`), dưới dạng `{ "items": [...], "nextCursor": "..." }`, phân trang như [Liệt kê thành viên](admin-api#list-members) và sau cùng cơ chế ủy quyền admin. Nó trả `404` khi sự kiện chưa được bật. Xem [Admin API](admin-api#list-organization-events). Mã `404` khi sự kiện chưa được bật mang lỗi `organization_events_not_enabled`. Sự kiện của một tổ chức đã bị xóa vẫn đọc được, mới nhất trước, cho đến khi chúng bị dọn; `organization_not_found` chỉ được trả về cho một id không có tổ chức, không có cursor và không có sự kiện.
 
 ## Vai trò theo phạm vi tổ chức {#organization-scoped-roles}
 
@@ -180,6 +378,8 @@ Mỗi lần ghi đi qua `IAuditLogger`, với loại thực thể `organization`
 membership.Roles = ["Auditor", "Site Manager"];
 ```
 
+`OrganizationMembership.GroupRoles` giữ các vai trò mà [nhóm SCIM](scim#groups) của tổ chức mang lại. Nó được giữ riêng, để việc lưu `Roles` không bao giờ biến vai trò của một nhóm thành vĩnh viễn. `EffectiveRoles()` là cả hai gộp lại, và là thứ được tính ở mọi chỗ mục này nói đến vai trò.
+
 Chúng được hợp vào claim `roles` cùng với các vai trò được gán trực tiếp cho người dùng và các vai trò được cấp qua tư cách thành viên nhóm SCIM, dưới cùng phép kiểm tra scope `roles`. Resource server không cần biết một vai trò được cấp trên toàn tenant hay theo từng tổ chức, nhưng **phải** đọc `org_id` cùng với `roles`, vì cùng một tên vai trò giờ mang nghĩa "trong tổ chức này".
 
 Bốn quy tắc giới hạn cơ chế này:
@@ -187,11 +387,27 @@ Bốn quy tắc giới hạn cơ chế này:
 - **Chỉ một tổ chức được chọn tường minh mới đóng góp vai trò**: tổ chức được nêu qua tham số `organization` hoặc qua một giới hạn client chỉ có một mục. Một tổ chức được thừa hưởng từ `AuthUser.OrganizationId` không đóng góp vai trò nào, cùng một sự bất đối xứng như ở phép kiểm tra tư cách thành viên.
 - **Chỉ tư cách thành viên `active` mới đóng góp.** Một thành viên được mời nhưng chưa chấp nhận, hoặc đã bị tạm ngưng, không cấp gì cả, đúng như việc họ không cho phép điều gì.
 - **Vai trò không bao giờ vượt qua ranh giới tổ chức.** Chúng được đọc từ bản ghi thành viên có khóa là tổ chức đã chọn, nên một vai trò nắm giữ ở tổ chức này không thể lọt vào token được phát hành cho tổ chức khác.
-- **Các tiền tố dành riêng bị loại bỏ.** Một vai trò bắt đầu bằng `tenant:` hoặc `platform:` bị loại khi hợp và được ghi log ở mức Warning. Bản ghi thành viên là dữ liệu thuộc phạm vi khách hàng, nên nếu một tư cách thành viên có thể cấp `tenant:admin` thì "có thể quản lý tổ chức của mình" sẽ biến thành "có thể quản trị tenant". Vai trò được gán trực tiếp và ánh xạ nhóm→vai trò của SCIM không bị ảnh hưởng: chúng được người vận hành ghi qua một bề mặt quản trị đã xác thực, và đó là thẩm quyền mà một bản ghi thành viên không có.
+- **Các tiền tố dành riêng bị loại bỏ.** Một vai trò bắt đầu bằng `tenant:` hoặc `platform:` bị loại khi hợp và được ghi log ở mức Warning. Bản ghi thành viên là dữ liệu thuộc phạm vi khách hàng, nên nếu một tư cách thành viên có thể cấp `tenant:admin` thì "có thể quản lý tổ chức của mình" sẽ biến thành "có thể quản trị tenant". Vai trò được gán trực tiếp và các ánh xạ nhóm→vai trò của SCIM trên toàn tenant, vốn không bao giờ đọc các nhóm của một tổ chức, không bị ảnh hưởng: chúng được người vận hành ghi qua một bề mặt quản trị đã xác thực, và đó là thẩm quyền mà một bản ghi thành viên không có.
 
 Vai trò được đọc lại từ bản ghi thành viên ở mỗi lần xoay vòng refresh, nên việc thay đổi chúng sẽ đến được một phiên đang hoạt động ở lần refresh tiếp theo.
 
 Vai trò toàn tenant được **hợp với** vai trò của tổ chức chứ không bị thay thế: `tenant:admin` là thẩm quyền portal và vẫn còn sau khi chọn một tổ chức.
+
+### Member, Administrator và AccountOwner {#member-administrator-and-accountowner}
+
+Một ứng dụng có tổ chức gồm các thành viên thông thường, quản trị viên và một chủ sở hữu lưu các vai trò đó tại đây mà không cần mô hình vai trò riêng: các tên vai trò `Member`, `Administrator` và `AccountOwner` được ghi vào `OrganizationMembership.Roles` như mọi vai trò theo phạm vi tổ chức khác, và đi vào claim `roles` của một thành viên đăng nhập cho tổ chức đó theo bốn quy tắc nêu trên.
+
+```csharp
+membership.Roles = ["AccountOwner"];
+```
+
+Thư viện không gán ý nghĩa riêng nào cho ba tên này: nó không kiểm tra chúng, không xếp hạng chúng và không để vai trò này kéo theo vai trò kia, nên một thành viên cần giữ cả `Administrator` và `AccountOwner` thì có cả hai trong danh sách. Mỗi vai trò cho phép điều gì là quyết định của resource server. Việc thay đổi vai trò của một thành viên qua [Admin API](admin-api#update-member) (hoặc bất kỳ nơi ghi nào khác) sẽ kích hoạt `organization.member.roles_changed` khi [sự kiện](#organization-events) được bật.
+
+### Scope giới hạn theo vai trò tại authorize {#role-gated-scopes-at-authorize}
+
+Một scope có `Scope.AllowedRoles` chỉ được cấp cho người dùng giữ một trong các vai trò đó. Tại `/connect/authorize`, phép kiểm tra được áp dụng với các vai trò mà token của code sẽ mang trong `roles`: vai trò riêng của tài khoản và, chỉ khi có một tổ chức **được chọn tường minh** (tham số `organization`, một kết nối SSO theo phạm vi tổ chức, hoặc một client bị giới hạn đúng một tổ chức; xem [Thứ tự ưu tiên](#precedence)), vai trò mà một ánh xạ nhóm SCIM cấp cộng với vai trò của tư cách thành viên `active` trong tổ chức đó. Khi không chọn tổ chức nào, phép kiểm tra chỉ thấy vai trò riêng của tài khoản. Vì vậy, một scope được giới hạn cho `Administrator` hoặc `AccountOwner` được cấp tại authorize cho thành viên giữ vai trò đó trong tổ chức đã chọn, như tại refresh vốn đã vậy. Bốn quy tắc như trên được áp dụng: tổ chức thừa hưởng từ `AuthUser.OrganizationId` không đóng góp vai trò nào, thành viên đang được mời hoặc bị tạm ngưng không đóng góp vai trò nào, tổ chức bị vô hiệu hóa hoặc tổ chức mà client không được dùng không đóng góp vai trò nào, và vai trò có tiền tố dành riêng sẽ bị loại bỏ. Quy tắc thứ hai có một ngoại lệ: một tư cách thành viên bị thiếu hoặc `invited` của người dùng mà [tư cách thành viên tự động](#verified-domains-and-automatic-membership) sẽ cho tham gia khi phân giải chủ thể sẽ tính các vai trò mà dòng đã tham gia sẽ mang (không có nếu thiếu dòng, các vai trò được mời nếu đang được mời), tính trong bộ nhớ và không bao giờ ghi, nên kiểm tra và token không thể lệch nhau.
+
+Việc tra cứu chỉ đọc. Nó chỉ chạy khi các vai trò riêng của tài khoản đã khiến mất một scope được yêu cầu, nên một host mà các scope không nêu vai trò tổ chức nào sẽ không đọc thêm gì và không thấy khác biệt. Nó không bao giờ ghi, từ chối hay ném ngoại lệ: tư cách thành viên tự động và mọi lần từ chối vẫn ở nơi chúng vốn có, tức bước phân giải chủ thể. Một scope mà người dùng vẫn chưa đủ điều kiện sẽ bị loại bỏ, hoặc yêu cầu bị từ chối với `access_denied` nếu không còn scope được yêu cầu nào. [Device flow](#device-flow) không có tham số `organization` hay kết nối SSO, nhưng một client thiết bị bị giới hạn đúng một tổ chức sẽ chọn tổ chức đó (xem [Thứ tự ưu tiên](#precedence)); vì vậy ở cả hai phép kiểm tra của thiết bị (màn hình phê duyệt và chính việc phê duyệt), vai trò của người phê duyệt được cộng thêm vai trò của tư cách thành viên `active` trong tổ chức đó, tìm bằng cùng phép tra cứu. Client thiết bị không bị giới hạn, hoặc giới hạn nhiều tổ chức, không chọn tổ chức nào và các phép kiểm tra của nó chỉ thấy vai trò của tài khoản.
 
 ## Chọn tổ chức trên một authorization request {#selecting-an-organization-on-an-authorization-request}
 
@@ -301,20 +517,20 @@ Những từ chối mà các endpoint vốn đã đưa ra sau khi tổ chức đ
 
 ### Thương hiệu tổ chức {#organization-branding}
 
-`Organization.BrandingJson` được `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` trộn theo từng trường đè lên thương hiệu của tenant. Hàm trả về một `JsonObject` mới và không thay đổi đầu vào. Các quy tắc:
+`Organization.BrandingJson` được `OrganizationBranding.Merge(JsonObject tenantBranding, Organization organization, ILogger logger)` trộn theo từng trường đè lên thương hiệu nằm bên dưới. Trên trang đăng nhập, đó là thương hiệu của tenant, với [bộ thương hiệu](branding#branding-sets) của client đè lên trên khi trang có bộ đó. Hàm trả về một `JsonObject` mới và không thay đổi đầu vào. Các quy tắc:
 
-- Khóa null hoặc không có sẽ kế thừa giá trị của tenant.
+- Khóa null hoặc không có sẽ kế thừa giá trị bên dưới.
 - Khóa không xác định bị bỏ qua. Khóa được so khớp không phân biệt hoa thường.
-- Giá trị sai kiểu JSON cho khóa của nó giữ giá trị của tenant, chỉ cho khóa đó.
-- `languages` thay thế danh sách của tenant; nó không được trộn.
-- `BrandingJson` sai định dạng, hoặc không phải một đối tượng JSON, cho ra thương hiệu của tenant.
-- Tổ chức không thể đặt `showRegistration`; nó luôn giữ giá trị của tenant.
+- Giá trị sai kiểu JSON cho khóa của nó giữ giá trị bên dưới, chỉ cho khóa đó.
+- `languages` thay thế danh sách bên dưới; nó không được trộn.
+- `BrandingJson` sai định dạng, hoặc không phải một đối tượng JSON, không thay đổi gì.
+- Tổ chức không thể đặt `showRegistration`; nó luôn giữ giá trị bên dưới.
 
 Các khóa mà tổ chức có thể đặt là các tùy chọn thương hiệu của ứng dụng đăng nhập (xem [Thương hiệu](branding)) và năm màu email (`emailBg`, `emailHeaderColor`, `emailCardBg`, `emailFooterColor`, `emailLogoBg`).
 
 ### Boot payload của trang đăng nhập {#the-login-boot-payload}
 
-`LoginBootPayloadBuilder` thực hiện một lần phân giải cho trang đăng nhập và trả về `{ branding, providers, organization }`: thương hiệu đã trộn (của tenant nếu không phân giải được tổ chức nào), danh sách nhà cung cấp của tổ chức đó, và `organization` dưới dạng `{ id, slug, name }` hoặc `null`. `MapAuthagonalLoginFallback()` phục vụ `index.html` của ứng dụng đăng nhập với payload đó được nhúng dưới dạng `<script type="application/json" id="authagonal-boot">` ngay trước `</head>`; máy chủ độc lập gọi hàm này. Xem [Thương hiệu](branding#organisation-name).
+`LoginBootPayloadBuilder` thực hiện một lần phân giải cho trang đăng nhập và trả về `{ branding, providers, organization }`: thương hiệu đã trộn (của tenant, rồi [bộ thương hiệu](branding#branding-sets) của client, rồi của tổ chức), danh sách nhà cung cấp của tổ chức đó, và `organization` dưới dạng `{ id, slug, name }` hoặc `null`. `MapAuthagonalLoginFallback()` phục vụ `index.html` của ứng dụng đăng nhập với payload đó được nhúng dưới dạng `<script type="application/json" id="authagonal-boot">` ngay trước `</head>`; máy chủ độc lập gọi hàm này. Xem [Thương hiệu](branding#organisation-name).
 
 ## Các claim {#the-claims}
 
@@ -418,6 +634,10 @@ Không có gì thay đổi cho tới khi một tổ chức tồn tại. Khi chư
 - không request nào có thể chọn một tổ chức,
 - không có phép kiểm tra tư cách thành viên nào được kích hoạt,
 - một tài khoản mang `OrganizationId` cũ vẫn tiếp tục phát ra `org_id` từ bản ghi người dùng, đúng như trước đây,
-- token cho một người dùng không có tổ chức không mang claim nào trong ba claim.
+- token cho một người dùng không có tổ chức không mang claim nào trong ba claim,
+- các scope giới hạn theo vai trò tại authorize chỉ được lọc theo vai trò riêng của tài khoản, như trước,
+- không có sự kiện tổ chức nào được ghi hay chuyển đi, và không có bảng nào cho chúng, cho đến khi host gọi `AddAuthagonalOrganizationEvents`.
 
 Khi bạn tạo tổ chức, hãy cấp tư cách thành viên **trước khi** trỏ một client hoặc một relying party tới tổ chức đó: một lựa chọn tường minh đòi hỏi tư cách thành viên đang hoạt động, và một khách hàng có người dùng mang bản ghi nhưng không có tư cách thành viên sẽ bị từ chối.
+
+Quy tắc đăng nhập và miền đăng ký bị tắt cho đến khi được cấu hình. Khi chưa có chúng, mọi lần đăng nhập, đăng ký và đặt lại mật khẩu đều phản hồi như trước, claim `sign_in_method` của phiên không làm thay đổi token nào, và một tổ chức hoặc kết nối đã lưu từ trước được đọc là không có quy tắc và không có miền đăng ký.

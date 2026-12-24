@@ -193,6 +193,7 @@ public static class ConsentEndpoint
                 Type = PersistedGrantTypes.ConsentPrompt,
                 SubjectId = subjectId,
                 ClientId = request.ClientId,
+                Issuer = tenantContext.Issuer,
                 Data = "",
                 CreatedAt = DateTimeOffset.UtcNow,
                 ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
@@ -211,6 +212,7 @@ public static class ConsentEndpoint
                 Type = "consent",
                 SubjectId = subjectId,
                 ClientId = request.ClientId,
+                Issuer = tenantContext.Issuer,
                 Data = JsonSerializer.Serialize(consentData, AuthagonalJsonContext.Default.ConsentData),
                 CreatedAt = DateTimeOffset.UtcNow,
                 ExpiresAt = DateTimeOffset.UtcNow.AddYears(5), // consent doesn't expire quickly

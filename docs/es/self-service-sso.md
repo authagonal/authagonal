@@ -256,6 +256,8 @@ Con una organización resuelta, y antes de cualquier regla de todo el inquilino:
 - **Varias conexiones** → el dominio del correo indicado elige entre ellas.
 - **Ninguna coincidencia** → el comportamiento de `login_hint` y de la tarjeta de inicio de sesión de todo el inquilino, sin cambios.
 
+Una [regla de inicio de sesión](organizations#sign-in-rules) que deja fuera una conexión también impide que las reglas de conexión única y de coincidencia de dominio la elijan, y la solicitud continúa como si ninguna hubiera coincidido: es la regla que abarca la dirección de `login_hint` o, sin ella, la de la propia organización. Un `idp_hint` se sigue como antes.
+
 Una federación que falló y volvió con `error=` en la consulta devuelve ese error a la parte
 de confianza en lugar de volver a federar, de modo que un desafío automático no puede entrar en bucle.
 
