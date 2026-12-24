@@ -114,6 +114,42 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
         await AssertStillSignedInAsync(successor, other);
     }
 
+    /// <summary>
+    /// One write that is slow to report a lost race can use up the time in which another retry could be asked
+    /// for. This one then carries on and is served, rather than refused after a single attempt.
+    /// </summary>
+    [Theory]
+    // window, seconds after the rotation at which the retry comes, seconds the lost write takes
+    [InlineData(5, 1, 1.5)]
+    [InlineData(5, 0, 3)]
+    [InlineData(30, 26, 1.5)]
+    public async Task ARetryWhoseOneLostWriteWasSlow_IsStillServed(int window, int at, double writeTakes)
+    {
+        var (presented, successor, other) = await ARotatedTokenAsync(window);
+        var clock = await ClockAsync(presented, at);
+        _grants.ConditionalUpdatesToLose = 1;
+        _grants.OnUpdateLost = () => clock.Advance(TimeSpan.FromSeconds(writeTakes));
+
+        var served = await RefreshAsync(clock, presented);
+
+        Assert.Equal(successor, served.RefreshToken);
+        await AssertStillSignedInAsync(successor, other);
+    }
+
+    /// <summary>A lost write that takes the whole of the time a write is given is where that ends.</summary>
+    [Fact]
+    public async Task ARetryWhoseLostWriteTookTheWholeWriteTime_IsRefused_AndEndsNothing()
+    {
+        var (presented, successor, other) = await ARotatedTokenAsync(5);
+        var clock = await ClockAsync(presented, 0);
+        _grants.ConditionalUpdatesToLose = 1;
+        _grants.OnUpdateLost = () => clock.Advance(TimeSpan.FromSeconds(6));
+
+        await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAsync(clock, presented));
+
+        await AssertStillSignedInAsync(successor, other);
+    }
+
     /// <summary>The successor of the retried token works, and so does the user's other sign-in at the client.</summary>
     private async Task AssertStillSignedInAsync(string successor, string other)
     {

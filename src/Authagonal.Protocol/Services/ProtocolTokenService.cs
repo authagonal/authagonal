@@ -1174,10 +1174,12 @@ public sealed class ProtocolTokenService(
                 return null;
             }
 
-            // Asked again here, since a slow store can take a write well past its time. invalid_grant and not a
+            // Asked again here, since a slow store can take a write well past its time, past the point where another
+            // request still fits too. This one then has the whole of the write time, as one that came with no
+            // retry left to it has: one slow lost write is not the end of it. After that, invalid_grant and not a
             // server error, which a client sends again: the token presented is spent, and nothing is revoked.
-            if (Clock.GetElapsedTime(writingSince) >= budget
-                && windowEnds - Clock.GetUtcNow() <= GrantBusyException.RetryAfter + RetryTravelTime / 2)
+            var noRetryFits = windowEnds - Clock.GetUtcNow() <= GrantBusyException.RetryAfter + RetryTravelTime / 2;
+            if (noRetryFits && Clock.GetElapsedTime(writingSince) >= GrantWriteBudget)
             {
                 logger.LogWarning(
                     "Grace-window retry for client {ClientId} could not be written and the window ends too soon for "
@@ -1186,7 +1188,8 @@ public sealed class ProtocolTokenService(
                 throw new TokenRefusedException("The refresh token could not be used in time. Sign in again.");
             }
 
-            ThrowIfGrantWriteTimeSpent(writingSince, successor.ClientId, budget);
+            if (!noRetryFits)
+                ThrowIfGrantWriteTimeSpent(writingSince, successor.ClientId, budget);
 
             successor = current;
             data = JsonSerializer.Deserialize(successor.Data, ProtocolJsonContext.Default.RefreshTokenData)

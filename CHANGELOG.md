@@ -980,8 +980,9 @@
   and ID token leave out what the client or the user is no longer allowed. A request whose grant cannot be written within
   5 seconds answers `503` `temporarily_unavailable` with `Retry-After`: no access token is issued, the refresh token
   stays good and no session ends. A retry inside the grace window gives that answer only while the request it asks for
-  still falls inside the window, giving up sooner to leave the time; with less than 3 seconds of the window left it
-  tries for the whole 5 seconds and then answers `invalid_grant`, revoking nothing.
+  still falls inside the window, giving up sooner to leave the time; where no such request would fit, with less than
+  3 seconds of the window left or once a slow write has used that time up, it keeps trying until the 5 seconds have
+  passed and then answers `invalid_grant`, revoking nothing.
 - **A retry inside the reuse grace window is checked as a refresh is.** It is answered with only the scopes the client is
   still allowed, and with `invalid_grant`, revoking nothing, when none is left. The host's issuance gate
   (`IAuthHook.OnTokenIssuingAsync`) is now asked about it, with the same inputs as for any refresh, so a host that

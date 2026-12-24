@@ -20,6 +20,9 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
     /// <summary>Runs before a write lost that way is reported.</summary>
     public Func<Task>? WhenWriteLost { get; set; }
 
+    /// <summary>Runs as each of those writes is lost, as for a store that takes time to report it.</summary>
+    public Action? OnUpdateLost { get; set; }
+
     /// <summary>How many of the next claims of a grant report a lost race without writing.</summary>
     public int ClaimsToLose { get; set; }
 
@@ -96,6 +99,7 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
             return await inner.TryUpdateDataIfUnconsumedAsync(grant, ct);
 
         ConditionalUpdatesToLose--;
+        OnUpdateLost?.Invoke();
         if (WhenWriteLost is { } writer)
             await writer();
         return false;
