@@ -2,6 +2,7 @@ using System.Text;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol.Services;
+using Authagonal.Server.Middleware;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
@@ -21,6 +22,9 @@ public static class RevocationEndpoint
             IClientSecretVerifier secretVerifier,
             CancellationToken ct) =>
         {
+            // A request the host's own timeout ends is answered as the host configured it, not as a fault here.
+            httpContext.Items[ExceptionHandlingMiddleware.LeftToTheHostTimeout] = true;
+
             var form = await httpContext.Request.ReadFormAsync(ct);
 
             // Through the shared client-authentication path rather than a private copy of it.
@@ -83,10 +87,12 @@ public static class RevocationEndpoint
             {
                 return Authagonal.Protocol.Endpoints.TokenGrantHandlers.SigningKeyUnavailable(httpContext, ex);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested
+                && !ExceptionHandlingMiddleware.HostTimedOut(httpContext))
             {
-                // The caller hung up, or the host's request timeout ran out: not a fault to log. Not a 200
-                // either, for a caller still there, since the revocation may not have been made.
+                // The caller hung up: not a fault to log, and not a 200 either, since the revocation may not have
+                // been made. The host's request timeout cancels the same token, with a caller still there, and
+                // is left to the host.
                 return Results.StatusCode(StatusCodes.Status499ClientClosedRequest);
             }
 

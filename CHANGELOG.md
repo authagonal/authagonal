@@ -991,7 +991,9 @@
 - **A revocation that cannot finish is not answered as done.** `/connect/revocation` answers `503`
   `temporarily_unavailable` with `Retry-After` when a refresh token's grant cannot be claimed within 5 seconds (it gave
   up after ten lost claims, with a server error). An access token whose revocation the store refuses now fails with a
-  server error; it was answered `200` and stayed valid. Send the request again in both cases.
+  server error; it was answered `200` and stayed valid. Send the request again in both cases. A revocation that the
+  host's own request timeout (`UseRequestTimeouts`) ends gets the answer the host configured for a timeout, also where
+  `UseRequestTimeouts` runs before `UseAuthagonal`, which used to answer a server error there.
 - **Renewing a server-side session updates only a session that still exists,** so a session revoked while a request is
   running stays revoked and reads as signed out on the next request. **A completed login over a session now gets a new
   session id**, including one made after the request's cookie failed revalidation: the session the request's cookie

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Endpoints.Scim;
+using Microsoft.AspNetCore.Http.Timeouts;
 using Microsoft.Extensions.Localization;
 
 namespace Authagonal.Server.Middleware;
@@ -12,11 +13,25 @@ public sealed class ExceptionHandlingMiddleware(
     ILogger<ExceptionHandlingMiddleware> logger,
     IStringLocalizer<SharedMessages> localizer)
 {
+    /// <summary>
+    /// Set in <see cref="HttpContext.Items"/> by an endpoint whose timed-out requests are the host's to answer.
+    /// </summary>
+    internal static readonly object LeftToTheHostTimeout = new();
+
+    /// <summary>Whether the host's own request timeout (<c>UseRequestTimeouts</c>) has run out.</summary>
+    internal static bool HostTimedOut(HttpContext context) =>
+        context.Features.Get<IHttpRequestTimeoutFeature>() is { RequestTimeoutToken.IsCancellationRequested: true };
+
     public async Task InvokeAsync(HttpContext context)
     {
         try
         {
             await next(context);
+        }
+        // Reached only where UseRequestTimeouts runs before this: on up to it, which answers as configured.
+        catch (OperationCanceledException) when (context.Items.ContainsKey(LeftToTheHostTimeout) && HostTimedOut(context))
+        {
+            throw;
         }
         catch (Exception ex)
         {
