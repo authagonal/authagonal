@@ -86,7 +86,7 @@ used until it actually expires. After that:
 
 Apart from logout, the session cookie is left alone, and `sessionLifetimeSeconds` still applies. The
 same session is not retried for 5 seconds, or for as long as a 429 or 503 asked in `Retry-After`, up
-to 60 seconds. A cached discovery document stays in use when fetching it
+to 60 seconds; a 503 that asks for less than 5 is followed, down to 1 second. A cached discovery document stays in use when fetching it
 again fails or returns a document that is refused. A non-`https` `revocation_endpoint` under an
 `https` authority is ignored with a warning, and nothing is sent to it. If you call
 `RefreshCoordinator.ensureFresh` yourself, handle `BffRefreshUnavailableError`.

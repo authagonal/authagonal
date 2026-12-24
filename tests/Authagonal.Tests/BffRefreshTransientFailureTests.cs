@@ -102,7 +102,10 @@ public sealed class BffRefreshTransientFailureTests
     [InlineData(429, "30", 30)]
     [InlineData(503, "date", 40)]
     [InlineData(429, "3600", 60)]
-    [InlineData(503, "1", 5)]
+    [InlineData(503, "2", 2)] // what the token endpoint names on a busy grant: not raised to the 5 s
+    [InlineData(503, "1", 1)]
+    [InlineData(503, "0", 1)]
+    [InlineData(429, "2", 5)]
     [InlineData(503, "soon", 5)]
     [InlineData(500, "30", 5)]
     public async Task RetryAfterOnA429Or503_PutsOffTheNextAttempt_ByAtMostAMinute(int status, string retryAfter, int seconds)
@@ -131,6 +134,22 @@ public sealed class BffRefreshTransientFailureTests
         Assert.Equal(1, idp.TokenCalls);
 
         await Task.Delay(TimeSpan.FromSeconds(3));
+        await coordinator.EnsureFreshAsync(session);
+        Assert.Equal(2, idp.TokenCalls);
+    }
+
+    /// <summary>A grace-window retry at the identity provider has to come back while the window is open.</summary>
+    [Fact]
+    public async Task AShortRetryAfterOnA503_IsTakenAtItsWord()
+    {
+        await using var idp = FakeIdp.Start(503, "{}", "2");
+        var (coordinator, _, session) = await ArrangeAsync(idp);
+
+        await coordinator.EnsureFreshAsync(session);
+        await coordinator.EnsureFreshAsync(session);
+        Assert.Equal(1, idp.TokenCalls);
+
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
         await coordinator.EnsureFreshAsync(session);
         Assert.Equal(2, idp.TokenCalls);
     }

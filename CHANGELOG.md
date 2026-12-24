@@ -709,7 +709,9 @@
   which the proxy, `/bff/ws-ticket` and `/bff/token` answer 503 with `Retry-After` while `/bff/user` keeps answering
   signed in. The session's own lifetime cap still applies. A refusal that keeps the session is logged as a warning that
   names the error code, so a wrong client secret shows in the log. The same session is not retried for 5 seconds, or,
-  when a 429 or 503 carries `Retry-After`, until that time, up to 60 seconds. `BffTokenException` and `BffTokenError`
+  when a 429 or 503 carries `Retry-After`, until that time, up to 60 seconds (a 503 naming less than 5 seconds is
+  followed, down to 1 second, so that a retry inside the server's reuse grace window is not held past it).
+  `BffTokenException` and `BffTokenError`
   now carry the HTTP status and OAuth error code; an `ITokenClient` that throws the message-only `BffTokenException`
   still ends the session, so one that can fail transiently should pass the status. `@authagonal/bff` adds
   `BffTokenError.retryAfterSeconds` and `BffRefreshUnavailableError`, thrown by `RefreshCoordinator.ensureFresh`, and

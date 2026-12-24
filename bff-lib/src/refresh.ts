@@ -162,6 +162,8 @@ export class RefreshCoordinator {
   /** How long a session waits after a refresh failed without ending it, so that an identity provider which is
    * down is not asked again by every request. */
   private static readonly RETRY_DELAY_MS = 5_000;
+  /** The shortest wait after a 503, whatever shorter its `Retry-After` names. */
+  private static readonly MIN_RETRY_DELAY_MS = 1_000;
   /** The longest a `Retry-After` is taken at its word. */
   private static readonly MAX_RETRY_DELAY_MS = 60_000;
   private static readonly MAX_DEFERRED_SESSIONS = 10_000;
@@ -584,8 +586,14 @@ export class RefreshCoordinator {
 
   /** Puts off the session's next attempt, by longer if the provider asked for it, and returns by how long. */
   private deferRetry(sessionId: string, failure: unknown): number {
-    const asked = failure instanceof BffTokenError ? (failure.retryAfterSeconds ?? 0) * 1000 : 0;
-    const delay = Math.min(Math.max(asked, RefreshCoordinator.RETRY_DELAY_MS), RefreshCoordinator.MAX_RETRY_DELAY_MS);
+    const refusal = failure instanceof BffTokenError ? failure : undefined;
+    const asked = refusal?.retryAfterSeconds;
+    // A 503 naming a shorter wait is taken at its word: the provider may be holding the refresh token open to a
+    // retry for only a few more seconds.
+    const floor = refusal?.status === 503 && asked !== undefined
+      ? RefreshCoordinator.MIN_RETRY_DELAY_MS
+      : RefreshCoordinator.RETRY_DELAY_MS;
+    const delay = Math.min(Math.max((asked ?? 0) * 1000, floor), RefreshCoordinator.MAX_RETRY_DELAY_MS);
     const now = Date.now();
     if (this.notBefore.size >= RefreshCoordinator.MAX_DEFERRED_SESSIONS) {
       for (const [id, until] of this.notBefore) if (until <= now) this.notBefore.delete(id);

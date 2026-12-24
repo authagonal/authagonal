@@ -93,7 +93,10 @@ const waits = [
   ['429 with Retry-After in seconds', 429, () => '30', 30],
   ['503 with Retry-After as a date', 503, () => new Date(Date.now() + 40_000).toUTCString(), 40],
   ['429 asking for an hour', 429, () => '3600', 60],
-  ['503 asking for a second', 503, () => '1', 5],
+  ['503 asking for two seconds, what a busy grant names', 503, () => '2', 2],
+  ['503 asking for a second', 503, () => '1', 1],
+  ['503 asking for no wait', 503, () => '0', 1],
+  ['429 asking for two seconds', 429, () => '2', 5],
   ['503 with a Retry-After that is neither', 503, () => 'soon', 5],
   ['500 with Retry-After', 500, () => '30', 5],
 ];

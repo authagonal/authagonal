@@ -137,6 +137,9 @@ internal sealed class BffRefreshCoordinator(
     /// provider which is down is not asked again by every request.</summary>
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
+    /// <summary>The shortest wait after a 503, whatever shorter its <c>Retry-After</c> names.</summary>
+    private static readonly TimeSpan MinRetryDelay = TimeSpan.FromSeconds(1);
+
     /// <summary>The longest a <c>Retry-After</c> is taken at its word.</summary>
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(60);
 
@@ -315,7 +318,7 @@ internal sealed class BffRefreshCoordinator(
                     logger.LogWarning(
                         ex, "BFF refresh could not be completed for session {SessionRef}; the session is kept.",
                         BffSessionRef.Of(sessionId));
-                return Unrefreshed(current, DeferRetry(sessionId, (ex as BffTokenException)?.RetryAfter));
+                return Unrefreshed(current, DeferRetry(sessionId, ex as BffTokenException));
             }
 
             // The token presented is spent from here on: nothing may fail on the way to the write.
@@ -764,9 +767,13 @@ internal sealed class BffRefreshCoordinator(
 
     /// <summary>Puts off the session's next attempt, by longer if the provider asked for it, and returns by how
     /// long.</summary>
-    private TimeSpan DeferRetry(string sessionId, TimeSpan? asked)
+    private TimeSpan DeferRetry(string sessionId, BffTokenException? failure)
     {
-        var delay = asked is not { } wait || wait < RetryDelay ? RetryDelay : wait > MaxRetryDelay ? MaxRetryDelay : wait;
+        // A 503 naming a shorter wait is taken at its word: the provider may be holding the refresh token open
+        // to a retry for only a few more seconds.
+        var floor = failure is { StatusCode: 503, RetryAfter: not null } ? MinRetryDelay : RetryDelay;
+        var delay = failure?.RetryAfter is not { } wait ? RetryDelay
+            : wait < floor ? floor : wait > MaxRetryDelay ? MaxRetryDelay : wait;
         var now = DateTimeOffset.UtcNow;
         if (_notBefore.Count >= MaxDeferredSessions)
         {
