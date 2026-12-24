@@ -69,6 +69,10 @@ public static class MfaEndpoints
         if (!challenge.IssuedUnder(user))
             return JsonResults.Error("invalid_challenge");
 
+        // Deactivated since the first step. A SCIM replace or delete changes the flag and not the security stamp.
+        if (!user.IsActive)
+            return JsonResults.Error("account_disabled", 403);
+
         // Per-subject request ceiling. The per-challenge Attempts counter below is a read-modify-write
         // against a blind full-row upsert in every provider (no ETag, no version column, and IMfaStore
         // exposes no atomic increment), so concurrent guesses all read the same value and all write the
