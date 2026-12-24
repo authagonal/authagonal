@@ -17,6 +17,8 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
+Ein neues Deployment muss außerdem festlegen, wie sein DataProtection-Schlüsselring geschützt wird: Außerhalb von `Development` wird beim Start ein Ring abgelehnt, der persistiert, nicht verschlüsselt und noch leer ist. Setzen Sie `DataProtection:KeyVaultKeyId` oder `DataProtection:CertificateThumbprint`, oder akzeptieren Sie mit `DataProtection:AllowUnencryptedKeyRing=true` einen Ring im Klartext (siehe [Konfiguration](configuration)).
+
 ## Docker Compose {#docker-compose}
 
 Für die lokale Entwicklung mit Azurite (dem Azure-Storage-Emulator):

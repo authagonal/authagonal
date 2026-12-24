@@ -17,6 +17,8 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
+Một bản triển khai mới cũng phải cho biết vòng khóa DataProtection của nó được bảo vệ thế nào: ngoài môi trường `Development`, một vòng khóa được lưu trữ, không mã hóa và còn trống sẽ bị từ chối khi khởi động. Hãy đặt `DataProtection:KeyVaultKeyId` hoặc `DataProtection:CertificateThumbprint`, hoặc chấp nhận vòng khóa dạng văn bản thuần bằng `DataProtection:AllowUnencryptedKeyRing=true` (xem [Cấu hình](configuration)).
+
 ## Docker Compose {#docker-compose}
 
 Để phát triển cục bộ với Azurite (trình giả lập Azure Storage):

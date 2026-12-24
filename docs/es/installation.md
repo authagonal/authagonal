@@ -17,6 +17,8 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
+Un despliegue nuevo también tiene que indicar cómo se protege su anillo de claves de DataProtection: fuera de `Development`, al arrancar se rechaza un anillo persistido, sin cifrar y todavía vacío. Configure `DataProtection:KeyVaultKeyId` o `DataProtection:CertificateThumbprint`, o acepte un anillo en texto plano con `DataProtection:AllowUnencryptedKeyRing=true` (consulte [Configuración](configuration)).
+
 ## Docker Compose {#docker-compose}
 
 Para el desarrollo local con Azurite (emulador de Azure Storage):

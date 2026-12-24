@@ -17,6 +17,8 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
+新部署还需要说明其 DataProtection 密钥环如何保护：在 `Development` 以外的环境中，已持久化、未加密且仍为空的密钥环会在启动时被拒绝。请设置 `DataProtection:KeyVaultKeyId` 或 `DataProtection:CertificateThumbprint`，或用 `DataProtection:AllowUnencryptedKeyRing=true` 明确接受明文密钥环（参见[配置](configuration)）。
+
 ## Docker Compose {#docker-compose}
 
 用于配合 Azurite（Azure Storage 模拟器）进行本地开发：
