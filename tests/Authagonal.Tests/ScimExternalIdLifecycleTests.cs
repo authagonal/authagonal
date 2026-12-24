@@ -178,6 +178,52 @@ public abstract class ExternalIdLifecycleScenarios : IAsyncLifetime
         Assert.Equal([id], await FilterByExternalIdAsync(host, after));
     }
 
+    // ── a create that stopped between the record and its row ────────────────────
+
+    private static async Task<string> CreateStoppedBeforeTheRowAsync(Host host, string userName, string externalId)
+    {
+        host.Faults.Fail = nameof(IUserStore.SetExternalIdAsync);
+        await Assert.ThrowsAnyAsync<Exception>(async () => (await SendAsync(
+            host.Client, host.Scim, HttpMethod.Post, "/scim/v2/Users", new { userName, externalId })).EnsureSuccessStatusCode());
+        var id = (await host.Store.FindByEmailAsync(userName))!.Id;
+        Assert.Empty(await FilterByExternalIdAsync(host, externalId));
+        return id;
+    }
+
+    [Fact]
+    public async Task ACreateStoppedBeforeTheRow_IsFinishedByTheSamePostAgain()
+    {
+        await using var host = await HostAsync();
+        var (userName, externalId, other) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateStoppedBeforeTheRowAsync(host, userName, externalId);
+
+        // Under another externalId it is not the same request: nothing is indexed for it.
+        foreach (var sent in new[] { other, externalId })
+        {
+            var again = await SendAsync(
+                host.Client, host.Scim, HttpMethod.Post, "/scim/v2/Users", new { userName, externalId = sent });
+            Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+        }
+
+        Assert.Empty(await FilterByExternalIdAsync(host, other));
+        Assert.Equal([id], await FilterByExternalIdAsync(host, externalId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACreateStoppedBeforeTheRow_IsFinishedByAnUpdate(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, externalId) = (NewName(), NewExternalId());
+        var id = await CreateStoppedBeforeTheRowAsync(host, userName, externalId);
+
+        var update = await ChangeExternalIdAsync(host, patch, id, userName, externalId);
+
+        Assert.Equal(HttpStatusCode.OK, update.StatusCode);
+        Assert.Equal([id], await FilterByExternalIdAsync(host, externalId));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -362,7 +362,18 @@ public static class ScimUserEndpoints
             && string.Equals(existing.ScimProvisionedByClientId, clientId, StringComparison.Ordinal);
 
         if (existing is not null && !reclaiming)
+        {
+            // Also the same POST again, after one that stopped between the record and the externalId row. It is
+            // still a conflict, and the row is written so that a filter on externalId finds the account.
+            if (!string.IsNullOrEmpty(request.ExternalId)
+                && string.Equals(existing.ScimProvisionedByClientId, clientId, StringComparison.Ordinal)
+                && string.Equals(existing.ExternalId, request.ExternalId, StringComparison.Ordinal))
+            {
+                var holder = await HolderOfExternalIdAsync(userStore, clientId, request.ExternalId, ct);
+                await IndexExternalIdAsync(userStore, existing, clientId, existing.ExternalId, holder, ct);
+            }
             return ScimResults.Conflict($"User with userName '{email}' already exists");
+        }
 
         // Check externalId uniqueness
         if (!string.IsNullOrEmpty(request.ExternalId))
@@ -763,8 +774,11 @@ public static class ScimUserEndpoints
             catch (InvalidOperationException)
             {
                 // Taken since it was checked. The account keeps the one it had.
-                user.ExternalId = oldExternalId;
-                await userStore.UpdateAsync(user, ct);
+                if (changed)
+                {
+                    user.ExternalId = oldExternalId;
+                    await userStore.UpdateAsync(user, ct);
+                }
                 return ScimResults.Conflict($"User with externalId '{externalId}' already exists");
             }
 
