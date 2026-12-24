@@ -159,7 +159,7 @@ The restore tool reads a backup directory and writes entities back into Azure Ta
 
 **Merge**: Each entity is inserted or merged. Properties present in the backup overwrite the corresponding properties in the existing entity, but properties that exist in the live table but not in the backup are preserved. Useful for partial restores.
 
-**Clean**: All existing entities in each target table are deleted before restoring. This produces an exact replica of the backup state, at the cost of a (potentially slow) full table scan to delete existing data.
+**Clean**: All existing entities in each table the backup captured are deleted before restoring, including tables that were empty at backup time. This produces an exact replica of the backup state, at the cost of a (potentially slow) full table scan to delete existing data.
 
 ### Type Fidelity
 

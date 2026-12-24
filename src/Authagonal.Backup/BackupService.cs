@@ -224,7 +224,8 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
         long tombstoneCount = 0;
         if (effectiveWatermark.HasValue)
         {
-            tombstoneCount = await BackupTombstonesAsync(backupId, prefix, effectiveWatermark.Value, manifest, ct);
+            tombstoneCount = await BackupTombstonesAsync(
+                backupId, prefix, effectiveWatermark.Value, manifest, contentKey, ct);
         }
 
         sw.Stop();
@@ -291,7 +292,8 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
     }
 
     private async Task<long> BackupTombstonesAsync(
-        string backupId, string prefix, DateTimeOffset watermark, BackupManifest manifest, CancellationToken ct)
+        string backupId, string prefix, DateTimeOffset watermark, BackupManifest manifest, byte[]? contentKey,
+        CancellationToken ct)
     {
         HashingStream? hashingStream = null;
         string? tombstoneFileName = null;
@@ -303,6 +305,7 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
         StreamWriter? writer = null;
         Stream? outputStream = null;
         Stream? gzipStream = null;
+        Stream? encryptingStream = null;
 
         try
         {
@@ -330,14 +333,22 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
                     // leaveOpen: true on both layers, for the reason spelled out on the data-file
                     // path above — otherwise disposing the writer cascades down to the
                     // IncrementalHash and GetHashHex() throws ObjectDisposedException.
+                    // Encrypted, compressed and hashed in the same order as a data file.
+                    Stream sink = hashingStream;
+                    if (contentKey is not null)
+                    {
+                        encryptingStream = BackupEncryption.Encrypt(hashingStream, contentKey, tombstoneFileName, leaveOpen: true);
+                        sink = encryptingStream;
+                    }
+
                     if (options.Gzip)
                     {
-                        gzipStream = new GZipStream(hashingStream, CompressionLevel.Optimal, leaveOpen: true);
+                        gzipStream = new GZipStream(sink, CompressionLevel.Optimal, leaveOpen: true);
                         writer = new StreamWriter(gzipStream, System.Text.Encoding.UTF8, bufferSize: 8192, leaveOpen: true);
                     }
                     else
                     {
-                        writer = new StreamWriter(hashingStream, System.Text.Encoding.UTF8, bufferSize: 8192, leaveOpen: true);
+                        writer = new StreamWriter(sink, System.Text.Encoding.UTF8, bufferSize: 8192, leaveOpen: true);
                     }
                 }
 
@@ -381,6 +392,8 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
         {
             if (writer is not null) await writer.DisposeAsync();
             if (gzipStream is not null) await gzipStream.DisposeAsync();
+            // Disposed BEFORE the hash is read: this writes the terminator frame.
+            if (encryptingStream is not null) await encryptingStream.DisposeAsync();
 
             // Recorded before the underlying stream closes, so the digest covers everything written.
             if (hashingStream is not null && tombstoneFileName is not null)

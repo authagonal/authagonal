@@ -13,6 +13,10 @@ namespace Authagonal.Backup;
 /// </summary>
 public sealed class MergeService(IBackupSource source)
 {
+    /// <summary>Receives warnings about a merge that carries on; standard error when null.</summary>
+    public Action<string>? OnWarning { get; set; }
+
+
     /// <summary>
     /// Merges a full backup and incrementals into a new full backup written to the target.
     /// <paramref name="newBackupId"/> names the merged backup; null derives a plain timestamp id.
@@ -59,50 +63,7 @@ public sealed class MergeService(IBackupSource source)
         byte[]? encryptionKey = null,
         byte[]? manifestKey = null)
     {
-        // Content keys are per backup, so each input has its own — resolved once here rather than per
-        // file, and the merged output gets a fresh one of its own.
-        _sourceContentKeys.Clear();
-        _sourceManifests.Clear();
-        foreach (var id in incrementalBackupIds.Prepend(fullBackupId))
-        {
-            var sourceManifest = await source.ReadManifestAsync(id, ct);
-
-            // Every input's manifest is kept, whether or not a manifestKey was supplied, because the FILE
-            // HASHES it records are useful on their own: there is no reason to read a file unverified when its
-            // own manifest says what it should hash to. Deployments that authenticate manifests out of band —
-            // the cloud host signs `_manifest.sig` with Vault Transit rather than an HMAC key here — get the
-            // per-file check with no caller change, which matters because that host recomputes the hashes from
-            // whatever is on the target and then signs THOSE. Without verifying the inputs, its signature
-            // attests to the tamper.
-            if (sourceManifest is not null)
-                _sourceManifests[id] = sourceManifest;
-
-            // The MAC is the separate question — is the manifest itself authentic — and only a key answers it.
-            // Refusing rather than warning is the point: the merged output is the copy that outlives its
-            // sources, so this is the last moment at which anyone can still tell.
-            if (manifestKey is { Length: > 0 })
-            {
-                if (sourceManifest is null)
-                    throw new InvalidOperationException(
-                        $"Backup '{id}' has no manifest, so the rollup cannot authenticate what it reads. " +
-                        "Roll up without a manifestKey to accept unverified inputs.");
-
-                if (!ManifestAuthentication.Verify(sourceManifest, manifestKey))
-                    throw new InvalidOperationException(
-                        $"Backup '{id}' manifest failed authentication, so the rollup would launder it into a " +
-                        "freshly hashed and signed snapshot. Refusing to merge it.");
-            }
-
-            if (string.IsNullOrEmpty(sourceManifest?.WrappedContentKey)) continue;
-
-            if (encryptionKey is not { Length: > 0 })
-                throw new InvalidOperationException(
-                    $"Backup '{id}' is encrypted but no encryptionKey was supplied to the rollup. " +
-                    "Merging without it would either fail to read the inputs or write a plaintext " +
-                    "snapshot from encrypted ones.");
-
-            _sourceContentKeys[id] = BackupEncryption.UnwrapKey(sourceManifest.WrappedContentKey, encryptionKey);
-        }
+        var inputs = await PrepareSourcesAsync(fullBackupId, incrementalBackupIds, encryptionKey, manifestKey, writesBackup: true, ct);
 
         byte[]? outputContentKey = null;
         string? wrappedOutputKey = null;
@@ -113,7 +74,9 @@ public sealed class MergeService(IBackupSource source)
         }
 
         var allTables = await CollectTableNamesAsync(fullBackupId, incrementalBackupIds, ct);
-        var tombstones = await LoadTombstonesAsync(incrementalBackupIds, ct);
+        // A backup can hold a file for a table its manifest does not name; its rows are carried.
+        allTables.UnionWith(inputs.FileTables.Values.SelectMany(tables => tables));
+        var tombstones = await LoadTombstonesAsync(inputs, incrementalBackupIds, ct);
 
         var backupStart = DateTimeOffset.UtcNow;
         var backupId = newBackupId ?? backupStart.ToString("yyyyMMdd-HHmmss");
@@ -151,7 +114,7 @@ public sealed class MergeService(IBackupSource source)
             // RollupAndCleanAsync then DELETES the hashed full and incrementals: after a rollup the
             // only surviving copy of the data was the one that could not be checked.
             var count = await MergeTableAsync(
-                fullBackupId, incrementalBackupIds, tableName, tableTombstones,
+                inputs, fullBackupId, incrementalBackupIds, tableName, tableTombstones,
                 openWriter: async () =>
                 {
                     var ext = gzip ? ".jsonl.gz" : ".jsonl";
@@ -190,7 +153,10 @@ public sealed class MergeService(IBackupSource source)
             }
             if (outputStream is not null) await outputStream.DisposeAsync();
 
-            if (count == 0) continue;
+            // A table the full captured is listed even when the chain leaves it empty, as a backup lists it:
+            // that is what tells a Clean restore to empty it.
+            if (count == 0 && !inputs.Manifests[fullBackupId].Tables.ContainsKey(tableName)
+                && !inputs.FileTables[fullBackupId].Contains(tableName)) continue;
             manifest.Tables[tableName] = new TableBackupInfo
             {
                 EntityCount = count,
@@ -214,16 +180,50 @@ public sealed class MergeService(IBackupSource source)
     /// <summary>
     /// Merges full + incrementals and streams the result to a callback as a JSONL stream per table.
     /// The callback is invoked (lazily — only for tables with at least one surviving row) with the
-    /// table name and a live read stream; it MUST consume the stream to completion.
+    /// table name and a live read stream, which is the callback's until its task completes: what it has not read by
+    /// then is skipped.
     /// </summary>
-    public async Task MergeToCallbackAsync(
+    /// <remarks>
+    /// Input files are checked against the hashes their manifests record. Manifests are not authenticated, and
+    /// encrypted backups cannot be read: use the overload that takes the keys.
+    /// </remarks>
+    public Task MergeToCallbackAsync(
         string fullBackupId,
         IReadOnlyList<string> incrementalBackupIds,
         Func<string, Stream, Task> onTable,
         CancellationToken ct = default)
+        => MergeToCallbackAsync(
+            fullBackupId, incrementalBackupIds, onTable, encryptionKey: null, manifestKey: null, ct);
+
+    /// <summary>
+    /// <see cref="MergeToCallbackAsync(string, IReadOnlyList{string}, Func{string, Stream, Task}, CancellationToken)"/>
+    /// for sources that are encrypted or signed.
+    /// </summary>
+    /// <param name="encryptionKey">
+    /// The key-encryption key the source backups were written with; required when any of them is encrypted.
+    /// The callback receives plaintext.
+    /// </param>
+    /// <param name="manifestKey">
+    /// The HMAC key the source manifests were signed with. When given, each must verify under it.
+    /// </param>
+    /// <remarks>
+    /// A file is checked when its table is reached, so the callback may already have been given earlier tables
+    /// when a later file is refused. Discard what it was given if this throws.
+    /// </remarks>
+    public async Task MergeToCallbackAsync(
+        string fullBackupId,
+        IReadOnlyList<string> incrementalBackupIds,
+        Func<string, Stream, Task> onTable,
+        byte[]? encryptionKey,
+        byte[]? manifestKey,
+        CancellationToken ct = default)
     {
+        var inputs = await PrepareSourcesAsync(fullBackupId, incrementalBackupIds, encryptionKey, manifestKey, writesBackup: false, ct);
+
         var allTables = await CollectTableNamesAsync(fullBackupId, incrementalBackupIds, ct);
-        var tombstones = await LoadTombstonesAsync(incrementalBackupIds, ct);
+        // A backup can hold a file for a table its manifest does not name; its rows are carried.
+        allTables.UnionWith(inputs.FileTables.Values.SelectMany(tables => tables));
+        var tombstones = await LoadTombstonesAsync(inputs, incrementalBackupIds, ct);
 
         foreach (var tableName in allTables)
         {
@@ -238,11 +238,17 @@ public sealed class MergeService(IBackupSource source)
             try
             {
                 await MergeTableAsync(
-                    fullBackupId, incrementalBackupIds, tableName, tableTombstones,
+                    inputs, fullBackupId, incrementalBackupIds, tableName, tableTombstones,
                     openWriter: () =>
                     {
-                        pipe = new Pipe();
-                        consumer = Task.Run(() => onTable(tableName, pipe.Reader.AsStream()), ct);
+                        var opened = pipe = new Pipe();
+                        consumer = Task.Run(async () =>
+                        {
+                            // Completing the reader releases a writer waiting on it, so a consumer that stops
+                            // reading cannot stall the merge: what it leaves unread is discarded.
+                            try { await onTable(tableName, opened.Reader.AsStream()); }
+                            finally { await opened.Reader.CompleteAsync(); }
+                        }, CancellationToken.None);
                         writer = new StreamWriter(pipe.Writer.AsStream(), System.Text.Encoding.UTF8);
                         return Task.FromResult(writer);
                     }, ct);
@@ -263,6 +269,176 @@ public sealed class MergeService(IBackupSource source)
                 await consumer;
         }
     }
+
+    /// <summary>What one run read from its inputs. Each run has its own, so merges sharing this service cannot mix.</summary>
+    private sealed class Inputs(bool authenticated)
+    {
+        /// <summary>Whether a manifest key was given, so every manifest here has been verified.</summary>
+        public bool Authenticated { get; } = authenticated;
+
+        /// <summary>Unwrapped content key per backup id.</summary>
+        public Dictionary<string, byte[]> ContentKeys { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Manifest per backup id.</summary>
+        public Dictionary<string, BackupManifest> Manifests { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The tables each backup holds a data file for.</summary>
+        public Dictionary<string, HashSet<string>> FileTables { get; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Reads each input's manifest, authenticates it when a <paramref name="manifestKey"/> is given, and unwraps
+    /// its content key. Both forms of the merge read their sources through this.
+    /// </summary>
+    private async Task<Inputs> PrepareSourcesAsync(
+        string fullBackupId, IReadOnlyList<string> incrementalBackupIds,
+        byte[]? encryptionKey, byte[]? manifestKey, bool writesBackup, CancellationToken ct)
+    {
+        // Content keys are per backup, so each input has its own — resolved once here rather than per
+        // file, and the merged output gets a fresh one of its own.
+        var inputs = new Inputs(manifestKey is { Length: > 0 });
+        var unlisted = new List<(string Id, string FileName)>();
+        foreach (var id in incrementalBackupIds.Prepend(fullBackupId))
+        {
+            var sourceManifest = await source.ReadManifestAsync(id, ct);
+            var files = await source.ListFilesAsync(id, ct);
+
+            // A mistyped id looks like this. Merging without it would drop its window from the result, and a
+            // rollup that cleans up would then delete the inputs it was given.
+            if (sourceManifest is null && files.Count == 0)
+                throw new InvalidOperationException(
+                    $"Backup '{id}' was not found: the source holds no manifest and no files for it. "
+                    + "Nothing was changed.");
+
+            // Every input's manifest is kept, whether or not a manifestKey was supplied, because the FILE
+            // HASHES it records are useful on their own: there is no reason to read a file unverified when its
+            // own manifest says what it should hash to. Deployments that authenticate manifests out of band —
+            // the cloud host signs `_manifest.sig` with Vault Transit rather than an HMAC key here — get the
+            // per-file check with no caller change, which matters because that host recomputes the hashes from
+            // whatever is on the target and then signs THOSE. Without verifying the inputs, its signature
+            // attests to the tamper.
+            if (sourceManifest is not null)
+                inputs.Manifests[id] = sourceManifest;
+
+            // The MAC is the separate question — is the manifest itself authentic — and only a key answers it.
+            // Refusing rather than warning is the point: the merged output is the copy that outlives its
+            // sources, so this is the last moment at which anyone can still tell.
+            if (manifestKey is { Length: > 0 })
+            {
+                if (sourceManifest is null)
+                    throw new InvalidOperationException(
+                        $"Backup '{id}' has no manifest, so the merge cannot authenticate what it reads. " +
+                        "Merge without a manifestKey to accept unverified inputs.");
+
+                if (!ManifestAuthentication.Verify(sourceManifest, manifestKey))
+                    throw new InvalidOperationException(
+                        $"Backup '{id}' manifest failed authentication, so nothing it records can be trusted. " +
+                        "Refusing to merge it.");
+            }
+
+            // The full decides which tables the result records as captured, empty ones included. An incremental
+            // records every table it saw no change in as empty.
+            if (id == fullBackupId
+                && string.Equals(sourceManifest?.Mode, "incremental", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"Backup '{id}' was given as the full backup but its manifest says it is an incremental. "
+                    + "Refusing to merge it.");
+
+            inputs.FileTables[id] = files.Select(DataFileTable).OfType<string>().ToHashSet(StringComparer.Ordinal);
+
+            // Looked for across every input before the merge writes anything.
+            foreach (var fileName in files)
+            {
+                if (!IsBackupContent(fileName) || sourceManifest?.FileHashes.ContainsKey(fileName) == true) continue;
+                if (MustBeListed(inputs, id, fileName)) throw Unlisted(id, fileName);
+                unlisted.Add((id, fileName));
+            }
+
+            foreach (var fileName in sourceManifest?.FileHashes.Keys ?? Enumerable.Empty<string>())
+            {
+                if (IsBackupContent(fileName) && !files.Contains(fileName))
+                    throw Missing(id, fileName);
+            }
+
+            // Rows the manifest records and no file holds would be left out without a word.
+            foreach (var (table, info) in sourceManifest?.Tables ?? new())
+            {
+                if (info.EntityCount > 0
+                    && !files.Contains($"{table}.jsonl.gz") && !files.Contains($"{table}.jsonl"))
+                    throw new InvalidOperationException(
+                        $"Backup '{id}' manifest records {info.EntityCount} row(s) for '{table}' and the backup "
+                        + "holds no data file for it. Refusing to merge it: the result would omit those rows.");
+            }
+
+            if (sourceManifest is { TombstoneCount: > 0 }
+                && !files.Contains("_tombstones.jsonl.gz") && !files.Contains("_tombstones.jsonl"))
+                throw new InvalidOperationException(
+                    $"Backup '{id}' manifest records {sourceManifest.TombstoneCount} delete(s) and the backup holds "
+                    + "no tombstone file, so the deletes are missing. Refusing to merge it: deleted rows would come "
+                    + "back.");
+
+            if (string.IsNullOrEmpty(sourceManifest?.WrappedContentKey)) continue;
+
+            if (encryptionKey is not { Length: > 0 })
+            {
+                // The callback form writes no backup, so it needs the key only when there is a file to read.
+                if (!writesBackup && !files.Any(IsBackupContent)) continue;
+                throw new InvalidOperationException(
+                    $"Backup '{id}' is encrypted but no encryptionKey was supplied to the merge. Without it " +
+                    "the inputs cannot be read, and a rollup would write a plaintext snapshot from encrypted ones.");
+            }
+
+            inputs.ContentKeys[id] = BackupEncryption.UnwrapKey(sourceManifest.WrappedContentKey, encryptionKey);
+        }
+
+        // As for a restore, a data file that need not be listed still has to name a table of the backup set. It also
+        // has to be one the merge reads: a restore applies 'Users.jsonl.bak' as Users rows, and the merge would not.
+        var known = new HashSet<string>(
+            inputs.Manifests.Values.SelectMany(m => m.Tables.Keys).Concat(BackupDefaults.Tables),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, fileName) in unlisted)
+        {
+            if (!fileName.StartsWith('_') && (DataFileTable(fileName) is not { } table || !known.Contains(table)))
+                throw Unlisted(id, fileName);
+        }
+
+        return inputs;
+    }
+
+    /// <summary>A file the merge or a restore would take rows or deletes from.</summary>
+    private static bool IsBackupContent(string fileName)
+        => fileName is "_tombstones.jsonl" or "_tombstones.jsonl.gz"
+            || !fileName.StartsWith('_') && RestoreService.ExtractTableName(fileName) is not null;
+
+    /// <summary>The table whose rows the merge reads from this file, or null if it reads none from it.</summary>
+    private static string? DataFileTable(string fileName)
+    {
+        var table = fileName.StartsWith('_') ? null : RestoreService.ExtractTableName(fileName);
+        return fileName == $"{table}.jsonl" || fileName == $"{table}.jsonl.gz" ? table : null;
+    }
+
+    /// <summary>Whether a file may be read from a backup only if the backup's manifest lists it.</summary>
+    /// <remarks>
+    /// A data file must be listed, as for a restore, when the manifest records hashes, or records a backup that
+    /// captured nothing, or was authenticated. A tombstone file only when it was authenticated: older
+    /// incrementals recorded no hash for it, and without a key whoever can write the file can write its hash.
+    /// </remarks>
+    private static bool MustBeListed(Inputs inputs, string backupId, string fileName)
+    {
+        if (inputs.Authenticated) return true;
+        if (fileName.StartsWith('_') || !inputs.Manifests.TryGetValue(backupId, out var manifest)) return false;
+
+        return manifest.FileHashes.Count > 0
+            || manifest.TombstoneCount == 0 && manifest.Tables.Values.All(t => t.EntityCount == 0);
+    }
+
+    private static InvalidOperationException Unlisted(string backupId, string fileName)
+        => new($"Backup '{backupId}' holds '{fileName}' but its manifest does not list it. Refusing to merge it.");
+
+    private static InvalidOperationException Missing(string backupId, string fileName)
+        => new($"Backup '{backupId}' manifest lists '{fileName}' but the store does not hold it. "
+            + "Refusing to merge with a missing file: the result would silently omit "
+            + (DataFileTable(fileName) is { } table ? $"the rows of '{table}'." : "its rows."));
 
     /// <summary>Union of table names across the full and every incremental manifest.</summary>
     private async Task<HashSet<string>> CollectTableNamesAsync(
@@ -293,6 +469,7 @@ public sealed class MergeService(IBackupSource source)
     /// only invoked when there is at least one row to write.
     /// </summary>
     private async Task<int> MergeTableAsync(
+        Inputs inputs,
         string fullBackupId,
         IReadOnlyList<string> incrementalBackupIds,
         string tableName,
@@ -303,17 +480,17 @@ public sealed class MergeService(IBackupSource source)
         var overlay = new Dictionary<(string PK, string RK), string>();
         foreach (var incrId in incrementalBackupIds)
         {
-            await foreach (var (key, line) in ReadEntitiesAsync(incrId, tableName, ct))
+            await foreach (var (key, line) in ReadEntitiesAsync(inputs, incrId, tableName, ct))
                 overlay[key] = line;
         }
 
         StreamWriter? writer = null;
         var written = 0;
 
-        await foreach (var (key, line) in ReadEntitiesAsync(fullBackupId, tableName, ct))
+        await foreach (var (key, line) in ReadEntitiesAsync(inputs, fullBackupId, tableName, ct))
         {
             if (overlay.ContainsKey(key)) continue;                    // superseded by an incremental
-            if (IsDeleted(key, line, tableTombstones)) continue;       // tombstoned, not recreated
+            if (TombstoneRules.IsDeleted(key, line, tableTombstones)) continue;       // tombstoned, not recreated
             writer ??= await openWriter();
             await writer.WriteLineAsync(line.AsMemory(), ct);
             written++;
@@ -321,7 +498,7 @@ public sealed class MergeService(IBackupSource source)
 
         foreach (var (key, line) in overlay)
         {
-            if (IsDeleted(key, line, tableTombstones)) continue;
+            if (TombstoneRules.IsDeleted(key, line, tableTombstones)) continue;
             writer ??= await openWriter();
             await writer.WriteLineAsync(line.AsMemory(), ct);
             written++;
@@ -332,38 +509,8 @@ public sealed class MergeService(IBackupSource source)
         return written;
     }
 
-    // Apply a delete only when it postdates the captured row. Incrementals are pooled and deletes
-    // applied after all upserts, so a key deleted early in the window and recreated later has both a
-    // tombstone and a live capture — an unconditional remove would drop the recreated row from the
-    // merged full. Equal timestamps remove (a row can't be deleted before it was written). A tombstone
-    // without DeletedAt (legacy) or a row without a parseable Timestamp falls back to removing.
-    private static bool IsDeleted(
-        (string PK, string RK) key, string line,
-        Dictionary<(string PK, string RK), DateTimeOffset?>? tableTombstones)
-    {
-        if (tableTombstones is null || !tableTombstones.TryGetValue(key, out var deletedAt))
-            return false;
-        if (deletedAt is null)
-            return true;
-
-        using var doc = JsonDocument.Parse(line);
-        var recreatedAfterDelete =
-            doc.RootElement.TryGetProperty("Timestamp", out var tsProp) &&
-            tsProp.ValueKind == JsonValueKind.String &&
-            DateTimeOffset.TryParse(tsProp.GetString(), out var ts) &&
-            ts > deletedAt.Value;
-
-        return !recreatedAfterDelete;
-    }
-
     /// <summary>Streams a backed-up table's rows as ((PK, RK), jsonLine) without materializing the
     /// table. Auto-detects gzip; yields nothing when the file is absent.</summary>
-    /// <summary>Unwrapped content key per source backup id, for the current merge.</summary>
-    private readonly Dictionary<string, byte[]> _sourceContentKeys = new(StringComparer.Ordinal);
-
-    /// <summary>Manifest per source backup id, for the current merge.</summary>
-    private readonly Dictionary<string, BackupManifest> _sourceManifests = new(StringComparer.Ordinal);
-
     /// <summary>
     /// Opens a source file, verified against the hash its OWN backup's manifest records for it.
     /// </summary>
@@ -384,41 +531,45 @@ public sealed class MergeService(IBackupSource source)
     /// and the order in which they were written.
     /// </para>
     /// </remarks>
-    private async Task<Stream?> OpenSourceAsync(string backupId, string fileName, CancellationToken ct)
+    private async Task<Stream?> OpenSourceAsync(Inputs inputs, string backupId, string fileName, CancellationToken ct)
     {
         string? expectedHash = null;
-        var listed = _sourceManifests.TryGetValue(backupId, out var m)
+        var listed = inputs.Manifests.TryGetValue(backupId, out var m)
             && m.FileHashes.TryGetValue(fileName, out expectedHash);
 
         var stream = await VerifiedRead.OpenAsync(source, backupId, fileName, expectedHash, ct);
 
+        // Also here, for a file that appeared after the inputs were listed.
+        if (stream is not null && !listed && MustBeListed(inputs, backupId, fileName))
+        {
+            await stream.DisposeAsync();
+            throw Unlisted(backupId, fileName);
+        }
+
         if (stream is null && listed)
-            throw new InvalidOperationException(
-                $"Backup '{backupId}' manifest lists '{fileName}' but the store does not hold it. " +
-                "Refusing to roll up a snapshot with a missing file: the merged output would silently omit " +
-                "its rows and then vouch for the result.");
+            throw Missing(backupId, fileName);
 
         return stream;
     }
 
     private async IAsyncEnumerable<((string PK, string RK) Key, string Line)> ReadEntitiesAsync(
-        string backupId, string tableName, [EnumeratorCancellation] CancellationToken ct)
+        Inputs inputs, string backupId, string tableName, [EnumeratorCancellation] CancellationToken ct)
     {
         // The ACTUAL file name matters: it is bound into the encryption's associated data, so guessing
         // the compressed variant when the uncompressed one is on disk fails authentication.
         var fileName = $"{tableName}.jsonl.gz";
-        var stream = await OpenSourceAsync(backupId, fileName, ct);
+        var stream = await OpenSourceAsync(inputs, backupId, fileName, ct);
         if (stream is null)
         {
             fileName = $"{tableName}.jsonl";
-            stream = await OpenSourceAsync(backupId, fileName, ct);
+            stream = await OpenSourceAsync(inputs, backupId, fileName, ct);
         }
 
         if (stream is null) yield break;
 
         await using (stream)
         {
-            var encrypted = _sourceContentKeys.TryGetValue(backupId, out var key);
+            var encrypted = inputs.ContentKeys.TryGetValue(backupId, out var key);
             var plain = encrypted ? BackupEncryption.Decrypt(stream, key!, fileName) : stream;
             await using var decryptScope = ReferenceEquals(plain, stream) ? null : plain;
 
@@ -450,6 +601,7 @@ public sealed class MergeService(IBackupSource source)
                 : readStream;
             using var reader = new StreamReader(readStream, System.Text.Encoding.UTF8);
 
+            var rows = 0;
             string? line;
             while ((line = await reader.ReadLineAsync(ct)) is not null)
             {
@@ -461,13 +613,21 @@ public sealed class MergeService(IBackupSource source)
                     pk = doc.RootElement.GetProperty("PartitionKey").GetString()!;
                     rk = doc.RootElement.GetProperty("RowKey").GetString()!;
                 }
+                rows++;
                 yield return ((pk, rk), line);
             }
+
+            // A file emptied, or cut down to nothing, is still there, so only reading it shows the rows are gone.
+            if (rows == 0 && inputs.Manifests.TryGetValue(backupId, out var manifest)
+                && manifest.Tables.TryGetValue(tableName, out var info) && info.EntityCount > 0)
+                throw new InvalidOperationException(
+                    $"Backup '{backupId}' manifest records {info.EntityCount} row(s) for '{tableName}' and none were "
+                    + $"read from '{fileName}'. Refusing to merge it: the result would omit those rows.");
         }
     }
 
     private async Task<Dictionary<string, Dictionary<(string PK, string RK), DateTimeOffset?>>> LoadTombstonesAsync(
-        IReadOnlyList<string> incrementalBackupIds, CancellationToken ct)
+        Inputs inputs, IReadOnlyList<string> incrementalBackupIds, CancellationToken ct)
     {
         var tombstones = new Dictionary<string, Dictionary<(string, string), DateTimeOffset?>>();
 
@@ -476,18 +636,35 @@ public sealed class MergeService(IBackupSource source)
             // Verified like a data file. Its content is a list of rows to DELETE from the merged output, so a
             // tampered one removes records of the attacker's choosing from the copy that outlives the sources.
             var tombstoneFile = "_tombstones.jsonl.gz";
-            var stream = await OpenSourceAsync(incrId, tombstoneFile, ct);
+            var stream = await OpenSourceAsync(inputs, incrId, tombstoneFile, ct);
             if (stream is null)
             {
                 tombstoneFile = "_tombstones.jsonl";
-                stream = await OpenSourceAsync(incrId, tombstoneFile, ct);
+                stream = await OpenSourceAsync(inputs, incrId, tombstoneFile, ct);
             }
 
             if (stream is null) continue;
 
             await using (stream)
             {
-                var encrypted = _sourceContentKeys.TryGetValue(incrId, out var key);
+                var encrypted = inputs.ContentKeys.TryGetValue(incrId, out var key);
+                // A listed file came back from OpenSourceAsync as a staged copy that matched its hash.
+                if (encrypted && inputs.Manifests[incrId].FileHashes.ContainsKey(tombstoneFile)
+                    && !BackupEncryption.HasHeader(stream))
+                {
+                    // Without an authenticated manifest the hash says nothing about who wrote the file.
+                    if (!inputs.Authenticated)
+                        throw new InvalidOperationException(
+                            $"'{tombstoneFile}' in encrypted backup '{incrId}' is not encrypted, and no "
+                            + "manifestKey was supplied, so nothing shows that the backup wrote it and its "
+                            + "deletes will not be applied. Supply the manifestKey the backup was signed with, "
+                            + "or take a new full backup.");
+
+                    encrypted = false;
+                    TombstoneRules.WriteWarning(OnWarning, TombstoneRules.PlaintextWarning(
+                        incrId, tombstoneFile, manifestAuthenticated: true));
+                }
+
                 var plain = encrypted ? BackupEncryption.Decrypt(stream, key!, tombstoneFile) : stream;
                 await using var decryptScope = ReferenceEquals(plain, stream) ? null : plain;
 
@@ -525,26 +702,12 @@ public sealed class MergeService(IBackupSource source)
                     var table = doc.RootElement.GetProperty("Table").GetString()!;
                     var pk = doc.RootElement.GetProperty("PartitionKey").GetString()!;
                     var rk = doc.RootElement.GetProperty("RowKey").GetString()!;
-                    DateTimeOffset? deletedAt = null;
-                    if (doc.RootElement.TryGetProperty("DeletedAt", out var deletedAtProp) &&
-                        deletedAtProp.ValueKind == JsonValueKind.String &&
-                        DateTimeOffset.TryParse(deletedAtProp.GetString(), out var parsed))
-                    {
-                        deletedAt = parsed;
-                    }
-
                     if (!tombstones.TryGetValue(table, out var set))
                     {
                         set = new Dictionary<(string, string), DateTimeOffset?>();
                         tombstones[table] = set;
                     }
-                    // Keep the LATEST delete per key; a null DeletedAt (legacy tombstone) means
-                    // "unconditionally remove", so it wins over any timestamped delete.
-                    if (!set.TryGetValue((pk, rk), out var existing) ||
-                        existing is not null && (deletedAt is null || deletedAt > existing))
-                    {
-                        set[(pk, rk)] = deletedAt;
-                    }
+                    TombstoneRules.Add(set, (pk, rk), TombstoneRules.ReadDeletedAt(doc.RootElement));
                 }
             }
         }

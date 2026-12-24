@@ -20,6 +20,7 @@ var allowCleanIncremental = HasFlag(cliArgs, "--allow-clean-from-incremental");
 var allowCleanAllEnvs = HasFlag(cliArgs, "--allow-clean-all-envs");
 var allowUnverified = HasFlag(cliArgs, "--allow-unverified");
 var allowUnauthenticatedManifest = HasFlag(cliArgs, "--allow-unauthenticated-manifest");
+var allowUnencrypted = HasFlag(cliArgs, "--allow-unencrypted");
 
 // RestoreOptions has carried EncryptionKey and ManifestKey since backup encryption and manifest
 // signing landed, and this tool set neither: an encrypted archive was unrestorable by the shipped
@@ -67,6 +68,8 @@ if (connectionString is null || inputDir is null || HasFlag(cliArgs, "--help"))
       --allow-unauthenticated-manifest
                                    Restore without --manifest-key, accepting hashes that
                                    detect corruption but not tampering.
+      --allow-unencrypted          With --encryption-key, accept a backup that is not
+                                   encrypted, or the plaintext tombstone file of an older one.
       --allow-unverified           Restore a backup whose manifest carries no file hashes
                                    at all (written before integrity hashing existed).
       --dry-run                    Show what would be restored without writing
@@ -107,6 +110,7 @@ var options = new RestoreOptions
     AllowCleanAllEnvs = allowCleanAllEnvs,
     AllowUnverified = allowUnverified,
     AllowUnauthenticatedManifest = allowUnauthenticatedManifest,
+    AllowUnencrypted = allowUnencrypted,
     EncryptionKey = encryptionKey,
     ManifestKey = manifestKey,
 };
@@ -120,6 +124,8 @@ foreach (var (table, info) in result.Tables)
     var errorSuffix = info.Errors > 0 ? $" ({info.Errors} errors)" : "";
     Console.WriteLine($"  {table}: {info.Restored:N0} entities restored{errorSuffix}");
 }
+if (result.CleanedTables.Count > 0)
+    Console.WriteLine($"  {(dryRun ? "Would clean" : "Cleaned")}: {string.Join(", ", result.CleanedTables)}");
 Console.WriteLine($"Done: {result.TotalRestored:N0} entities restored, {result.TotalErrors} errors");
 
 return result.TotalErrors > 0 ? 2 : 0;

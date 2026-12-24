@@ -109,9 +109,25 @@ public static class BackupEncryption
     public static Stream Encrypt(Stream inner, byte[] contentKey, string fileName, bool leaveOpen = false)
         => new EncryptingStream(inner, contentKey, fileName, leaveOpen);
 
+    /// <summary>
+    /// Whether a seekable stream starts with the encrypted-file header. The position is restored.
+    /// </summary>
+    internal static bool HasHeader(Stream seekable)
+    {
+        var position = seekable.Position;
+        Span<byte> header = stackalloc byte[Magic.Length];
+        var read = seekable.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+        seekable.Position = position;
+        return read == header.Length && header.SequenceEqual(Magic);
+    }
+
     /// <summary>Reverses <see cref="Encrypt"/>.</summary>
     public static Stream Decrypt(Stream inner, byte[] contentKey, string fileName)
-        => new DecryptingStream(inner, contentKey, fileName);
+        => new DecryptingStream(inner, contentKey, fileName, leaveOpen: false);
+
+    /// <summary>For a caller that reads <paramref name="inner"/> again.</summary>
+    internal static Stream Decrypt(Stream inner, byte[] contentKey, string fileName, bool leaveOpen)
+        => new DecryptingStream(inner, contentKey, fileName, leaveOpen);
 
     /// <summary>
     /// Per-frame nonce: an 8-byte random prefix shared by the file, then a 4-byte big-endian counter.
@@ -256,7 +272,7 @@ public static class BackupEncryption
         public override void SetLength(long value) => throw new NotSupportedException();
     }
 
-    private sealed class DecryptingStream(Stream inner, byte[] contentKey, string fileName) : Stream
+    private sealed class DecryptingStream(Stream inner, byte[] contentKey, string fileName, bool leaveOpen) : Stream
     {
         private readonly AesGcm _gcm = new(contentKey, TagBytes);
         private readonly byte[] _noncePrefix = new byte[NoncePrefixBytes];
@@ -377,7 +393,7 @@ public static class BackupEncryption
             if (disposing)
             {
                 _gcm.Dispose();
-                inner.Dispose();
+                if (!leaveOpen) inner.Dispose();
             }
             base.Dispose(disposing);
         }

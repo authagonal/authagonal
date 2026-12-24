@@ -56,7 +56,8 @@ public sealed class RestoreOptions
     public byte[]? EncryptionKey { get; set; }
 
     /// <summary>
-    /// Restore a PLAINTEXT archive even though <see cref="EncryptionKey"/> was supplied.
+    /// Restore a PLAINTEXT archive even though <see cref="EncryptionKey"/> was supplied, or apply the plaintext
+    /// tombstone file of an encrypted archive whose manifest is not authenticated.
     /// </summary>
     /// <remarks>
     /// Off by default, and that is the point: a caller who supplies a key has said this deployment's
@@ -64,6 +65,12 @@ public sealed class RestoreOptions
     /// or has been substituted. Accepting it silently would make the encryption trivially
     /// downgradeable — write a plaintext archive into the target and restore reads it without
     /// complaint.
+    /// <para>
+    /// Encrypted backups written before tombstone files were encrypted hold a plaintext one. With
+    /// <see cref="ManifestKey"/> supplied it is applied without this; otherwise this is required, because the
+    /// hash it matches can be rewritten along with the file. A plaintext data file in an encrypted archive is
+    /// refused either way.
+    /// </para>
     /// </remarks>
     public bool AllowUnencrypted { get; set; }
 
@@ -160,13 +167,22 @@ public sealed class RestoreOptions
     /// tombstone file). Disable to inspect deleted rows deliberately.
     /// </summary>
     public bool ApplyTombstones { get; set; } = true;
+
+    /// <summary>
+    /// Receives warnings about a restore that carries on, such as a tombstone file that is not encrypted
+    /// inside an encrypted backup. A host passes its logger here; when null they go to standard error.
+    /// </summary>
+    public Action<string>? OnWarning { get; set; }
 }
 
 public enum RestoreMode
 {
     /// <summary>Insert or replace each entity.</summary>
     Upsert,
-    /// <summary>Insert or merge (preserve existing properties not in backup).</summary>
+    /// <summary>
+    /// Insert or merge (preserve existing properties not in backup), except a row the backup records as deleted and
+    /// then recreated, which is replaced whole unless ApplyTombstones is off.
+    /// </summary>
     Merge,
     /// <summary>Delete all existing entities before restoring.</summary>
     Clean

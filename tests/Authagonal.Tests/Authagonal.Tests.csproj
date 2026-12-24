@@ -40,4 +40,9 @@
     <ProjectReference Include="..\..\src\Authagonal.Migration\Authagonal.Migration.csproj" />
   </ItemGroup>
 
+  <!-- Built, not referenced: the process tests run each tool from its own output. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\tools\Authagonal.Restore\Authagonal.Restore.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
 </Project>

@@ -5,6 +5,9 @@ namespace Authagonal.Backup;
 /// </summary>
 public sealed class RollupService(IBackupSource source, IBackupTarget target)
 {
+    /// <inheritdoc cref="MergeService.OnWarning"/>
+    public Action<string>? OnWarning { get; set; }
+
     /// <summary>
     /// Merges the full backup and all incrementals into a new full backup.
     /// Returns the new manifest. Caller is responsible for cleanup of old backups.
@@ -32,7 +35,7 @@ public sealed class RollupService(IBackupSource source, IBackupTarget target)
         byte[]? encryptionKey = null,
         byte[]? manifestKey = null)
     {
-        var mergeService = new MergeService(source);
+        var mergeService = new MergeService(source) { OnWarning = OnWarning };
         return await mergeService.MergeToTargetAsync(
             fullBackupId, incrementalBackupIds, target, gzip, ct, newBackupId, encryptionKey, manifestKey);
     }

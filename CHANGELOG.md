@@ -213,6 +213,79 @@
   installed, and a host that calls the exported `i18n` directly should read i18next's migration notes for 26 and 27.
 
 ### Fixed
+- **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
+  writes, so a corrupt later file left earlier tables already cleaned and partly written. Every file in scope,
+  tombstones included, is now hash-checked, decrypted, decompressed and parsed first, and any failure refuses the
+  restore with the target untouched, naming the file; `--dry-run` runs the same checks. A line that is not a row or a
+  tombstone now refuses the restore instead of being skipped. Tables are applied in the order of the table set, and a
+  storage failure part way through names the tables completed, in progress and not started. A row the service rejects
+  with a 4xx is still counted and passed over; a 5xx that outlasts the client's retries now stops the restore instead
+  of being counted as a row error. The temp directory needs room for all the files in scope at once. The refusal of a
+  tombstone file with no recorded hash now names `RestoreOptions.VerifyIntegrity`, not an option that does not exist.
+- **A restore checks every table name before it changes anything.** A `--prefix` that made the name of a later table
+  longer than Azure allows (63 characters) stopped the restore part way through. Every name, prefix included, is now
+  checked against Azure's naming rules first, on a dry run too.
+- **A clean restore empties tables that were empty at backup time.** Such a table has no data file, so `--mode clean`
+  skipped it and rows added since the backup survived. Every table the manifest lists is now cleaned (within `--tables`
+  and `--clean-env`). A manifest that records rows for a table with no data file is refused before anything changes, by
+  restore in every mode (`--tables` can restore the others, unless the manifest also records a hash for the missing
+  file) and by merge and rollup; they used to go on without those rows. Merge and rollup also refuse one whose data file
+  for such a table holds no rows. A manifest that records deletes with no tombstone file is refused the same way; where
+  no hash showed the file was missing, the deleted rows stayed. `--tables` does not lift this.
+  `RestoreOptions.ApplyTombstones = false` restores the rows without the deletes (the restore tool has no option for
+  it), unless a hash is recorded for the missing file and verification is on. The restore prints the tables it cleaned
+  (`RestoreResult.CleanedTables`), and `--dry-run` prints the ones it would, and no longer creates missing tables. A
+  rollup now lists the tables its full backup captured even when the chain leaves them empty; rollups made earlier do
+  not, and a clean restore of one leaves those tables alone.
+- **Restoring an incremental no longer deletes a row that was deleted and then recreated.** Where a store logs its
+  deletes but not its writes and a key can be used again (for example clients, scopes, SSO domains, SAML and OIDC
+  providers, user provisions, stored consents and consent prompts, the external ids of SCIM groups, migrated MFA
+  factors, and roles and SCIM groups where a host chooses their ids), the incremental holds both the recreated row and
+  the earlier delete, and restore applied the delete last, so the row was lost while a rollup of the same chain kept it.
+  Restore now compares the two the way rollup does, counting a row whose `Timestamp` cannot be read as having none. A
+  row updated after its delete was logged but before it was carried out, and read by the backup in between, therefore
+  counts as recreated too and is restored; restoring the next incremental normally removes it (see Tombstone replay in
+  `docs/backup-restore.md`). This also fixes most backups already taken. Before v0.6.6 the recorded delete time is the
+  writing host's clock, so a skewed clock can still decide wrongly, and an incremental from before v0.22.0 that holds
+  both rows and deletes is refused by default, its tombstone file having no recorded hash. Restore holds the deleted
+  keys in memory while it runs (about 220 MB per million).
+- **A backup that captured nothing restores.** An incremental taken when nothing had changed, or a backup of empty
+  tables, writes no data file and so records no file hash, and restore refused it as "no recorded file hashes". That
+  stopped a chain restore at the first quiet incremental. Such a backup now restores without `--allow-unverified`; a
+  file added to it is still refused.
+- **An encrypted backup chain with a delete in it restores and rolls up.** `_tombstones.jsonl(.gz)` was written in
+  plaintext beside encrypted data files, and restore and rollup then refused it as "not in the expected encrypted
+  format", so the deletes were never applied. It is now encrypted like the data files, which also stops the deleted
+  keys being readable on the backup target. Chains taken before this still restore and roll up with the manifest key:
+  a plaintext tombstone file that matches the hash in the authenticated manifest is accepted, with a warning
+  (`OnWarning` on `RestoreOptions`, `MergeService` and `RollupService`; standard error when unset). Without the
+  manifest key the hash could have been rewritten with the file, so restore refuses it before changing anything unless
+  `AllowUnencrypted` is set (the restore tool's new `--allow-unencrypted`), and a rollup refuses it.
+- **`MergeService.MergeToCallbackAsync` reads its sources under the same checks as the merge that writes a backup.**
+  It parsed encrypted files as plaintext and compared no file with the hash in its manifest. It now verifies each file,
+  refuses a listed file that is missing, and has a new overload taking `encryptionKey` and `manifestKey` for encrypted
+  or signed sources. A file is checked when its table is reached, so discard what the callback was given if the merge
+  throws. Each run of either form keeps what it read from its inputs to itself, so merges sharing one `MergeService`
+  no longer replace each other's manifests and keys. The callback form no longer hangs when the callback returns or
+  throws before it has read a large table: the rest of that table is skipped, and the callback's own exception comes
+  out. The stream is only readable until the callback's task completes.
+- **Restoring a backup that does not exist is refused.** A mistyped id was reported as a backup with no recorded file
+  hashes, and with `AllowUnverified` (`--allow-unverified`) as a successful restore of nothing. A backup id with no
+  manifest and no files is now refused as not found, before anything changes and whatever options are set. A merge or
+  rollup given such an id, for the full backup or an incremental, is refused the same way before it writes or deletes
+  anything. An incremental that did not exist was merged without, and `RollupAndCleanAsync` then deleted the inputs.
+- **A merge or rollup refuses an incremental given as the full backup.** The result was marked a full and held only
+  that window.
+- **A rollup refuses a file its manifest does not list, as restore does.** It read such a file without a check and
+  included it in the merged backup. It now refuses before writing anything, in `MergeService` and `RollupService` alike:
+  a data file when the manifest records file hashes, records a backup that captured nothing, or was verified under
+  `manifestKey`, and a `_tombstones` file under `manifestKey` only, since older incrementals recorded no hash for it.
+  A stray `README.md` or `Users.jsonl.bak` is refused too, not ignored; without recorded hashes, so is a file that is
+  not named `{table}.jsonl` or `{table}.jsonl.gz` for a table of the backup set or of a source manifest, some of which
+  restore would still read. Where both names are there for one table, a rollup still reads only the `.jsonl.gz`.
+- **A rollup keeps the rows of a table its input's manifest does not name.** A table that disappears while it is
+  being backed up can leave a data file that the manifest's `Tables` does not list; the merge dropped its rows without
+  a word.
 - **A passwordless claim's confirmation link keeps its client and `returnUrl`.** The link's credential binding was read
   as the client, and the client as the `returnUrl`, so the page after confirming led to neither.
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external

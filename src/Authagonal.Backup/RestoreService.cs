@@ -1,6 +1,8 @@
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Azure;
 using Azure.Data.Tables;
 
@@ -16,14 +18,37 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
     /// </summary>
     private string[] KnownTables => options.KnownTables ?? BackupDefaults.Tables;
 
+    // https://learn.microsoft.com/en-us/rest/api/storageservices/understanding-the-table-service-data-model#table-names
+    private static readonly Regex AzureTableName = new(@"^[A-Za-z][A-Za-z0-9]{2,62}\z");
+
     public async Task<RestoreResult> RunAsync(string backupId, CancellationToken ct = default)
     {
         var prefix = options.TablePrefix ?? "";
         var files = await source.ListFilesAsync(backupId, ct);
         var result = new RestoreResult();
 
-        var manifest = await source.ReadManifestAsync(backupId, ct);
-        var canVerify = options.VerifyIntegrity && manifest?.FileHashes is { Count: > 0 };
+        BackupManifest? manifest;
+        try
+        {
+            manifest = await source.ReadManifestAsync(backupId, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            throw Refused("_manifest.json", ex);
+        }
+
+        // A mistyped id looks like this. No option accepts it: there is no backup to accept.
+        if (manifest is null && files.Count == 0)
+            throw new InvalidOperationException(
+                $"Backup '{backupId}' was not found: the source holds no manifest and no files for it. "
+                + "Nothing was changed.");
+
+        // A backup that captured nothing wrote no file, so it has no hash to record and nothing to check. Any
+        // file found in it is then unlisted, and refused like one.
+        var capturedNothing = manifest is not null && manifest.TombstoneCount == 0
+            && manifest.Tables.Values.All(t => t.EntityCount == 0);
+        var canVerify = options.VerifyIntegrity && manifest is not null
+            && (manifest.FileHashes.Count > 0 || capturedNothing);
         if (options.VerifyIntegrity && !canVerify && !options.AllowUnverified)
         {
             // Refused, not warned. This used to print to Console.Error and restore anyway — which
@@ -45,10 +70,10 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
         {
             if (manifest is null || !ManifestAuthentication.Verify(manifest, manifestKey))
             {
-                throw new InvalidOperationException(
+                throw Refused("_manifest.json", new InvalidOperationException(
                     "Backup manifest failed authentication: its MAC is missing or does not verify under " +
                     "the supplied key. The file hashes it carries cannot be trusted, so neither can the " +
-                    "backup. Restore without ManifestKey only if you accept unauthenticated data.");
+                    "backup. Restore without ManifestKey only if you accept unauthenticated data."));
             }
         }
         else if (options.VerifyIntegrity && !options.AllowUnauthenticatedManifest)
@@ -86,7 +111,14 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
             }
             else
             {
-                contentKey = BackupEncryption.UnwrapKey(manifest.WrappedContentKey, kek);
+                try
+                {
+                    contentKey = BackupEncryption.UnwrapKey(manifest.WrappedContentKey, kek);
+                }
+                catch (Exception ex)
+                {
+                    throw Refused("_manifest.json", ex);
+                }
             }
         }
         else if (!string.IsNullOrEmpty(manifest?.WrappedContentKey))
@@ -96,12 +128,12 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
                 "key-encryption key the backup was written with.");
         }
 
+        var isIncremental = string.Equals(manifest?.Mode, "incremental", StringComparison.OrdinalIgnoreCase);
         if (options.Mode == RestoreMode.Clean)
         {
             // The manifest has always recorded whether this backup is a full or an incremental; nothing
             // used it. Cleaning before applying an incremental empties the table and then writes back only
             // the changed rows, so every row that did NOT change in the window is destroyed.
-            var isIncremental = string.Equals(manifest?.Mode, "incremental", StringComparison.OrdinalIgnoreCase);
             if (isIncremental && !options.AllowCleanFromIncremental)
             {
                 // Name the parent when the manifest records one. It always DID read ParentBackupId here and
@@ -148,10 +180,76 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
                 throw new InvalidOperationException(
                     $"Backup integrity check failed: the manifest lists {missing.Count} file(s) that are not " +
                     $"present in the backup ({string.Join(", ", missing.Take(5))}). The archive is incomplete " +
-                    "or has been tampered with.");
+                    "or has been tampered with. Nothing was changed.");
         }
 
-        foreach (var fileName in files)
+        // A table that was empty at backup time has no data file, and a Clean restore must still empty it. An
+        // incremental's manifest lists the tables it saw no change in, so it never empties anything this way.
+        // In every mode, a table recorded with rows and no data file refuses the restore.
+        var cleaning = options.Mode == RestoreMode.Clean && !isIncremental;
+        List<string> withoutFile = manifest is not null ? TablesWithoutDataFiles(manifest, files, cleaning) : [];
+        List<string> emptied = cleaning ? withoutFile : [];
+
+        // Without its tombstone file an incremental restores and the rows it recorded as deleted stay.
+        if (options.ApplyTombstones && manifest is { TombstoneCount: > 0 }
+            && !files.Contains("_tombstones.jsonl.gz") && !files.Contains("_tombstones.jsonl"))
+            throw new InvalidOperationException(
+                $"Refusing the restore before anything was changed: the manifest records {manifest.TombstoneCount} "
+                + "delete(s) and the backup holds no tombstone file, so the deletes are missing. "
+                + "RestoreOptions.ApplyTombstones = false restores its rows without them; the restore tool has "
+                + "no option for that.");
+
+        var dataFiles = SelectDataFiles(files, manifest, canVerify, result);
+        var tombstones = new Dictionary<string, Dictionary<(string PK, string RK), DateTimeOffset?>>(
+            StringComparer.OrdinalIgnoreCase);
+
+        // Everything this restore will apply is staged, hash-checked, decrypted, decompressed and parsed before
+        // the target is touched, and what is applied is read from the same staged bytes.
+        var staged = new List<(string FileName, string TableName, Stream Content)>();
+        try
+        {
+            // Read before the data files are applied: a key recorded as deleted may also be in this backup's
+            // data, recreated after the delete, and applying the data takes those out.
+            if (options.ApplyTombstones)
+            {
+                result.TombstonesSkippedOtherEnv =
+                    await LoadTombstonesAsync(backupId, files, manifest, canVerify, contentKey, tombstones, ct);
+            }
+
+            foreach (var (fileName, tableName, expectedHash) in dataFiles)
+            {
+                try
+                {
+                    var copy = await VerifiedRead.StageAsync(source, backupId, fileName, expectedHash, ct)
+                        ?? throw new InvalidOperationException("The backup no longer holds the file.");
+                    staged.Add((fileName, tableName, copy.Content));
+                    await VerifyRowsAsync(copy.Content, fileName, contentKey, ct);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    throw Refused(fileName, ex);
+                }
+            }
+
+            await ApplyAsync(prefix, staged, contentKey, emptied, tombstones, result, ct);
+        }
+        finally
+        {
+            foreach (var file in staged) await file.Content.DisposeAsync();
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The data files this restore applies, with the hash each must match, in the order of the table set.
+    /// </summary>
+    private List<(string FileName, string TableName, string? ExpectedHash)> SelectDataFiles(
+        IReadOnlyList<string> files, BackupManifest? manifest, bool canVerify, RestoreResult result)
+    {
+        var selected = new List<(string FileName, string TableName, string? ExpectedHash)>();
+
+        foreach (var fileName in files.Order(StringComparer.Ordinal))
         {
             if (fileName.StartsWith("_")) continue; // Skip metadata files (manifest, tombstones)
 
@@ -168,7 +266,8 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
                 throw new InvalidOperationException(
                     $"Backup integrity check failed: '{fileName}' names table '{tableName}', which is not part "
                     + "of the backup set. An archive does not get to choose which tables a restore writes. "
-                    + "A host with tables of its own declares them in RestoreOptions.KnownTables.");
+                    + "A host with tables of its own declares them in RestoreOptions.KnownTables. "
+                    + "Nothing was changed.");
 
             // And it does not get to overturn the backup's own decision about signing keys. BackupOptions
             // .IncludeSigningKeys is off by default and BackupService refuses to write them; restoring one
@@ -183,52 +282,171 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
             if (options.Tables is not null && !options.Tables.Contains(tableName, StringComparer.OrdinalIgnoreCase))
                 continue;
 
-            // Verify the entire file against the manifest BEFORE applying any of its entities — and
-            // before the Clean wipe below — so a tampered backup can't inject an admin client, reset a
-            // password hash, or plant a signing key. A file absent from the manifest is treated as
-            // tampering.
+            // A file absent from the manifest is treated as tampering.
             string? expectedHash = null;
             if (canVerify && !manifest!.FileHashes.TryGetValue(fileName, out expectedHash))
                 throw new InvalidOperationException(
-                    $"Backup integrity check failed: '{fileName}' is not listed in the manifest.");
+                    $"Backup integrity check failed: '{fileName}' is not listed in the manifest. "
+                    + "Nothing was changed.");
 
-            var stream = await OpenVerifiedAsync(backupId, fileName, expectedHash, ct);
-            if (stream is null) continue;
+            selected.Add((fileName, tableName, expectedHash));
+        }
 
-            var physicalName = prefix + tableName;
-            var tableClient = serviceClient.GetTableClient(physicalName);
-            tableClient.CreateIfNotExists(ct);
+        return [.. selected.OrderBy(f => TableOrder(f.TableName))];
+    }
 
-            // Gated on DryRun exactly like the entity writes below and the tombstone deletes: a dry run
+    private int TableOrder(string tableName)
+        => Array.FindIndex(KnownTables, t => t.Equals(tableName, StringComparison.OrdinalIgnoreCase));
+
+    private static Exception Refused(string fileName, Exception ex)
+    {
+        var message = $"Restore refused before anything was changed: '{fileName}' failed verification. {ex.Message}";
+        return ex is JsonException ? new JsonException(message, ex) : new InvalidOperationException(message, ex);
+    }
+
+    /// <summary>The lines of a staged backup file, numbered from 1. Leaves the staged stream open.</summary>
+    private static async IAsyncEnumerable<(int Number, string Line)> ReadLinesAsync(
+        Stream staged, string fileName, byte[]? contentKey, [EnumeratorCancellation] CancellationToken ct)
+    {
+        staged.Position = 0;
+
+        // Decrypt then decompress — the mirror of compress-then-encrypt on the way out.
+        Stream plain = contentKey is null
+            ? staged
+            : BackupEncryption.Decrypt(staged, contentKey, fileName, leaveOpen: true);
+        await using var decryptScope = ReferenceEquals(plain, staged) ? null : plain;
+        Stream readStream = fileName.EndsWith(".gz")
+            ? new GZipStream(plain, CompressionMode.Decompress, leaveOpen: true)
+            : plain;
+        await using var decompressScope = ReferenceEquals(readStream, plain) ? null : readStream;
+        using var reader = new StreamReader(readStream, System.Text.Encoding.UTF8, leaveOpen: true);
+
+        var number = 0;
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            number++;
+            if (!string.IsNullOrWhiteSpace(line)) yield return (number, line);
+        }
+    }
+
+    private static async Task VerifyRowsAsync(
+        Stream staged, string fileName, byte[]? contentKey, CancellationToken ct)
+    {
+        await foreach (var (number, line) in ReadLinesAsync(staged, fileName, contentKey, ct))
+        {
+            OnLine(number, () => DeserializeEntity(line) is { PartitionKey: not null, RowKey: not null }
+                ? true
+                : throw new InvalidOperationException("No PartitionKey and RowKey."));
+        }
+    }
+
+    /// <summary>Runs <paramref name="parse"/>, naming the line in whatever it throws.</summary>
+    private static T OnLine<T>(int number, Func<T> parse)
+    {
+        try
+        {
+            return parse();
+        }
+        catch (JsonException ex)
+        {
+            throw new JsonException($"Line {number}: {ex.Message}", ex);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"Line {number}: {ex.Message}", ex);
+        }
+    }
+
+    private static (string Table, string PK, string RK, DateTimeOffset? DeletedAt) ParseTombstone(string line)
+    {
+        using var doc = JsonDocument.Parse(line);
+        var root = doc.RootElement;
+        var tableName = root.GetProperty("Table").GetString();
+        var pk = root.GetProperty("PartitionKey").GetString();
+        var rk = root.GetProperty("RowKey").GetString();
+        if (string.IsNullOrEmpty(tableName) || pk is null || rk is null)
+            throw new InvalidOperationException("Not a tombstone: no Table, PartitionKey or RowKey.");
+        return (tableName, pk, rk, TombstoneRules.ReadDeletedAt(root));
+    }
+
+    /// <summary>
+    /// Writes the verified backup to the target, one table at a time in the order of the table set: clean,
+    /// rows, then that table's deletes.
+    /// </summary>
+    private async Task ApplyAsync(
+        string prefix, List<(string FileName, string TableName, Stream Content)> staged, byte[]? contentKey,
+        List<string> emptied, Dictionary<string, Dictionary<(string PK, string RK), DateTimeOffset?>> tombstones,
+        RestoreResult result, CancellationToken ct)
+    {
+        var tables = staged.Select(f => f.TableName)
+            .Concat(emptied)
+            .Concat(tombstones.Keys)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(TableOrder)
+            .ToList();
+
+        // Every name before the first table is touched, so a prefix that makes one of them too long changes nothing.
+        foreach (var name in tables.Select(table => prefix + table))
+        {
+            if (!AzureTableName.IsMatch(name) || name.Equals("tables", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"Refusing the restore before anything was changed: '{name}' is not a valid Azure table name "
+                    + "(3 to 63 letters and digits, not starting with a digit, and not 'tables').");
+        }
+
+        for (var i = 0; i < tables.Count; i++)
+        {
+            try
+            {
+                await ApplyTableAsync(prefix, tables[i], staged, contentKey, emptied, tombstones, result, ct);
+            }
+            catch (Exception ex) when (!options.DryRun && !ct.IsCancellationRequested)
+            {
+                throw new InvalidOperationException(
+                    $"Restore failed part way through. Completed: {Names(tables.Take(i))}. "
+                    + $"In progress (may be partly applied): {tables[i]}. Not started: {Names(tables.Skip(i + 1))}. "
+                    + $"Run the restore again once the cause is fixed. {ex.Message}", ex);
+            }
+        }
+
+        static string Names(IEnumerable<string> names)
+            => string.Join(", ", names) is { Length: > 0 } joined ? joined : "none";
+    }
+
+    private async Task ApplyTableAsync(
+        string prefix, string tableName, List<(string FileName, string TableName, Stream Content)> staged,
+        byte[]? contentKey, List<string> emptied,
+        Dictionary<string, Dictionary<(string PK, string RK), DateTimeOffset?>> tombstones,
+        RestoreResult result, CancellationToken ct)
+    {
+        var files = staged.Where(f => f.TableName.Equals(tableName, StringComparison.OrdinalIgnoreCase)).ToList();
+        var tableClient = serviceClient.GetTableClient(prefix + tableName);
+        tombstones.TryGetValue(tableName, out var tableTombstones);
+
+        if (files.Count > 0)
+        {
+            // Gated on DryRun exactly like the clean, the entity writes and the tombstone deletes: a dry run
             // must not mutate anything, and an ungated clean made `--dry-run --mode clean` the single most
             // destructive command in the tool.
-            if (options.Mode == RestoreMode.Clean && !options.DryRun)
+            if (!options.DryRun) await tableClient.CreateIfNotExistsAsync(ct);
+
+            if (options.Mode == RestoreMode.Clean)
             {
-                await CleanTableAsync(tableClient, options.CleanEnvPrefix, ct);
+                if (!options.DryRun) await CleanTableAsync(tableClient, options.CleanEnvPrefix, ct);
+                result.CleanedTables.Add(tableName);
             }
 
             long restored = 0;
             long errors = 0;
             long skipped = 0;
 
-            await using (stream)
+            foreach (var (fileName, _, content) in files)
             {
-                // Decrypt then decompress — the mirror of compress-then-encrypt on the way out.
-                Stream plain = contentKey is null ? stream : BackupEncryption.Decrypt(stream, contentKey, fileName);
-                await using var decryptScope = ReferenceEquals(plain, stream) ? null : plain;
-                Stream readStream = fileName.EndsWith(".gz") ? new GZipStream(plain, CompressionMode.Decompress) : plain;
-                await using var decompressScope = fileName.EndsWith(".gz") ? readStream : null;
-                using var reader = new StreamReader(readStream, System.Text.Encoding.UTF8);
-
-                string? line;
-                while ((line = await reader.ReadLineAsync(ct)) is not null)
+                await foreach (var (_, line) in ReadLinesAsync(content, fileName, contentKey, ct))
                 {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-
                     try
                     {
-                        var entity = DeserializeEntity(line);
-                        if (entity is null) continue;
+                        var entity = DeserializeEntity(line)!;
 
                         // Scope the APPLY, not just the wipe. CleanEnvPrefix bounded which rows were
                         // deleted and then imported the file wholesale, so restoring a backup taken
@@ -243,17 +461,32 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
                             continue;
                         }
 
+                        // Recreated after the delete this same backup records, by the rule rollup applies.
+                        // The comparison is with the Timestamp in the backup; the target row's is set by
+                        // this restore.
+                        var key = (entity.PartitionKey, entity.RowKey);
+                        var recreated = tableTombstones is not null && tableTombstones.ContainsKey(key)
+                            && !TombstoneRules.IsDeleted(key, line, tableTombstones);
+
                         if (!options.DryRun)
                         {
-                            var mode = options.Mode == RestoreMode.Merge
+                            // A recreated row must not inherit columns from the deleted one, so it replaces
+                            // even in Merge mode.
+                            var mode = options.Mode == RestoreMode.Merge && !recreated
                                 ? TableUpdateMode.Merge
                                 : TableUpdateMode.Replace;
                             await tableClient.UpsertEntityAsync(entity, mode, ct);
                         }
 
+                        // Only once the new row is in: if the write failed, the delete still applies to
+                        // the old one.
+                        if (recreated) tableTombstones!.Remove(key);
+
                         restored++;
                     }
-                    catch (RequestFailedException)
+                    // A row the service rejects is counted and the restore goes on. A service that is
+                    // failing (5xx after the client's retries) stops it.
+                    catch (RequestFailedException ex) when (ex.Status is >= 400 and < 500)
                     {
                         errors++;
                     }
@@ -262,29 +495,112 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
 
             result.Tables[tableName] = new RestoreTableResult { Restored = restored, Errors = errors, SkippedOtherEnv = skipped };
         }
+        else if (emptied.Contains(tableName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!options.DryRun)
+            {
+                try
+                {
+                    await CleanTableAsync(tableClient, options.CleanEnvPrefix, ct);
+                }
+                catch (RequestFailedException ex) when (ex.Status == 404) { } // no such table: nothing to empty
+            }
+
+            result.CleanedTables.Add(tableName);
+        }
 
         // F24b: honor the backup's deletes. Restoring full + incrementals without applying tombstones
         // resurrects every row deleted in the window (incl. GDPR erasures) — the tombstone file is as
-        // much a part of an incremental's state as its data files. Applied AFTER the data files; within
-        // one backup a key never has both a live capture and a tombstone (the change-log is upsert-
-        // replaced per key, last op wins), and across backups the operator applies them oldest-first, so
-        // a later incremental's recreate lands after the earlier delete.
-        if (options.ApplyTombstones)
-        {
-            (result.TombstonesApplied, result.TombstonesSkippedOtherEnv) =
-                await ApplyTombstonesAsync(backupId, files, prefix, manifest, canVerify, contentKey, ct);
-        }
+        // much a part of an incremental's state as its data files. Applied AFTER the table's rows, less the
+        // keys those recreated; across backups the operator applies them oldest-first, so a later
+        // incremental's recreate lands after the earlier delete.
+        if (tableTombstones is null) return;
 
-        return result;
+        foreach (var (pk, rk) in tableTombstones.Keys)
+        {
+            if (!options.DryRun)
+            {
+                try
+                {
+                    await tableClient.DeleteEntityAsync(pk, rk, ETag.All, ct);
+                }
+                catch (RequestFailedException ex) when (ex.Status == 404) { }
+            }
+
+            result.TombstonesApplied++;
+        }
     }
 
-    private async Task<(long Applied, long SkippedOtherEnv)> ApplyTombstonesAsync(
-        string backupId, IReadOnlyList<string> files, string prefix,
-        BackupManifest? manifest, bool canVerify, byte[]? contentKey, CancellationToken ct)
+    /// <summary>
+    /// The in-scope tables <paramref name="manifest"/> records as empty and that have no data file: the ones a
+    /// Clean restore has to empty without applying anything. Scoped as the data files are. Throws for one it
+    /// records with rows.
+    /// </summary>
+    private List<string> TablesWithoutDataFiles(BackupManifest manifest, IReadOnlyList<string> files, bool cleaning)
     {
-        var fileName = files.FirstOrDefault(f => f is "_tombstones.jsonl.gz" or "_tombstones.jsonl");
-        if (fileName is null) return (0, 0); // full backups (and empty incrementals) carry no tombstone file
+        var withFile = new HashSet<string>(
+            files.Where(f => !f.StartsWith('_')).Select(ExtractTableName).OfType<string>(),
+            StringComparer.OrdinalIgnoreCase);
+        var tables = new List<string>();
 
+        foreach (var (tableName, info) in manifest.Tables)
+        {
+            if (withFile.Contains(tableName)) continue;
+            if (options.Tables is not null && !options.Tables.Contains(tableName, StringComparer.OrdinalIgnoreCase))
+                continue;
+
+            // The archive does not get to choose which tables are wiped, any more than which are written.
+            if (!KnownTables.Contains(tableName, StringComparer.OrdinalIgnoreCase))
+            {
+                if (cleaning)
+                    TombstoneRules.WriteWarning(options.OnWarning,
+                        $"The manifest lists table '{tableName}', which is not part of this restore's table set. "
+                        + "It is not cleaned.");
+                continue;
+            }
+
+            if (tableName.Equals("SigningKeys", StringComparison.OrdinalIgnoreCase) && !options.IncludeSigningKeys)
+                continue;
+
+            if (info.EntityCount > 0)
+                throw new InvalidOperationException(
+                    $"Refusing the restore before anything was changed: the manifest records {info.EntityCount} "
+                    + $"row(s) for '{tableName}' and the backup holds no data file for it. To restore the other "
+                    + "tables, name them with --tables (RestoreOptions.Tables).");
+
+            tables.Add(tableName);
+        }
+
+        return tables;
+    }
+
+    /// <summary>
+    /// Fills <paramref name="tombstones"/> with the deletes this restore is in scope for, by table, and
+    /// returns how many belong to another env. Holds only the keys the tombstone file names.
+    /// </summary>
+    private async Task<long> LoadTombstonesAsync(
+        string backupId, IReadOnlyList<string> files, BackupManifest? manifest, bool canVerify, byte[]? contentKey,
+        Dictionary<string, Dictionary<(string PK, string RK), DateTimeOffset?>> tombstones, CancellationToken ct)
+    {
+        var fileName = files.FirstOrDefault(f => f == "_tombstones.jsonl.gz")
+            ?? files.FirstOrDefault(f => f == "_tombstones.jsonl");
+        if (fileName is null) return 0; // full backups (and empty incrementals) carry no tombstone file
+
+        try
+        {
+            return await ReadTombstonesAsync(
+                backupId, fileName, manifest, canVerify, contentKey, tombstones, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            throw Refused(fileName, ex);
+        }
+    }
+
+    private async Task<long> ReadTombstonesAsync(
+        string backupId, string fileName, BackupManifest? manifest, bool canVerify, byte[]? contentKey,
+        Dictionary<string, Dictionary<(string PK, string RK), DateTimeOffset?>> tombstones, CancellationToken ct)
+    {
         // A tampered tombstone file deletes attacker-chosen rows (e.g. a revocation record), so verify
         // it like a data file when a hash is recorded.
         string? expectedHash = null;
@@ -297,33 +613,44 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
             // restore remove records of their choosing.
             throw new InvalidOperationException(
                 $"Backup integrity check failed: '{fileName}' has no hash recorded in the manifest. " +
-                "Pass SkipIntegrityCheck to restore anyway, accepting unverified deletes.");
+                "Set RestoreOptions.VerifyIntegrity to false (the restore tool has no option for it) to restore "
+                + "anyway, accepting unverified deletes.");
         }
 
-        var stream = await OpenVerifiedAsync(backupId, fileName, expectedHash, ct);
-        if (stream is null) return (0, 0);
+        var staged = await VerifiedRead.StageAsync(source, backupId, fileName, expectedHash, ct);
+        var (stream, actualHash) = staged
+            ?? throw new InvalidOperationException("The backup no longer holds the file.");
 
-        long applied = 0;
         long skippedOtherEnv = 0;
         await using (stream)
         {
-            Stream plain = contentKey is null ? stream : BackupEncryption.Decrypt(stream, contentKey, fileName);
-            await using var decryptScope = ReferenceEquals(plain, stream) ? null : plain;
-            Stream readStream = fileName.EndsWith(".gz") ? new GZipStream(plain, CompressionMode.Decompress) : plain;
-            await using var decompressScope = fileName.EndsWith(".gz") ? readStream : null;
-            using var reader = new StreamReader(readStream, System.Text.Encoding.UTF8);
-
-            string? line;
-            while ((line = await reader.ReadLineAsync(ct)) is not null)
+            // Decided by the header, and only for a file that matches its recorded hash, including when
+            // VerifyIntegrity is off. Any other plaintext file falls through to Decrypt, which refuses it.
+            // Without an authenticated manifest the hash says nothing about who wrote the file, since both
+            // can be rewritten together, so it takes AllowUnencrypted as well.
+            var encrypted = contentKey is not null;
+            if (encrypted && manifest!.FileHashes.TryGetValue(fileName, out var recorded)
+                && string.Equals(recorded, actualHash, StringComparison.OrdinalIgnoreCase)
+                && !BackupEncryption.HasHeader(stream))
             {
-                if (string.IsNullOrWhiteSpace(line)) continue;
+                // RunAsync has already refused a manifest that does not verify under a supplied key.
+                var authenticated = options.ManifestKey is { Length: > 0 };
+                if (!authenticated && !options.AllowUnencrypted)
+                    throw new InvalidOperationException(
+                        "It is not encrypted in an encrypted backup, and the manifest is not authenticated, so "
+                        + "nothing shows that the backup wrote it: whoever can write to the backup target could "
+                        + "have added its deletes. Supply the ManifestKey (--manifest-key) the backup was signed "
+                        + "with. If the backup predates tombstone encryption and cannot be authenticated, set "
+                        + "AllowUnencrypted (--allow-unencrypted) to apply the file anyway.");
 
-                using var doc = JsonDocument.Parse(line);
-                var root = doc.RootElement;
-                var tableName = root.GetProperty("Table").GetString();
-                var pk = root.GetProperty("PartitionKey").GetString();
-                var rk = root.GetProperty("RowKey").GetString();
-                if (string.IsNullOrEmpty(tableName) || pk is null || rk is null) continue;
+                encrypted = false;
+                TombstoneRules.WriteWarning(options.OnWarning, TombstoneRules.PlaintextWarning(
+                    backupId, fileName, authenticated));
+            }
+
+            await foreach (var (number, line) in ReadLinesAsync(stream, fileName, encrypted ? contentKey : null, ct))
+            {
+                var (tableName, pk, rk, deletedAt) = OnLine(number, () => ParseTombstone(line));
 
                 // Same allowlist as the data path. A tombstone line names its own table, so without this the
                 // delete half chose its destination from the archive exactly as the write half did.
@@ -346,8 +673,8 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
                 // filter — so on a shared sandbox table set the file holds every env's deletes, with the
                 // `{env}|` prefix intact in the authoritative OrigPK column it writes as PartitionKey. An
                 // operator restoring sandbox-1 therefore executed sandbox-2..N's deletes against live tables
-                // that were never in scope, and unlike MergeService.IsDeleted this path has no recreate or
-                // timestamp guard, so rows a sibling env created AFTER the backup was taken went too. Deleting
+                // that were never in scope, and the recreate guard sees only rows in the backup, so rows a
+                // sibling env created AFTER the backup was taken went too. Deleting
                 // a revocation record also resurrects a revoked token. None of it is recoverable from the
                 // archive being restored, because those rows are not in it.
                 if (options.CleanEnvPrefix is not null
@@ -357,29 +684,14 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
                     continue;
                 }
 
-                if (!options.DryRun)
-                {
-                    try
-                    {
-                        await serviceClient.GetTableClient(prefix + tableName).DeleteEntityAsync(pk, rk, ETag.All, ct);
-                    }
-                    catch (RequestFailedException ex) when (ex.Status == 404) { }
-                }
-
-                applied++;
+                if (!tombstones.TryGetValue(tableName, out var set))
+                    tombstones[tableName] = set = new Dictionary<(string PK, string RK), DateTimeOffset?>();
+                TombstoneRules.Add(set, (pk, rk), deletedAt);
             }
         }
 
-        return (applied, skippedOtherEnv);
+        return skippedOtherEnv;
     }
-
-    /// <summary>
-    /// Opens a backup file over exactly the bytes that were hashed — see <see cref="VerifiedRead"/>, which the
-    /// rollup path shares so that both readers verify by the same rule.
-    /// </summary>
-    private Task<Stream?> OpenVerifiedAsync(
-        string backupId, string fileName, string? expectedHash, CancellationToken ct)
-        => VerifiedRead.OpenAsync(source, backupId, fileName, expectedHash, ct);
 
     /// <summary>
     /// Deletes existing rows ahead of a Clean restore. When <paramref name="envPrefix"/> is supplied the
@@ -532,7 +844,7 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
         return value;
     }
 
-    private static string? ExtractTableName(string fileName)
+    internal static string? ExtractTableName(string fileName)
     {
         // "Users.jsonl" → "Users", "Users.jsonl.gz" → "Users"
         var name = Path.GetFileNameWithoutExtension(fileName);
@@ -546,6 +858,12 @@ public sealed class RestoreResult
     public Dictionary<string, RestoreTableResult> Tables { get; set; } = new();
     public long TotalRestored => Tables.Values.Sum(t => t.Restored);
     public long TotalErrors => Tables.Values.Sum(t => t.Errors);
+    /// <summary>
+    /// The tables a Clean restore emptied (within <c>CleanEnvPrefix</c> when set), or on a dry run would have.
+    /// Empty in the other modes.
+    /// </summary>
+    public List<string> CleanedTables { get; } = [];
+
     /// <summary>Deletes applied from the backup's <c>_tombstones</c> file (0 for full backups).</summary>
     public long TombstonesApplied { get; set; }
 
