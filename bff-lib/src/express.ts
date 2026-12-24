@@ -36,7 +36,12 @@ export function authagonalBff(options: AuthagonalBffOptions): (req: ExpressReq, 
     void (async () => {
       if (isProxyPath(ctx.path, deps.o)) {
         const decision = await authorizeProxy(ctx, deps);
-        if ('error' in decision) { res.statusCode = decision.error; res.end(); return; }
+        if ('error' in decision) {
+          if (decision.retryAfterSeconds !== undefined) res.setHeader('Retry-After', String(decision.retryAfterSeconds));
+          res.statusCode = decision.error;
+          res.end();
+          return;
+        }
         await forwardProxy(req, res, decision.targetUrl, decision.accessToken, decision.forwarded);
         return;
       }

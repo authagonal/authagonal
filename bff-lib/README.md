@@ -69,6 +69,50 @@ Register a **BFF client** in the Authagonal portal (confidential + PKCE + `offli
 redirect URI `https://app.acme.com/bff/callback` and post-logout redirect `https://app.acme.com/`.
 For subject-wide "log out everywhere", register it with `BackChannelLogoutSessionRequired=false`.
 
+## When the identity provider is unavailable
+
+A session ends on refresh only when the token endpoint answers a 4xx whose OAuth `error` is
+`invalid_grant`. A 5xx, 408, 429, other 4xx (`invalid_client` included: it refuses the BFF's own
+credentials), network failure, timeout or unreadable body keeps it, and the current access token is
+used until it actually expires. After that:
+
+- `/bff/user` answers 200 and `isAuthenticated: true` with the claims held on the session.
+- `/bff/api/**` answers 503 with `Retry-After`. The expired token is never forwarded.
+- `/bff/logout` removes the session and clears the cookie as usual, gives revocation 2 seconds, and
+  answers as for a provider with no `end_session_endpoint` if that endpoint cannot be looked up.
+
+Apart from logout, the session cookie is left alone, and `sessionLifetimeSeconds` still applies. The
+same session is not retried for 5 seconds, or for as long as a 429 or 503 asked in `Retry-After`, up
+to 60 seconds. A cached discovery document stays in use when fetching it
+again fails or returns a document that is refused. A non-`https` `revocation_endpoint` under an
+`https` authority is ignored with a warning, and nothing is sent to it. If you call
+`RefreshCoordinator.ensureFresh` yourself, handle `BffRefreshUnavailableError`.
+
+## When a refresh is interrupted
+
+A refresh token is rotated, so once one has been sent the result is carried through to the session
+store. Requests wait 10 seconds for the token call, then get the current access token while it is
+valid, else 503 with `Retry-After`; the call carries on without them for up to 60 seconds and its
+answer is stored like a prompt one. On a host that suspends or stops a function once its response is
+sent (serverless hosting of the Next.js adapter), a token call that outlives its requests may not
+finish or be stored, and the next refresh then presents a spent token. A failed `set` is retried; if
+it still fails, the new tokens are held in memory (at most 1000 sessions, for at most 10 minutes) and
+written by a later request that reaches the same instance. Another instance cannot see them. A session
+signed out through `/bff/logout` on the same instance while its refresh was running is not written
+back. Other removals are covered next.
+
+`set` creates as well as replaces, so the session is read immediately before it is written. Between
+those two calls, a removal made by another instance can still be overwritten. A store that implements
+`acquireRefreshLock` makes that less likely for `/bff/logout`, but does not rule it out: the sign-out
+waits 5 seconds for the lock and then removes the session anyway, so a `set` in progress at that
+moment can bring the session back, and so can one that stalls for longer than 3 seconds and lands
+after the lock was released. Back-channel logout does not take the lock, so its removal can be
+overwritten by any instance. Only a store that refuses a write for a removed session rules all of
+this out; one that cancels a write itself within 3 seconds makes it less likely.
+
+`acquireRefreshLock` is asked for 90 seconds (30 for a logout) and cannot be extended, so an instance
+that dies holding it delays that session's next refresh on the others by up to that long.
+
 ## The proxy and forwarding metadata
 
 `{basePath}/api/**` forwards to a configured `upstreams` entry with the session's access token

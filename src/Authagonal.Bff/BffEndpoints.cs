@@ -7,6 +7,7 @@ using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Authagonal.Bff;
@@ -251,7 +252,17 @@ internal static class BffEndpoints
             return Anonymous();
         }
 
-        var fresh = await refresher.EnsureFreshAsync(session, ct);
+        BffSession? fresh;
+        try
+        {
+            fresh = await refresher.EnsureFreshAsync(session, ct);
+        }
+        catch (BffRefreshUnavailableException)
+        {
+            // The session is still valid; only the upstream token could not be renewed, and no token leaves by
+            // this route. So the answer is the one for a live session.
+            fresh = session;
+        }
         if (fresh is null)
         {
             ctx.Response.Cookies.Delete(o.CookieName, SessionCookieOptions(ctx, o));
@@ -291,7 +302,15 @@ internal static class BffEndpoints
         var session = await store.GetAsync(sessionId, ct);
         if (session is null || session.ExpiresAt <= DateTimeOffset.UtcNow)
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
-        var fresh = await refresher.EnsureFreshAsync(session, ct);
+        BffSession? fresh;
+        try
+        {
+            fresh = await refresher.EnsureFreshAsync(session, ct);
+        }
+        catch (BffRefreshUnavailableException ex)
+        {
+            return RetryLater(ctx, ex);
+        }
         if (fresh is null)
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
 
@@ -306,10 +325,12 @@ internal static class BffEndpoints
                 exchangeParams[param] = value;
         if (exchangeParams.Count > 0)
         {
-            var exchanged = await exchangedTokens.GetOrExchangeAsync(fresh, fresh.AccessToken, exchangeParams, ct);
-            if (exchanged is null)
+            var exchange = await exchangedTokens.GetOrExchangeAsync(fresh, fresh.AccessToken, exchangeParams, ct);
+            if (exchange.Unavailable)
+                return RetryLater(ctx, BffExchangedTokens.RetryAfterSeconds);
+            if (exchange.Token is null)
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            ticketToken = exchanged;
+            ticketToken = exchange.Token;
         }
 
         // 256-bit random, hex — URL-safe with no padding/casing pitfalls.
@@ -357,7 +378,15 @@ internal static class BffEndpoints
         var session = await store.GetAsync(sessionId, ct);
         if (session is null || session.ExpiresAt <= DateTimeOffset.UtcNow)
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
-        var fresh = await refresher.EnsureFreshAsync(session, ct);
+        BffSession? fresh;
+        try
+        {
+            fresh = await refresher.EnsureFreshAsync(session, ct);
+        }
+        catch (BffRefreshUnavailableException ex)
+        {
+            return RetryLater(ctx, ex);
+        }
         if (fresh is null)
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
 
@@ -369,8 +398,10 @@ internal static class BffEndpoints
             if (ctx.Request.Query.TryGetValue(param, out var values) && values.FirstOrDefault() is { Length: > 0 } value)
                 exchangeParams[param] = value;
 
-        var exchanged = await exchangedTokens.GetOrExchangeAsync(fresh, fresh.AccessToken, exchangeParams, ct);
-        if (exchanged is null)
+        var exchange = await exchangedTokens.GetOrExchangeAsync(fresh, fresh.AccessToken, exchangeParams, ct);
+        if (exchange.Unavailable)
+            return RetryLater(ctx, BffExchangedTokens.RetryAfterSeconds);
+        if (exchange.Token is not { } exchanged)
             return Results.StatusCode(StatusCodes.Status403Forbidden);
 
         // Remaining lifetime read off the token itself, so a cached exchange reports what is left of it
@@ -392,6 +423,17 @@ internal static class BffEndpoints
             AccessToken = exchanged,
             ExpiresInSeconds = expiresIn,
         }, BffJsonContext.Default.BrowserTokenResponse);
+    }
+
+    /// <summary>503 with <c>Retry-After</c>, the session cookie untouched: what a path that needs a live access
+    /// token answers when the session is valid but the token cannot be renewed yet.</summary>
+    internal static IResult RetryLater(HttpContext ctx, BffRefreshUnavailableException ex) =>
+        RetryLater(ctx, ex.RetryAfterSeconds);
+
+    internal static IResult RetryLater(HttpContext ctx, int retryAfterSeconds)
+    {
+        ctx.Response.Headers.RetryAfter = retryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     /// <summary>Cache key a websocket ticket is stored under — the contract the resolving API host reads.
@@ -422,12 +464,14 @@ internal static class BffEndpoints
         return token;
     }
 
+    private static readonly TimeSpan EndSessionLookupTimeout = TimeSpan.FromSeconds(10);
+
     public static async Task<IResult> LogoutAsync(
         HttpContext ctx,
         string? returnUrl,
         IOptions<AuthagonalBffOptions> options,
         IBffSessionStore store,
-        ITokenClient tokens,
+        BffRefreshCoordinator refresher,
         IBffTenantResolver tenants,
         BffOidcConfig oidc,
         ILoggerFactory loggerFactory,
@@ -455,12 +499,7 @@ internal static class BffEndpoints
                 idTokenHint = session.IdToken;
                 // Re-resolve the session's tenant so revoke + end_session hit the right auth host / client.
                 tenant = await tenants.ResolveAsync(session.TenantKey, ct);
-                if (tenant is not null && session.RefreshToken is not null)
-                {
-                    try { await tokens.RevokeAsync(tenant, session.RefreshToken, ct); }
-                    catch (Exception ex) { loggerFactory.CreateLogger("Authagonal.Bff").LogWarning(ex, "BFF refresh-token revocation failed on logout."); }
-                }
-                await store.RemoveAsync(sessionId, ct);
+                await refresher.EndSessionAsync(session, tenant);
             }
             ctx.Response.Cookies.Delete(o.CookieName, SessionCookieOptions(ctx, o));
         }
@@ -469,8 +508,20 @@ internal static class BffEndpoints
         // an unresolvable tenant — there's nothing to sign out at the IdP; just return to the post-logout URL.
         if (tenant is not null)
         {
-            var config = await oidc.GetAsync(tenant.Authority, ct);
-            if (!string.IsNullOrEmpty(config.EndSessionEndpoint))
+            // An identity provider that cannot be asked is answered like one with no end_session endpoint. The
+            // session and its cookie are already gone, and an error here would lose the response that says so.
+            OpenIdConnectConfiguration? config = null;
+            try
+            {
+                config = await oidc.GetAsync(tenant.Authority, ct).WaitAsync(EndSessionLookupTimeout, ct);
+            }
+            catch (Exception ex)
+            {
+                loggerFactory.CreateLogger("Authagonal.Bff").LogWarning(
+                    ex, "BFF logout: the end_session endpoint could not be looked up; signing out locally only.");
+            }
+
+            if (!string.IsNullOrEmpty(config?.EndSessionEndpoint))
             {
                 var query = new Dictionary<string, string?> { ["client_id"] = tenant.ClientId };
                 if (idTokenHint is not null)

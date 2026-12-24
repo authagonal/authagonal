@@ -166,7 +166,18 @@ internal static class BffProxy
         {
             var session = await store.GetAsync(sessionId, ct);
             if (session is not null && session.ExpiresAt > DateTimeOffset.UtcNow)
-                fresh = await refresher.EnsureFreshAsync(session, ct);
+            {
+                try
+                {
+                    fresh = await refresher.EnsureFreshAsync(session, ct);
+                }
+                catch (BffRefreshUnavailableException ex)
+                {
+                    // Even where anonymous requests are allowed: this caller is signed in, and forwarding the
+                    // request without its token would have the upstream treat it as somebody else.
+                    return BffEndpoints.RetryLater(ctx, ex);
+                }
+            }
         }
         if (fresh is null && !o.AllowAnonymousProxyRequests)
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
@@ -254,12 +265,14 @@ internal static class BffProxy
             if (o.ExchangeRoutes.Count > 0
                 && TryMatchExchangeRoute(o.ExchangeRoutes, apiPath, out var paramName, out var paramValue))
             {
-                var exchanged = await exchangedTokens.GetOrExchangeAsync(
+                var exchange = await exchangedTokens.GetOrExchangeAsync(
                     fresh, fresh.AccessToken,
                     new Dictionary<string, string>(StringComparer.Ordinal) { [paramName] = paramValue }, ct);
-                if (exchanged is null)
+                if (exchange.Unavailable)
+                    return BffEndpoints.RetryLater(ctx, BffExchangedTokens.RetryAfterSeconds);
+                if (exchange.Token is null)
                     return Results.StatusCode(StatusCodes.Status403Forbidden);
-                bearer = exchanged;
+                bearer = exchange.Token;
             }
 
             // Authority gate: the outgoing bearer (post-exchange, so the token that will

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
@@ -17,25 +18,106 @@ namespace Authagonal.Bff;
 /// </remarks>
 public sealed class BffOidcConfig
 {
-    private readonly ConcurrentDictionary<string, ConfigurationManager<OpenIdConnectConfiguration>> _managers = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>How long after a failed re-fetch before the next one, while a cached document is being served.</summary>
+    private static readonly TimeSpan RefetchPause = TimeSpan.FromSeconds(5);
 
-    /// <summary>The current OIDC configuration for the given authority (cached; refreshed automatically).</summary>
+    private readonly ConcurrentDictionary<string, Source> _sources = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>ConfigurationManager does not pass the caller's cancellation to the fetch, so this is what ends
+    /// one that is not answered.</summary>
+    private static readonly HttpClient DiscoveryClient = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    private readonly ILogger<BffOidcConfig>? _log;
+    private readonly HttpClient _discovery = DiscoveryClient;
+
+    public BffOidcConfig()
+    {
+    }
+
+    public BffOidcConfig(ILogger<BffOidcConfig>? log) => _log = log;
+
+    /// <summary>For tests, which answer the discovery request themselves.</summary>
+    internal BffOidcConfig(ILogger<BffOidcConfig>? log, HttpClient discovery) : this(log) => _discovery = discovery;
+
+    /// <summary>The current OIDC configuration for the given authority (cached; refreshed automatically).
+    /// A re-fetch that fails, or returns a document that is refused, leaves the last good one in use.</summary>
     public async Task<OpenIdConnectConfiguration> GetAsync(string authority, CancellationToken ct = default)
     {
         var normalized = authority.TrimEnd('/');
 
-        var config = await _managers.GetOrAdd(normalized, static a =>
-        {
-            var metadataAddress = $"{a}/.well-known/openid-configuration";
-            var requireHttps = a.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
-            return new ConfigurationManager<OpenIdConnectConfiguration>(
-                metadataAddress,
-                new OpenIdConnectConfigurationRetriever(),
-                new HttpDocumentRetriever { RequireHttps = requireHttps });
-        }).GetConfigurationAsync(ct);
+        var source = _sources.GetOrAdd(normalized, static (a, client) => new Source(a, client), _discovery);
+        var config = await source.Manager.GetConfigurationAsync(ct);
 
-        Validate(normalized, config);
+        try
+        {
+            Validate(normalized, config);
+        }
+        catch (InvalidOperationException) when (source.Trusted is not null)
+        {
+            source.Manager.RequestRefresh();
+            return source.Trusted;
+        }
+        catch (InvalidOperationException)
+        {
+            // Nothing to fall back to. Dropped so the next call fetches again, rather than the manager holding
+            // a refused document for its whole refresh interval.
+            _sources.TryRemove(new KeyValuePair<string, Source>(normalized, source));
+            throw;
+        }
+
+        DropPlaintextRevocationEndpoint(normalized, config, source);
+        source.Trusted = config;
+        source.Retriever.HasCachedDocument = true;
         return config;
+    }
+
+    /// <summary>A plaintext <c>revocation_endpoint</c> under an https authority is removed from the document rather
+    /// than refusing all of it: revocation is best-effort, and nothing else depends on that endpoint.</summary>
+    private void DropPlaintextRevocationEndpoint(string authority, OpenIdConnectConfiguration config, Source source)
+    {
+        var endpoint = config.RevocationEndpoint;
+        if (string.IsNullOrEmpty(endpoint) || !IsWeakerThan(authority, endpoint))
+            return;
+
+        config.RevocationEndpoint = null;
+        if (Interlocked.Exchange(ref source.WarnedEndpoint, endpoint) != endpoint)
+            _log?.LogWarning(
+                "OIDC discovery for https authority {Authority} names a non-https revocation_endpoint "
+                + "({Endpoint}). It is not used: refresh tokens are not revoked at logout.", authority, endpoint);
+    }
+
+    private static bool IsWeakerThan(string authority, string endpoint) =>
+        authority.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        && !(Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps);
+
+    /// <summary>Asks the authority's cached document to be fetched again.</summary>
+    internal void RequestRefresh(string authority)
+    {
+        if (_sources.TryGetValue(authority.TrimEnd('/'), out var source))
+            source.Manager.RequestRefresh();
+    }
+
+    private sealed class Source
+    {
+        public Source(string authority, HttpClient client)
+        {
+            var requireHttps = authority.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            Retriever = new PausingDocumentRetriever(
+                new HttpDocumentRetriever(client) { RequireHttps = requireHttps }, RefetchPause);
+            Manager = new ConfigurationManager<OpenIdConnectConfiguration>(
+                $"{authority}/.well-known/openid-configuration",
+                new OpenIdConnectConfigurationRetriever(),
+                Retriever);
+        }
+
+        public PausingDocumentRetriever Retriever { get; }
+
+        public ConfigurationManager<OpenIdConnectConfiguration> Manager { get; }
+
+        /// <summary>The last document that passed <see cref="Validate"/>.</summary>
+        public volatile OpenIdConnectConfiguration? Trusted;
+
+        public string? WarnedEndpoint;
     }
 
     /// <summary>
@@ -58,7 +140,8 @@ public sealed class BffOidcConfig
     /// authority itself was https. An http authority is left alone deliberately: reaching an identity server on
     /// a private address is a topology this library explicitly supports, and such a deployment has already
     /// accepted plaintext on that path. What it has not accepted is being downgraded to plaintext by a value
-    /// the document chose.
+    /// the document chose. A plaintext <c>revocation_endpoint</c> is not refused here but removed from the
+    /// document (<see cref="GetAsync"/>), so nothing is sent to it.
     /// </para>
     /// </remarks>
     internal static void Validate(string authority, OpenIdConnectConfiguration config)
@@ -83,15 +166,37 @@ public sealed class BffOidcConfig
                      ("end_session_endpoint", config.EndSessionEndpoint),
                  })
         {
-            if (string.IsNullOrEmpty(endpoint)) continue;
-            if (Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
-                && uri.Scheme == Uri.UriSchemeHttps)
-                continue;
+            if (string.IsNullOrEmpty(endpoint) || !IsWeakerThan(authority, endpoint)) continue;
 
             throw new InvalidOperationException(
                 $"OIDC discovery document for https authority '{authority}' declared a non-https {name} "
                 + $"('{endpoint}'). That would move the signing keys, the client secret, the authorization "
                 + "code or the id_token over cleartext on a connection the operator configured as https.");
+        }
+    }
+}
+
+/// <summary>Holds off re-fetching for a short while after a failure, once there is a cached document to serve.
+/// <see cref="ConfigurationManager{T}"/> otherwise tries again on every call for as long as the endpoint is down.</summary>
+internal sealed class PausingDocumentRetriever(IDocumentRetriever inner, TimeSpan pause) : IDocumentRetriever
+{
+    private long _resumeAtTicks;
+
+    public volatile bool HasCachedDocument;
+
+    public async Task<string> GetDocumentAsync(string address, CancellationToken cancel)
+    {
+        if (HasCachedDocument && DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _resumeAtTicks))
+            throw new IOException($"Not fetching '{address}' yet: the last attempt failed moments ago.");
+
+        try
+        {
+            return await inner.GetDocumentAsync(address, cancel);
+        }
+        catch
+        {
+            Interlocked.Exchange(ref _resumeAtTicks, (DateTimeOffset.UtcNow + pause).UtcTicks);
+            throw;
         }
     }
 }

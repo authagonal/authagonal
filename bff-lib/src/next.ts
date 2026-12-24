@@ -20,7 +20,11 @@ export function createBffRoute(options: AuthagonalBffOptions): {
     const { ctx, finalize } = nextCtx(req);
     if (isProxyPath(ctx.path, deps.o)) {
       const decision = await authorizeProxy(ctx, deps);
-      if ('error' in decision) return new Response('', { status: decision.error });
+      if ('error' in decision) {
+        const headers: Record<string, string> =
+          decision.retryAfterSeconds === undefined ? {} : { 'Retry-After': String(decision.retryAfterSeconds) };
+        return new Response('', { status: decision.error, headers });
+      }
       return forwardProxy(req, decision.targetUrl, decision.accessToken, decision.forwarded);
     }
     const handled = await routeBff(ctx, deps);

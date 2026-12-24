@@ -40,7 +40,8 @@ internal sealed class AuthagonalTokenClient(
     public async Task RevokeAsync(BffTenantConfig tenant, string refreshToken, CancellationToken ct = default)
     {
         var config = await oidc.GetAsync(tenant.Authority, ct);
-        if (!config.AdditionalData.TryGetValue("revocation_endpoint", out var raw) || raw?.ToString() is not { } revocationEndpoint)
+        var revocationEndpoint = config.RevocationEndpoint;
+        if (string.IsNullOrEmpty(revocationEndpoint))
             return; // provider advertises no revocation endpoint
 
         var form = new Dictionary<string, string>
@@ -85,18 +86,47 @@ internal sealed class AuthagonalTokenClient(
         using var resp = await client.PostAsync(tokenEndpoint, new FormUrlEncodedContent(form), ct);
         var body = await resp.Content.ReadAsStringAsync(ct);
         if (!resp.IsSuccessStatusCode)
-            throw new BffTokenException($"Token endpoint returned {(int)resp.StatusCode}: {body}");
+            throw new BffTokenException($"Token endpoint returned {(int)resp.StatusCode}: {body}", (int)resp.StatusCode, OAuthError(body))
+            {
+                RetryAfter = RetryAfterOf(resp),
+            };
 
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new JsonException("Token response was not a JSON object.");
         var accessToken = root.TryGetProperty("access_token", out var at) ? at.GetString() : null;
         if (accessToken is null)
-            throw new BffTokenException("Token response did not contain an access_token.");
+            throw new BffTokenException("Token response did not contain an access_token.", (int)resp.StatusCode, null);
 
         var refreshToken = root.TryGetProperty("refresh_token", out var rt) ? rt.GetString() : null;
         var idToken = root.TryGetProperty("id_token", out var it) ? it.GetString() : null;
         var expiresIn = root.TryGetProperty("expires_in", out var ei) && ei.TryGetInt32(out var e) ? e : 3600;
 
         return new TokenResult(accessToken, refreshToken, idToken, expiresIn);
+    }
+
+    /// <summary>The wait a 429 or 503 asks for, given as seconds or a date (RFC 9110 §10.2.3).</summary>
+    private static TimeSpan? RetryAfterOf(HttpResponseMessage resp) =>
+        (int)resp.StatusCode is 429 or 503 && resp.Headers.RetryAfter is { } after
+            ? after.Delta ?? after.Date - DateTimeOffset.UtcNow
+            : null;
+
+    /// <summary>The <c>error</c> member of an OAuth error response; null for a body that is not one.</summary>
+    private static string? OAuthError(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("error", out var error)
+                   && error.ValueKind == JsonValueKind.String
+                ? error.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 }

@@ -118,7 +118,37 @@ Per upstream (`BffUpstream`):
 | `AuthorityLocation` | The `locations` root this upstream is known by, when it differs from `TargetBaseUrl`. |
 | `StrictAuthority` | Refuse the call when a grant carries a constraint the proxy cannot evaluate, instead of passing it through. |
 
-Related options: `AllowAnonymousProxyRequests` forwards a request with no session (or an unrefreshable one) without an `Authorization` header instead of answering 401, for APIs that decide for themselves. A route gated by `RequiredAuthority` is never anonymous. `ExchangeRoutes` binds proxy routes to an [RFC 8693 exchange](agentic-auth), so the upstream receives a downscoped, context-bound token instead of the session's primary one: each route has a `PathPattern` with exactly one placeholder (the only supported constraint is `:guid`), the captured segment is sent as the exchange parameter, and a denied exchange is a 403. An unknown constraint fails at startup rather than silently forwarding the broader token.
+Related options: `AllowAnonymousProxyRequests` forwards a request with no session (or one whose refresh was rejected) without an `Authorization` header instead of answering 401, for APIs that decide for themselves. A route gated by `RequiredAuthority` is never anonymous. `ExchangeRoutes` binds proxy routes to an [RFC 8693 exchange](agentic-auth), so the upstream receives a downscoped, context-bound token instead of the session's primary one: each route has a `PathPattern` with exactly one placeholder (the only supported constraint is `:guid`), the captured segment is sent as the exchange parameter, and a denied exchange is a 403 (one that [could not be completed](#exchange-failures) is a 503). An unknown constraint fails at startup rather than silently forwarding the broader token.
+
+## When the identity provider is unavailable
+
+A session ends on refresh only when the token endpoint answers a 4xx whose OAuth `error` is `invalid_grant` ([RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)). Anything else (a 5xx, 408, 429 or other 4xx, `invalid_client` and `unauthorized_client` included, a network, DNS or TLS failure, a timeout, a body that is not JSON) keeps the session, and a refusal that names an `error` is logged as a warning with that code. A disabled client's sessions staying signed in this way, although it gets no new logins, is intended. Refresh starts `RefreshThresholdSeconds` before expiry, so the current access token goes on being used until it actually expires. After that:
+
+| Path | Answer |
+| --- | --- |
+| `/bff/user` | 200, `isAuthenticated: true`, the claims held on the session. No token leaves by this route. |
+| `/bff/api/**` | 503 with `Retry-After`, also with `AllowAnonymousProxyRequests`. The expired token is never forwarded. |
+| `/bff/ws-ticket`, `/bff/token` (.NET) | 503 with `Retry-After`. |
+| `/bff/logout` | Signs out as usual: the session is removed and the cookie cleared. Revocation is given 2 seconds. If the `end_session_endpoint` cannot be looked up, the answer is the one for a provider that has none, so the provider's own session stays. |
+
+Apart from logout, the session cookie is left alone in every case, and the session's own lifetime cap still applies: an expired session is signed out whether or not the provider is up. After a failure, one process does not retry the same session for 5 seconds, or, when a 429 or 503 carries `Retry-After`, until that time, up to 60 seconds.
+
+A cached discovery document stays in use when fetching it again fails, or returns a document that does not pass the issuer and https checks. After a failed fetch the next attempt waits 5 seconds. After a refused document Node waits 5 seconds too; .NET asks again at once, then at most every 5 minutes until a document passes. One case is different in .NET: a re-fetched document with an `http` `jwks_uri` under an `https` authority counts as a failed fetch, not as a refused document. A non-`https` `revocation_endpoint` under an `https` authority does not get the document refused: that endpoint alone is ignored, with a warning naming it, and logout then revokes nothing at the provider.
+
+A custom `ITokenClient` chooses which side a failure falls on: throw `BffTokenException(message, statusCode, error)`. The message-only constructor is read as a rejected grant and ends the session. A Node host that calls `RefreshCoordinator.ensureFresh` itself must handle `BffRefreshUnavailableError`.
+
+## When a refresh is interrupted
+
+A refresh token is rotated: redeeming it spends it. So once the BFF has sent one, the result is carried through to the session store:
+
+- The refresh does not stop when the request that started it is aborted.
+- Requests wait 10 seconds for the token call. After that they get the current access token while it is still valid, else 503 with `Retry-After`, and the call carries on without them: its answer is stored like a prompt one, and the instance starts no second redemption for the session meanwhile.
+- The token call itself is given up after 60 seconds, even if the `HttpClient` allows longer (a shorter `HttpClient` or `fetch` timeout still applies). A custom `ITokenClient.RefreshAsync` should honour its cancellation token: a result that arrives after the 60 seconds is discarded.
+- Stopping the process can still lose a refresh. A .NET host that stops drains the requests still waiting, but does not wait for a token call whose requests have all been answered. In Node, a process that exits loses the call; `server.close()` without `process.exit` lets it finish. On a host that suspends or stops a function once its response is sent (serverless hosting of the Next.js adapter), a token call that outlives its requests may not finish or be stored. The next refresh of a lost one presents a spent token.
+- A failed session write is retried. If it still fails, the new tokens are held in memory (at most 1000 sessions, for at most 10 minutes) and written by a later request that reaches the same instance. Another instance cannot see them, and an instance that stops loses them; either way the next refresh presents a spent token.
+- A session signed out through `/bff/logout` on the same instance while its refresh was running is not written back. Other removals are covered below.
+
+`IBffSessionStore.SetAsync` creates as well as replaces, so the BFF reads the session immediately before writing it. Between those two calls, a removal made by another instance can still be overwritten. A cross-replica lock makes that less likely for `/bff/logout`, but does not rule it out: the sign-out waits 5 seconds for the lock and then removes the session anyway, so a session write in progress at that moment can bring the session back, and so can one that stalls for longer than 3 seconds and lands after the lock was released. Back-channel logout does not take the lock, so its removal can be overwritten by any instance; the .NET default store's kill markers cover it. Only a store that refuses a write for a removed session rules all of this out; one that honours the cancellation token (.NET) or cancels a write itself within 3 seconds makes it less likely.
 
 ## Logout
 
@@ -161,6 +191,8 @@ A shared cache is not enough on its own. The refresh single-flight is per proces
 - **Register an `ILeaseProvider`** (any backend). The Azure, AWS and SQL providers ship one through `AddAuthagonalClustering`. See [Scaling](scaling).
 - **Implement `IBffRefreshLockStore` on your session store** (`TryAcquireRefreshLockAsync(sessionId, ttl)` and `ReleaseRefreshLockAsync`). It is a conditional write with a TTL, for example `SET NX PX` on Redis. The default store cannot offer it because `IDistributedCache` has no set-if-absent. The Node session store carries the equivalent `acquireRefreshLock` / `releaseRefreshLock`.
 
+The lock is held for the whole refresh. An `ILeaseProvider` lease is taken for 30 seconds and renewed every 10. `IBffRefreshLockStore` and the Node lock cannot be extended, so they are asked for 90 seconds (30 for a logout). An instance that dies holding a lock delays that session's next refresh on the others by up to 30 seconds with a lease and 90 with the other two; they serve the current access token meanwhile, or answer 503 once it has expired.
+
 With neither, the deployment relies on the auth host's `Auth:RefreshTokenReuseGraceSeconds`, which defaults to 0 (strict) in the Server host. The BFF logs a warning at startup when the session store looks shared and no lock is present.
 
 A custom `IBffSessionStore` must honour the `tenantKey` argument on `RemoveBySidAsync` and `RemoveBySubjectAsync`. The other seams are `ICookieProtector` (default: ASP.NET Data Protection) and `ITokenClient`.
@@ -172,3 +204,7 @@ Set `TenantQueryParam` (for example `"slug"`) and register an `IBffTenantResolve
 ## Exchanged tokens for another origin
 
 The cookie model cannot reach a resource server on a different origin (an iframe app the SPA embeds, say). `TokenEndpointEnabled` adds `GET /bff/token?resource=<audience>`, which returns `{ accessToken, expiresInSeconds }` for an RFC 8693 **exchanged** token: addressed to one resource from `TokenEndpointResources` (anything else is a 400 `resource_not_allowed`), bound to any `TokenEndpointExchangeParams` values on the query, and short-lived. The browser never receives the session's primary token, and should keep the exchanged one in memory only. The tenant client needs the token-exchange grant and must declare the resources as its audiences. A denied exchange is a 403.
+
+### Exchange failures
+
+This applies to the proxy's `ExchangeRoutes`, `/bff/ws-ticket` and `/bff/token`. A 5xx, 408 or 429 from the token endpoint, a network failure, a timeout, or a 2xx body that cannot be read is answered 503 with `Retry-After`, and the session is kept. Every other answer (any other 4xx, whatever its `error`, and the message-only `BffTokenException` from a custom `ITokenClient`) is a 403, logged at Warning with the status and error code. Neither is cached.

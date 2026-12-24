@@ -1,10 +1,11 @@
 import { decodeJwt, type JWTPayload } from 'jose';
 import type { AuthagonalBffOptions, ResolvedBffOptions } from './options.js';
 import { resolveOptions } from './options.js';
+import { extractClaims } from './claims.js';
 import { type BffSession, type IBffSessionStore, MemorySessionStore } from './session.js';
 import { type ICookieProtector, JoseCookieProtector } from './cookies.js';
 import { OidcClient, BffTokenError, oidcClientCache, randomToken, codeChallenge } from './oidc.js';
-import { RefreshCoordinator } from './refresh.js';
+import { BffRefreshUnavailableError, RefreshCoordinator } from './refresh.js';
 import { type BffTenantConfig, type IBffTenantResolver, StaticBffTenantResolver } from './tenant.js';
 
 /** Attributes for a Set-Cookie. */
@@ -55,19 +56,14 @@ export function buildDeps(options: AuthagonalBffOptions): BffDeps {
   const protector = options.cookieProtector ?? new JoseCookieProtector(options.cookieSecret!);
   const tenants = options.tenantResolver ?? new StaticBffTenantResolver(o);
   const oidcFor = oidcClientCache();
-  const refresher = new RefreshCoordinator(tenants, oidcFor, store, o);
   const log = (msg: string, err?: unknown) =>
     err ? console.warn(`[authagonal-bff] ${msg}`, err) : console.info(`[authagonal-bff] ${msg}`);
+  const refresher = new RefreshCoordinator(tenants, oidcFor, store, o, log);
   return { o, store, protector, tenants, oidcFor, refresher, log };
 }
 
 const CORRELATION_PURPOSE = 'agbff-correlation-v1';
 const BACKCHANNEL_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
-const PROTOCOL_CLAIMS = new Set([
-  'iss', 'aud', 'exp', 'iat', 'nbf', 'nonce', 'at_hash', 'c_hash', 's_hash',
-  'azp', 'jti', 'sid', 'auth_time', 'acr', 'amr', 'typ',
-]);
-
 /** Dispatch a BFF request. Returns false if the path isn't a BFF route (so an Express host can call next()). */
 export async function routeBff(ctx: HttpCtx, d: BffDeps): Promise<boolean> {
   const base = d.o.basePath;
@@ -86,10 +82,10 @@ export function isProxyPath(path: string, o: ResolvedBffOptions): boolean {
   return path === apiBase || path.startsWith(`${apiBase}/`);
 }
 
-/** A resolved proxy target + bearer token, or an HTTP error status. */
+/** A resolved proxy target + bearer token, or an HTTP error status (with `Retry-After` where it is retryable). */
 export type ProxyDecision =
   | { targetUrl: string; accessToken: string; forwarded: Record<string, string> }
-  | { error: number };
+  | { error: number; retryAfterSeconds?: number };
 
 /**
  * True when `path` is under `prefix` on a segment boundary. Mirrors the .NET `BffProxy.PrefixMatches`.
@@ -137,7 +133,13 @@ export async function authorizeProxy(ctx: HttpCtx, d: BffDeps): Promise<ProxyDec
   if (!sessionId) return { error: 401 };
   const session = await d.store.get(sessionId);
   if (!session) return { error: 401 };
-  const fresh = await d.refresher.ensureFresh(session);
+  let fresh: BffSession | null;
+  try {
+    fresh = await d.refresher.ensureFresh(session);
+  } catch (e) {
+    if (!(e instanceof BffRefreshUnavailableError)) throw e;
+    return { error: 503, retryAfterSeconds: e.retryAfterSeconds };
+  }
   if (!fresh) return { error: 401 };
 
   const apiBase = `${d.o.basePath}/api`;
@@ -304,7 +306,15 @@ async function handleUser(ctx: HttpCtx, d: BffDeps): Promise<void> {
   const session = await d.store.get(sessionId);
   if (!session) { ctx.deleteCookie(d.o.cookieName, sessionCookieOpts(ctx, d.o)); ctx.json({ isAuthenticated: false }); return; }
 
-  const fresh = await d.refresher.ensureFresh(session);
+  let fresh: BffSession | null;
+  try {
+    fresh = await d.refresher.ensureFresh(session);
+  } catch (e) {
+    if (!(e instanceof BffRefreshUnavailableError)) throw e;
+    // The session is still valid; only the upstream token could not be renewed, and no token leaves by this
+    // route. So the answer is the one for a live session.
+    fresh = session;
+  }
   if (!fresh) { ctx.deleteCookie(d.o.cookieName, sessionCookieOpts(ctx, d.o)); ctx.json({ isAuthenticated: false }); return; }
 
   ctx.json({ isAuthenticated: true, sessionExpiresAt: new Date(fresh.expiresAt).toISOString(), claims: fresh.claims });
@@ -322,8 +332,7 @@ async function handleLogout(ctx: HttpCtx, d: BffDeps): Promise<void> {
       idTokenHint = session.idToken;
       // Re-resolve the session's tenant so revoke + end_session hit the right auth host + client.
       tenant = await d.tenants.resolve(session.tenantKey);
-      if (tenant && session.refreshToken) await d.oidcFor(tenant.authority).revoke(tenant.clientId, tenant.clientSecret, session.refreshToken);
-      await d.store.remove(sessionId);
+      await d.refresher.endSession(session, tenant);
     }
     ctx.deleteCookie(d.o.cookieName, sessionCookieOpts(ctx, d.o));
   }
@@ -331,9 +340,16 @@ async function handleLogout(ctx: HttpCtx, d: BffDeps): Promise<void> {
   // The RP-initiated end_session redirect needs a tenant. Without a session (or an unresolvable tenant) there's
   // nothing to sign out at the IdP; just return to the post-logout URL.
   if (tenant) {
-    const endSession = await d.oidcFor(tenant.authority).endSessionEndpoint();
-    if (endSession) {
-      const url = new URL(endSession);
+    // An identity provider that cannot be asked is answered like one with no end_session endpoint. The session
+    // and its cookie are already gone, and an error here would lose the response that says so.
+    let url: URL | undefined;
+    try {
+      const endSession = await d.oidcFor(tenant.authority).endSessionEndpoint();
+      if (endSession) url = new URL(endSession);
+    } catch (e) {
+      d.log('the end_session endpoint could not be looked up; signing out locally only', e);
+    }
+    if (url) {
       url.searchParams.set('client_id', tenant.clientId);
       if (idTokenHint) url.searchParams.set('id_token_hint', idTokenHint);
       if (d.o.postLogoutRedirectUri) url.searchParams.set('post_logout_redirect_uri', d.o.postLogoutRedirectUri);
@@ -418,16 +434,6 @@ function sanitizeReturnUrl(returnUrl: string | null, o: ResolvedBffOptions): str
     if (o.returnUrlAllowlist.some((a) => a.toLowerCase() === origin.toLowerCase())) return returnUrl;
   } catch { /* not a valid absolute url */ }
   return '/';
-}
-
-function extractClaims(payload: JWTPayload): Record<string, string> {
-  const claims: Record<string, string> = {};
-  for (const [k, v] of Object.entries(payload)) {
-    if (PROTOCOL_CLAIMS.has(k)) continue;
-    if (typeof v === 'string') claims[k] = v;
-    else if (typeof v === 'number' || typeof v === 'boolean') claims[k] = String(v);
-  }
-  return claims;
 }
 
 function isSecure(ctx: HttpCtx, cookieName: string): boolean {

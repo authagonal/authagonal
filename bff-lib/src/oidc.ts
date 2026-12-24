@@ -52,7 +52,52 @@ export interface TokenResult {
   expiresIn: number;
 }
 
-export class BffTokenError extends Error {}
+/**
+ * A token, refresh or discovery request that failed.
+ *
+ * On refresh this decides whether the session ends. It ends for a 4xx {@link status} whose {@link error} is
+ * `invalid_grant` (RFC 6749 §5.2), and for an error that carries neither value. Anything else keeps the session
+ * and is tried again later, as is any other exception. `invalid_client` is among what keeps it: it refuses the
+ * BFF's own credentials and says nothing of the user's grant.
+ */
+export class BffTokenError extends Error {
+  /**
+   * @param status The HTTP status of the response, when there was one.
+   * @param error The OAuth `error` code from the response body, when it had one.
+   *
+   * @param retryAfterSeconds The wait a 429 or 503 asked for in `Retry-After`, when it did.
+   *
+   * With neither a status nor a code, the error is read as the identity provider rejecting the grant, and
+   * **ends the session**.
+   */
+  constructor(
+    message: string,
+    readonly status?: number,
+    readonly error?: string,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(message);
+  }
+}
+
+/** The seconds a `Retry-After` on a 429 or 503 asks for, given as a number or a date (RFC 9110 §10.2.3). */
+function retryAfterSeconds(res: Response): number | undefined {
+  const value = res.status === 429 || res.status === 503 ? res.headers.get('retry-after')?.trim() : undefined;
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) return Number(value);
+  const until = Date.parse(value);
+  return Number.isNaN(until) ? undefined : Math.max(0, Math.ceil((until - Date.now()) / 1000));
+}
+
+/** The `error` member of an OAuth error response; undefined for a body that is not one. */
+function oauthError(body: string): string | undefined {
+  try {
+    const error = (JSON.parse(body) as { error?: unknown } | null)?.error;
+    return typeof error === 'string' ? error : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The two trust-anchor checks on a discovery document, before anything in it is believed.
@@ -68,7 +113,8 @@ export class BffTokenError extends Error {}
  * 2. **No endpoint weaker than the authority.** For an https authority, every endpoint the document names must
  *    be https. An http authority is left alone on purpose: reaching an identity server on a private address is
  *    a supported topology, and that deployment has already accepted plaintext — what it has not accepted is
- *    being downgraded by a value the document chose.
+ *    being downgraded by a value the document chose. A plaintext `revocation_endpoint` is not refused here but
+ *    removed from the document (`dropPlaintextRevocationEndpoint`), so nothing is sent to it.
  *
  * Mirrors `BffOidcConfig.Validate` in the .NET package. Exported so the check is testable on its own.
  */
@@ -80,6 +126,7 @@ export function assertTrustedMetadata(authority: string, m: OidcMetadata): void 
         `'${m.issuer}'. Per OIDC Discovery §4.3 they must match. Refusing rather than trusting an issuer ` +
         `the configured authority does not vouch for — the id_token is validated against this value, so ` +
         `accepting it would let whoever served the document authenticate as any user.`,
+      200,
     );
   }
 
@@ -90,7 +137,6 @@ export function assertTrustedMetadata(authority: string, m: OidcMetadata): void 
     ['token_endpoint', m.token_endpoint],
     ['authorization_endpoint', m.authorization_endpoint],
     ['end_session_endpoint', m.end_session_endpoint],
-    ['revocation_endpoint', m.revocation_endpoint],
   ];
 
   for (const [name, endpoint] of endpoints) {
@@ -99,13 +145,14 @@ export function assertTrustedMetadata(authority: string, m: OidcMetadata): void 
     try {
       parsed = new URL(endpoint);
     } catch {
-      throw new BffTokenError(`OIDC discovery document declared an unparseable ${name} ('${endpoint}').`);
+      throw new BffTokenError(`OIDC discovery document declared an unparseable ${name} ('${endpoint}').`, 200);
     }
     if (parsed.protocol !== 'https:') {
       throw new BffTokenError(
         `OIDC discovery document for https authority '${authority}' declared a non-https ${name} ` +
           `('${endpoint}'). That would move the signing keys, the client secret, the authorization code or ` +
           `the id_token over cleartext on a connection the operator configured as https.`,
+        200,
       );
     }
   }
@@ -121,19 +168,60 @@ export class OidcClient {
   private jwks?: JWTVerifyGetKey;
   private fetchedAt = 0;
   private static readonly TTL_MS = 60 * 60 * 1000;
+  /** How long after a failed re-fetch before the next one, while the cached document is being served. */
+  private static readonly REFETCH_PAUSE_MS = 5_000;
+  private refetchNotBefore = 0;
+  private static readonly DISCOVERY_TIMEOUT_MS = 10_000;
+  private static readonly REVOKE_TIMEOUT_MS = 2_000;
+  private warnedRevocationEndpoint?: string;
 
   constructor(private readonly authority: string) {}
 
+  /** The discovery document. A re-fetch that fails, or returns a document that is refused, leaves the last
+   * good one in use. */
   private async meta(): Promise<OidcMetadata> {
-    if (this.metadata && Date.now() - this.fetchedAt < OidcClient.TTL_MS) return this.metadata;
-    const res = await fetch(`${this.authority}/.well-known/openid-configuration`);
-    if (!res.ok) throw new BffTokenError(`OIDC discovery failed: ${res.status}`);
+    const cached = this.metadata;
+    const now = Date.now();
+    if (cached && (now - this.fetchedAt < OidcClient.TTL_MS || now < this.refetchNotBefore)) return cached;
+    try {
+      return await this.fetchMetadata();
+    } catch (e) {
+      if (!cached) throw e;
+      this.refetchNotBefore = Date.now() + OidcClient.REFETCH_PAUSE_MS;
+      return cached;
+    }
+  }
+
+  private async fetchMetadata(): Promise<OidcMetadata> {
+    const res = await fetch(`${this.authority}/.well-known/openid-configuration`, {
+      signal: AbortSignal.timeout(OidcClient.DISCOVERY_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new BffTokenError(`OIDC discovery failed: ${res.status}`, res.status);
     const m = (await res.json()) as OidcMetadata;
     assertTrustedMetadata(this.authority.replace(/\/+$/, ''), m);
+    this.dropPlaintextRevocationEndpoint(m);
     this.metadata = m;
     this.fetchedAt = Date.now();
     this.jwks = createRemoteJWKSet(new URL(m.jwks_uri));
     return m;
+  }
+
+  /** A plaintext `revocation_endpoint` under an https authority is removed from the document rather than
+   * refusing all of it: revocation is best-effort, and nothing else depends on that endpoint. */
+  private dropPlaintextRevocationEndpoint(m: OidcMetadata): void {
+    const endpoint = m.revocation_endpoint;
+    if (!endpoint || !this.authority.toLowerCase().startsWith('https://')) return;
+    try {
+      if (new URL(endpoint).protocol === 'https:') return;
+    } catch { /* unparseable: dropped with the rest */ }
+
+    delete m.revocation_endpoint;
+    if (this.warnedRevocationEndpoint === endpoint) return;
+    this.warnedRevocationEndpoint = endpoint;
+    console.warn(
+      `[authagonal-bff] OIDC discovery for https authority ${this.authority} names a non-https ` +
+        `revocation_endpoint (${endpoint}). It is not used: refresh tokens are not revoked at logout.`,
+    );
   }
 
   async authorizationEndpoint(): Promise<string> { return (await this.meta()).authorization_endpoint; }
@@ -147,57 +235,69 @@ export class OidcClient {
     });
   }
 
-  async refresh(clientId: string, clientSecret: string, refreshToken: string): Promise<TokenResult> {
+  async refresh(clientId: string, clientSecret: string, refreshToken: string, signal?: AbortSignal): Promise<TokenResult> {
     const m = await this.meta();
     return this.postToken(m.token_endpoint, {
       grant_type: 'refresh_token', refresh_token: refreshToken,
       client_id: clientId, client_secret: clientSecret,
-    });
+    }, signal);
   }
 
   async revoke(clientId: string, clientSecret: string, refreshToken: string): Promise<void> {
     const m = await this.meta();
     if (!m.revocation_endpoint) return;
     await fetch(m.revocation_endpoint, {
+      signal: AbortSignal.timeout(OidcClient.REVOKE_TIMEOUT_MS),
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId, client_secret: clientSecret }),
     }).catch(() => { /* best-effort */ });
   }
 
-  private async postToken(endpoint: string, form: Record<string, string>): Promise<TokenResult> {
+  private async postToken(endpoint: string, form: Record<string, string>, signal?: AbortSignal): Promise<TokenResult> {
     const res = await fetch(endpoint, {
+      signal,
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(form),
     });
     const text = await res.text();
-    if (!res.ok) throw new BffTokenError(`Token endpoint returned ${res.status}: ${text}`);
+    if (!res.ok) {
+      throw new BffTokenError(
+        `Token endpoint returned ${res.status}: ${text}`, res.status, oauthError(text), retryAfterSeconds(res));
+    }
     const json = JSON.parse(text) as { access_token?: string; refresh_token?: string; id_token?: string; expires_in?: number };
-    if (!json.access_token) throw new BffTokenError('Token response did not contain an access_token.');
+    if (!json.access_token) throw new BffTokenError('Token response did not contain an access_token.', res.status);
     return { accessToken: json.access_token, refreshToken: json.refresh_token, idToken: json.id_token, expiresIn: json.expires_in ?? 3600 };
   }
 
+  /** Verifies an id_token, from a login or a refresh, with the checks `Authagonal.Bff` makes on it: signature,
+   * issuer, audience, `nbf`, and `exp` required, with five minutes of clock skew. The caller checks `nonce` at
+   * login and that `sub` is the session's at refresh. */
   async verifyIdToken(idToken: string, clientId: string): Promise<JWTPayload> {
     const m = await this.meta();
     const { payload } = await jwtVerify(idToken, this.jwks!, {
       issuer: m.issuer,
       audience: clientId,
       algorithms: ASYMMETRIC_SIGNING_ALGORITHMS,
+      requiredClaims: ['exp'],
+      clockTolerance: CLOCK_SKEW_SECONDS,
     });
+    if (payload.nbf !== undefined && payload.nbf > payload.exp!) throw new Error('id_token nbf is after its exp');
     return payload;
   }
 
-  /** Verify an OIDC back-channel logout token. Logout tokens carry no `exp`; jwtVerify only enforces `exp`
-   * when present, so this validates signature + issuer + audience. Caller checks `events` / no-`nonce`. */
   /**
-   * Verifies a back-channel Logout Token.
+   * Verifies a back-channel Logout Token. The caller checks `events` and the absence of `nonce`.
    *
    * A Logout Token carries no `exp` (OIDC Back-Channel Logout 1.0 §2.4 forbids relying on one), so
    * signature + issuer + audience alone made a captured token valid FOREVER: anyone who obtained one
    * could log the user out at will, indefinitely. The .NET BFF has bounded `iat` since 0.20.0; this
    * implementation did not, so a TypeScript host had a permanent denial-of-service primitive against
    * every session it had ever ended.
+   *
+   * `iat` is what bounds it. `nbf` and `exp`, when present, get the same five minutes of clock skew, so
+   * a token is accepted for no longer than its `iat` allows.
    */
   async verifyLogoutToken(logoutToken: string, clientId: string): Promise<JWTPayload> {
     const m = await this.meta();
@@ -205,6 +305,7 @@ export class OidcClient {
       issuer: m.issuer,
       audience: clientId,
       algorithms: ASYMMETRIC_SIGNING_ALGORITHMS,
+      clockTolerance: CLOCK_SKEW_SECONDS,
     });
 
     const iat = payload.iat;
@@ -227,6 +328,9 @@ export class OidcClient {
  * never.
  */
 const LOGOUT_TOKEN_MAX_AGE_SECONDS = 300;
+
+/** The .NET token validator's default. */
+const CLOCK_SKEW_SECONDS = 300;
 
 /** Returns a memoized {@link OidcClient} per authority, so a multi-tenant BFF discovers each tenant's auth host
  * once and reuses its cached metadata + JWKS. Mirrors the .NET `BffOidcConfig` per-authority dictionary. */

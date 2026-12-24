@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Authagonal.Core.Clustering;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -10,7 +11,7 @@ namespace Authagonal.Bff;
 /// single redemption of the rotating refresh token.
 /// </summary>
 /// <remarks>
-/// The in-process mechanism is a dictionary of semaphores, which holds no mutual exclusion across
+/// The in-process mechanism is a dictionary of shared refreshes, which holds no mutual exclusion across
 /// replicas — and AddAuthagonalBff explicitly supports multi-instance deployment (that is why it asks
 /// for a shared IDistributedCache, which is where the session and its refresh token live). Two
 /// replicas could therefore read the same session, both see it needs refreshing, and both redeem the
@@ -38,6 +39,12 @@ namespace Authagonal.Bff;
 /// host's own default) to absorb the double redemption, or it will sign users out under ordinary
 /// concurrent load. <see cref="BffRefreshGateWarning"/> reports that configuration at startup.
 /// </para>
+/// <para>
+/// A redemption spends the token it presents, so from the moment it is sent the result has to reach the store:
+/// the work runs on timeouts of its own rather than on any request's cancellation, a failed write is retried, and
+/// a result that still could not be written is held in memory for the next request on this process. Another
+/// replica cannot see what is held here.
+/// </para>
 /// </remarks>
 internal sealed class BffRefreshCoordinator(
     ITokenClient tokens,
@@ -49,7 +56,15 @@ internal sealed class BffRefreshCoordinator(
     IBffIdTokenReader? idTokens = null)
 {
     private readonly AuthagonalBffOptions _o = options.Value;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new();
+
+    /// <summary>The refresh under way for each session, shared by the requests waiting for it.</summary>
+    private readonly ConcurrentDictionary<string, Lazy<Flight>> _inflight = new();
+
+    /// <summary>Redeemed sessions the store would not take, by id. Per process.</summary>
+    private readonly ConcurrentDictionary<string, Held> _held = new();
+
+    /// <summary>Sessions signed out here, which a refresh still running must not write back. By id, until.</summary>
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _ended = new();
 
     /// <summary>The session store's own lock, when it offers one. See <see cref="IBffRefreshLockStore"/>.</summary>
     private readonly IBffRefreshLockStore? _lockStore = store as IBffRefreshLockStore;
@@ -66,21 +81,77 @@ internal sealed class BffRefreshCoordinator(
     private readonly string _nodeId = $"bff-{Environment.MachineName}-{Guid.NewGuid():N}";
 
     /// <summary>
-    /// How long a refresh may hold the session's lease. Long enough that a token round-trip fits inside
-    /// it, short enough that a replica killed mid-refresh does not park the session for long — the
-    /// lease expiring IS the recovery path. (Azure blob leases clamp to 15-60s, so 15 is the floor that
-    /// survives every shipped backend unchanged.)
+    /// What an <see cref="ILeaseProvider"/> lease is taken for, and renewed to every third of while a refresh
+    /// runs. A replica killed mid-refresh parks the session for up to this long. (Azure blob leases clamp to
+    /// 15-60s.) A sign-out, which redeems nothing, holds either kind of lock for no more than this.
     /// </summary>
-    private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(15);
+    internal TimeSpan LeaseTtl { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// What an <see cref="IBffRefreshLockStore"/> is asked for. It cannot be extended, so
+    /// <see cref="WorstCaseUnderLock"/> must stay below it, or a second replica can redeem a token the first is
+    /// still redeeming. A replica killed mid-refresh parks the session for this long.
+    /// </summary>
+    internal TimeSpan LockStoreTtl { get; init; } = TimeSpan.FromSeconds(90);
+
+    /// <summary>The longest the lease may already have been held when the redemption is sent.</summary>
+    private static readonly TimeSpan PrepareTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long callers wait for a redemption. It carries on without them: abandoning it could lose the
+    /// token it has already spent.</summary>
+    internal TimeSpan CallerWait { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>When the redemption itself is given up, whatever the HTTP client's own timeout.</summary>
+    internal TimeSpan RedemptionTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    private static readonly TimeSpan ClaimsTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SaveTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan RevokeTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>The waits between attempts to write a redeemed session.</summary>
+    private static readonly TimeSpan[] SaveBackoff = [TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(400)];
+
+    /// <summary>Everything done while the lock is held, each step at its own limit.</summary>
+    internal TimeSpan WorstCaseUnderLock =>
+        PrepareTimeout + RedemptionTimeout + ClaimsTimeout + SaveTimeout * (SaveBackoff.Length + 1)
+        + SaveBackoff.Aggregate(TimeSpan.Zero, (total, wait) => total + wait) + RevokeTimeout;
+
+    /// <summary>How many unsaved sessions are held at once; the one nearest expiry makes room.</summary>
+    internal int MaxHeld { get; init; } = 1_000;
+
+    /// <summary>How long an unsaved session is held, and never past the session's own expiry.</summary>
+    internal TimeSpan HeldLifetime { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long a sign-out is remembered: longer than any refresh can still be running.</summary>
+    private static readonly TimeSpan EndedRetention = TimeSpan.FromMinutes(2);
+
+    private const int MaxEnded = 10_000;
 
     /// <summary>How long to wait for the holder's result before giving up on the lease.</summary>
     private static readonly TimeSpan LeaseWait = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan LeasePollInterval = TimeSpan.FromMilliseconds(100);
 
+    /// <summary>How long a session waits after a refresh failed without ending it, so that an identity
+    /// provider which is down is not asked again by every request.</summary>
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
+
+    /// <summary>The longest a <c>Retry-After</c> is taken at its word.</summary>
+    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(60);
+
+    private const int MaxDeferredSessions = 10_000;
+
+    /// <summary>Sessions waiting before their next attempt, by id. Per process.</summary>
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _notBefore = new();
+
     /// <summary>Returns the session with a valid access token, refreshing if it's near expiry. Returns null
-    /// when the session can no longer be kept valid (refresh failed / already expired with no refresh
+    /// when the session can no longer be kept valid (the grant was rejected / already expired with no refresh
     /// token); callers should treat null as "logged out".</summary>
+    /// <remarks>Cancelling <paramref name="ct"/> stops this caller waiting; it does not stop a refresh. Nor does
+    /// <see cref="CallerWait"/> running out: the session is then returned as it was, while its access token is
+    /// still valid, and the redemption's answer is stored when it comes.</remarks>
+    /// <exception cref="BffRefreshUnavailableException">The access token has expired and cannot be renewed
+    /// for now. The session is kept.</exception>
     public async Task<BffSession?> EnsureFreshAsync(BffSession session, CancellationToken ct = default)
     {
         if (!NeedsRefresh(session))
@@ -89,93 +160,477 @@ internal sealed class BffRefreshCoordinator(
         if (session.RefreshToken is null)
             return session.AccessTokenExpiresAt > DateTimeOffset.UtcNow ? session : null;
 
-        var gate = _gates.GetOrAdd(session.SessionId, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct);
-        var leaseKey = $"bff-refresh:{session.TenantKey}:{session.SessionId}";
+        ct.ThrowIfCancellationRequested();
+
+        Lazy<Flight>? mine = null;
+        mine = new Lazy<Flight>(() => Start(session, mine!));
+        var flight = _inflight.GetOrAdd(session.SessionId, mine).Value;
+
+        await Task.WhenAny(flight.Done, flight.Overdue.Task).WaitAsync(ct);
+        if (flight.Done.IsCompleted)
+            return await flight.Done;
+
+        return IsEnded(session.SessionId) ? null : Unrefreshed(await flight.Overdue.Task, RetryDelay);
+    }
+
+    private Flight Start(BffSession session, Lazy<Flight> self)
+    {
+        var flight = new Flight();
+        flight.Done = Task.Run(() => RunSharedAsync(session, flight, self));
+        // Every caller may have stopped waiting by the time it fails, so the failure is taken here too.
+        _ = flight.Done.ContinueWith(
+            t => logger.LogDebug(
+                BffSessionRef.Scrub(t.Exception!.GetBaseException(), session.SessionId),
+                "BFF refresh for session {SessionRef} did not complete.", BffSessionRef.Of(session.SessionId)),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        return flight;
+    }
+
+    private async Task<BffSession?> RunSharedAsync(BffSession session, Flight flight, Lazy<Flight> self)
+    {
+        try
+        {
+            return await RefreshAsync(session, flight);
+        }
+        finally
+        {
+            _inflight.TryRemove(new KeyValuePair<string, Lazy<Flight>>(session.SessionId, self));
+        }
+    }
+
+    /// <summary>One refresh, start to finish. Outlives the request that began it, so nothing here may depend on
+    /// that request.</summary>
+    private async Task<BffSession?> RefreshAsync(BffSession session, Flight flight)
+    {
+        var sessionId = session.SessionId;
+        var leaseKey = LeaseKey(session);
+        var leaseTaken = Stopwatch.GetTimestamp();
         var holdsLease = false;
+        using var stopRenewing = new CancellationTokenSource();
+        var renewing = Task.CompletedTask;
         try
         {
             if (HasCrossReplicaGate)
             {
-                var (acquired, peerResult) = await AcquireOrFollowAsync(session, leaseKey, ct);
+                var (acquired, takenAt, peerResult) = await AcquireOrFollowAsync(session, leaseKey);
                 if (!acquired)
                     return peerResult;
                 holdsLease = true;
+                leaseTaken = takenAt;
+                if (leases is not null)
+                    renewing = RenewLeaseAsync(leaseKey, sessionId, stopRenewing.Token);
             }
 
-            // Re-read: a concurrent request holding the gate (or, across replicas, the lease) may have
-            // already refreshed.
-            var current = await store.GetAsync(session.SessionId, ct);
-            if (current is null)
+            // Re-read: a concurrent request holding the lease may have already refreshed.
+            var current = await BoundedAsync(PrepareTimeout, t => store.GetAsync(sessionId, t));
+            if (current is null || IsEnded(sessionId))
+            {
+                // Signed out here: the sign-out waiting for the lock still has to revoke what is held.
+                if (!IsEnded(sessionId))
+                    _held.TryRemove(sessionId, out _);
                 return null; // logged out underneath us
+            }
+
+            // What the store holds, which a write is checked against. It is behind `current` while a redeemed
+            // session is held because the store would not take it.
+            var storedToken = current.RefreshToken;
+            if (HeldFor(current) is { } held)
+            {
+                var (written, result) = await TrySaveAsync(held, storedToken!);
+                if (written)
+                {
+                    // Signed out during the write: left held, for the sign-out to revoke.
+                    if (result is null && IsEnded(sessionId))
+                        return null;
+                    _held.TryRemove(sessionId, out _);
+                    if (result is null)
+                        return null;
+                    current = result;
+                    storedToken = current.RefreshToken;
+                }
+                else
+                {
+                    // Signed out during the last attempt: what is held is for the sign-out to revoke, not to be used.
+                    if (IsEnded(sessionId))
+                        return null;
+                    current = held;
+                }
+            }
+
             if (!NeedsRefresh(current))
                 return current;
             if (current.RefreshToken is null)
                 return current.AccessTokenExpiresAt > DateTimeOffset.UtcNow ? current : null;
 
-            var tenant = await tenants.ResolveAsync(current.TenantKey, ct);
+            if (_notBefore.TryGetValue(sessionId, out var notBefore) && notBefore > DateTimeOffset.UtcNow)
+                return Unrefreshed(current, notBefore - DateTimeOffset.UtcNow);
+
+            var tenant = await BoundedAsync(PrepareTimeout, t => tenants.ResolveAsync(current.TenantKey, t));
             if (tenant is null)
             {
                 // The tenant is no longer resolvable (deprovisioned / config changed); the session can't be
                 // kept valid without its client credentials — treat as logged out.
-                logger.LogWarning("BFF refresh: tenant '{TenantKey}' no longer resolvable for session {SessionId}.", current.TenantKey, current.SessionId);
-                await store.RemoveAsync(current.SessionId, ct);
+                logger.LogWarning(
+                    "BFF refresh: tenant '{TenantKey}' no longer resolvable for session {SessionRef}.",
+                    current.TenantKey, BffSessionRef.Of(sessionId));
+                await RemoveDeadAsync(sessionId);
                 return null;
             }
 
+            if (holdsLease && Stopwatch.GetElapsedTime(leaseTaken) > PrepareTimeout)
+            {
+                logger.LogWarning(
+                    "BFF refresh: too little of the refresh lease is left for session {SessionRef}; not redeeming.",
+                    BffSessionRef.Of(sessionId));
+                return Unrefreshed(current, RetryDelay);
+            }
+
+            TokenResult tokenResult;
             try
             {
-                var result = await tokens.RefreshAsync(tenant, current.RefreshToken, ct);
-                current.AccessToken = result.AccessToken;
-                current.RefreshToken = result.RefreshToken ?? current.RefreshToken;
-                if (result.IdToken is not null)
-                {
-                    current.IdToken = result.IdToken;
-                    // The refreshed id_token carries the user's CURRENT claims — a role granted since
-                    // login arrives here, not at the next login. Validated like the login token, and
-                    // it must be the session's own subject; on any failure the claims held stand.
-                    if (idTokens is not null && await idTokens.TryReadAsync(tenant, result.IdToken, ct) is { } refreshed)
-                    {
-                        if (string.Equals(refreshed.Subject, current.Subject, StringComparison.Ordinal))
-                            current.Claims = BffClaims.Extract(refreshed);
-                        else
-                            logger.LogWarning("BFF refresh: id_token subject differs from session {SessionId}; claims kept.", current.SessionId);
-                    }
-                }
-                current.AccessTokenExpiresAt = DateTimeOffset.UtcNow.AddSeconds(result.ExpiresIn);
-                await store.SetAsync(current, ct);
-                return current;
+                var asItWas = current;
+                using var callersWait = new CancellationTokenSource(CallerWait);
+                using var overdue = callersWait.Token.Register(() => flight.Overdue.TrySetResult(asItWas));
+                tokenResult = await BoundedAsync(RedemptionTimeout, t => tokens.RefreshAsync(tenant, asItWas.RefreshToken!, t));
             }
-            catch (BffTokenException ex)
+            catch (BffTokenException ex) when (ex.RejectsGrant)
             {
-                logger.LogWarning(ex, "BFF refresh failed for session {SessionId}; treating as logged out.", current.SessionId);
-                await store.RemoveAsync(current.SessionId, ct);
+                logger.LogWarning(
+                    ex, "BFF refresh failed for session {SessionRef}; treating as logged out.", BffSessionRef.Of(sessionId));
+                await RemoveDeadAsync(sessionId);
                 return null;
             }
+            catch (Exception ex)
+            {
+                // A refusal is named by its status and OAuth code, so that a wrong client secret is easy to find.
+                if (ex is BffTokenException { StatusCode: < 500, Error: not null } refused)
+                    logger.LogWarning(
+                        ex, "BFF refresh was refused with {Status} {Error} for session {SessionRef}; the session is kept.",
+                        refused.StatusCode, refused.Error, BffSessionRef.Of(sessionId));
+                else
+                    logger.LogWarning(
+                        ex, "BFF refresh could not be completed for session {SessionRef}; the session is kept.",
+                        BffSessionRef.Of(sessionId));
+                return Unrefreshed(current, DeferRetry(sessionId, (ex as BffTokenException)?.RetryAfter));
+            }
+
+            // The token presented is spent from here on: nothing may fail on the way to the write.
+            _notBefore.TryRemove(sessionId, out _);
+            var redeemed = Copy(current);
+            redeemed.AccessToken = tokenResult.AccessToken;
+            redeemed.RefreshToken = tokenResult.RefreshToken ?? current.RefreshToken;
+            redeemed.AccessTokenExpiresAt = DateTimeOffset.UtcNow.AddSeconds(tokenResult.ExpiresIn);
+            if (tokenResult.IdToken is not null)
+            {
+                redeemed.IdToken = tokenResult.IdToken;
+                await TryRefreshClaimsAsync(tenant, redeemed, tokenResult.IdToken);
+            }
+
+            var (saved, outcome) = await TrySaveAsync(redeemed, storedToken!);
+            if (!saved)
+            {
+                // Held first and the sign-out looked for after: one that comes later than this finds it held. One
+                // that came during the last attempt is no different from one during a write that succeeds.
+                Hold(redeemed, storedToken!);
+                if (!IsEnded(sessionId))
+                {
+                    // Room is made only now, so that a signed-out session does not take another's place.
+                    while (_held.Count > MaxHeld)
+                        _held.TryRemove(_held.MinBy(e => e.Value.Until).Key, out _);
+                    return redeemed;
+                }
+            }
+
+            _held.TryRemove(sessionId, out _);
+            if (outcome is null)
+            {
+                // Signed out while the redemption was in the air: nobody else knows the token it returned.
+                await RevokeQuietlyAsync(tenant, redeemed.RefreshToken!);
+            }
+            return outcome;
         }
         finally
         {
-            // Released before the semaphore, and with CancellationToken.None: a cancelled request that
-            // kept the lease would park every other replica on this session until the TTL ran out.
-            if (holdsLease)
-                await ReleaseGateAsync(leaseKey, session.SessionId);
+            // Stopped first: a renewal after the release would take the lease again.
+            await stopRenewing.CancelAsync();
+            await renewing;
 
-            gate.Release();
-            // Dropped once nobody is waiting on it. Retaining one semaphore per session id for the
-            // process lifetime is an unbounded leak on a long-lived BFF with churning sessions.
-            if (gate.CurrentCount == 1 && _gates.TryRemove(session.SessionId, out var removed)
-                && !ReferenceEquals(removed, gate))
+            // A lease left behind would park every other replica on this session until the TTL ran out.
+            if (holdsLease)
+                await ReleaseGateAsync(leaseKey, sessionId, _nodeId, leases is null ? LockStoreTtl : LeaseTtl);
+        }
+    }
+
+    /// <summary>Keeps the lease for as long as the redemption and its save run. A renewal that fails is logged and
+    /// tried again; the redemption goes on regardless, since its token is already spent.</summary>
+    private async Task RenewLeaseAsync(string leaseKey, string sessionId, CancellationToken stop)
+    {
+        while (true)
+        {
+            await Task.Delay(LeaseTtl / 3, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (stop.IsCancellationRequested)
+                return;
+
+            try
             {
-                // Someone swapped in a different gate between the check and the removal; put it back
-                // rather than orphaning a lock another request is using.
-                _gates.TryAdd(session.SessionId, removed);
+                if (!await BoundedAsync(PrepareTimeout, t => leases!.TryAcquireOrRenewAsync(leaseKey, _nodeId, LeaseTtl, t)))
+                    logger.LogWarning(
+                        "BFF refresh: the lease for session {SessionRef} is held elsewhere and was not renewed.",
+                        BffSessionRef.Of(sessionId));
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(
+                    BffSessionRef.Scrub(ex, sessionId), "BFF refresh: the lease for session {SessionRef} could not be renewed.",
+                    BffSessionRef.Of(sessionId));
             }
         }
     }
 
+    /// <summary>Signs a session out: revokes its refresh token and removes it, without letting a refresh that is
+    /// still running, or a result held in memory, write it back. Takes no cancellation: a browser that gives up
+    /// while the identity provider is slow must still end up signed out.</summary>
+    public async Task EndSessionAsync(BffSession session, BffTenantConfig? tenant)
+    {
+        var sessionId = session.SessionId;
+        MarkEnded(sessionId);
+        // Noted before the waits below: while they last, another session's failed write can take its place.
+        _held.TryGetValue(sessionId, out var heldAtStart);
+
+        // Another replica's refresh is waited for, so that its write lands before the removal and not after.
+        // Under its own holder name: renewing the lease a refresh here holds, and releasing it, would not do.
+        var leaseKey = LeaseKey(session);
+        var holder = $"{_nodeId}-signout";
+        var locked = HasCrossReplicaGate && await TryWaitForGateAsync(leaseKey, sessionId, holder, CancellationToken.None);
+        try
+        {
+            var stored = await store.GetAsync(sessionId);
+            // Taken only once the store has answered: a sign-out that fails here is tried again.
+            var held = _held.TryRemove(sessionId, out var heldNow) ? heldNow : heldAtStart;
+            var refreshToken = held is not null && (stored is null || stored.RefreshToken == held.StoredToken)
+                ? held.Session.RefreshToken
+                : stored?.RefreshToken ?? session.RefreshToken;
+            if (tenant is not null && refreshToken is not null)
+                await RevokeQuietlyAsync(tenant, refreshToken);
+            await store.RemoveAsync(sessionId);
+        }
+        finally
+        {
+            if (locked)
+                await ReleaseGateAsync(leaseKey, sessionId, holder, LeaseTtl);
+        }
+    }
+
+    /// <summary>Writes a redeemed session, retrying. <c>Written</c> false means the store would not take it;
+    /// otherwise <c>Session</c> is what the session now is, or null if it was signed out or removed meanwhile.</summary>
+    private async Task<(bool Written, BffSession? Session)> TrySaveAsync(BffSession redeemed, string storedToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return (true, await BoundedAsync(SaveTimeout, t => SaveAsync(redeemed, storedToken, attempt > 0, t)));
+            }
+            catch (Exception ex) when (attempt < SaveBackoff.Length)
+            {
+                logger.LogDebug(
+                    BffSessionRef.Scrub(ex, redeemed.SessionId), "BFF refresh: writing session {SessionRef} failed; retrying.",
+                    BffSessionRef.Of(redeemed.SessionId));
+                await Task.Delay(SaveBackoff[attempt]);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(
+                    BffSessionRef.Scrub(ex, redeemed.SessionId), "BFF refresh: session {SessionRef} could not be written. The " +
+                    "refreshed tokens are held in this instance's memory until it can be.",
+                    BffSessionRef.Of(redeemed.SessionId));
+                return (false, null);
+            }
+        }
+    }
+
+    private async Task<BffSession?> SaveAsync(BffSession redeemed, string storedToken, bool retrying, CancellationToken ct)
+    {
+        var sessionId = redeemed.SessionId;
+        if (IsEnded(sessionId))
+        {
+            // A write reported as failed may have landed all the same.
+            if (retrying)
+                await store.RemoveAsync(sessionId, ct);
+            return null;
+        }
+
+        // SetAsync creates as well as replaces, so a session that has gone must not be written.
+        var stored = await store.GetAsync(sessionId, ct);
+        if (stored is null)
+            return null;
+        if (stored.RefreshToken != storedToken)
+            return stored; // moved on since it was read; what is there is newer than this
+
+        try
+        {
+            await store.SetAsync(redeemed, ct);
+        }
+        finally
+        {
+            // Checked again after the write, reported as failed or not: a sign-out marks the session before
+            // removing it, so either this sees the mark or the removal comes after the write. Not under ct, which
+            // may be why the write was reported as failed.
+            if (IsEnded(sessionId))
+                await store.RemoveAsync(sessionId, CancellationToken.None);
+        }
+
+        return IsEnded(sessionId) ? null : redeemed;
+    }
+
+    private async Task TryRefreshClaimsAsync(BffTenantConfig tenant, BffSession session, string idToken)
+    {
+        if (idTokens is null)
+            return;
+
+        // The refreshed id_token carries the user's CURRENT claims — a role granted since login arrives here,
+        // not at the next login. Validated like the login token, and it must be the session's own subject; on
+        // any failure the claims held stand.
+        try
+        {
+            if (await BoundedAsync(ClaimsTimeout, t => idTokens.TryReadAsync(tenant, idToken, t)) is not { } refreshed)
+                return;
+            if (string.Equals(refreshed.Subject, session.Subject, StringComparison.Ordinal))
+                session.Claims = BffClaims.Extract(refreshed);
+            else
+                logger.LogWarning(
+                    "BFF refresh: id_token subject differs from session {SessionRef}; claims kept.",
+                    BffSessionRef.Of(session.SessionId));
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex, "BFF refresh: the id_token could not be read for session {SessionRef}; claims kept.",
+                BffSessionRef.Of(session.SessionId));
+        }
+    }
+
+    /// <summary>Revocation is best-effort and bounded by <see cref="RevokeTimeout"/>, whatever the token client
+    /// or the discovery fetch in front of it does.</summary>
+    private async Task RevokeQuietlyAsync(BffTenantConfig tenant, string refreshToken)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(RevokeTimeout);
+            await tokens.RevokeAsync(tenant, refreshToken, cts.Token).WaitAsync(cts.Token);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "BFF refresh-token revocation failed on logout.");
+        }
+    }
+
+    private async Task RemoveDeadAsync(string sessionId)
+    {
+        _held.TryRemove(sessionId, out _);
+        using var cts = new CancellationTokenSource(SaveTimeout);
+        await store.RemoveAsync(sessionId, cts.Token).WaitAsync(cts.Token);
+    }
+
+    private BffSession? HeldFor(BffSession stored)
+    {
+        PurgeHeld();
+        if (!_held.TryGetValue(stored.SessionId, out var held))
+            return null;
+        if (stored.RefreshToken == held.StoredToken)
+            return held.Session;
+
+        // The store has moved on, so what is held is older than what it has.
+        _held.TryRemove(stored.SessionId, out _);
+        return null;
+    }
+
+    private void Hold(BffSession redeemed, string storedToken)
+    {
+        PurgeHeld();
+        var until = DateTimeOffset.UtcNow + HeldLifetime;
+        _held[redeemed.SessionId] = new Held(redeemed, storedToken, until < redeemed.ExpiresAt ? until : redeemed.ExpiresAt);
+    }
+
+    private void PurgeHeld()
+    {
+        if (_held.IsEmpty)
+            return;
+        var now = DateTimeOffset.UtcNow;
+        foreach (var (id, held) in _held)
+            if (held.Until <= now)
+                _held.TryRemove(id, out _);
+    }
+
+    /// <summary>How many sessions have a refresh under way.</summary>
+    internal int InFlightCount => _inflight.Count;
+
+    /// <summary>How many redeemed sessions are waiting to be written.</summary>
+    internal int HeldCount
+    {
+        get
+        {
+            PurgeHeld();
+            return _held.Count;
+        }
+    }
+
+    private void MarkEnded(string sessionId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_ended.Count >= MaxEnded)
+        {
+            foreach (var (id, until) in _ended)
+                if (until <= now)
+                    _ended.TryRemove(id, out _);
+            if (_ended.Count >= MaxEnded)
+                _ended.TryRemove(_ended.MinBy(e => e.Value).Key, out _);
+        }
+        _ended[sessionId] = now + EndedRetention;
+    }
+
+    private bool IsEnded(string sessionId) => _ended.TryGetValue(sessionId, out var until) && until > DateTimeOffset.UtcNow;
+
+    /// <summary>A copy to put redeemed tokens on: the object a store handed out may be the one it holds, and
+    /// changing that one would pass for a write that had not happened.</summary>
+    private static BffSession Copy(BffSession s) => new()
+    {
+        SessionId = s.SessionId,
+        TenantKey = s.TenantKey,
+        Sid = s.Sid,
+        Subject = s.Subject,
+        IdToken = s.IdToken,
+        AccessToken = s.AccessToken,
+        RefreshToken = s.RefreshToken,
+        AccessTokenExpiresAt = s.AccessTokenExpiresAt,
+        ExpiresAt = s.ExpiresAt,
+        CreatedAt = s.CreatedAt,
+        Claims = new Dictionary<string, string>(s.Claims),
+    };
+
+    private static async Task<T> BoundedAsync<T>(TimeSpan timeout, Func<CancellationToken, Task<T>> call)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        return await call(cts.Token).WaitAsync(cts.Token); // bounded even if the callee ignores the token
+    }
+
+    private static string LeaseKey(BffSession session) => $"bff-refresh:{session.TenantKey}:{session.SessionId}";
+
+    private sealed record Held(BffSession Session, string StoredToken, DateTimeOffset Until);
+
+    private sealed class Flight
+    {
+        public Task<BffSession?> Done { get; set; } = null!;
+
+        /// <summary>Completes, with the session as it was, once the redemption has been out longer than callers
+        /// wait.</summary>
+        public TaskCompletionSource<BffSession> Overdue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     /// <summary>
     /// Takes the session's refresh lock, or — if another replica holds it — waits for that replica's
-    /// result and returns the session IT stored. Returns (true, null) when this node may redeem.
+    /// result and returns the session IT stored. Acquired is true when this node may redeem, and TakenAt is then
+    /// when the lock was asked for.
     /// </summary>
     /// <remarks>
     /// The waiting side must never fall through to its own redemption: redeeming the same rotating
@@ -183,42 +638,93 @@ internal sealed class BffRefreshCoordinator(
     /// grant family. So when the wait runs out (a holder that is alive but stuck — a dead one's lock
     /// expires and we acquire) the answer is the session as it stands, not a second redemption. The
     /// token is normally still valid at that point, because the refresh threshold fires well before
-    /// expiry; if it is not, the session is treated as logged out.
+    /// expiry; if it is not, the refresh is reported as unavailable and the session is kept.
     /// </remarks>
-    private async Task<(bool Acquired, BffSession? PeerResult)> AcquireOrFollowAsync(
-        BffSession session, string leaseKey, CancellationToken ct)
+    private async Task<(bool Acquired, long TakenAt, BffSession? PeerResult)> AcquireOrFollowAsync(
+        BffSession session, string leaseKey)
     {
         var deadline = DateTimeOffset.UtcNow + LeaseWait;
 
-        while (!await TryTakeGateAsync(leaseKey, session.SessionId, ct))
+        while (true)
         {
-            var peer = await store.GetAsync(session.SessionId, ct);
+            var askedAt = Stopwatch.GetTimestamp();
+            if (await BoundedAsync(PrepareTimeout, t => TryTakeGateAsync(leaseKey, session.SessionId, _nodeId, LockStoreTtl, t)))
+                return (true, askedAt, null);
+
+            var peer = await BoundedAsync(PrepareTimeout, t => store.GetAsync(session.SessionId, t));
             if (peer is null)
-                return (false, null); // logged out underneath us
+                return (false, 0, null); // logged out underneath us
             if (!NeedsRefresh(peer))
-                return (false, peer); // the holder refreshed it — use its tokens, don't mint more
+                return (false, 0, peer); // the holder refreshed it — use its tokens, don't mint more
 
             if (DateTimeOffset.UtcNow >= deadline)
             {
                 logger.LogWarning(
-                    "BFF refresh: another instance has held the refresh lock for session {SessionId} " +
+                    "BFF refresh: another instance has held the refresh lock for session {SessionRef} " +
                     "longer than {Seconds}s. Serving the session unrefreshed rather than redeeming the " +
                     "same refresh token, which the IdP would read as replay.",
-                    session.SessionId, LeaseWait.TotalSeconds);
-                return (false, peer.AccessTokenExpiresAt > DateTimeOffset.UtcNow ? peer : null);
+                    BffSessionRef.Of(session.SessionId), LeaseWait.TotalSeconds);
+                return (false, 0, Unrefreshed(peer, RetryDelay));
             }
 
-            await Task.Delay(LeasePollInterval, ct);
+            await Task.Delay(LeasePollInterval);
+        }
+    }
+
+    /// <summary>Takes the lock within <see cref="LeaseWait"/>, or says no. Never fails a sign-out.</summary>
+    private async Task<bool> TryWaitForGateAsync(string leaseKey, string sessionId, string holder, CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow + LeaseWait;
+        try
+        {
+            while (!await TryTakeGateAsync(leaseKey, sessionId, holder, LeaseTtl, ct).WaitAsync(LeaseWait, ct))
+            {
+                if (DateTimeOffset.UtcNow >= deadline)
+                    return false;
+                await Task.Delay(LeasePollInterval, ct);
+            }
+            return true;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(
+                BffSessionRef.Scrub(ex, sessionId), "BFF logout: the refresh lock for session {SessionRef} could not be taken.",
+                BffSessionRef.Of(sessionId));
+            return false;
+        }
+    }
+
+    /// <summary>The answer when a refresh could not be done but the session stands: carry on with an access
+    /// token that has not expired, otherwise report the refresh as unavailable.</summary>
+    private static BffSession Unrefreshed(BffSession session, TimeSpan retryAfter) =>
+        session.AccessTokenExpiresAt > DateTimeOffset.UtcNow
+            ? session
+            : throw new BffRefreshUnavailableException(retryAfter);
+
+    /// <summary>Puts off the session's next attempt, by longer if the provider asked for it, and returns by how
+    /// long.</summary>
+    private TimeSpan DeferRetry(string sessionId, TimeSpan? asked)
+    {
+        var delay = asked is not { } wait || wait < RetryDelay ? RetryDelay : wait > MaxRetryDelay ? MaxRetryDelay : wait;
+        var now = DateTimeOffset.UtcNow;
+        if (_notBefore.Count >= MaxDeferredSessions)
+        {
+            foreach (var (id, until) in _notBefore)
+                if (until <= now)
+                    _notBefore.TryRemove(id, out _);
         }
 
-        return (true, null);
+        if (_notBefore.Count < MaxDeferredSessions)
+            _notBefore[sessionId] = now + delay;
+        return delay;
     }
 
     /// <summary>Takes whichever cross-replica lock the host supplied. Only called when one exists.</summary>
-    private Task<bool> TryTakeGateAsync(string leaseKey, string sessionId, CancellationToken ct) =>
+    private Task<bool> TryTakeGateAsync(
+        string leaseKey, string sessionId, string holder, TimeSpan lockStoreTtl, CancellationToken ct) =>
         leases is not null
-            ? leases.TryAcquireOrRenewAsync(leaseKey, _nodeId, LeaseTtl, ct)
-            : _lockStore!.TryAcquireRefreshLockAsync(sessionId, LeaseTtl, ct);
+            ? leases.TryAcquireOrRenewAsync(leaseKey, holder, LeaseTtl, ct)
+            : _lockStore!.TryAcquireRefreshLockAsync(sessionId, lockStoreTtl, ct);
 
     /// <summary>
     /// Hands the lock back, and never lets that failure reach the caller.
@@ -226,28 +732,36 @@ internal sealed class BffRefreshCoordinator(
     /// <remarks>
     /// The refresh has already succeeded by the time this runs, so throwing here would replace a good
     /// session with an error over bookkeeping. Both locks carry a TTL precisely so an unreleased one
-    /// costs this session one <see cref="LeaseTtl"/> and nothing more — <c>ILeaseProvider.ReleaseAsync</c>
+    /// costs this session one <paramref name="ttl"/> and nothing more — <c>ILeaseProvider.ReleaseAsync</c>
     /// documents itself as never throwing, but <see cref="IBffRefreshLockStore"/> is implemented by hosts,
     /// and a store whose backend is momentarily unreachable must not be able to fail a refresh that is
     /// already done.
     /// </remarks>
-    private async Task ReleaseGateAsync(string leaseKey, string sessionId)
+    private async Task ReleaseGateAsync(string leaseKey, string sessionId, string holder, TimeSpan ttl)
     {
         try
         {
             if (leases is not null)
-                await leases.ReleaseAsync(leaseKey, _nodeId, CancellationToken.None);
+                await leases.ReleaseAsync(leaseKey, holder, CancellationToken.None);
             else
                 await _lockStore!.ReleaseRefreshLockAsync(sessionId, CancellationToken.None);
         }
         catch (Exception ex)
         {
             logger.LogDebug(
-                ex, "BFF refresh: releasing the refresh lock for session {SessionId} failed; it expires on " +
-                "its own in {Seconds}s.", sessionId, LeaseTtl.TotalSeconds);
+                BffSessionRef.Scrub(ex, sessionId), "BFF refresh: releasing the refresh lock for session {SessionRef} failed; " +
+                "it expires on its own in {Seconds}s.", BffSessionRef.Of(sessionId), ttl.TotalSeconds);
         }
     }
 
     private bool NeedsRefresh(BffSession session)
         => session.AccessTokenExpiresAt - DateTimeOffset.UtcNow <= TimeSpan.FromSeconds(_o.RefreshThresholdSeconds);
+}
+
+/// <summary>A session's access token has expired and could not be renewed for now. The session is still valid,
+/// so this is answered with a retryable failure rather than a sign-out.</summary>
+internal sealed class BffRefreshUnavailableException(TimeSpan retryAfter)
+    : Exception("The access token has expired and could not be refreshed yet.")
+{
+    public int RetryAfterSeconds { get; } = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
 }

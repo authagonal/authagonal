@@ -36,7 +36,7 @@ public interface IBffSessionStore
 /// </summary>
 /// <remarks>
 /// Without a cross-replica gate <see cref="BffRefreshCoordinator"/>'s single-flight is per-PROCESS — a
-/// dictionary of semaphores on one instance — while the session and its rotating refresh token live in a
+/// dictionary of shared refreshes on one instance — while the session and its rotating refresh token live in a
 /// store every replica shares. Two replicas can therefore read the same session, both find it needs
 /// refreshing, and both redeem the same refresh token. That is indistinguishable from a stolen-token
 /// replay, and an IdP's answer to replay is to revoke the whole grant family — so the multi-instance

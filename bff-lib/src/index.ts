@@ -8,7 +8,7 @@ export { MemorySessionStore } from './session.js';
 export type { ICookieProtector } from './cookies.js';
 export { JoseCookieProtector } from './cookies.js';
 export { OidcClient, BffTokenError, oidcClientCache, base64url, randomToken, codeChallenge, type TokenResult } from './oidc.js';
-export { RefreshCoordinator } from './refresh.js';
+export { RefreshCoordinator, BffRefreshUnavailableError } from './refresh.js';
 export type { BffTenantConfig, IBffTenantResolver } from './tenant.js';
 export { StaticBffTenantResolver } from './tenant.js';
 export type { HttpCtx, CookieOptions, BffDeps } from './core.js';

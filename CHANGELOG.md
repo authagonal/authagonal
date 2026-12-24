@@ -365,6 +365,71 @@
   tokenization, naming the domain and the user id, was removed neither by the at-rest backfill nor by deleting the
   user, on any provider. Both remove it now. Rows left behind by a user already deleted are not found again: run a
   one-off cleanup of `UserEmailDomains` partitions that are not tokens if that matters to you.
+- **BFF: `@authagonal/bff` claims now follow the refreshed id_token.** A role granted or removed after login did not
+  reach a Node session until the next login. Each refreshed id_token is now verified as `Authagonal.Bff` verifies it
+  (asymmetric signature, issuer, audience, `exp` required with 5 minutes of clock skew, `nbf`, and the session's own
+  `sub`), and its claims replace the session's; one that fails leaves them as they were, and the new tokens are kept
+  either way. Claim values are also written as `Authagonal.Bff` writes them, at login too: array claims such as
+  `roles` were dropped and are now space-joined, and `null` and object claims now appear.
+- **BFF: `@authagonal/bff` no longer fails logins and logouts when its clock is a little behind the provider's.** A
+  fresh id_token or back-channel logout token carries an `nbf` of the provider's now, so a host a few seconds behind
+  refused both. Both are now allowed 5 minutes of clock skew. A logout token is accepted until 5 minutes after its
+  `iat`, as `Authagonal.Bff` accepts it; Authagonal's own were refused after 2, their `exp`. Login now verifies the
+  id_token as `Authagonal.Bff` does, which also means one with no `exp` is refused, and one that expired less than 5
+  minutes ago is accepted.
+- **BFF: signing out works while the identity provider is unreachable.** `@authagonal/bff` answered logout with an error
+  and kept the session when it had no discovery document and could not fetch one, and `Authagonal.Bff` answered an error
+  whose response lost the cookie deletion, or waited on a revocation request for as long as the HTTP client allowed (100
+  seconds by default), leaving the session in place if the browser gave up first. Both now always remove the session and
+  clear the cookie, give the revocation 2 seconds, and answer as for a provider with no `end_session_endpoint` when that
+  endpoint cannot be looked up.
+- **BFF: a bad first discovery document no longer locks an `Authagonal.Bff` instance out for hours.** If the first
+  document fetched for an authority failed the issuer or https checks (a placeholder page served during a deployment,
+  say), it stayed cached, and every login and refresh kept failing until the next scheduled re-fetch. It is now fetched
+  again on the next request.
+- **BFF: logout now revokes the refresh token in `Authagonal.Bff`.** The revocation endpoint was looked for in a part of
+  the discovery document that never holds it, so no revocation request was ever sent and the refresh token stayed valid
+  at the identity provider after sign-out. Under an `https` authority a non-`https` `revocation_endpoint` is not used:
+  both libraries log a warning naming it, send nothing to it, and use the rest of the discovery document.
+  `@authagonal/bff` refused the whole document before, so logins through such a provider failed.
+- **BFF: a token exchange that could not be done no longer reads as "no access".** In `Authagonal.Bff`, the proxy's
+  exchange routes, `/bff/ws-ticket` and `/bff/token` answered 403 when the token endpoint was down or throttling, and 500
+  when it could not be reached. A 5xx, 408 or 429, a network failure, a timeout or an unreadable success body now answers
+  503 with `Retry-After`. A refusal is still a 403, now logged at Warning with the status and OAuth error code.
+- **BFF: a rotated refresh token is no longer lost, which signed the user out everywhere.** In `Authagonal.Bff` and
+  `@authagonal/bff`, once a refresh token has been sent it is redeemed and stored whether or not the request that
+  started it is still there. Requests wait 10 seconds for the token call and then carry on as after any refresh that
+  could not be completed, while the call runs on and its answer is stored; meanwhile that instance starts no second
+  redemption for the session. The call is given up after 60 seconds (a shorter HTTP client timeout still applies), and
+  the discovery fetch after 10. The cross-replica lock is held for all of it, so a slow call can no longer outlive it
+  and let a second instance redeem the same token: an `ILeaseProvider` lease is asked for 30 seconds instead of 15 and
+  renewed while the refresh runs, and `IBffRefreshLockStore` / `acquireRefreshLock`, which cannot be extended, for 90
+  seconds instead of 15 (10 in `@authagonal/bff`), so an instance that dies holding that one delays the session's next
+  refresh by up to 90 seconds. A session write that fails is retried, and if it still fails the new tokens are held in
+  that instance's memory (at most 1000 sessions, for at most 10 minutes) and written by a later request; another
+  instance cannot see them. A refresh that is still running, or held, does not write back a session signed out through
+  `/bff/logout` on the same instance (`docs/bff.md` covers other removals), and that logout revokes the newest refresh
+  token. `IBffSessionStore.SetAsync` / `IBffSessionStore.set` now receives a new object after a refresh, not the one the
+  store returned.
+- **BFF: an identity provider having a bad minute no longer signs users out.** Both `Authagonal.Bff` and
+  `@authagonal/bff` ended the session on any error answer from the token endpoint, a 503 or a 429 included. A session
+  now ends only when the answer is a 4xx whose OAuth `error` is `invalid_grant`. After anything else, `invalid_client`
+  and `unauthorized_client` included, the session is kept: the access token is used until it actually expires, after
+  which the proxy, `/bff/ws-ticket` and `/bff/token` answer 503 with `Retry-After` while `/bff/user` keeps answering
+  signed in. The session's own lifetime cap still applies. A refusal that keeps the session is logged as a warning that
+  names the error code, so a wrong client secret shows in the log. The same session is not retried for 5 seconds, or,
+  when a 429 or 503 carries `Retry-After`, until that time, up to 60 seconds. `BffTokenException` and `BffTokenError`
+  now carry the HTTP status and OAuth error code; an `ITokenClient` that throws the message-only `BffTokenException`
+  still ends the session, so one that can fail transiently should pass the status. `@authagonal/bff` adds
+  `BffTokenError.retryAfterSeconds` and `BffRefreshUnavailableError`, thrown by `RefreshCoordinator.ensureFresh`, and
+  serves its cached discovery document when a re-fetch fails, as the .NET package does; both now pause 5 seconds
+  after a failed re-fetch and ignore a re-fetched document that does not pass the issuer and https checks. After such a
+  document `@authagonal/bff` waits 5 seconds too, while `Authagonal.Bff` asks again at once and then at most every
+  5 minutes; a document with an `http` `jwks_uri` under an `https` authority it counts as a failed fetch instead.
+- **`@authagonal/bff`: a failed token refresh no longer ends the Node process.** A refresh that failed for any reason
+  other than a token-endpoint error status (the identity provider unreachable, a body that is not JSON, a session store
+  that throws) also raised an unhandled rejection, which Node's default turns into exit code 1, although the caller had
+  handled the error. The caller still gets the error.
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
   logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when
   the users pass failed (for example an `IsBlocked` column of a type that cannot be read as a flag) the run still wrote
@@ -495,6 +560,8 @@
   `System.Security.Cryptography.Xml` and `System.Security.Cryptography.Pkcs` where they resolved lower.
   `Microsoft.AspNetCore.DataProtection`, a direct reference of the AWS and SQL providers, also moves from 10.0.11 to
   10.0.13, and from 9.0.19 to 9.0.21 on .NET 9, with its transitive packages. That one is not an audit fix.
+- **BFF log lines no longer carry a session's id.** `Authagonal.Bff` names a session by a short hash instead, and
+  logs an error that names the id without it; `@authagonal/bff` writes `[session id]` in its place.
 
 ## [0.32.0], 2026-11-01
 
