@@ -388,7 +388,7 @@ Content-Type: application/json
 }
 ```
 
-验证一个 MFA 质询。成功时设置身份验证 Cookie 并返回用户信息。如果该质询来自一个被标记为需要修改密码的用户的密码登录，则正确的验证码得到的是 `403 password_change_required` 和一个 `resetToken`（质询被消耗，不会设置 Cookie；参见[登录](#login)）。
+验证一个 MFA 质询。成功时设置身份验证 Cookie 并返回用户信息。如果该质询来自一个被标记为需要修改密码的用户的密码登录，则正确的验证码得到的是 `403 password_change_required` 和一个 `resetToken`（质询被消耗，不会设置 Cookie；参见[登录](#login)）。在登录第一步之后被停用的账户，会在任何验证码被检查或使用之前返回 `403 account_disabled`。
 
 **方法：**
 

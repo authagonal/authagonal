@@ -251,6 +251,7 @@ người vận hành đặt; hãy dùng `organizationId` trên token thay vào �
 - Trường `ScimProvisionedByClientId` ghi nhận SCIM client nào đã tạo người dùng.
 - Nếu client có cấu hình `ProvisioningApps`, cấp phát TCC được kích hoạt tự động. Nếu bước cấp phát từ chối người dùng, thao tác tạo qua SCIM được hoàn tác và phản hồi là SCIM `400` với `scimType: invalidValue` cùng một thông điệp cố định (văn bản riêng của ứng dụng downstream cố ý không được trả lại cho SCIM client).
 - Tạo một người dùng có `userName` hoặc `externalId` đã tồn tại sẽ trả xung đột SCIM `409`. Thay đổi email qua PUT hoặc PATCH cũng được kiểm tra xung đột theo cùng cách.
+- Chỉ mục `externalId` được ghi sau tài khoản. Yêu cầu bị dừng ở giữa được hoàn tất bằng cách gửi lại: `PUT` hoặc `PATCH` như thường lệ, và `POST` dù vẫn trả về `409` cho `userName`.
 
 ### Vô hiệu hóa người dùng {#user-deactivation}
 - `DELETE /scim/v2/Users/{id}` **đánh dấu tombstone** cho tài nguyên: nó vô hiệu hóa người dùng, giữ lại bản ghi cục bộ, và ghi `ScimDeletedAt`. Một `GET /scim/v2/Users/{id}` sau đó trả **404**, đúng như RFC 7644 §3.6 yêu cầu ("the service provider MUST return a 404 for all operations associated with the previously deleted resource"). Đừng xác nhận việc thu hồi cấp phát bằng cách đọc lại tài nguyên và chờ `active: false`. Lượt đọc trả 404, và đó là thành công.
@@ -259,6 +260,7 @@ người vận hành đặt; hãy dùng `organizationId` trên token thay vào �
 - Người dùng bị vô hiệu hóa không thể đăng nhập bằng mật khẩu, SAML hay OIDC.
 - Mọi grant (refresh token, phiên) đều bị thu hồi khi vô hiệu hóa.
 - Việc thu hồi cấp phát ở các ứng dụng downstream chỉ được kích hoạt bởi `DELETE`; vô hiệu hóa bằng `PATCH` thu hồi grant nhưng không động tới các ứng dụng downstream.
+- Xóa chính tài khoản (API quản trị, dọn dẹp) sẽ gỡ các dòng chỉ mục `externalId` gắn với nó, để `externalId` có thể được dùng lại.
 
 Việc tạo và vô hiệu hóa người dùng ở đây là của token theo phạm vi client. Với loại còn lại, xem [SCIM theo phạm vi tổ chức](#organization-scoped-scim).
 
@@ -310,6 +312,8 @@ một trang rỗng trong khi phía sau vẫn còn kết quả khớp. Khi đó n
 - **Xóa mọi thành viên:** `op: "remove"` với `path: "members"` và không có value sẽ làm trống nhóm.
 
 Giá trị `members` không phải là mảng sẽ bị từ chối với `400 invalidValue`.
+
+Một `PUT` hoặc `PATCH` lên nhóm bị xóa trong khi yêu cầu đang được áp dụng trả về `404` và không làm nhóm xuất hiện lại.
 
 ### Ánh xạ nhóm sang vai trò {#group-to-role-mapping}
 Tư cách thành viên trong một nhóm SCIM có thể cấp vai trò ứng dụng. Mỗi ánh xạ là một hàng cho mỗi cặp (nhóm, vai trò), và một nhóm có thể cấp nhiều vai trò. Chúng được phân giải tại **thời điểm phát hành token**: vai trò hiệu lực của người dùng là các vai trò được gán trực tiếp cộng với vai trò của mọi nhóm đã ánh xạ mà người đó thuộc về, nên việc thêm hoặc xóa thành viên nhóm có hiệu lực ở token kế tiếp mà không cần chạm vào bản ghi người dùng. Kho ánh xạ rỗng thì không có tác dụng gì.
@@ -441,6 +445,8 @@ Một tenant của một issuer thuộc về một tổ chức. Một thay đổ
 - `PATCH` nhận `add` và `replace`, có hoặc không có `path`, `remove` chỉ khi có `path`, cùng các path có bộ lọc như `emails[type eq "work"].value`. Xóa `userName` hoặc `active`, hoặc ghi `id`, `meta` hay `groups`, là `400 mutability`.
 - Email chỉ đi theo `userName` mới khi `userName` cũ chính là email.
 - Một `userName`, `externalId` hoặc email mà người khác đang có là `409`. Ngoại lệ là `PUT` hoặc `PATCH` có `active: false`: `userName` hoặc `externalId` mà thành viên khác đang có được giữ nguyên như cũ, email mà tài khoản khác đang có hoặc không phải địa chỉ hợp lệ cũng vậy (không trả về `400 invalidValue`), phần còn lại của yêu cầu vẫn được áp dụng, và phản hồi hiển thị các giá trị đang lưu.
+- `active: true` cho người có lần tạo chưa bao giờ hoàn tất bị từ chối như một lần tạo, với `400 invalidValue`, khi xác nhận quyền đối với miền của họ đã [hết hiệu lực](organizations#re-checking-a-verified-domain).
+- Địa chỉ của người được mời mà chưa chấp nhận không bị chuyển. Yêu cầu định chuyển nó sẽ không ghi tên, ngôn ngữ hay email, và câu trả lời hiển thị những gì đang lưu. Việc bật hoặc tắt người đó không được tính là họ đã chấp nhận.
 
 Một tài khoản có thể thuộc nhiều tổ chức. Tổ chức này chỉ được ghi **tên, ngôn ngữ và email** khi email của tài khoản, và email mới, nằm trong tên miền đã xác minh của nó, hoặc khi SCIM đã tạo tài khoản cho nó, không email nào trong hai thuộc tên miền đã xác minh của tổ chức khác và không tổ chức nào khác có người đó. Nếu không, các thay đổi ấy được chấp nhận nhưng không được áp dụng, và phản hồi cho thấy những gì tài khoản đang lưu. `active`, `roles`, `userName` và `externalId` vẫn được áp dụng.
 

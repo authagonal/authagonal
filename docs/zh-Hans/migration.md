@@ -85,7 +85,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | Duende `ApiResources` | （扁平化） | 受众 → 由迁移创建的客户端；资源声明 → 由迁移创建的作用域 |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | `AllowedDomains` CSV 被拆分为 SSO 域名记录 |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | 同样拆分域名 |
-| `AspNetUserTokens`（`AuthenticatorKey`、`RecoveryCodes`） | MfaCredentials | TOTP 密钥从 base32 转为受保护形式（`duende-totp`）；恢复码经过哈希（`duende-rc-{n}`）；如果用户已存在 MFA 则跳过该用户 |
+| `AspNetUserTokens`（`AuthenticatorKey`、`RecoveryCodes`） | MfaCredentials | TOTP 密钥从 base32 转为受保护形式（`duende-totp`）；恢复码经过哈希（`duende-rc-{n}`）；仅适用于启用了 `TwoFactorEnabled` 的用户；如果用户已存在 MFA 则跳过该用户 |
 | Duende `PersistedGrants`（刷新令牌） | 授权 | **针对标准 Duende 无法实现**，见下文。需要同时设置 `MigrateRefreshTokens` *和* `SourceGrantKeysAreUnhashed`；否则会跳过并给出警告，用户需要重新登录。 |
 
 ### 密码修改、手机号确认、声明与列类型 {#password-change-phone-confirmation-claims-and-column-types}
@@ -98,6 +98,19 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 - **无法读取的标志列会导致用户这一轮失败。** 如果 `ChangePassword`、`PhoneNumberConfirmed`、`IsBlocked` 或 `IsDeleted` 列既不是 `bit` 也不是整数类型，用户这一轮会失败且不会写入任何用户，而不是把这些用户当作标志未设置来迁移。
 - **源列类型。** 类型为 `datetimeoffset`、`datetime` 或 `datetime2` 的 `DateCreated` 都可以读取（`datetime` 和 `datetime2` 不带偏移量，按 UTC 读取），以区分大小写的排序规则（例如 `Latin1_General_100_CS_AS`）创建的源数据库也能完整迁移，不会丢失任何内容。测试套件对每种情况各迁移一例。
 
+### 双因素用户 {#two-factor-users}
+
+无论能否复制因子，`TwoFactorEnabled` 都会作为 `MfaEnabled` 带过来。只迁移身份验证器密钥和恢复码，且仅限开启了双因素的用户：ASP.NET Identity 在用户首次访问其设置页面时就创建密钥，因此双因素关闭时该密钥可能从未验证过，密钥和恢复码都不会复制。开启了双因素但没有可复制因子的用户（通常是邮件或短信验证码）保持 MFA 开启，并在下次登录时被要求设置一个因子。
+
+以 `Upsert` 重新运行时，对于在目标中开启了 MFA 且拥有已确认因子的用户，无论源数据如何都不会关闭其 MFA。因此，在该用户迁移后于源中关闭双因素不会影响到他；如有需要，请在目标中重置。
+
+**已知限制：由早期版本或构建迁移的账户。** 其运行会复制双因素关闭用户的密钥和恢复码，其 `Upsert` 重跑可能在目标中已登记因子的情况下关闭 MFA。运行本版本不会改变这两种情况。需要排查的是源中 `TwoFactorEnabled` 为 false 的用户；`GET /api/v1/profile/{userId}/mfa` 可显示哪些需要处理：
+
+- `enabled` 为 `false`，而 `methods` 中列出了名称不以 `(pending)` 结尾的因子：MFA 关闭但仍存有因子，仅凭密码即可添加登录方式。
+- `methods` 中列出了 id `duende-totp` 或 `duende-rc-{n}`：账户上仍有源的密钥或恢复码，MFA 开启后会被接受为第二因素。
+
+`DELETE /api/v1/profile/{userId}/mfa` 删除所有因子、关闭 MFA 并结束该用户的会话；在 `Required` 策略下，用户在下次登录时重新登记。`DELETE /api/v1/profile/{userId}/mfa/{credentialId}` 只删除一个。
+
 ## 选项 {#options}
 
 | 选项 | 默认值 | 说明 |
@@ -105,7 +118,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | `Enabled` | `false` | 托管运行器的总开关 |
 | `DryRun` | `false` | 遍历来源并生成完整的验证报告（ID 字符集/长度、重复邮箱、表/列清单、每轮处理的计数），但不写入任何内容 |
 | `Version` | `"1"` | 运行标记。递增它即可重新运行一次增量同步。只有 `Completed` 且非 `DryRun` 的标记会阻止重新运行 |
-| `UsersMode` | `CreateOnly` | `CreateOnly` 跳过已存在的用户；`Upsert` 会覆盖。**切换后切勿使用 `Upsert`**，它会覆盖已重新哈希的密码和新的 MFA |
+| `UsersMode` | `CreateOnly` | `CreateOnly` 跳过已存在的用户；`Upsert` 会覆盖。**切换后切勿使用 `Upsert`**：它会用源数据覆盖此后在这里发生的变更（密码、锁定、停用、安全戳、资料字段）。在这里拥有已确认因子的用户，MFA 保持开启 |
 | `MigrateClients` | `true` | 迁移 OAuth 客户端。配置中预置的客户端始终优先，已存在的客户端会被跳过 |
 | `MigrateRefreshTokens` | `false` | 包含有效的刷新令牌。需要 `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | 声明来源的 `PersistedGrants.Key` 原样保存了句柄。只有使用自定义授权存储的 fork 版本才成立 |

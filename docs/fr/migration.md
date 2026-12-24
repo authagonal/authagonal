@@ -91,7 +91,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | `ApiResources` Duende | (aplaties) | Audiences → clients créés par la migration ; revendications des ressources → scopes créés par la migration |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | Le CSV `AllowedDomains` est découpé en enregistrements de domaines SSO |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | Même découpage des domaines |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Secret TOTP base32→protégé (`duende-totp`) ; codes de récupération hachés (`duende-rc-{n}`) ; utilisateur ignoré s'il a déjà une MFA |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Secret TOTP base32→protégé (`duende-totp`) ; codes de récupération hachés (`duende-rc-{n}`) ; uniquement pour un utilisateur avec `TwoFactorEnabled` ; utilisateur ignoré s'il a déjà une MFA |
 | `PersistedGrants` Duende (jetons d'actualisation) | Octrois | **Impossible avec un Duende standard**, voir ci-dessous. Exige `MigrateRefreshTokens` *et* `SourceGrantKeysAreUnhashed` ; sinon, ignoré avec un avertissement, et les utilisateurs se reconnectent. |
 
 ### Changement de mot de passe, confirmation du téléphone, revendications et types de colonnes {#password-change-phone-confirmation-claims-and-column-types}
@@ -104,6 +104,19 @@ Ces colonnes et revendications facultatives de `AspNetUsers` sont lues lorsque l
 - **Les colonnes d'indicateur illisibles font échouer la passe des utilisateurs.** Une colonne `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` ou `IsDeleted` qui n'est ni `bit` ni un type entier fait échouer la passe des utilisateurs et n'écrit aucun utilisateur, plutôt que de migrer les utilisateurs comme si l'indicateur n'était pas positionné.
 - **Types de colonnes de la source.** Un `DateCreated` de type `datetimeoffset`, `datetime` ou `datetime2` est lu (`datetime` et `datetime2` ne portent pas de décalage et sont lus en UTC), et une base source créée avec un classement sensible à la casse (par exemple `Latin1_General_100_CS_AS`) se migre sans rien perdre. La suite de tests en migre une de chaque.
 
+### Utilisateurs à deux facteurs {#two-factor-users}
+
+`TwoFactorEnabled` est reporté en `MfaEnabled`, qu'un facteur puisse être copié ou non. Seules une clé d'authentificateur et les codes de récupération sont migrés, et uniquement pour un utilisateur dont la double authentification est activée : ASP.NET Identity crée la clé à la première visite de sa page de configuration ; quand la double authentification est désactivée, elle n'a donc peut-être jamais été vérifiée, et ni elle ni les codes de récupération ne sont copiés. Celui qui a la double authentification activée sans facteur à copier (généralement des codes par e-mail ou SMS) garde la MFA et se voit demander de configurer un facteur à sa prochaine connexion.
+
+Une nouvelle exécution en `Upsert` ne désactive pas la MFA d'un utilisateur qui l'a activée avec un facteur confirmé dans la cible, quoi que dise la source. Désactiver la double authentification dans la source après la migration d'un tel utilisateur ne l'atteint donc pas ; réinitialisez-le dans la cible si c'est ce que vous voulez.
+
+**Limite connue : les comptes migrés par une version ou un build antérieur.** Son exécution copiait la clé et les codes de récupération des utilisateurs dont la double authentification était désactivée, et sa réexécution en `Upsert` pouvait désactiver la MFA par-dessus un facteur inscrit dans la cible. Exécuter cette version ne change ni l'un ni l'autre. Les candidats sont les utilisateurs de la source avec `TwoFactorEnabled` à false ; `GET /api/v1/profile/{userId}/mfa` montre celui qui demande attention :
+
+- `enabled` vaut `false` alors que `methods` liste un facteur dont le nom ne finit pas par `(pending)` : la MFA est désactivée avec un facteur enregistré, et un mot de passe seul peut ajouter une méthode de connexion.
+- `methods` liste l'id `duende-totp` ou `duende-rc-{n}` : la clé de la source ou un code de récupération est sur le compte, et sera accepté comme second facteur dès que la MFA est activée.
+
+`DELETE /api/v1/profile/{userId}/mfa` retire tous les facteurs, désactive la MFA et met fin aux sessions de l'utilisateur ; sous une politique `Required`, il s'inscrit à nouveau à sa prochaine connexion. `DELETE /api/v1/profile/{userId}/mfa/{credentialId}` en retire un.
+
 ## Options {#options}
 
 | Option | Valeur par défaut | Description |
@@ -111,7 +124,7 @@ Ces colonnes et revendications facultatives de `AspNetUsers` sont lues lorsque l
 | `Enabled` | `false` | Interrupteur général de l'exécuteur hébergé |
 | `DryRun` | `false` | Parcourt la source et produit le rapport de validation complet (jeu de caractères et longueur des identifiants, e-mails en double, inventaire des tables et colonnes, décomptes par passe) sans rien écrire |
 | `Version` | `"1"` | Marqueur d'exécution. Incrémentez-le pour relancer un balayage différentiel. Seul un marqueur `Completed` non `DryRun` empêche une nouvelle exécution |
-| `UsersMode` | `CreateOnly` | `CreateOnly` ignore les utilisateurs existants ; `Upsert` les écrase. **N'utilisez jamais `Upsert` après la bascule** : cela écrase les mots de passe rehachés et les nouvelles MFA |
+| `UsersMode` | `CreateOnly` | `CreateOnly` ignore les utilisateurs existants ; `Upsert` les écrase. **N'utilisez jamais `Upsert` après la bascule** : la source est écrite par-dessus ce qui a changé ici depuis (mots de passe, verrouillages, désactivations, tampon de sécurité, champs du profil). La MFA reste activée pour un utilisateur qui a ici un facteur confirmé |
 | `MigrateClients` | `true` | Migre les clients OAuth. Les clients issus de la configuration l'emportent toujours et les clients existants sont ignorés |
 | `MigrateRefreshTokens` | `false` | Inclut les jetons d'actualisation actifs. Exige `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Affirme que la colonne source `PersistedGrants.Key` contient les identifiants de jeton tels quels. Ne vaut true que pour un fork doté d'un stockage d'octrois personnalisé |

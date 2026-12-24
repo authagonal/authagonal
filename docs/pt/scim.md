@@ -253,6 +253,7 @@ A criação e a desativação de utilizadores aqui descritas são as de um token
 - O campo `ScimProvisionedByClientId` regista qual o cliente SCIM que criou o utilizador.
 - Se o cliente tiver `ProvisioningApps` configurado, o aprovisionamento TCC é desencadeado automaticamente. Se o aprovisionamento rejeitar o utilizador, a criação SCIM é revertida e a resposta é um `400` SCIM com `scimType: invalidValue` e uma mensagem fixa (o texto da própria aplicação a jusante não é deliberadamente reenviado ao cliente SCIM).
 - Criar um utilizador cujo `userName` ou `externalId` já exista devolve um conflito SCIM `409`. As alterações de email através de PUT ou PATCH são verificadas quanto a conflitos da mesma forma.
+- O índice de `externalId` é escrito depois da conta. Um pedido interrompido entre os dois é concluído reenviando-o: um `PUT` ou `PATCH` como habitualmente, e um `POST` embora continue a responder `409` no `userName`.
 
 ### Desativação de utilizadores {#user-deactivation}
 - `DELETE /scim/v2/Users/{id}` marca o recurso com um **tombstone**: desativa o utilizador, mantém o registo local e preenche `ScimDeletedAt`. Um `GET /scim/v2/Users/{id}` subsequente devolve **404**, como exige a §3.6 da RFC 7644 ("the service provider MUST return a 404 for all operations associated with the previously deleted resource"). Não confirme um desaprovisionamento lendo o recurso de volta e esperando `active: false`. A leitura devolve 404, e isso é sucesso.
@@ -261,6 +262,7 @@ A criação e a desativação de utilizadores aqui descritas são as de um token
 - Os utilizadores desativados não conseguem iniciar sessão através de palavra-passe, SAML ou OIDC.
 - Todas as concessões (tokens de atualização, sessões) são revogadas na desativação.
 - O desaprovisionamento das aplicações a jusante só é desencadeado por `DELETE`; uma desativação por `PATCH` revoga as concessões, mas deixa as aplicações a jusante intactas.
+- Eliminar a própria conta (API de administração, purga) remove as linhas do índice de `externalId` ligadas a ela, para que o `externalId` possa ser usado de novo.
 
 ### Filtragem {#filtering}
 A gramática de filtros completa da §3.4.2.2 da RFC 7644 é suportada.
@@ -310,6 +312,8 @@ negativo é recusado com um `400` em vez de ajustado ao limite.
 - **Remover todos os membros:** `op: "remove"` com `path: "members"` e sem valor esvazia o grupo.
 
 Um valor de `members` que não seja um array é recusado com `400 invalidValue`.
+
+Um `PUT` ou `PATCH` de um grupo eliminado enquanto o pedido é aplicado responde `404` e não traz o grupo de volta.
 
 ### Mapeamento de grupos para funções {#group-to-role-mapping}
 A associação a um grupo SCIM pode conceder funções da aplicação. Os mapeamentos são uma linha por par (grupo, função), e um grupo pode conceder várias funções. São resolvidos na **emissão de tokens**: as funções efetivas de um utilizador são as funções que lhe foram atribuídas diretamente mais as funções de todos os grupos mapeados a que pertence, pelo que adicionar ou remover um membro de um grupo produz efeito no token seguinte sem alterar o registo do utilizador. Um armazenamento de mapeamentos vazio não tem qualquer efeito.
@@ -441,6 +445,8 @@ Um inquilino de um emissor pertence a uma única organização. Uma alteração 
 - `PATCH` aceita `add` e `replace`, com ou sem `path`, `remove` apenas com `path`, e caminhos filtrados como `emails[type eq "work"].value`. Remover `userName` ou `active`, ou escrever `id`, `meta` ou `groups`, é `400 mutability`.
 - O email acompanha um novo `userName` apenas quando o `userName` anterior era o email.
 - Um `userName`, `externalId` ou email que outra pessoa tenha é `409`. A exceção é um `PUT` ou `PATCH` com `active: false`: um `userName` ou `externalId` que outro membro tem fica como estava, assim como um email que outra conta tenha ou que não seja um endereço válido (sem `400 invalidValue`), o restante da requisição é aplicado e a resposta mostra os valores armazenados.
+- `active: true` sobre alguém cuja criação nunca terminou é recusado como uma criação, com `400 invalidValue`, enquanto a reivindicação do seu domínio estiver [expirada](organizations#re-checking-a-verified-domain).
+- O endereço de alguém que foi convidado e não aceitou não é alterado. Um pedido que o alteraria não escreve o nome, o idioma nem o e-mail, e a resposta mostra o que está guardado. Ativar ou desativar essa pessoa não conta como aceitação dela.
 
 Uma conta pode pertencer a várias organizações. Esta só pode escrever o **nome, o idioma e o email** quando o email da conta, e o novo, estão no seu domínio verificado, ou quando o SCIM criou a conta para ela, nenhum dos dois emails está no domínio verificado de outra organização e nenhuma outra organização tem a pessoa. Caso contrário, essas alterações são aceites e não aplicadas, e a resposta mostra o que a conta contém. `active`, `roles`, `userName` e `externalId` continuam a aplicar-se.
 

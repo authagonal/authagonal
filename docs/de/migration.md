@@ -91,7 +91,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | Duende `ApiResources` | (abgeflacht) | Audiences → von der Migration erzeugte Clients; Ressourcen-Claims → von der Migration erzeugte Scopes |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | Die CSV `AllowedDomains` wird in SSO-Domaineinträge aufgeteilt |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | Dieselbe Aufteilung der Domains |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | TOTP-Secret base32→geschützt (`duende-totp`); Wiederherstellungscodes gehasht (`duende-rc-{n}`); Benutzer wird übersprungen, wenn bereits MFA vorhanden ist |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | TOTP-Secret base32→geschützt (`duende-totp`); Wiederherstellungscodes gehasht (`duende-rc-{n}`); nur für einen Benutzer mit `TwoFactorEnabled`; Benutzer wird übersprungen, wenn bereits MFA vorhanden ist |
 | Duende `PersistedGrants` (Refresh Tokens) | Grants | **Mit einem unveränderten Duende nicht möglich**, siehe unten. Erfordert `MigrateRefreshTokens` *und* `SourceGrantKeysAreUnhashed`; andernfalls mit einer Warnung übersprungen, und die Benutzer melden sich neu an. |
 
 ### Passwortänderung, Telefonbestätigung, Claims und Spaltentypen {#password-change-phone-confirmation-claims-and-column-types}
@@ -104,6 +104,19 @@ Diese optionalen Spalten und Claims von `AspNetUsers` werden gelesen, sofern die
 - **Nicht lesbare Flag-Spalten lassen den Benutzerdurchlauf fehlschlagen.** Eine Spalte `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` oder `IsDeleted`, die weder `bit` noch ein Ganzzahltyp ist, lässt den Benutzerdurchlauf fehlschlagen und schreibt keinen Benutzer, statt Benutzer so zu migrieren, als wäre das Flag nicht gesetzt.
 - **Spaltentypen der Quelle.** Ein `DateCreated` vom Typ `datetimeoffset`, `datetime` oder `datetime2` wird gelesen (`datetime` und `datetime2` tragen keinen Offset und werden als UTC gelesen), und eine Quelldatenbank, die mit einer Sortierung mit Beachtung der Groß- und Kleinschreibung angelegt wurde (zum Beispiel `Latin1_General_100_CS_AS`), wird ohne Verluste migriert. Die Testsuite migriert je eine davon.
 
+### Benutzer mit Zwei-Faktor-Anmeldung {#two-factor-users}
+
+`TwoFactorEnabled` wird als `MfaEnabled` übernommen, ob ein Faktor kopiert werden kann oder nicht. Nur ein Authenticator-Schlüssel und Wiederherstellungscodes werden migriert, und nur für einen Benutzer mit eingeschalteter Zwei-Faktor-Anmeldung: ASP.NET Identity erzeugt den Schlüssel beim ersten Besuch seiner Einrichtungsseite, bei ausgeschalteter Zwei-Faktor-Anmeldung wurde er also möglicherweise nie bestätigt, und weder er noch die Wiederherstellungscodes werden kopiert. Wer die Zwei-Faktor-Anmeldung ohne kopierbaren Faktor eingeschaltet hat (meist E-Mail- oder SMS-Codes), behält MFA und wird bei der nächsten Anmeldung aufgefordert, einen Faktor einzurichten.
+
+Ein erneuter Lauf mit `Upsert` schaltet MFA nicht aus für einen Benutzer, der im Ziel MFA eingeschaltet und einen bestätigten Faktor hat, was auch immer die Quelle sagt. Wird die Zwei-Faktor-Anmeldung in der Quelle ausgeschaltet, nachdem ein solcher Benutzer migriert wurde, erreicht ihn das also nicht; setzen Sie ihn im Ziel zurück, wenn Sie das möchten.
+
+**Bekannte Einschränkung: Konten, die eine frühere Version oder ein früherer Build migriert hat.** Deren Lauf kopierte Schlüssel und Wiederherstellungscodes von Benutzern mit ausgeschalteter Zwei-Faktor-Anmeldung, und deren `Upsert`-Wiederholung konnte MFA trotz eines im Ziel eingerichteten Faktors ausschalten. Ein Lauf mit dieser Version ändert beides nicht. Infrage kommen die Benutzer der Quelle mit `TwoFactorEnabled` false; `GET /api/v1/profile/{userId}/mfa` zeigt, welcher Aufmerksamkeit braucht:
+
+- `enabled` ist `false`, während `methods` einen Faktor aufführt, dessen Name nicht auf `(pending)` endet: MFA ist aus, obwohl ein Faktor hinterlegt ist, und ein Passwort allein kann eine Anmeldemethode hinzufügen.
+- `methods` führt die Id `duende-totp` oder `duende-rc-{n}` auf: Der Schlüssel der Quelle oder ein Wiederherstellungscode liegt am Konto und wird als zweiter Faktor akzeptiert, sobald MFA eingeschaltet ist.
+
+`DELETE /api/v1/profile/{userId}/mfa` entfernt alle Faktoren, schaltet MFA aus und beendet die Sitzungen des Benutzers; unter einer `Required`-Richtlinie richtet er bei der nächsten Anmeldung erneut ein. `DELETE /api/v1/profile/{userId}/mfa/{credentialId}` entfernt einen.
+
 ## Optionen {#options}
 
 | Option | Standard | Beschreibung |
@@ -111,7 +124,7 @@ Diese optionalen Spalten und Claims von `AspNetUsers` werden gelesen, sofern die
 | `Enabled` | `false` | Hauptschalter für den gehosteten Runner |
 | `DryRun` | `false` | Durchläuft die Quelle und erstellt den vollständigen Prüfbericht (Zeichensatz und Länge der IDs, doppelte E-Mail-Adressen, Bestand an Tabellen und Spalten, Zählungen pro Durchlauf), ohne zu schreiben |
 | `Version` | `"1"` | Markierung des Laufs. Erhöhen Sie sie, um einen Delta-Durchlauf erneut auszuführen. Nur eine Markierung `Completed` ohne `DryRun` verhindert einen erneuten Lauf |
-| `UsersMode` | `CreateOnly` | `CreateOnly` überspringt vorhandene Benutzer; `Upsert` überschreibt sie. **Nach der Umstellung nie `Upsert` verwenden**, es überschreibt neu gehashte Passwörter und neu eingerichtete MFA |
+| `UsersMode` | `CreateOnly` | `CreateOnly` überspringt vorhandene Benutzer; `Upsert` überschreibt sie. **Nach der Umstellung nie `Upsert` verwenden**: Es schreibt die Quelle über das, was sich hier seither geändert hat (Passwörter, Sperren, Deaktivierungen, den Security Stamp, Profilfelder). MFA bleibt für einen Benutzer mit einem bestätigten Faktor hier eingeschaltet |
 | `MigrateClients` | `true` | OAuth-Clients migrieren. Per Seed-Konfiguration angelegte Clients haben immer Vorrang, vorhandene Clients werden übersprungen |
 | `MigrateRefreshTokens` | `false` | Aktive Refresh Tokens einbeziehen. Erfordert `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Sichert zu, dass `PersistedGrants.Key` in der Quelle die Handles unverändert enthält. Trifft nur auf einen Fork mit eigenem Grant-Speicher zu |

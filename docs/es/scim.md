@@ -253,6 +253,7 @@ operador; use en su lugar `organizationId` en el token.
 - Crear un usuario cuyo `userName` o `externalId` ya existe devuelve un conflicto `409` de SCIM. Los cambios de correo electrónico mediante PUT o PATCH se comprueban del mismo modo.
 
 La creación y la desactivación de usuarios descritas aquí son las de un token con alcance de cliente. Para el otro tipo, consulte [SCIM con alcance de organización](#organization-scoped-scim).
+- El índice de `externalId` se escribe después de la cuenta. Una solicitud que se detuvo entre ambos se completa enviándola de nuevo: un `PUT` o `PATCH` como siempre, y un `POST` aunque siga respondiendo `409` por el `userName`.
 
 ### Desactivación de usuarios {#user-deactivation}
 - `DELETE /scim/v2/Users/{id}` marca el recurso con un **tombstone**: desactiva al usuario, conserva el registro local y establece `ScimDeletedAt`. Un `GET /scim/v2/Users/{id}` posterior devuelve **404**, como exige RFC 7644 §3.6 ("the service provider MUST return a 404 for all operations associated with the previously deleted resource"). No confirme un desaprovisionamiento volviendo a leer el recurso y esperando `active: false`. La lectura devuelve 404, y eso es el éxito.
@@ -261,6 +262,7 @@ La creación y la desactivación de usuarios descritas aquí son las de un token
 - Los usuarios desactivados no pueden iniciar sesión mediante contraseña, SAML ni OIDC.
 - Todas las concesiones (tokens de actualización, sesiones) se revocan al desactivar.
 - El desaprovisionamiento de las aplicaciones descendentes solo lo desencadena `DELETE`; una desactivación mediante `PATCH` revoca las concesiones pero no toca las aplicaciones descendentes.
+- Borrar la propia cuenta (API de administración, purga) elimina las filas del índice de `externalId` vinculadas a ella, de modo que el `externalId` puede volver a usarse.
 
 ### Filtrado {#filtering}
 Se admite la gramática de filtros completa de RFC 7644 §3.4.2.2.
@@ -310,6 +312,8 @@ negativo se rechaza con un `400` en lugar de ajustarse.
 - **Quitar todos los miembros:** `op: "remove"` con `path: "members"` y sin valor vacía el grupo.
 
 Un valor de `members` que no sea un array se rechaza con `400 invalidValue`.
+
+Un `PUT` o `PATCH` de un grupo que se borra mientras se aplica la solicitud responde `404` y no recupera el grupo.
 
 ### Asignación de grupos a roles {#group-to-role-mapping}
 La pertenencia a un grupo SCIM puede conceder roles de aplicación. Las asignaciones son una fila por cada par (grupo, rol), y un grupo puede conceder varios roles. Se resuelven al **emitir el token**: los roles efectivos de un usuario son sus roles asignados directamente más los roles de cada grupo con asignación de roles al que pertenece, de modo que añadir o quitar un miembro de un grupo surte efecto en el siguiente token sin tocar el registro del usuario. Un almacén de asignaciones vacío no tiene ningún efecto.
@@ -441,6 +445,8 @@ Un inquilino de un emisor pertenece a una sola organización. Un cambio se aplic
 - `PATCH` admite `add` y `replace`, con o sin `path`, `remove` solo con `path`, y rutas filtradas como `emails[type eq "work"].value`. Quitar `userName` o `active`, o escribir `id`, `meta` o `groups`, da `400 mutability`.
 - El correo sigue a un `userName` nuevo solo cuando el `userName` anterior era el correo.
 - Un `userName`, un `externalId` o un correo que tenga otra persona da `409`. La excepción es un `PUT` o `PATCH` con `active: false`: un `userName` o `externalId` que tiene otro miembro se deja como estaba, igual que un correo que tiene otra cuenta o que no es una dirección válida (sin `400 invalidValue`), el resto de la petición se aplica y la respuesta muestra los valores almacenados.
+- `active: true` sobre alguien cuya creación nunca se completó se rechaza como una creación, con `400 invalidValue`, mientras la reclamación de su dominio esté [caducada](organizations#re-checking-a-verified-domain).
+- La dirección de alguien que fue invitado y no ha aceptado no se cambia. Una solicitud que la cambiaría no escribe ni el nombre, ni el idioma, ni el correo, y la respuesta muestra lo almacenado. Activar o desactivar a esa persona no cuenta como su aceptación.
 
 Una cuenta puede pertenecer a varias organizaciones. Esta organización solo puede escribir el **nombre, el idioma y el correo** cuando el correo de la cuenta, y el nuevo, están en su dominio verificado, o cuando SCIM creó la cuenta para ella, ninguno de los dos correos está en el dominio verificado de otra organización y ninguna otra organización tiene a la persona. En caso contrario, esos cambios se aceptan y no se aplican, y la respuesta muestra lo que tiene la cuenta. `active`, `roles`, `userName` y `externalId` se siguen aplicando.
 

@@ -253,6 +253,7 @@ La création et la désactivation d'utilisateurs décrites ici sont celles d'un 
 - Le champ `ScimProvisionedByClientId` enregistre quel client SCIM a créé l'utilisateur.
 - Si le client a des `ProvisioningApps` configurées, le provisionnement TCC est déclenché automatiquement. Si le provisionnement rejette l'utilisateur, la création SCIM est annulée et la réponse est un `400` SCIM avec `scimType: invalidValue` et un message fixe (le texte propre à l'application en aval n'est délibérément pas renvoyé au client SCIM).
 - Créer un utilisateur dont le `userName` ou l'`externalId` existe déjà renvoie un conflit SCIM `409`. Les changements d'adresse e-mail via PUT ou PATCH font l'objet du même contrôle de conflit.
+- L'index des `externalId` est écrit après le compte. Une requête interrompue entre les deux est menée à terme en la renvoyant : un `PUT` ou un `PATCH` comme d'habitude, et un `POST` même s'il répond toujours `409` sur le `userName`.
 
 ### Désactivation d'utilisateur {#user-deactivation}
 - `DELETE /scim/v2/Users/{id}` **marque la ressource comme supprimée** (tombstone) : il désactive l'utilisateur, conserve l'enregistrement local et renseigne `ScimDeletedAt`. Un `GET /scim/v2/Users/{id}` ultérieur renvoie **404**, comme l'exige le §3.6 de la RFC 7644 (« the service provider MUST return a 404 for all operations associated with the previously deleted resource »). Ne confirmez pas un déprovisionnement en relisant la ressource et en vous attendant à `active: false`. La lecture renvoie un 404, et c'est le signe d'un succès.
@@ -261,6 +262,7 @@ La création et la désactivation d'utilisateurs décrites ici sont celles d'un 
 - Les utilisateurs désactivés ne peuvent pas se connecter par mot de passe, SAML ou OIDC.
 - Tous les octrois (jetons de rafraîchissement, sessions) sont révoqués lors de la désactivation.
 - Le déprovisionnement des applications en aval n'est déclenché que par `DELETE` ; une désactivation par `PATCH` révoque les octrois mais laisse les applications en aval intactes.
+- La suppression du compte lui-même (API d'administration, purge) retire les lignes de l'index `externalId` qui lui sont liées, de sorte que l'`externalId` peut être réutilisé.
 
 ### Filtrage {#filtering}
 La grammaire complète des filtres du §3.4.2.2 de la RFC 7644 est prise en charge.
@@ -310,6 +312,8 @@ négatif est refusé avec un `400` plutôt que ramené à une valeur admise.
 - **Retirer tous les membres :** `op: "remove"` avec `path: "members"` et sans valeur vide le groupe.
 
 Une valeur `members` qui n'est pas un tableau est refusée avec `400 invalidValue`.
+
+Un `PUT` ou `PATCH` d'un groupe supprimé pendant l'application de la requête répond `404` et ne fait pas réapparaître le groupe.
 
 ### Correspondance groupe-rôle {#group-to-role-mapping}
 L'appartenance à un groupe SCIM peut accorder des rôles applicatifs. Les correspondances sont stockées à raison d'une ligne par paire (groupe, rôle), et un groupe peut accorder plusieurs rôles. Elles sont résolues à l'**émission des jetons** : les rôles effectifs d'un utilisateur sont ses rôles attribués directement plus les rôles de chaque groupe mappé auquel il appartient, si bien qu'ajouter ou retirer un membre d'un groupe prend effet au jeton suivant sans toucher à l'enregistrement de l'utilisateur. Un store de correspondances vide n'a aucun effet.
@@ -441,6 +445,8 @@ Un locataire d'un émetteur appartient à une seule organisation. Une modificati
 - `PATCH` accepte `add` et `replace`, avec ou sans `path`, `remove` uniquement avec `path`, et des chemins filtrés tels que `emails[type eq "work"].value`. Retirer `userName` ou `active`, ou écrire `id`, `meta` ou `groups`, donne `400 mutability`.
 - L'adresse e-mail suit un nouveau `userName` seulement là où l'ancien `userName` était l'adresse e-mail.
 - Un `userName`, un `externalId` ou une adresse e-mail que quelqu'un d'autre possède donne `409`. L'exception est un `PUT` ou un `PATCH` avec `active: false` : un `userName` ou un `externalId` qu'un autre membre possède reste inchangé, de même qu'une adresse e-mail qu'un autre compte possède ou qui n'est pas valide (pas de `400 invalidValue`), le reste de la requête s'applique, et la réponse montre les valeurs enregistrées.
+- `active: true` sur quelqu'un dont la création n'a jamais abouti est refusé comme une création, avec `400 invalidValue`, tant que la revendication de son domaine est [caduque](organizations#re-checking-a-verified-domain).
+- L'adresse d'une personne invitée qui n'a pas accepté n'est pas déplacée. Une requête qui la déplacerait n'écrit ni le nom, ni la langue, ni l'e-mail, et la réponse montre ce qui est enregistré. Activer ou désactiver une telle personne ne vaut pas acceptation de sa part.
 
 Un compte peut appartenir à plusieurs organisations. Celle-ci ne peut écrire le **nom, la langue et l'adresse e-mail** que lorsque l'adresse du compte, ainsi que la nouvelle, sont dans son domaine vérifié, ou lorsque SCIM a créé le compte pour elle, qu'aucune des deux adresses n'est dans le domaine vérifié d'une autre organisation et qu'aucune autre organisation n'a cette personne. Sinon, ces modifications sont acceptées sans être appliquées, et la réponse montre ce que contient le compte. `active`, `roles`, `userName` et `externalId` s'appliquent toujours.
 

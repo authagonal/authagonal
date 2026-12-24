@@ -252,6 +252,7 @@ User creation and deactivation here are a client-scoped token's. For the other k
 - The `ScimProvisionedByClientId` field tracks which SCIM client created the user.
 - If the client has `ProvisioningApps` configured, TCC provisioning is triggered automatically. If provisioning rejects the user, the SCIM create is rolled back and the response is a SCIM `400` with `scimType: invalidValue` and a fixed message (the downstream app's own text is deliberately not echoed to the SCIM client).
 - Creating a user whose `userName` or `externalId` already exists returns a SCIM `409` conflict. Email changes via PUT or PATCH are conflict-checked the same way.
+- The `externalId` index is written after the account. A request that stopped in between is finished by sending it again: a `PUT` or `PATCH` as usual, and a `POST` although it still answers `409` on the `userName`.
 
 ### User deactivation
 - `DELETE /scim/v2/Users/{id}` **tombstones** the resource: it deactivates the user, keeps the local record, and stamps `ScimDeletedAt`. A subsequent `GET /scim/v2/Users/{id}` returns **404**, as RFC 7644 §3.6 requires ("the service provider MUST return a 404 for all operations associated with the previously deleted resource"). Do not confirm a deprovision by reading the resource back and expecting `active: false`. The read is a 404, and that is success.
@@ -260,6 +261,7 @@ User creation and deactivation here are a client-scoped token's. For the other k
 - Deactivated users cannot log in via password, SAML, or OIDC.
 - All grants (refresh tokens, sessions) are revoked upon deactivation.
 - Deprovisioning of downstream apps is triggered by `DELETE` only; a `PATCH` deactivation revokes grants but leaves downstream apps untouched.
+- Deleting the account itself (the admin API, a purge) removes the `externalId` index rows bound to it, so the `externalId` can be used again.
 
 ### Filtering
 The full RFC 7644 §3.4.2.2 filter grammar is supported.
@@ -309,6 +311,8 @@ filtered set really is empty. Do not treat the first empty page as the end of th
 - **Remove all members:** `op: "remove"` with `path: "members"` and no value clears the group.
 
 A `members` value that is not an array is refused with `400 invalidValue`.
+
+A `PUT` or `PATCH` of a group that is deleted while the request is being applied answers `404` and does not bring the group back.
 
 ### Group-to-role mapping
 Membership in a SCIM group can grant application roles. Mappings are one row per (group, role) pair, and a group may grant several roles. They are resolved at **token issuance**: a user's effective roles are their directly assigned roles plus the roles of every mapped group they belong to, so adding or removing a group member takes effect on the next token without touching the user record. An empty mapping store is a no-op.
@@ -440,6 +444,8 @@ One tenant of an issuer belongs to one organization. A change applies to the nex
 - `PATCH` takes `add` and `replace`, with or without `path`, `remove` only with a `path`, and filtered paths such as `emails[type eq "work"].value`. Removing `userName` or `active`, or writing `id`, `meta` or `groups`, is `400 mutability`.
 - The email follows a new `userName` only where the old `userName` was the email.
 - A `userName`, `externalId` or email that somebody else has is `409`. The exception is a `PUT` or `PATCH` with `active: false`: a `userName` or `externalId` that another member has is left as it was, and so is an email that another account has or that is not a valid address (not `400 invalidValue`), the rest of the request applies, and the answer shows what is stored.
+- `active: true` on somebody whose create was never finished is refused like a create, `400 invalidValue`, while the claim on their domain has [lapsed](organizations#re-checking-a-verified-domain).
+- The address of somebody who was invited and has not accepted is not moved. A request that would move it writes none of name, language or email, and the answer shows what is stored. Turning such a person on or off does not count as their accepting.
 
 An account can belong to several organizations. This one may write the **name, language and email** only when the account's email, and the new one, are in its verified domain, or when SCIM made the account for it, neither email is in another organization's verified domain, and no other organization has the person. Otherwise those changes are accepted and not applied, and the answer shows what the account holds. `active`, `roles`, `userName` and `externalId` still apply.
 

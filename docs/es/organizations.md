@@ -71,6 +71,8 @@ Una fila `invited` lleva `InvitedByUserId`, `InvitedAt` y los roles que se ofrec
 - **Al iniciar sesión mediante una conexión SAML u OIDC limitada a una organización.** Que el propio IdP de la organización responda por la persona acepta la invitación (`FederatedOrganizationBinding`, 0.30.2). Sin esto, la barrera de pertenencia negaría un token a una persona invitada que solo inicia sesión mediante SSO.
 - **Pertenencia automática** (más abajo), cuando el usuario cumple los requisitos.
 
+Un [directorio](scim#changing-people) que activa o desactiva a una persona invitada no acepta la invitación por ella: `JoinedAt` se marca cuando la persona la acepta o inicia sesión mediante la conexión de la organización, o cuando un administrador pone al miembro en `active`.
+
 Ni una fila `suspended` ni una `removed` se promueve por ninguna de estas vías, y ningún inicio de sesión las modifica.
 
 ### Dominios verificados y pertenencia automática {#verified-domains-and-automatic-membership}
@@ -116,6 +118,8 @@ La API de administración (`AdminApi:Enabled`, el ámbito de administración) ge
 | `GET /api/v1/profile/{userId}/organizations` | Las organizaciones a las que pertenece un usuario |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Invitar a alguien por correo, reenviar la invitación |
 
+Con los almacenes SQL, DynamoDB y Azure Table de la biblioteca, una actualización que coincide con el borrado de la organización responde `404 organization_not_found`: no vuelve a escribir la organización.
+
 Un fallo responde `{ "error": "<code>", "error_description": "..." }` con `400` (entrada no válida), `404` (no encontrado), `409` (conflicto) o `502` (`invite_email_failed`).
 
 ## Verificación de dominios {#domain-verification}
@@ -136,7 +140,9 @@ Un dominio puede cambiar de manos, así que la prueba no vale para siempre. Apro
 
 Con un dominio caducado ya nadie se incorpora automáticamente por su dirección, y el directorio de la organización no añade a nadie nuevo por ella. Las conexiones OIDC y SAML propias de la organización siguen añadiendo miembros como antes, tanto si las reglas de inicio de sesión las fijan a un inquilino o a un dominio alojado como si no. La organización conserva lo que tiene: sigue teniendo el dominio, así que ninguna otra puede reclamarlo, `VerifiedAt` se conserva, y los miembros existentes, sus sesiones y sus pertenencias quedan intactos (el párrafo siguiente recoge la única limitación). Volver a publicar el registro anula la caducidad en la siguiente comprobación, o de inmediato con `POST /api/v1/organizations/{id}/domains/{domain}/verify`. El token SCIM de la organización se niega a añadir un usuario cuyo `userName` esté en el dominio y que no sea ya un miembro activo o suspendido, no incorpora una cuenta de otro lugar por una dirección de ese dominio y no confirma esa dirección. Un miembro que el directorio aún no ha nombrado queda vinculado a él. Las [reglas de inicio de sesión](#sign-in-rules) del dominio siguen aplicándose.
 
-La conexión SSO propia de la organización ya no adopta, en virtud de un dominio caducado, [una cuenta que pertenece a otra organización](self-service-sso#an-account-that-belongs-to-another-organization).
+La conexión SSO propia de la organización ya no adopta, en virtud de un dominio caducado, [una cuenta que pertenece a otra organización](self-service-sso#an-account-that-belongs-to-another-organization). Un `PUT` o `PATCH` de su directorio que activa a alguien cuya creación nunca se completó se rechaza como una creación, con `400 invalidValue`.
+
+**Limitación conocida.** En los almacenes DynamoDB y Azure Table una organización es un único elemento con un límite de tamaño. Una guardada tan cerca de ese límite que los campos de la revalidación no caben no registra ningún fallo y no caduca: cada ejecución registra una advertencia de que la comprobación no se completó. Reduzca la organización y una ejecución posterior lo registrará.
 
 El token es público mientras el registro está publicado; es un límite de cualquier prueba por DNS. Un titular posterior del dominio que lo haya anotado puede publicarlo de nuevo: el registro se encuentra entonces, lo que también anula una caducidad. Quitar el dominio de la organización pone fin a la reclamación de forma definitiva, porque reclamarlo otra vez genera un token nuevo. Un resolvedor recursivo también puede seguir respondiendo desde su caché hasta que venza el TTL del registro, así que un registro eliminado todavía puede encontrarse durante ese tiempo. Un resolvedor configurado para servir registros vencidos también responde más allá del TTL y, sin un límite para ello, un registro antiguo puede seguir encontrándose para siempre: el resolvedor que use el servidor tiene que limitarlo.
 

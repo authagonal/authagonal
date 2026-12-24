@@ -71,6 +71,8 @@ Une ligne `invited` porte `InvitedByUserId`, `InvitedAt` et les rôles proposés
 - **Connexion via une connexion SAML ou OIDC limitée à une organisation.** Le fait que l'IdP propre de l'organisation se porte garant de la personne vaut acceptation de l'invitation (`FederatedOrganizationBinding`, 0.30.2). Sans cela, une personne invitée qui ne se connecte jamais que par SSO se verrait refuser un jeton par le contrôle d'appartenance.
 - **Appartenance automatique** (ci-dessous), lorsque l'utilisateur remplit les conditions.
 
+Un [annuaire](scim#changing-people) qui active ou désactive une personne invitée n'accepte pas l'invitation à sa place : `JoinedAt` est renseigné lorsqu'elle l'accepte ou se connecte par la connexion de l'organisation, ou lorsqu'un administrateur passe le membre à `active`.
+
 Ni une ligne `suspended` ni une ligne `removed` n'est promue par l'une de ces voies ou modifiée par une connexion.
 
 ### Domaines vérifiés et appartenance automatique {#verified-domains-and-automatic-membership}
@@ -116,6 +118,8 @@ L'API d'administration (`AdminApi:Enabled`, portée d'administration) gère les 
 | `GET /api/v1/profile/{userId}/organizations` | Les organisations auxquelles appartient un utilisateur |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Inviter quelqu'un par e-mail, renvoyer l'invitation |
 
+Avec les magasins SQL, DynamoDB et Azure Table de la bibliothèque, une mise à jour qui chevauche la suppression de l'organisation répond `404 organization_not_found` : elle ne réécrit pas l'organisation.
+
 Un échec répond `{ "error": "<code>", "error_description": "..." }` avec `400` (entrée invalide), `404` (introuvable), `409` (conflit) ou `502` (`invite_email_failed`).
 
 ## Vérification des domaines {#domain-verification}
@@ -136,7 +140,9 @@ Un domaine peut changer de mains : la preuve n'est donc pas acquise pour toujour
 
 Avec un domaine caduc, personne ne rejoint plus automatiquement l'organisation du seul fait de son adresse, et l'annuaire de l'organisation n'ajoute personne de nouveau par ce moyen. Les connexions OIDC et SAML propres à l'organisation continuent d'ajouter des membres comme auparavant, que les règles de connexion les rattachent à un locataire ou à un domaine hébergé, ou non. L'organisation garde ce qu'elle a : elle détient toujours le domaine, aucune autre organisation ne peut donc le revendiquer, `VerifiedAt` est conservé, et les membres existants, leurs sessions et leurs appartenances restent intacts (le paragraphe suivant indique la seule limite). Publier de nouveau l'enregistrement lève la caducité à la vérification suivante, ou immédiatement avec `POST /api/v1/organizations/{id}/domains/{domain}/verify`. Le jeton SCIM de l'organisation refuse d'ajouter un utilisateur dont le `userName` est dans le domaine et qui n'est pas déjà un membre actif ou suspendu, ne fait pas entrer un compte venu d'ailleurs par une adresse de ce domaine et ne confirme pas une telle adresse. Un membre que l'annuaire n'a pas encore désigné lui est rattaché. Les [règles de connexion](#sign-in-rules) du domaine s'appliquent toujours.
 
-La connexion SSO propre à l'organisation n'adopte plus, au titre d'un domaine caduc, [un compte qui appartient à une autre organisation](self-service-sso#an-account-that-belongs-to-another-organization).
+La connexion SSO propre à l'organisation n'adopte plus, au titre d'un domaine caduc, [un compte qui appartient à une autre organisation](self-service-sso#an-account-that-belongs-to-another-organization). Un `PUT` ou `PATCH` de son annuaire qui active quelqu'un dont la création n'a jamais abouti est refusé comme une création, avec `400 invalidValue`.
+
+**Limite connue.** Dans les magasins DynamoDB et Azure Table, une organisation est un seul élément dont la taille est limitée. Celle qui est stockée si près de la limite que les champs de la revérification n'y tiennent pas n'enregistre aucun échec et ne devient pas caduque : chaque exécution journalise un avertissement indiquant que la vérification n'a pas abouti. Réduisez l'organisation, et une exécution ultérieure l'enregistrera.
 
 Le jeton est public tant que l'enregistrement est publié : c'est une limite de toute preuve par DNS. Un détenteur ultérieur du domaine qui l'a noté peut le publier de nouveau : l'enregistrement est alors trouvé, ce qui lève aussi une caducité. Retirer le domaine de l'organisation met fin à la revendication pour de bon, car le revendiquer de nouveau crée un nouveau jeton. Un résolveur récursif peut aussi continuer à répondre depuis son cache jusqu'à l'expiration du TTL de l'enregistrement : un enregistrement supprimé peut donc encore être trouvé pendant ce temps. Un résolveur configuré pour servir des enregistrements expirés répond lui aussi au-delà du TTL et, sans limite à cela, un ancien enregistrement peut être trouvé indéfiniment : le résolveur utilisé par le serveur doit en fixer une.
 

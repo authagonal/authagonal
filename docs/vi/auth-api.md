@@ -388,7 +388,7 @@ Content-Type: application/json
 }
 ```
 
-Xác minh một thử thách MFA. Khi thành công, đặt auth cookie và trả về thông tin người dùng. Nếu thử thách đến từ một lần đăng nhập bằng mật khẩu của người dùng bị gắn cờ phải đổi mật khẩu, một mã đúng sẽ được trả lời bằng `403 password_change_required` kèm một `resetToken` thay vào đó (thử thách bị tiêu thụ và không có cookie nào được đặt; xem [Đăng nhập](#login)).
+Xác minh một thử thách MFA. Khi thành công, đặt auth cookie và trả về thông tin người dùng. Nếu thử thách đến từ một lần đăng nhập bằng mật khẩu của người dùng bị gắn cờ phải đổi mật khẩu, một mã đúng sẽ được trả lời bằng `403 password_change_required` kèm một `resetToken` thay vào đó (thử thách bị tiêu thụ và không có cookie nào được đặt; xem [Đăng nhập](#login)). Tài khoản bị vô hiệu hóa sau bước đăng nhập đầu tiên nhận `403 account_disabled`, trước khi bất kỳ mã nào được kiểm tra hay tiêu thụ.
 
 **Phương thức:**
 

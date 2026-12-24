@@ -388,7 +388,7 @@ Content-Type: application/json
 }
 ```
 
-Verifiziert eine MFA-Abfrage. Bei Erfolg wird das Auth-Cookie gesetzt, und die Benutzerinformationen werden zurückgegeben. Stammt die Abfrage von einer Passwortanmeldung eines Benutzers, der zur Änderung seines Passworts markiert ist, wird ein korrekter Code stattdessen mit `403 password_change_required` und einem `resetToken` beantwortet (die Abfrage wird verbraucht, und es wird kein Cookie gesetzt; siehe [Anmelden](#login)).
+Verifiziert eine MFA-Abfrage. Bei Erfolg wird das Auth-Cookie gesetzt, und die Benutzerinformationen werden zurückgegeben. Stammt die Abfrage von einer Passwortanmeldung eines Benutzers, der zur Änderung seines Passworts markiert ist, wird ein korrekter Code stattdessen mit `403 password_change_required` und einem `resetToken` beantwortet (die Abfrage wird verbraucht, und es wird kein Cookie gesetzt; siehe [Anmelden](#login)). Ein seit dem ersten Anmeldeschritt deaktiviertes Konto erhält `403 account_disabled`, bevor ein Code geprüft oder verbraucht wird.
 
 **Methoden:**
 

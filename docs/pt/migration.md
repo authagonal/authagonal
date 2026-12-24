@@ -92,7 +92,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | `ApiResources` do Duende | (achatados) | Audiências → clientes criados pela migração; claims de recursos → âmbitos criados pela migração |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | O CSV `AllowedDomains` é dividido em registos de domínio SSO |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | A mesma divisão de domínios |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Segredo TOTP base32→protegido (`duende-totp`); códigos de recuperação com hash (`duende-rc-{n}`); o utilizador é ignorado se já tiver MFA |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Segredo TOTP base32→protegido (`duende-totp`); códigos de recuperação com hash (`duende-rc-{n}`); apenas para um utilizador com `TwoFactorEnabled`; o utilizador é ignorado se já tiver MFA |
 | `PersistedGrants` do Duende (tokens de atualização) | Concessões | **Impossível com o Duende de origem**, ver abaixo. Exige `MigrateRefreshTokens` *e* `SourceGrantKeysAreUnhashed`; caso contrário, é ignorado com um aviso e os utilizadores voltam a iniciar sessão. |
 
 ### Alteração de palavra-passe, confirmação do telefone, claims e tipos de coluna {#password-change-phone-confirmation-claims-and-column-types}
@@ -105,6 +105,19 @@ Estas colunas e claims opcionais de `AspNetUsers` são lidas quando a origem as 
 - **As colunas de indicador ilegíveis fazem falhar a passagem dos utilizadores.** Uma coluna `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` ou `IsDeleted` que não seja `bit` nem um tipo inteiro faz falhar a passagem dos utilizadores e não escreve nenhum utilizador, em vez de os migrar como se o indicador estivesse inativo.
 - **Tipos de coluna da origem.** Um `DateCreated` do tipo `datetimeoffset`, `datetime` ou `datetime2` é lido (`datetime` e `datetime2` não têm desfasamento e são lidos como UTC), e uma base de dados de origem criada com uma ordenação sensível a maiúsculas e minúsculas (por exemplo `Latin1_General_100_CS_AS`) migra sem perder nada. O conjunto de testes migra uma de cada.
 
+### Utilizadores com dois fatores {#two-factor-users}
+
+`TwoFactorEnabled` é transposto como `MfaEnabled`, possa ou não ser copiado um fator. Só migram uma chave de autenticador e os códigos de recuperação, e apenas para um utilizador com dois fatores ativos: o ASP.NET Identity cria a chave na primeira visita à sua página de configuração, pelo que com os dois fatores desativados pode nunca ter sido verificada, e nem ela nem os códigos de recuperação são copiados. Quem tem dois fatores ativos sem um fator que se possa copiar (normalmente códigos por e-mail ou SMS) mantém a MFA e é convidado a configurar um fator no início de sessão seguinte.
+
+Uma nova execução com `Upsert` não desativa a MFA de um utilizador que a tem ativa e com um fator confirmado no destino, diga a origem o que disser. Por isso, desativar os dois fatores na origem depois de esse utilizador ter sido migrado não o alcança; reponha-o no destino se for isso que pretende.
+
+**Limitação conhecida: contas migradas por uma versão ou compilação anterior.** A sua execução copiava a chave e os códigos de recuperação de utilizadores com dois fatores desativados, e a sua repetição com `Upsert` podia desativar a MFA por cima de um fator registado no destino. Executar esta versão não altera nenhuma das duas coisas. Os candidatos são os utilizadores da origem com `TwoFactorEnabled` a false; `GET /api/v1/profile/{userId}/mfa` mostra o que precisa de atenção:
+
+- `enabled` é `false` enquanto `methods` lista um fator cujo nome não termina em `(pending)`: a MFA está desativada com um fator registado, e uma palavra-passe sozinha pode acrescentar um método de início de sessão.
+- `methods` lista o id `duende-totp` ou `duende-rc-{n}`: a chave da origem ou um código de recuperação está na conta e é aceite como segundo fator assim que a MFA estiver ativa.
+
+`DELETE /api/v1/profile/{userId}/mfa` remove todos os fatores, desativa a MFA e termina as sessões do utilizador; numa política `Required`, volta a registar-se no início de sessão seguinte. `DELETE /api/v1/profile/{userId}/mfa/{credentialId}` remove um.
+
 ## Opções {#options}
 
 | Opção | Predefinição | Descrição |
@@ -112,7 +125,7 @@ Estas colunas e claims opcionais de `AspNetUsers` são lidas quando a origem as 
 | `Enabled` | `false` | Interruptor geral do executor alojado |
 | `DryRun` | `false` | Percorre a origem e produz o relatório de validação completo (conjunto de caracteres/comprimento dos IDs, emails duplicados, inventário de tabelas/colunas, contagens por passagem) sem escrever nada |
 | `Version` | `"1"` | Marcador de execução. Incremente-o para voltar a executar uma passagem delta. Só um marcador `Completed` que não seja `DryRun` impede uma nova execução |
-| `UsersMode` | `CreateOnly` | `CreateOnly` ignora os utilizadores existentes; `Upsert` substitui-os. **Nunca use `Upsert` depois da transição**: destrói as palavras-passe já convertidas e a MFA nova |
+| `UsersMode` | `CreateOnly` | `CreateOnly` ignora os utilizadores existentes; `Upsert` substitui-os. **Nunca use `Upsert` depois da transição**: escreve a origem por cima do que mudou aqui desde então (palavras-passe, bloqueios, desativações, o carimbo de segurança, campos do perfil). A MFA mantém-se ativa para um utilizador com um fator confirmado aqui |
 | `MigrateClients` | `true` | Migra os clientes OAuth. Os clientes definidos na configuração prevalecem sempre e os clientes existentes são ignorados |
 | `MigrateRefreshTokens` | `false` | Inclui os tokens de atualização ativos. Exige `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Declara que `PersistedGrants.Key` de origem guarda os identificadores textualmente. Só é verdade num fork com um armazenamento de concessões personalizado |

@@ -252,6 +252,7 @@ PATCH 都是如此。Entra 和 Okta 的默认属性映射中包含其中几项�
 - `ScimProvisionedByClientId` 字段记录是哪个 SCIM 客户端创建了该用户。
 - 如果客户端配置了 `ProvisioningApps`，会自动触发 TCC 预配。如果预配拒绝了该用户，SCIM 创建会被回滚，响应为 SCIM `400`，带有 `scimType: invalidValue` 和一条固定消息（有意不把下游应用自己的文本回显给 SCIM 客户端）。
 - 创建一个 `userName` 或 `externalId` 已存在的用户会返回 SCIM `409` 冲突。通过 PUT 或 PATCH 修改邮箱时，也以同样的方式检查冲突。
+- `externalId` 索引在账户之后写入。中途停止的请求重新发送即可完成：`PUT` 或 `PATCH` 照常完成，`POST` 虽然仍对 `userName` 返回 `409`，但同样会完成。
 
 ### 用户停用 {#user-deactivation}
 - `DELETE /scim/v2/Users/{id}` 会为资源**写入墓碑**：停用该用户，保留本地记录，并标记 `ScimDeletedAt`。之后的 `GET /scim/v2/Users/{id}` 会返回 **404**，这是 RFC 7644 §3.6 的要求（“the service provider MUST return a 404 for all operations associated with the previously deleted resource”）。不要通过回读资源并期望得到 `active: false` 来确认取消预配。读取返回 404，这本身就代表成功。
@@ -260,6 +261,7 @@ PATCH 都是如此。Entra 和 Okta 的默认属性映射中包含其中几项�
 - 已停用的用户无法通过密码、SAML 或 OIDC 登录。
 - 停用时会撤销所有授权（刷新令牌、会话）。
 - 下游应用的取消预配只由 `DELETE` 触发；`PATCH` 停用会撤销授权，但不会触及下游应用。
+- 删除账户本身（管理 API、清除）会移除与其绑定的 `externalId` 索引行，因此该 `externalId` 可以再次使用。
 
 ### 过滤 {#filtering}
 支持 RFC 7644 §3.4.2.2 的完整过滤器语法。
@@ -309,6 +311,8 @@ meta.lastModified gt "2026-01-01T00:00:00Z"
 - **移除所有成员：**`op: "remove"`，`path: "members"` 且不带值，会清空该组。
 
 不是数组的 `members` 值会以 `400 invalidValue` 拒绝。
+
+对在请求应用过程中被删除的组执行 `PUT` 或 `PATCH` 返回 `404`，不会让该组复活。
 
 ### 组到角色的映射 {#group-to-role-mapping}
 SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色）对一行存储，一个组可以授予多个角色。映射在**令牌签发时**解析：用户的有效角色等于其直接分配的角色加上其所属的每个已映射组的角色，因此添加或移除组成员会在下一个令牌中生效，而无需修改用户记录。映射存储为空时不产生任何作用。
@@ -440,6 +444,8 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 - `PATCH` 支持带或不带 `path` 的 `add` 和 `replace`、必须带 `path` 的 `remove`，也支持 `emails[type eq "work"].value` 这样的过滤路径。移除 `userName` 或 `active`，或写入 `id`、`meta` 或 `groups`，返回 `400 mutability`。
 - 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。
 - 别人已经使用的 `userName`、`externalId` 或邮箱返回 `409`。例外是带有 `active: false` 的 `PUT` 或 `PATCH`:其他成员已占用的 `userName` 或 `externalId` 保持原样、不予应用,其他账户已占用或格式无效的邮箱也同样保持原样(不返回 `400 invalidValue`),请求的其余部分照常生效,响应显示实际存储的值。
+- 对从未创建完成的人员设置 `active: true`，在其域名认领[已失效](organizations#re-checking-a-verified-domain)期间会像创建一样以 `400 invalidValue` 拒绝。
+- 受邀但尚未接受的人员，其邮箱地址不会被移动。会移动该地址的请求不写入姓名、语言和邮箱中的任何一项，响应显示已存储的内容。启用或停用此类人员不视为本人接受邀请。
 
 一个账户可以属于多个组织。只有当账户的邮箱以及新邮箱都在本组织的已验证域名内，或账户是 SCIM 为本组织创建的、两个邮箱都不在另一个组织的已验证域名内且没有其他组织拥有此人时，本组织才能写入**姓名、语言和邮箱**。否则这些更改会被接受但不应用，响应中显示的是账户现有的内容。`active`、`roles`、`userName` 和 `externalId` 仍然会应用。
 

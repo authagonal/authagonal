@@ -71,6 +71,8 @@ Uma linha `invited` carrega `InvitedByUserId`, `InvitedAt` e os papéis oferecid
 - **Início de sessão através de uma ligação SAML ou OIDC com âmbito de organização.** O facto de o próprio IdP da organização garantir a pessoa aceita o convite (`FederatedOrganizationBinding`, 0.30.2). Sem isto, um convidado que só alguma vez inicie sessão através de SSO teria um token recusado pela verificação de associação.
 - **Associação automática** (abaixo), quando o utilizador cumpre os requisitos.
 
+Um [diretório](scim#changing-people) que ativa ou desativa uma pessoa convidada não aceita o convite por ela: `JoinedAt` é registado quando ela o aceita ou inicia sessão através da ligação da organização, ou quando um administrador define o membro como `active`.
+
 Nem uma linha `suspended` nem uma linha `removed` é promovida por nenhum desses caminhos ou alterada por um login.
 
 ### Domínios verificados e associação automática {#verified-domains-and-automatic-membership}
@@ -116,6 +118,8 @@ A API de administração (`AdminApi:Enabled`, escopo de administração) gerenci
 | `GET /api/v1/profile/{userId}/organizations` | As organizações às quais um usuário pertence |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Convidar alguém por e-mail, reenviar o convite |
 
+Com os armazenamentos SQL, DynamoDB e Azure Table da biblioteca, uma atualização que coincida com a eliminação da organização responde `404 organization_not_found`: não volta a escrever a organização.
+
 Uma falha responde `{ "error": "<code>", "error_description": "..." }` com `400` (entrada inválida), `404` (não encontrado), `409` (conflito) ou `502` (`invite_email_failed`).
 
 ## Verificação de domínios {#domain-verification}
@@ -136,7 +140,9 @@ Um domínio pode mudar de mãos, por isso a prova não vale para sempre. Cerca d
 
 Com um domínio expirado, já ninguém entra automaticamente na organização pelo seu endereço, e o diretório da organização não adiciona ninguém de novo por ele. As ligações OIDC e SAML da própria organização continuam a adicionar membros como antes, quer as regras de login as fixem a um inquilino ou domínio alojado, quer não. A organização mantém o que tem: continua a deter o domínio, de modo que nenhuma outra pode reivindicá-lo, `VerifiedAt` permanece, e os membros existentes, as suas sessões e associações ficam intactos (o parágrafo seguinte indica o único limite). Publicar o registro de novo anula a expiração na verificação seguinte, ou de imediato com `POST /api/v1/organizations/{id}/domains/{domain}/verify`. O token SCIM da organização recusa adicionar um utilizador cujo `userName` esteja no domínio e que não seja já um membro ativo ou suspenso, não traz uma conta de outro lugar por um endereço desse domínio e não confirma esse endereço. Um membro que o diretório ainda não nomeou fica ligado a ele. As [regras de login](#sign-in-rules) do domínio continuam a aplicar-se.
 
-A ligação SSO da própria organização deixa de adotar, com base num domínio expirado, [uma conta que pertence a outra organização](self-service-sso#an-account-that-belongs-to-another-organization).
+A ligação SSO da própria organização deixa de adotar, com base num domínio expirado, [uma conta que pertence a outra organização](self-service-sso#an-account-that-belongs-to-another-organization). Um `PUT` ou `PATCH` do seu diretório que ative alguém cuja criação nunca terminou é recusado como uma criação, com `400 invalidValue`.
+
+**Limitação conhecida.** Nos armazenamentos DynamoDB e Azure Table, uma organização é um único item com um limite de tamanho. Uma guardada tão perto desse limite que os campos da reverificação não cabem não regista qualquer falha e não expira: cada execução regista um aviso de que a verificação não terminou. Reduza a organização e uma execução posterior regista-a.
 
 O token é público enquanto o registro está publicado; é um limite de qualquer prova por DNS. Um detentor posterior do domínio que o tenha anotado pode publicá-lo de novo: o registro é então encontrado, o que também anula uma expiração. Remover o domínio da organização encerra a reivindicação de vez, porque reivindicá-lo de novo gera um token novo. Um resolvedor recursivo também pode continuar a responder a partir do seu cache até terminar o TTL do registro, pelo que um registro removido ainda pode ser encontrado durante esse tempo. Um resolvedor configurado para servir registros expirados também responde além do TTL e, sem um limite para isso, um registro antigo pode continuar a ser encontrado para sempre: o resolvedor que o servidor usa tem de o limitar.
 

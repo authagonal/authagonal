@@ -388,7 +388,7 @@ Content-Type: application/json
 }
 ```
 
-Verifica una comprobación de MFA. Si tiene éxito, establece la cookie de autenticación y devuelve la información del usuario. Si la comprobación procede de un inicio de sesión con contraseña de un usuario marcado para cambiar su contraseña, un código correcto se responde con `403 password_change_required` y un `resetToken` en su lugar (la comprobación se consume y no se establece ninguna cookie; véase [Inicio de sesión](#login)).
+Verifica una comprobación de MFA. Si tiene éxito, establece la cookie de autenticación y devuelve la información del usuario. Si la comprobación procede de un inicio de sesión con contraseña de un usuario marcado para cambiar su contraseña, un código correcto se responde con `403 password_change_required` y un `resetToken` en su lugar (la comprobación se consume y no se establece ninguna cookie; véase [Inicio de sesión](#login)). Una cuenta desactivada después del primer paso del inicio de sesión recibe `403 account_disabled`, antes de comprobar o gastar ningún código.
 
 **Métodos:**
 

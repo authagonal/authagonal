@@ -71,6 +71,8 @@ Một dòng `invited` mang `InvitedByUserId`, `InvitedAt` và các vai trò đư
 - **Đăng nhập qua một kết nối SAML hoặc OIDC theo phạm vi tổ chức.** Việc IdP của chính tổ chức đó xác nhận cho người đó đồng nghĩa với chấp nhận lời mời (`FederatedOrganizationBinding`, 0.30.2). Nếu không có điều này, một người được mời chỉ luôn đăng nhập qua SSO sẽ bị phép kiểm tra tư cách thành viên từ chối cấp token.
 - **Tư cách thành viên tự động** (bên dưới), khi người dùng đủ điều kiện.
 
+Một [thư mục](scim#changing-people) bật hoặc tắt một người được mời không chấp nhận lời mời thay họ: `JoinedAt` được ghi khi họ chấp nhận hoặc đăng nhập qua kết nối của tổ chức, hoặc khi quản trị viên đặt thành viên thành `active`.
+
 Cả dòng `suspended` lẫn dòng `removed` đều không được nâng lên bởi bất kỳ đường nào trong số này và không lần đăng nhập nào thay đổi chúng.
 
 ### Tên miền đã xác minh và tư cách thành viên tự động {#verified-domains-and-automatic-membership}
@@ -116,6 +118,8 @@ API quản trị (`AdminApi:Enabled`, phạm vi quản trị) quản lý tổ ch
 | `GET /api/v1/profile/{userId}/organizations` | Các tổ chức mà một người dùng thuộc về |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Mời ai đó qua email, gửi lại lời mời |
 
+Với các kho SQL, DynamoDB và Azure Table của thư viện, một lần cập nhật trùng với việc xóa tổ chức trả về `404 organization_not_found`: nó không ghi lại tổ chức đó.
+
 Một lỗi trả về `{ "error": "<code>", "error_description": "..." }` với `400` (đầu vào không hợp lệ), `404` (không tìm thấy), `409` (xung đột) hoặc `502` (`invite_email_failed`).
 
 ## Xác minh miền {#domain-verification}
@@ -136,7 +140,9 @@ Một miền có thể đổi chủ, nên bằng chứng không có giá trị m
 
 Với miền đã hết hiệu lực, không còn ai tự động gia nhập nhờ địa chỉ của mình, và thư mục của tổ chức cũng không thêm người mới theo địa chỉ đó. Các kết nối OIDC và SAML riêng của tổ chức vẫn thêm thành viên như trước, dù quy tắc đăng nhập có ghim chúng vào một đối tượng thuê hoặc miền được lưu trữ hay không. Những gì tổ chức đang có được giữ nguyên: tổ chức vẫn giữ miền đó nên không tổ chức nào khác đăng ký được, `VerifiedAt` vẫn còn, và các thành viên hiện có, phiên cùng tư cách thành viên của họ không bị ảnh hưởng (đoạn tiếp theo nêu giới hạn duy nhất). Công bố lại bản ghi sẽ gỡ trạng thái này ở lần kiểm tra sau, hoặc ngay lập tức bằng `POST /api/v1/organizations/{id}/domains/{domain}/verify`. Token SCIM của tổ chức từ chối thêm người dùng có `userName` thuộc miền mà chưa phải là thành viên đang hoạt động hoặc bị tạm ngưng, không đưa một tài khoản từ nơi khác vào chỉ vì một địa chỉ thuộc miền, và không xác nhận địa chỉ như vậy. Một thành viên mà thư mục chưa nêu tên sẽ được liên kết với thư mục. Các [quy tắc đăng nhập](#sign-in-rules) trên miền vẫn được áp dụng.
 
-Kết nối SSO riêng của tổ chức không còn dựa vào một miền đã hết hiệu lực để tiếp nhận [tài khoản thuộc về một tổ chức khác](self-service-sso#an-account-that-belongs-to-another-organization).
+Kết nối SSO riêng của tổ chức không còn dựa vào một miền đã hết hiệu lực để tiếp nhận [tài khoản thuộc về một tổ chức khác](self-service-sso#an-account-that-belongs-to-another-organization). Một `PUT` hoặc `PATCH` từ thư mục của tổ chức nhằm kích hoạt người có lần tạo chưa bao giờ hoàn tất bị từ chối như một lần tạo, với `400 invalidValue`.
+
+**Hạn chế đã biết.** Trong các kho DynamoDB và Azure Table, một tổ chức là một mục duy nhất có giới hạn kích thước. Tổ chức được lưu sát giới hạn đến mức các trường của việc kiểm tra lại không vừa sẽ không ghi nhận lần lỡ nào và không hết hiệu lực: mỗi lần chạy ghi một cảnh báo rằng việc kiểm tra chưa hoàn tất. Hãy làm tổ chức nhỏ lại, một lần chạy sau sẽ ghi nhận.
 
 Token là công khai trong thời gian bản ghi được công bố; đó là giới hạn của mọi bằng chứng qua DNS. Người nắm giữ miền về sau, nếu đã ghi lại token, có thể công bố lại nó: khi đó bản ghi được tìm thấy, và điều này cũng gỡ trạng thái hết hiệu lực. Gỡ miền khỏi tổ chức sẽ chấm dứt đăng ký vĩnh viễn, vì đăng ký lại sẽ tạo token mới. Resolver đệ quy cũng có thể tiếp tục trả lời từ cache của nó cho đến khi TTL của bản ghi kết thúc, nên bản ghi đã gỡ vẫn có thể được tìm thấy trong khoảng thời gian đó. Resolver được cấu hình để trả bản ghi đã hết hạn cũng trả lời quá TTL, và nếu không có giới hạn cho việc đó thì bản ghi cũ có thể được tìm thấy mãi: resolver mà máy chủ dùng phải đặt giới hạn.
 

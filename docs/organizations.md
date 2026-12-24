@@ -70,6 +70,8 @@ An `invited` row carries `InvitedByUserId`, `InvitedAt`, and any roles the invit
 - **Signing in through an organization-scoped SAML or OIDC connection.** The organization's own IdP vouching for the person accepts the invitation (`FederatedOrganizationBinding`, 0.30.2). Without it an invitee who only ever signs in through SSO would be refused a token by the membership gate.
 - **Automatic membership** (below), when the user qualifies.
 
+A [directory](scim#changing-people) that turns an invited person on or off does not accept the invitation for them: `JoinedAt` is stamped when they accept it or sign in through the organization's connection, or when an administrator sets the member `active`.
+
 Neither a `suspended` nor a `removed` row is promoted by any of these routes or modified by a sign-in.
 
 ### Verified domains and automatic membership
@@ -115,6 +117,8 @@ The admin API (`AdminApi:Enabled`, the admin scope) manages organizations, membe
 | `GET /api/v1/profile/{userId}/organizations` | The organizations one user belongs to |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Invite someone by email, send the invitation again |
 
+With the library's SQL, DynamoDB and Azure Table stores, an update that overlaps the organization's delete answers `404 organization_not_found`: it does not write the organization back.
+
 A failure answers `{ "error": "<code>", "error_description": "..." }` with `400` (invalid input), `404` (not found), `409` (conflict) or `502` (`invite_email_failed`). An organization is one stored item, domains, metadata and branding included, so one larger than the storage provider holds (on Azure Tables, 64 KiB in one property or 1 MiB in all; on DynamoDB, 400 KB) is `400 organization_too_large`.
 
 ## Domain verification
@@ -135,7 +139,9 @@ A domain can change hands, so the proof is not kept for good. About once a day t
 
 A lapsed domain no longer lets anyone join automatically by their address, and the organization's directory adds nobody new by one. The organization's own OIDC and SAML connections, whether the sign-in rules pin them to a tenant or hosted domain or not, go on adding members as before. The organization keeps what it has: it still holds the domain, so no other organization can claim it, `VerifiedAt` stays, and existing members, their sessions and memberships are untouched (the next paragraph has the one limit). Publishing the record again lifts the lapse at the next check, or at once with `POST /api/v1/organizations/{id}/domains/{domain}/verify`. The organization's SCIM token refuses to add a user whose `userName` is in the domain and who is not already an active or suspended member, does not take an account from elsewhere in by an address in it, and does not confirm such an address. A member the directory has not named yet is linked to it. [Sign-in rules](#sign-in-rules) on the domain still apply.
 
-The organization's own SSO connection no longer adopts [an account that belongs to another organization](self-service-sso#an-account-that-belongs-to-another-organization) on the strength of a lapsed domain.
+The organization's own SSO connection no longer adopts [an account that belongs to another organization](self-service-sso#an-account-that-belongs-to-another-organization) on the strength of a lapsed domain. A `PUT` or `PATCH` from its directory that turns on somebody whose create was never finished is refused like a create, `400 invalidValue`.
+
+**Known limit.** In the DynamoDB and Azure Table stores an organization is one item with a size limit. One stored so close to it that the re-check's fields do not fit records no miss and does not lapse: each run logs a warning that the check did not complete. Make the organization smaller, and a later run records it.
 
 The token is public while the record is published, which is a limit of any DNS proof. A later holder of the domain who recorded it can publish it again: the record is then found, which also lifts a lapse. Removing the domain from the organization ends the claim for good, because claiming it again makes a new token. A recursive resolver may also keep answering from its cache until the record's TTL ends, so a removed record can still be found for that long. A resolver configured to serve expired records answers past the TTL too, and with no limit on that an old record can go on being found for good: the resolver the server uses has to limit it.
 

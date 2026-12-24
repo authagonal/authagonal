@@ -102,7 +102,7 @@ The command line is checked before anything is connected to or written. An argum
 | Duende `ApiResources` | (flattened) | Audiences → migration-created clients; resource claims → migration-created scopes |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | `AllowedDomains` CSV split into SSO domain records |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | Same domain splitting |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | TOTP secret base32→protected (`duende-totp`); recovery codes hashed (`duende-rc-{n}`); written before the row of a user the run creates; a user already in the target with any confirmed credential is skipped |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | TOTP secret base32→protected (`duende-totp`); recovery codes hashed (`duende-rc-{n}`); only for a user with `TwoFactorEnabled`; written before the row of a user the run creates; a user already in the target with any confirmed credential is skipped |
 | Duende `PersistedGrants` (refresh tokens) | Grants | **Not possible against stock Duende**, see below. Requires `MigrateRefreshTokens` *and* `SourceGrantKeysAreUnhashed`; otherwise skipped with a warning and users re-login. |
 
 ### Password change, phone confirmation, claims and column types
@@ -129,9 +129,18 @@ For a skipped user with no row in the target, nothing keyed on their id (externa
 
 ### Two-factor users
 
-`TwoFactorEnabled` is carried over as `MfaEnabled` whether or not a factor can be copied. Only an authenticator key and recovery codes migrate; in ASP.NET Identity, two-factor without an authenticator key usually means email or SMS codes, which have nothing to copy. Turning MFA off for those users would remove a protection they had, so it stays on: at their next sign-in (by password, or through a SAML or OIDC connection that challenges for MFA) they are asked to set up a factor before they get a session, whatever the client's `MfaPolicy`. Until then their first factor alone decides who enrolls.
+`TwoFactorEnabled` is carried over as `MfaEnabled` whether or not a factor can be copied. Only an authenticator key and recovery codes migrate, and only for a user with two-factor on: ASP.NET Identity makes the key on the first visit to its set-up page, so with two-factor off it may never have been verified, and neither it nor the recovery codes are copied. In ASP.NET Identity, two-factor without an authenticator key usually means email or SMS codes, which have nothing to copy. Turning MFA off for those users would remove a protection they had, so it stays on: at their next sign-in (by password, or through a SAML or OIDC connection that challenges for MFA) they are asked to set up a factor before they get a session, whatever the client's `MfaPolicy`. Until then their first factor alone decides who enrolls.
 
 A user the run creates gets their authenticator key and recovery codes before their row, so the run can write to a target that is already serving sign-ins. The same order applies when `Upsert` turns MFA on for a user already there. If a factor cannot be stored, the row is not written, the users pass fails, and running again completes it. Until the MFA pass at the end reaches them, a user who turns two-factor on in the source while the run is reading users can still have MFA on and no factor, as can one [an earlier run left that way](#before-you-upgrade-finish-an-unfinished-migration).
+
+An `Upsert` rerun does not turn MFA off for a user who has MFA on and a confirmed factor in the target, whatever the source says. So turning two-factor off in the source after such a user was migrated does not reach them; reset it in the target if that is what you want.
+
+**Known limit: accounts an earlier release or build migrated.** Its run copied the key and recovery codes of users with two-factor off, and its `Upsert` rerun could turn MFA off over a factor enrolled in the target. Running this release changes neither. The candidates are the source users with `TwoFactorEnabled` false; `GET /api/v1/profile/{userId}/mfa` shows one that needs attention:
+
+- `enabled` is `false` while `methods` lists a factor whose name does not end in `(pending)`: MFA is off with a factor on file, and a password alone can add a sign-in method.
+- `methods` lists the id `duende-totp` or `duende-rc-{n}`: the source's key or a recovery code is on the account, and is accepted as a second factor once MFA is on.
+
+`DELETE /api/v1/profile/{userId}/mfa` removes every factor, turns MFA off and ends the user's sessions; under a `Required` policy they enrol again at their next sign-in. `DELETE /api/v1/profile/{userId}/mfa/{credentialId}` removes one.
 
 The run warns with the number of users it carries over with MFA on and no factor (a factor setup that was never completed does not count as one) and the ids of the first 20 (by id order), so you can tell them beforehand or reset them.
 
@@ -142,7 +151,7 @@ The run warns with the number of users it carries over with MFA on and no factor
 | `Enabled` | `false` | Master switch for the hosted runner |
 | `DryRun` | `false` | Walk the source and produce the full validation report (id charset/length, duplicate emails, table/column inventory, per-pass counts) without writing. Its user and login counts and collision warnings are those of a real run against the target as it stands, with one exception: a dry run repairs no index, so where a user in the target who is not indexed by email shares an address, it can name the other one as the winner |
 | `Version` | `"1"` | Run marker. Bump to re-run a delta sweep. Only a `Completed`, non-`DryRun` marker blocks a re-run |
-| `UsersMode` | `CreateOnly` | `CreateOnly` skips existing users; `Upsert` overwrites. **Never `Upsert` post-cutover**, it clobbers rehashed passwords and new MFA |
+| `UsersMode` | `CreateOnly` | `CreateOnly` skips existing users; `Upsert` overwrites. **Never `Upsert` post-cutover**: it writes the source over what has changed here since (passwords, lockouts, deactivations, the security stamp, profile fields). MFA stays on for a user with a confirmed factor here |
 | `MigrateClients` | `true` | Migrate OAuth clients. Config-seeded clients always win and existing clients are skipped |
 | `MigrateRefreshTokens` | `false` | Include active refresh tokens. Requires `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Asserts the source `PersistedGrants.Key` holds handles verbatim. Only true for a fork with a custom grant store |

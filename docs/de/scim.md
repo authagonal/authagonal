@@ -252,6 +252,7 @@ verwenden Sie stattdessen `organizationId` am Token.
 - Das Anlegen eines Benutzers, dessen `userName` oder `externalId` bereits existiert, liefert einen SCIM-Konflikt `409`. Änderungen der E-Mail-Adresse per PUT oder PATCH werden auf dieselbe Weise auf Konflikte geprüft.
 
 Das Anlegen und Deaktivieren von Benutzern wie hier beschrieben gilt für ein client-bezogenes Token. Zur anderen Art siehe [Organisationsbezogenes SCIM](#organization-scoped-scim).
+- Der `externalId`-Index wird nach dem Konto geschrieben. Eine Anfrage, die dazwischen abgebrochen ist, wird durch erneutes Senden abgeschlossen: ein `PUT` oder `PATCH` wie gewohnt, und ein `POST`, obwohl er weiterhin mit `409` auf den `userName` antwortet.
 
 ### Deaktivieren von Benutzern {#user-deactivation}
 - `DELETE /scim/v2/Users/{id}` versieht die Ressource mit einem **Tombstone**: Es deaktiviert den Benutzer, behält den lokalen Datensatz und setzt `ScimDeletedAt`. Ein anschließendes `GET /scim/v2/Users/{id}` liefert **404**, wie RFC 7644 §3.6 es verlangt („the service provider MUST return a 404 for all operations associated with the previously deleted resource“). Bestätigen Sie eine Deprovisionierung nicht, indem Sie die Ressource zurücklesen und `active: false` erwarten. Das Lesen liefert 404, und genau das ist der Erfolg.
@@ -260,6 +261,7 @@ Das Anlegen und Deaktivieren von Benutzern wie hier beschrieben gilt für ein cl
 - Deaktivierte Benutzer können sich weder per Passwort noch per SAML oder OIDC anmelden.
 - Bei der Deaktivierung werden alle Grants (Refresh Tokens, Sitzungen) widerrufen.
 - Die Deprovisionierung nachgelagerter Anwendungen wird nur durch `DELETE` ausgelöst; eine Deaktivierung per `PATCH` widerruft Grants, lässt nachgelagerte Anwendungen aber unberührt.
+- Das Löschen des Kontos selbst (Admin-API, Bereinigung) entfernt die daran gebundenen Zeilen des `externalId`-Index, sodass die `externalId` wieder verwendet werden kann.
 
 ### Filterung {#filtering}
 Die vollständige Filtergrammatik nach RFC 7644 §3.4.2.2 wird unterstützt.
@@ -309,6 +311,8 @@ gefilterte Menge tatsächlich leer ist. Behandeln Sie die erste leere Seite nich
 - **Alle Mitglieder entfernen:** `op: "remove"` mit `path: "members"` und ohne Wert leert die Gruppe.
 
 Ein `members`-Wert, der kein Array ist, wird mit `400 invalidValue` abgelehnt.
+
+Ein `PUT` oder `PATCH` auf eine Gruppe, die gelöscht wird, während die Anfrage angewendet wird, antwortet mit `404` und bringt die Gruppe nicht zurück.
 
 ### Zuordnung von Gruppen zu Rollen {#group-to-role-mapping}
 Die Mitgliedschaft in einer SCIM-Gruppe kann Anwendungsrollen gewähren. Zuordnungen bestehen aus einer Zeile pro Paar (Gruppe, Rolle), und eine Gruppe kann mehrere Rollen gewähren. Sie werden bei der **Token-Ausstellung** aufgelöst: Die effektiven Rollen eines Benutzers sind seine direkt zugewiesenen Rollen plus die Rollen jeder zugeordneten Gruppe, der er angehört. Das Hinzufügen oder Entfernen eines Gruppenmitglieds wirkt sich also beim nächsten Token aus, ohne den Benutzerdatensatz anzufassen. Ein leerer Zuordnungsspeicher hat keine Wirkung.
@@ -440,6 +444,8 @@ Ein Mandant eines Issuers gehört zu einer einzigen Organisation. Eine Änderung
 - `PATCH` akzeptiert `add` und `replace` mit oder ohne `path`, `remove` nur mit `path`, und gefilterte Pfade wie `emails[type eq "work"].value`. `userName` oder `active` zu entfernen oder `id`, `meta` oder `groups` zu schreiben, ergibt `400 mutability`.
 - Die E-Mail-Adresse folgt einem neuen `userName` nur dort, wo der alte `userName` die E-Mail-Adresse war.
 - Ein `userName`, eine `externalId` oder eine E-Mail-Adresse, die jemand anderes hat, ergibt `409`. Ausgenommen ist ein `PUT` oder `PATCH` mit `active: false`: Ein `userName` oder eine `externalId`, die ein anderes Mitglied hat, bleibt wie bisher, ebenso eine E-Mail-Adresse, die ein anderes Konto hat oder die ungültig ist (kein `400 invalidValue`), der Rest der Anfrage wird angewendet, und die Antwort zeigt die gespeicherten Werte.
+- `active: true` für jemanden, dessen Anlegen nie abgeschlossen wurde, wird wie ein Anlegen mit `400 invalidValue` abgelehnt, solange der Anspruch auf seine Domain [verfallen](organizations#re-checking-a-verified-domain) ist.
+- Die Adresse einer eingeladenen Person, die noch nicht angenommen hat, wird nicht verschoben. Eine Anfrage, die sie verschieben würde, schreibt weder Name noch Sprache noch E-Mail, und die Antwort zeigt, was gespeichert ist. Eine solche Person zu aktivieren oder zu deaktivieren gilt nicht als ihre Annahme.
 
 Ein Konto kann mehreren Organisationen angehören. Diese Organisation darf **Namen, Sprache und E-Mail-Adresse** nur dann schreiben, wenn die E-Mail-Adresse des Kontos und die neue in ihrer verifizierten Domain liegen oder wenn SCIM das Konto für sie angelegt hat, keine der beiden Adressen in der verifizierten Domain einer anderen Organisation liegt und keine andere Organisation die Person führt. Andernfalls werden diese Änderungen angenommen und nicht angewendet, und die Antwort zeigt, was das Konto enthält. `active`, `roles`, `userName` und `externalId` gelten weiterhin.
 

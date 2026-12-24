@@ -361,7 +361,8 @@
   failure should throw `FailedLoginNotRecordedException` rather than return false.
 - **Verified organization domains are re-checked, on by default.** About once a day the leader looks up the TXT record
   of every verified domain again. A domain whose record has been missing for seven days, over at least three checks,
-  lapses: it no longer admits anyone automatically, the organization's SCIM token adds nobody new in it, and the
+  lapses: it no longer admits anyone automatically, the organization's SCIM token adds nobody new in it (turning on
+  somebody a create left unfinished is refused as a create is), and the
   organization's own SSO connection no longer adopts another organization's account on the strength of it. Only checks
   no further apart than the grace period count towards it: after a longer gap the count and the start begin again, so
   where checks of a domain come further apart than that (too low a `MaxLookupsPerRun` for the number of domains, or an
@@ -383,7 +384,7 @@
   the organization as it read it, so one made while a check was being recorded can put the earlier check fields back.
 - The default `ITxtResolver` throws when a name server answers with an error or a referral, where it returned no
   records. An implementation of your own should return an empty list only when the record is known not to be there.
-- The default `ITxtResolver` does not cache.
+- The default `ITxtResolver` does not cache, and a cancelled lookup throws as a cancellation.
 - `IOrganizationStore.TryUpdateAsync` is a conditional update, and the re-check writes through it. The SQL, DynamoDB and
   Azure Table stores implement it conditionally, so there the re-check cannot undo an administrator's concurrent change
   and never creates a row. The default implementation reads and then upserts, which a concurrent write can still slip
@@ -393,6 +394,24 @@
 - A paged organization listing leaves out, and logs, a row it cannot read instead of failing.
 - A paging cursor whose key the store cannot hold (NUL on PostgreSQL, over 1024 bytes on DynamoDB, `/`, `\`, `#`, `?` or a
   control character on Azure Table) is refused as `invalid_cursor`.
+- **`IScimGroupStore` and `IOrganizationStore` gain `TryReplaceAsync`**, which writes only over a row that is still
+  there. The SCIM group `PUT` and `PATCH` and the administration of an existing organization write with it, so an
+  update that overlaps a delete answers `404` (`organization_not_found` on the organization routes) instead of bringing
+  the row back. The SQL, DynamoDB and Azure Table stores implement it conditionally. The default implementation reads
+  and then writes, which a delete can still slip between: a custom store should override it if it can write
+  conditionally. `UpsertAsync` on the library's organization stores now throws when the organization it read was
+  deleted before the write, and `TryUpdateAsync` on DynamoDB and Azure Table throws `StoreItemTooLargeException` for
+  an organization too large to store, as their other writes do.
+- **`/api/auth/mfa/verify` answers `403 account_disabled`** for an account deactivated after the first sign-in step,
+  before any code is checked or spent.
+- **An organization's directory no longer moves the address of somebody who was invited and has not accepted.** A SCIM
+  `PUT` or `PATCH` that would move it writes none of name, language or email, and the answer shows what is stored. The
+  directory turning an invited member on or off no longer stamps `JoinedAt`: accepting the invitation, signing in
+  through the organization's connection, or an administrator setting the member `active` does.
+- **The Duende migration copies an authenticator key and recovery codes only for a user with two-factor on**, and an
+  `Upsert` rerun no longer turns MFA off for a user who has it on with a confirmed factor in the target. Accounts an
+  earlier run left in either state stay in it: see [Two-factor users](docs/migration.md#two-factor-users) for how to
+  find and reset them.
 
 ### Fixed
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
@@ -444,6 +463,14 @@
   not complete left the node signing with, and publishing, a key that had been removed from the store. It now stops
   using it at that refresh, and the published successor takes over where one can; with no key left that may sign, token
   requests answer 503. While the store cannot be listed at all, the node keeps the keys it has, as before.
+- Deleting an account, by any route, removes the SCIM `externalId` index rows bound to it, in every store, so the
+  `externalId` can be used again and an account later created under the same id does not answer to it.
+- SCIM user `PUT` and `PATCH` write the `externalId` index after the account. A request answered `404` leaves no row,
+  one that stops part-way is finished by sending it again, and so is a `POST` that stopped before the row was written
+  (it still answers `409` on the `userName`). A row whose account no longer agrees with it, or has gone, is released
+  instead of refusing the next create.
+- On DynamoDB and Azure Table, a SCIM group write refused as too large leaves nothing behind in storage, and the next
+  good write or the delete of the group removes what earlier refusals left.
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
   writes, so a corrupt later file left earlier tables already cleaned and partly written. Every file in scope,
   tombstones included, is now hash-checked, decrypted, decompressed and parsed first, and any failure refuses the

@@ -91,7 +91,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | `ApiResources` của Duende | (làm phẳng) | Audience → các client do việc di chuyển tạo ra; claim của resource → các scope do việc di chuyển tạo ra |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | CSV `AllowedDomains` được tách thành các bản ghi tên miền SSO |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | Tách tên miền theo cùng cách |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Secret TOTP base32→được bảo vệ (`duende-totp`); mã khôi phục được băm (`duende-rc-{n}`); người dùng bị bỏ qua nếu đã có MFA |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Secret TOTP base32→được bảo vệ (`duende-totp`); mã khôi phục được băm (`duende-rc-{n}`); chỉ cho người dùng có `TwoFactorEnabled`; người dùng bị bỏ qua nếu đã có MFA |
 | `PersistedGrants` của Duende (refresh token) | Grant | **Không thể thực hiện với Duende nguyên bản**, xem bên dưới. Cần `MigrateRefreshTokens` *và* `SourceGrantKeysAreUnhashed`; nếu không sẽ bị bỏ qua kèm cảnh báo và người dùng phải đăng nhập lại. |
 
 ### Đổi mật khẩu, xác nhận số điện thoại, claim và kiểu cột {#password-change-phone-confirmation-claims-and-column-types}
@@ -104,6 +104,19 @@ Các cột và claim `AspNetUsers` tùy chọn này được đọc khi nguồn 
 - **Cột cờ không đọc được làm lượt người dùng thất bại.** Một cột `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` hoặc `IsDeleted` không phải `bit` cũng không phải kiểu số nguyên sẽ làm lượt người dùng thất bại và không ghi người dùng nào, thay vì di chuyển người dùng như thể cờ không được đặt.
 - **Kiểu cột ở nguồn.** Cột `DateCreated` kiểu `datetimeoffset`, `datetime` hoặc `datetime2` đều được đọc (`datetime` và `datetime2` không mang độ lệch múi giờ và được đọc là UTC), và một cơ sở dữ liệu nguồn được tạo với collation phân biệt hoa thường (ví dụ `Latin1_General_100_CS_AS`) vẫn được di chuyển mà không mất gì. Bộ kiểm thử di chuyển một cơ sở dữ liệu cho mỗi kiểu.
 
+### Người dùng hai yếu tố {#two-factor-users}
+
+`TwoFactorEnabled` được chuyển thành `MfaEnabled`, dù có sao chép được yếu tố hay không. Chỉ khóa trình xác thực và mã khôi phục được di chuyển, và chỉ cho người dùng đang bật xác thực hai yếu tố: ASP.NET Identity tạo khóa ngay lần đầu người dùng mở trang thiết lập, nên khi xác thực hai yếu tố đang tắt, khóa có thể chưa bao giờ được xác minh, và cả khóa lẫn mã khôi phục đều không được sao chép. Người bật xác thực hai yếu tố mà không có yếu tố nào để sao chép (thường là mã qua email hoặc SMS) vẫn giữ MFA và được yêu cầu thiết lập một yếu tố ở lần đăng nhập tiếp theo.
+
+Chạy lại với `Upsert` không tắt MFA của người dùng đang bật MFA và có yếu tố đã xác nhận ở đích, bất kể nguồn ghi gì. Vì vậy, tắt xác thực hai yếu tố ở nguồn sau khi người dùng đó đã được di chuyển sẽ không tác động đến họ; hãy đặt lại ở đích nếu đó là điều bạn muốn.
+
+**Hạn chế đã biết: tài khoản do bản phát hành hoặc bản dựng trước di chuyển.** Lần chạy đó sao chép khóa và mã khôi phục của người dùng đang tắt xác thực hai yếu tố, và lần chạy lại với `Upsert` của nó có thể tắt MFA dù ở đích đã đăng ký yếu tố. Chạy bản phát hành này không thay đổi cả hai. Đối tượng cần xem là người dùng ở nguồn có `TwoFactorEnabled` là false; `GET /api/v1/profile/{userId}/mfa` cho biết ai cần xử lý:
+
+- `enabled` là `false` trong khi `methods` liệt kê một yếu tố có tên không kết thúc bằng `(pending)`: MFA đang tắt dù có yếu tố trong hồ sơ, và chỉ mật khẩu cũng có thể thêm phương thức đăng nhập.
+- `methods` liệt kê id `duende-totp` hoặc `duende-rc-{n}`: khóa của nguồn hoặc mã khôi phục đang nằm trên tài khoản, và được chấp nhận làm yếu tố thứ hai khi MFA bật.
+
+`DELETE /api/v1/profile/{userId}/mfa` gỡ mọi yếu tố, tắt MFA và kết thúc các phiên của người dùng; với chính sách `Required`, họ đăng ký lại ở lần đăng nhập tiếp theo. `DELETE /api/v1/profile/{userId}/mfa/{credentialId}` gỡ một yếu tố.
+
 ## Tùy chọn {#options}
 
 | Tùy chọn | Mặc định | Mô tả |
@@ -111,7 +124,7 @@ Các cột và claim `AspNetUsers` tùy chọn này được đọc khi nguồn 
 | `Enabled` | `false` | Công tắc chính cho hosted runner |
 | `DryRun` | `false` | Duyệt nguồn và tạo báo cáo kiểm tra đầy đủ (bộ ký tự/độ dài id, email trùng lặp, danh mục bảng/cột, số lượng theo từng lượt) mà không ghi gì |
 | `Version` | `"1"` | Marker của lần chạy. Tăng giá trị để chạy lại một đợt quét phần chênh lệch. Chỉ marker `Completed`, không phải `DryRun`, mới chặn việc chạy lại |
-| `UsersMode` | `CreateOnly` | `CreateOnly` bỏ qua người dùng đã tồn tại; `Upsert` ghi đè. **Không bao giờ dùng `Upsert` sau khi chuyển đổi**, nó sẽ ghi đè mật khẩu đã được băm lại và MFA mới |
+| `UsersMode` | `CreateOnly` | `CreateOnly` bỏ qua người dùng đã tồn tại; `Upsert` ghi đè. **Không bao giờ dùng `Upsert` sau khi chuyển đổi**: nó ghi dữ liệu nguồn đè lên những gì đã thay đổi ở đây từ đó (mật khẩu, khóa tài khoản, vô hiệu hóa, security stamp, các trường hồ sơ). MFA vẫn bật cho người dùng có yếu tố đã xác nhận ở đây |
 | `MigrateClients` | `true` | Di chuyển các OAuth client. Client được nạp sẵn từ cấu hình luôn được ưu tiên và client đã tồn tại bị bỏ qua |
 | `MigrateRefreshTokens` | `false` | Bao gồm các refresh token đang hoạt động. Cần `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Khẳng định rằng `PersistedGrants.Key` ở nguồn chứa handle nguyên văn. Chỉ đúng với một bản fork có grant store tùy chỉnh |

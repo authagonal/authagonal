@@ -85,7 +85,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | Duende の `ApiResources` | (平坦化) | オーディエンス → 移行で作成されるクライアント。リソースのクレーム → 移行で作成されるスコープ |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | `AllowedDomains` の CSV が分割され、SSO ドメインのレコードになります |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | 同様にドメインを分割します |
-| `AspNetUserTokens` (`AuthenticatorKey`、`RecoveryCodes`) | MfaCredentials | TOTP シークレットは base32→保護された形式 (`duende-totp`)、リカバリーコードはハッシュ化されます (`duende-rc-{n}`)。すでに MFA を持つユーザーはスキップされます |
+| `AspNetUserTokens` (`AuthenticatorKey`、`RecoveryCodes`) | MfaCredentials | TOTP シークレットは base32→保護された形式 (`duende-totp`)、リカバリーコードはハッシュ化されます (`duende-rc-{n}`)。`TwoFactorEnabled` のユーザーのみが対象です。すでに MFA を持つユーザーはスキップされます |
 | Duende の `PersistedGrants` (リフレッシュトークン) | Grants | **標準の Duende からは不可能です**。後述を参照してください。`MigrateRefreshTokens` *と* `SourceGrantKeysAreUnhashed` の両方が必要です。それ以外の場合は警告付きでスキップされ、ユーザーは再ログインします。 |
 
 ### パスワード変更、電話番号の確認、クレーム、列の型 {#password-change-phone-confirmation-claims-and-column-types}
@@ -98,6 +98,19 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 - **読み取れないフラグ列があるとユーザーのパスは失敗します。** `ChangePassword`、`PhoneNumberConfirmed`、`IsBlocked`、`IsDeleted` のいずれかの列が `bit` 型でも整数型でもない場合、フラグが未設定であるかのようにユーザーを移行するのではなく、ユーザーのパスが失敗し、ユーザーは 1 件も書き込まれません。
 - **ソースの列の型。** `DateCreated` の型が `datetimeoffset`、`datetime`、`datetime2` のいずれであっても読み取られ (`datetime` と `datetime2` にはオフセットがないため UTC として読み取られます)、大文字小文字を区別する照合順序 (たとえば `Latin1_General_100_CS_AS`) で作成されたソースデータベースも、何も失われることなく移行されます。テストスイートでは、それぞれを 1 件ずつ移行しています。
 
+### 二要素認証のユーザー {#two-factor-users}
+
+`TwoFactorEnabled` は、要素をコピーできるかどうかにかかわらず `MfaEnabled` として引き継がれます。移行されるのは認証アプリのキーとリカバリーコードだけで、二要素認証がオンのユーザーに限ります。ASP.NET Identity は設定ページを最初に開いた時点でキーを作成するため、二要素認証がオフの場合そのキーは一度も検証されていない可能性があり、キーもリカバリーコードもコピーされません。二要素認証がオンでコピーできる要素がない場合 (通常はメールや SMS のコード) は MFA がオンのまま残り、次回のサインインで要素の設定を求められます。
+
+`Upsert` で再実行しても、移行先で MFA がオンで確認済みの要素を持つユーザーの MFA は、ソースの値にかかわらずオフになりません。そのため、そのようなユーザーの移行後にソースで二要素認証をオフにしても反映されません。必要なら移行先でリセットしてください。
+
+**既知の制限: 以前のリリースやビルドが移行したアカウント。** その実行は二要素認証がオフのユーザーのキーとリカバリーコードをコピーし、その `Upsert` 再実行は移行先で登録された要素があっても MFA をオフにすることがありました。このリリースを実行しても、どちらも変わりません。確認対象はソースで `TwoFactorEnabled` が false のユーザーです。対応が必要かどうかは `GET /api/v1/profile/{userId}/mfa` で分かります。
+
+- `enabled` が `false` なのに、`methods` に名前が `(pending)` で終わらない要素がある: 要素が登録されたまま MFA がオフになっており、パスワードだけでサインイン方法を追加できます。
+- `methods` に id が `duende-totp` または `duende-rc-{n}` のものがある: ソースのキーまたはリカバリーコードがアカウントに残っており、MFA がオンになると第 2 要素として受け付けられます。
+
+`DELETE /api/v1/profile/{userId}/mfa` はすべての要素を削除し、MFA をオフにして、ユーザーのセッションを終了します。`Required` ポリシーでは次回のサインインで登録し直します。`DELETE /api/v1/profile/{userId}/mfa/{credentialId}` は 1 つだけ削除します。
+
 ## オプション {#options}
 
 | オプション | 既定値 | 説明 |
@@ -105,7 +118,7 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
 | `Enabled` | `false` | ホスト型ランナーのマスタースイッチです |
 | `DryRun` | `false` | 書き込みを行わずにソースを走査し、完全な検証レポート (ID の文字種/長さ、重複したメールアドレス、テーブル/列の一覧、パスごとの件数) を作成します |
 | `Version` | `"1"` | 実行マーカーです。差分の再実行を行うには値を上げます。再実行を妨げるのは、`DryRun` でない `Completed` マーカーだけです |
-| `UsersMode` | `CreateOnly` | `CreateOnly` は既存のユーザーをスキップし、`Upsert` は上書きします。**切り替え後に `Upsert` を使ってはいけません**。再ハッシュされたパスワードや新しい MFA を上書きしてしまいます |
+| `UsersMode` | `CreateOnly` | `CreateOnly` は既存のユーザーをスキップし、`Upsert` は上書きします。**切り替え後に `Upsert` を使ってはいけません**。その後こちらで変わった内容 (パスワード、ロックアウト、無効化、セキュリティスタンプ、プロファイルの項目) をソースの値で上書きします。こちらに確認済みの要素があるユーザーの MFA はオンのままです |
 | `MigrateClients` | `true` | OAuth クライアントを移行します。設定で初期投入されたクライアントが常に優先され、既存のクライアントはスキップされます |
 | `MigrateRefreshTokens` | `false` | 有効なリフレッシュトークンを含めます。`SourceGrantKeysAreUnhashed` が必要です |
 | `SourceGrantKeysAreUnhashed` | `false` | ソースの `PersistedGrants.Key` がハンドルをそのまま保持していることを表明します。独自のグラントストアを持つフォークでのみ true になります |

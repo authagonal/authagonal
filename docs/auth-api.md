@@ -389,7 +389,7 @@ Content-Type: application/json
 }
 ```
 
-Verifies an MFA challenge. On success, sets the auth cookie and returns user info. If the challenge came from a password sign-in by a user flagged to change their password, a correct code is answered with `403 password_change_required` and a `resetToken` instead (the challenge is consumed and no cookie is set; see [Login](#login)).
+Verifies an MFA challenge. On success, sets the auth cookie and returns user info. If the challenge came from a password sign-in by a user flagged to change their password, a correct code is answered with `403 password_change_required` and a `resetToken` instead (the challenge is consumed and no cookie is set; see [Login](#login)). An account deactivated since the first step of the sign-in is answered `403 account_disabled`, before any code is checked or spent.
 
 **Methods:**
 

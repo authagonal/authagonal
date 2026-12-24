@@ -71,6 +71,8 @@ Eine `invited`-Zeile trägt `InvitedByUserId`, `InvitedAt` und alle Rollen, die 
 - **Anmeldung über eine organisationsbezogene SAML- oder OIDC-Verbindung.** Wenn der eigene IdP der Organisation für die Person bürgt, gilt die Einladung als angenommen (`FederatedOrganizationBinding`, 0.30.2). Ohne das würde eine eingeladene Person, die sich immer nur per SSO anmeldet, von der Mitgliedschaftsprüfung kein Token erhalten.
 - **Automatische Mitgliedschaft** (unten), wenn der Benutzer die Voraussetzungen erfüllt.
 
+Ein [Verzeichnis](scim#changing-people), das eine eingeladene Person aktiviert oder deaktiviert, nimmt die Einladung nicht für sie an: `JoinedAt` wird gesetzt, wenn sie die Einladung annimmt oder sich über die Verbindung der Organisation anmeldet, oder wenn ein Administrator das Mitglied auf `active` setzt.
+
 Weder eine `suspended`- noch eine `removed`-Zeile wird auf einem dieser Wege hochgestuft oder durch eine Anmeldung verändert.
 
 ### Verifizierte Domains und automatische Mitgliedschaft {#verified-domains-and-automatic-membership}
@@ -116,6 +118,8 @@ Die Admin-API (`AdminApi:Enabled`, der Admin-Scope) verwaltet Organisationen, Mi
 | `GET /api/v1/profile/{userId}/organizations` | Die Organisationen, denen ein Benutzer angehört |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Jemanden per E-Mail einladen, die Einladung erneut senden |
 
+Bei den SQL-, DynamoDB- und Azure-Table-Stores der Bibliothek antwortet eine Änderung, die sich mit dem Löschen der Organisation überschneidet, mit `404 organization_not_found`: Sie schreibt die Organisation nicht zurück.
+
 Ein Fehler wird als `{ "error": "<code>", "error_description": "..." }` beantwortet, mit `400` (ungültige Eingabe), `404` (nicht gefunden), `409` (Konflikt) oder `502` (`invite_email_failed`).
 
 ## Domain-Verifizierung {#domain-verification}
@@ -136,7 +140,9 @@ Eine Domain kann den Inhaber wechseln, deshalb gilt der Nachweis nicht für imme
 
 Über eine verfallene Domain tritt niemand mehr automatisch allein aufgrund seiner Adresse bei, und das Verzeichnis der Organisation nimmt darüber niemanden neu auf. Die eigenen OIDC- und SAML-Verbindungen der Organisation nehmen weiterhin wie bisher Mitglieder auf, ob die Anmelderegeln sie an einen Mandanten oder eine gehostete Domain binden oder nicht. Die Organisation behält, was sie hat: Sie hält die Domain weiterhin, sodass keine andere Organisation sie beanspruchen kann, `VerifiedAt` bleibt erhalten, und bestehende Mitglieder, ihre Sitzungen und Mitgliedschaften bleiben unberührt (die einzige Einschränkung nennt der nächste Absatz). Wird der Eintrag wieder veröffentlicht, hebt die nächste Prüfung den Verfall auf, oder sofort `POST /api/v1/organizations/{id}/domains/{domain}/verify`. Das SCIM-Token der Organisation lehnt es ab, einen Benutzer hinzuzufügen, dessen `userName` in der Domain liegt und der noch kein aktives oder gesperrtes Mitglied ist, nimmt kein Konto von anderswo über eine Adresse in ihr auf und bestätigt eine solche Adresse nicht. Ein Mitglied, das das Verzeichnis noch nicht benannt hat, wird mit ihm verknüpft. [Anmelderegeln](#sign-in-rules) für die Domain gelten weiterhin.
 
-Die eigene SSO-Verbindung der Organisation übernimmt aufgrund einer verfallenen Domain kein [Konto mehr, das einer anderen Organisation gehört](self-service-sso#an-account-that-belongs-to-another-organization).
+Die eigene SSO-Verbindung der Organisation übernimmt aufgrund einer verfallenen Domain kein [Konto mehr, das einer anderen Organisation gehört](self-service-sso#an-account-that-belongs-to-another-organization). Ein `PUT` oder `PATCH` aus ihrem Verzeichnis, das jemanden aktiviert, dessen Anlegen nie abgeschlossen wurde, wird wie ein Anlegen mit `400 invalidValue` abgelehnt.
+
+**Bekannte Einschränkung.** In den DynamoDB- und Azure-Table-Stores ist eine Organisation ein einziges Element mit einer Größenbegrenzung. Eine Organisation, die so nah an dieser Grenze gespeichert ist, dass die Felder der erneuten Prüfung nicht mehr passen, verzeichnet keinen Fehlschlag und verfällt nicht: Jeder Lauf protokolliert eine Warnung, dass die Prüfung nicht abgeschlossen wurde. Verkleinern Sie die Organisation, dann verzeichnet ein späterer Lauf ihn.
 
 Das Token ist öffentlich, solange der Eintrag veröffentlicht ist; das ist eine Grenze jedes DNS-Nachweises. Ein späterer Inhaber der Domain, der es notiert hat, kann es erneut veröffentlichen: Der Eintrag wird dann gefunden, was auch einen Verfall aufhebt. Wird die Domain aus der Organisation entfernt, endet der Anspruch endgültig, denn ein neuer Anspruch erhält ein neues Token. Auch ein rekursiver Resolver kann weiter aus seinem Cache antworten, bis die TTL des Eintrags abläuft, sodass ein entfernter Eintrag so lange noch gefunden werden kann. Auch ein Resolver, der abgelaufene Einträge ausliefert, antwortet über die TTL hinaus, und ohne Grenze dafür kann ein alter Eintrag dauerhaft gefunden werden: Der vom Server verwendete Resolver muss das begrenzen.
 

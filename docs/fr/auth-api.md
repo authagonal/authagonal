@@ -388,7 +388,7 @@ Content-Type: application/json
 }
 ```
 
-Vérifie un défi MFA. En cas de succès, définit le cookie d'authentification et renvoie les informations de l'utilisateur. Si le défi provient d'une connexion par mot de passe d'un utilisateur marqué comme devant changer son mot de passe, un code correct reçoit à la place la réponse `403 password_change_required` avec un `resetToken` (le défi est consommé et aucun cookie n'est défini ; voir [Connexion](#login)).
+Vérifie un défi MFA. En cas de succès, définit le cookie d'authentification et renvoie les informations de l'utilisateur. Si le défi provient d'une connexion par mot de passe d'un utilisateur marqué comme devant changer son mot de passe, un code correct reçoit à la place la réponse `403 password_change_required` avec un `resetToken` (le défi est consommé et aucun cookie n'est défini ; voir [Connexion](#login)). Un compte désactivé depuis la première étape de la connexion reçoit `403 account_disabled`, avant qu'aucun code ne soit vérifié ou consommé.
 
 **Méthodes :**
 
