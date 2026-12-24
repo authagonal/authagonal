@@ -264,6 +264,8 @@ Liste les sessions SSO de l'utilisateur authentifié et y met fin. Ces opératio
 
 `DELETE` met fin à une session et renvoie `{ "revoked": 1 }`, ou `404 session_not_found`. `POST /revoke-others` met fin à toutes les sessions sauf celle de l'appelant et renvoie `{ "revoked": <count> }`. Les deux notifient aussi les parties de confiance de chaque session terminée (déconnexion back-channel et front-channel) et révoquent les octrois qui y sont liés : les jetons de rafraîchissement détenus sur cet appareil cessent donc de fonctionner. La page de compte de l'interface de connexion affiche cette liste lorsqu'un registre est enregistré.
 
+Les autorisations (grants) sont rapprochées par le `sid` qu'elles portent. Celles d'une session dont le `sid` ne peut pas être connu (une entrée écrite par une version antérieure dont ce nœud ne peut pas lire le ticket, ou une connexion sans claim `sid`) sont conservées. Un registre personnalisé dont le `SessionId` n'est pas ce `sid` renseigne `SessionDescriptor.GrantSessionId`. La bibliothèque n'a aucune route d'administration qui mette fin à une seule session : un hôte qui le fait avec `IUserSessionRegistry.RevokeAsync` supprime ses autorisations avec `GrantRevocation.RevokeSessionGrantsAsync` et cette valeur.
+
 ### Vérification SSO {#sso-check}
 
 ```

@@ -398,6 +398,11 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **Ending a session from the account page removes that session's grants.** The page passed the session store's own id
+  where grants carry the sign-in's `sid`, so ending another session removed no grant, and "sign out other devices"
+  removed every session's grants, the current one's included. Both now match on the `sid`, and relying parties are told
+  the same one. A custom `IUserSessionRegistry` whose `SessionId` is not the `sid` sets the new
+  `SessionDescriptor.GrantSessionId`. The grants of a session whose `sid` cannot be known are left in place.
 - **A deactivated signing key never signs again.** A key deactivated while it had long enough left counted as the
   published successor, so it could be made the signing key again. `DeactivateKeyAsync` now records
   `SigningKeyInfo.Deactivated`; such a key is neither promoted nor counted as a successor, a node stops signing with

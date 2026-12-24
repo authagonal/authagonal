@@ -8,7 +8,15 @@ public sealed record SessionDescriptor(
     DateTimeOffset LastSeenAt,
     DateTimeOffset? ExpiresAt,
     string Ip,
-    string UserAgent);
+    string UserAgent)
+{
+    /// <summary>
+    /// The <c>sid</c> this session's grants carry (<see cref="Models.PersistedGrant.SessionId"/>), when the registry
+    /// knows it and it is not <see cref="SessionId"/> itself. Ending a session removes the grants under this value,
+    /// or under <see cref="SessionId"/> when it is null.
+    /// </summary>
+    public string? GrantSessionId { get; init; }
+}
 
 /// <summary>
 /// Optional companion to a server-side <c>ITicketStore</c>: lets a user enumerate and revoke their own

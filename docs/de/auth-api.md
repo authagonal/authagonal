@@ -264,6 +264,8 @@ Listet die eigenen SSO-Sitzungen des authentifizierten Benutzers auf und beendet
 
 `DELETE` beendet eine Sitzung und liefert `{ "revoked": 1 }` oder `404 session_not_found`. `POST /revoke-others` beendet jede Sitzung außer der des Aufrufers und liefert `{ "revoked": <count> }`. Beide benachrichtigen außerdem die Relying Parties jeder beendeten Sitzung (Back-Channel- und Front-Channel-Logout) und widerrufen die daran gebundenen Grants, sodass auf diesem Gerät gehaltene Refresh Tokens nicht mehr funktionieren. Die Kontoseite der Login-UI zeigt diese Liste an, wenn eine Registry registriert ist.
 
+Die Grants werden über die `sid` zugeordnet, die sie tragen. Die Grants einer Sitzung, deren `sid` sich nicht ermitteln lässt (ein von einer früheren Version geschriebener Eintrag, dessen Ticket dieser Knoten nicht lesen kann, oder eine Anmeldung ohne `sid`-Claim), bleiben bestehen. Eine eigene Registry, deren `SessionId` nicht diese `sid` ist, setzt `SessionDescriptor.GrantSessionId`. Die Bibliothek hat keine Admin-Route, die eine einzelne Sitzung beendet: Ein Host, der das über `IUserSessionRegistry.RevokeAsync` tut, entfernt deren Grants mit `GrantRevocation.RevokeSessionGrantsAsync` und diesem Wert.
+
 ### SSO-Prüfung {#sso-check}
 
 ```

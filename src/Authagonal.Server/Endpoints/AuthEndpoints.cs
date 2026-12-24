@@ -1860,16 +1860,29 @@ public static class AuthEndpoints
         if (userId is null) return JsonResults.Error("user_not_found", 404);
         if (registry is null) return JsonResults.Error("not_supported", 404);
 
+        var current = CurrentSessionId(httpContext);
+        var currentSid = httpContext.User.FindFirstValue("sid");
+
+        // Read before the session goes: the registry's id for it is not the one its grants carry.
+        var listed = (await registry.ListAsync(userId, current, ct)).FirstOrDefault(s => s.SessionId == sessionId);
+
         var ok = await registry.RevokeAsync(userId, sessionId, ct);
         if (!ok) return JsonResults.Error("session_not_found", 404);
 
-        // Notify FIRST: the client set is derived from the session's grants, which the next call removes.
-        await NotifyRelyingPartiesOfEndedSessionAsync(
-            httpContext, userId, sessionId, clientStore, grantStore, keyManager, tenantContext,
-            httpClientFactory, ct);
+        var isCurrent = sessionId == current;
+        var sid = (isCurrent ? currentSid : listed?.GrantSessionId) ?? sessionId;
 
-        await GrantRevocation.RevokeSessionGrantsAsync(
-            grantStore, revokedTokenStore, userId, sessionId, invert: false, ct: ct);
+        // Two registry entries can carry one sid. Ending the other one leaves the caller's own grants.
+        if (isCurrent || sid != currentSid)
+        {
+            // Notify FIRST: the client set is derived from the session's grants, which the next call removes.
+            await NotifyRelyingPartiesOfEndedSessionAsync(
+                httpContext, userId, sid, clientStore, grantStore, keyManager, tenantContext,
+                httpClientFactory, ct);
+
+            await GrantRevocation.RevokeSessionGrantsAsync(
+                grantStore, revokedTokenStore, userId, sid, invert: false, ct: ct);
+        }
 
         return TypedResults.Json(new RevokeSessionsResponse { Revoked = 1 }, AuthagonalJsonContext.Default.RevokeSessionsResponse);
     }
@@ -1895,13 +1908,17 @@ public static class AuthEndpoints
         if (registry is null) return TypedResults.Json(new RevokeSessionsResponse(), AuthagonalJsonContext.Default.RevokeSessionsResponse);
 
         var current = CurrentSessionId(httpContext);
+        // What the grants to keep carry. A sign-in with no sid has none under any id, so any value keeps them.
+        var currentSid = httpContext.User.FindFirstValue("sid") ?? current;
 
         // Sessions to notify, read BEFORE they are removed from the registry.
         var ended = current is null
             ? []
             : (await registry.ListAsync(userId, current, ct))
                 .Where(s => !s.Current)
-                .Select(s => s.SessionId)
+                .Select(s => s.GrantSessionId ?? s.SessionId)
+                .Where(sid => sid != currentSid)
+                .Distinct(StringComparer.Ordinal)
                 .ToList();
 
         var revoked = await registry.RevokeOthersAsync(userId, current, ct);
@@ -1909,7 +1926,7 @@ public static class AuthEndpoints
         // Without a current session id there is nothing to preserve, so a session-scoped removal cannot be
         // expressed and the safe answer is to leave the grants alone rather than take the current device's
         // with them. The registry rows are gone either way, which is the previous behaviour.
-        if (current is not null)
+        if (current is not null && currentSid is not null)
         {
             // Notify FIRST, for the same reason as above: each session's client set comes off its grants.
             foreach (var sid in ended)
@@ -1920,7 +1937,7 @@ public static class AuthEndpoints
             }
 
             await GrantRevocation.RevokeSessionGrantsAsync(
-                grantStore, revokedTokenStore, userId, current, invert: true, ct: ct);
+                grantStore, revokedTokenStore, userId, currentSid, invert: true, ct: ct);
         }
 
         return TypedResults.Json(new RevokeSessionsResponse { Revoked = revoked }, AuthagonalJsonContext.Default.RevokeSessionsResponse);

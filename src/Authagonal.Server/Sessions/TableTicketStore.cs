@@ -357,6 +357,7 @@ internal sealed class TableTicketStore(
             RowKey = key,
             LastSeenAt = now,
             ExpiresUtc = ticket.Properties.ExpiresUtc,
+            Sid = ticket.Principal.FindFirst("sid")?.Value,
             Ip = ctx?.Connection.RemoteIpAddress?.ToString() ?? "",
             UserAgent = Truncate(ctx?.Request.Headers.UserAgent.ToString() ?? "", 512),
         };
@@ -438,9 +439,27 @@ internal sealed class TableTicketStore(
                 e.LastSeenAt,
                 e.ExpiresUtc,
                 e.Ip,
-                e.UserAgent));
+                e.UserAgent)
+            {
+                GrantSessionId = e.Sid ?? await SidInTicketAsync(e.RowKey, ct),
+            });
         }
         return results.OrderByDescending(s => s.LastSeenAt).ToList();
+    }
+
+    // For a session indexed before the sid was: it is in the ticket, where that can be read.
+    private async Task<string?> SidInTicketAsync(string key, CancellationToken ct)
+    {
+        try
+        {
+            var row = (await sessions.GetEntityAsync<SessionEntity>(SessionPk, key, cancellationToken: ct)).Value;
+            var ticket = TryDeserialize(Convert.FromBase64String(await Cipher.ResolveAsync(row.Data, ct)));
+            return ticket?.Principal.FindFirst("sid")?.Value;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     public async Task<bool> RevokeAsync(string userId, string sessionId, CancellationToken ct = default)
@@ -492,6 +511,8 @@ internal sealed class SessionIndexEntity : ITableEntity
     public DateTimeOffset? CreatedAt { get; set; }
     public DateTimeOffset LastSeenAt { get; set; }
     public DateTimeOffset? ExpiresUtc { get; set; }
+    /// <summary>The <c>sid</c> the session's grants carry. Null on a row written before it was recorded.</summary>
+    public string? Sid { get; set; }
     public string Ip { get; set; } = "";
     public string UserAgent { get; set; } = "";
 }

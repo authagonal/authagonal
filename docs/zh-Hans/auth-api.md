@@ -264,6 +264,8 @@ POST   /api/auth/sessions/revoke-others
 
 `DELETE` 结束一个会话并返回 `{ "revoked": 1 }`，或返回 `404 session_not_found`。`POST /revoke-others` 结束除调用方自己之外的所有会话，并返回 `{ "revoked": <count> }`。两者还会通知每个被结束会话的依赖方（后端通道和前端通道注销），并撤销绑定到该会话的授权，因此该设备上持有的刷新令牌将不再可用。注册了注册表时，登录界面中的账户页面会显示这个列表。
 
+授权（grant）按其携带的 `sid` 匹配。无法得知 `sid` 的会话（由早期版本写入且本节点无法读取其票据的条目，或没有 `sid` 声明的登录）的授权会保留。如果自定义注册表的 `SessionId` 不是该 `sid`，请设置 `SessionDescriptor.GrantSessionId`。本库没有结束单个会话的管理路由：通过 `IUserSessionRegistry.RevokeAsync` 结束会话的宿主，应使用该值调用 `GrantRevocation.RevokeSessionGrantsAsync` 删除其授权。
+
 ### SSO 检查 {#sso-check}
 
 ```

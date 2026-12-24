@@ -264,6 +264,8 @@ Lista e termina as sessões SSO do próprio utilizador autenticado. Exigem sess�
 
 `DELETE` termina uma sessão e devolve `{ "revoked": 1 }`, ou `404 session_not_found`. `POST /revoke-others` termina todas as sessões exceto a de quem chama e devolve `{ "revoked": <count> }`. Ambos notificam também as relying parties de cada sessão terminada (back-channel e front-channel logout) e revogam as concessões vinculadas a ela, pelo que os tokens de atualização guardados nesse dispositivo deixam de funcionar. A página de conta da interface de início de sessão mostra esta lista quando está registado um registo de sessões.
 
+As concessões (grants) são associadas pelo `sid` que trazem. As concessões de uma sessão cujo `sid` não pode ser conhecido (uma entrada escrita por uma versão anterior cujo ticket este nó não consegue ler, ou um início de sessão sem claim `sid`) são mantidas. Um registo próprio cujo `SessionId` não seja esse `sid` define `SessionDescriptor.GrantSessionId`. A biblioteca não tem nenhuma rota de administração que termine uma única sessão: um host que a termine através de `IUserSessionRegistry.RevokeAsync` remove as respetivas concessões com `GrantRevocation.RevokeSessionGrantsAsync` e esse valor.
+
 ### Verificação de SSO {#sso-check}
 
 ```

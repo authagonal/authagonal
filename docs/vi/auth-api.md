@@ -264,6 +264,8 @@ Liệt kê và kết thúc các phiên SSO của chính người dùng đã xác
 
 `DELETE` kết thúc một phiên và trả về `{ "revoked": 1 }`, hoặc `404 session_not_found`. `POST /revoke-others` kết thúc mọi phiên trừ phiên của bên gọi và trả về `{ "revoked": <count> }`. Cả hai cũng thông báo cho các relying party của từng phiên bị kết thúc (đăng xuất back-channel và front-channel) và thu hồi các grant gắn với phiên đó, nên refresh token lưu trên thiết bị đó sẽ ngừng hoạt động. Trang tài khoản trong giao diện đăng nhập hiển thị danh sách này khi có một registry được đăng ký.
 
+Các grant được đối chiếu theo `sid` mà chúng mang. Grant của một phiên không thể biết `sid` (một mục do bản phát hành trước ghi mà nút này không đọc được ticket, hoặc một lần đăng nhập không có claim `sid`) được giữ nguyên. Registry tự viết có `SessionId` không phải là `sid` đó thì đặt `SessionDescriptor.GrantSessionId`. Thư viện không có route quản trị nào kết thúc một phiên đơn lẻ: host kết thúc phiên qua `IUserSessionRegistry.RevokeAsync` thì xóa grant của phiên bằng `GrantRevocation.RevokeSessionGrantsAsync` với giá trị đó.
+
 ### Kiểm tra SSO {#sso-check}
 
 ```

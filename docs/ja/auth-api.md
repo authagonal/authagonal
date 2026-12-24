@@ -264,6 +264,8 @@ POST   /api/auth/sessions/revoke-others
 
 `DELETE` は 1 つのセッションを終了して `{ "revoked": 1 }` を返すか、`404 session_not_found` を返します。`POST /revoke-others` は呼び出し元のセッション以外のすべてのセッションを終了し、`{ "revoked": <count> }` を返します。どちらも、終了した各セッションのリライングパーティーに通知し (バックチャネルとフロントチャネルのログアウト)、そのセッションに結び付いたグラントを失効させるため、そのデバイスが持つリフレッシュトークンは機能しなくなります。レジストリが登録されている場合、ログイン UI のアカウントページにこの一覧が表示されます。
 
+グラントは、それが持つ `sid` で照合されます。`sid` を知ることができないセッション (以前のリリースが書き込み、このノードがチケットを読めないエントリ、または `sid` クレームのないサインイン) のグラントはそのまま残ります。`SessionId` がこの `sid` ではない独自のレジストリは、`SessionDescriptor.GrantSessionId` を設定します。このライブラリには単一のセッションを終了する管理ルートはありません。`IUserSessionRegistry.RevokeAsync` でセッションを終了するホストは、その値を指定して `GrantRevocation.RevokeSessionGrantsAsync` でグラントを削除します。
+
 ### SSO チェック {#sso-check}
 
 ```
