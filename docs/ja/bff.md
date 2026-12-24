@@ -164,6 +164,8 @@ Node パッケージは、`authority`、`clientId`、`clientSecret`、`scope`、
 
 どちらもない場合、デプロイは認証ホストの `Auth:RefreshTokenReuseGraceSeconds` に頼ることになり、Server ホストではその既定値は 0 (厳格) です。セッションストアが共有されているように見えるのにロックがない場合、BFF は起動時に警告をログに出力します。
 
+`ILeaseProvider` のリースは、テナントとセッション ID の SHA-256 で命名されます (`bff-refresh:<tenant>:<sha256>`)。以前のリリースはセッション ID そのものを使っていました。そのためローリングアップグレード中は、新旧のインスタンスが別々のリースを取得し、互いに排他されません。新旧 1 台ずつが同じセッションを同時に更新すると、両方が同じリフレッシュトークンを引き換えます。`Auth:RefreshTokenReuseGraceSeconds` が 0 (Server ホストの既定値) の場合、認証ホストは 2 回目の引き換えを再利用とみなし、そのユーザーのためにそのクライアントへ発行したトークンを取り消し、BFF はセッションをサインアウトします。猶予期間を設定していれば、2 番目のリクエストには 1 番目に発行されたトークンが返されます。アップグレードの間は猶予期間を設定するか、新しいインスタンスを起動する前に古いインスタンスを停止してください。`IBffRefreshLockStore` と Node のロックは変わりません。古いインスタンスがすべて停止したら、旧名のリースは削除できます。旧名にはセッション ID が含まれています。
+
 独自の `IBffSessionStore` は、`RemoveBySidAsync` と `RemoveBySubjectAsync` の `tenantKey` 引数を尊重しなければなりません。その他の拡張点は `ICookieProtector` (既定: ASP.NET Data Protection) と `ITokenClient` です。
 
 ## 1 つの BFF で多数のテナントを扱う {#many-tenants-from-one-bff}

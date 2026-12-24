@@ -398,6 +398,14 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **The BFF's refresh lease no longer carries the session id.** With an `ILeaseProvider`, the lease was named
+  `bff-refresh:<tenant>:<session id>`, so the session cookie's value was in the lease store (and in the debug logs
+  of the SQL and DynamoDB providers). The name now ends in the SHA-256 of the id. **During a rolling upgrade** old
+  and new instances take different leases and do not exclude each other: two refreshes of one session at once then
+  redeem one refresh token twice. With `Auth:RefreshTokenReuseGraceSeconds` at 0, the Server default, the second is
+  treated as a replay, which revokes the user's tokens for that client and signs the session out; a grace window
+  lets both succeed. Set one for the upgrade, or stop the old instances first. Leases under the old names can be
+  deleted afterwards. See [BFF](docs/bff.md#sessions-and-running-more-than-one-instance).
 - **A login over a server-side session that cannot be read removes it.** The cookie handler treats such a login as a new
   session, so the old row stayed, and a copy of the old cookie opened it again once it could be read. The row is now
   removed by the login.

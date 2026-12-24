@@ -164,6 +164,8 @@ Node 包接受以下选项的 camelCase 对应形式：`authority`、`clientId`�
 
 如果两者都没有，部署就只能依赖认证宿主的 `Auth:RefreshTokenReuseGraceSeconds`，而它在 Server 宿主中默认为 0（严格）。当会话存储看起来是共享的且没有锁时，BFF 会在启动时记录一条警告。
 
+`ILeaseProvider` 租约以租户和会话 ID 的 SHA-256 命名（`bff-refresh:<tenant>:<sha256>`）；早期版本直接使用会话 ID。因此在滚动升级期间，新旧实例获取的是不同的租约，彼此并不互斥。如果新旧实例各有一个同时刷新同一会话，两者会兑换同一个刷新令牌。当 `Auth:RefreshTokenReuseGraceSeconds` 为 0（Server 主机的默认值）时，认证宿主会把第二次兑换视为重复使用：吊销它为该用户向该客户端签发的令牌，BFF 随即注销该会话。如果设置了宽限期，第二个请求会得到第一个请求所获得的令牌。请在升级期间设置宽限期，或在启动新实例之前停止旧实例。`IBffRefreshLockStore` 和 Node 的锁保持不变。当不再有旧实例运行时，可以删除旧名称的租约；这些名称中包含会话 ID。
+
 自定义的 `IBffSessionStore` 必须遵循 `RemoveBySidAsync` 和 `RemoveBySubjectAsync` 上的 `tenantKey` 参数。其他扩展点是 `ICookieProtector`（默认：ASP.NET Data Protection）和 `ITokenClient`。
 
 ## 一个 BFF 服务多个租户 {#many-tenants-from-one-bff}

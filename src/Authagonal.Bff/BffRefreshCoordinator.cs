@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using Authagonal.Core.Clustering;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -637,7 +639,10 @@ internal sealed class BffRefreshCoordinator(
         return await call(cts.Token).WaitAsync(cts.Token); // bounded even if the callee ignores the token
     }
 
-    private static string LeaseKey(BffSession session) => $"bff-refresh:{session.TenantKey}:{session.SessionId}";
+    /// <summary>The lease's name, which its store keeps and may log. The session id is the session cookie's value,
+    /// so only its SHA-256 goes into it.</summary>
+    private static string LeaseKey(BffSession session) =>
+        $"bff-refresh:{session.TenantKey}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session.SessionId))).ToLowerInvariant()}";
 
     /// <summary>A redeemed session the store would not take, and the refresh tokens the store may have held at the
     /// time.</summary>

@@ -164,6 +164,8 @@ Uma cache partilhada não basta por si só. O single-flight da renovação é po
 
 Sem nenhum dos dois, a implementação depende de `Auth:RefreshTokenReuseGraceSeconds` do anfitrião de autenticação, cuja predefinição é 0 (estrito) no anfitrião Server. O BFF regista um aviso no arranque quando o armazenamento de sessões parece partilhado e não existe bloqueio.
 
+Um lease de `ILeaseProvider` tem o nome do inquilino seguido do SHA-256 do identificador da sessão (`bff-refresh:<tenant>:<sha256>`); as versões anteriores usavam o próprio identificador da sessão. Durante uma atualização gradual, as instâncias antigas e as novas obtêm, por isso, leases diferentes e não se excluem. Se uma de cada renovar a mesma sessão ao mesmo tempo, ambas trocam o mesmo token de atualização. Com `Auth:RefreshTokenReuseGraceSeconds` a 0 (a predefinição do host Server), o anfitrião de autenticação trata a segunda troca como uma reutilização: revoga os tokens que emitiu a esse cliente para esse utilizador, e o BFF termina a sessão. Com uma janela de tolerância definida, o segundo pedido recebe os tokens emitidos ao primeiro. Defina uma enquanto durar a atualização, ou pare as instâncias antigas antes de arrancar as novas. `IBffRefreshLockStore` e o bloqueio do Node não mudam. Quando já não houver instâncias antigas em execução, os leases com os nomes antigos podem ser eliminados; esses nomes contêm identificadores de sessão.
+
 Um `IBffSessionStore` personalizado tem de respeitar o argumento `tenantKey` em `RemoveBySidAsync` e `RemoveBySubjectAsync`. Os outros pontos de extensão são `ICookieProtector` (predefinição: ASP.NET Data Protection) e `ITokenClient`.
 
 ## Vários inquilinos a partir de um BFF {#many-tenants-from-one-bff}

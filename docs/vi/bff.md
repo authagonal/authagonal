@@ -164,6 +164,8 @@ Riêng một cache dùng chung là chưa đủ. Cơ chế single-flight cho refr
 
 Nếu không có cả hai, triển khai sẽ dựa vào `Auth:RefreshTokenReuseGraceSeconds` của auth host, giá trị mặc định là 0 (nghiêm ngặt) trong Server host. BFF ghi một cảnh báo lúc khởi động khi store phiên có vẻ được dùng chung mà không có khóa nào.
 
+Một lease của `ILeaseProvider` được đặt tên theo tenant và SHA-256 của mã phiên (`bff-refresh:<tenant>:<sha256>`); các bản phát hành trước dùng chính mã phiên. Vì vậy trong lúc nâng cấp cuốn chiếu, instance cũ và mới giữ các lease khác nhau và không loại trừ lẫn nhau. Nếu một instance cũ và một instance mới cùng làm mới một phiên một lúc, cả hai đều đổi cùng một refresh token. Khi `Auth:RefreshTokenReuseGraceSeconds` bằng 0 (mặc định của Server host), auth host coi lần đổi thứ hai là dùng lại: nó thu hồi các token đã cấp cho client đó cho người dùng đó, và BFF đăng xuất phiên. Khi có đặt khoảng ân hạn, yêu cầu thứ hai nhận được các token đã cấp cho yêu cầu đầu. Hãy đặt một khoảng ân hạn trong thời gian nâng cấp, hoặc dừng các instance cũ trước khi khởi động các instance mới. `IBffRefreshLockStore` và khóa của Node không thay đổi. Khi không còn instance cũ nào chạy, có thể xóa các lease mang tên cũ; các tên đó chứa mã phiên.
+
 Một `IBffSessionStore` tùy chỉnh phải tôn trọng tham số `tenantKey` trên `RemoveBySidAsync` và `RemoveBySubjectAsync`. Các điểm mở rộng còn lại là `ICookieProtector` (mặc định: ASP.NET Data Protection) và `ITokenClient`.
 
 ## Nhiều tenant từ một BFF {#many-tenants-from-one-bff}

@@ -195,6 +195,8 @@ The lock is held for the whole refresh. An `ILeaseProvider` lease is taken for 3
 
 With neither, the deployment relies on the auth host's `Auth:RefreshTokenReuseGraceSeconds`, which defaults to 0 (strict) in the Server host. The BFF logs a warning at startup when the session store looks shared and no lock is present.
 
+An `ILeaseProvider` lease is named after the tenant and the SHA-256 of the session id (`bff-refresh:<tenant>:<sha256>`); earlier releases used the session id itself. During a rolling upgrade, old and new instances therefore take different leases and do not exclude each other. If one of each refreshes the same session at once, both redeem the same refresh token. With `Auth:RefreshTokenReuseGraceSeconds` at 0 (the Server default), the auth host reads the second redemption as a replay: it revokes the tokens it issued to that client for that user, and the BFF signs the session out. With a grace window set, the second request is given the tokens the first one was issued. Set one for the length of the upgrade, or stop the old instances before starting the new ones. `IBffRefreshLockStore` and the Node lock are unchanged. Once no old instance is running, the leases under the old names can be deleted; those names contain session ids.
+
 A custom `IBffSessionStore` must honour the `tenantKey` argument on `RemoveBySidAsync` and `RemoveBySubjectAsync`. The other seams are `ICookieProtector` (default: ASP.NET Data Protection) and `ITokenClient`.
 
 ## Many tenants from one BFF

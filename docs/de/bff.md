@@ -164,6 +164,8 @@ Ein gemeinsamer Cache allein reicht nicht. Die Absicherung, dass nur ein Erneuer
 
 Fehlt beides, verlässt sich die Bereitstellung auf `Auth:RefreshTokenReuseGraceSeconds` des Auth-Hosts, das im Server-Host standardmäßig 0 ist (strikt). Das BFF protokolliert beim Start eine Warnung, wenn der Sitzungsspeicher geteilt aussieht und keine Sperre vorhanden ist.
 
+Ein `ILeaseProvider`-Lease wird nach dem Mandanten und dem SHA-256 der Sitzungs-ID benannt (`bff-refresh:<tenant>:<sha256>`); frühere Versionen verwendeten die Sitzungs-ID selbst. Während eines rollierenden Upgrades nehmen alte und neue Instanzen deshalb verschiedene Leases und schließen einander nicht aus. Erneuert je eine davon gleichzeitig dieselbe Sitzung, lösen beide dasselbe Refresh Token ein. Steht `Auth:RefreshTokenReuseGraceSeconds` auf 0 (Standard des Server-Hosts), wertet der Auth-Host die zweite Einlösung als Replay: Er widerruft die Tokens, die er diesem Client für diesen Benutzer ausgestellt hat, und das BFF meldet die Sitzung ab. Ist ein Kulanzfenster gesetzt, erhält die zweite Anfrage die Tokens, die für die erste ausgestellt wurden. Setzen Sie eines für die Dauer des Upgrades, oder stoppen Sie die alten Instanzen, bevor Sie die neuen starten. `IBffRefreshLockStore` und die Node-Sperre sind unverändert. Läuft keine alte Instanz mehr, können die Leases unter den alten Namen gelöscht werden; diese Namen enthalten Sitzungs-IDs.
+
 Ein eigener `IBffSessionStore` muss das Argument `tenantKey` in `RemoveBySidAsync` und `RemoveBySubjectAsync` berücksichtigen. Die weiteren Erweiterungspunkte sind `ICookieProtector` (Standard: ASP.NET Data Protection) und `ITokenClient`.
 
 ## Viele Mandanten aus einem BFF {#many-tenants-from-one-bff}
