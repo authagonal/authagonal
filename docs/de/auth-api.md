@@ -242,7 +242,7 @@ DELETE /api/auth/sessions/{sessionId}
 POST   /api/auth/sessions/revoke-others
 ```
 
-Listet die eigenen SSO-Sitzungen des authentifizierten Benutzers auf und beendet sie. Dafür sind serverseitige Sitzungen nötig, die Opt-in sind: Rufen Sie `AddAuthagonalServerSideSessions(configuration)` nach `AddAuthagonal` auf (Azure Table Storage, liest `Storage:ConnectionString` oder `Storage:TableServiceUri`), oder registrieren Sie Ihr eigenes `ITicketStore` und `IUserSessionRegistry`. Ohne Registry liefert `GET` eine leere Liste, `revoke-others` liefert `{ "revoked": 0 }`, und `DELETE` liefert `404 not_supported`. Die Routen `DELETE` und `POST` erfordern eine Anfrage vom selben Origin.
+Listet die eigenen SSO-Sitzungen des authentifizierten Benutzers auf und beendet sie. Dafür sind serverseitige Sitzungen nötig, die Opt-in sind: Rufen Sie `AddAuthagonalServerSideSessions(configuration)` nach `AddAuthagonal` auf (Azure Table Storage, liest `Storage:ConnectionString` oder `Storage:TableServiceUri`), oder registrieren Sie Ihr eigenes `ITicketStore` und `IUserSessionRegistry`. Ohne Registry liefert `GET` eine leere Liste, `revoke-others` liefert `{ "revoked": 0 }`, und `DELETE` liefert `404 not_supported`. Die Routen `DELETE` und `POST` erfordern eine Anfrage vom selben Origin. Meldet sich ein Browser an, dessen Cookie eine Sitzung nennt, die nicht gelesen oder dekodiert werden kann, wird diese Sitzung entfernt, sodass eine Kopie des alten Cookies danach nichts mehr öffnet.
 
 `GET` liefert die Sitzungen, die mit der jüngsten Aktivität zuerst:
 

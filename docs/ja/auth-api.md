@@ -242,7 +242,7 @@ DELETE /api/auth/sessions/{sessionId}
 POST   /api/auth/sessions/revoke-others
 ```
 
-認証されたユーザー自身の SSO セッションを一覧表示し、終了します。これにはサーバー側セッションが必要で、これはオプトインです。`AddAuthagonal` の後に `AddAuthagonalServerSideSessions(configuration)` を呼び出す (Azure Table Storage を使い、`Storage:ConnectionString` または `Storage:TableServiceUri` を読み取ります) か、独自の `ITicketStore` と `IUserSessionRegistry` を登録してください。レジストリがない場合、`GET` は空のリストを、`revoke-others` は `{ "revoked": 0 }` を、`DELETE` は `404 not_supported` を返します。`DELETE` と `POST` のルートには同一オリジンのリクエストが必要です。
+認証されたユーザー自身の SSO セッションを一覧表示し、終了します。これにはサーバー側セッションが必要で、これはオプトインです。`AddAuthagonal` の後に `AddAuthagonalServerSideSessions(configuration)` を呼び出す (Azure Table Storage を使い、`Storage:ConnectionString` または `Storage:TableServiceUri` を読み取ります) か、独自の `ITicketStore` と `IUserSessionRegistry` を登録してください。レジストリがない場合、`GET` は空のリストを、`revoke-others` は `{ "revoked": 0 }` を、`DELETE` は `404 not_supported` を返します。`DELETE` と `POST` のルートには同一オリジンのリクエストが必要です。読み取りまたはデコードができないセッションを Cookie が指しているブラウザーがサインインすると、そのセッションは削除されるため、古い Cookie のコピーで何かが開くことはなくなります。
 
 `GET` は、最近のアクティビティが新しい順にセッションを返します。
 

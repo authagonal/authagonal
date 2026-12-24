@@ -243,7 +243,7 @@ DELETE /api/auth/sessions/{sessionId}
 POST   /api/auth/sessions/revoke-others
 ```
 
-List and end the authenticated user's own SSO sessions. These need server-side sessions, which are opt-in: call `AddAuthagonalServerSideSessions(configuration)` after `AddAuthagonal` (Azure Table Storage, reading `Storage:ConnectionString` or `Storage:TableServiceUri`), or register your own `ITicketStore` and `IUserSessionRegistry`. Without a registry `GET` returns an empty list, `revoke-others` returns `{ "revoked": 0 }` and `DELETE` returns `404 not_supported`. The `DELETE` and `POST` routes require a same-origin request.
+List and end the authenticated user's own SSO sessions. These need server-side sessions, which are opt-in: call `AddAuthagonalServerSideSessions(configuration)` after `AddAuthagonal` (Azure Table Storage, reading `Storage:ConnectionString` or `Storage:TableServiceUri`), or register your own `ITicketStore` and `IUserSessionRegistry`. Without a registry `GET` returns an empty list, `revoke-others` returns `{ "revoked": 0 }` and `DELETE` returns `404 not_supported`. The `DELETE` and `POST` routes require a same-origin request. A sign-in by a browser whose cookie names a session that cannot be read or decoded removes that session, so a copy of the old cookie opens nothing afterwards.
 
 `GET` returns the sessions, newest activity first:
 

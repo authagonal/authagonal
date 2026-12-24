@@ -242,7 +242,7 @@ DELETE /api/auth/sessions/{sessionId}
 POST   /api/auth/sessions/revoke-others
 ```
 
-列出并结束已通过身份验证的用户自己的 SSO 会话。这些功能需要服务器端会话，而服务器端会话需要显式启用：在 `AddAuthagonal` 之后调用 `AddAuthagonalServerSideSessions(configuration)`（Azure Table Storage，读取 `Storage:ConnectionString` 或 `Storage:TableServiceUri`），或者注册你自己的 `ITicketStore` 和 `IUserSessionRegistry`。没有注册表时，`GET` 返回空列表，`revoke-others` 返回 `{ "revoked": 0 }`，`DELETE` 返回 `404 not_supported`。`DELETE` 和 `POST` 路由要求同源请求。
+列出并结束已通过身份验证的用户自己的 SSO 会话。这些功能需要服务器端会话，而服务器端会话需要显式启用：在 `AddAuthagonal` 之后调用 `AddAuthagonalServerSideSessions(configuration)`（Azure Table Storage，读取 `Storage:ConnectionString` 或 `Storage:TableServiceUri`），或者注册你自己的 `ITicketStore` 和 `IUserSessionRegistry`。没有注册表时，`GET` 返回空列表，`revoke-others` 返回 `{ "revoked": 0 }`，`DELETE` 返回 `404 not_supported`。`DELETE` 和 `POST` 路由要求同源请求。如果浏览器的 Cookie 指向一个无法读取或解码的会话，该浏览器登录时会删除这个会话，因此旧 Cookie 的副本之后什么也打不开。
 
 `GET` 返回会话，按最近活动时间倒序排列：
 

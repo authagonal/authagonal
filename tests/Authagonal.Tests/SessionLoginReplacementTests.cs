@@ -1,0 +1,91 @@
+using System.Net;
+using System.Net.Http.Json;
+using Authagonal.AzureProvider.Stores;
+using Authagonal.Core.Services;
+using Authagonal.Server;
+using Authagonal.Tests.Infrastructure;
+using Azure;
+using Azure.Data.Tables;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Authagonal.Tests;
+
+/// <summary>A login over a session that cannot be read replaces it: the old row does not stay behind.</summary>
+[Collection("Azurite")]
+public sealed class SessionLoginReplacementTests(AzuriteFixture azurite) : IAsyncLifetime
+{
+    private sealed class SwitchableCipher : IFieldCipher
+    {
+        public volatile string? Unreadable;
+
+        public Task<string> ProtectAsync(string plaintext, CancellationToken ct = default) =>
+            Task.FromResult("enc:" + plaintext);
+
+        public Task<string> ResolveAsync(string stored, CancellationToken ct = default) =>
+            stored == Unreadable
+                ? throw new InvalidOperationException("the cipher refused the value")
+                : Task.FromResult(stored.StartsWith("enc:", StringComparison.Ordinal) ? stored[4..] : stored);
+    }
+
+    private readonly AuthagonalTestFactory _factory = new();
+    private readonly SwitchableCipher _cipher = new();
+    private TableClient _sessions = null!;
+    private TableClient _byUser = null!;
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync()
+    {
+        var service = new TableServiceClient(azurite.ConnectionString);
+        _sessions = service.GetTableClient($"sess{Guid.NewGuid():N}");
+        _byUser = service.GetTableClient($"sessu{Guid.NewGuid():N}");
+        await _sessions.CreateIfNotExistsAsync();
+        await _byUser.CreateIfNotExistsAsync();
+
+        _factory.ConfigureServicesBeforeCore = services =>
+        {
+            services.AddHttpContextAccessor();
+            services.AddSingleton<IFieldCipher>(_cipher);
+            services.AddSingleton(sp => new TableTicketStore(_sessions, _byUser, EnvPartitioner.Live,
+                sp.GetRequiredService<IHttpContextAccessor>(), sp));
+            services.AddSingleton<ITicketStore>(sp => sp.GetRequiredService<TableTicketStore>());
+        };
+        _client = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        await _factory.SeedTestDataAsync();
+        await _factory.SeedTestUserAsync();
+    }
+
+    public Task DisposeAsync() => _factory.DisposeAsync().AsTask();
+
+    private async Task LoginAsync()
+    {
+        var response = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private async Task<List<SessionEntity>> RowsAsync() => await _sessions.QueryAsync<SessionEntity>().ToListAsync();
+
+    [Theory]
+    [InlineData("undecodable")]
+    [InlineData("unreadable")]
+    public async Task ALoginOverASessionThatCannotBeRead_RemovesTheOldRow(string kind)
+    {
+        await LoginAsync();
+        var old = Assert.Single(await RowsAsync());
+        if (kind == "unreadable")
+        {
+            _cipher.Unreadable = old.Data;
+        }
+        else
+        {
+            old.Data = "AQIDBAU=";
+            await _sessions.UpdateEntityAsync(old, ETag.All, TableUpdateMode.Replace);
+        }
+
+        await LoginAsync();
+
+        Assert.NotEqual(old.RowKey, Assert.Single(await RowsAsync()).RowKey);
+        Assert.Single(await _byUser.QueryAsync<SessionIndexEntity>().ToListAsync());
+    }
+}

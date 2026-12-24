@@ -85,6 +85,31 @@ internal sealed class TableTicketStore(
         return key;
     }
 
+    /// <summary><c>HttpContext.Items</c> key for the session the request's cookie named and this store did not
+    /// open.</summary>
+    private const string UnopenedKeyItem = "Authagonal.Sessions.Unopened";
+
+    /// <summary>The overload the cookie handler calls.</summary>
+    /// <remarks>
+    /// The handler does not know the key of a session it was not given, so a login over one that cannot be read
+    /// arrives here as a new session. The old row goes with it: kept, a copy of the old cookie would open it once
+    /// it could be read again. A removal that fails fails the login, as in <see cref="RenewAsync(string,
+    /// AuthenticationTicket, HttpContext, CancellationToken)"/>.
+    /// </remarks>
+    public async Task<string> StoreAsync(
+        AuthenticationTicket ticket, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var key = await StoreAsync(ticket);
+        if (httpContext.Items[UnopenedKeyItem] is string unopened)
+        {
+            // As for a replaced session above: its upstream refresh token stays.
+            await RemoveSessionAsync(unopened, dropUpstreamToken: false);
+            httpContext.Items.Remove(UnopenedKeyItem);
+        }
+
+        return key;
+    }
+
     // Renewal keeps the same key: refresh the ticket + touch last-seen, but preserve the created-at. It only
     // updates a session that still exists, so one revoked while the request was running stays revoked. A ticket
     // marked as a completed login (CookieSignInHelper.MarkCompletedLogin) is written whether or not the session
@@ -157,9 +182,13 @@ internal sealed class TableTicketStore(
         ReadAsync(key, httpContextAccessor.HttpContext, cancellationToken);
 
     /// <summary>The overload the cookie handler calls.</summary>
-    public Task<AuthenticationTicket?> RetrieveAsync(
-        string key, HttpContext httpContext, CancellationToken cancellationToken) =>
-        ReadAsync(key, httpContext, cancellationToken);
+    public async Task<AuthenticationTicket?> RetrieveAsync(
+        string key, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var ticket = await ReadAsync(key, httpContext, cancellationToken);
+        if (ticket is null) httpContext.Items[UnopenedKeyItem] = key;
+        return ticket;
+    }
 
     /// <summary>A session that cannot be read is answered as signed out.</summary>
     /// <remarks>

@@ -398,6 +398,9 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **A login over a server-side session that cannot be read removes it.** The cookie handler treats such a login as a new
+  session, so the old row stayed, and a copy of the old cookie opened it again once it could be read. The row is now
+  removed by the login.
 - **A new Production deployment with an unencrypted key ring is now refused at startup, as documented.** ASP.NET Core
   writes the first DataProtection key from a hosted service registered ahead of the check, so a new ring always looked
   like one already in service and the host started, leaving an unencrypted key behind. The check now runs before any

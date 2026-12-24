@@ -242,7 +242,7 @@ DELETE /api/auth/sessions/{sessionId}
 POST   /api/auth/sessions/revoke-others
 ```
 
-Liệt kê và kết thúc các phiên SSO của chính người dùng đã xác thực. Những endpoint này cần phiên phía máy chủ, vốn là tùy chọn bật thêm: gọi `AddAuthagonalServerSideSessions(configuration)` sau `AddAuthagonal` (Azure Table Storage, đọc `Storage:ConnectionString` hoặc `Storage:TableServiceUri`), hoặc đăng ký `ITicketStore` và `IUserSessionRegistry` của riêng bạn. Khi không có registry, `GET` trả về danh sách rỗng, `revoke-others` trả về `{ "revoked": 0 }` và `DELETE` trả về `404 not_supported`. Các route `DELETE` và `POST` yêu cầu một request cùng origin.
+Liệt kê và kết thúc các phiên SSO của chính người dùng đã xác thực. Những endpoint này cần phiên phía máy chủ, vốn là tùy chọn bật thêm: gọi `AddAuthagonalServerSideSessions(configuration)` sau `AddAuthagonal` (Azure Table Storage, đọc `Storage:ConnectionString` hoặc `Storage:TableServiceUri`), hoặc đăng ký `ITicketStore` và `IUserSessionRegistry` của riêng bạn. Khi không có registry, `GET` trả về danh sách rỗng, `revoke-others` trả về `{ "revoked": 0 }` và `DELETE` trả về `404 not_supported`. Các route `DELETE` và `POST` yêu cầu một request cùng origin. Khi một trình duyệt có cookie trỏ tới phiên không thể đọc hoặc giải mã đăng nhập, phiên đó bị xóa, nên bản sao của cookie cũ sau đó không mở được gì nữa.
 
 `GET` trả về các phiên, hoạt động mới nhất trước:
 

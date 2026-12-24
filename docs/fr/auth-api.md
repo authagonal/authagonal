@@ -242,7 +242,7 @@ DELETE /api/auth/sessions/{sessionId}
 POST   /api/auth/sessions/revoke-others
 ```
 
-Liste les sessions SSO de l'utilisateur authentifié et y met fin. Ces opérations nécessitent des sessions côté serveur, qui sont optionnelles : appelez `AddAuthagonalServerSideSessions(configuration)` après `AddAuthagonal` (Azure Table Storage, qui lit `Storage:ConnectionString` ou `Storage:TableServiceUri`), ou enregistrez vos propres `ITicketStore` et `IUserSessionRegistry`. Sans registre, `GET` renvoie une liste vide, `revoke-others` renvoie `{ "revoked": 0 }` et `DELETE` renvoie `404 not_supported`. Les routes `DELETE` et `POST` exigent une requête de même origine.
+Liste les sessions SSO de l'utilisateur authentifié et y met fin. Ces opérations nécessitent des sessions côté serveur, qui sont optionnelles : appelez `AddAuthagonalServerSideSessions(configuration)` après `AddAuthagonal` (Azure Table Storage, qui lit `Storage:ConnectionString` ou `Storage:TableServiceUri`), ou enregistrez vos propres `ITicketStore` et `IUserSessionRegistry`. Sans registre, `GET` renvoie une liste vide, `revoke-others` renvoie `{ "revoked": 0 }` et `DELETE` renvoie `404 not_supported`. Les routes `DELETE` et `POST` exigent une requête de même origine. Lorsqu'un navigateur dont le cookie désigne une session impossible à lire ou à décoder se connecte, cette session est supprimée : une copie de l'ancien cookie n'ouvre plus rien ensuite.
 
 `GET` renvoie les sessions, de l'activité la plus récente à la plus ancienne :
 
