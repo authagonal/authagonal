@@ -46,7 +46,36 @@ public interface IOidcSubjectResolver
         OidcSubject priorSubject,
         OidcSubjectResolutionContext context,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// What a refresh would say now about a subject whose token, naming <paramref name="organizationId"/>, is being
+    /// exchanged (RFC 8693). The exchanged token keeps the organization only where
+    /// <see cref="OidcExchangeStanding.OrganizationStands"/>, and keeps only those of the subject token's roles,
+    /// groups and role-gated scopes that the answer still gives. It never gains any.
+    /// </summary>
+    /// <remarks>
+    /// Null, the default, leaves the subject token's claims as they are. A resolver that wraps another should pass
+    /// the call on, or the wrapped one's answer is lost. It should only read: an exchange is not a sign-in.
+    /// </remarks>
+    /// <param name="subjectId">The subject token's <c>sub</c>.</param>
+    /// <param name="organizationId">The subject token's <c>org_id</c>.</param>
+    /// <param name="context">The client the subject token was issued to, with the scopes and audiences of the exchange.</param>
+    /// <param name="ct">Cancellation.</param>
+    Task<OidcExchangeStanding?> ResolveExchangeStandingAsync(
+        string subjectId,
+        string organizationId,
+        OidcSubjectResolutionContext context,
+        CancellationToken ct = default) => Task.FromResult<OidcExchangeStanding?>(null);
 }
+
+/// <summary>The answer of <see cref="IOidcSubjectResolver.ResolveExchangeStandingAsync"/>.</summary>
+/// <param name="OrganizationStands">Whether a refresh would still name the organization.</param>
+/// <param name="Roles">Every role a refresh would give the subject.</param>
+/// <param name="Groups">Every group a refresh could name for the subject.</param>
+public sealed record OidcExchangeStanding(
+    bool OrganizationStands,
+    IReadOnlyList<string> Roles,
+    IReadOnlyList<string> Groups);
 
 /// <param name="RequestedOrganization">
 /// The <c>organization</c> authorize parameter's value — an organisation slug or id — or null when

@@ -486,6 +486,51 @@ public sealed class UserStoreOidcSubjectResolver(
     /// not an active member of it. Both resolver entry points turn this into an
     /// <see cref="OidcSubjectResult.Rejected"/>; the device grant turns it into an OAuth error.
     /// </exception>
+    /// <inheritdoc/>
+    public async Task<OidcExchangeStanding?> ResolveExchangeStandingAsync(
+        string subjectId,
+        string organizationId,
+        OidcSubjectResolutionContext context,
+        CancellationToken ct = default)
+    {
+        var user = await userStore.GetAsync(subjectId, ct);
+        if (user is null || !user.IsActive)
+            return new OidcExchangeStanding(false, [], []);
+
+        var client = await clientStore.GetAsync(context.ClientId, ct);
+        var (stands, membershipRoles) = organizationSelector is null
+            ? (string.Equals(user.OrganizationId, organizationId, StringComparison.Ordinal), (IReadOnlyList<string>)[])
+            : await organizationSelector.PeekStandingAsync(user, client, organizationId, ct);
+
+        var mappings = await groupRoleMappingStore.GetAllAsync(ct);
+        var scimGroups = await scimGroupStore.GetGroupsByUserIdAsync(user.Id, ct);
+        var roles = AccountRoles(user, mappings, scimGroups);
+        roles.UnionWith(membershipRoles);
+        var groups = await OrganizationGroups.ForTokenAsync(
+            scimGroups, user.Id, stands ? organizationId : null, memberships, ct);
+
+        return new OidcExchangeStanding(stands, [.. roles], [.. groups.Select(g => g.DisplayName)]);
+    }
+
+    /// <summary>
+    /// Directly assigned roles and those the tenant's mapping gives the user's groups. The mapping is the
+    /// tenant's, so it never reads an organisation's group: that one gives its roles within the organisation.
+    /// </summary>
+    private static HashSet<string> AccountRoles(
+        AuthUser user, IReadOnlyList<ScimGroupRoleMapping> mappings, IReadOnlyList<ScimGroup>? scimGroups)
+    {
+        var roles = new HashSet<string>(user.Roles, StringComparer.Ordinal);
+        if (mappings.Count > 0 && scimGroups is { Count: > 0 })
+        {
+            var memberGroupIds = OrganizationGroups.TenantWide(scimGroups).Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var m in mappings)
+                if (memberGroupIds.Contains(m.GroupId))
+                    roles.Add(m.Role);
+        }
+
+        return roles;
+    }
+
     public async Task<OidcSubject> BuildSubjectAsync(
         AuthUser user,
         OAuthClient? client,
@@ -507,16 +552,7 @@ public sealed class UserStoreOidcSubjectResolver(
         if (mappings.Count > 0 || client is { IncludeGroupsInTokens: true })
             scimGroups = await scimGroupStore.GetGroupsByUserIdAsync(user.Id, ct);
 
-        // Effective roles = directly-assigned ∪ roles granted by the user's group memberships. The mapping is the
-        // tenant's, so it never reads an organisation's group: that one gives its roles within the organisation.
-        var roles = new HashSet<string>(user.Roles, StringComparer.Ordinal);
-        if (mappings.Count > 0 && scimGroups is { Count: > 0 })
-        {
-            var memberGroupIds = OrganizationGroups.TenantWide(scimGroups).Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
-            foreach (var m in mappings)
-                if (memberGroupIds.Contains(m.GroupId))
-                    roles.Add(m.Role);
-        }
+        var roles = AccountRoles(user, mappings, scimGroups);
 
         // Which organization this token is for. With no selector wired — a host constructing this
         // resolver by hand — the account's own field is the answer, which is what it has always been.

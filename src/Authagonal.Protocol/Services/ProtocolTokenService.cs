@@ -1604,6 +1604,40 @@ public sealed class ProtocolTokenService(
         // exchange. The admin endpoints normalise it too; this is the guard at the point of use.
         var restricted = client.RestrictedToOrganizationIds ?? [];
         var subjectOrganizationId = ExtractString(tokenClaims, "org_id");
+        var subjectRoles = ExtractStringList(tokenClaims, "roles");
+        var subjectGroups = ExtractStringList(tokenClaims, "groups");
+
+        // The subject token's own client_id — the application the user authorized, as opposed to the
+        // client performing this exchange. It is stripped from CustomAttributes as a reserved claim,
+        // so the transformer has no other way to reach it.
+        var subjectClientId = tokenClaims.TryGetValue("client_id", out var subjectClientValue)
+            ? subjectClientValue as string
+            : null;
+
+        // What the subject token says about its organization was true when it was issued. A membership ends
+        // without the token ending, so whoever resolves refreshes is asked what one would say now, and the
+        // exchange only ever narrows to that: the organization, the roles, the groups and the role-gated scopes.
+        var standing = subjectOrganizationId is null
+            ? null
+            : await subjectResolver.ResolveExchangeStandingAsync(sub, subjectOrganizationId,
+                new OidcSubjectResolutionContext(subjectClientId ?? clientId, grantedScopes, targetAudiences), ct);
+        if (standing is not null)
+        {
+            if (!standing.OrganizationStands)
+                subjectOrganizationId = null;
+            subjectRoles = StillHeld(subjectRoles, standing.Roles);
+            subjectGroups = StillHeld(subjectGroups, standing.Groups);
+
+            var open = await _scopeRoleGate.FilterAsync(grantedScopes, standing.Roles, ct);
+            if (open.Count < grantedScopes.Count)
+            {
+                if (requestedScopes is { Count: > 0 } || open.Count == 0)
+                    throw new ProtocolTokenException("invalid_scope",
+                        $"Scope '{grantedScopes.Except(open, StringComparer.Ordinal).First()}' is no longer open to the subject");
+                grantedScopes = [.. open];
+            }
+        }
+
         if (restricted.Count > 0 &&
             (subjectOrganizationId is null ||
              !restricted.Contains(subjectOrganizationId, StringComparer.Ordinal)))
@@ -1621,8 +1655,8 @@ public sealed class ProtocolTokenService(
         var subject = new OidcSubject
         {
             SubjectId = sub,
-            Roles = ExtractStringList(tokenClaims, "roles"),
-            Groups = ExtractStringList(tokenClaims, "groups"),
+            Roles = subjectRoles,
+            Groups = subjectGroups,
             CustomAttributes = customAttributes.Count > 0 ? customAttributes : null,
             // The organization travels with the exchange, like roles and groups and for a stronger
             // reason than either. Every reserved name is skipped when CustomAttributes is rebuilt
@@ -1636,8 +1670,8 @@ public sealed class ProtocolTokenService(
             // context-bound exchange re-binding to another organization is its whole purpose — but it
             // has to say so rather than inherit silence.
             OrganizationId = subjectOrganizationId,
-            OrganizationSlug = ExtractString(tokenClaims, "org_slug"),
-            OrganizationName = ExtractString(tokenClaims, "org_name"),
+            OrganizationSlug = subjectOrganizationId is null ? null : ExtractString(tokenClaims, "org_slug"),
+            OrganizationName = subjectOrganizationId is null ? null : ExtractString(tokenClaims, "org_name"),
             // Not carried: OrganizationExplicitlySelected. It governs the refresh carry-forward, and
             // an exchanged token has no refresh chain of its own — it is capped at the subject
             // token's exp and dies with it.
@@ -1651,13 +1685,6 @@ public sealed class ProtocolTokenService(
         // Host seam for context-bound exchanges (e.g. project/workspace tokens): the transformer
         // validates any extra request parameters against the host's own authority and forces the
         // resulting binding claims onto the subject. Rejection surfaces as invalid_target.
-        // The subject token's own client_id — the application the user authorized, as opposed to the
-        // client performing this exchange. It is stripped from CustomAttributes as a reserved claim,
-        // so the transformer has no other way to reach it.
-        var subjectClientId = tokenClaims.TryGetValue("client_id", out var subjectClientValue)
-            ? subjectClientValue as string
-            : null;
-
         var transformed = await exchangeTransformer.TransformAsync(
             subject, client, grantedScopes, extraParameters ?? EmptyExtraParameters,
             new TokenExchangeContext(subjectClientId), ct);
@@ -2261,6 +2288,9 @@ public sealed class ProtocolTokenService(
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.Clone();
     }
+
+    private static IReadOnlyList<string>? StillHeld(IReadOnlyList<string>? held, IReadOnlyList<string> now) =>
+        held?.Where(value => now.Contains(value, StringComparer.Ordinal)).ToList();
 
     private static IReadOnlyList<string>? ExtractStringList(
         IDictionary<string, object> claims, string name)

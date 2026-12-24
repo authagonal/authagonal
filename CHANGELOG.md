@@ -408,6 +408,12 @@
   `PUT` or `PATCH` that would move it writes none of name, language or email, and the answer shows what is stored. The
   directory turning an invited member on or off no longer stamps `JoinedAt`: accepting the invitation, signing in
   through the organization's connection, or an administrator setting the member `active` does.
+- **A token exchange reads the membership again.** The exchanged token carries `org_id`, `org_slug` and `org_name`
+  only when a refresh of the subject token would at that moment: not once the person is suspended in or removed from
+  the organization, or it is disabled. Roles and groups the account no longer holds are left off, with any scope open
+  only to such a role; a request naming that scope gets `invalid_scope`, and a client restricted to organizations gets
+  `invalid_target`. A host with its own `IOidcSubjectResolver` implements `ResolveExchangeStandingAsync` to get the
+  same; without it an exchange copies these claims as before.
 - **A lapsed domain no longer lets an organization's directory change an account's address.** A SCIM `PUT` or `PATCH`
   changes the address of an account the directory did not create only while the domain of its present address is
   verified by the organization and has not lapsed. Otherwise none of name, language or email is written, and the answer

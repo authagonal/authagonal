@@ -298,6 +298,41 @@ public sealed class OrganizationSelector(
         };
     }
 
+    /// <summary>
+    /// Whether a refresh would still issue <paramref name="client"/> a token naming
+    /// <paramref name="organizationId"/>, and the roles the membership would add to it. Reads only: nobody is joined.
+    /// </summary>
+    internal async Task<(bool Stands, IReadOnlyList<string> MembershipRoles)> PeekStandingAsync(
+        AuthUser user, OAuthClient? client, string organizationId, CancellationToken ct = default)
+    {
+        var restricted = client?.RestrictedToOrganizationIds ?? [];
+        if (restricted.Count > 0 && !restricted.Contains(organizationId, StringComparer.Ordinal))
+            return (false, []);
+
+        var organization = await organizations.GetAsync(organizationId, ct);
+        if (organization is null)
+        {
+            // A value with no record behind it is only ever the account's own.
+            var held = string.Equals(user.OrganizationId, organizationId, StringComparison.Ordinal)
+                && !await HasLegacyMembershipAgainstTagAsync(organizationId, user.Id, ct);
+            return (held, []);
+        }
+
+        if (!organization.Enabled)
+            return (false, []);
+
+        var membership = await memberships.GetAsync(organization.Id, user.Id, ct);
+        if (OutranksTag(membership?.Status))
+            return (false, []);
+
+        var active = string.Equals(membership?.Status, MembershipStatus.Active, StringComparison.Ordinal);
+        var stands = active
+            || !organization.RequireMembershipForTokens
+            || string.Equals(user.OrganizationId, organization.Id, StringComparison.Ordinal)
+            || QualifiesForAutoMembership(organization, user, membership);
+        return (stands, active ? GrantableRoles(membership!, organization, user) ?? [] : []);
+    }
+
     private static bool OutranksTag(string? status) =>
         status is MembershipStatus.Suspended or MembershipStatus.Removed;
 
