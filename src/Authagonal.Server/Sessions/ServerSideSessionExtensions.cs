@@ -1,10 +1,14 @@
+using Authagonal.Core.Clustering;
 using Authagonal.Core.Services;
+using Authagonal.Server.Services;
 using Azure.Data.Tables;
 using Azure.Identity;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Server;
 
@@ -56,6 +60,35 @@ public static class ServerSideSessionExtensions
             sp));
         services.TryAddSingleton<ITicketStore>(sp => sp.GetRequiredService<TableTicketStore>());
         services.TryAddSingleton<IUserSessionRegistry>(sp => sp.GetRequiredService<TableTicketStore>());
+
+        // Azure Table has no TTL, and a session abandoned by a user who does not sign in again is reached by
+        // no other cleanup. Only the session rows go here: the upstream refresh token stored for a session has
+        // its own expiry and its own sweep, because a refresh token issued from the session can outlive it and
+        // is still revalidated against that row. An index row can lag behind its session, so it is removed
+        // only once the session row is expired or gone.
+        services.AddSingleton<IHostedService>(sp => new TableExpirySweepService(
+            sessions,
+            "ExpiresUtc",
+            "session",
+            sp.GetRequiredService<ILeaderElection>(),
+            sp.GetRequiredService<ILogger<TableExpirySweepService>>(),
+            age: TableExpirySweepService.ClockSkewMargin));
+        services.AddSingleton<IHostedService>(sp => new TableExpirySweepService(
+            sessionsByUser,
+            "ExpiresUtc",
+            "session index",
+            sp.GetRequiredService<ILeaderElection>(),
+            sp.GetRequiredService<ILogger<TableExpirySweepService>>(),
+            age: TableExpirySweepService.ClockSkewMargin,
+            mayDelete: (index, ct) => IsSessionOverAsync(sessions, index.RowKey, ct)));
         return services;
+    }
+
+    private static async Task<bool> IsSessionOverAsync(TableClient sessions, string sessionId, CancellationToken ct)
+    {
+        var session = await sessions.GetEntityIfExistsAsync<TableEntity>(
+            EnvPartitioner.Live.PK(TableTicketStore.Partition), sessionId, cancellationToken: ct);
+        return !session.HasValue
+            || session.Value!.GetDateTimeOffset("ExpiresUtc") is { } expires && expires <= DateTimeOffset.UtcNow;
     }
 }

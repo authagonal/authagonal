@@ -44,10 +44,29 @@ public sealed class ProtocolPushedAuthorizationService(
 
     private const int KeySizeBytes = 32;
 
-    public async Task<PushedAuthorizationResponse> StoreAsync(
+    /// <summary>Stores a request that names no issuer, so it is resumed under any.</summary>
+    public Task<PushedAuthorizationResponse> StoreAsync(
         string clientId,
         Dictionary<string, string[]> parameters,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        StoreRecordAsync(clientId, parameters, issuer: null, ct);
+
+    /// <summary>Stores a request that is resumed only under <paramref name="issuer"/>.</summary>
+    public Task<PushedAuthorizationResponse> StoreAsync(
+        string clientId,
+        Dictionary<string, string[]> parameters,
+        string issuer,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        return StoreRecordAsync(clientId, parameters, issuer, ct);
+    }
+
+    private async Task<PushedAuthorizationResponse> StoreRecordAsync(
+        string clientId,
+        Dictionary<string, string[]> parameters,
+        string? issuer,
+        CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
         ArgumentNullException.ThrowIfNull(parameters);
@@ -63,6 +82,7 @@ public sealed class ProtocolPushedAuthorizationService(
             Parameters = parameters,
             CreatedAt = now,
             ExpiresAt = expiresAt,
+            Issuer = issuer,
         };
 
         var grant = new PersistedGrant

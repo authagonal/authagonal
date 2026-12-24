@@ -211,6 +211,17 @@
 - **The login app is on i18next 27 and react-i18next 18** (from 25 and 15), which clears the open i18next advisories.
   Its wording is unchanged in all 11 languages. Both packages ask for Node 22 or later when `@authagonal/login` is
   installed, and a host that calls the exported `i18n` directly should read i18next's migration notes for 26 and 27.
+- **`Cache:CorsCacheMinutes` defaults to 5 (was 60), and is now the oldest a cached origin list may be when served,**
+  including while the client table cannot be read. Each node reads the whole client table that much more often. A value
+  above 5 logs a warning at start. The node that takes a client write drops its own cached list whether or not the change
+  can be announced; an announcement that cannot be published logs a warning and is published again in the background.
+  While a list is being refreshed, other requests are answered from the cached one, up to its maximum age, and a read
+  that failed is not repeated for 5 seconds while that list is young enough to serve. Requests already waiting for a
+  list share the one just read even when a client write announced meanwhile keeps it from being cached; a request
+  that came in after the announcement never gets it.
+- **DynamoDB reads the client list with strongly consistent reads,** so a list rebuilt straight after a client write
+  contains it. Every caller of the list (CORS origins, the account and admin client lists, the MFA status page, the
+  startup secret-hash check, the Duende migration) now uses twice the read units for it.
 
 ### Fixed
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
@@ -377,6 +388,113 @@
   by `PasswordHasher<T>` with default options (PRF 2) failed to verify. V3 hashes with PRF 2 are now verified as
   HMAC-SHA512, so any hash that had been built as PRF 2 = SHA-384 to match the old mapping no longer verifies. PRF 3
   remains accepted as SHA-512 (a legacy alias; Microsoft never writes it), and any other PRF value fails.
+- **SCIM domain bounds that share no domain now permit no address.** When both
+  `Scim:Clients:{clientId}:AllowedEmailDomains` and the token's `allowedEmailDomains` are set and have no domain in
+  common, create, PUT rename and PATCH rename refuse every address, an organization-scoped token's included. A token already issued whose bound does not overlap
+  the client's can therefore no longer provision, and minting one answers `400 invalid_request`, naming the
+  configuration key.
+- **SCIM PATCH attribute names are matched without regard to case** (RFC 7643 section 2.1), with or without their core
+  schema URN, in value objects as in paths: pathless add and replace for Users and Groups, the `name` sub-attributes,
+  `emails` `value` and `primary`, and `members` `value`. A pathless operation naming `members` is refused however it is
+  spelled.
+- **A SCIM PATCH that cannot be read one way is refused with `400 invalidValue`.** `active` must be a boolean, or `true`
+  or `false` as a string; a number, `null`, an object or an array used to be answered `200` and leave the account as it
+  was. One value object carrying the same attribute twice, under any spelling, is refused. So are a `members` entry that
+  is not an object, and a string attribute (`userName`, `externalId`, the name parts, `displayName`,
+  `preferredLanguage`, `locale`) given a value that is not a string; these used to answer `500`, or `200` with the value
+  ignored or misread. `null` for a string attribute in an operation with no `path` is still ignored. Nothing in a
+  refused request is applied.
+- **SCIM `emails.primary` sent as the string `"True"` is honoured,** so a PATCH on `emails` takes that address as the
+  `userName` and not the first one listed.
+- **A SCIM PATCH with no `path` applies `emails`, `displayName` and names written as `name.givenName`,** which used to
+  be answered `200` and dropped. `emails` applies where no `userName` is given, so it can change the login address, as
+  `path: "emails"` does. In an `add`, only an entry that is primary, of type `work` or of no type changes it; a `home` or
+  `other` address leaves it as it is. `displayName` applies where neither name part is given. An `emails` value that
+  names no address (an empty string or array, or entries with no `value`) leaves the address as it is and the rest of
+  the operation is applied, an `active: false` beside it included. An `emails` that is neither a string nor an array, an
+  entry that is not an object, or an entry `value` that is not a string is refused with `400 invalidValue`. Both hold
+  with or without a `path`.
+- **A SCIM `members` value that is not an array is refused with `400 invalidValue`,** where it used to be answered `200`
+  and change nobody.
+- **Revoking an already-rotated refresh token ends the live token descended from it.** `/connect/revocation` follows
+  the rotation chain and revokes the live refresh token and its access tokens. The user's other refresh token chains at
+  the client are left alone, including when the live token is refreshed while it is being revoked, which answers
+  `invalid_grant`. A revocation repeated after a failure part way ends what the first attempt did not. Otherwise,
+  presenting a rotated token for a refresh is handled as before. The live token's grant is kept, marked revoked, until
+  it expires, so a retry inside the reuse grace window of the token before it is refused with `invalid_grant` and ends
+  nothing else. A node still on an earlier version reads a token so marked as a reused one when it is presented, so this
+  holds once every node is upgraded. A host's own `IGrantStore` has to write `Data` along with `ConsumedAt` in
+  `TryMarkConsumedAsync`, as the interface requires: revocation records itself there, and with a store that writes
+  only `ConsumedAt` a refresh that meets a token being revoked is still read as replay and ends the user's other
+  chains at the client.
+- **The SQL and DynamoDB grant stores remove a subject's grants by type.** Removal by type matched no row on those
+  stores: replay detection and sign-out left the refresh tokens working, and ending a session or revoking an authorized
+  app removed no grant row. The type is now read from the index row's sort key, which covers rows written by earlier
+  versions. A grant that an earlier removal left behind stays until it expires or is removed again.
+- **A reused refresh token's grant is written back only while it is still live.** For a client that reuses its refresh
+  token, a grant revoked or consumed while the refresh was being served stays so, and the request answers
+  `invalid_grant`. Refreshes of one token running at once each record their access token on the grant, so revoking the
+  refresh token revokes all of them, and two retries inside the reuse grace window are both served. To that end a grant
+  read by key carries `PersistedGrant.Version`, and `TryUpdateDataIfUnconsumedAsync` writes only if the row is still at
+  it. A host's own `IGrantStore` behaves as before until it sets the property and checks it. A write still beaten after
+  ten attempts fails the request as a server error, not `invalid_grant`, and ends no session.
+- **Renewing a server-side session updates only a session that still exists,** so a session revoked while a request is
+  running stays revoked and reads as signed out on the next request. **A completed login over a session now gets a new
+  session id**, including one made after the request's cookie failed revalidation: the session the request's cookie
+  names is removed, so a copy of that cookie opens nothing (it used to open the new session, even after a password
+  reset). The login ends with a session even if the one its cookie named was revoked while it was running. A host that
+  signs users in with its own `SignInAsync` call on the cookie scheme marks that with
+  `CookieSignInHelper.MarkCompletedLogin`; without the mark, a sign-in over a live session is treated as a renewal and
+  keeps the id. A host that sets the cookie scheme's `TicketDataFormat` does so with `Configure`, not `PostConfigure`,
+  which would replace the format that writes the new id.
+- **A pushed authorization request is resumed only under the issuer it was pushed to, and under the resuming host's
+  organization pin.** Another issuer answers `invalid_request`. A host with an authoritative organization pin
+  (`ITenantContext.OrganizationIdIsAuthoritative`, `Organizations:PinnedHosts`) now supplies the pinned organization to
+  a resumed request that names none and refuses a resumed request for another organization with `400 access_denied`.
+  The pin reads parameter names without regard to case and checks every value given. A request stored by an earlier
+  version records no issuer and is resumed under any. Requests pushed during a rolling upgrade may lose the recorded
+  issuer until the last old node has stopped.
+- **Expired SAML replay and server-side session rows are collected.** The Azure Table expiry sweep now covers
+  `SamlReplayCache`, `Sessions` and `SessionsByUser`; the upstream refresh token stored for a session is left to its own
+  expiry. Replay ids written by an earlier version state no expiry and are kept. On DynamoDB, replay rows now carry a
+  TTL and TTL is enabled on the `SamlReplayCache` table at start: the host's credentials need
+  `dynamodb:DescribeTimeToLive` and `dynamodb:UpdateTimeToLive` on it, or TTL has to be enabled on the `ttl` attribute
+  by whoever provisions the table. Without either the host still starts, logs a warning naming the table and the reason,
+  and the rows remain, as do rows written by an earlier version. A table for expiring rows that already has TTL on
+  another attribute is left as it is, and the host logs a warning at start naming the table and both attributes.
+- **The cluster-wide rate limit falls back to a per-instance limit when its store cannot answer.** With
+  `Auth:DurableRateLimiting` on, a request the store cannot count, because it throws or does not answer in time, is now
+  counted in process against a budget of the same size, and an outage is logged once at its start and once at its end.
+  The two counts are kept apart, so an instance whose store fails only some calls can allow two to three times the
+  budget in a window. An Azure Tables counter that runs out of time under concurrent writes is counted the same way; one
+  that has spent its retry budget is still refused. Both limiters hold a long key (over 512 characters, or with a
+  character a store refuses) in one bounded form, at most its first 512 characters followed by part of a SHA-256 of the
+  whole. The counter store's contention messages name the kind of bucket and no longer carry the key. For that the
+  tenant now comes after the kind in the stored key, so nodes on the earlier version count separately during a rolling
+  upgrade.
+- **Guarded outbound requests are bounded by one deadline and a size cap.** The client's timeout (10 seconds where it is
+  set to infinite) now covers every redirect hop, the headers and the body. A provisioning call has its own timeout,
+  `TryTimeoutSeconds` included. Responses to requests sent through `SafeOutboundHttp.SendAsync`, the provisioning try
+  and `/groups/try` among them, are read in full before they are returned and are refused above 1 MiB.
+- **Provisioning confirm, cancel and deprovision, and back-channel logout, are judged by status.** The body of a
+  successful answer is not read, so its size or a slow body no longer turns it into a failure
+  (`SafeOutboundHttp.SendForStatusAsync`). `/groups/confirm`, `/groups/cancel` and an owed delete are judged the same
+  way.
+
+### Security
+- **The runtime floor is now .NET 10.0.16 and 9.0.23 (was 10.0.10 and 9.0.18).** A host with
+  `Auth:RequireMinimumRuntime=true` on 10.0.10 to 10.0.15, or 9.0.18 to 9.0.22, now refuses to start; left at the
+  default `false` it logs `Critical` and starts. 10.0.16 is the first release with the fix for CVE-2026-128145
+  (`System.Text.Json`, `System.Formats.Cbor`). .NET 9 is out of support and no 9.0 runtime has that fix; on .NET 9 the
+  server references `System.Text.Json` 10.0.16, which does. The published images move to 10.0.16, the
+  `Microsoft.AspNetCore.Authentication.JwtBearer` lower bounds to 10.0.16 and 9.0.23, and the migration CLI's
+  `System.Security.Cryptography.Xml` to 10.0.16. The SDK pin is unchanged.
+- **Referenced packages move to patched releases,** so the shipped projects no longer resolve a package NuGet audit
+  reports where a patched release of the same line exists: `Microsoft.Bcl.Cryptography` 10.0.16 (was 10.0.2),
+  `System.Text.Json` 10.0.16 on .NET 9, `System.Formats.Cbor` 9.0.24 on .NET 9, and
+  `System.Security.Cryptography.Xml` and `System.Security.Cryptography.Pkcs` where they resolved lower.
+  `Microsoft.AspNetCore.DataProtection`, a direct reference of the AWS and SQL providers, also moves from 10.0.11 to
+  10.0.13, and from 9.0.19 to 9.0.21 on .NET 9, with its transitive packages. That one is not an audit fix.
 
 ## [0.32.0], 2026-11-01
 

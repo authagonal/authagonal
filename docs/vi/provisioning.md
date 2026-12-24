@@ -127,13 +127,13 @@ Chỉ được gọi nếu **mọi** ứng dụng đều trả về `approved: t
 }
 ```
 
-**Response mong đợi:** `2xx` (body bất kỳ). Ứng dụng của bạn nâng bản ghi đang chờ thành đã xác nhận. Một response khác 2xx hoặc quá thời gian chờ (10 giây) được tính là confirm thất bại. Phản hồi thành công có nghĩa là ứng dụng của bạn hiện đang có tài khoản của người dùng, bất kể đã trả lời `/try` thế nào: xem [Các ứng dụng người dùng đã có từ trước](#apps-the-user-already-had).
+**Response mong đợi:** `2xx` (body bất kỳ). Ứng dụng của bạn nâng bản ghi đang chờ thành đã xác nhận. Một response khác 2xx hoặc quá thời gian chờ (10 giây) được tính là confirm thất bại. Chỉ mã trạng thái được đọc, nên kích thước body không quan trọng. Phản hồi thành công có nghĩa là ứng dụng của bạn hiện đang có tài khoản của người dùng, bất kể đã trả lời `/try` thế nào: xem [Các ứng dụng người dùng đã có từ trước](#apps-the-user-already-had).
 
 ### Pha 3: Cancel {#phase-3-cancel}
 
 Được gọi khi giao dịch thất bại, để dọn những gì nó để lại:
 
-- Nếu try của **bất kỳ** ứng dụng nào bị từ chối, thất bại hoặc quá thời gian chờ, **mọi ứng dụng đã được try đều nhận cancel**: cả các ứng dụng có try thành công lẫn ứng dụng có try thất bại, vì nó có thể đã làm một phần việc trước khi lời từ chối hoặc lỗi tới được Authagonal (đặc biệt, một try quá thời gian chờ có thể đã hoàn tất ở phía ứng dụng).
+- Nếu try của **bất kỳ** ứng dụng nào bị từ chối, thất bại (response lớn hơn 1 MiB được tính là thất bại) hoặc quá thời gian chờ, **mọi ứng dụng đã được try đều nhận cancel**: cả các ứng dụng có try thành công lẫn ứng dụng có try thất bại, vì nó có thể đã làm một phần việc trước khi lời từ chối hoặc lỗi tới được Authagonal (đặc biệt, một try quá thời gian chờ có thể đã hoàn tất ở phía ứng dụng).
 - Nếu confirm của một ứng dụng thất bại, ứng dụng thất bại và mọi ứng dụng chưa được confirm đều nhận cancel (xem [Khi confirm thất bại một phần](#on-partial-confirm-failure)).
 
 Vì ứng dụng thất bại cũng bị cancel, một cancel có thể tới một ứng dụng không giữ bản ghi nào cho `transactionId`; hãy vẫn trả lời nó bằng `2xx`. Một ứng dụng đã có người dùng từ trước có thể được gửi cancel sau confirm của nó (xem [Các ứng dụng người dùng đã có từ trước](#apps-the-user-already-had)).

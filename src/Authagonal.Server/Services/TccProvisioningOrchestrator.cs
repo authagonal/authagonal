@@ -1140,18 +1140,19 @@ public sealed class TccProvisioningOrchestrator(
 
     // There is deliberately no separate "check this callback URL" method any more. It existed, every send
     // site called it, and that was still the wrong shape: a checker that can be called is a checker that can
-    // be forgotten, and the guard now travels inside SafeOutboundHttp.SendAsync where no send can miss it.
+    // be forgotten, and the guard now travels inside SafeOutboundHttp's send methods where no send can miss it.
 
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Provisioning payloads are polymorphic external contracts")]
     private async Task<T?> PostAsync<T>(
         AppConfig app, string url, object payload, TimeSpan timeout, bool readable, CancellationToken ct) where T : class
     {
-        using var response = await SendPostAsync(app, url, payload, timeout, ct);
+        using var response = await SendPostAsync(app, url, payload, timeout, statusOnly: false, ct);
         var body = await response.Content.ReadAsStringAsync(ct);
 
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException(
-                $"Provisioning callback failed: HTTP {(int)response.StatusCode} — {body}");
+                $"Provisioning callback failed: HTTP {(int)response.StatusCode} — {body}",
+                inner: null, response.StatusCode);
 
         // An empty answer says nothing against the user. A body that is there and cannot be read says nothing at
         // all, a proxy's error page for one: where a place is being asked for (`readable`) that is no agreement.
@@ -1163,7 +1164,7 @@ public sealed class TccProvisioningOrchestrator(
     private async Task PostAsync(
         AppConfig app, string url, object payload, TimeSpan timeout, CancellationToken ct)
     {
-        using var response = await SendPostAsync(app, url, payload, timeout, ct);
+        using var response = await SendPostAsync(app, url, payload, timeout, statusOnly: true, ct);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -1175,10 +1176,10 @@ public sealed class TccProvisioningOrchestrator(
 
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Provisioning payloads are polymorphic external contracts")]
     private Task<HttpResponseMessage> SendPostAsync(
-        AppConfig app, string url, object payload, TimeSpan timeout, CancellationToken ct) =>
+        AppConfig app, string url, object payload, TimeSpan timeout, bool statusOnly, CancellationToken ct) =>
         ProvisioningCallbacks.PostAsync(
             httpClientFactory.CreateClient(ProvisioningCallbacks.ClientName), url, app.ApiKey,
-            JsonSerializer.Serialize(payload, JsonOptions), timeout, logger, allowlist, ct);
+            JsonSerializer.Serialize(payload, JsonOptions), timeout, statusOnly, logger, allowlist, ct);
 
     // ── DTOs ──────────────────────────────────────────────────────────
 

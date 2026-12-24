@@ -48,7 +48,7 @@ Un petit nombre de valeurs très lues et rarement modifiées sont mises en cache
 |---|---|---|
 | Documents de découverte OIDC | 60 minutes (configurable) | Prise en compte retardée de la rotation des clés de l'IdP |
 | Métadonnées de l'IdP SAML | 60 minutes (configurable) | Idem |
-| Origines CORS autorisées | 60 minutes (configurable) | Les nouvelles origines peuvent mettre jusqu'à une heure à être prises en compte |
+| Origines CORS autorisées | 5 minutes (configurable) | Un changement s'applique en 5 minutes au plus, plus tôt là où son annonce arrive |
 
 Ces caches sont acceptables en production. Toutes les durées sont configurables via la section de configuration `Cache` ; voir [Configuration](configuration). Si vous avez besoin d'une prise en compte immédiate, redémarrez les instances concernées.
 
@@ -60,7 +60,7 @@ Par défaut, les limites sont appliquées **en mémoire, nœud par nœud**, derr
 
 Ce compromis convient aux limites de volume, mais pas à un cas précis : un budget qui protège un **secret devinable**. Le `user_code` du flux device est une courte chaîne tirée d'un petit alphabet, et la limite de tentatives est la seule chose qui sépare un attaquant d'un code donnant accès à une session active. Un plafond qui se multiplie par le nombre de réplicas n'a pas la bonne forme dans ce cas, et il fait de la borne réelle une propriété de votre configuration d'ingress plutôt que du serveur.
 
-Définissez **`Auth:DurableRateLimiting=true`** pour placer les compteurs dans le stockage que vous exploitez déjà, afin que tous les réplicas partagent un même budget. Cela coûte un aller-retour vers le stockage à chaque vérification de limite, utilise des fenêtres fixes (un budget de N autorise jusqu'à 2N à cheval sur une limite de fenêtre) et échoue en mode ouvert (laisse passer les requêtes) si le stockage est injoignable ; ce mécanisme vient donc s'ajouter à la règle de périphérie plutôt que la remplacer. Les lignes de compteurs sont nettoyées automatiquement sur les trois backends. Voir [Configuration → Limites à l'échelle du cluster](configuration#cluster-wide-limits-authdurableratelimiting).
+Définissez **`Auth:DurableRateLimiting=true`** pour placer les compteurs dans le stockage que vous exploitez déjà, afin que tous les réplicas partagent un même budget. Cela coûte un aller-retour vers le stockage à chaque vérification de limite, utilise des fenêtres fixes (un budget de N autorise jusqu'à 2N à cheval sur une limite de fenêtre) et revient à une limitation par instance si le stockage est injoignable ; ce mécanisme vient donc s'ajouter à la règle de périphérie plutôt que la remplacer. Les lignes de compteurs sont nettoyées automatiquement sur les trois backends. Voir [Configuration → Limites à l'échelle du cluster](configuration#cluster-wide-limits-authdurableratelimiting).
 
 ## Clustering {#clustering}
 

@@ -120,6 +120,8 @@ Operators can also set a bound in configuration:
 The two are **intersected**, and an empty list from either source means "no bound from this source". So both
 empty is unrestricted; either one alone applies on its own; and when both are set, only domains in both are
 permitted: minting a token can narrow an operator's configured bound but never widen it.
+If both are set and share no domain, the token permits no address at all, and minting such a token is refused
+with `400 invalid_request`. (After the configured bound changes, a token minted earlier is refused on every address only if it has a bound of its own that shares no domain with the new one; otherwise it goes on working, for the domains both bounds allow, or, where only one of the two is set, for that one.)
 
 Enforced on create, `PUT` and `PATCH` alike, so a rename cannot move an account into a domain the credential
 is not allowed to provision.
@@ -235,6 +237,8 @@ does not need them removed. (Before 0.27.0 a PATCH carrying one was rejected WHO
 The relaxation is narrow: a misspelled CORE path such as `name.givenNam` still answers `400`, and
 read-only attributes (`id`, `meta`, `groups`) keep their `mutability` refusal.
 
+A PATCH operation with no `path` applies every attribute above that its `value` names, including `emails` (where no `userName` is given), `displayName` (where neither `name.givenName` nor `name.familyName` is given) and names written as `name.givenName`. Other core attributes in such a value are not stored and are left out, and the rest of the value is applied. In an `add` with no `path`, an `emails` entry changes the account's address only if it is primary, of type `work` or of no type; another address leaves it as it is. An `emails` value that names no address (an empty string or array, or entries whose `value` is missing, `null` or empty) leaves the address as it is, and the rest of the operation is applied. A string attribute (`userName`, `externalId`, the name parts, `displayName`, `preferredLanguage`, `locale`) given a value that is not a string, an `emails` that is neither a string nor an array, an `emails` entry that is not an object, and an `emails` entry with a `value` of another type are refused with 400 `invalidValue`, with or without a `path`. `null` is different: for `emails` or a string attribute it is ignored in an operation with no `path`, and refused with 400 where a `path` names the attribute. `active` given as `null` is refused with 400 either way. A Group's `members` is changed only by an operation whose `path` names it, and there an entry that is not an object is refused with 400 `invalidValue`.
+
 Note that the enterprise `organization` attribute does **not** become the user's `org_id`. That value is
 asserted by the customer's own identity provider, whereas the credential binding above is set by the
 operator; use `organizationId` on the token instead.
@@ -303,6 +307,8 @@ filtered set really is empty. Do not treat the first empty page as the end of th
 - **Remove a specific member (value array):** `op: "remove"` with `path: "members"` and a value array of the member ids to remove (the shape Entra ID sends).
 - **Remove a specific member (path filter):** `op: "remove"` with `path: 'members[value eq "user-id"]'`, the id carried in the path filter with no value (the shape Okta sends for deprovisioning).
 - **Remove all members:** `op: "remove"` with `path: "members"` and no value clears the group.
+
+A `members` value that is not an array is refused with `400 invalidValue`.
 
 ### Group-to-role mapping
 Membership in a SCIM group can grant application roles. Mappings are one row per (group, role) pair, and a group may grant several roles. They are resolved at **token issuance**: a user's effective roles are their directly assigned roles plus the roles of every mapped group they belong to, so adding or removing a group member takes effect on the next token without touching the user record. An empty mapping store is a no-op.

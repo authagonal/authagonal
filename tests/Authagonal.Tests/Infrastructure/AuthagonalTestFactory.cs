@@ -142,6 +142,15 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// <summary>Set before starting the factory to serve a fault in place of the OIDC state store's answer.</summary>
     public Func<Authagonal.Core.Services.IOidcStateStore, Authagonal.Core.Services.IOidcStateStore>? WrapOidcStateStore { get; set; }
 
+    /// <summary>The counter store behind <c>Auth:DurableRateLimiting</c>; set before the host starts.</summary>
+    public Authagonal.Core.Services.IRateLimitCounterStore? RateLimitCounterStore { get; set; }
+
+    /// <summary>
+    /// Extra registrations, run after the library's own: a test can replace what that configured, or turn on an
+    /// opt-in feature as a host would.
+    /// </summary>
+    public Action<IServiceCollection>? ConfigureServices { get; set; }
+
     /// <summary>Optional mutator applied to AuthOptions at DI configuration time.</summary>
     public Action<AuthOptions>? ConfigureAuthOptions { get; set; }
 
@@ -412,6 +421,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
             services.AddSingleton<IBrandingSetStore>(BrandingSetStore);
         services.AddSingleton<IRevokedTokenStore>(RevokedTokenStore);
         services.AddSingleton<IAgentProfileStore>(AgentProfileStore);
+        if (RateLimitCounterStore is not null)
+            services.AddSingleton(RateLimitCounterStore);
         // Writable, unlike the shipped in-memory defaults, so a test can create organizations and
         // memberships. Empty by default, which is what makes every pre-existing test see exactly the
         // pre-organizations behaviour.
@@ -561,6 +572,8 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         // The storage health check.
         services.TryAddSingleton<TableStorageHealthCheck>();
         services.AddHealthChecks().AddCheck<TableStorageHealthCheck>("table_storage");
+
+        ConfigureServices?.Invoke(services);
 
         _app = builder.Build();
 

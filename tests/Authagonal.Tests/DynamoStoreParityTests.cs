@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using Amazon.Runtime;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
 using Authagonal.Core.Models;
@@ -27,6 +28,28 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
     }
 
     // ----- DynamoClientStore -----------------------------------------------------
+
+    /// <summary>
+    /// The list is what a CORS answer is rebuilt from after a client write, so it asks for the writes that
+    /// have completed. DynamoDB Local never answers from a lagging copy, so this checks what is asked for.
+    /// </summary>
+    [Fact]
+    public async Task ClientStore_GetAll_AsksForAStronglyConsistentRead()
+    {
+        var store = new DynamoClientStore(await T("pcConsistent"), EnvPartitioner.Live);
+        await store.UpsertAsync(new OAuthClient { ClientId = "web-app", ClientName = "Web App" });
+        var asked = new List<bool>();
+        ((AmazonDynamoDBClient)_db).BeforeRequestEvent += (_, e) =>
+        {
+            if (e is WebServiceRequestEventArgs { Request: ScanRequest scan })
+                asked.Add(scan.ConsistentRead == true);
+        };
+
+        var clients = await store.GetAllAsync();
+
+        Assert.Equal("web-app", Assert.Single(clients).ClientId);
+        Assert.Equal([true], asked);
+    }
 
     [Fact]
     public async Task ClientStore_UpsertGetGetAllDelete_RoundTrips()

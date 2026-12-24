@@ -327,6 +327,55 @@ public sealed class OrganizationDomainRoutingTests : IAsyncLifetime
         Assert.False(stored.ContainsKey("org_id"));
     }
 
+    /// <summary>A blank value names no organisation, so it is dropped from beside one that names the pin.</summary>
+    [Theory]
+    [InlineData("&organization=&organization=acme-eu", "organization")]
+    [InlineData("&organization=acme-eu&organization=%20", "organization")]
+    [InlineData("&org_id=&org_id=&organization=acme-eu", "organization")]
+    [InlineData("&org_slug=acme-eu&org_slug=", "org_slug")]
+    public async Task Authorize_NamingThePinBesideABlankValue_PassesWithoutTheBlank(string extra, string named)
+    {
+        Seed("Org_7fA2", "acme-eu");
+        await StartAsync(("eu.acme.com", "Org_7fA2"));
+
+        var resumed = ResumedRequest(await GetAsync("eu.acme.com", AuthorizeUrl("/connect/authorize", extra)));
+
+        Assert.Equal(["acme-eu"], resumed.GetValues(named));
+        Assert.Equal(
+            [named],
+            resumed.AllKeys.Where(k => k!.StartsWith("org", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Theory]
+    [InlineData("&organization=&organization=acme-eu", "organization")]
+    [InlineData("&organization=acme-eu&organization=%20", "organization")]
+    [InlineData("&org_id=&org_id=&organization=acme-eu", "organization")]
+    [InlineData("&org_slug=acme-eu&org_slug=", "org_slug")]
+    public async Task PushedAuthorization_NamingThePinBesideABlankValue_IsStoredWithoutTheBlank(string extra, string named)
+    {
+        Seed("Org_7fA2", "acme-eu");
+        await StartAsync(("eu.acme.com", "Org_7fA2"));
+
+        var response = await PostFormAsync("eu.acme.com", "/connect/par", PushedForm + extra);
+        var (_, stored) = await StoredPushedRequestAsync(response);
+
+        Assert.Equal(["acme-eu"], stored[named]);
+        Assert.Equal([named], stored.Keys.Where(k => k.StartsWith("org", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public async Task Authorize_NamingThePinAndAnotherOrganization_IsStillRefused()
+    {
+        Seed("Org_7fA2", "acme-eu");
+        Seed("Org_9zB4", "acme-us");
+        await StartAsync(("eu.acme.com", "Org_7fA2"));
+
+        var response = await GetAsync("eu.acme.com",
+            AuthorizeUrl("/connect/authorize", "&organization=&organization=acme-eu&organization=acme-us"));
+
+        await AssertRefusedAsync(response);
+    }
+
     /// <summary>A trailing dot on the Host names the same host, so the pin still applies.</summary>
     [Fact]
     public async Task Authorize_OnAPinnedDomainWithATrailingDotHost_IsStillPinned()
@@ -453,7 +502,7 @@ public sealed class OrganizationDomainRoutingTests : IAsyncLifetime
     /// <summary>
     /// A pushed request resumes with a <c>request_uri</c> and the endpoint then reads its parameters from
     /// the stored payload, never from this query string. Appending here would be a silent no-op, so it
-    /// must not happen — the pin for that leg is applied at /connect/par.
+    /// must not happen — the endpoint applies the pin to the stored parameters (PushedRequestBindingTests).
     /// </summary>
     [Fact]
     public async Task Authorize_ResumingAPushedRequest_DoesNotInjectIntoTheQueryString()
@@ -462,7 +511,7 @@ public sealed class OrganizationDomainRoutingTests : IAsyncLifetime
         await StartAsync(("eu.acme.com", "Org_7fA2"));
 
         // Pushed on a host with no pin, so the stored request names no organisation, then resumed on the
-        // pinned host: neither injected nor refused.
+        // pinned host: the query string is left as it was and the request goes on.
         var (requestUri, stored) = await StoredPushedRequestAsync(
             await PostFormAsync("auth.acme.com", "/connect/par", PushedForm));
         Assert.DoesNotContain("organization", stored.Keys);

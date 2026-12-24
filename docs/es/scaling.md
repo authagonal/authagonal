@@ -48,7 +48,7 @@ Un pequeño número de valores de lectura frecuente y cambio lento se almacena e
 |---|---|---|
 | Documentos de descubrimiento de OIDC | 60 minutos (configurable) | Se tarda en detectar la rotación de claves del IdP |
 | Metadatos del IdP SAML | 60 minutos (configurable) | Igual |
-| Orígenes permitidos por CORS | 60 minutos (configurable) | Los orígenes nuevos tardan hasta una hora en propagarse |
+| Orígenes permitidos por CORS | 5 minutos (configurable) | Un cambio se aplica en un máximo de 5 minutos, antes donde llega su anuncio |
 
 Estas cachés son aceptables para uso en producción. Todas las duraciones se pueden configurar mediante la sección de configuración `Cache`; consulte [Configuración](configuration). Si necesita una propagación inmediata, reinicie las instancias afectadas.
 
@@ -60,7 +60,7 @@ Por defecto, los límites se aplican **en proceso, por nodo**, detrás de la abs
 
 Esa compensación es correcta para los límites de volumen e incorrecta en un caso: un presupuesto que protege un **secreto adivinable**. El `user_code` del flujo de dispositivo es una cadena corta de un alfabeto reducido, y el límite de intentos es lo único que se interpone entre un atacante y un código que concede una sesión activa. Un techo que se multiplica por el número de réplicas no sirve ahí, y convierte el límite real en una propiedad de la configuración de su ingress en lugar del servidor.
 
-Establezca **`Auth:DurableRateLimiting=true`** para trasladar los contadores al almacén que ya utiliza, de modo que todas las réplicas compartan un mismo presupuesto. Cuesta un acceso al almacén por cada comprobación del límite, usa ventanas fijas (un presupuesto de N permite hasta 2N alrededor del límite entre dos ventanas) y, si el almacén no está accesible, deja pasar las solicitudes, así que se suma a la regla del perímetro en lugar de sustituirla. Las filas de contadores se recogen automáticamente en los tres backends. Consulte [Configuración → Límites para todo el clúster](configuration#cluster-wide-limits-authdurableratelimiting).
+Establezca **`Auth:DurableRateLimiting=true`** para trasladar los contadores al almacén que ya utiliza, de modo que todas las réplicas compartan un mismo presupuesto. Cuesta un acceso al almacén por cada comprobación del límite, usa ventanas fijas (un presupuesto de N permite hasta 2N alrededor del límite entre dos ventanas) y, si el almacén no está accesible, limita por instancia, así que se suma a la regla del perímetro en lugar de sustituirla. Las filas de contadores se recogen automáticamente en los tres backends. Consulte [Configuración → Límites para todo el clúster](configuration#cluster-wide-limits-authdurableratelimiting).
 
 ## Clústeres {#clustering}
 

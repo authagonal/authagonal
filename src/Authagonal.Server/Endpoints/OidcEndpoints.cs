@@ -832,6 +832,7 @@ public static class OidcEndpoints
             signInProperties.IsPersistent = true;
         }
 
+        CookieSignInHelper.MarkCompletedLogin(signInProperties);
         await httpContext.SignInAsync(
             CookieAuthenticationDefaults.AuthenticationScheme, principal, signInProperties);
 

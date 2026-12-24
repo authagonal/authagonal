@@ -244,6 +244,30 @@ public sealed class SqlTable(SqlDataSource source, string name)
     }
 
     /// <summary>
+    /// <see cref="UpdateIfVersionAsync"/> and <see cref="UpdateIfAttrNullAsync"/> in one statement: writes the
+    /// row only if it still carries <paramref name="expectedVersion"/> and the named attribute is absent/null.
+    /// Never inserts.
+    /// </summary>
+    public async Task<bool> UpdateIfVersionAndAttrNullAsync(
+        SqlRow row, long expectedVersion, string guardAttribute, CancellationToken ct = default)
+    {
+        await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE {_ref}
+               SET data = @data,
+                   attrs = {source.Dialect.AttrsParameter},
+                   expires_at = @expires,
+                   version = version + 1
+             WHERE pk = @pk AND sk = @sk AND version = @version
+               AND {source.Dialect.AttrExpression(guardAttribute)} IS NULL
+            """;
+        BindRow(cmd, row);
+        Add(cmd, "@version", expectedVersion);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
+    /// <summary>
     /// Read-modify-write of the promoted attributes under optimistic concurrency, retrying on a lost
     /// race. The document column is never read or written, so an encrypting store pays no cipher
     /// round-trip to stamp a login timestamp.

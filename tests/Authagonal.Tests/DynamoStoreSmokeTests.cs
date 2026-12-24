@@ -67,6 +67,58 @@ public class DynamoStoreSmokeTests(DynamoFixture dynamo)
         Assert.Empty(await store.GetBySubjectAsync("u1"));
     }
 
+    /// <summary>Encrypts differently every time, as a real cipher may, so only the stored string can be compared.</summary>
+    private sealed class NoncedCipher : IFieldCipher
+    {
+        public Task<string> ProtectAsync(string plaintext, CancellationToken ct = default)
+            => Task.FromResult($"enc:{Guid.NewGuid():N}:{plaintext}");
+
+        public Task<string> ResolveAsync(string stored, CancellationToken ct = default)
+            => Task.FromResult(stored.StartsWith("enc:", StringComparison.Ordinal) ? stored[37..] : stored);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GrantStore_DataWriteIsRefusedOnceTheRowHasChanged(bool encrypted)
+    {
+        await GrantVersionContract.AssertAsync(new DynamoGrantStore(
+            await T("sgGrants"), await T("sgBySubject"), await T("sgByExpiry"),
+            EnvPartitioner.Live, NullLogger<DynamoGrantStore>.Instance,
+            fieldCipher: encrypted ? new NoncedCipher() : null));
+    }
+
+    /// <summary>
+    /// The condition carries the whole stored document, so a large one, written before the cipher was turned
+    /// on, is still amended.
+    /// </summary>
+    [Fact]
+    public async Task GrantStore_AmendsALargeRowStoredAlready()
+    {
+        var plain = new DynamoGrantStore(
+            await T("sgGrants"), await T("sgBySubject"), await T("sgByExpiry"),
+            EnvPartitioner.Live, NullLogger<DynamoGrantStore>.Instance);
+        var encrypting = new DynamoGrantStore(
+            await T("sgGrants"), await T("sgBySubject"), await T("sgByExpiry"),
+            EnvPartitioner.Live, NullLogger<DynamoGrantStore>.Instance, fieldCipher: new NoncedCipher());
+        await plain.StoreAsync(new PersistedGrant
+        {
+            Key = "large-1",
+            Type = "refresh_token",
+            ClientId = "client-a",
+            Data = new string('x', 300_000),
+            CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+        });
+
+        var grant = (await encrypting.GetAsync("large-1"))!;
+        grant.Key = "large-1";
+        grant.Data = "amended";
+
+        Assert.True(await encrypting.TryUpdateDataIfUnconsumedAsync(grant));
+        Assert.Equal("amended", (await encrypting.GetAsync("large-1"))!.Data);
+    }
+
     [Fact]
     public async Task MfaStore_ChallengeAttempts_RoundTrip_AndSingleConsume()
     {

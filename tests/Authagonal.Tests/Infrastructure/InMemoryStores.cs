@@ -271,6 +271,12 @@ public sealed class InMemoryGrantStore : IGrantStore
     private readonly ConcurrentDictionary<string, PersistedGrant> _grants = new();
     private readonly object _consumeGate = new();
 
+    // Kept beside the rows rather than on them, so that only GetAsync hands a version out, as the real stores do.
+    private readonly ConcurrentDictionary<string, string> _versions = new();
+    private long _lastVersion;
+
+    private void Changed(string key) => _versions[key] = Interlocked.Increment(ref _lastVersion).ToString();
+
     public Task StoreAsync(PersistedGrant grant, CancellationToken ct = default)
     {
         // Mirror TableGrantStore: an empty Key means the caller re-stored a fetched grant without
@@ -280,7 +286,12 @@ public sealed class InMemoryGrantStore : IGrantStore
                 "PersistedGrant.Key is empty. Grants read back from storage have no Key — set it explicitly before storing.",
                 nameof(grant));
 
-        _grants[grant.Key] = Clone(grant, grant.Key);
+        lock (_consumeGate)
+        {
+            _grants[grant.Key] = Clone(grant, grant.Key);
+            Changed(grant.Key);
+        }
+
         return Task.CompletedTask;
     }
 
@@ -288,8 +299,15 @@ public sealed class InMemoryGrantStore : IGrantStore
     {
         // Mirror TableGrantStore: the plaintext handle is never read back (Key comes back empty),
         // and the caller gets a detached copy, not a live reference into the store.
-        var grant = _grants.GetValueOrDefault(key);
-        return Task.FromResult(grant is null ? null : Clone(grant, string.Empty));
+        lock (_consumeGate)
+        {
+            if (!_grants.TryGetValue(key, out var grant))
+                return Task.FromResult<PersistedGrant?>(null);
+
+            var copy = Clone(grant, string.Empty);
+            copy.Version = _versions[key];
+            return Task.FromResult<PersistedGrant?>(copy);
+        }
     }
 
     /// <remarks>
@@ -315,8 +333,15 @@ public sealed class InMemoryGrantStore : IGrantStore
 
     public Task ConsumeAsync(string key, CancellationToken ct = default)
     {
-        if (_grants.TryGetValue(key, out var grant))
-            grant.ConsumedAt = DateTimeOffset.UtcNow;
+        lock (_consumeGate)
+        {
+            if (_grants.TryGetValue(key, out var grant))
+            {
+                grant.ConsumedAt = DateTimeOffset.UtcNow;
+                Changed(key);
+            }
+        }
+
         return Task.CompletedTask;
     }
 
@@ -325,7 +350,8 @@ public sealed class InMemoryGrantStore : IGrantStore
 
     public Task<bool> TryUpdateDataIfUnconsumedAsync(PersistedGrant grant, CancellationToken ct = default)
     {
-        // Mirrors the real stores: Data only, and only while the row exists and is un-consumed. Sharing the
+        // Mirrors the real stores: Data only, and only while the row exists, is un-consumed and, for a grant
+        // that was read from here, is as it was read. Sharing the
         // consume gate is what makes the check-and-set atomic here, as the ETag / condition expression does
         // for the durable backends — so a concurrent consume and a concurrent data update cannot both win.
         if (string.IsNullOrEmpty(grant.Key))
@@ -335,10 +361,12 @@ public sealed class InMemoryGrantStore : IGrantStore
 
         lock (_consumeGate)
         {
-            if (!_grants.TryGetValue(grant.Key, out var existing) || existing.ConsumedAt is not null)
+            if (!_grants.TryGetValue(grant.Key, out var existing) || existing.ConsumedAt is not null
+                || (grant.Version is not null && grant.Version != _versions[grant.Key]))
                 return Task.FromResult(false);
 
             existing.Data = grant.Data;
+            Changed(grant.Key);
             return Task.FromResult(true);
         }
     }
@@ -360,6 +388,7 @@ public sealed class InMemoryGrantStore : IGrantStore
 
             existing.ConsumedAt = grant.ConsumedAt ?? DateTimeOffset.UtcNow;
             existing.Data = grant.Data;
+            Changed(grant.Key);
             return Task.FromResult(true);
         }
     }
@@ -1236,7 +1265,7 @@ public sealed class InMemoryRateLimitCounterStore : IRateLimitCounterStore
     /// <summary>The expiry each increment recorded, keyed by bucket.</summary>
     public ConcurrentDictionary<string, DateTimeOffset> Expiries { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>Set to make every increment throw, for the fail-open path.</summary>
+    /// <summary>Set to make every increment throw, for the store-fault path.</summary>
     public bool Fail { get; set; }
 
     public async Task<long> IncrementAsync(string bucketKey, DateTimeOffset expiresAt, CancellationToken ct = default)

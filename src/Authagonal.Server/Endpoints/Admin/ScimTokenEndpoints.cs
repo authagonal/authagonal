@@ -27,6 +27,7 @@ public static class ScimTokenEndpoints
         IOrganizationStore organizations,
         IAuditLogger audit,
         HttpContext http,
+        IConfiguration configuration,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -65,6 +66,20 @@ public static class ScimTokenEndpoints
                     Error = "invalid_request",
                     ErrorDescription = $"'{domain}' is not a domain — supply bare domains such as 'acme.example'",
                 }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
+        }
+
+        // The token only ever narrows the configured bound, so two that share no domain leave a token that
+        // can provision nobody. Refused here, where the reason can be given.
+        if (allowedDomains.Count > 0
+            && ScimDomainBound.Effective(configuration, request.ClientId, allowedDomains) is { Count: 0 })
+        {
+            return TypedResults.Json(new ErrorInfoResponse
+            {
+                Error = "invalid_request",
+                ErrorDescription = "allowedEmailDomains shares no domain with the bound configured for this "
+                    + $"client ({ScimDomainBound.ConfigurationKey(request.ClientId)}), so the token could not "
+                    + "provision any address.",
+            }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
         }
 
         // Bounded like every other caller-supplied identifier here. It is written onto every user this

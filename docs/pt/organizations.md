@@ -500,7 +500,7 @@ O anfitrião é comparado, sem distinguir maiúsculas de minúsculas, com o nome
 
 Sob uma associação com autoridade, `/connect/authorize` e `POST /connect/par` (e nenhum outro endpoint) ficam limitados à organização associada:
 
-- A um pedido que não indica nenhuma organização (`organization`, `org_slug` ou `org_id`) é acrescentado `organization=<id associado>`: à query ou, no PAR, ao corpo do formulário. Um pedido de autorização que traga `request_uri` não é alterado.
+- A um pedido que não indica nenhuma organização (`organization`, `org_slug` ou `org_id`) é acrescentado `organization=<id associado>`: à query ou, no PAR, ao corpo do formulário. Num pedido de autorização que traga `request_uri`, a associação é aplicada aos parâmetros do pedido guardado que ele indica: se este não indicar nenhuma organização, é retomado com a associada e, se indicar outra, é recusado como se descreve abaixo. Estes nomes de parâmetro são comparados sem distinguir maiúsculas de minúsculas.
 - Um pedido que indica a organização associada, por slug ou id, passa.
 - Um pedido que indica qualquer outra organização, ou uma que não existe, é recusado e nunca redirecionado:
 

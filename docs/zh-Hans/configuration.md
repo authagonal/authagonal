@@ -36,7 +36,7 @@ Authagonal 通过 `appsettings.json` 或环境变量进行配置。环境变量�
 | `Authentication:AllowInsecureCookie` | `false` | 允许会话 Cookie 通过明文 http 发送（使用 `SameAsRequest` 而不是 `Always`）。**仅限开发环境。**Cookie 本身就是会话，而 `SameAsRequest` 只有在终止 TLS 的代理之后才看起来与之等效：它依赖于 `X-Forwarded-Proto` 能够到达并被信任，因此配置错误的入口、明文 HTTP 上的健康探测，或丢弃该请求头的代理，都会产生一个非 Secure 的 Cookie，该 Cookie 随后会附在发往同一主机的任何明文请求上。这种失败是悄无声息的。 |
 | `Authentication:CookieDomain` | *（未设置）* | 将会话 Cookie 的作用范围设为父域，使其被发送到同级子域（`app.example.com` 以及 `auth.example.com`）。**这会牺牲来源绑定：**Cookie 将无法再携带 `__Host-` 前缀，而正是这个前缀让浏览器拒绝不满足 Secure、`Path=/` 且不带 `Domain` 条件的 Cookie，因此任何能在父域上设置 Cookie 的子域，以及任何能接管其中某个子域的人，都会落入影响范围。除非某个同级来源确实需要该会话，否则请不要设置。 |
 | `Auth:AllowInsecureHttp` | `false` | 允许 OAuth 端点（`/connect/*`）响应明文 http 请求。**仅限开发环境。**RFC 6749 §3.1/§3.2 要求授权端点和令牌端点使用 TLS，因此默认情况下，对其中任何一个发出的非 https 请求都会以 `invalid_request` 拒绝。协议方案在转发请求头处理*之后*才进行判定，因此终止 TLS 并转发 `X-Forwarded-Proto: https` 的代理在此项关闭时也能通过检查，前提是该代理已在 [`ForwardedHeaders:KnownNetworks` / `KnownProxies`](#the-two-headers-are-not-trusted-on-the-same-terms) 中声明，否则该请求头会被忽略。只有真正使用明文的部署（随附的 `docker-compose.yml`、自定义服务器演示）才需要它，并且只要开启，服务器就会在启动时记录一条警告。它会传递到 `AuthagonalProtocolOptions.AllowInsecureHttp`，因此也控制由 `Authagonal.Protocol` 提供的端点（参见[可扩展性](extensibility#embedding-authagonalprotocol-alone)）。 |
-| `Auth:RequireMinimumRuntime` | `false` | 当 .NET 共享框架早于 Authagonal 要求的安全基线（**9.0.18 / 10.0.10**）时拒绝启动。之所以存在这条基线，是因为 GHSA-37gx-xxp4-5rgx 和 GHSA-w3x6-4m5h-cxqf 的修复（`System.Security.Cryptography.Xml` 中的一个无限循环，以及一对 XXE / 资源耗尽问题，两者都可以从**匿名**的 SAML ACS 端点触发）随运行时发布，而不在本库可以固定版本的包中，因此你的任何依赖都无法保证包含它们。保持 `false` 时，旧的运行时会产生一条 `Critical` 日志，服务器照常启动：如果默认拒绝启动，那么对于运行时只落后一个补丁的服务器群，升级 Authagonal 版本就会变成一次服务中断。如果在未打补丁的运行时上不启动比提供未经身份验证的 XML 处理更可取，请将其设置为 `true`。 |
+| `Auth:RequireMinimumRuntime` | `false` | 当 .NET 共享框架早于 Authagonal 要求的安全基线（**9.0.23 / 10.0.16**）时拒绝启动。10.0.16 是第一个包含 `System.Text.Json` / `System.Formats.Cbor` 中 CVE-2026-128145 修复的版本。.NET 9 已停止支持：9.0.23 是其最后一个版本，且没有任何 9.0 运行时包含该修复。在 .NET 9 上，服务器引用包含该修复的 `System.Text.Json` 10.0.16，以及 `System.Formats.Cbor` 9.0.24；该安全公告未列出 CBOR 包的任何 9.0 版本。之所以存在这条基线，是因为 GHSA-37gx-xxp4-5rgx 和 GHSA-w3x6-4m5h-cxqf 的修复（`System.Security.Cryptography.Xml` 中的一个无限循环，以及一对 XXE / 资源耗尽问题，两者都可以从**匿名**的 SAML ACS 端点触发）随运行时发布，而不在本库可以固定版本的包中，因此你的任何依赖都无法保证包含它们。保持 `false` 时，旧的运行时会产生一条 `Critical` 日志，服务器照常启动：如果默认拒绝启动，那么对于运行时只落后一个补丁的服务器群，升级 Authagonal 版本就会变成一次服务中断。如果在未打补丁的运行时上不启动比提供未经身份验证的 XML 处理更可取，请将其设置为 `true`。 |
 | `Auth:MaxFailedAttempts` | `5` | 账户被锁定前允许的失败登录次数 |
 | `Auth:LockoutDurationMinutes` | `10` | 达到最大失败次数后的账户锁定时长 |
 | `Auth:MaxLoginAttemptsPerIp` | `30` | 每个来源地址在每个 `Auth:LoginWindowMinutes` 内允许的密码尝试次数，并且（另行计算）同一时间窗口内每个所提交邮箱允许的次数。按账户锁定无法限制撒网式攻击（对数千个账户各尝试一次），而每次未经身份验证的尝试都要完整执行一次 PBKDF2，因此这项设置对两者都加以限制。超出时返回 `429 too_many_attempts`（`AuthEndpoints.cs:107-119`）。 |
@@ -97,7 +97,7 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 
 | 设置 | 默认值 | 说明 |
 |---|---|---|
-| `Cache:CorsCacheMinutes` | `60` | CORS 允许来源的缓存时长 |
+| `Cache:CorsCacheMinutes` | `5` | 缓存的 CORS 来源列表在被使用时允许的最长存在时间 |
 | `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC 发现文档的缓存时长，也是 [SCIM 外部颁发者](scim#external-issuers)签名密钥的缓存时长 |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP 元数据的缓存时长 |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC 授权 state 参数的生命周期 |
@@ -117,7 +117,9 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 
 ### 过期清扫（Azure Table） {#expiry-sweeps-azure-table}
 
-Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 `MfaChallenges`、`RevokedTokens` 和 `UpstreamRefreshTokens` 每个表各运行一个 `TableExpirySweepService`（每 15 分钟一次，仅在集群领导者上），删除已过期的行。它只负责保留期管理：这些行在读取时本就会被各自的过期检查拒绝。没有声明过期时间的行（在 `UpstreamRefreshTokens` 上可能出现）有意永远不会被清扫。DynamoDB 和 SQL 会以原生方式回收这三个表。无需任何配置。
+Azure Table Storage 没有 TTL，因此在 Azure 后端上，服务器会针对 `MfaChallenges`、`RevokedTokens` 和 `UpstreamRefreshTokens` 每个表各运行一个 `TableExpirySweepService`（每 15 分钟一次，仅在集群领导者上），删除已过期的行。它只负责保留期管理：这些行在读取时本就会被各自的过期检查拒绝。没有声明过期时间的行（在 `UpstreamRefreshTokens` 上可能出现）有意永远不会被清扫。DynamoDB 和 SQL 会以原生方式回收这三个表。无需任何配置。如果某个 DynamoDB 表已经在 `ttl` 以外的属性上启用了 TTL，则保持原样，服务器会在启动时记录一条警告，指明该表和两个属性。
+
+`SamlReplayCache` 也会被清扫：SAML 请求行在早于 `Cache:SamlReplayLifetimeMinutes` 时删除，断言重放 ID 在其记录的过期时间过后删除。由早期版本写入的重放 ID 没有记录过期时间，会予以保留。使用服务器端会话（`AddAuthagonalServerSideSessions`）时，`Sessions` 和 `SessionsByUser` 中已过期的行同样会被清扫，为会话存储的上游刷新令牌则保留到其自身过期。这些清扫为节点间的时钟偏差预留五分钟。SQL 以原生方式回收 SAML 行，DynamoDB 通过 TTL 回收；DynamoDB 部署在此版本之前写入的行没有 TTL，会继续保留。
 
 ## 机器人防护（Cloudflare Turnstile） {#bot-protection-cloudflare-turnstile}
 
@@ -298,7 +300,7 @@ Clients__0__BrandingSet=reader
 
 | 值 | 行为 |
 |---|---|
-| `OneTime`（默认） | 每次刷新都签发一个新的刷新令牌并使旧令牌失效。默认情况下（`Auth:RefreshTokenReuseGraceSeconds = 0`），对已被消耗的令牌的任何重用都会立即撤销该用户+客户端的所有令牌，默认**没有**宽限窗口。将 `Auth:RefreshTokenReuseGraceSeconds` 设置为正值，即可启用重试容忍窗口。 |
+| `OneTime`（默认） | 每次刷新都签发一个新的刷新令牌并使旧令牌失效。默认情况下（`Auth:RefreshTokenReuseGraceSeconds = 0`），对已被消耗的令牌的任何重用都会立即撤销该用户+客户端的所有令牌，默认**没有**宽限窗口。将 `Auth:RefreshTokenReuseGraceSeconds` 设置为正值，即可启用重试容忍窗口。在 `/connect/revocation` 撤销一个已经轮换过的令牌，影响范围更小：只结束该令牌自身的链（由它衍生出的有效令牌及其访问令牌），用户在该客户端的其他登录不受影响。 |
 | `ReUse` | 在过期之前重复使用同一个刷新令牌。 |
 
 ### 预配应用 {#provisioning-apps}
@@ -666,6 +668,8 @@ Authagonal 以客户端 IP 作为限流和账户锁定的键，并且只在 HTTP
 
 Authagonal 会向并非由它自己选择的 URL 发起服务器端 HTTP 请求：上游 IdP 的 SAML 元数据或 OIDC 发现文档、`private_key_jwt` 身份验证期间客户端的 `jwks_uri`、后端通道注销 URI、预配回调。其中一些 URL 由注册客户端的人提供，于是一个指向 `169.254.169.254` 或你集群内部主机的 URL，就成了 Authagonal 代替攻击者发出的请求。
 
+每个请求还都有时间上限。发起请求的客户端的超时时间（Authagonal 注册的客户端为 10 秒）覆盖整个交换过程，包括重定向跳转和响应正文。预配调用有自己的超时时间，同样覆盖整个交换过程：try 可以允许超过 10 秒（参见[预配](provisioning)中的 `TryTimeoutSeconds`）。对于 SAML 元数据、OIDC 发现文档和密钥集、客户端的 `jwks_uri` 以及预配的 try，超过 1 MiB 的响应会被拒绝。只使用状态码的请求（预配的 confirm、cancel 和删除用户，以及后端通道登出）不读取成功响应的正文。1 MiB 上限不适用于管理 API 的预配测试调用，也不适用于发往上游 OIDC 提供方的令牌、userinfo 和刷新请求。
+
 每一个这样的请求都受到两重防护。**URL 检查**在接受 URL 的那一刻（一次管理端写入、一次动态客户端注册）拒绝非 http(s) 协议方案、字面形式的内部地址，以及 `localhost` / `.local` / `.internal` 名称，此时错误可以归咎于输入它的人。**地址检查**在套接字层运行：它解析主机名，拒绝返回的每一个内部地址，并连接到一个它实际检查过的地址，而不是把名称交还给操作系统。第二重检查是文本检查做不到的，因为主机名并不是攻击者必须如实提供的文本：`logout.attacker.test` 能通过所有后缀规则和字面规则，然后解析为云元数据地址。由于重定向是一次新的连接，地址检查会在每一跳上重新运行。
 
 两者默认都是开启的，大多数部署根本不会注意到它们。有两种情况会让它们显现出来。
@@ -749,8 +753,12 @@ BFF 的出站客户端和邮件投递。`AuthagonalBffOptions.Upstreams[].Target
 - **采用固定窗口，因此突发流量可能跨越窗口边界。**N 的额度意味着“每个窗口 N 次，跨越边界时最多 2N 次”，
   而随附的额度都留有这样的余量。正因如此，计数器在每个后端上都可以是一次
   原子递增，而正确性正依赖于这一性质。
-- **它会失效放行。**如果存储无法访问，请求会被允许并记录一条错误：
-  限流器保护的是登录路径，绝不能成为让登录路径瘫痪的手段。请保留边缘层的规则。
+- **存储故障时按实例限流。**如果存储抛出异常，或在 2 秒内没有响应，请求会在接收它的实例内计数，
+  使用一个大小相同、与存储计数分开的额度，因此存储只有部分调用失败的实例，在一个窗口内可能放行两到三倍的额度。
+  故障只记录一次日志。如果 2 秒耗尽时其他调用方仍在写入某个计数器，也按同样方式计数。此时每个实例只限制它自己看到的请求：限流器既不会让登录路径瘫痪，也不会停止限流。
+  请保留边缘层的规则。
+- **重试次数用尽时请求会被拒绝。**在 Azure Table Storage 上，一次递增是一次读取加一次条件写入。如果在 2 秒内 25 次尝试全部
+  输给其他写入方，请求会被拒绝，而不是被计数。
 - **如果你在没有提供 `IRateLimitCounterStore` 的提供程序的情况下设置此项，宿主将不会启动。**
   它会拒绝启动，而不是悄悄退回你刚刚关闭的按节点限流。
 - **计数器行会被自动回收**：DynamoDB 通过原生 TTL，SQL 通过 `SqlExpiryReaper`，Azure
@@ -769,7 +777,7 @@ CORS 是动态配置的，并且**按路径限定作用范围**：之前那句�
   无论来源是运维人员配置的还是客户端注册的。浏览器客户端从另一个来源以
   `credentials: 'include'` 调用这些路径时，无论如何配置都会失败；请使用
   后端即前端（参见 `@authagonal/bff` 包），而不是携带凭据的跨源调用。
-- 解析出的策略会被缓存 60 分钟。
+- 客户端注册的来源缓存在各节点上，一旦达到 `Cache:CorsCacheMinutes`（默认 5 分钟）便不再使用。通过管理 API 或动态注册写入客户端时，处理写入的节点会丢弃自己持有的列表并发布变更通知，因此在该节点和收到通知的节点上立即生效；其余节点由该上限兜底。每次刷新都会读取整个客户端表，并在接近上限时提前开始：在此期间，其他请求使用节点现有的列表，失败的读取在 5 秒内不会重试。超过上限后请求会等待读取完成，如果读取失败，则只有配置的 `AllowedCorsOrigins` 生效。
 
 因此，添加到客户端 `AllowedCorsOrigins` 中的来源会让 `/connect/*` 可用，但不会让 `/api/v1/*`
 可用。这是有意为之：这些路径承载着会话 Cookie 和管理接口面。

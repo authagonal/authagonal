@@ -103,19 +103,29 @@ public static class ServiceCollectionExtensions
         // them was previously retained forever — including UpstreamRefreshTokens, which holds live
         // credentials for another IdP.
         //
-        // SamlReplayCache is deliberately absent: its assertion rows must outlive the longest
-        // assertion the server will accept, so expiring them is a replay hole rather than a saving.
+        // SamlReplayCache rows carry their own expiry: an assertion id's TTL is set from the assertion's
+        // acceptance deadline, so it is never reclaimed while the assertion could still be presented.
         var expiring = new HashSet<string>(StringComparer.Ordinal)
         {
             OidcStateStoreTable, MfaChallengesTable, RevokedTokensTable, UpstreamRefreshTokensTable,
+            SamlReplayCacheTable,
             // A rate-limit bucket is dead the moment its window passes and is never addressed again, so
             // TTL is exactly right here — and necessary, since keys embed caller-supplied values and an
             // anonymous endpoint would otherwise leave one permanent row per attempt.
             RateLimitCountersTable,
         };
 
+        var ttlProblems = new List<(string Table, DynamoTableProvisioner.TtlProblem Problem)>();
         foreach (var table in tables)
-            DynamoTableProvisioner.EnsureTableAsync(db, table, expiring.Contains(table)).GetAwaiter().GetResult();
+        {
+            var problem = DynamoTableProvisioner.EnsureReportingTtlAsync(db, table, expiring.Contains(table))
+                .GetAwaiter().GetResult();
+            if (problem is not null) ttlProblems.Add((table, problem));
+        }
+        // Nothing here can log yet, so it is said when the host starts.
+        if (ttlProblems.Count > 0)
+            services.AddHostedService(sp => new DynamoTtlWarning(
+                ttlProblems, sp.GetRequiredService<ILogger<DynamoTtlWarning>>()));
 
         var live = EnvPartitioner.Live;
         var tombstones = new DynamoChangeWriter(new DynamoTable(db, TombstonesTable));

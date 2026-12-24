@@ -296,6 +296,10 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Grant_DataWriteIsRefusedOnceTheRowHasChanged()
+        => await GrantVersionContract.AssertAsync(await GrantStoreAsync());
+
+    [Fact]
     public async Task Grant_ExpirySweepRemovesOnlyExpiredAcrossShards()
     {
         var store = await GrantStoreAsync();

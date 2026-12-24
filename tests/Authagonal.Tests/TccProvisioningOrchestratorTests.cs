@@ -164,6 +164,11 @@ public class TccProvisioningOrchestratorTests
 
     private static HttpResponseMessage Status(HttpStatusCode status) => new(status);
 
+    private static HttpResponseMessage Oversized() => new(HttpStatusCode.OK)
+    {
+        Content = new ByteArrayContent(new byte[Authagonal.Core.Services.SafeOutboundHttp.MaxResponseBytes + 1]),
+    };
+
     private static ProvisioningApp App(string id, string? apiKey = null) => new(id, $"https://{id}.test", apiKey);
 
     private static AuthUser User() => new()
@@ -1759,4 +1764,42 @@ public class TccProvisioningOrchestratorTests
 
         Assert.Equal(["app1:/try", "app1:/confirm"], CallSequence);
     }
+
+    // ── Answers the caller cannot use ────────────────────────────────
+
+    /// <summary>A confirm is judged by its status alone, so the size of what follows changes nothing.</summary>
+    [Fact]
+    public async Task AConfirmAnsweredWithAnOversizedBody_IsASuccess()
+    {
+        _handler.Responders["app2:/confirm"] = Oversized;
+
+        await NewOrchestrator(App("app1"), App("app2")).ProvisionAsync(User());
+
+        Assert.Equal(["app1:/try", "app2:/try", "app1:/confirm", "app2:/confirm"], CallSequence);
+        Assert.Equal(["app1", "app2"], (await _provisions.GetByUserAsync("user-1")).Select(p => p.AppId).Order());
+    }
+
+    /// <summary>The app may hold a reservation that nothing here can see, so it is told to drop it.</summary>
+    [Fact]
+    public async Task ATryAnsweredWithAnOversizedBody_CancelsThatAppToo()
+    {
+        _handler.Responders["app2:/try"] = Oversized;
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal(["app1:/try", "app2:/try", "app1:/cancel", "app2:/cancel"], CallSequence);
+    }
+
+    [Fact]
+    public async Task ATryThatGetsNoAnswer_CancelsThatAppToo()
+    {
+        _handler.Responders["app2:/try"] = () => throw new HttpRequestException("connection reset");
+        var orchestrator = NewOrchestrator(App("app1"), App("app2"));
+
+        await Assert.ThrowsAsync<ProvisioningException>(() => orchestrator.ProvisionAsync(User()));
+
+        Assert.Equal(["app1:/try", "app2:/try", "app1:/cancel", "app2:/cancel"], CallSequence);
+    }
+
 }

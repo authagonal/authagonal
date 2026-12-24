@@ -4,7 +4,8 @@ namespace Authagonal.Tests.Infrastructure;
 
 /// <summary>
 /// Stands in for the "BackChannelLogout" named client's transport and records every logout-token POST
-/// the server makes. Requests to <c>unreachable.example</c> throw, standing in for a transport failure.
+/// the server makes. Requests to <c>unreachable.example</c> throw, standing in for a transport failure, and
+/// <c>verbose.example</c> answers 200 with a body over the outbound response cap.
 /// </summary>
 /// <remarks>
 /// The suite used to observe the fan-out with a loopback TCP listener. It cannot any more: the sender
@@ -32,6 +33,10 @@ public sealed class BackChannelLogoutRecorder : HttpMessageHandler
         if (request.RequestUri!.Host == "unreachable.example")
             throw new HttpRequestException("connection refused");
 
-        return new HttpResponseMessage(HttpStatusCode.OK);
+        var response = new HttpResponseMessage(HttpStatusCode.OK);
+        if (request.RequestUri!.Host == "verbose.example")
+            response.Content = new ByteArrayContent(
+                new byte[Authagonal.Core.Services.SafeOutboundHttp.MaxResponseBytes + 1]);
+        return response;
     }
 }

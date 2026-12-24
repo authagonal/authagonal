@@ -30,6 +30,8 @@ public interface IGrantStore
     /// <summary>
     /// Atomically replaces a grant's <see cref="PersistedGrant.Data"/>, but ONLY if the grant still exists
     /// and is NOT consumed. Returns false for a caller whose row was consumed or deleted in the meantime.
+    /// When the grant passed carries a <see cref="PersistedGrant.Version"/>, the write lands only if the row is
+    /// still at that version, and otherwise returns false; with a null one the row's version is not looked at.
     /// </summary>
     /// <remarks>
     /// The read-modify-write sibling of <see cref="TryMarkConsumedAsync"/>, for the one caller that has to
@@ -45,6 +47,12 @@ public interface IGrantStore
     /// <para>
     /// The caller must set <see cref="PersistedGrant.Key"/> — grants read back from storage have none — or the
     /// write would land under the empty-key partition.
+    /// </para>
+    /// <para>
+    /// So false does not say on its own that the grant was consumed or removed: a caller that has to know reads
+    /// it again, and one whose grant is still live makes its change on top of what it reads and writes that.
+    /// A store that never sets <see cref="PersistedGrant.Version"/> still keeps the guarantee above, but lets the
+    /// later of two concurrent writes replace what the earlier one added.
     /// </para>
     /// </remarks>
     Task<bool> TryUpdateDataIfUnconsumedAsync(PersistedGrant grant, CancellationToken ct = default);

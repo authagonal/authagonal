@@ -62,7 +62,7 @@ public static partial class ScimPatchApplier
                         unsupported.Add($"{op.Op} {op.Path}: no value supplied");
                         continue;
                     }
-                    if (!ApplyUserValue(user, path, op.Value.Value))
+                    if (!ApplyUserValue(user, path, op.Value.Value, add: normalizedOp == "add"))
                         unsupported.Add($"{op.Op} {op.Path}: unsupported path");
                     break;
 
@@ -232,60 +232,41 @@ public static partial class ScimPatchApplier
             throw new ScimPatchException("mutability", $"'{path}' is read-only and is assigned by the server.");
     }
 
-    private static bool ApplyUserValue(AuthUser user, string? path, JsonElement value)
+    private static bool ApplyUserValue(AuthUser user, string? path, JsonElement value, bool add)
     {
         switch (path?.ToLowerInvariant())
         {
-            case "username" or "emails" or "emails[type eq \"work\"].value":
-                var email = ExtractStringOrEmail(value);
-                if (!string.IsNullOrEmpty(email))
-                {
-                    user.Email = email;
-                    user.NormalizedEmail = email.ToUpperInvariant();
-                }
+            case "username":
+                if (ReadString(value, "userName") is { Length: > 0 } login)
+                    SetEmail(user, login);
+                break;
+            case "emails" or "emails[type eq \"work\"].value":
+                if (ReadEmails(value) is { } email)
+                    SetEmail(user, email);
                 break;
             case "name.givenname":
-                user.FirstName = value.GetString();
+                user.FirstName = ReadString(value, "name.givenName");
                 break;
             case "name.familyname":
-                user.LastName = value.GetString();
+                user.LastName = ReadString(value, "name.familyName");
                 break;
             case "displayname":
-                // Parse display name into first/last
-                var display = value.GetString();
-                if (!string.IsNullOrEmpty(display))
-                {
-                    var parts = display.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-                    user.FirstName = parts.Length > 0 ? parts[0] : null;
-                    user.LastName = parts.Length > 1 ? parts[1] : null;
-                }
+                ApplyDisplayName(user, ReadString(value, "displayName"));
                 break;
             case "active":
-                if (value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.False)
-                {
-                    user.IsActive = value.GetBoolean();
-                }
-                else if (value.ValueKind == JsonValueKind.String)
-                {
-                    // An unparseable value used to evaluate to false, so PATCH active="maybe" — or any
-                    // typo — silently DEPROVISIONED the user. Refused instead: the operation says
-                    // nothing intelligible, and guessing the destructive reading is the worst choice.
-                    if (!bool.TryParse(value.GetString(), out var b))
-                        throw new ScimPatchException("invalidValue", "active must be a boolean.");
-                    user.IsActive = b;
-                }
+                ApplyActive(user, value);
                 break;
             case "externalid":
-                user.ExternalId = value.GetString();
+                user.ExternalId = ReadString(value, "externalId");
                 break;
             case "preferredlanguage" or "locale":
-                user.Locale = Locales.Normalize(value.ValueKind == JsonValueKind.String ? value.GetString() : null);
+                user.Locale = Locales.Normalize(ReadString(value, path));
                 break;
             case null or "":
                 // Value might be the full resource — apply individual fields
                 if (value.ValueKind == JsonValueKind.Object)
                 {
-                    ApplyUserFromObject(user, value);
+                    ApplyUserFromObject(user, value, add);
                     return true;
                 }
                 return false;
@@ -296,47 +277,155 @@ public static partial class ScimPatchApplier
         return true;
     }
 
-    private static void ApplyUserFromObject(AuthUser user, JsonElement obj)
+    // Shared by the path and pathless forms. Anything that is not a boolean is refused: ignored, it would be
+    // answered 200 for an account left as it was; guessed at, a typo would deactivate it.
+    private static void ApplyActive(AuthUser user, JsonElement value)
     {
-        if (obj.TryGetProperty("active", out var active))
+        if (!TryReadBoolean(value, out var active))
+            throw new ScimPatchException("invalidValue", "active must be a boolean.");
+        user.IsActive = active;
+    }
+
+    /// <summary>
+    /// A string attribute's value, or null for JSON null. Anything else is refused rather than passed over.
+    /// </summary>
+    private static string? ReadString(JsonElement value, string attribute) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Null => null,
+        _ => throw new ScimPatchException("invalidValue", $"{attribute} must be a string."),
+    };
+
+    /// <summary>A JSON boolean, or the string form some provisioning clients send ("True", "False").</summary>
+    private static bool TryReadBoolean(JsonElement value, out bool result)
+    {
+        if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
-            if (active.ValueKind == JsonValueKind.True || active.ValueKind == JsonValueKind.False)
-                user.IsActive = active.GetBoolean();
-            else if (active.ValueKind == JsonValueKind.String)
-            {
-                // Same rule as the path-addressed form above, so the two shapes agree.
-                if (!bool.TryParse(active.GetString(), out var activeBool))
-                    throw new ScimPatchException("invalidValue", "active must be a boolean.");
-                user.IsActive = activeBool;
-            }
+            result = value.GetBoolean();
+            return true;
         }
 
-        if (obj.TryGetProperty("userName", out var userName) && userName.ValueKind == JsonValueKind.String)
+        result = false;
+        return value.ValueKind == JsonValueKind.String && bool.TryParse(value.GetString(), out result);
+    }
+
+    private static void SetEmail(AuthUser user, string email)
+    {
+        user.Email = email;
+        user.NormalizedEmail = email.ToUpperInvariant();
+    }
+
+    /// <summary>The display name is not stored: it is read as the first and last name.</summary>
+    private static void ApplyDisplayName(AuthUser user, string? display)
+    {
+        if (string.IsNullOrEmpty(display))
+            return;
+
+        var parts = display.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        user.FirstName = parts.Length > 0 ? parts[0] : null;
+        user.LastName = parts.Length > 1 ? parts[1] : null;
+    }
+
+    /// <summary>
+    /// A pathless value: every attribute a path can name is applied, and the others are not stored here.
+    /// </summary>
+    private static void ApplyUserFromObject(AuthUser user, JsonElement obj, bool add)
+    {
+        // What a read of the resource currently shows as displayName.
+        var fullName = $"{user.FirstName} {user.LastName}".Trim();
+        var shownName = fullName.Length > 0 ? fullName : user.Email;
+
+        if (TryGetAttribute(obj, "active", out var active))
+            ApplyActive(user, active);
+
+        var login = TryGetAttribute(obj, "userName", out var userName) ? ReadString(userName, "userName") : null;
+        ApplyEmails(user, obj, login, add);
+
+        var hasGivenName = TryGetNamePart(obj, "givenName", out var givenName);
+        if (hasGivenName)
+            user.FirstName = givenName;
+        var hasFamilyName = TryGetNamePart(obj, "familyName", out var familyName);
+        if (hasFamilyName)
+            user.LastName = familyName;
+
+        if (TryGetAttribute(obj, "displayName", out var displayName))
         {
-            var email = userName.GetString();
-            if (!string.IsNullOrEmpty(email))
-            {
-                user.Email = email;
-                user.NormalizedEmail = email.ToUpperInvariant();
-            }
+            // The name sub-attributes are preferred to it. One that is already what is shown is left alone:
+            // splitting it again could move a word from one part of the name to the other.
+            var display = ReadString(displayName, "displayName");
+            if (!hasGivenName && !hasFamilyName && display != shownName)
+                ApplyDisplayName(user, display);
         }
 
-        if (obj.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.Object)
-        {
-            if (name.TryGetProperty("givenName", out var gn) && gn.ValueKind == JsonValueKind.String)
-                user.FirstName = gn.GetString();
-            if (name.TryGetProperty("familyName", out var fn) && fn.ValueKind == JsonValueKind.String)
-                user.LastName = fn.GetString();
-        }
-
-        if (obj.TryGetProperty("externalId", out var extId) && extId.ValueKind == JsonValueKind.String)
-            user.ExternalId = extId.GetString();
+        if (TryGetAttribute(obj, "externalId", out var extId) && ReadString(extId, "externalId") is { } externalId)
+            user.ExternalId = externalId;
 
         // Prefer preferredLanguage; fall back to locale when only that is sent.
-        if (obj.TryGetProperty("preferredLanguage", out var prefLang) && prefLang.ValueKind == JsonValueKind.String)
-            user.Locale = Locales.Normalize(prefLang.GetString());
-        else if (obj.TryGetProperty("locale", out var loc) && loc.ValueKind == JsonValueKind.String)
-            user.Locale = Locales.Normalize(loc.GetString());
+        var preferred = TryGetAttribute(obj, "preferredLanguage", out var prefLang)
+            ? ReadString(prefLang, "preferredLanguage")
+            : null;
+        var locale = TryGetAttribute(obj, "locale", out var loc) ? ReadString(loc, "locale") : null;
+        if ((preferred ?? locale) is { } language)
+            user.Locale = Locales.Normalize(language);
+    }
+
+    /// <summary>
+    /// The address of a pathless value. <c>userName</c> is preferred to <c>emails</c>, as POST and PUT prefer it,
+    /// and an <c>emails</c> of the wrong type is refused either way.
+    /// </summary>
+    private static void ApplyEmails(AuthUser user, JsonElement obj, string? login, bool add)
+    {
+        // An add puts entries beside the address the account has, so a secondary one leaves it as it is.
+        Func<JsonElement, bool>? eligible = add ? IsAccountAddress : null;
+
+        var given = TryGetAttribute(obj, "emails", out var emails);
+        var givenWork = TryGetAttribute(obj, "emails[type eq \"work\"].value", out var workEmail);
+        var address = given ? ReadEmails(emails, eligible) : null;
+        var workAddress = givenWork ? ReadEmails(workEmail, eligible) : null;
+
+        if (!string.IsNullOrEmpty(login))
+        {
+            SetEmail(user, login);
+            return;
+        }
+
+        if (given && givenWork)
+            throw new ScimPatchException("invalidValue", "'emails' is given more than once.");
+
+        if ((address ?? workAddress) is { } email)
+            SetEmail(user, email);
+    }
+
+    /// <summary>An <c>emails</c> entry that is primary, of type <c>work</c>, or of no stated type.</summary>
+    private static bool IsAccountAddress(JsonElement entry)
+    {
+        if (TryGetAttribute(entry, "primary", out var primary)
+            && TryReadBoolean(primary, out var isPrimary) && isPrimary)
+        {
+            return true;
+        }
+
+        if (!TryGetAttribute(entry, "type", out var type) || type.ValueKind == JsonValueKind.Null)
+            return true;
+
+        return type.ValueKind == JsonValueKind.String
+            && (type.GetString() is { Length: 0 } || string.Equals(type.GetString(), "work", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>A name sub-attribute, given inside <c>name</c> or under its path (<c>name.givenName</c>).</summary>
+    private static bool TryGetNamePart(JsonElement obj, string part, out string? value)
+    {
+        var found = TryGetAttribute(obj, "name." + part, out var element);
+        if (TryGetAttribute(obj, "name", out var name) && name.ValueKind == JsonValueKind.Object
+            && TryGetAttribute(name, part, out var nested))
+        {
+            if (found)
+                throw new ScimPatchException("invalidValue", $"'name.{part}' is given more than once.");
+            (found, element) = (true, nested);
+        }
+
+        value = found ? ReadString(element, "name." + part) : null;
+        return value is not null;
     }
 
     /// <summary>Writes one group attribute. False means the path is not one this provider supports.</summary>
@@ -345,10 +434,10 @@ public static partial class ScimPatchApplier
         switch (path?.ToLowerInvariant())
         {
             case "displayname":
-                group.DisplayName = value.GetString() ?? group.DisplayName;
+                group.DisplayName = ReadString(value, "displayName") ?? group.DisplayName;
                 return true;
             case "externalid":
-                group.ExternalId = value.GetString();
+                group.ExternalId = ReadString(value, "externalId");
                 return true;
             case null or "":
                 // A pathless add/replace carries the resource itself — the shape Entra sends to rename a
@@ -358,14 +447,44 @@ public static partial class ScimPatchApplier
                 // shape is reported instead. The explicit path = "members" form handles both.
                 if (value.ValueKind != JsonValueKind.Object)
                     return false;
-                if (value.TryGetProperty("displayName", out var displayName) && displayName.ValueKind == JsonValueKind.String)
-                    group.DisplayName = displayName.GetString() ?? group.DisplayName;
-                if (value.TryGetProperty("externalId", out var externalId) && externalId.ValueKind == JsonValueKind.String)
-                    group.ExternalId = externalId.GetString();
-                return !value.TryGetProperty("members", out _);
+                if (TryGetAttribute(value, "displayName", out var displayName))
+                    group.DisplayName = ReadString(displayName, "displayName") ?? group.DisplayName;
+                if (TryGetAttribute(value, "externalId", out var extId) && ReadString(extId, "externalId") is { } externalId)
+                    group.ExternalId = externalId;
+                return !TryGetAttribute(value, "members", out _);
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// Reads an attribute out of a JSON value by its SCIM name.
+    /// </summary>
+    /// <remarks>
+    /// Attribute names are case insensitive (RFC 7643 §2.1) and may be qualified with their core schema URN
+    /// (RFC 7644 §3.10), in a value object exactly as in a path. <see cref="JsonElement.TryGetProperty(string,
+    /// out JsonElement)"/> does neither, so the properties are compared here. An object carrying the attribute
+    /// twice, under any spelling, is refused with <c>invalidValue</c> (RFC 7644 §3.12): which of the two was
+    /// meant cannot be told.
+    /// </remarks>
+    private static bool TryGetAttribute(JsonElement obj, string name, out JsonElement value)
+    {
+        var found = false;
+        value = default;
+
+        foreach (var property in obj.EnumerateObject())
+        {
+            if (!string.Equals(NormalizePath(property.Name), name, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (found)
+                throw new ScimPatchException("invalidValue", $"'{name}' is given more than once.");
+
+            value = property.Value;
+            found = true;
+        }
+
+        return found;
     }
 
     private static bool IsMembersPath(string? path)
@@ -414,57 +533,79 @@ public static partial class ScimPatchApplier
     {
         var ids = new List<string>();
 
-        if (value.ValueKind == JsonValueKind.Array)
+        // Null asserts no members. Anything else that is not an array would name nobody and be answered 200.
+        if (value.ValueKind == JsonValueKind.Null)
+            return ids;
+        if (value.ValueKind != JsonValueKind.Array)
+            throw new ScimPatchException("invalidValue", "members must be an array.");
+
+        foreach (var item in value.EnumerateArray())
         {
-            foreach (var item in value.EnumerateArray())
-            {
-                if (item.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String)
-                    ids.Add(v.GetString()!);
-            }
+            if (item.ValueKind != JsonValueKind.Object)
+                throw new ScimPatchException("invalidValue", "Each member must be an object.");
+            if (TryGetAttribute(item, "value", out var v) && v.ValueKind == JsonValueKind.String)
+                ids.Add(v.GetString()!);
         }
 
         return ids;
     }
 
     /// <summary>
-    /// The address a PATCH on <c>emails</c> means, which is the PRIMARY one.
+    /// The address a PATCH on <c>emails</c> means, which is the PRIMARY one, or null when the value names no
+    /// address. A value of the wrong type is refused.
     /// </summary>
     /// <remarks>
-    /// This took the first element of the array. `emails` is multi-valued and unordered, and POST and
-    /// PUT both select on <c>primary</c> — so an IdP sending [work-alias, primary] in that order (the
-    /// order is theirs, not the spec's) rewrote the account's userName, its normalized email and its
-    /// login identity to an ALIAS. The account then answered to an address its owner may not control,
-    /// and the real one stopped resolving.
+    /// <para>
+    /// Null, an empty string, an empty array and entries with no <c>value</c> name no address. They are not
+    /// refused: a PATCH is refused whole, so an <c>active: false</c> beside one would leave a leaver active.
+    /// </para>
+    /// <para>
+    /// This once took the first element of the array. <c>emails</c> is multi-valued and unordered, and POST and
+    /// PUT both select on <c>primary</c>, so an IdP sending [work-alias, primary] in that order (the order is
+    /// theirs, not the spec's) rewrote the account's userName, its normalized email and its login identity to
+    /// an ALIAS. The account then answered to an address its owner may not control, and the real one stopped
+    /// resolving.
+    /// </para>
     /// </remarks>
-    private static string? ExtractStringOrEmail(JsonElement value)
+    private static string? ReadEmails(JsonElement value, Func<JsonElement, bool>? eligible = null)
     {
-        if (value.ValueKind == JsonValueKind.String)
-            return value.GetString();
-
-        if (value.ValueKind == JsonValueKind.Array)
+        switch (value.ValueKind)
         {
-            string? firstAny = null;
-
-            foreach (var item in value.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.Object) continue;
-                if (!item.TryGetProperty("value", out var v) || v.ValueKind != JsonValueKind.String) continue;
-
-                if (item.TryGetProperty("primary", out var primary)
-                    && primary.ValueKind == JsonValueKind.True)
-                {
-                    return v.GetString();
-                }
-
-                firstAny ??= v.GetString();
-            }
-
-            // No element claimed primary: fall back to the first, matching what POST and PUT do when
-            // the provisioning client marks nothing.
-            return firstAny;
+            case JsonValueKind.Null:
+                return null;
+            case JsonValueKind.String:
+                return value.GetString() is { Length: > 0 } text ? text : null;
+            case JsonValueKind.Array:
+                break;
+            default:
+                throw new ScimPatchException("invalidValue", "emails must be a string or an array.");
         }
 
-        return null;
+        string? first = null;
+        string? primaryAddress = null;
+
+        // Every entry is read, so that a wrongly typed one is refused wherever it stands.
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                throw new ScimPatchException("invalidValue", "Each emails entry must be an object.");
+            if (!TryGetAttribute(item, "value", out var element) || ReadString(element, "emails.value") is not { } address)
+                continue;
+            if (eligible is not null && !eligible(item))
+                continue;
+
+            first ??= address;
+            if (TryGetAttribute(item, "primary", out var primary)
+                && TryReadBoolean(primary, out var isPrimary) && isPrimary)
+            {
+                primaryAddress ??= address;
+            }
+        }
+
+        // No entry claimed primary: fall back to the first, matching what POST and PUT do when the
+        // provisioning client marks nothing. An empty value picked here names no address, as in a PUT.
+        var picked = primaryAddress ?? first;
+        return string.IsNullOrEmpty(picked) ? null : picked;
     }
 
     /// <summary>

@@ -17,7 +17,9 @@
          and others). Authagonal.Server used to carry this pin on its behalf, which worked inside the
          repository and was silently pruned out of every published package, so consumers never got
          it. A pin belongs in the project that actually restores the package. -->
-    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.10" />
+    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.16" />
+    <!-- Likewise the CBOR reader Fido2 brings in: before 9.0.24 it carries GHSA-vmv3-wvjp-wqpj. -->
+    <PackageReference Include="System.Formats.Cbor" Version="9.*" />
   </ItemGroup>
 
   <PropertyGroup>

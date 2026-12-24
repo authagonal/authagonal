@@ -6,11 +6,13 @@ namespace Authagonal.AwsProvider.Stores;
 
 /// <summary>DynamoDB <see cref="ISamlReplayCache"/>. One table: pk = request/assertion id, sk =
 /// "request" | "assertion". Request ids are consumed (conditional delete) for single-use validation;
-/// assertion ids are recorded via a conditional put so a second sighting is detected as a replay.</summary>
+/// assertion ids are recorded via a conditional put so a second sighting is detected as a replay. Both
+/// carry a TTL, set a day past the row's own expiry so that no clock difference removes it early.</summary>
 public sealed class DynamoSamlReplayCache(DynamoTable table, TimeSpan ttl) : ISamlReplayCache
 {
     private const string RequestSk = "request";
     private const string AssertionSk = "assertion";
+    private static readonly TimeSpan TtlMargin = TimeSpan.FromDays(1);
 
     public Task StoreRequestIdAsync(string requestId, string connectionId, CancellationToken ct = default)
         => StoreRequestAsync(requestId, connectionId, returnUrl: null, ct);
@@ -21,7 +23,9 @@ public sealed class DynamoSamlReplayCache(DynamoTable table, TimeSpan ttl) : ISa
         item.PutS("connectionId", connectionId);
         if (!string.IsNullOrEmpty(returnUrl))
             item.PutS("returnUrl", returnUrl);
-        item.PutDate("createdAt", DateTimeOffset.UtcNow);
+        var now = DateTimeOffset.UtcNow;
+        item.PutDate("createdAt", now);
+        item.PutTtl(now + ttl + TtlMargin);
         return table.PutAsync(item, ct);
     }
 
@@ -38,14 +42,20 @@ public sealed class DynamoSamlReplayCache(DynamoTable table, TimeSpan ttl) : ISa
     }
 
     /// <remarks>
-    /// <paramref name="retainUntil"/> is accepted but unused: no TTL attribute is written, so these rows
-    /// are never expired and retention already satisfies SAML 2.0 Profiles §4.1.4.5.
+    /// The row is retained until the later of the default lifetime and <paramref name="retainUntil"/>, so
+    /// the id is remembered for as long as the assertion could be accepted (SAML 2.0 Profiles §4.1.4.5).
     /// </remarks>
     public async Task<bool> CheckAndStoreAssertionIdAsync(
         string assertionId, DateTimeOffset? retainUntil = null, CancellationToken ct = default)
     {
+        var now = DateTimeOffset.UtcNow;
+        var expires = now + ttl;
+        if (retainUntil is { } deadline && deadline > expires)
+            expires = deadline;
+
         var item = Dyn.Item(assertionId, AssertionSk);
-        item.PutDate("createdAt", DateTimeOffset.UtcNow);
+        item.PutDate("createdAt", now);
+        item.PutTtl(expires + TtlMargin);
         try
         {
             await table.Client.PutItemAsync(new PutItemRequest

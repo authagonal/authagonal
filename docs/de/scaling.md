@@ -48,7 +48,7 @@ Einige wenige häufig gelesene, sich selten ändernde Werte werden pro Instanz i
 |---|---|---|
 | OIDC-Discovery-Dokumente | 60 Minuten (konfigurierbar) | Schlüsselrotationen beim IdP werden verzögert bemerkt |
 | SAML-IdP-Metadaten | 60 Minuten (konfigurierbar) | Ebenso |
-| Erlaubte CORS-Origins | 60 Minuten (konfigurierbar) | Neue Origins werden erst nach bis zu einer Stunde wirksam |
+| Erlaubte CORS-Origins | 5 Minuten (konfigurierbar) | Eine Änderung gilt innerhalb von 5 Minuten, früher, wo ihre Ankündigung ankommt |
 
 Diese Caches sind für den Produktivbetrieb vertretbar. Alle Zeiträume lassen sich über den Konfigurationsabschnitt `Cache` einstellen, siehe [Konfiguration](configuration). Sollen Änderungen sofort wirksam werden, starten Sie die betroffenen Instanzen neu.
 
@@ -60,7 +60,7 @@ Standardmäßig werden die Grenzen **prozessintern pro Knoten** hinter der Schni
 
 Dieser Kompromiss passt für die Volumengrenzen, aber in einem Fall nicht: bei einem Budget, das ein **erratbares Geheimnis** schützt. Der `user_code` des Device Flow ist eine kurze Zeichenfolge aus einem kleinen Alphabet, und die Begrenzung der Versuche ist das Einzige, was zwischen einem Angreifer und einem Code steht, der eine aktive Sitzung gewährt. Eine Obergrenze, die sich mit der Zahl der Replikate vervielfacht, ist dort die falsche Form, und sie macht die tatsächliche Grenze zu einer Eigenschaft Ihrer Ingress-Konfiguration statt des Servers.
 
-Setzen Sie **`Auth:DurableRateLimiting=true`**, um die Zähler in den Speicher zu verlagern, den Sie ohnehin betreiben; dann teilen sich alle Replikate ein gemeinsames Budget. Das kostet pro Prüfung einen Roundtrip zum Speicher, verwendet feste Zeitfenster (ein Budget von N erlaubt über eine Fenstergrenze hinweg bis zu 2N) und lässt Requests durch, wenn der Speicher nicht erreichbar ist (Fail-Open). Es ergänzt die Regel am Netzwerkrand also, statt sie zu ersetzen. Zählerzeilen werden in allen drei Backends automatisch bereinigt. Siehe [Konfiguration → Clusterweite Grenzen](configuration#cluster-wide-limits-authdurableratelimiting).
+Setzen Sie **`Auth:DurableRateLimiting=true`**, um die Zähler in den Speicher zu verlagern, den Sie ohnehin betreiben; dann teilen sich alle Replikate ein gemeinsames Budget. Das kostet pro Prüfung einen Roundtrip zum Speicher, verwendet feste Zeitfenster (ein Budget von N erlaubt über eine Fenstergrenze hinweg bis zu 2N) und begrenzt pro Instanz weiter, wenn der Speicher nicht erreichbar ist. Es ergänzt die Regel am Netzwerkrand also, statt sie zu ersetzen. Zählerzeilen werden in allen drei Backends automatisch bereinigt. Siehe [Konfiguration → Clusterweite Grenzen](configuration#cluster-wide-limits-authdurableratelimiting).
 
 ## Clustering {#clustering}
 

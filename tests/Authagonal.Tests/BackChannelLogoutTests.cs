@@ -194,6 +194,30 @@ public sealed class BackChannelLogoutTests : IAsyncLifetime
         Assert.Empty(await _factory.GrantStore.GetBySubjectAsync(subjectId)); // revocation unaffected
     }
 
+    /// <summary>The status is the whole answer to a logout token; nothing reads what follows it.</summary>
+    [Fact]
+    public async Task WithSecret_AnOversizedAnswer_CountsAsNotified()
+    {
+        const string clientId = "bcl-verbose";
+        await _factory.ClientStore.UpsertAsync(new OAuthClient
+        {
+            ClientId = clientId,
+            ClientName = "Verbose Back-Channel Client",
+            RequireClientSecret = false,
+            AllowedGrantTypes = ["authorization_code"],
+            RedirectUris = ["https://bcl.test/callback"],
+            AllowedScopes = ["openid"],
+            BackChannelLogoutUri = "https://verbose.example/logout",
+        });
+        var subjectId = await SeedGrantAsync(clientId);
+
+        var response = await _client.SendAsync(BuildLogoutRequest(subjectId, ClusterSecret));
+
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, json.GetProperty("notified").GetInt32());
+        Assert.Equal(0, json.GetProperty("failed").GetInt32());
+    }
+
     /// <summary>
     /// A logout URI pointing into the deployment's own network is not POSTed at all.
     /// </summary>

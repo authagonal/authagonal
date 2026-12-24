@@ -83,7 +83,7 @@ public static class BackChannelLogoutEndpoint
             // by the server, so loopback is the server's own network namespace.
             //
             // The check is no longer written here as a separate statement. It travels inside
-            // SafeOutboundHttp.SendAsync below, so it cannot be left behind by an edit that moves or adds a
+            // SafeOutboundHttp.SendForStatusAsync below, so it cannot be left behind by an edit that moves or adds a
             // send — which is what every finding in this area turned out to be. A refusal surfaces as the
             // InvalidOperationException the catch already handles.
             try
@@ -106,7 +106,7 @@ public static class BackChannelLogoutEndpoint
 
                 using var logoutRequest = new HttpRequestMessage(
                     HttpMethod.Post, client.BackChannelLogoutUri) { Content = content };
-                var response = await Services.SafeOutboundHttp.SendAsync(
+                using var response = await Services.SafeOutboundHttp.SendForStatusAsync(
                     httpClient, logoutRequest, logger, ct);
 
                 if (response.IsSuccessStatusCode)

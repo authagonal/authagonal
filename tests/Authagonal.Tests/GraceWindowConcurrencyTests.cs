@@ -126,50 +126,67 @@ public sealed class GraceWindowConcurrencyTests
             Assert.NotNull(stored!.ConsumedAt);
     }
 
-    /// <summary>
-    /// When the conditional write loses, the retry is REFUSED rather than served with an untracked token.
-    /// </summary>
+    /// <summary>Two retries of one rotated token at once are both served, and both are tracked.</summary>
     /// <remarks>
-    /// The race itself — successor un-consumed at the read, consumed before the write — cannot be produced by
-    /// sequential calls, so the store is decorated to lose it deterministically. Serving the retry anyway
-    /// would hand out an access token whose jti is recorded on no live grant, and therefore one revocation
-    /// cannot reach; falling through to replay handling is right because at that point this presentation of
-    /// the old handle really is outside the safe window.
-    /// <para>
-    /// Driven through <c>IProtocolTokenService</c> rather than over HTTP, as the sibling grace-window tests
-    /// are: the grace window has to be turned on (<c>AuthOptions.RefreshTokenReuseGraceSeconds</c> defaults to
-    /// 0), and a first version of this test went through /connect/token and passed against the UNFIXED code
-    /// because it never entered the grace path at all.
-    /// </para>
+    /// The one that records its access token second finds the successor changed since it read it. That is not
+    /// the successor being consumed or revoked, so it must not reach replay handling, which would end every
+    /// session the user has at the client.
     /// </remarks>
     [Fact]
-    public async Task WhenTheConditionalWriteLosesTheRetryIsRefused()
+    public async Task TwoGraceRetriesAtOnce_BothSucceedAndNoSessionIsEnded()
     {
-        await using var factory = new AuthagonalTestFactory
-        {
-            ConfigureAuthOptions = o => o.RefreshTokenReuseGraceSeconds = 30,
-            GrantStoreDecorator = inner => new LosesTheAmendRace(inner),
-        };
-        await factory.SeedTestDataAsync();
-        var user = await factory.SeedTestUserAsync();
+        await using var chain = await RotatedChain.CreateAsync();
+        TokenResponse? inside = null;
+        chain.Grants.AfterNextRead(chain.Successor, async () => inside = await chain.RefreshAsync(chain.Rotated));
 
-        using var scope = factory.Services.CreateScope();
-        var tokens = scope.ServiceProvider.GetRequiredService<IProtocolTokenService>();
-        var resolver = scope.ServiceProvider.GetRequiredService<UserStoreOidcSubjectResolver>();
-        var client = (await factory.Services.GetRequiredService<IClientStore>()
-            .GetAsync(AuthagonalTestFactory.TestClientId))!;
-        var subject = await resolver.BuildSubjectAsync(user, client);
+        var outside = await chain.RefreshAsync(chain.Rotated);
 
-        var handle = await tokens.CreateRefreshTokenAsync(subject, client, ["openid", "offline_access"]);
+        Assert.Equal(chain.Successor, inside!.RefreshToken);
+        Assert.Equal(chain.Successor, outside.RefreshToken);
+        var tracked = await ReusedRefreshTokenWriteTests.TrackedJtisAsync(chain.Factory.GrantStore, chain.Successor);
+        Assert.Contains(ReusedRefreshTokenWriteTests.Jti(inside.AccessToken), tracked);
+        Assert.Contains(ReusedRefreshTokenWriteTests.Jti(outside.AccessToken), tracked);
+        await chain.RefreshAsync(chain.Successor);
+        await chain.RefreshAsync(chain.OtherSession);
+    }
 
-        // First refresh rotates cleanly and leaves a live successor.
-        var first = await tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId);
-        Assert.NotNull(first.RefreshToken);
+    /// <summary>
+    /// A successor consumed or removed while the retry is being served still refuses it, as replay.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASuccessorEndedDuringAGraceRetry_IsRefused(bool removed)
+    {
+        await using var chain = await RotatedChain.CreateAsync();
+        chain.Grants.AfterNextRead(chain.Successor, () => removed
+            ? chain.Factory.GrantStore.RemoveAsync(chain.Successor)
+            : chain.Factory.GrantStore.ConsumeAsync(chain.Successor));
 
-        // The retry lands in the grace window, and the amend loses the race. It must be refused, and the
-        // family revoked — not served with a token nothing can revoke.
-        await Assert.ThrowsAnyAsync<Exception>(
-            () => tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId));
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => chain.RefreshAsync(chain.Rotated));
+
+        Assert.Contains("replay detected", refused.Message);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => chain.RefreshAsync(chain.OtherSession));
+    }
+
+    /// <summary>
+    /// A write the store keeps reporting lost on a live successor fails the retry, and ends nothing.
+    /// </summary>
+    /// <remarks>
+    /// The retry is not served, since its access token is recorded on no grant and revocation could not reach
+    /// it. It is not replay either: the successor is neither consumed nor removed.
+    /// </remarks>
+    [Fact]
+    public async Task WhenTheConditionalWriteKeepsLosingTheRetryFailsWithoutEndingSessions()
+    {
+        await using var chain = await RotatedChain.CreateAsync();
+        chain.Grants.ConditionalUpdatesToLose = int.MaxValue;
+
+        await Assert.ThrowsAsync<TimeoutException>(() => chain.RefreshAsync(chain.Rotated));
+
+        chain.Grants.ConditionalUpdatesToLose = 0;
+        await chain.RefreshAsync(chain.Successor);
+        await chain.RefreshAsync(chain.OtherSession);
     }
 
     /// <summary>
@@ -264,31 +281,57 @@ public sealed class GraceWindowConcurrencyTests
             () => tokens.HandleRefreshTokenAsync(first.RefreshToken!, AuthagonalTestFactory.TestClientId));
     }
 
-    /// <summary>A grant store whose conditional amend always loses, as a concurrent consumer would make it.</summary>
-    private sealed class LosesTheAmendRace(IGrantStore inner) : IGrantStore
+    /// <summary>
+    /// One refresh token rotated once with the grace window on, beside a second session of the same user.
+    /// </summary>
+    /// <remarks>
+    /// Driven through <c>IProtocolTokenService</c> rather than over HTTP, as the sibling grace-window tests
+    /// are: the grace window has to be turned on (<c>AuthOptions.RefreshTokenReuseGraceSeconds</c> defaults to
+    /// 0), and a test through /connect/token that leaves it off never enters the grace path at all.
+    /// </remarks>
+    private sealed class RotatedChain : IAsyncDisposable
     {
-        public Task<bool> TryUpdateDataIfUnconsumedAsync(PersistedGrant grant, CancellationToken ct = default)
-            => Task.FromResult(false);
+        private IServiceScope _scope = null!;
 
-        public Task StoreAsync(PersistedGrant grant, CancellationToken ct = default) => inner.StoreAsync(grant, ct);
-        public Task<PersistedGrant?> GetAsync(string key, CancellationToken ct = default) => inner.GetAsync(key, ct);
-        public Task ConsumeAsync(string key, CancellationToken ct = default) => inner.ConsumeAsync(key, ct);
-        public Task<bool> TryConsumeAsync(string key, CancellationToken ct = default) => inner.TryConsumeAsync(key, ct);
-        public Task<bool> TryMarkConsumedAsync(PersistedGrant grant, CancellationToken ct = default)
-            => inner.TryMarkConsumedAsync(grant, ct);
-        public Task RemoveAsync(string key, CancellationToken ct = default) => inner.RemoveAsync(key, ct);
-        public Task RemoveAllBySubjectAsync(string subjectId, CancellationToken ct = default)
-            => inner.RemoveAllBySubjectAsync(subjectId, ct);
-        public Task RemoveAllBySubjectAndClientAsync(string subjectId, string clientId, CancellationToken ct = default)
-            => inner.RemoveAllBySubjectAndClientAsync(subjectId, clientId, ct);
-        public Task RemoveBySubjectAsync(string subjectId, IReadOnlyCollection<string> types, string? clientId = null, CancellationToken ct = default)
-            => inner.RemoveBySubjectAsync(subjectId, types, clientId, ct);
-        public Task<int> RemoveBySessionAsync(string subjectId, IReadOnlyCollection<string> types, string sessionId, bool invert = false, CancellationToken ct = default)
-            => inner.RemoveBySessionAsync(subjectId, types, sessionId, invert, ct);
-        public Task<IReadOnlyList<PersistedGrant>> GetBySubjectAsync(string subjectId, CancellationToken ct = default)
-            => inner.GetBySubjectAsync(subjectId, ct);
-        public Task RemoveExpiredAsync(DateTimeOffset cutoff, CancellationToken ct = default)
-            => inner.RemoveExpiredAsync(cutoff, ct);
+        public AuthagonalTestFactory Factory { get; private set; } = null!;
+        public InterleavingGrantStore Grants { get; private set; } = null!;
+        public string Rotated { get; private set; } = null!;
+        public string Successor { get; private set; } = null!;
+        public string OtherSession { get; private set; } = null!;
+
+        public static async Task<RotatedChain> CreateAsync()
+        {
+            var chain = new RotatedChain();
+            chain.Factory = new AuthagonalTestFactory
+            {
+                ConfigureAuthOptions = o => o.RefreshTokenReuseGraceSeconds = 30,
+                GrantStoreDecorator = inner => chain.Grants = new InterleavingGrantStore(inner),
+            };
+            await chain.Factory.SeedTestDataAsync();
+            var user = await chain.Factory.SeedTestUserAsync();
+
+            chain._scope = chain.Factory.Services.CreateScope();
+            var resolver = chain._scope.ServiceProvider.GetRequiredService<UserStoreOidcSubjectResolver>();
+            var client = (await chain.Factory.Services.GetRequiredService<IClientStore>()
+                .GetAsync(AuthagonalTestFactory.TestClientId))!;
+            var subject = await resolver.BuildSubjectAsync(user, client);
+
+            chain.Rotated = await chain.Tokens.CreateRefreshTokenAsync(subject, client, ["openid", "offline_access"]);
+            chain.OtherSession = await chain.Tokens.CreateRefreshTokenAsync(subject, client, ["openid", "offline_access"]);
+            chain.Successor = (await chain.RefreshAsync(chain.Rotated)).RefreshToken!;
+            return chain;
+        }
+
+        private IProtocolTokenService Tokens => _scope.ServiceProvider.GetRequiredService<IProtocolTokenService>();
+
+        public Task<TokenResponse> RefreshAsync(string refreshToken) =>
+            Tokens.HandleRefreshTokenAsync(refreshToken, AuthagonalTestFactory.TestClientId);
+
+        public async ValueTask DisposeAsync()
+        {
+            _scope.Dispose();
+            await Factory.DisposeAsync();
+        }
     }
 
     /// <summary>An empty handle is refused, as every other write on this store refuses it.</summary>

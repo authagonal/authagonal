@@ -48,7 +48,7 @@ Um pequeno número de valores muito lidos e que mudam pouco é guardado em cache
 |---|---|---|
 | Documentos de descoberta OIDC | 60 minutos (configurável) | Deteção tardia da rotação de chaves do IdP |
 | Metadados do IdP SAML | 60 minutos (configurável) | Igual |
-| Origens permitidas por CORS | 60 minutos (configurável) | As novas origens demoram até uma hora a propagar-se |
+| Origens permitidas por CORS | 5 minutos (configurável) | Uma alteração aplica-se no prazo de 5 minutos, mais cedo onde o anúncio chega |
 
 Estas caches são aceitáveis para utilização em produção. Todas as durações são configuráveis através da secção de configuração `Cache`; consulte [Configuração](configuration). Se precisar de propagação imediata, reinicie as instâncias afetadas.
 
@@ -60,7 +60,7 @@ Por predefinição, os limites são impostos **no processo, por nó**, atrás da
 
 Este compromisso é o certo para os limites de volume e o errado num caso: um orçamento que protege um **segredo adivinhável**. O `user_code` do device flow é uma cadeia curta de um alfabeto pequeno, e o limite de tentativas é a única coisa entre um atacante e um código que concede uma sessão ativa. Um teto que se multiplica pelo número de réplicas tem aí a forma errada, e faz do limite real uma propriedade da configuração do seu ingress em vez de uma propriedade do servidor.
 
-Defina **`Auth:DurableRateLimiting=true`** para mover os contadores para o armazenamento que já utiliza, de modo que todas as réplicas partilhem um único orçamento. Custa uma ida e volta ao armazenamento por cada verificação de limite, usa janelas fixas (um orçamento de N permite até 2N na fronteira entre janelas) e falha de forma aberta se o armazenamento estiver inacessível, pelo que se sobrepõe à regra da periferia em vez de a substituir. As linhas de contadores são recolhidas automaticamente nos três backends. Consulte [Configuração → Limites ao nível do cluster](configuration#cluster-wide-limits-authdurableratelimiting).
+Defina **`Auth:DurableRateLimiting=true`** para mover os contadores para o armazenamento que já utiliza, de modo que todas as réplicas partilhem um único orçamento. Custa uma ida e volta ao armazenamento por cada verificação de limite, usa janelas fixas (um orçamento de N permite até 2N na fronteira entre janelas) e passa a limitar por instância se o armazenamento estiver inacessível, pelo que se sobrepõe à regra da periferia em vez de a substituir. As linhas de contadores são recolhidas automaticamente nos três backends. Consulte [Configuração → Limites ao nível do cluster](configuration#cluster-wide-limits-authdurableratelimiting).
 
 ## Clustering {#clustering}
 

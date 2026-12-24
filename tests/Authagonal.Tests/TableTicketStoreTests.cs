@@ -3,6 +3,7 @@ using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Microsoft.Extensions.DependencyInjection;
 using Authagonal.Server;
+using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Azure.Data.Tables;
 using Microsoft.AspNetCore.Authentication;
@@ -129,6 +130,56 @@ public class TableTicketStoreTests(AzuriteFixture azurite)
         await store.RemoveAsync(key);
 
         Assert.Null(await store.RetrieveAsync(key));
+    }
+
+    // -----------------------------------------------------------------------
+    // A sign-in over a session takes a new key and ends the old session
+    // -----------------------------------------------------------------------
+
+    private static AuthenticationTicket Login(AuthenticationTicket ticket)
+    {
+        CookieSignInHelper.MarkCompletedLogin(ticket.Properties);
+        return ticket;
+    }
+
+    /// <summary>Relying parties' refresh grants from the old session still read and rotate its stored token.</summary>
+    [Fact]
+    public async Task SigningInOverASession_KeepsItsUpstreamRefreshToken()
+    {
+        var upstream = new RecordingUpstreamStore();
+        var store = NewStore(upstream);
+        var key = await store.StoreAsync(FederatedTicket("user-s1", "conn-1", "sid-old"));
+
+        await store.RenewAsync(key, Login(FederatedTicket("user-s1", "conn-1", "sid-new")), new DefaultHttpContext(), default);
+
+        Assert.Empty(upstream.Removed);
+        Assert.Null(await store.RetrieveAsync(key));
+        Assert.NotEqual(key, Assert.Single(await store.ListAsync("user-s1", null)).SessionId);
+    }
+
+    /// <summary>The cookie handler holds the key it read for the rest of the request, so that key still has to
+    /// reach the session: for this request's listing, a second renewal and a sign-out.</summary>
+    [Fact]
+    public async Task AfterASignInOverASession_TheSameRequestStillActsOnTheNewOne()
+    {
+        var store = NewStore();
+        var key = await store.StoreAsync(Ticket("user-s3", DateTimeOffset.UtcNow.AddHours(1)));
+        var context = new DefaultHttpContext();
+        context.Items[IUserSessionRegistry.CurrentSessionItem] = key;
+
+        await store.RenewAsync(key, Login(Ticket("user-s3", DateTimeOffset.UtcNow.AddHours(1))), context, default);
+        var current = Assert.Single(await store.ListAsync("user-s3", null)).SessionId;
+        Assert.Equal(current, context.Items[IUserSessionRegistry.CurrentSessionItem]);
+
+        var expires = DateTimeOffset.UtcNow.AddHours(3);
+        await store.RenewAsync(key, Ticket("user-s3", expires), context, default);
+        var renewed = Assert.Single(await store.ListAsync("user-s3", null));
+        Assert.Equal(current, renewed.SessionId);
+        Assert.Equal(expires.ToUnixTimeSeconds(), renewed.ExpiresAt!.Value.ToUnixTimeSeconds());
+
+        await store.RemoveAsync(key, context, default);
+        Assert.Null(await store.RetrieveAsync(current));
+        Assert.Empty(await store.ListAsync("user-s3", null));
     }
 
     private static AuthenticationTicket Ticket(string userId, DateTimeOffset expires)

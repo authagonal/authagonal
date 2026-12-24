@@ -79,9 +79,11 @@ Hier ist keine Schnittstelle zu schreiben. Der dauerhafte Speicher (`IUpstreamRe
 Storage-Providern für Azure, AWS und SQL automatisch registriert, und die Einlösung erfolgt intern. Sie setzen
 lediglich `RevalidateOnRefresh` an den Verbindungen, deren Upstream eine widerrufbare Berechtigung verwaltet.
 
-Das gespeicherte Token wird entfernt, wenn die Sitzung auf einem beliebigen Weg endet, der es erreicht:
-Abmeldung, Widerruf einer Sitzung über die Kontoseite, "überall abmelden" und die Bereinigung abgelaufener
-Einträge. Registriert ein Host keinen Speicher, dient die im Sitzungscookie mitgeführte Kopie als Fallback.
+Das gespeicherte Token wird entfernt, wenn die Sitzung durch Abmeldung, den Widerruf einer Sitzung über die
+Kontoseite oder "überall abmelden" endet und wenn eine abgelaufene Sitzung bei der nächsten Anmeldung ihres
+Benutzers angetroffen wird. Die Hintergrundbereinigung abgelaufener Einträge entfernt nur die Sitzungszeilen und
+belässt das Token bis zu seinem eigenen Ablauf, weil ein aus der Sitzung ausgestelltes Refresh-Token sie
+überdauern kann. Registriert ein Host keinen Speicher, dient die im Sitzungscookie mitgeführte Kopie als Fallback.
 
 Jede per OIDC föderierte Sitzung vermerkt außerdem, welcher Verbindung sie gehört (der Claim
 `upstream_connection_id`), unabhängig davon, ob diese Verbindung revalidiert. Das ist reine Buchführung: Für eine

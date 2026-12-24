@@ -110,6 +110,32 @@ public static class CookieSignInHelper
             properties.SetString(SessionStartedProperty, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());
     }
 
+    private const string CompletedLoginProperty = "completed_login";
+
+    /// <summary>
+    /// Marks the properties of a sign-in that completes a login. The built-in Azure Table session store writes such
+    /// a ticket as a new session under a new id, and removes the one the request's cookie names, if any. The login
+    /// ends with a session even where that one was revoked while the login was running. A renewal keeps its id and
+    /// only updates a session that still exists, so that a revoked one stays revoked.
+    /// </summary>
+    /// <remarks>
+    /// Set it on the properties passed to <c>SignInAsync</c> once the user has authenticated, never when
+    /// re-issuing the ticket of a session already established. <see cref="SignInAsync"/> sets it itself. Only the
+    /// built-in Azure Table session store acts on the mark, and it removes it before writing the ticket. With
+    /// another <c>ITicketStore</c>, or none, it stays in the stored ticket or the cookie as the
+    /// <c>completed_login</c> item: such a store has to remove it itself.
+    /// </remarks>
+    public static void MarkCompletedLogin(AuthenticationProperties properties) =>
+        properties.Items[CompletedLoginProperty] = "true";
+
+    /// <summary>Whether <see cref="MarkCompletedLogin"/> marked these properties.</summary>
+    internal static bool IsCompletedLogin(AuthenticationProperties properties) =>
+        properties.Items.ContainsKey(CompletedLoginProperty);
+
+    /// <summary>Removes the mark set by <see cref="MarkCompletedLogin"/> and reports whether it was there.</summary>
+    internal static bool TakeCompletedLogin(AuthenticationProperties properties) =>
+        properties.Items.Remove(CompletedLoginProperty);
+
     /// <param name="extraClaims">
     /// Claims to merge onto the session — the federation bindings of a login that was parked on an MFA
     /// challenge. See <see cref="PendingFederatedSession"/> for what was lost without them.
@@ -192,6 +218,7 @@ public static class CookieSignInHelper
             properties.IsPersistent = true;
         }
 
+        MarkCompletedLogin(properties);
         await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, properties);
     }
 

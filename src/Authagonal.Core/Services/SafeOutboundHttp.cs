@@ -20,6 +20,11 @@ namespace Authagonal.Core.Services;
 /// endpoints are anonymous: an unbounded read is a memory amplifier regardless of where it points.
 /// </para>
 /// <para>
+/// It is bounded in time as well. <see cref="HttpClient.Timeout"/> stops applying once the headers are in
+/// when a response is read as it arrives, so both methods here apply it to the whole exchange themselves:
+/// one deadline across every redirect hop, the headers and the body.
+/// </para>
+/// <para>
 /// This lives in Core, not Server, because the client <c>jwks_uri</c> fetch that
 /// <c>Authagonal.Protocol</c> performs during <c>private_key_jwt</c> authentication needs it too — that
 /// call site is reachable from an anonymous <c>/connect/token</c> request and was doing a raw
@@ -33,6 +38,9 @@ public static class SafeOutboundHttp
 
     /// <summary>Cap on a fetched document. Metadata and JWKS documents are kilobytes.</summary>
     public const int MaxResponseBytes = 1024 * 1024;
+
+    /// <summary>Deadline used where the client's timeout is infinite.</summary>
+    private static readonly TimeSpan DefaultDeadline = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// GETs <paramref name="url"/> as a string, validating the initial URL and every redirect target.
@@ -48,9 +56,26 @@ public static class SafeOutboundHttp
     /// The URL, or a host it redirected to, failed the SSRF guard; or the response exceeded
     /// <see cref="MaxResponseBytes"/>.
     /// </exception>
+    /// <exception cref="TaskCanceledException">
+    /// The fetch outlived the client's timeout; the inner exception is a <see cref="TimeoutException"/>.
+    /// </exception>
     public static async Task<string> GetStringAsync(
         HttpClient client, string url, ILogger? logger = null, CancellationToken ct = default,
         OutboundAllowlist? allowlist = null)
+    {
+        using var deadline = StartDeadline(client, ct);
+        try
+        {
+            return await FetchStringAsync(client, url, logger, allowlist, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw TimedOut(ex);
+        }
+    }
+
+    private static async Task<string> FetchStringAsync(
+        HttpClient client, string url, ILogger? logger, OutboundAllowlist? allowlist, CancellationToken ct)
     {
         var current = url;
 
@@ -143,9 +168,36 @@ public static class SafeOutboundHttp
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The request's target failed the SSRF guard.</exception>
+    /// <exception cref="HttpRequestException">The response body exceeded <see cref="MaxResponseBytes"/>.</exception>
+    /// <exception cref="TaskCanceledException">
+    /// The exchange outlived the client's timeout; the inner exception is a <see cref="TimeoutException"/>.
+    /// </exception>
     public static Task<HttpResponseMessage> SendAsync(
         HttpClient client, HttpRequestMessage request, ILogger? logger = null,
-        CancellationToken ct = default, OutboundAllowlist? allowlist = null)
+        CancellationToken ct = default, OutboundAllowlist? allowlist = null) =>
+        ExchangeAsync(client, request, statusOnly: false, logger, ct, allowlist);
+
+    /// <summary>
+    /// <see cref="SendAsync"/> for a caller that acts on the status alone, so that what a successful answer
+    /// carries cannot turn it into a failure.
+    /// </summary>
+    /// <remarks>
+    /// A success is returned once its headers are in: the body is not read and the returned content is empty.
+    /// The body of any other answer is read, within the same cap and deadline, for the caller to report; one
+    /// that cannot be read leaves the content empty and the status as it was.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The request's target failed the SSRF guard.</exception>
+    /// <exception cref="TaskCanceledException">
+    /// No answer arrived within the client's timeout; the inner exception is a <see cref="TimeoutException"/>.
+    /// </exception>
+    public static Task<HttpResponseMessage> SendForStatusAsync(
+        HttpClient client, HttpRequestMessage request, ILogger? logger = null,
+        CancellationToken ct = default, OutboundAllowlist? allowlist = null) =>
+        ExchangeAsync(client, request, statusOnly: true, logger, ct, allowlist);
+
+    private static async Task<HttpResponseMessage> ExchangeAsync(
+        HttpClient client, HttpRequestMessage request, bool statusOnly, ILogger? logger,
+        CancellationToken ct, OutboundAllowlist? allowlist)
     {
         var target = request.RequestUri?.ToString();
         if (!OutboundUrl.IsSafe(target, allowlist: allowlist))
@@ -154,8 +206,57 @@ public static class SafeOutboundHttp
             throw new InvalidOperationException("The requested URL is not permitted.");
         }
 
-        return client.SendAsync(request, ct);
+        using var deadline = StartDeadline(client, ct);
+        try
+        {
+            var response = await client.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            if (statusOnly && response.IsSuccessStatusCode)
+            {
+                DropBody(response);
+                return response;
+            }
+
+            try
+            {
+                // Buffered before returning, so the caller reads from memory, within the cap and the deadline.
+                await response.Content.LoadIntoBufferAsync(MaxResponseBytes, deadline.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (statusOnly && !ct.IsCancellationRequested
+                && ex is HttpRequestException or IOException or OperationCanceledException)
+            {
+                DropBody(response);
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+
+            return response;
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw TimedOut(ex);
+        }
     }
+
+    private static void DropBody(HttpResponseMessage response)
+    {
+        response.Content.Dispose();
+        response.Content = new ByteArrayContent([]);
+    }
+
+    private static CancellationTokenSource StartDeadline(HttpClient client, CancellationToken ct)
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        source.CancelAfter(client.Timeout == Timeout.InfiniteTimeSpan ? DefaultDeadline : client.Timeout);
+        return source;
+    }
+
+    /// <summary>The shape <see cref="HttpClient"/> itself gives a timeout, so callers handle one thing.</summary>
+    private static TaskCanceledException TimedOut(Exception inner) =>
+        new("The outbound request timed out.", new TimeoutException("The outbound request timed out.", inner));
 
     /// <summary>
     /// True when <paramref name="to"/> is plaintext http and <paramref name="from"/> was https.

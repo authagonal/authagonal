@@ -39,6 +39,25 @@ public class RateLimiterBoundsTests
         Assert.False(await limiter.IsRateLimitedAsync("b", 1, window));
     }
 
+    /// <summary>The entry count is capped, so what one entry holds has to be capped too.</summary>
+    [Fact]
+    public async Task A_long_key_is_held_in_bounded_form()
+    {
+        var limiter = new InProcessRateLimiter();
+        var window = TimeSpan.FromMinutes(10);
+        var prefix = new string('a', 100_000);
+
+        Assert.False(await limiter.IsRateLimitedAsync(prefix + "1", 1, window));
+        Assert.True(await limiter.IsRateLimitedAsync(prefix + "1", 1, window));
+        // Keys that differ only past the cut still have budgets of their own.
+        Assert.False(await limiter.IsRateLimitedAsync(prefix + "2", 1, window));
+
+        var held = (System.Collections.IDictionary)typeof(InProcessRateLimiter)
+            .GetField("_windows", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(limiter)!;
+        Assert.All(held.Keys.Cast<string>(), key => Assert.InRange(key.Length, 1, 600));
+    }
+
     /// <summary>
     /// The memory bound. Ten thousand keys created in quick succession previously hit the count threshold
     /// while nothing matched the 2-hour age predicate, so the dictionary grew without limit AND paid a full

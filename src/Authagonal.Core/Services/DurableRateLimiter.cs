@@ -24,11 +24,13 @@ namespace Authagonal.Core.Services;
 /// </para>
 ///
 /// <para>
-/// <b>Fails open, loudly.</b> A store that is unreachable must not take authentication down with it — the
-/// limiter is a guard on the login path, not the login path itself, and returning "rate limited" on a
-/// storage blip would lock every user out of a working system. So a failure logs an error and allows the
-/// request. That is a real weakening under a store outage, and it is why this is a cluster-wide bound
-/// layered on the edge's bound rather than a replacement for it.
+/// <b>Degrades to per-instance limiting.</b> A store that is unreachable must not take authentication down
+/// with it — the limiter is a guard on the login path, not the login path itself, and refusing everything on
+/// a storage blip would lock every user out of a working system. So a request the store cannot count, because
+/// it threw or ran out of time, is counted in this process against a budget of the same size. Meanwhile each
+/// instance bounds only what it sees, so the cluster-wide figure is the budget times the instance count. The
+/// two counts are kept apart, so an instance whose store fails only some calls can allow two to three times the
+/// budget in a window. The outage is logged once, not once per request.
 /// </para>
 /// </remarks>
 public sealed class DurableRateLimiter(
@@ -65,50 +67,24 @@ public sealed class DurableRateLimiter(
     /// <remarks>
     /// Deliberately short. This sits on the login and token hot paths, twice per login, and the value it
     /// protects is a bound that per-node limiting and the edge also enforce — so waiting is worth less than
-    /// answering. Exceeding it takes the fail-open branch: the cluster-wide bound is unavailable for that
-    /// call, which is the same situation as an unreachable store and gets the same answer.
+    /// answering. Exceeding it counts the request in process: the cluster-wide bound is unavailable for that
+    /// call, which is the same situation as an unreachable store and gets the same answer. That includes a
+    /// counter other callers are still writing to when the time runs out; only a backend that has spent its
+    /// whole retry budget reports <see cref="RateLimitContentionException"/>.
     /// </remarks>
     private static readonly TimeSpan StoreTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// Characters no backend will accept in a partition key, and a length every backend will.
+    /// How long after the last store fault an answering store ends the outage. Without it a store failing
+    /// only some calls would open and close an outage, and log both, on nearly every request.
     /// </summary>
-    /// <remarks>
-    /// Bucket keys are built from unvalidated caller input at anonymous call sites and reached the backend
-    /// verbatim as a partition key: <c>saml-acs|{connectionId}|{peer}</c> takes a route value, and
-    /// <c>login|id|{email}</c> and <c>register|to|{recipient}</c> both run before any format validation.
-    /// Azure Table forbids <c>/ \ # ?</c> and control characters in a PartitionKey and caps it at 1024;
-    /// DynamoDB caps a partition key at 2048 bytes. So <c>POST /saml/a%23b/acs</c> produced a key the store
-    /// rejected with 400 InvalidInput on every attempt, forever — and a permanent, deterministic rejection
-    /// took the fail-open branch, logging at Error each time. An attacker-driven flood of store errors and
-    /// Error-level log lines, and proof that the fail-open needed no outage to reach.
-    /// <para>
-    /// A sanitised key keeps a short hash of the original appended whenever sanitising CHANGED anything, so
-    /// two different sources cannot be folded into one budget by the substitution itself — <c>a#b</c> and
-    /// <c>a_b</c> would otherwise collide and share a bucket.
-    /// </para>
-    /// </remarks>
-    private static string StorageSafe(string bucketKey)
-    {
-        const int maxLength = 512;
-        var needsRewrite = bucketKey.Length > maxLength;
+    internal TimeSpan OutageQuietPeriod { get; init; } = TimeSpan.FromSeconds(30);
 
-        var sanitised = new System.Text.StringBuilder(Math.Min(bucketKey.Length, maxLength));
-        foreach (var c in bucketKey)
-        {
-            var safe = c is not ('/' or '\\' or '#' or '?') && !char.IsControl(c);
-            if (!safe) needsRewrite = true;
-            if (sanitised.Length < maxLength)
-                sanitised.Append(safe ? c : '_');
-        }
+    /// <summary>Counts what the store cannot.</summary>
+    private readonly InProcessRateLimiter _fallback = new();
 
-        if (!needsRewrite) return bucketKey;
-
-        // Derived from the ORIGINAL, so the disambiguator survives truncation as well as substitution.
-        var hash = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(bucketKey)))[..16];
-        return $"{sanitised}~{hash}";
-    }
+    private int _outage;
+    private long _lastFaultTicks;
 
     public async Task<bool> IsRateLimitedAsync(
         string key, int maxAttempts, TimeSpan window, CancellationToken ct = default)
@@ -123,18 +99,16 @@ public sealed class DurableRateLimiter(
         // key was first seen. Every replica therefore computes the same bucket for the same instant with
         // no coordination — which is the whole point, and is also why no node ever has to reset a counter.
         var bucket = now.UtcTicks / windowTicks;
-        var bucketKey = StorageSafe($"{key}|{window.Ticks}|{bucket}");
+        var bucketKey = RateLimitKey.Bounded($"{key}|{window.Ticks}|{bucket}");
         var bucketEnd = new DateTimeOffset((bucket + 1) * windowTicks, TimeSpan.Zero);
         var retention = TimeSpan.FromTicks(Math.Max((RetainedWindows - 1) * windowTicks, MinimumRetention.Ticks));
         var expiresAt = bucketEnd + retention;
 
-        // Bounded, because the documented posture — a store failure must not take authentication down with
-        // it — only ever covered a store that THROWS. A store that is merely slow converted straight into a
-        // login outage: the login handler makes two of these checks on the hot path, each a synchronous round
-        // trip, so multi-second store latency (an Azure hot-partition slowdown, a connection-pool stall, a
-        // Dynamo throttle with SDK-internal retries) blocked every login for twice that, and the fail-open
-        // below never fired because nothing had failed. A timeout is what turns "slow" into "failed" so the
-        // posture applies to it.
+        // Bounded, because a store failure must not take authentication down with it, and a store that is
+        // merely slow does not throw. The login handler makes two of these checks on the hot path, each a
+        // synchronous round trip, so multi-second store latency (an Azure hot-partition slowdown, a
+        // connection-pool stall, a Dynamo throttle with SDK-internal retries) would be added to every login
+        // twice. A timeout is what turns "slow" into "failed", so the in-process fallback applies to it.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(StoreTimeout);
 
@@ -147,8 +121,13 @@ public sealed class DurableRateLimiter(
         {
             // The CALLER went away. Distinguished from our own timeout by whose token fired: the linked
             // source cancels for either reason, so testing `ct` rather than the linked token is what keeps a
-            // timeout on the fail-open path instead of surfacing as a cancelled request.
+            // timeout on the in-process path instead of surfacing as a cancelled request.
             throw;
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested)
+        {
+            // The same, where the store failed or gave up as the caller left: there is nobody to answer.
+            throw new OperationCanceledException("The rate-limit check was cancelled.", ex, ct);
         }
         catch (RateLimitContentionException ex)
         {
@@ -171,14 +150,33 @@ public sealed class DurableRateLimiter(
         }
         catch (Exception ex)
         {
-            // Named at Error, not Warning: a limiter that is silently not limiting is the kind of thing
-            // that is discovered during the incident it failed to prevent.
-            logger.LogError(ex,
-                "Durable rate limiter could not reach its store; allowing the request. The cluster-wide " +
-                "bound is NOT in effect for this call — per-node limits and the edge are what remain.");
-            return false;
+            StoreFaulted(ex);
+            return await _fallback.IsRateLimitedAsync(key, maxAttempts, window, ct);
         }
 
+        StoreAnswered();
         return count > maxAttempts;
+    }
+
+    private void StoreFaulted(Exception ex)
+    {
+        Interlocked.Exchange(ref _lastFaultTicks, Environment.TickCount64);
+        if (Interlocked.Exchange(ref _outage, 1) != 0) return;
+
+        // Error, not Warning: a cluster-wide bound that is not being applied is the kind of thing that is
+        // otherwise discovered during the incident it failed to prevent.
+        logger.LogError(ex,
+            "Durable rate limiter could not reach its store; limiting per instance until it answers again. " +
+            "The cluster-wide bound is NOT in effect meanwhile.");
+    }
+
+    private void StoreAnswered()
+    {
+        if (Volatile.Read(ref _outage) == 0
+            || Environment.TickCount64 - Interlocked.Read(ref _lastFaultTicks) < OutageQuietPeriod.TotalMilliseconds
+            || Interlocked.Exchange(ref _outage, 0) == 0)
+            return;
+
+        logger.LogWarning("Durable rate limiter store is answering again; budgets are cluster-wide.");
     }
 }

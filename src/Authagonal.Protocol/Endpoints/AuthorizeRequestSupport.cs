@@ -1,5 +1,6 @@
 using System.Web;
 using Authagonal.Core.Models;
+using Authagonal.Protocol.Models;
 using Authagonal.Protocol.Services;
 using Microsoft.AspNetCore.Http;
 
@@ -408,6 +409,13 @@ internal static class AuthorizeRequestSupport
         OidcRejection.AccountSelectionRequired => "account_selection_required",
         _ => "access_denied",
     };
+
+    /// <summary>
+    /// False for a pushed request that was pushed to some other issuer than <paramref name="issuer"/>,
+    /// which the authorize endpoints treat as an unknown request_uri.
+    /// </summary>
+    public static bool IsResumableUnder(PushedAuthorizationRequest record, string issuer) =>
+        record.Issuer is null || string.Equals(record.Issuer, issuer, StringComparison.Ordinal);
 
     /// <summary>
     /// Mints the authorization code, consumes any PAR record, and builds the success redirect.

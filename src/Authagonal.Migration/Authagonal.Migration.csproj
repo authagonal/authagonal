@@ -11,6 +11,8 @@
          heavy, migration-only dependency that no runtime consumer should inherit. -->
     <PackageReference Include="Microsoft.Data.SqlClient" Version="7.0.0" />
     <PackageReference Include="Azure.Data.Tables" Version="12.11.0" />
+    <!-- Pin the transitive Microsoft.Data.SqlClient takes: 9.0.0 to 9.0.20 carry GHSA-846f-f764-76mx. -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="9.*" />
   </ItemGroup>
 
   <ItemGroup>

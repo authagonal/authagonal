@@ -35,7 +35,7 @@ Storage can be configured one of two ways, supply **either** `Storage:Connection
 | `Authentication:AllowInsecureCookie` | `false` | Let the session cookie be sent over plain http (`SameAsRequest` instead of `Always`). **Development only.** The cookie IS the session, and `SameAsRequest` only looks equivalent behind a TLS-terminating proxy: it depends on `X-Forwarded-Proto` arriving and being trusted, so a misconfigured ingress, a health probe on plain HTTP, or a proxy that drops the header yields a non-Secure cookie that then rides any plaintext request to the same host. The failure is silent. |
 | `Authentication:CookieDomain` | *(unset)* | Scope the session cookie to a parent domain, so it is sent to sibling subdomains (`app.example.com` as well as `auth.example.com`). **This costs origin binding:** the cookie can no longer carry the `__Host-` prefix, which is what makes the browser refuse it unless it is Secure, `Path=/` and has no `Domain`, so any subdomain that can set cookies on the parent, and anything that can take over one, is in scope. Leave it unset unless a sibling origin genuinely needs the session. |
 | `Auth:AllowInsecureHttp` | `false` | Let the OAuth endpoints (`/connect/*`) answer plain http requests. **Development only.** RFC 6749 §3.1/§3.2 require TLS at the authorization and token endpoints, so by default a non-https request to any of them is refused with `invalid_request`. The scheme is evaluated *after* forwarded-header processing, so a proxy that terminates TLS and forwards `X-Forwarded-Proto: https` passes the gate with this left off, provided that proxy is declared in [`ForwardedHeaders:KnownNetworks` / `KnownProxies`](#the-two-headers-are-not-trusted-on-the-same-terms), without which the header is ignored. Only a genuinely plaintext deployment (the shipped `docker-compose.yml`, the custom-server demo) needs it, and the server logs a warning at startup whenever it is on. Propagated to `AuthagonalProtocolOptions.AllowInsecureHttp`, so it also governs the endpoints owned by `Authagonal.Protocol` (see [Extensibility](extensibility#embedding-authagonalprotocol-alone)). |
-| `Auth:RequireMinimumRuntime` | `false` | Refuse to start when the .NET shared framework is older than the security floor Authagonal requires (**9.0.18 / 10.0.10**). The floor exists because the fixes for GHSA-37gx-xxp4-5rgx and GHSA-w3x6-4m5h-cxqf (an infinite loop and an XXE / resource-exhaustion pair in `System.Security.Cryptography.Xml`, both reachable from the **anonymous** SAML ACS endpoint) ship in the runtime, not in a package this library can pin, so no dependency of yours can guarantee them. Left `false`, an old runtime is a `Critical` log and the server starts: refusing by default would turn a version bump of Authagonal into an outage on a fleet whose runtime is one patch behind. Set it `true` where not starting is preferable to serving unauthenticated XML on an unpatched runtime. |
+| `Auth:RequireMinimumRuntime` | `false` | Refuse to start when the .NET shared framework is older than the security floor Authagonal requires (**9.0.23 / 10.0.16**). 10.0.16 is the first release with the `System.Text.Json` / `System.Formats.Cbor` fix for CVE-2026-128145. .NET 9 is out of support: 9.0.23 is its last release, and no 9.0 runtime has that fix. On .NET 9 the server references `System.Text.Json` 10.0.16, which has it, and `System.Formats.Cbor` 9.0.24; the advisory lists no 9.0 release of the CBOR package. The floor exists because the fixes for GHSA-37gx-xxp4-5rgx and GHSA-w3x6-4m5h-cxqf (an infinite loop and an XXE / resource-exhaustion pair in `System.Security.Cryptography.Xml`, both reachable from the **anonymous** SAML ACS endpoint) ship in the runtime, not in a package this library can pin, so no dependency of yours can guarantee them. Left `false`, an old runtime is a `Critical` log and the server starts: refusing by default would turn a version bump of Authagonal into an outage on a fleet whose runtime is one patch behind. Set it `true` where not starting is preferable to serving unauthenticated XML on an unpatched runtime. |
 | `Auth:MaxFailedAttempts` | `5` | Failed login attempts before account lockout |
 | `Auth:LockoutDurationMinutes` | `10` | Account lockout duration after max failed attempts |
 | `Auth:MaxLoginAttemptsPerIp` | `30` | Password attempts allowed per source address per `Auth:LoginWindowMinutes`, and (separately) per submitted email in the same window. Per-account lockout cannot bound a spray (one attempt each against thousands of accounts), and every unauthenticated attempt pays a full PBKDF2, so this bounds both. Exceeding it answers `429 too_many_attempts` (`AuthEndpoints.cs:107-119`). |
@@ -96,7 +96,7 @@ Startup enforces this from the *resolved* key-ring options, so it applies identi
 
 | Setting | Default | Description |
 |---|---|---|
-| `Cache:CorsCacheMinutes` | `60` | How long CORS allowed origins are cached |
+| `Cache:CorsCacheMinutes` | `5` | Oldest a cached list of CORS origins may be when it is served |
 | `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC discovery document cache duration, and that of the signing keys of [SCIM external issuers](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP metadata cache duration |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC authorization state parameter lifetime |
@@ -116,7 +116,9 @@ Startup enforces this from the *resolved* key-ring options, so it applies identi
 
 ### Expiry sweeps (Azure Table)
 
-Azure Table Storage has no TTL, so on the Azure backend the server runs a `TableExpirySweepService` per table (every 15 minutes, on the cluster leader only) over `MfaChallenges`, `RevokedTokens` and `UpstreamRefreshTokens`, deleting rows whose expiry has passed. It is retention only: every one of those rows is already refused on read by its own expiry check. A row with no stated expiry (possible on `UpstreamRefreshTokens`) is deliberately never swept. DynamoDB and SQL collect the same three tables natively. Nothing to configure.
+Azure Table Storage has no TTL, so on the Azure backend the server runs a `TableExpirySweepService` per table (every 15 minutes, on the cluster leader only) over `MfaChallenges`, `RevokedTokens` and `UpstreamRefreshTokens`, deleting rows whose expiry has passed. It is retention only: every one of those rows is already refused on read by its own expiry check. A row with no stated expiry (possible on `UpstreamRefreshTokens`) is deliberately never swept. DynamoDB and SQL collect the same three tables natively. Nothing to configure. A DynamoDB table that already has TTL enabled on an attribute other than `ttl` is left as it is, and the server logs a warning at startup naming the table and both attributes.
+
+`SamlReplayCache` is swept too: a SAML request row once it is older than `Cache:SamlReplayLifetimeMinutes`, and an assertion replay id once the expiry it states has passed. A replay id written by an earlier version states none and is kept. With server-side sessions (`AddAuthagonalServerSideSessions`), expired rows in `Sessions` and `SessionsByUser` are swept as well, while the upstream refresh token stored for a session is left to its own expiry. These sweeps allow five minutes for clock differences between nodes. SQL collects the SAML rows natively, and DynamoDB does so by TTL; rows a DynamoDB deployment wrote before this version carry no TTL and remain.
 
 ## Bot Protection (Cloudflare Turnstile)
 
@@ -300,7 +302,7 @@ Naming a resource is not access to it. But it does mean the authorization server
 
 | Value | Behavior |
 |---|---|
-| `OneTime` (default) | Each refresh issues a new refresh token and invalidates the old one. By default (`Auth:RefreshTokenReuseGraceSeconds = 0`) any reuse of a consumed token immediately revokes all tokens for that user+client, there is **no** grace window on by default. Set `Auth:RefreshTokenReuseGraceSeconds` to a positive value to opt into a retry-tolerance window. |
+| `OneTime` (default) | Each refresh issues a new refresh token and invalidates the old one. By default (`Auth:RefreshTokenReuseGraceSeconds = 0`) any reuse of a consumed token immediately revokes all tokens for that user+client, there is **no** grace window on by default. Set `Auth:RefreshTokenReuseGraceSeconds` to a positive value to opt into a retry-tolerance window. Revoking an already-rotated token at `/connect/revocation` is narrower: it ends that token's own chain (the live token descended from it, with its access tokens) and leaves the user's other sign-ins at the client alone. |
 | `ReUse` | Same refresh token is reused until expiry. |
 
 ### Provisioning Apps
@@ -668,6 +670,8 @@ That is deliberate rather than a bug, and it cannot be fixed in the server. The 
 
 Authagonal makes server-initiated HTTP requests to URLs it did not choose: an upstream IdP's SAML metadata or OIDC discovery document, a client's `jwks_uri` during `private_key_jwt` authentication, a back-channel logout URI, a provisioning callback. Some of those URLs are supplied by whoever registered a client, and a URL naming `169.254.169.254` or a host inside your cluster is then a request Authagonal makes on an attacker's behalf.
 
+Every one is also bounded in time. The fetching client's timeout (10 seconds on the clients Authagonal registers) covers the whole exchange, redirect hops and response body included. A provisioning call has a timeout of its own, covering the whole exchange in the same way: a try may be allowed longer than 10 seconds (see `TryTimeoutSeconds` in [Provisioning](provisioning)). A response larger than 1 MiB is refused for SAML metadata, OIDC discovery documents and key sets, a client's `jwks_uri` and a provisioning try. Where only the status is used (provisioning confirm, cancel and user removal, and back-channel logout), the body of a successful answer is not read. The 1 MiB limit does not apply to the admin API's provisioning test call, or to the token, userinfo and refresh requests made to an upstream OIDC provider.
+
 Every one of those fetches is guarded twice. The **URL check** refuses non-http(s) schemes, literal internal addresses, and `localhost` / `.local` / `.internal` names, at the point the URL is accepted (an admin write, a dynamic client registration), where the error is attributable to whoever typed it. The **address check** runs at the socket: it resolves the host, refuses every returned address that is internal, and connects to an address it actually checked rather than handing the name back to the OS. That second one is what a text check cannot do, because a hostname is not text the attacker has to be honest about: `logout.attacker.test` passes every suffix and literal rule and then answers with the cloud metadata address. Because a redirect is a new connection, the address check re-runs on every hop.
 
 Both are on by default and most deployments never notice them. Two things make them visible.
@@ -751,8 +755,14 @@ Details that matter in production:
 - **Fixed windows, so bursts can straddle a boundary.** A budget of N is "N per window, and up to 2N
   across a boundary", and the shipped budgets have that headroom. This is what lets the counter be a single
   atomic increment on every backend, which is the property the correctness rests on.
-- **It fails open.** If the store is unreachable the request is allowed and an error is logged: the
-  limiter guards the login path and must not become a way to take it down. Keep the edge rule in place.
+- **A store fault leaves per-instance limiting.** If the store throws, or does not answer within 2 seconds, the
+  request is counted in the instance that received it, against a budget of the same size kept apart from the
+  store's count, so an instance whose store fails only some calls can allow two to three times the budget in a
+  window. The outage is logged once. A counter that other callers are still writing to when the 2 seconds run out is counted the same way. Each
+  instance then bounds only what it sees, so the limiter never takes the login path down and never stops limiting.
+  Keep the edge rule in place.
+- **Spent retries refuse the request.** On Azure Table Storage an increment is a read and a conditional write. If all 25
+  attempts lose to other writers within the 2 seconds, the request is refused, not counted.
 - **The host will not start** if you set this without a provider that supplies `IRateLimitCounterStore`.
   It refuses rather than quietly falling back to the per-node limiting you just turned off.
 - **Counter rows are collected automatically**: DynamoDB by native TTL, SQL by `SqlExpiryReaper`, Azure
@@ -771,7 +781,12 @@ registered clients are automatically allowed") described considerably more than 
   any origin, operator-configured or client-registered. A browser client calling those with
   `credentials: 'include'` from another origin will fail regardless of configuration; use a
   backend-for-frontend (see the `@authagonal/bff` package) rather than credentialed cross-origin calls.
-- Resolved policies are cached for 60 minutes.
+- The client-registered origins are cached on each node and are never served once `Cache:CorsCacheMinutes` old (5 minutes by
+  default). A client written through the admin API or dynamic registration drops the list held by the node that took the
+  write and announces the change, so it applies at once there and on the nodes the announcement reaches; the limit covers
+  the others. Each refresh reads the whole client table and starts shortly before the limit: meanwhile other requests are
+  served the list the node has, and a failed read is not repeated for 5 seconds. Past the limit requests wait for the
+  read, and if it fails only the configured `AllowedCorsOrigins` apply.
 
 So an origin added to a client's `AllowedCorsOrigins` makes `/connect/*` work and does not make `/api/v1/*`
 work. That is deliberate: those paths carry the session cookie and the admin surface.

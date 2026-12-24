@@ -5,7 +5,7 @@ RUN dotnet restore tools/Authagonal.Backup/Authagonal.Backup.csproj
 COPY tools/Authagonal.Backup/ tools/Authagonal.Backup/
 RUN dotnet publish tools/Authagonal.Backup/Authagonal.Backup.csproj -c Release -o /app
 
-FROM mcr.microsoft.com/dotnet/runtime:10.0-alpine@sha256:216f4e2027da6ae806e0bc4b448669ac0faa00125908e308f31dd70598e58136
+FROM mcr.microsoft.com/dotnet/runtime:10.0-alpine@sha256:38a23567ebfee147f276c2bca135aaef63899ac076bfd304222803bbcba5f896
 WORKDIR /app
 COPY --from=build /app .
 

@@ -1,0 +1,126 @@
+using Authagonal.Core.Models;
+using Authagonal.Core.Stores;
+
+namespace Authagonal.Tests.Infrastructure;
+
+/// <summary>
+/// A grant store that runs a second writer between a read and whatever its caller does next, which
+/// sequential HTTP calls cannot produce.
+/// </summary>
+public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
+{
+    private (string Key, Func<Task> Writer)? _pending;
+
+    /// <summary>
+    /// How many of the next conditional data writes report a lost race without writing, as a store does when
+    /// another writer of the same row got in first.
+    /// </summary>
+    public int ConditionalUpdatesToLose { get; set; }
+
+    /// <summary>Runs <paramref name="writer"/> once, straight after the next read of <paramref name="key"/>.</summary>
+    public void AfterNextRead(string key, Func<Task> writer) => _pending = (key, writer);
+
+    private (string Key, ReadGate Gate)? _gathering;
+
+    /// <summary>
+    /// Holds each of the next <paramref name="readers"/> reads of <paramref name="key"/> until all of them have
+    /// read, so that all of their callers work from the same state of the row.
+    /// </summary>
+    public void GatherReads(string key, int readers) => _gathering = (key, new ReadGate(readers));
+
+    private sealed class ReadGate(int readers)
+    {
+        private readonly TaskCompletionSource _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _left = readers;
+
+        public Task ArriveAsync()
+        {
+            var left = Interlocked.Decrement(ref _left);
+            if (left == 0) _all.SetResult();
+            // A later read, such as one made again after a lost write, is not held.
+            return left < 0 ? Task.CompletedTask : _all.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+    }
+
+    private Func<Task>? _afterConsume;
+
+    /// <summary>Runs <paramref name="writer"/> once, straight after the next grant is marked consumed.</summary>
+    public void AfterNextConsume(Func<Task> writer) => _afterConsume = writer;
+
+    private bool _failRemove;
+
+    /// <summary>The next removal by key fails and removes nothing, as when the store stops answering.</summary>
+    public void FailNextRemove() => _failRemove = true;
+
+    private Func<Task>? _beforeRemove;
+
+    /// <summary>Runs <paramref name="writer"/> once, straight before the next removal by key.</summary>
+    public void BeforeNextRemove(Func<Task> writer) => _beforeRemove = writer;
+
+    public async Task<PersistedGrant?> GetAsync(string key, CancellationToken ct = default)
+    {
+        var grant = await inner.GetAsync(key, ct);
+        if (_pending is { } pending && pending.Key == key)
+        {
+            // Cleared first: the writer reads the same row.
+            _pending = null;
+            await pending.Writer();
+        }
+
+        if (_gathering is { } gathering && gathering.Key == key)
+            await gathering.Gate.ArriveAsync();
+
+        return grant;
+    }
+
+    public Task StoreAsync(PersistedGrant grant, CancellationToken ct = default) => inner.StoreAsync(grant, ct);
+    public Task ConsumeAsync(string key, CancellationToken ct = default) => inner.ConsumeAsync(key, ct);
+    public Task<bool> TryConsumeAsync(string key, CancellationToken ct = default) => inner.TryConsumeAsync(key, ct);
+    public Task<bool> TryUpdateDataIfUnconsumedAsync(PersistedGrant grant, CancellationToken ct = default)
+    {
+        if (ConditionalUpdatesToLose <= 0)
+            return inner.TryUpdateDataIfUnconsumedAsync(grant, ct);
+
+        ConditionalUpdatesToLose--;
+        return Task.FromResult(false);
+    }
+    public async Task<bool> TryMarkConsumedAsync(PersistedGrant grant, CancellationToken ct = default)
+    {
+        var marked = await inner.TryMarkConsumedAsync(grant, ct);
+        if (marked && _afterConsume is { } writer)
+        {
+            _afterConsume = null;
+            await writer();
+        }
+
+        return marked;
+    }
+    public async Task RemoveAsync(string key, CancellationToken ct = default)
+    {
+        if (_beforeRemove is { } writer)
+        {
+            _beforeRemove = null;
+            await writer();
+        }
+
+        if (_failRemove)
+        {
+            _failRemove = false;
+            throw new IOException("The store stopped answering.");
+        }
+
+        await inner.RemoveAsync(key, ct);
+    }
+    public Task RemoveAllBySubjectAsync(string subjectId, CancellationToken ct = default)
+        => inner.RemoveAllBySubjectAsync(subjectId, ct);
+    public Task RemoveAllBySubjectAndClientAsync(string subjectId, string clientId, CancellationToken ct = default)
+        => inner.RemoveAllBySubjectAndClientAsync(subjectId, clientId, ct);
+    public Task RemoveBySubjectAsync(string subjectId, IReadOnlyCollection<string> types, string? clientId = null, CancellationToken ct = default)
+        => inner.RemoveBySubjectAsync(subjectId, types, clientId, ct);
+    public Task<int> RemoveBySessionAsync(string subjectId, IReadOnlyCollection<string> types, string sessionId, bool invert = false, CancellationToken ct = default)
+        => inner.RemoveBySessionAsync(subjectId, types, sessionId, invert, ct);
+    public Task<IReadOnlyList<PersistedGrant>> GetBySubjectAsync(string subjectId, CancellationToken ct = default)
+        => inner.GetBySubjectAsync(subjectId, ct);
+    public Task RemoveExpiredAsync(DateTimeOffset cutoff, CancellationToken ct = default)
+        => inner.RemoveExpiredAsync(cutoff, ct);
+}

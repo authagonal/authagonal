@@ -500,7 +500,7 @@ El host se compara sin distinguir mayúsculas de minúsculas con el nombre de ho
 
 Bajo una fijación autoritativa, `/connect/authorize` y `POST /connect/par` (y ningún otro endpoint) quedan limitados a la organización fijada:
 
-- A una solicitud que no nombra ninguna organización (`organization`, `org_slug` u `org_id`) se le añade `organization=<id fijado>`: a la consulta o, en PAR, al cuerpo del formulario. Una solicitud de autorización que lleva `request_uri` no se toca.
+- A una solicitud que no nombra ninguna organización (`organization`, `org_slug` u `org_id`) se le añade `organization=<id fijado>`: a la consulta o, en PAR, al cuerpo del formulario. En una solicitud de autorización que lleva `request_uri`, el ancla se aplica a los parámetros de la solicitud almacenada que nombra: si no nombra ninguna organización, se reanuda con la fijada, y si nombra cualquier otra, se rechaza como se indica más abajo. Estos nombres de parámetro se comparan sin distinguir mayúsculas de minúsculas.
 - Una solicitud que nombra la organización fijada, por slug o por id, pasa.
 - Una solicitud que nombra cualquier otra organización, o una que no existe, se rechaza y nunca se redirige:
 

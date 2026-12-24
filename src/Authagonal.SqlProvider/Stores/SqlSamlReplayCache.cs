@@ -10,8 +10,7 @@ namespace Authagonal.SqlProvider.Stores;
 /// <para>
 /// Rows carry a TTL so the reaper clears them: an assertion id must stay recorded for at least as long
 /// as the assertion could still be accepted, and no longer, or the table grows without bound. The
-/// DynamoDB provider does NOT put a TTL on its replay table for exactly that first reason — expiring a
-/// replay record early is a replay hole — so this is not a difference in diligence between the two.
+/// DynamoDB and Azure caches retain on the same rule.
 /// </para>
 /// </summary>
 public sealed class SqlSamlReplayCache(SqlTable table, TimeSpan ttl) : ISamlReplayCache
@@ -49,11 +48,9 @@ public sealed class SqlSamlReplayCache(SqlTable table, TimeSpan ttl) : ISamlRepl
     {
         var now = DateTimeOffset.UtcNow;
 
-        // Retention is the LATER of the default TTL and the assertion's own acceptability deadline. It used
-        // to be the fixed TTL alone, and SqlExpiryReaper sweeps this table — so with an IdP whose assertions
-        // outlive the TTL, the id was deleted while the assertion was still acceptable, and PutIfAbsentAsync
-        // then reported the replay as a first sighting. This is the only provider that expired these rows:
-        // the Azure and DynamoDB caches keep them indefinitely and were never exposed.
+        // Retention is the LATER of the default TTL and the assertion's own acceptability deadline:
+        // SqlExpiryReaper sweeps this table, and the id stays recorded for as long as the assertion can be
+        // accepted, including one that outlives the TTL.
         var expires = now.Add(ttl);
         if (retainUntil is { } deadline && deadline > expires)
             expires = deadline;

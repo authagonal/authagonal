@@ -5,6 +5,8 @@ namespace Authagonal.Server.Services.Saml;
 
 public sealed class SamlReplayCache(TableClient tableClient, IOptions<CacheOptions> cacheOptions) : Authagonal.Core.Services.ISamlReplayCache
 {
+    internal const string RequestRowKey = "request";
+    private const string AssertionRowKey = "assertion";
 
     /// <summary>
     /// Stores a SAML AuthnRequest ID associated with a connection ID for later validation.
@@ -18,7 +20,7 @@ public sealed class SamlReplayCache(TableClient tableClient, IOptions<CacheOptio
     /// </summary>
     public async Task StoreRequestAsync(string requestId, string connectionId, string? returnUrl, CancellationToken ct = default)
     {
-        var entity = new TableEntity(requestId, "request")
+        var entity = new TableEntity(requestId, RequestRowKey)
         {
             ["ConnectionId"] = connectionId,
             ["CreatedAt"] = DateTimeOffset.UtcNow
@@ -42,12 +44,12 @@ public sealed class SamlReplayCache(TableClient tableClient, IOptions<CacheOptio
         try
         {
             var response = await tableClient.GetEntityAsync<TableEntity>(
-                requestId, "request", cancellationToken: ct);
+                requestId, RequestRowKey, cancellationToken: ct);
 
             var entity = response.Value;
 
             // Delete immediately to prevent replay
-            await tableClient.DeleteEntityAsync(requestId, "request", cancellationToken: ct);
+            await tableClient.DeleteEntityAsync(requestId, RequestRowKey, cancellationToken: ct);
 
             // Check age
             if (entity.TryGetValue("CreatedAt", out var createdAtObj) &&
@@ -74,19 +76,26 @@ public sealed class SamlReplayCache(TableClient tableClient, IOptions<CacheOptio
 
     /// <summary>
     /// Checks whether a SAML assertion ID has been seen before (replay detection).
-    /// Stores the assertion ID with a TTL to prevent replay. Returns true if the
+    /// Stores the assertion ID with its expiry to prevent replay. Returns true if the
     /// assertion is new (not replayed); false if it was already seen.
     /// </summary>
     /// <remarks>
-    /// <paramref name="retainUntil"/> is accepted but unused: these rows are never expired, so retention
-    /// already satisfies SAML 2.0 Profiles §4.1.4.5 for any assertion lifetime.
+    /// The row is retained until the later of the configured lifetime and <paramref name="retainUntil"/>, so
+    /// the id is remembered for as long as the assertion could be accepted (SAML 2.0 Profiles §4.1.4.5). The
+    /// expiry sweep removes it after that.
     /// </remarks>
     public async Task<bool> CheckAndStoreAssertionIdAsync(
         string assertionId, DateTimeOffset? retainUntil = null, CancellationToken ct = default)
     {
-        var entity = new TableEntity(assertionId, "assertion")
+        var now = DateTimeOffset.UtcNow;
+        var expires = now.AddMinutes(cacheOptions.Value.SamlReplayLifetimeMinutes);
+        if (retainUntil is { } deadline && deadline > expires)
+            expires = deadline;
+
+        var entity = new TableEntity(assertionId, AssertionRowKey)
         {
-            ["CreatedAt"] = DateTimeOffset.UtcNow
+            ["CreatedAt"] = now,
+            ["ExpiresAt"] = expires
         };
 
         try

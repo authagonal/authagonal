@@ -25,9 +25,11 @@ public sealed class DynamoClientStore(DynamoTable table, EnvPartitioner partitio
     {
         // Clients are keyed by client_id (no shared partition), so listing all means a scan — exactly
         // what the Azure store does. In a sandbox env, bound the scan to this env's pk prefix.
+        // Consistent, because this list is read again straight after a client write (the CORS origins are
+        // rebuilt from it and then kept), and an eventually consistent scan may not have the write yet.
         var results = new List<OAuthClient>();
         var (filter, values) = ConfigScanFilter(partitioner, ConfigSk);
-        await foreach (var item in table.ScanAsync(filter, values, ct).ConfigureAwait(false))
+        await foreach (var item in table.ScanAsync(filter, values, ct, consistentRead: true).ConfigureAwait(false))
             results.Add(Read(item));
         return results;
     }

@@ -84,9 +84,11 @@ internal sealed class OrganizationGroupCallbacks(
 
     private async Task<string> PostAsync(ProvisioningApp app, string phase, string json, TimeSpan timeout, CancellationToken ct)
     {
+        // Only a Try's answer says anything beyond its status.
         using var response = await ProvisioningCallbacks.PostAsync(
             httpClientFactory.CreateClient(ProvisioningCallbacks.ClientName),
-            $"{app.CallbackUrl.TrimEnd('/')}/groups/{phase}", app.ApiKey, json, timeout, logger, allowlist, ct);
+            $"{app.CallbackUrl.TrimEnd('/')}/groups/{phase}", app.ApiKey, json, timeout, statusOnly: phase != "try",
+            logger, allowlist, ct);
         var body = await response.Content.ReadAsStringAsync(ct);
         return response.IsSuccessStatusCode
             ? body

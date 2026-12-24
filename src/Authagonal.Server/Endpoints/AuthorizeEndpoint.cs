@@ -105,8 +105,10 @@ public static class AuthorizeEndpoint
             if (!string.IsNullOrWhiteSpace(requestUri))
             {
                 var record = await parService.LoadAsync(requestUri, clientId, ct);
-                if (record is null)
+                if (record is null || !AuthorizeRequestSupport.IsResumableUnder(record, tenantContext.Issuer))
                     return AuthorizeRequestSupport.BuildErrorRedirect(null, "invalid_request", "request_uri is unknown, expired, or already consumed", initialState, tenantContext.Issuer);
+                if (await OrganizationPin.ApplyToPushedParametersAsync(httpContext, record.Parameters, logger))
+                    return Results.Empty;
                 source = new ParRequestParameters(record.Parameters);
                 parCreatedAt = record.CreatedAt;
             }

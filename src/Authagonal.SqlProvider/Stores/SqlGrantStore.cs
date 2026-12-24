@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -107,7 +108,11 @@ public sealed class SqlGrantStore(
     public async Task<PersistedGrant?> GetAsync(string key, CancellationToken ct = default)
     {
         var row = await grants.GetAsync(partitioner.PK(HashKey(key)), GrantSk, ct: ct).ConfigureAwait(false);
-        return row is null ? null : await ReadGrantAsync(row, ct).ConfigureAwait(false);
+        if (row is null) return null;
+
+        var grant = await ReadGrantAsync(row, ct).ConfigureAwait(false);
+        grant.Version = row.Version.ToString(CultureInfo.InvariantCulture);
+        return grant;
     }
 
     public async Task ConsumeAsync(string key, CancellationToken ct = default)
@@ -185,8 +190,13 @@ public sealed class SqlGrantStore(
         // un-consumed. The grants row carries pk/sk/data only (see StoreAsync), so nothing else is dropped.
         var row = new SqlRow(pk, GrantSk) { Data = json };
 
-        // Update only if the row exists and is not consumed — the same primitive the consume-mark uses.
-        if (!await grants.UpdateIfAttrNullAsync(row, "consumedAt", ct).ConfigureAwait(false))
+        // Update only if the row exists and is not consumed, and, for a grant that was read from here, only if
+        // it is still at the version that was read. One statement either way.
+        var updated = grant.Version is null
+            ? await grants.UpdateIfAttrNullAsync(row, "consumedAt", ct).ConfigureAwait(false)
+            : await grants.UpdateIfVersionAndAttrNullAsync(
+                row, long.Parse(grant.Version, CultureInfo.InvariantCulture), "consumedAt", ct).ConfigureAwait(false);
+        if (!updated)
             return false;
 
         // Mirror to the subject index, best-effort.
@@ -341,7 +351,7 @@ public sealed class SqlGrantStore(
 
     /// <summary>
     /// Bulk subject removal. <paramref name="types"/> null means every type; otherwise only those types
-    /// are removed (the index row carries <c>type</c>, so this costs no extra reads).
+    /// are removed (the type leads the index row's sort key, so this costs no extra reads).
     /// </summary>
     private async Task<int> RemoveBySubjectCoreAsync(
         string subjectId, string? clientId, HashSet<string>? types, CancellationToken ct,
@@ -354,7 +364,7 @@ public sealed class SqlGrantStore(
         var rows = new List<SqlRow>();
         await foreach (var row in grantsBySubject.QueryAsync(filter, ct).ConfigureAwait(false))
         {
-            if (types is not null && !types.Contains(row.GetStr("type"))) continue;
+            if (types is not null && !types.Contains(TypeFromSubjectSk(row.Sk))) continue;
             rows.Add(row);
         }
 
@@ -462,6 +472,13 @@ public sealed class SqlGrantStore(
             SessionId = grant.SessionId,
             Issuer = grant.Issuer,
         }, SqlJsonContext.Default.PersistedGrant);
+
+    /// <summary>The grant type that leads a subject-index sort key.</summary>
+    private static string TypeFromSubjectSk(string sk)
+    {
+        var bar = sk.IndexOf('|');
+        return bar >= 0 ? sk[..bar] : sk;
+    }
 
     /// <summary>The hashed key embedded in a subject-index sort key.</summary>
     private static string HashedKeyFromSubjectSk(string sk)

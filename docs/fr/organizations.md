@@ -500,7 +500,7 @@ L'hôte est comparé sans distinction de casse au nom d'hôte de la requête, et
 
 Sous un rattachement faisant autorité, `/connect/authorize` et `POST /connect/par` (et aucun autre point de terminaison) sont limités à l'organisation rattachée :
 
-- À une requête qui ne désigne aucune organisation (`organization`, `org_slug` ou `org_id`), on ajoute `organization=<id rattaché>` : à la query, ou, pour PAR, au corps du formulaire. Une demande d'autorisation qui porte un `request_uri` est laissée telle quelle.
+- À une requête qui ne désigne aucune organisation (`organization`, `org_slug` ou `org_id`), on ajoute `organization=<id rattaché>` : à la query, ou, pour PAR, au corps du formulaire. Pour une demande d'autorisation qui porte un `request_uri`, le rattachement s'applique aux paramètres de la demande enregistrée qu'il désigne : si elle ne désigne aucune organisation, elle reprend avec l'organisation rattachée, et si elle en désigne une autre, elle est refusée comme indiqué ci-dessous. Ces noms de paramètres sont comparés sans tenir compte de la casse.
 - Une requête qui désigne l'organisation rattachée, par slug ou par id, passe.
 - Une requête qui désigne toute autre organisation, ou une organisation inexistante, est refusée, jamais redirigée :
 

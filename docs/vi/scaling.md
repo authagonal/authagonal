@@ -48,7 +48,7 @@ Một số ít giá trị được đọc nhiều và ít thay đổi được c
 |---|---|---|
 | Tài liệu discovery OIDC | 60 phút (cấu hình được) | Chậm nhận biết việc IdP xoay vòng khóa |
 | Metadata của IdP SAML | 60 phút (cấu hình được) | Tương tự |
-| Các origin CORS được phép | 60 phút (cấu hình được) | Origin mới mất tới một giờ để lan truyền |
+| Các origin CORS được phép | 5 phút (cấu hình được) | Thay đổi có hiệu lực trong vòng 5 phút, sớm hơn ở nơi nhận được thông báo |
 
 Các cache này chấp nhận được khi dùng trong production. Mọi thời gian đều cấu hình được qua mục cấu hình `Cache`, xem [Cấu hình](configuration). Nếu bạn cần lan truyền ngay lập tức, hãy khởi động lại các instance bị ảnh hưởng.
 
@@ -60,7 +60,7 @@ Theo mặc định, giới hạn được áp đặt **trong tiến trình, theo
 
 Sự đánh đổi đó đúng với các giới hạn về khối lượng nhưng sai trong một trường hợp: một hạn mức bảo vệ một **bí mật có thể đoán được**. `user_code` của device flow là một chuỗi ngắn từ một bảng chữ cái nhỏ, và giới hạn số lần thử là thứ duy nhất đứng giữa kẻ tấn công và một code cấp quyền vào một phiên đang hoạt động. Một mức trần nhân lên theo số replica là hình thức sai ở đó, và nó khiến giới hạn thực sự trở thành thuộc tính của cấu hình ingress thay vì của server.
 
-Đặt **`Auth:DurableRateLimiting=true`** để chuyển các bộ đếm vào store mà bạn đang chạy sẵn, nhờ đó mọi replica dùng chung một hạn mức. Cái giá là một lượt truy cập store cho mỗi lần kiểm tra giới hạn tần suất; nó dùng cửa sổ cố định (hạn mức N cho phép tối đa 2N khi vắt qua ranh giới cửa sổ), và mở khi lỗi (fail open) nếu không truy cập được store, nên nó bổ sung cho quy tắc ở lớp biên chứ không thay thế. Các dòng bộ đếm được dọn tự động trên cả ba backend. Xem [Cấu hình → Giới hạn trên toàn cluster](configuration#cluster-wide-limits-authdurableratelimiting).
+Đặt **`Auth:DurableRateLimiting=true`** để chuyển các bộ đếm vào store mà bạn đang chạy sẵn, nhờ đó mọi replica dùng chung một hạn mức. Cái giá là một lượt truy cập store cho mỗi lần kiểm tra giới hạn tần suất; nó dùng cửa sổ cố định (hạn mức N cho phép tối đa 2N khi vắt qua ranh giới cửa sổ), và chuyển sang giới hạn theo từng instance nếu không truy cập được store, nên nó bổ sung cho quy tắc ở lớp biên chứ không thay thế. Các dòng bộ đếm được dọn tự động trên cả ba backend. Xem [Cấu hình → Giới hạn trên toàn cluster](configuration#cluster-wide-limits-authdurableratelimiting).
 
 ## Clustering {#clustering}
 

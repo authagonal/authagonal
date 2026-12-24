@@ -52,7 +52,7 @@ HTTP/1.1 201 Created
 GET /connect/authorize?client_id=my-rp&request_uri=urn:ietf:params:oauth:request_uri:abc123...
 ```
 
-`request_uri` が存在する場合、他のパラメーターはすべてプッシュされたペイロードから取り出され、URL 上のそれ以外のものは無視されます (例外は、ペイロードをプッシュしたクライアントと一致する必要がある `client_id` と、フェデレーションの往復が失敗した際に付加される `error` パラメーターです)。未知、失効済み、使用済み、または別のクライアントがプッシュした `request_uri` は、`invalid_request` で拒否されます。受け付けられるのは、このサーバー自身の PAR エンドポイントが発行した不透明な URN だけです。それ以外の `request_uri` の値は `request_uri_not_supported` で拒否され、RFC 9101 の `request` パラメーターは `request_not_supported` で拒否されます。
+`request_uri` が存在する場合、他のパラメーターはすべてプッシュされたペイロードから取り出され、URL 上のそれ以外のものは無視されます (例外は、ペイロードをプッシュしたクライアントと一致する必要がある `client_id` と、フェデレーションの往復が失敗した際に付加される `error` パラメーターです)。未知、失効済み、使用済み、別のクライアントがプッシュした、または別の発行者にプッシュされた `request_uri` は、`invalid_request` で拒否されます。受け付けられるのは、このサーバー自身の PAR エンドポイントが発行した不透明な URN だけです。それ以外の `request_uri` の値は `request_uri_not_supported` で拒否され、RFC 9101 の `request` パラメーターは `request_not_supported` で拒否されます。
 
 プッシュされた `prompt` と `max_age` の値は尊重されます。`prompt=login` (またはセッションがすでに超えている `max_age`) を含む PAR リクエストを満たせるのは、`auth_time` がリクエストのプッシュ時点以降であるセッションだけです。そのため既存のセッションは一度サインアウトされて再認証され、ログインからの戻りではループせずにコードが発行されます。
 

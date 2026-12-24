@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Authagonal.Protocol.Models;
 
 /// <summary>
@@ -16,8 +18,19 @@ internal sealed class RefreshTokenData
     /// <summary>First-issuance timestamp so the absolute refresh lifetime cap survives rotations.</summary>
     public DateTimeOffset? OriginalCreatedAt { get; set; }
 
-    /// <summary>Handle of the successor grant, set at rotation so a retry inside the grace window can be served idempotently.</summary>
+    /// <summary>
+    /// Handle of the successor grant, set at rotation so a retry inside the grace window can be served
+    /// idempotently, and so revoking this token can reach the live end of its chain.
+    /// </summary>
     public string? SuccessorKey { get; set; }
+
+    /// <summary>
+    /// Set by revocation when it claims the live end of a chain. A row carrying it was not rotated, so
+    /// presenting it for a refresh is refused without being treated as replay. Absent from the stored JSON
+    /// until then.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Revoked { get; set; }
 
     /// <summary>Upstream session cap (e.g. federated IdP max session). Preserved across rotations so refresh cannot lift the cap.</summary>
     public DateTimeOffset? SessionMaxExpiresAt { get; set; }

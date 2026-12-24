@@ -81,6 +81,17 @@ public sealed class TableRateLimitCounterStore(
         return Task.Delay(Random.Shared.Next(1, ceiling + 1), ct);
     }
 
+    /// <summary>
+    /// The only part of a bucket key that may be printed: the text before the first <c>|</c>. The rest is what
+    /// the budget is counted against. The limiter appends the window and the bucket number, so a key with no
+    /// more than those has no kind to name.
+    /// </summary>
+    private static string KindOf(string bucketKey)
+    {
+        var parts = bucketKey.Split('|');
+        return parts.Length > 3 ? parts[0] : "";
+    }
+
     public async Task<long> IncrementAsync(
         string bucketKey, DateTimeOffset expiresAt, CancellationToken ct = default)
     {
@@ -123,8 +134,9 @@ public sealed class TableRateLimitCounterStore(
                     await rateLimitCountersTable.AddEntityAsync(created, ct).ConfigureAwait(false);
                     if (resetAfterSweep)
                         logger?.LogWarning(
-                            "Rate-limit bucket '{BucketKey}' was collected while still live and has restarted "
-                            + "at 1. The sweeping leader's clock is likely ahead of this node's.", bucketKey);
+                            "A rate-limit bucket of kind '{BucketKind}' was collected while still live and has "
+                            + "restarted at 1. The sweeping leader's clock is likely ahead of this node's.",
+                            KindOf(bucketKey));
                     return 1;
                 }
                 catch (RequestFailedException ex) when (ex.Status == 409)
@@ -173,7 +185,7 @@ public sealed class TableRateLimitCounterStore(
         // which is the whole reason it is a distinct type: throwing a plain store exception here made
         // heavy concurrency on one budget REMOVE the bound instead of enforcing it.
         throw new RateLimitContentionException(
-            $"Could not increment rate-limit counter '{bucketKey}' after {MaxAttempts} attempts: "
-            + "too many concurrent callers on the same budget.");
+            $"Could not increment a rate-limit counter of kind '{KindOf(bucketKey)}' after {MaxAttempts} "
+            + "attempts: too many concurrent callers on the same budget.");
     }
 }

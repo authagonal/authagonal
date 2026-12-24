@@ -127,13 +127,13 @@ Wird nur aufgerufen, wenn **alle** Apps in der Try-Phase `approved: true` zurüc
 }
 ```
 
-**Erwartete Antwort:** `2xx` (beliebiger Body). Ihre App macht aus dem ausstehenden Datensatz einen bestätigten. Eine Antwort außerhalb von 2xx oder ein Timeout (10 Sekunden) gilt als fehlgeschlagenes Confirm. Eine erfolgreiche Antwort bedeutet, dass Ihre App das Konto des Benutzers jetzt führt, unabhängig davon, was sie auf `/try` geantwortet hat: siehe [Apps, die der Benutzer bereits hatte](#apps-the-user-already-had).
+**Erwartete Antwort:** `2xx` (beliebiger Body). Ihre App macht aus dem ausstehenden Datensatz einen bestätigten. Eine Antwort außerhalb von 2xx oder ein Timeout (10 Sekunden) gilt als fehlgeschlagenes Confirm. Nur der Status wird gelesen, die Größe des Bodys spielt also keine Rolle. Eine erfolgreiche Antwort bedeutet, dass Ihre App das Konto des Benutzers jetzt führt, unabhängig davon, was sie auf `/try` geantwortet hat: siehe [Apps, die der Benutzer bereits hatte](#apps-the-user-already-had).
 
 ### Phase 3: Cancel {#phase-3-cancel}
 
 Wird aufgerufen, wenn die Transaktion fehlschlägt, um aufzuräumen, was sie hinterlassen hat:
 
-- Wurde das Try **irgendeiner** App abgelehnt, ist es fehlgeschlagen oder hat es das Zeitlimit überschritten, **erhält jede App, die bereits ein Try bekommen hat, ein Cancel**: die Apps, deren Try erfolgreich war, und ebenso die App, deren Try fehlgeschlagen ist, denn sie kann bereits Arbeit geleistet haben, bevor die Ablehnung oder der Fehler Authagonal erreichte (ein Try mit Zeitüberschreitung kann insbesondere auf Seiten der App noch abgeschlossen worden sein).
+- Wurde das Try **irgendeiner** App abgelehnt, ist es fehlgeschlagen (eine Antwort über 1 MiB gilt als Fehlschlag) oder hat es das Zeitlimit überschritten, **erhält jede App, die bereits ein Try bekommen hat, ein Cancel**: die Apps, deren Try erfolgreich war, und ebenso die App, deren Try fehlgeschlagen ist, denn sie kann bereits Arbeit geleistet haben, bevor die Ablehnung oder der Fehler Authagonal erreichte (ein Try mit Zeitüberschreitung kann insbesondere auf Seiten der App noch abgeschlossen worden sein).
 - Schlägt das Confirm einer App fehl, erhalten die fehlgeschlagene App und jede noch nicht bestätigte App ein Cancel (siehe [Bei einem teilweise fehlgeschlagenen Confirm](#on-partial-confirm-failure)).
 
 Weil auch die fehlgeschlagene App ein Cancel erhält, kann ein Cancel eine App erreichen, die zur `transactionId` keinen Datensatz hält; beantworten Sie es trotzdem mit `2xx`. Eine App, die den Benutzer bereits hielt, kann nach ihrem Confirm ein Cancel erhalten (siehe [Apps, die der Benutzer bereits hatte](#apps-the-user-already-had)).

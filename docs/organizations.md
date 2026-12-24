@@ -499,7 +499,7 @@ The host is compared case-insensitively with the request's host name, and the po
 
 Under an authoritative pin, `/connect/authorize` and `POST /connect/par` (and no other endpoint) are held to the pinned organization:
 
-- A request that names no organization (`organization`, `org_slug` or `org_id`) has `organization=<pinned id>` added: to the query, or for PAR to the form body. An authorization request that carries a `request_uri` is left alone.
+- A request that names no organization (`organization`, `org_slug` or `org_id`) has `organization=<pinned id>` added: to the query, or for PAR to the form body. For an authorization request that carries a `request_uri`, the pin is applied to the parameters of the stored request it names: one that names no organization is resumed with the pinned one, and one that names any other is refused as below. These parameter names are matched without regard to case.
 - A request that names the pinned organization, by slug or id, goes through.
 - A request that names any other organization, or one that does not exist, is refused, never redirected:
 

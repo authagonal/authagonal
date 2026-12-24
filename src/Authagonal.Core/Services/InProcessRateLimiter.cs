@@ -73,6 +73,9 @@ public sealed class InProcessRateLimiter : IRateLimiter
 
     public Task<bool> IsRateLimitedAsync(string key, int maxAttempts, TimeSpan window, CancellationToken ct = default)
     {
+        // The cap below counts entries, so what one entry holds is capped here.
+        key = RateLimitKey.Bounded(key);
+
         lock (_lock)
         {
             var now = DateTimeOffset.UtcNow;

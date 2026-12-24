@@ -12,6 +12,12 @@ public sealed class PushedAuthorizationRequest
     public required Dictionary<string, string[]> Parameters { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
+
+    /// <summary>
+    /// The issuer the request was pushed to, and the only one it is resumed under. Null on a record
+    /// stored without one, which is resumed under any.
+    /// </summary>
+    public string? Issuer { get; set; }
 }
 
 public sealed class PushedAuthorizationResponse

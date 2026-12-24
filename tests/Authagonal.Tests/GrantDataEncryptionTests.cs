@@ -117,6 +117,13 @@ public class GrantDataEncryptionTests(AzuriteFixture azurite)
         Assert.Equal(PiiData, g.Data);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DataWrite_IsRefusedOnceTheRowHasChanged(bool encrypted)
+        => await GrantVersionContract.AssertAsync(
+            NewStore($"grantver{Guid.NewGuid():N}", encrypted ? new FakeCipher() : null));
+
     [Fact]
     public async Task NoCipher_StoresPlaintext_OssBehaviourUnchanged()
     {

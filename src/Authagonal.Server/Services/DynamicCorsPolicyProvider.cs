@@ -12,17 +12,19 @@ public sealed class DynamicCorsPolicyProvider : ICorsPolicyProvider
     /// Cluster topic carrying the cache key of a tenant whose client-derived origins have changed.
     /// </summary>
     /// <remarks>
-    /// Nothing invalidated this cache: an entry lived for <c>Cache:CorsCacheMinutes</c> (60 by default)
-    /// on every node that had warmed it. So disabling a compromised client, or removing an origin from
-    /// one, left that origin credentialed on the protocol surface for up to an hour — and on a
-    /// multi-replica deployment, on each node independently. An operator revoking access has no way to
-    /// tell that it has not taken effect yet, which is the worst property a revocation can have.
+    /// Invalidation is how a disabled client's origin stops being honoured at once. It is not the only way:
+    /// an entry is never served once it is <c>Cache:CorsCacheMinutes</c> (5 by default) old, which covers a
+    /// client written without an announcement and a node the announcement did not reach — every other node,
+    /// when no clustering backend is configured.
     /// </remarks>
     public const string InvalidationTopic = "cors.origins.changed";
 
     private readonly IConfiguration configuration;
     private readonly IOptions<CacheOptions> cacheOptions;
     private readonly ILogger<DynamicCorsPolicyProvider> logger;
+
+    /// <summary>The clock cached entries are aged against.</summary>
+    internal TimeProvider Clock { get; set; } = TimeProvider.System;
 
     public DynamicCorsPolicyProvider(
         IConfiguration configuration,
@@ -38,13 +40,16 @@ public sealed class DynamicCorsPolicyProvider : ICorsPolicyProvider
         // outlives it.
         clusterEvents.Subscribe(InvalidationTopic, (payload, cancellation) =>
         {
-            var key = System.Text.Encoding.UTF8.GetString(payload.Span);
-            if (key.Length == 0)
-                _cache.Clear();
-            else
-                _cache.TryRemove(key, out _);
+            Invalidate(System.Text.Encoding.UTF8.GetString(payload.Span));
             return Task.CompletedTask;
         });
+
+        if (cacheOptions.Value.CorsCacheMinutes > CacheOptions.DefaultCorsCacheMinutes)
+        {
+            logger.LogWarning(
+                "Cache:CorsCacheMinutes is {Minutes}. A node that misses an invalidation goes on allowing a "
+                + "disabled client's CORS origin for that long.", cacheOptions.Value.CorsCacheMinutes);
+        }
     }
 
     /// <summary>
@@ -63,6 +68,74 @@ public sealed class DynamicCorsPolicyProvider : ICorsPolicyProvider
     private static string CacheKeyFor(ITenantContext? tenant)
         => $"{tenant?.TenantId ?? "default"}|{tenant?.Env ?? ""}";
 
+    /// <summary>
+    /// Waits between further attempts to publish an invalidation that could not be published. They add up to
+    /// less than the default maximum age of an entry, after which the announcement no longer matters.
+    /// </summary>
+    private static readonly TimeSpan[] RepublishDelays =
+    [
+        TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15),
+        TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120),
+    ];
+
+    /// <summary>
+    /// <see cref="InvalidateAsync"/> for the client-write paths: it never fails the write that has already
+    /// happened. The node that took the write drops its own answer first, so it does not depend on the
+    /// announcement. A publish that fails is logged and attempted again in the background.
+    /// </summary>
+    internal static async Task InvalidateAfterWriteAsync(HttpContext http, CancellationToken ct)
+    {
+        var logger = http.RequestServices.GetRequiredService<ILogger<DynamicCorsPolicyProvider>>();
+        try
+        {
+            // Taken now: the tenant context belongs to the request, and the retries outlive it.
+            var key = CacheKeyFor(http.RequestServices.GetService<ITenantContext>());
+            (http.RequestServices.GetService<ICorsPolicyProvider>() as DynamicCorsPolicyProvider)?.Invalidate(key);
+
+            // Resolved from the request scope rather than taken as a handler parameter: an embedding
+            // host maps these endpoints into its own pipeline, and a minimal-API parameter it has not
+            // registered is inferred as a BODY parameter, which 400s the route before the handler runs.
+            if (http.RequestServices.GetService<Authagonal.Core.Clustering.IClusterEventBus>() is not { } bus)
+                return;
+
+            try
+            {
+                await bus.PublishAsync(InvalidationTopic, System.Text.Encoding.UTF8.GetBytes(key), ct);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Could not announce a CORS origin change for {CacheKey}; retrying", key);
+                _ = RepublishAsync(bus, key, logger);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not announce a CORS origin change; nodes pick it up when their cached entry ages out");
+        }
+    }
+
+    private static async Task RepublishAsync(
+        Authagonal.Core.Clustering.IClusterEventBus bus, string key, ILogger logger)
+    {
+        Exception? last = null;
+        foreach (var delay in RepublishDelays)
+        {
+            await Task.Delay(delay).ConfigureAwait(false);
+            try
+            {
+                await bus.PublishAsync(InvalidationTopic, System.Text.Encoding.UTF8.GetBytes(key)).ConfigureAwait(false);
+                logger.LogInformation("Announced the CORS origin change for {CacheKey}", key);
+                return;
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+            }
+        }
+
+        logger.LogError(last,
+            "Gave up announcing a CORS origin change for {CacheKey}; nodes pick it up when their cached entry ages out", key);
+    }
 
     /// <summary>
     /// One gate PER cache key, not one for the whole process.
@@ -85,13 +158,71 @@ public sealed class DynamicCorsPolicyProvider : ICorsPolicyProvider
     /// the env. Whichever env warmed the entry first served its origins to all of them, which for a
     /// credentialed policy means a sandbox origin could be honoured against production.
     /// </remarks>
-    private readonly ConcurrentDictionary<string, (string[] Origins, DateTimeOffset Expiry)> _cache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string[] Origins, DateTimeOffset ReadAt)> _cache = new(StringComparer.Ordinal);
+
+    // How often each key has been invalidated, so that a list read before an invalidation arrived is not
+    // cached after it. Guarded, with the writes to _cache, by _invalidationLock.
+    private readonly Dictionary<string, long> _invalidationCounts = new(StringComparer.Ordinal);
+    private readonly Lock _invalidationLock = new();
+    private long _clearCount;
+
+    // When each key's last read failed, and the stamp it was read under, so that a failing store is not read
+    // again by every request. Written inside the key's gate.
+    private readonly ConcurrentDictionary<string, (long At, (long, long) Stamp)> _failedScans = new(StringComparer.Ordinal);
+
+    // Each key's last read that was not cached because it was invalidated while it ran: when it finished, the stamp
+    // it was read under, and what it read. Only requests that were waiting for it use it. Written inside the
+    // key's gate.
+    private readonly ConcurrentDictionary<string, (long At, (long Clears, long Invalidations) Stamp, string[] Origins)>
+        _uncachedReads = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Drops this node's answer for <paramref name="key"/> (every answer, for an empty one), and keeps a list
+    /// that is being read now from being cached.
+    /// </summary>
+    private void Invalidate(string key)
+    {
+        lock (_invalidationLock)
+        {
+            if (key.Length == 0)
+            {
+                _clearCount++;
+                _cache.Clear();
+            }
+            else
+            {
+                _invalidationCounts[key] = _invalidationCounts.GetValueOrDefault(key) + 1;
+                _cache.TryRemove(key, out _);
+            }
+        }
+    }
+
+    private (long Clears, long Invalidations) InvalidationStamp(string key)
+    {
+        lock (_invalidationLock)
+            return (_clearCount, _invalidationCounts.GetValueOrDefault(key));
+    }
+
+    /// <summary>The age past which an entry is not served at all.</summary>
+    private TimeSpan MaxAge => TimeSpan.FromMinutes(Math.Max(0, cacheOptions.Value.CorsCacheMinutes));
+
+    /// <summary>
+    /// The age at which an entry is read again. Short of <see cref="MaxAge"/> by up to a minute, so that a
+    /// store fault at that moment is answered from the entry rather than by dropping every client's origin.
+    /// </summary>
+    private TimeSpan RefreshAge => MaxAge - TimeSpan.FromTicks(Math.Min(TimeSpan.TicksPerMinute, MaxAge.Ticks / 5));
 
     /// <summary>
     /// How long the client-table scan may take before the cached (or static) answer is used instead.
     /// CORS resolution sits in front of every request; it must not be the thing that hangs.
     /// </summary>
     private static readonly TimeSpan ScanTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// How long after a failed read the entry is served without trying again. Only while there is an entry young
+    /// enough to serve: without one, only the requests that were already waiting share the failure.
+    /// </summary>
+    private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Path prefixes where a CLIENT-registered origin may be honoured: the OAuth/OIDC protocol surface a
@@ -239,19 +370,56 @@ public sealed class DynamicCorsPolicyProvider : ICorsPolicyProvider
 
         var tenant = context.RequestServices.GetService<ITenantContext>();
         var cacheKey = CacheKeyFor(tenant);
+        var arrived = Clock.GetTimestamp();
 
-        if (_cache.TryGetValue(cacheKey, out var entry) && DateTimeOffset.UtcNow < entry.Expiry)
+        if (_cache.TryGetValue(cacheKey, out var entry) && Clock.GetUtcNow() - entry.ReadAt < RefreshAge)
             return entry.Origins;
 
+        var arrivalStamp = InvalidationStamp(cacheKey);
         var gate = _gates.GetOrAdd(cacheKey, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync();
+        if (!await gate.WaitAsync(0))
+        {
+            // Another request is reading. An entry short of the maximum age is served rather than queued behind.
+            if (_cache.TryGetValue(cacheKey, out entry) && Clock.GetUtcNow() - entry.ReadAt < MaxAge)
+                return entry.Origins;
+
+            await gate.WaitAsync();
+        }
         try
         {
             // Double-check after acquiring the lock.
-            if (_cache.TryGetValue(cacheKey, out entry) && DateTimeOffset.UtcNow < entry.Expiry)
+            if (_cache.TryGetValue(cacheKey, out entry) && Clock.GetUtcNow() - entry.ReadAt < RefreshAge)
                 return entry.Origins;
 
+            var stamp = InvalidationStamp(cacheKey);
+            var readAt = Clock.GetUtcNow();
+
             var staticOrigins = staticOnly;
+
+            // A read this request waited for, too old to cache, still answers it, unless an invalidation came
+            // between the start of that read and the request's arrival.
+            if (_uncachedReads.TryGetValue(cacheKey, out var uncached) && uncached.At >= arrived
+                && arrivalStamp.Clears <= uncached.Stamp.Clears
+                && arrivalStamp.Invalidations <= uncached.Stamp.Invalidations)
+            {
+                return uncached.Origins;
+            }
+
+            // A read that has just failed answers for this request too: see ScanRetryDelay. With no entry to serve
+            // the answer is the static origins, which an invalidation does not change.
+            var servable = entry.Origins is not null && Clock.GetUtcNow() - entry.ReadAt < MaxAge;
+            if (_failedScans.TryGetValue(cacheKey, out var failed)
+                && (servable
+                    ? failed.Stamp == stamp && Clock.GetElapsedTime(failed.At) < ScanRetryDelay
+                    : failed.At >= arrived))
+            {
+                return servable
+                    ? entry.Origins!
+                    : staticOrigins
+                        .Where(o => !string.IsNullOrWhiteSpace(o))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+            }
 
             var clientOrigins = new List<string>();
             var scanned = false;
@@ -285,15 +453,19 @@ public sealed class DynamicCorsPolicyProvider : ICorsPolicyProvider
             }
             catch (Exception ex)
             {
+                _failedScans[cacheKey] = (Clock.GetTimestamp(), stamp);
                 logger.LogError(ex, "Failed to load client CORS origins for {CacheKey}", cacheKey);
             }
 
             if (!scanned)
             {
-                // A stale entry beats collapsing to static-origins-only: dropping every client origin
+                // A recent entry beats collapsing to static-origins-only: dropping every client origin
                 // because one scan timed out turns a slow store into a CORS outage for every relying
-                // party. The entry is not re-dated, so the next request retries.
-                if (entry.Origins is { Length: > 0 })
+                // party. The entry is not re-dated, so it is read again after ScanRetryDelay; and it is
+                // served only up to MaxAge, so a store that stays unreadable does not keep a disabled client
+                // allowed.
+                if (entry.Origins is { Length: > 0 } && Clock.GetUtcNow() - entry.ReadAt < MaxAge
+                    && InvalidationStamp(cacheKey) == stamp)
                 {
                     logger.LogWarning("Serving stale CORS origins for {CacheKey} after a failed refresh", cacheKey);
                     return entry.Origins;
@@ -305,13 +477,28 @@ public sealed class DynamicCorsPolicyProvider : ICorsPolicyProvider
                     .ToArray();
             }
 
+            _failedScans.TryRemove(cacheKey, out _);
+
             var origins = staticOrigins
                 .Concat(clientOrigins)
                 .Where(o => !string.IsNullOrWhiteSpace(o))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
-            _cache[cacheKey] = (origins, DateTimeOffset.UtcNow.AddMinutes(cacheOptions.Value.CorsCacheMinutes));
+            lock (_invalidationLock)
+            {
+                // Invalidated while it was being read: it may predate the change, so it is not cached, and a request
+                // arriving from now on reads again.
+                if ((_clearCount, _invalidationCounts.GetValueOrDefault(cacheKey)) == stamp)
+                {
+                    _cache[cacheKey] = (origins, readAt);
+                    _uncachedReads.TryRemove(cacheKey, out _);
+                }
+                else
+                {
+                    _uncachedReads[cacheKey] = (Clock.GetTimestamp(), stamp, origins);
+                }
+            }
             logger.LogDebug("CORS origins cache refreshed for {CacheKey} with {Count} origins", cacheKey, origins.Length);
             return origins;
         }

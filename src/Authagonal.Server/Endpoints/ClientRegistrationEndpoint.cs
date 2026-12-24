@@ -389,17 +389,10 @@ public static class ClientRegistrationEndpoint
 
         await clientStore.UpsertAsync(client, ct);
 
-        // A registration adds credentialed origins to the pooled CORS list, which every node caches for
-        // an hour with no invalidation — so without this the registrant's own origins do not work until
-        // the cache turns over, and (worse, on the revocation side) removing them later would not take
-        // effect either. Best-effort: the client is already written, and the entry expires anyway.
-        try
-        {
-            if (httpContext.RequestServices.GetService<Authagonal.Core.Clustering.IClusterEventBus>() is { } bus)
-                await DynamicCorsPolicyProvider.InvalidateAsync(
-                    bus, httpContext.RequestServices.GetService<ITenantContext>(), ct);
-        }
-        catch (Exception) { /* registration succeeded; a bus hiccup must not turn it into a 500 */ }
+        // A registration adds credentialed origins to the pooled CORS list, which every node caches — so
+        // without this the registrant's own origins do not work until the entry is read again. Never fails
+        // the registration: the client is already written.
+        await DynamicCorsPolicyProvider.InvalidateAfterWriteAsync(httpContext, ct);
 
         var response = new ClientRegistrationResponse
         {

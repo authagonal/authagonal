@@ -106,6 +106,7 @@ public sealed class TableGrantStore(
                 partitioner.PK(hashedKey), GrantEntity.GrantRowKey, cancellationToken: ct);
             var model = response.Value.ToModel();
             model.Data = await ResolveAsync(model.Data, ct);
+            model.Version = response.Value.ETag.ToString();
             return model;
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
@@ -238,10 +239,14 @@ public sealed class TableGrantStore(
         if (entity.ConsumedAt is not null)
             return false;
 
+        // Changed since the caller read it, so its data was built on a row that is no longer there.
+        if (grant.Version is not null && grant.Version != entity.ETag.ToString())
+            return false;
+
         // Data only. Everything else on the row, including the consumed marker's absence, is left as read.
         entity.Data = await ProtectAsync(grant.Data, ct);
 
-        // Same ETag compare-and-set as TryMarkConsumedAsync: a concurrent consume or delete changes the
+        // Same ETag compare-and-set as TryMarkConsumedAsync: a concurrent write or delete changes the
         // ETag, this caller loses, and the row keeps whatever that caller wrote.
         try
         {

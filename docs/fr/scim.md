@@ -121,6 +121,8 @@ Les opérateurs peuvent aussi définir une limite dans la configuration :
 Les deux sont **intersectées**, et une liste vide, quelle qu'en soit la source, signifie « aucune limite de cette source ». Ainsi, deux
 listes vides donnent un jeton sans restriction ; l'une ou l'autre seule s'applique telle quelle ; et lorsque les deux sont définies, seuls les domaines présents dans les deux sont
 autorisés : la création d'un jeton peut restreindre la limite configurée par un opérateur, mais jamais l'élargir.
+Si les deux sont définies et n'ont aucun domaine en commun, le jeton n'autorise aucune adresse, et la création d'un tel jeton est refusée
+avec `400 invalid_request`. (Après une modification de la limite configurée, un jeton créé auparavant n'est refusé pour toute adresse que s'il a sa propre limite et que celle-ci ne partage aucun domaine avec la nouvelle ; sinon il continue de fonctionner, pour les domaines autorisés par les deux limites ou, si une seule des deux est définie, pour celle-ci.)
 
 La limite est appliquée à la création comme lors d'un `PUT` ou d'un `PATCH`, si bien qu'un renommage ne peut pas faire passer un compte dans un domaine que l'identifiant
 n'est pas autorisé à provisionner.
@@ -236,6 +238,8 @@ déprovisionnement `active: false` à cause d'un attribut sans rapport.)
 Cet assouplissement est étroit : un chemin du CŒUR mal orthographié, comme `name.givenNam`, répond toujours `400`, et
 les attributs en lecture seule (`id`, `meta`, `groups`) conservent leur refus au titre de `mutability`.
 
+Une opération PATCH sans `path` applique tous les attributs ci-dessus que nomme son `value`, y compris `emails` (quand aucun `userName` n'est fourni), `displayName` (quand ni `name.givenName` ni `name.familyName` n'est fourni) et les noms écrits sous la forme `name.givenName`. Les autres attributs du cœur présents dans une telle valeur ne sont pas enregistrés et sont laissés de côté, et le reste de la valeur est appliqué. Dans un `add` sans `path`, une entrée `emails` ne change l'adresse du compte que si elle est principale, de type `work` ou sans type ; une autre adresse la laisse telle quelle. Une valeur `emails` qui ne désigne aucune adresse (une chaîne ou un tableau vide, ou des entrées dont le `value` est absent, `null` ou vide) laisse l'adresse telle quelle, et le reste de l'opération est appliqué. Un attribut de type chaîne (`userName`, `externalId`, les parties du nom, `displayName`, `preferredLanguage`, `locale`) dont la valeur n'est pas une chaîne, un `emails` qui n'est ni une chaîne ni un tableau, une entrée `emails` qui n'est pas un objet, et une entrée `emails` dont le `value` est d'un autre type sont refusés avec 400 `invalidValue`, avec ou sans `path`. Le cas de `null` est différent : pour `emails` ou un attribut de type chaîne, il est ignoré dans une opération sans `path`, et refusé avec 400 quand un `path` nomme l'attribut. `active` à `null` est refusé avec 400 dans les deux cas. Les `members` d'un groupe ne sont modifiés que par une opération dont le `path` les nomme, et là, une entrée qui n'est pas un objet est refusée avec 400 `invalidValue`.
+
 Notez que l'attribut entreprise `organization` ne devient **pas** l'`org_id` de l'utilisateur. Cette valeur est
 affirmée par le propre fournisseur d'identité du client, alors que la liaison à l'identifiant décrite ci-dessus est définie par
 l'opérateur ; utilisez plutôt `organizationId` sur le jeton.
@@ -304,6 +308,8 @@ négatif est refusé avec un `400` plutôt que ramené à une valeur admise.
 - **Retirer un membre précis (tableau de valeurs) :** `op: "remove"` avec `path: "members"` et un tableau de valeurs contenant les identifiants des membres à retirer (la forme qu'envoie Entra ID).
 - **Retirer un membre précis (filtre de chemin) :** `op: "remove"` avec `path: 'members[value eq "user-id"]'`, l'identifiant étant porté par le filtre de chemin, sans valeur (la forme qu'envoie Okta pour le déprovisionnement).
 - **Retirer tous les membres :** `op: "remove"` avec `path: "members"` et sans valeur vide le groupe.
+
+Une valeur `members` qui n'est pas un tableau est refusée avec `400 invalidValue`.
 
 ### Correspondance groupe-rôle {#group-to-role-mapping}
 L'appartenance à un groupe SCIM peut accorder des rôles applicatifs. Les correspondances sont stockées à raison d'une ligne par paire (groupe, rôle), et un groupe peut accorder plusieurs rôles. Elles sont résolues à l'**émission des jetons** : les rôles effectifs d'un utilisateur sont ses rôles attribués directement plus les rôles de chaque groupe mappé auquel il appartient, si bien qu'ajouter ou retirer un membre d'un groupe prend effet au jeton suivant sans toucher à l'enregistrement de l'utilisateur. Un store de correspondances vide n'a aucun effet.

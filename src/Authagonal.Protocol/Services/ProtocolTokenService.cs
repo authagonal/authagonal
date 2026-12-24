@@ -56,6 +56,10 @@ public sealed class ProtocolTokenService(
     private readonly IScopeRoleGate _scopeRoleGate = new ScopeRoleGate(scopeStore);
 
     private const int RefreshTokenSizeBytes = 64;
+
+    /// <summary>How often a ReUse refresh redoes a grant write that another writer of the row beat.</summary>
+    private const int ReUseWriteAttempts = 10;
+
     private TimeSpan RefreshTokenReuseGraceWindow =>
         TimeSpan.FromSeconds(protocolOptions.Value.RefreshTokenReuseGraceSeconds);
 
@@ -704,6 +708,11 @@ public sealed class ProtocolTokenService(
         var data = JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.RefreshTokenData)
             ?? throw new InvalidOperationException("Failed to deserialize refresh token data");
 
+        // Claimed by a revocation rather than rotated, so presenting it is not replay: this chain is ending
+        // and the subject's other sign-ins stay as they are.
+        if (data.Revoked)
+            throw new InvalidOperationException("Refresh token has been revoked");
+
         // Replay handling — reuse inside grace window replays the successor idempotently,
         // reuse outside it (or of a missing successor) revokes the whole family.
         if (grant.ConsumedAt.HasValue)
@@ -724,26 +733,18 @@ public sealed class ProtocolTokenService(
                 {
                     return reissued;
                 }
+
+                // A successor that a revocation has claimed is not evidence of replay either.
+                if (await grantStore.GetAsync(data.SuccessorKey, ct) is { } claimed
+                    && ReadRefreshTokenData(claimed)?.Revoked == true)
+                    throw new InvalidOperationException("Refresh token has been revoked");
             }
 
             logger.LogError(
                 "Refresh token replay detected! Revoking all tokens for subject. Client: {ClientId}, Subject: {SubjectId}",
                 clientId, grant.SubjectId);
 
-            if (grant.SubjectId is not null)
-            {
-                // Theft detection, so this must reach the thief's ACCESS token too — that is the one
-                // credential nobody but the thief has ever seen, and killing only the refresh family
-                // left it working for up to AccessTokenLifetimeSeconds.
-                //
-                // Scoped to the session-bound types rather than every grant for the pair: the previous
-                // RemoveAllBySubjectAndClientAsync also deleted the user's standing agent consent and
-                // any pending approvals, which are long-lived records of the user's decisions, not
-                // token authority, and are not what a stolen refresh token compromises.
-                await GrantRevocation.RevokeClientGrantsAsync(
-                    grantStore, revokedTokenStore, grant.SubjectId, clientId,
-                    PersistedGrantTypes.SessionBound, logger, ct);
-            }
+            await RevokeRotationFamilyAsync(grant, ct);
 
             throw new InvalidOperationException("Refresh token has been revoked (replay detected)");
         }
@@ -865,14 +866,34 @@ public sealed class ProtocolTokenService(
             // did not. So for a client configured ReUse — whose refresh token never rotates, and which
             // therefore accumulates every access token it will ever mint under one grant — revoking the
             // refresh token killed nothing: every access token issued against it stayed valid to its own exp.
-            data.AccessTokens = PruneAccessTokens(
-                [.. data.AccessTokens ?? [], new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }],
-                now);
-            // Grants read back from storage carry no Key — only its hash is persisted — so it has to be
-            // re-set before writing. See the rotation note below.
-            grant.Key = refreshToken;
-            grant.Data = JsonSerializer.Serialize(data, ProtocolJsonContext.Default.RefreshTokenData);
-            await grantStore.StoreAsync(grant, ct);
+            var issued = new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt };
+
+            // Written only while the row is unconsumed and as it was read (PersistedGrant.Version), so that a
+            // grant revoked or consumed since is not written back, and a concurrent refresh of this token cannot
+            // drop the access token this one records, nor this one drop its. A write lost while the grant is
+            // still live is made again on top of a fresh read.
+            for (var attempt = 1; ; attempt++)
+            {
+                data.AccessTokens = PruneAccessTokens([.. data.AccessTokens ?? [], issued], now);
+                // Grants read back from storage carry no Key — only its hash is persisted — so it has to be
+                // re-set before writing. See the rotation note below.
+                grant.Key = refreshToken;
+                grant.Data = JsonSerializer.Serialize(data, ProtocolJsonContext.Default.RefreshTokenData);
+                if (await grantStore.TryUpdateDataIfUnconsumedAsync(grant, ct))
+                    break;
+
+                await DelayBeforeRewriteAsync(ct);
+                grant = await grantStore.GetAsync(refreshToken, ct);
+                if (grant is null || grant.ConsumedAt.HasValue)
+                    throw new InvalidOperationException("Refresh token has been revoked");
+
+                // Not invalid_grant: the grant is good, and a client told otherwise would discard it.
+                if (attempt == ReUseWriteAttempts)
+                    throw new TimeoutException("The refresh token grant could not be updated");
+
+                data = JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.RefreshTokenData)
+                    ?? throw new InvalidOperationException("Failed to deserialize refresh token data");
+            }
 
             string? reuseIdToken = null;
             if (data.Scopes.Contains(StandardScopes.OpenId))
@@ -944,6 +965,12 @@ public sealed class ProtocolTokenService(
             Scope = string.Join(' ', data.Scopes)
         };
     }
+
+    /// <summary>
+    /// Waits briefly, for a random time, before a lost grant write is made again, so that the callers who lost
+    /// it together do not all come back together.
+    /// </summary>
+    private static Task DelayBeforeRewriteAsync(CancellationToken ct) => Task.Delay(Random.Shared.Next(2, 12), ct);
 
     /// <summary>
     /// Serves a retry from the successor of an already-consumed refresh token, or null when it cannot.
@@ -1039,13 +1066,9 @@ public sealed class ProtocolTokenService(
         // to it rather than passed in at creation. Without this write, an access token handed out on a
         // retry would survive revocation of the very refresh token it was issued against — and the
         // grace window is exactly where a stolen token racing the legitimate client gets served.
-        data.AccessTokens = PruneAccessTokens(
-            [.. data.AccessTokens ?? [], new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }],
-            DateTimeOffset.UtcNow);
-        successor.Key = successorKey; // grants read back from storage carry no key; see the rotation note
-        successor.Data = JsonSerializer.Serialize(data, ProtocolJsonContext.Default.RefreshTokenData);
+        var issued = new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt };
 
-        // Conditional on the successor still being live, NOT an unconditional upsert.
+        // Conditional on the successor still being live and as it was read, NOT an unconditional upsert.
         //
         // This was grantStore.StoreAsync — a full-row upsert on every provider. The instance written carries
         // ConsumedAt = null, and on DynamoDB and SQL the write also DROPS the top-level consumedAt guard
@@ -1055,17 +1078,38 @@ public sealed class ProtocolTokenService(
         // read-modify-blind-write shape already fixed for the device-poll timestamp, for
         // RecordSuccessfulLoginAsync, and for the profile-revert compensation.
         //
-        // Losing the race means the successor was consumed or revoked while this retry was being served, so
-        // the retry must not be served: the access token just minted would be untracked by any live grant and
-        // therefore unrevokable. Refusing is also the right answer for the case this window exists to
-        // tolerate — a stolen token racing the legitimate client.
-        if (!await grantStore.TryUpdateDataIfUnconsumedAsync(successor, ct))
+        // A successor consumed or revoked while this retry was being served means the retry must not be served:
+        // the access token just minted would be untracked by any live grant and therefore unrevokable. Refusing
+        // is also the right answer for the case this window exists to tolerate — a stolen token racing the
+        // legitimate client. A write lost while the successor is still live is another matter, a concurrent
+        // retry having recorded its own access token: null would send that to replay handling and end the
+        // user's sessions, so it is made again on top of a fresh read.
+        for (var attempt = 1; ; attempt++)
         {
-            logger.LogWarning(
-                "Grace-window retry for client {ClientId} lost the race to record its access token: the "
-                + "successor grant was consumed or revoked concurrently. Refusing the retry.",
-                successor.ClientId);
-            return null;
+            data.AccessTokens = PruneAccessTokens([.. data.AccessTokens ?? [], issued], DateTimeOffset.UtcNow);
+            successor.Key = successorKey; // grants read back from storage carry no key; see the rotation note
+            successor.Data = JsonSerializer.Serialize(data, ProtocolJsonContext.Default.RefreshTokenData);
+            if (await grantStore.TryUpdateDataIfUnconsumedAsync(successor, ct))
+                break;
+
+            await DelayBeforeRewriteAsync(ct);
+            var current = await grantStore.GetAsync(successorKey, ct);
+            if (current is null || current.ConsumedAt.HasValue)
+            {
+                logger.LogWarning(
+                    "Grace-window retry for client {ClientId} lost the race to record its access token: the "
+                    + "successor grant was consumed or revoked concurrently. Refusing the retry.",
+                    successor.ClientId);
+                return null;
+            }
+
+            // Not invalid_grant: the grant is good, and a client told otherwise would discard it.
+            if (attempt == ReUseWriteAttempts)
+                throw new TimeoutException("The refresh token grant could not be updated");
+
+            successor = current;
+            data = JsonSerializer.Deserialize(successor.Data, ProtocolJsonContext.Default.RefreshTokenData)
+                ?? throw new InvalidOperationException("Failed to deserialize successor refresh token data");
         }
 
         // The refreshed subject and the gated scope set, not the frozen snapshot — otherwise the id_token
@@ -2226,6 +2270,9 @@ public sealed class ProtocolTokenService(
         if (!string.Equals(grant.ClientId, clientId, StringComparison.Ordinal))
             return false;
 
+        // A rotated token names a chain whose live end is another row.
+        var live = await ClaimLiveEndAsync(token, grant, ct);
+
         // RFC 7009 §2.1: an AS that supports access-token revocation SHOULD also invalidate the access
         // tokens issued under the same grant. This one does support it — IRevokedTokenStore is enforced
         // at userinfo, introspection, the JwtBearer scheme and the token-exchange subject check — so the
@@ -2234,10 +2281,104 @@ public sealed class ProtocolTokenService(
         // failed to do what the operator believed it had done.
         await GrantRevocation.RevokeTrackedAccessTokensAsync(revokedTokenStore, grant, logger, ct);
 
-        await grantStore.RemoveAsync(token, ct);
+        // Only this token's own chain: the subject's other sign-ins at the client are untouched.
+        if (live is not null && live.Key != token)
+            await GrantRevocation.RevokeTrackedAccessTokensAsync(revokedTokenStore, live, logger, ct);
+
+        // The live end's row stays, marked revoked, until it expires: a retry of the token before it would otherwise
+        // find its successor missing, which is what replay looks like. Only a presented token that is not that row goes.
+        if (live?.Key != token)
+            await grantStore.RemoveAsync(token, ct);
 
         logger.LogInformation("Refresh token revoked for client {ClientId}", clientId);
         return true;
+    }
+
+    /// <summary>
+    /// Follows the successor links from a refresh token to the live end of its chain and claims that row with
+    /// the same conditional mark a rotation takes, so the two cannot both succeed. The returned grant has its
+    /// <see cref="PersistedGrant.Key"/> set. Null when the chain has no live end.
+    /// </summary>
+    /// <remarks>
+    /// The claim writes <see cref="RefreshTokenData.Revoked"/> with the consumed mark, in the same conditional
+    /// write. A refresh that meets the row is refused without being read as replay, and a revocation repeated
+    /// after a failure takes the row as the live end and finishes the work.
+    /// </remarks>
+    private async Task<PersistedGrant?> ClaimLiveEndAsync(string key, PersistedGrant grant, CancellationToken ct)
+    {
+        var current = grant;
+        var lostClaims = 0;
+        while (current is { Type: "refresh_token" })
+        {
+            if (current.ConsumedAt is null)
+            {
+                current.Key = key;
+                current.ConsumedAt = DateTimeOffset.UtcNow;
+                if (ReadRefreshTokenData(current) is { } claim)
+                {
+                    claim.Revoked = true;
+                    current.Data = JsonSerializer.Serialize(claim, ProtocolJsonContext.Default.RefreshTokenData);
+                }
+
+                if (await grantStore.TryMarkConsumedAsync(current, ct))
+                    return current;
+
+                // Rotated, rewritten or removed since it was read: the re-read says which.
+                if (++lostClaims == ReUseWriteAttempts)
+                    throw new TimeoutException("The refresh token grant could not be revoked");
+            }
+            else
+            {
+                var consumed = ReadRefreshTokenData(current);
+                if (consumed is { Revoked: true })
+                {
+                    current.Key = key;
+                    return current;
+                }
+
+                var successorKey = consumed?.SuccessorKey;
+                if (string.IsNullOrEmpty(successorKey))
+                    return null;
+
+                key = successorKey;
+            }
+
+            current = await grantStore.GetAsync(key, ct);
+        }
+
+        return null;
+    }
+
+    /// <summary>The grant's refresh token data, or null where it cannot be read.</summary>
+    private static RefreshTokenData? ReadRefreshTokenData(PersistedGrant grant)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.RefreshTokenData);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Replay detection's response: ends the client's session-bound grants for the subject, and the access
+    /// tokens they minted.
+    /// </summary>
+    private async Task RevokeRotationFamilyAsync(PersistedGrant grant, CancellationToken ct)
+    {
+        if (grant.SubjectId is null) return;
+
+        // Reaches the successor's ACCESS tokens too, not only the refresh token family: an access token would
+        // otherwise go on working for up to AccessTokenLifetimeSeconds.
+        //
+        // Scoped to the session-bound types rather than every grant for the pair: the user's standing agent
+        // consent and any pending approvals are long-lived records of the user's decisions, not token
+        // authority, and are kept.
+        await GrantRevocation.RevokeClientGrantsAsync(
+            grantStore, revokedTokenStore, grant.SubjectId, grant.ClientId,
+            PersistedGrantTypes.SessionBound, logger, ct);
     }
 
     /// <summary>

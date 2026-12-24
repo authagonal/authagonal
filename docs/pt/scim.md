@@ -121,6 +121,8 @@ Os operadores também podem definir um limite na configuração:
 Os dois são **intersetados**, e uma lista vazia de qualquer das origens significa "nenhum limite desta origem". Assim, ambas
 vazias significa sem restrições; qualquer uma delas sozinha aplica-se por si; e quando ambas estão definidas, só são
 permitidos os domínios presentes em ambas: emitir um token pode restringir o limite configurado por um operador, mas nunca alargá-lo.
+Se ambas estiverem definidas e não tiverem nenhum domínio em comum, o token não permite nenhum endereço, e a emissão de um token assim é recusada
+com `400 invalid_request`. (Depois de o limite configurado mudar, um token emitido antes só é recusado para qualquer endereço se tiver um limite próprio que não partilhe nenhum domínio com o novo; caso contrário continua a funcionar, para os domínios que ambos os limites permitem ou, se apenas um dos dois estiver definido, para esse.)
 
 É aplicado tanto na criação como em `PUT` e `PATCH`, pelo que uma mudança de nome não consegue mover uma conta para um domínio que a credencial
 não tenha permissão para aprovisionar.
@@ -236,6 +238,8 @@ desaprovisionamento `active: false` bloqueado por causa de um atributo sem rela�
 O relaxamento é restrito: um caminho CORE mal escrito como `name.givenNam` continua a responder `400`, e os
 atributos só de leitura (`id`, `meta`, `groups`) mantêm a sua recusa por `mutability`.
 
+Uma operação PATCH sem `path` aplica todos os atributos acima que o seu `value` nomeie, incluindo `emails` (quando não é indicado `userName`), `displayName` (quando não é indicado nem `name.givenName` nem `name.familyName`) e nomes escritos como `name.givenName`. Os restantes atributos core num valor assim não são guardados e ficam de fora, e o resto do valor é aplicado. Num `add` sem `path`, uma entrada de `emails` só altera o endereço da conta se for principal, do tipo `work` ou sem tipo; outro endereço deixa-o como está. Um valor de `emails` que não nomeie nenhum endereço (um texto ou uma matriz vazios, ou entradas cujo `value` esteja em falta, seja `null` ou esteja vazio) deixa o endereço como está, e o resto da operação é aplicado. Um atributo de texto (`userName`, `externalId`, as partes do nome, `displayName`, `preferredLanguage`, `locale`) com um valor que não seja texto, um `emails` que não seja nem texto nem uma matriz, uma entrada de `emails` que não seja um objeto, e uma entrada de `emails` com um `value` de outro tipo são recusados com 400 `invalidValue`, com ou sem `path`. Com `null` é diferente: para `emails` ou um atributo de texto é ignorado numa operação sem `path`, e recusado com 400 quando um `path` nomeia o atributo. `active` com o valor `null` é recusado com 400 em ambos os casos. Os `members` de um grupo só são alterados por uma operação cujo `path` os nomeie, e aí uma entrada que não seja um objeto é recusada com 400 `invalidValue`.
+
 Note que o atributo enterprise `organization` **não** se torna o `org_id` do utilizador. Esse valor é
 afirmado pelo próprio fornecedor de identidade do cliente, ao passo que a vinculação à credencial descrita acima é definida pelo
 operador; utilize antes `organizationId` no token.
@@ -304,6 +308,8 @@ negativo é recusado com um `400` em vez de ajustado ao limite.
 - **Remover um membro específico (matriz de valores):** `op: "remove"` com `path: "members"` e uma matriz de valores com os ids dos membros a remover (o formato que o Entra ID envia).
 - **Remover um membro específico (filtro no caminho):** `op: "remove"` com `path: 'members[value eq "user-id"]'`, com o id transportado no filtro do caminho e sem valor (o formato que o Okta envia no desaprovisionamento).
 - **Remover todos os membros:** `op: "remove"` com `path: "members"` e sem valor esvazia o grupo.
+
+Um valor de `members` que não seja um array é recusado com `400 invalidValue`.
 
 ### Mapeamento de grupos para funções {#group-to-role-mapping}
 A associação a um grupo SCIM pode conceder funções da aplicação. Os mapeamentos são uma linha por par (grupo, função), e um grupo pode conceder várias funções. São resolvidos na **emissão de tokens**: as funções efetivas de um utilizador são as funções que lhe foram atribuídas diretamente mais as funções de todos os grupos mapeados a que pertence, pelo que adicionar ou remover um membro de um grupo produz efeito no token seguinte sem alterar o registo do utilizador. Um armazenamento de mapeamentos vazio não tem qualquer efeito.

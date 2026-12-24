@@ -56,7 +56,7 @@ docker compose up
 - .NET 10 SDK
 - Node.js 24+
 
-Authagonal 的目标框架为 `net9.0` 和 `net10.0`，运行时要求使用**已打补丁**的共享框架：**至少 9.0.18 或 10.0.10**。原因参见[生产环境安全检查清单](#production-security-checklist)；如需让启动检查在不满足时拒绝启动，参见 `Auth:RequireMinimumRuntime`。
+Authagonal 的目标框架为 `net9.0` 和 `net10.0`，运行时要求使用**已打补丁**的共享框架：**至少 9.0.23 或 10.0.16**。10.0.16 是第一个包含 `System.Text.Json` / `System.Formats.Cbor` 中 CVE-2026-128145 修复的版本。.NET 9 已停止支持：9.0.23 是其最后一个版本，且没有任何 9.0 运行时包含该修复。在 .NET 9 上，服务器引用包含该修复的 `System.Text.Json` 10.0.16，以及 `System.Formats.Cbor` 9.0.24；该安全公告未列出 CBOR 包的任何 9.0 版本。原因参见[生产环境安全检查清单](#production-security-checklist)；如需让启动检查在不满足时拒绝启动，参见 `Auth:RequireMinimumRuntime`。
 
 ### 构建 {#build}
 
@@ -216,7 +216,7 @@ Organizations__PinnedHosts__login.acme.example=org_7f3a
 
 在让 Authagonal 承接真实流量之前，请确认以下各项。每一项都在[配置](configuration)页面中有详细说明。
 
-- **在已打补丁的 .NET 运行时上运行：至少 9.0.18 或 10.0.10。**GHSA-37gx-xxp4-5rgx 和 GHSA-w3x6-4m5h-cxqf（`System.Security.Cryptography.Xml` 中的一个无限循环漏洞，以及一对 XXE / 资源耗尽漏洞，两者都可从**匿名的** SAML ACS 端点触发）的修复随共享框架发布，而不在 Authagonal 能够引用的任何包中，因此你的依赖关系图中没有任何东西能保证这些修复存在。当运行时低于该下限时，Authagonal 会在启动时记录 `Critical` 日志；设置 `Auth:RequireMinimumRuntime = true` 可让它改为拒绝启动。已发布的容器镜像所用的运行时已达到或高于该下限。
+- **在已打补丁的 .NET 运行时上运行：至少 9.0.23 或 10.0.16。**10.0.16 是第一个包含 `System.Text.Json` / `System.Formats.Cbor` 中 CVE-2026-128145 修复的版本。.NET 9 已停止支持：9.0.23 是其最后一个版本，且没有任何 9.0 运行时包含该修复。在 .NET 9 上，服务器引用包含该修复的 `System.Text.Json` 10.0.16，以及 `System.Formats.Cbor` 9.0.24；该安全公告未列出 CBOR 包的任何 9.0 版本。GHSA-37gx-xxp4-5rgx 和 GHSA-w3x6-4m5h-cxqf（`System.Security.Cryptography.Xml` 中的一个无限循环漏洞，以及一对 XXE / 资源耗尽漏洞，两者都可从**匿名的** SAML ACS 端点触发）的修复随共享框架发布，而不在 Authagonal 能够引用的任何包中，因此你的依赖关系图中没有任何东西能保证这些修复存在。当运行时低于该下限时，Authagonal 会在启动时记录 `Critical` 日志；设置 `Auth:RequireMinimumRuntime = true` 可让它改为拒绝启动。已发布的容器镜像所用的运行时已达到或高于该下限。
 - **在终止 TLS 的代理之后运行，并声明该代理。**Authagonal 必须位于终止 TLS 的反向代理 / 入口之后（或自行终止 TLS）。HSTS 只在 HTTPS 上发出，且 `/connect/*` 拒绝明文请求，因此代理必须转发 `X-Forwarded-Proto: https`；而除非你将 `ForwardedHeaders:KnownNetworks`（或 `KnownProxies`）设置为代理的 CIDR / 地址，否则该标头会被忽略。如果代理没有固定地址，并且除它之外没有任何东西能访问该进程，请使用 `["0.0.0.0/0", "::/0"]`。`ForwardedHeaders:ForwardLimit` 默认为 `1`（只信任最后一跳）。
 - **设置 `SecretProvider:VaultUri`。**默认的密钥提供程序是**明文**的：没有 Key Vault 时，上游 OIDC 客户端密钥和 TOTP / MFA 种子会以明文形式存储在 Table Storage 中（以及备份中）。任何生产部署都应配置 Key Vault。
 - **锁定管理 API。**`AdminApi:Enabled` 默认为 **true**。管理作用域（`AdminApi:Scope`，默认 `authagonal-admin`）授予完整的管理权限和用户模拟权限。请在网络层面限制 `/api/v1/*` 管理路由，并严格控制谁能获得管理作用域；如果不使用，请设置 `AdminApi:Enabled = false`。

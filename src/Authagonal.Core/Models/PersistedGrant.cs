@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Authagonal.Core.Models;
 
 public sealed class PersistedGrant
@@ -38,4 +40,17 @@ public sealed class PersistedGrant
     /// Null on rows written before this field existed and on grants that record none, which are the main issuer's.
     /// </summary>
     public string? Issuer { get; set; }
+
+    /// <summary>
+    /// Which state of the stored row this instance was read from. Set by a store's
+    /// <see cref="Authagonal.Core.Stores.IGrantStore.GetAsync"/> and checked by its
+    /// <see cref="Authagonal.Core.Stores.IGrantStore.TryUpdateDataIfUnconsumedAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// Opaque: only the store that set it can read it, and a host has no need to set or look at it. It is not
+    /// part of the grant and is never stored. A write does not renew it, so read the grant again before writing
+    /// it a second time. Null on a grant that was not read by key, which is written without the check.
+    /// </remarks>
+    [JsonIgnore]
+    public string? Version { get; set; }
 }

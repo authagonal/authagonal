@@ -500,7 +500,7 @@ Der Host wird ohne Beachtung der Groß-/Kleinschreibung mit dem Hostnamen des Re
 
 Unter einer maßgeblichen Zuordnung sind `/connect/authorize` und `POST /connect/par` (und kein anderer Endpunkt) an die zugeordnete Organisation gebunden:
 
-- Bei einem Request, der keine Organisation nennt (`organization`, `org_slug` oder `org_id`), wird `organization=<zugeordnete Id>` ergänzt: in der Query, bei PAR im Formularkörper. Eine Autorisierungsanfrage mit `request_uri` bleibt unverändert.
+- Bei einem Request, der keine Organisation nennt (`organization`, `org_slug` oder `org_id`), wird `organization=<zugeordnete Id>` ergänzt: in der Query, bei PAR im Formularkörper. Bei einer Autorisierungsanfrage mit `request_uri` wird die Zuordnung auf die Parameter der gespeicherten Anfrage angewendet, die sie benennt: Nennt diese keine Organisation, wird sie mit der zugeordneten fortgesetzt; nennt sie eine andere, wird sie wie unten abgelehnt. Diese Parameternamen werden ohne Beachtung der Groß- und Kleinschreibung verglichen.
 - Ein Request, der die zugeordnete Organisation nennt (per Slug oder Id), wird durchgelassen.
 - Ein Request, der eine andere oder eine nicht existierende Organisation nennt, wird abgelehnt und nie umgeleitet:
 

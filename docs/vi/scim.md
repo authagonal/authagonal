@@ -121,6 +121,8 @@ Người vận hành cũng có thể đặt giới hạn trong cấu hình:
 Hai nguồn được **lấy giao**, và danh sách rỗng từ bất kỳ nguồn nào có nghĩa là "nguồn này không đặt giới hạn". Vì vậy cả hai
 cùng rỗng là không giới hạn; chỉ một trong hai có giá trị thì tự nó được áp dụng; còn khi cả hai cùng được đặt, chỉ những tên miền có mặt trong cả hai mới
 được phép: việc tạo token có thể thu hẹp giới hạn mà người vận hành đã cấu hình nhưng không bao giờ mở rộng được nó.
+Nếu cả hai cùng được đặt mà không có tên miền chung nào, token không cho phép địa chỉ nào, và việc tạo một token như vậy bị từ chối
+với `400 invalid_request`. (Sau khi giới hạn đã cấu hình thay đổi, token được tạo trước đó chỉ bị từ chối với mọi địa chỉ nếu nó có giới hạn riêng không chung tên miền nào với giới hạn mới; nếu không, token vẫn hoạt động, với các tên miền mà cả hai giới hạn cho phép, hoặc, khi chỉ một trong hai được đặt, với giới hạn đó.)
 
 Được áp dụng như nhau trên tạo, `PUT` và `PATCH`, nên việc đổi tên không thể chuyển một tài khoản sang tên miền mà thông tin xác thực
 không được phép cấp phát.
@@ -236,6 +238,8 @@ lệnh thu hồi cấp phát `active: false` bị kẹt lại vì một thuộc 
 Sự nới lỏng này rất hẹp: một đường dẫn LÕI viết sai như `name.givenNam` vẫn trả `400`, và
 các thuộc tính chỉ đọc (`id`, `meta`, `groups`) vẫn bị từ chối theo `mutability`.
 
+Một thao tác PATCH không có `path` sẽ áp dụng mọi thuộc tính ở trên mà `value` của nó nêu tên, kể cả `emails` (khi không có `userName`), `displayName` (khi không có cả `name.givenName` lẫn `name.familyName`) và các tên viết dưới dạng `name.givenName`. Các thuộc tính lõi khác trong một giá trị như vậy không được lưu và bị bỏ qua, phần còn lại của giá trị vẫn được áp dụng. Trong một thao tác `add` không có `path`, một mục `emails` chỉ đổi địa chỉ của tài khoản khi nó là địa chỉ chính, có loại `work` hoặc không có loại; địa chỉ khác giữ nguyên địa chỉ hiện tại. Một giá trị `emails` không nêu địa chỉ nào (chuỗi hoặc mảng rỗng, hoặc các mục có `value` bị thiếu, là `null` hoặc rỗng) giữ nguyên địa chỉ, và phần còn lại của thao tác vẫn được áp dụng. Một thuộc tính chuỗi (`userName`, `externalId`, các phần của tên, `displayName`, `preferredLanguage`, `locale`) được gán giá trị không phải chuỗi, một `emails` không phải chuỗi cũng không phải mảng, một mục `emails` không phải đối tượng, và một mục `emails` có `value` thuộc kiểu khác, đều bị từ chối với 400 `invalidValue`, dù có `path` hay không. Riêng `null` thì khác: với `emails` hoặc một thuộc tính chuỗi, nó bị bỏ qua trong thao tác không có `path`, và bị từ chối với 400 khi một `path` nêu tên thuộc tính đó. `active` có giá trị `null` bị từ chối với 400 trong cả hai trường hợp. `members` của một nhóm chỉ được thay đổi bởi thao tác có `path` nêu tên nó, và ở đó một mục không phải đối tượng bị từ chối với 400 `invalidValue`.
+
 Lưu ý rằng thuộc tính enterprise `organization` **không** trở thành `org_id` của người dùng. Giá trị đó được
 khẳng định bởi chính identity provider của khách hàng, trong khi ràng buộc trên thông tin xác thực ở trên do
 người vận hành đặt; hãy dùng `organizationId` trên token thay vào đó.
@@ -304,6 +308,8 @@ một trang rỗng trong khi phía sau vẫn còn kết quả khớp. Khi đó n
 - **Xóa một thành viên cụ thể (mảng value):** `op: "remove"` với `path: "members"` và một mảng value gồm id các thành viên cần xóa (dạng mà Entra ID gửi).
 - **Xóa một thành viên cụ thể (bộ lọc trong path):** `op: "remove"` với `path: 'members[value eq "user-id"]'`, id nằm trong bộ lọc của path và không có value (dạng mà Okta gửi khi thu hồi cấp phát).
 - **Xóa mọi thành viên:** `op: "remove"` với `path: "members"` và không có value sẽ làm trống nhóm.
+
+Giá trị `members` không phải là mảng sẽ bị từ chối với `400 invalidValue`.
 
 ### Ánh xạ nhóm sang vai trò {#group-to-role-mapping}
 Tư cách thành viên trong một nhóm SCIM có thể cấp vai trò ứng dụng. Mỗi ánh xạ là một hàng cho mỗi cặp (nhóm, vai trò), và một nhóm có thể cấp nhiều vai trò. Chúng được phân giải tại **thời điểm phát hành token**: vai trò hiệu lực của người dùng là các vai trò được gán trực tiếp cộng với vai trò của mọi nhóm đã ánh xạ mà người đó thuộc về, nên việc thêm hoặc xóa thành viên nhóm có hiệu lực ở token kế tiếp mà không cần chạm vào bản ghi người dùng. Kho ánh xạ rỗng thì không có tác dụng gì.

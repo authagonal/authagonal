@@ -234,7 +234,8 @@ public static class ScimUserEndpoints
     /// Two sources, INTERSECTED. <c>Scim:Clients:{clientId}:AllowedEmailDomains</c> is the operator's
     /// configuration bound; <see cref="ScimToken.AllowedEmailDomains"/> is the credential's own, set when the
     /// token is minted. Either may be empty, meaning "no bound from this source" — so both empty is
-    /// unrestricted, which is the historical default and what an upgrade keeps.
+    /// unrestricted, which is the historical default and what an upgrade keeps. When both are set and share
+    /// no domain, every address is refused (<see cref="ScimDomainBound"/>).
     /// <para>
     /// Intersection rather than override, so minting a token can only narrow an existing configuration bound
     /// and never widen it. Overriding would make the admin API a way around the operator's own setting.
@@ -248,26 +249,16 @@ public static class ScimUserEndpoints
     internal static IResult? EmailDomainRefusal(
         HttpContext httpContext, string email, string clientId, IConfiguration configuration, ILogger logger)
     {
-        // The operator's bound is per client, so it follows the token's own client, which an organisation-scoped
-        // token still has although it does not own by it. An external issuer's token has none.
-        var fromConfig = httpContext.User.FindFirst("client_id")?.Value is { Length: > 0 } tokenClient
-            ? configuration.GetSection($"Scim:Clients:{tokenClient}:AllowedEmailDomains").Get<string[]>() ?? []
-            : [];
-
         var fromToken = httpContext.User
             .FindAll(Authagonal.Server.Services.ScimClaims.AllowedEmailDomain)
             .Select(c => c.Value)
             .ToArray();
 
-        var effective = (fromConfig.Length, fromToken.Length) switch
-        {
-            (0, 0) => [],
-            (0, _) => fromToken,
-            (_, 0) => fromConfig,
-            _ => fromConfig.Intersect(fromToken, StringComparer.OrdinalIgnoreCase).ToArray(),
-        };
-
-        if (effective.Length == 0)
+        // null is unrestricted; an empty list permits nothing.
+        // The operator's bound is per client, so it follows the token's own client, which an organisation-scoped
+        // token still has although it does not own by it. An external issuer's token has none.
+        var effective = ScimDomainBound.Effective(configuration, httpContext.User.FindFirst("client_id")?.Value, fromToken);
+        if (effective is null)
             return null;
 
         var scimDomain = email.Split('@').Last();

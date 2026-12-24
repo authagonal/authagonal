@@ -5,6 +5,7 @@ using Authagonal.Protocol.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -24,6 +25,7 @@ internal static class PushedAuthorizationEndpoint
             IClientStore clientStore,
             IClientSecretVerifier secretVerifier,
             ProtocolPushedAuthorizationService parService,
+            [FromServices] ITenantContext tenantContext,
             CancellationToken ct) =>
         {
             if (!httpContext.Request.HasFormContentType)
@@ -147,7 +149,7 @@ internal static class PushedAuthorizationEndpoint
                     "the pushed authorization request is not valid for this client");
             }
 
-            var response = await parService.StoreAsync(clientId, parameters, ct);
+            var response = await parService.StoreAsync(clientId, parameters, tenantContext.Issuer, ct);
 
             httpContext.Response.StatusCode = StatusCodes.Status201Created;
             httpContext.Response.ContentType = "application/json";

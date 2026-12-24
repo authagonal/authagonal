@@ -264,8 +264,31 @@ public static class AuthagonalExtensions
         // The Azure backend exposes keyed TableClients; when present, wire the Table-backed impls. An AWS
         // host pre-registers the DynamoDB impls (AddDynamoStorage), so these gated TryAdds are no-ops there.
         if (services.Any(d => d.IsKeyedService && (d.ServiceKey as string) == "SamlReplayCache"))
+        {
             services.TryAddSingleton<ISamlReplayCache>(sp =>
                 new SamlReplayCache(sp.GetRequiredKeyedService<TableClient>("SamlReplayCache"), sp.GetRequiredService<IOptions<CacheOptions>>()));
+
+            // A SAML login writes a request row. A request row is dead
+            // once it is older than SamlReplayLifetimeMinutes, which is how the read path judges it, so it
+            // is collected by CreatedAt. An assertion row lives as long as the assertion can be accepted
+            // and states that in ExpiresAt; one that states nothing is kept.
+            services.AddSingleton<IHostedService>(sp => new TableExpirySweepService(
+                sp.GetRequiredKeyedService<TableClient>("SamlReplayCache"),
+                "CreatedAt",
+                "SAML request",
+                sp.GetRequiredService<Core.Clustering.ILeaderElection>(),
+                sp.GetRequiredService<ILogger<TableExpirySweepService>>(),
+                age: TimeSpan.FromMinutes(sp.GetRequiredService<IOptions<CacheOptions>>().Value.SamlReplayLifetimeMinutes)
+                    + TableExpirySweepService.ClockSkewMargin,
+                rowKey: SamlReplayCache.RequestRowKey));
+            services.AddSingleton<IHostedService>(sp => new TableExpirySweepService(
+                sp.GetRequiredKeyedService<TableClient>("SamlReplayCache"),
+                "ExpiresAt",
+                "SAML replay id",
+                sp.GetRequiredService<Core.Clustering.ILeaderElection>(),
+                sp.GetRequiredService<ILogger<TableExpirySweepService>>(),
+                age: TableExpirySweepService.ClockSkewMargin));
+        }
         if (services.Any(d => d.IsKeyedService && (d.ServiceKey as string) == "OidcStateStore"))
         {
             services.TryAddSingleton<IOidcStateStore>(sp =>
@@ -981,6 +1004,18 @@ public static class AuthagonalExtensions
                     };
                 });
         }
+
+        // A login over a server-side session gives it a new id, which the cookie handler cannot be told, so the
+        // format that writes the cookie puts it there. Registered after AddCookie, so that TicketDataFormat is
+        // already set, by its post-configure or by a host's Configure, and can be wrapped. A host that sets it in a
+        // PostConfigure of its own replaces this, and a login over a session then ends signed out.
+        services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
+            .PostConfigure<IServiceProvider>((options, sp) =>
+            {
+                if (sp.GetService<TableTicketStore>() is not null && options.TicketDataFormat is not SessionKeyTicketFormat)
+                    options.TicketDataFormat = new SessionKeyTicketFormat(
+                        options.TicketDataFormat, sp.GetRequiredService<IHttpContextAccessor>());
+            });
 
         // ---------------------------------------------------------------------------
         // Authorization

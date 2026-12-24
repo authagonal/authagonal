@@ -179,6 +179,23 @@ public class OwedCompensationRetrierTests
             clock.Waits);
     }
 
+    // A DELETE is judged by its status: what a 2xx carries, however much, does not leave the delete owed.
+    [Fact]
+    public async Task ADeleteAnswered2xxWithABodyOverTheCap_IsPaid()
+    {
+        await Owe("app1", nextAttemptAt: T0);
+        var clock = new SteppingClock(T0, timersToFire: 2);
+        var handler = new DeleteHandler(clock, _ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(new byte[Authagonal.Core.Services.SafeOutboundHttp.MaxResponseBytes + 1]),
+        });
+
+        await RunUntilExhausted(NewRetrier(clock, handler), clock);
+
+        Assert.Single(handler.Sent);
+        Assert.Empty(await _owed.ListAsync());
+    }
+
     [Fact]
     public async Task ANewerDebtRecordedWhileTheDeleteIsInFlight_IsNotRemovedWithTheOldOne()
     {

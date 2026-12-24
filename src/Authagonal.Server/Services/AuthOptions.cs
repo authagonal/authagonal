@@ -24,7 +24,7 @@ public sealed class AuthOptions
 
     /// <summary>
     /// Refuse to start when the .NET shared framework is older than the security floor this server
-    /// requires (9.0.18 / 10.0.10). Default false: the mismatch is a Critical log and the server starts.
+    /// requires (9.0.23 / 10.0.16). Default false: the mismatch is a Critical log and the server starts.
     /// </summary>
     /// <remarks>
     /// The floor exists because the fixes for GHSA-37gx-xxp4-5rgx and GHSA-w3x6-4m5h-cxqf — both

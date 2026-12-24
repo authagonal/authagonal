@@ -15,9 +15,9 @@ public sealed class DynamoFixture : IAsyncLifetime
         .Build();
 
     /// <summary>A client against the local endpoint (credentials are ignored by DynamoDB Local).</summary>
-    public IAmazonDynamoDB CreateClient() => new AmazonDynamoDBClient(
+    public IAmazonDynamoDB CreateClient(Amazon.Runtime.HttpClientFactory? http = null) => new AmazonDynamoDBClient(
         new BasicAWSCredentials("local", "local"),
-        new AmazonDynamoDBConfig { ServiceURL = _container.GetConnectionString() });
+        new AmazonDynamoDBConfig { ServiceURL = _container.GetConnectionString(), HttpClientFactory = http });
 
     public async Task InitializeAsync() => await _container.StartAsync();
     public async Task DisposeAsync() => await _container.DisposeAsync();

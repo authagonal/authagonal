@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Azure;
 using Azure.Data.Tables;
@@ -27,6 +28,13 @@ internal sealed class TableTicketStore(
     IServiceProvider? services = null) : ITicketStore, IUserSessionRegistry
 {
     internal const string Partition = "session";
+
+    /// <summary><c>HttpContext.Items</c> key for the session the cookie handler signed out on this request.</summary>
+    private const string SignedOutItem = "Authagonal.Sessions.SignedOut";
+
+    /// <summary><c>HttpContext.Items</c> key for the sessions a login on this request gave a new id, as the id the
+    /// cookie handler holds to the id the session has now.</summary>
+    internal const string ReplacedKeysItem = "Authagonal.Sessions.ReplacedKeys";
 
     /// <summary>
     /// At-rest protection for the serialized ticket. Passthrough when no <see cref="IFieldCipher"/> is
@@ -55,13 +63,59 @@ internal sealed class TableTicketStore(
 
     public async Task<string> StoreAsync(AuthenticationTicket ticket)
     {
-        var key = Guid.NewGuid().ToString("N");
+        var key = NewKey();
         await WriteAsync(key, ticket, isNew: true);
         return key;
     }
 
-    // Renew keeps the same key: refresh the ticket + touch last-seen, but preserve the created-at.
+    // Renewal keeps the same key: refresh the ticket + touch last-seen, but preserve the created-at. It only
+    // updates a session that still exists, so one revoked while the request was running stays revoked. A ticket
+    // marked as a completed login (CookieSignInHelper.MarkCompletedLogin) is written whether or not the session
+    // is still there.
     public Task RenewAsync(string key, AuthenticationTicket ticket) => WriteAsync(key, ticket, isNew: false);
+
+    // The handler also calls this, not StoreAsync, for a sign-in on a request whose cookie named a session, so a
+    // login arrives here too: one marked as completed, or one after a sign-out of this key on the same request (a
+    // cookie that fails revalidation does that). A login is a new session under a new key, so that a copy of the
+    // old cookie does not open it. The handler cannot be told the new key and goes on using the old one, so the
+    // pair is recorded: SessionKeyTicketFormat puts the new key in the cookie, and later calls here follow it.
+    public async Task RenewAsync(string key, AuthenticationTicket ticket, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var current = CurrentKey(httpContext, key);
+        if (httpContext.Items[SignedOutItem] as string != key && !CookieSignInHelper.IsCompletedLogin(ticket.Properties))
+        {
+            await RenewAsync(current, ticket);
+            return;
+        }
+
+        httpContext.Items.Remove(SignedOutItem);
+        var replacement = NewKey();
+        // Written before the old one goes, so a write that fails leaves the old session as it was. A removal that
+        // fails fails the login: its cookie is not sent, and signing in again works.
+        await WriteAsync(replacement, ticket, isNew: true);
+        // Its upstream refresh token stays: relying parties' refresh grants from it still read and rotate that token.
+        await RemoveSessionAsync(current, dropUpstreamToken: false);
+
+        if (httpContext.Items[ReplacedKeysItem] is not Dictionary<string, string> replaced)
+            httpContext.Items[ReplacedKeysItem] = replaced = [];
+        replaced[key] = replacement;
+        if (httpContext.Items.ContainsKey(IUserSessionRegistry.CurrentSessionItem))
+            httpContext.Items[IUserSessionRegistry.CurrentSessionItem] = replacement;
+    }
+
+    // Only the cookie handler calls this overload. A revocation from the session list calls RemoveAsync(key),
+    // which leaves no mark, so a renewal pending on that request writes nothing.
+    public Task RemoveAsync(string key, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        httpContext.Items[SignedOutItem] = key;
+        return RemoveAsync(CurrentKey(httpContext, key));
+    }
+
+    private static string NewKey() => Guid.NewGuid().ToString("N");
+
+    private static string CurrentKey(HttpContext httpContext, string key) =>
+        httpContext.Items[ReplacedKeysItem] is Dictionary<string, string> replaced
+            && replaced.TryGetValue(key, out var current) ? current : key;
 
     public async Task<AuthenticationTicket?> RetrieveAsync(string key)
     {
@@ -86,7 +140,9 @@ internal sealed class TableTicketStore(
         }
     }
 
-    public async Task RemoveAsync(string key)
+    public Task RemoveAsync(string key) => RemoveSessionAsync(key, dropUpstreamToken: true);
+
+    private async Task RemoveSessionAsync(string key, bool dropUpstreamToken)
     {
         // Read the row first to learn the user id, so the index row (PK = userId) can also be removed —
         // and to recover the ticket, which is what makes the upstream cleanup below possible at all.
@@ -114,7 +170,7 @@ internal sealed class TableTicketStore(
         // IUserSessionRegistry exposes neither the connection id nor the sid the key needs. It does not
         // have to: the ticket is stored right here, so the principal that established the session is
         // available at exactly the moment it is destroyed, whoever destroyed it.
-        if (ticket is not null) await RemoveUpstreamTokenAsync(ticket.Principal);
+        if (dropUpstreamToken && ticket is not null) await RemoveUpstreamTokenAsync(ticket.Principal);
 
         // Both deletes swallow 404: a double logout / revoke race (or an already-swept expired row) must
         // not surface as a 500 on the cookie-auth hot path, and must not abort a bulk RevokeOthersAsync.
@@ -153,12 +209,14 @@ internal sealed class TableTicketStore(
 
     private async Task WriteAsync(string key, AuthenticationTicket ticket, bool isNew)
     {
+        // Taken off before the ticket is serialised: it describes this write, not the session.
+        var completedLogin = CookieSignInHelper.TakeCompletedLogin(ticket.Properties);
         var userId = ticket.Principal.FindFirst("sub")?.Value
             ?? ticket.Principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
             ?? "";
         var now = DateTimeOffset.UtcNow;
 
-        await sessions.UpsertEntityAsync(new SessionEntity
+        var session = new SessionEntity
         {
             PartitionKey = SessionPk,
             RowKey = key,
@@ -167,7 +225,12 @@ internal sealed class TableTicketStore(
             UserId = userId,
             ExpiresUtc = ticket.Properties.ExpiresUtc,
             IssuedUtc = ticket.Properties.IssuedUtc,
-        }, TableUpdateMode.Replace);
+        };
+
+        if (isNew || completedLogin)
+            await sessions.UpsertEntityAsync(session, TableUpdateMode.Replace);
+        else if (!await UpdateIfExistsAsync(sessions, session, TableUpdateMode.Replace))
+            return;
 
         if (string.IsNullOrEmpty(userId)) return;
 
@@ -181,15 +244,40 @@ internal sealed class TableTicketStore(
             Ip = ctx?.Connection.RemoteIpAddress?.ToString() ?? "",
             UserAgent = Truncate(ctx?.Request.Headers.UserAgent.ToString() ?? "", 512),
         };
-        if (isNew) indexEntity.CreatedAt = now;
-
-        // Merge on renew preserves CreatedAt (set only on the first store); Replace on the first store
-        // establishes the row.
-        await sessionsByUser.UpsertEntityAsync(indexEntity, isNew ? TableUpdateMode.Replace : TableUpdateMode.Merge);
+        if (isNew)
+        {
+            indexEntity.CreatedAt = now;
+            await sessionsByUser.UpsertEntityAsync(indexEntity, TableUpdateMode.Replace);
+        }
+        // Merge on renew preserves CreatedAt (set only when the row is first written).
+        else if (!await UpdateIfExistsAsync(sessionsByUser, indexEntity, TableUpdateMode.Merge))
+        {
+            // No row for this user: the session was revoked a moment ago, or this renewal is a sign-in as a
+            // different user over a live session. Write it, then take it back out if the session has gone.
+            indexEntity.CreatedAt = now;
+            await sessionsByUser.UpsertEntityAsync(indexEntity, TableUpdateMode.Replace);
+            if (!(await sessions.GetEntityIfExistsAsync<SessionEntity>(SessionPk, key)).HasValue)
+                await DeleteIfExistsAsync(sessionsByUser, indexEntity.PartitionKey, key);
+        }
 
         // A new session (login) is the trigger to reap this user's expired ones — cheap, no background
         // job, and off the per-request renew path.
         if (isNew) await SweepExpiredForUserAsync(userId);
+    }
+
+    // If-Match: * — the write lands only on a row that is still there.
+    private static async Task<bool> UpdateIfExistsAsync<T>(TableClient table, T entity, TableUpdateMode mode)
+        where T : ITableEntity
+    {
+        try
+        {
+            await table.UpdateEntityAsync(entity, ETag.All, mode);
+            return true;
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            return false;
+        }
     }
 
     // Lazily reap a user's expired sessions when they establish a new one — Azure Table has no native

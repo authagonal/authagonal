@@ -21,12 +21,19 @@ namespace Authagonal.Server.Services;
 /// covered it.
 /// </para>
 /// <para>
-/// The floor is the whole shared framework, not those two advisories. Naming only the XML pair let
-/// the floor sit at 9.0.15 / 10.0.6 while three further security releases shipped on each major, so
-/// a host on 9.0.16 or 10.0.9 — carrying every CVE fixed after the XML pair and before the current
-/// patch — was told nothing at all. The floor tracks the latest security release of each supported
-/// major and moves with it; the SAML advisories are named in the message because they are the ones
-/// an anonymous request can reach directly, not because they are the only ones.
+/// The floor is the whole shared framework, not those two advisories: it is the lowest release of each major
+/// that holds every shared-framework security fix this server relies on, including the later
+/// <c>System.Security.Cryptography.Xml</c> and <c>Pkcs</c> fixes (10.0.13 / 9.0.21) and the
+/// <c>System.Text.Json</c> and <c>System.Formats.Cbor</c> ones (10.0.16). The SAML advisories are named in the
+/// message because they are the ones an anonymous request can reach directly, not because they are the only
+/// ones.
+/// </para>
+/// <para>
+/// .NET 9 left support on 2026-11-10 and no 9.0 runtime carries the CVE-2026-128145 (JSON and CBOR)
+/// fix, so its floor is its last release and the message for it says so. A package reference reaches
+/// part of it: a .NET 9 build takes <c>System.Text.Json</c> 10.0.16, which has the JSON fix, through
+/// <c>Authagonal.AzureProvider</c>. It also references <c>System.Formats.Cbor</c> 9.0.24, which carries
+/// the fix for CVE-2026-118747; the CVE-2026-128145 advisory lists no 9.0 release of that package.
 /// </para>
 /// <para>
 /// <b>Refuse or log</b> is the operator's call, and the default is to log. Refusing turns a version
@@ -40,13 +47,13 @@ namespace Authagonal.Server.Services;
 internal sealed class RuntimeVersionFloor : IHostedService
 {
     /// <summary>
-    /// Lowest patch on each supported major that carries every shared-framework security fix
-    /// released to date. Both are security releases dated 2026-07-14.
+    /// Lowest patch on each major that carries the fixes named in the remarks: 10.0.16 (2026-12-08),
+    /// and for .NET 9, which has no runtime release with all of them, its last release, 9.0.23 (2026-11-10).
     /// </summary>
     private static readonly (int Major, Version Floor)[] Floors =
     [
-        (9, new Version(9, 0, 18)),
-        (10, new Version(10, 0, 10)),
+        (9, new Version(9, 0, 23)),
+        (10, new Version(10, 0, 16)),
     ];
 
     private readonly ILogger<RuntimeVersionFloor> _logger;
@@ -85,7 +92,14 @@ internal sealed class RuntimeVersionFloor : IHostedService
             $"Running on .NET {running}, below the {match.Floor} security floor this server requires. " +
             "The shared framework supplies the XML-crypto fixes the SAML path depends on " +
             "(GHSA-37gx-xxp4-5rgx, GHSA-w3x6-4m5h-cxqf — both reachable from the anonymous SAML ACS " +
-            $"endpoint) plus every security fix released since. Update the runtime to {match.Floor} or later.";
+            "endpoint) plus later XML, PKCS, JSON and CBOR security fixes (the JSON and CBOR one is " +
+            $"CVE-2026-128145, first fixed in 10.0.16). Update the runtime to {match.Floor} or later.";
+
+        if (running.Major == 9)
+        {
+            message += " .NET 9 is out of support and no 9.0 runtime has the CVE-2026-128145 fix (the " +
+                       "server's packages bring a fixed System.Text.Json); move to .NET 10.";
+        }
 
         if (_requireMinimumRuntime)
         {

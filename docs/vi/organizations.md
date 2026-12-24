@@ -500,7 +500,7 @@ Host được so sánh không phân biệt hoa thường với tên host của r
 
 Dưới một ghim có thẩm quyền, `/connect/authorize` và `POST /connect/par` (và không endpoint nào khác) bị ràng buộc vào tổ chức đã ghim:
 
-- Request không chỉ định tổ chức nào (`organization`, `org_slug` hoặc `org_id`) sẽ được thêm `organization=<id đã ghim>`: vào query, hoặc với PAR là vào form body. Request ủy quyền mang `request_uri` được giữ nguyên.
+- Request không chỉ định tổ chức nào (`organization`, `org_slug` hoặc `org_id`) sẽ được thêm `organization=<id đã ghim>`: vào query, hoặc với PAR là vào form body. Với request ủy quyền mang `request_uri`, việc ghim được áp dụng cho các tham số của request đã lưu mà nó chỉ tới: nếu request đó không chỉ định tổ chức nào thì nó được tiếp tục với tổ chức đã ghim, còn nếu chỉ định tổ chức khác thì bị từ chối như bên dưới. Các tên tham số này được so khớp không phân biệt chữ hoa chữ thường.
 - Request chỉ định tổ chức đã ghim, bằng slug hoặc id, được cho qua.
 - Request chỉ định bất kỳ tổ chức nào khác, hoặc một tổ chức không tồn tại, bị từ chối và không bao giờ được chuyển hướng:
 

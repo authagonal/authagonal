@@ -282,7 +282,7 @@ public static class SessionTermination
                         Content = new FormUrlEncodedContent(
                             new Dictionary<string, string> { ["logout_token"] = token }),
                     };
-                    using var _ = await SafeOutboundHttp.SendAsync(
+                    using var _ = await SafeOutboundHttp.SendForStatusAsync(
                         client, logoutRequest, logger, CancellationToken.None);
                 }
                 catch (Exception ex)

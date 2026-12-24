@@ -120,6 +120,8 @@ Betreiber können eine Begrenzung auch in der Konfiguration setzen:
 Beide werden **geschnitten**, und eine leere Liste aus einer der beiden Quellen bedeutet „keine Begrenzung aus dieser Quelle“. Sind
 beide leer, ist das Token also uneingeschränkt; ist nur eine gesetzt, gilt sie für sich allein; und sind beide gesetzt, sind nur
 Domains zulässig, die in beiden stehen: Das Ausstellen eines Tokens kann die konfigurierte Begrenzung eines Betreibers einengen, aber nie erweitern.
+Sind beide gesetzt und haben keine Domain gemeinsam, erlaubt das Token keine einzige Adresse, und das Ausstellen eines solchen Tokens
+wird mit `400 invalid_request` abgelehnt. (Nach einer Änderung der konfigurierten Begrenzung wird ein zuvor ausgestelltes Token nur dann für jede Adresse abgewiesen, wenn es eine eigene Begrenzung hat, die mit der neuen keine Domain gemeinsam hat; andernfalls funktioniert es weiter, und zwar für die Domains, die beide Begrenzungen erlauben, oder, wenn nur eine der beiden gesetzt ist, für diese.)
 
 Die Begrenzung wird beim Anlegen, bei `PUT` und bei `PATCH` gleichermaßen durchgesetzt, sodass eine Umbenennung ein Konto nicht in eine
 Domain verschieben kann, die der Berechtigungsnachweis nicht provisionieren darf.
@@ -235,6 +237,8 @@ Deprovisionierung per `active: false` konnte an einem unbeteiligten Attribut hä
 Die Lockerung ist eng gefasst: Ein falsch geschriebener KERN-Pfad wie `name.givenNam` liefert weiterhin `400`, und
 schreibgeschützte Attribute (`id`, `meta`, `groups`) behalten ihre Ablehnung wegen `mutability`.
 
+Eine PATCH-Operation ohne `path` wendet jedes oben aufgeführte Attribut an, das ihr `value` nennt, auch `emails` (wenn kein `userName` angegeben ist), `displayName` (wenn weder `name.givenName` noch `name.familyName` angegeben ist) und als `name.givenName` geschriebene Namen. Andere Kernattribute in einem solchen Wert werden nicht gespeichert und ausgelassen, der Rest des Werts wird angewendet. Bei einem `add` ohne `path` ändert ein `emails`-Eintrag die Adresse des Kontos nur, wenn er primär ist, den Typ `work` oder keinen Typ hat; eine andere Adresse lässt sie unverändert. Ein `emails`-Wert, der keine Adresse nennt (eine leere Zeichenfolge oder ein leeres Array, oder Einträge, deren `value` fehlt, `null` oder leer ist), lässt die Adresse unverändert, und der Rest der Operation wird angewendet. Ein Zeichenfolgenattribut (`userName`, `externalId`, die Namensteile, `displayName`, `preferredLanguage`, `locale`) mit einem Wert, der keine Zeichenfolge ist, ein `emails`, das weder eine Zeichenfolge noch ein Array ist, ein `emails`-Eintrag, der kein Objekt ist, und ein `emails`-Eintrag mit einem `value` eines anderen Typs werden mit 400 `invalidValue` abgelehnt, mit und ohne `path`. Für `null` gilt etwas anderes: Bei `emails` oder einem Zeichenfolgenattribut wird es in einer Operation ohne `path` ignoriert und mit 400 abgelehnt, wenn ein `path` das Attribut nennt. `active` mit dem Wert `null` wird in beiden Fällen mit 400 abgelehnt. Die `members` einer Gruppe ändert nur eine Operation, deren `path` sie nennt; dort wird ein Eintrag, der kein Objekt ist, mit 400 `invalidValue` abgelehnt.
+
 Beachten Sie, dass das Enterprise-Attribut `organization` **nicht** zur `org_id` des Benutzers wird. Dieser Wert wird vom eigenen
 Identitätsprovider des Kunden behauptet, während die oben beschriebene Bindung am Berechtigungsnachweis vom Betreiber gesetzt wird;
 verwenden Sie stattdessen `organizationId` am Token.
@@ -303,6 +307,8 @@ gefilterte Menge tatsächlich leer ist. Behandeln Sie die erste leere Seite nich
 - **Ein bestimmtes Mitglied entfernen (Werte-Array):** `op: "remove"` mit `path: "members"` und einem Werte-Array der zu entfernenden Mitglieds-IDs (die Form, die Entra ID sendet).
 - **Ein bestimmtes Mitglied entfernen (Pfadfilter):** `op: "remove"` mit `path: 'members[value eq "user-id"]'`, wobei die ID im Pfadfilter steht und kein Wert mitgegeben wird (die Form, die Okta zur Deprovisionierung sendet).
 - **Alle Mitglieder entfernen:** `op: "remove"` mit `path: "members"` und ohne Wert leert die Gruppe.
+
+Ein `members`-Wert, der kein Array ist, wird mit `400 invalidValue` abgelehnt.
 
 ### Zuordnung von Gruppen zu Rollen {#group-to-role-mapping}
 Die Mitgliedschaft in einer SCIM-Gruppe kann Anwendungsrollen gewähren. Zuordnungen bestehen aus einer Zeile pro Paar (Gruppe, Rolle), und eine Gruppe kann mehrere Rollen gewähren. Sie werden bei der **Token-Ausstellung** aufgelöst: Die effektiven Rollen eines Benutzers sind seine direkt zugewiesenen Rollen plus die Rollen jeder zugeordneten Gruppe, der er angehört. Das Hinzufügen oder Entfernen eines Gruppenmitglieds wirkt sich also beim nächsten Token aus, ohne den Benutzerdatensatz anzufassen. Ein leerer Zuordnungsspeicher hat keine Wirkung.

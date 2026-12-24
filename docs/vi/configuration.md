@@ -36,7 +36,7 @@ Lưu trữ có thể được cấu hình theo một trong hai cách, cung cấp
 | `Authentication:AllowInsecureCookie` | `false` | Cho phép cookie phiên được gửi qua http không mã hóa (`SameAsRequest` thay vì `Always`). **Chỉ dành cho phát triển.** Cookie CHÍNH LÀ phiên, và `SameAsRequest` chỉ trông tương đương khi đứng sau một proxy kết thúc TLS: nó phụ thuộc vào việc `X-Forwarded-Proto` tới nơi và được tin cậy, nên một ingress cấu hình sai, một health probe dùng HTTP không mã hóa, hoặc một proxy làm rơi header sẽ sinh ra một cookie không có Secure, và cookie đó sau đó đi kèm mọi request không mã hóa tới cùng host. Lỗi này diễn ra âm thầm. |
 | `Authentication:CookieDomain` | *(không đặt)* | Giới hạn cookie phiên theo một tên miền cha, để nó được gửi tới các subdomain anh em (`app.example.com` cũng như `auth.example.com`). **Cái giá là mất ràng buộc origin:** cookie không còn mang được tiền tố `__Host-`, chính tiền tố này khiến trình duyệt từ chối cookie trừ khi nó là Secure, `Path=/` và không có `Domain`, nên mọi subdomain có thể đặt cookie trên tên miền cha, và mọi thứ có thể chiếm quyền một subdomain như vậy, đều nằm trong phạm vi ảnh hưởng. Hãy để trống trừ khi một origin anh em thực sự cần phiên. |
 | `Auth:AllowInsecureHttp` | `false` | Cho phép các endpoint OAuth (`/connect/*`) trả lời request http không mã hóa. **Chỉ dành cho phát triển.** RFC 6749 §3.1/§3.2 yêu cầu TLS tại authorization endpoint và token endpoint, nên mặc định một request không phải https tới bất kỳ endpoint nào trong số đó đều bị từ chối với `invalid_request`. Scheme được đánh giá *sau* khi xử lý forwarded header, nên một proxy kết thúc TLS và chuyển tiếp `X-Forwarded-Proto: https` sẽ vượt qua cổng chặn này khi tùy chọn để tắt, với điều kiện proxy đó được khai báo trong [`ForwardedHeaders:KnownNetworks` / `KnownProxies`](#the-two-headers-are-not-trusted-on-the-same-terms), nếu không header sẽ bị bỏ qua. Chỉ một bản triển khai thực sự không mã hóa (`docker-compose.yml` đi kèm, bản demo custom-server) mới cần nó, và máy chủ ghi một cảnh báo lúc khởi động mỗi khi nó được bật. Được chuyển vào `AuthagonalProtocolOptions.AllowInsecureHttp`, nên nó cũng điều khiển các endpoint thuộc `Authagonal.Protocol` (xem [Khả năng mở rộng](extensibility#embedding-authagonalprotocol-alone)). |
-| `Auth:RequireMinimumRuntime` | `false` | Từ chối khởi động khi shared framework .NET cũ hơn mức sàn bảo mật mà Authagonal yêu cầu (**9.0.18 / 10.0.10**). Mức sàn này tồn tại vì các bản sửa cho GHSA-37gx-xxp4-5rgx và GHSA-w3x6-4m5h-cxqf (một vòng lặp vô hạn và một cặp lỗi XXE / cạn kiệt tài nguyên trong `System.Security.Cryptography.Xml`, đều có thể chạm tới từ endpoint SAML ACS **không cần xác thực**) được phát hành trong runtime, không phải trong một gói mà thư viện này có thể ghim phiên bản, nên không dependency nào của bạn có thể bảo đảm chúng. Để `false`, một runtime cũ sẽ là một log mức `Critical` và máy chủ vẫn khởi động: từ chối theo mặc định sẽ biến một lần nâng phiên bản Authagonal thành sự cố ngừng hoạt động trên một hệ thống có runtime chậm một bản vá. Đặt `true` ở nơi mà việc không khởi động được ưu tiên hơn việc phục vụ XML chưa xác thực trên một runtime chưa vá. |
+| `Auth:RequireMinimumRuntime` | `false` | Từ chối khởi động khi shared framework .NET cũ hơn mức sàn bảo mật mà Authagonal yêu cầu (**9.0.23 / 10.0.16**). 10.0.16 là bản phát hành đầu tiên có bản sửa CVE-2026-128145 trong `System.Text.Json` / `System.Formats.Cbor`. .NET 9 đã hết hỗ trợ: 9.0.23 là bản phát hành cuối cùng, và không runtime 9.0 nào có bản sửa này. Trên .NET 9, server tham chiếu `System.Text.Json` 10.0.16, bản có bản sửa đó, và `System.Formats.Cbor` 9.0.24; khuyến cáo bảo mật không liệt kê bản 9.0 nào của gói CBOR. Mức sàn này tồn tại vì các bản sửa cho GHSA-37gx-xxp4-5rgx và GHSA-w3x6-4m5h-cxqf (một vòng lặp vô hạn và một cặp lỗi XXE / cạn kiệt tài nguyên trong `System.Security.Cryptography.Xml`, đều có thể chạm tới từ endpoint SAML ACS **không cần xác thực**) được phát hành trong runtime, không phải trong một gói mà thư viện này có thể ghim phiên bản, nên không dependency nào của bạn có thể bảo đảm chúng. Để `false`, một runtime cũ sẽ là một log mức `Critical` và máy chủ vẫn khởi động: từ chối theo mặc định sẽ biến một lần nâng phiên bản Authagonal thành sự cố ngừng hoạt động trên một hệ thống có runtime chậm một bản vá. Đặt `true` ở nơi mà việc không khởi động được ưu tiên hơn việc phục vụ XML chưa xác thực trên một runtime chưa vá. |
 | `Auth:MaxFailedAttempts` | `5` | Số lần đăng nhập thất bại trước khi tài khoản bị khóa |
 | `Auth:LockoutDurationMinutes` | `10` | Thời gian khóa tài khoản sau khi đạt số lần thất bại tối đa |
 | `Auth:MaxLoginAttemptsPerIp` | `30` | Số lần thử mật khẩu được phép cho mỗi địa chỉ nguồn trong mỗi `Auth:LoginWindowMinutes`, và (tính riêng) cho mỗi email được gửi lên trong cùng cửa sổ. Khóa theo tài khoản không thể chặn được tấn công rải (mỗi tài khoản một lần thử trên hàng nghìn tài khoản), và mọi lần thử chưa xác thực đều phải trả chi phí một lần PBKDF2 đầy đủ, nên thiết lập này giới hạn cả hai. Vượt quá sẽ trả về `429 too_many_attempts` (`AuthEndpoints.cs:107-119`). |
@@ -97,7 +97,7 @@ Lúc khởi động, quy tắc này được áp đặt dựa trên các tùy ch
 
 | Thiết lập | Mặc định | Mô tả |
 |---|---|---|
-| `Cache:CorsCacheMinutes` | `60` | Thời gian lưu đệm danh sách origin CORS được phép |
+| `Cache:CorsCacheMinutes` | `5` | Tuổi tối đa mà danh sách origin CORS đã lưu đệm còn được dùng để trả lời |
 | `Cache:OidcDiscoveryCacheMinutes` | `60` | Thời gian lưu đệm tài liệu OIDC discovery, và của các khóa ký của [issuer bên ngoài SCIM](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Thời gian lưu đệm metadata của SAML IdP |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Thời gian sống của tham số state trong ủy quyền OIDC |
@@ -117,7 +117,9 @@ Lúc khởi động, quy tắc này được áp đặt dựa trên các tùy ch
 
 ### Quét dữ liệu hết hạn (Azure Table) {#expiry-sweeps-azure-table}
 
-Azure Table Storage không có TTL, nên trên backend Azure, máy chủ chạy một `TableExpirySweepService` cho mỗi bảng (cứ 15 phút một lần, chỉ trên leader của cụm) đối với `MfaChallenges`, `RevokedTokens` và `UpstreamRefreshTokens`, xóa các dòng đã quá hạn. Đây chỉ là việc dọn dữ liệu lưu giữ: mọi dòng trong số đó vốn đã bị từ chối khi đọc nhờ phép kiểm tra hết hạn của chính nó. Một dòng không có thời hạn được nêu (có thể xảy ra trên `UpstreamRefreshTokens`) cố ý không bao giờ bị quét. DynamoDB và SQL tự thu dọn ba bảng này bằng cơ chế sẵn có. Không có gì cần cấu hình.
+Azure Table Storage không có TTL, nên trên backend Azure, máy chủ chạy một `TableExpirySweepService` cho mỗi bảng (cứ 15 phút một lần, chỉ trên leader của cụm) đối với `MfaChallenges`, `RevokedTokens` và `UpstreamRefreshTokens`, xóa các dòng đã quá hạn. Đây chỉ là việc dọn dữ liệu lưu giữ: mọi dòng trong số đó vốn đã bị từ chối khi đọc nhờ phép kiểm tra hết hạn của chính nó. Một dòng không có thời hạn được nêu (có thể xảy ra trên `UpstreamRefreshTokens`) cố ý không bao giờ bị quét. DynamoDB và SQL tự thu dọn ba bảng này bằng cơ chế sẵn có. Không có gì cần cấu hình. Một bảng DynamoDB đã bật TTL trên một thuộc tính khác `ttl` được giữ nguyên, và máy chủ ghi một cảnh báo khi khởi động, nêu tên bảng và cả hai thuộc tính.
+
+`SamlReplayCache` cũng được quét: một dòng yêu cầu SAML khi nó cũ hơn `Cache:SamlReplayLifetimeMinutes`, và một ID chống phát lại của assertion khi thời hạn ghi trên dòng đã qua. ID do phiên bản trước ghi không nêu thời hạn nên được giữ lại. Khi dùng phiên phía máy chủ (`AddAuthagonalServerSideSessions`), các dòng hết hạn trong `Sessions` và `SessionsByUser` cũng được quét, còn refresh token phía trên đã lưu cho một phiên được giữ đến khi chính nó hết hạn. Các đợt quét này chừa năm phút cho độ lệch đồng hồ giữa các node. SQL tự thu dọn các dòng SAML, còn DynamoDB thu dọn bằng TTL; các dòng mà một bản triển khai DynamoDB đã ghi trước phiên bản này không có TTL và vẫn còn lại.
 
 ## Chống bot (Cloudflare Turnstile) {#bot-protection-cloudflare-turnstile}
 
@@ -301,7 +303,7 @@ Nêu tên một resource không đồng nghĩa với có quyền truy cập nó.
 
 | Giá trị | Hành vi |
 |---|---|
-| `OneTime` (mặc định) | Mỗi lần refresh phát hành một refresh token mới và vô hiệu hóa token cũ. Mặc định (`Auth:RefreshTokenReuseGraceSeconds = 0`) mọi lần dùng lại một token đã bị tiêu thụ sẽ thu hồi ngay lập tức mọi token của cặp người dùng+client đó, **không** có cửa sổ ân hạn nào được bật theo mặc định. Đặt `Auth:RefreshTokenReuseGraceSeconds` thành một giá trị dương để bật cửa sổ chịu đựng việc thử lại. |
+| `OneTime` (mặc định) | Mỗi lần refresh phát hành một refresh token mới và vô hiệu hóa token cũ. Mặc định (`Auth:RefreshTokenReuseGraceSeconds = 0`) mọi lần dùng lại một token đã bị tiêu thụ sẽ thu hồi ngay lập tức mọi token của cặp người dùng+client đó, **không** có cửa sổ ân hạn nào được bật theo mặc định. Đặt `Auth:RefreshTokenReuseGraceSeconds` thành một giá trị dương để bật cửa sổ chịu đựng việc thử lại. Thu hồi một token đã được xoay vòng tại `/connect/revocation` có phạm vi hẹp hơn: nó kết thúc chuỗi của chính token đó (token còn hiệu lực sinh ra từ nó, cùng các access token của nó) và không động tới những lần đăng nhập khác của người dùng tại client đó. |
 | `ReUse` | Cùng một refresh token được dùng lại cho tới khi hết hạn. |
 
 ### Ứng dụng cấp phát {#provisioning-apps}
@@ -669,6 +671,8 @@ Các giới hạn tần suất dựa theo địa chỉ của bên gọi (đăng 
 
 Authagonal thực hiện các request HTTP do máy chủ khởi tạo tới những URL mà nó không tự chọn: metadata SAML hoặc tài liệu OIDC discovery của một IdP phía upstream, `jwks_uri` của một client trong quá trình xác thực `private_key_jwt`, một URI đăng xuất back-channel, một callback cấp phát. Một số URL trong đó do chính người đăng ký client cung cấp, và khi đó một URL nêu `169.254.169.254` hoặc một host bên trong cụm của bạn là một request mà Authagonal thực hiện thay cho kẻ tấn công.
 
+Mọi lượt truy xuất đều có giới hạn thời gian. Thời gian chờ của client thực hiện truy xuất (10 giây với các client do Authagonal đăng ký) áp dụng cho toàn bộ quá trình trao đổi, gồm cả các bước chuyển hướng và phần thân phản hồi. Lời gọi cấp phát có thời gian chờ riêng, cũng áp dụng cho toàn bộ quá trình trao đổi: một try có thể được phép lâu hơn 10 giây (xem `TryTimeoutSeconds` trong [Cấp phát](provisioning)). Phản hồi lớn hơn 1 MiB bị từ chối đối với metadata SAML, tài liệu discovery và bộ khóa OIDC, `jwks_uri` của client và bước try khi cấp phát. Ở những nơi chỉ dùng mã trạng thái (confirm, cancel và xóa người dùng khi cấp phát, cùng đăng xuất kênh sau), phần thân của phản hồi thành công không được đọc. Giới hạn 1 MiB không áp dụng cho lời gọi thử cấp phát của admin API, cũng như các yêu cầu token, userinfo và refresh gửi tới nhà cung cấp OIDC thượng nguồn.
+
 Mọi lần truy xuất như vậy đều được kiểm tra hai lần. **Phép kiểm tra URL** từ chối các scheme không phải http(s), các địa chỉ nội bộ dạng literal, và các tên `localhost` / `.local` / `.internal`, ngay tại thời điểm URL được chấp nhận (một lần ghi của admin, một lần đăng ký client động), nơi lỗi có thể quy cho người đã nhập nó. **Phép kiểm tra địa chỉ** chạy ở tầng socket: nó phân giải host, từ chối mọi địa chỉ trả về là nội bộ, và kết nối tới một địa chỉ mà nó thực sự đã kiểm tra thay vì trả tên lại cho hệ điều hành. Phép kiểm tra thứ hai này là điều mà kiểm tra văn bản không làm được, vì hostname không phải là văn bản mà kẻ tấn công buộc phải trung thực: `logout.attacker.test` vượt qua mọi quy tắc về hậu tố và literal rồi trả lời bằng địa chỉ metadata của cloud. Vì một lần chuyển hướng là một kết nối mới, phép kiểm tra địa chỉ chạy lại ở mọi hop.
 
 Cả hai đều bật theo mặc định và hầu hết các bản triển khai không bao giờ nhận ra chúng. Có hai trường hợp khiến chúng lộ ra.
@@ -752,8 +756,14 @@ Những chi tiết quan trọng trong production:
 - **Cửa sổ cố định, nên các đợt dồn dập có thể vắt qua ranh giới.** Một ngân sách N là "N mỗi cửa sổ, và tới 2N
   khi vắt qua ranh giới", và các ngân sách mặc định có đủ khoảng dư đó. Đây là điều cho phép bộ đếm là một lệnh
   tăng nguyên tử duy nhất trên mọi backend, đó là tính chất mà tính đúng đắn dựa vào.
-- **Nó mở khi lỗi.** Nếu không truy cập được store, request được cho phép và một lỗi được ghi log: bộ
-  giới hạn bảo vệ đường đăng nhập và không được trở thành một cách để đánh sập nó. Hãy giữ quy tắc ở biên.
+- **Khi store lỗi, giới hạn được áp dụng theo từng instance.** Nếu store ném lỗi, hoặc không trả lời trong 2 giây,
+  request được đếm ngay trong instance nhận nó, vào một ngân sách cùng cỡ được giữ tách khỏi bộ đếm của store, nên
+  một instance mà store chỉ lỗi ở một số lần gọi có thể cho qua gấp hai đến ba lần ngân sách trong một cửa sổ. Sự cố
+  chỉ được ghi log một lần. Một bộ đếm mà các bên gọi khác vẫn đang ghi khi hết 2 giây cũng được đếm như vậy. Khi đó mỗi
+  instance chỉ chặn những gì nó thấy: bộ giới hạn không bao giờ đánh sập đường đăng nhập và cũng không bao giờ ngừng
+  giới hạn. Hãy giữ quy tắc ở biên.
+- **Hết số lần thử thì request bị từ chối.** Trên Azure Table Storage, một lần tăng là một lần đọc và một lần ghi có
+  điều kiện. Nếu cả 25 lần thử đều thua các bên ghi khác trong vòng 2 giây, request bị từ chối chứ không được đếm.
 - **Host sẽ không khởi động** nếu bạn đặt thiết lập này mà không có provider cung cấp `IRateLimitCounterStore`.
   Nó từ chối thay vì lặng lẽ quay về giới hạn theo từng node mà bạn vừa tắt.
 - **Các dòng bộ đếm được thu dọn tự động**: DynamoDB bằng TTL sẵn có, SQL bằng `SqlExpiryReaper`, Azure
@@ -772,7 +782,12 @@ client đã đăng ký đều tự động được cho phép") mô tả nhiều
   bất kỳ origin nào, dù do người vận hành cấu hình hay do client đăng ký. Một client trình duyệt gọi các đường đó với
   `credentials: 'include'` từ một origin khác sẽ thất bại bất kể cấu hình; hãy dùng một
   backend-for-frontend (xem gói `@authagonal/bff`) thay vì các lời gọi khác origin có kèm credential.
-- Các chính sách đã phân giải được lưu đệm trong 60 phút.
+- Các origin do client đăng ký được lưu đệm trên từng nút và không bao giờ được dùng khi đã đủ tuổi
+  `Cache:CorsCacheMinutes` (mặc định 5 phút). Khi client được ghi qua admin API hoặc đăng ký động, nút nhận lệnh ghi bỏ
+  danh sách đang giữ và thông báo thay đổi, nên thay đổi có hiệu lực ngay tại đó và trên các nút nhận được thông báo; giới
+  hạn này bao phủ các nút còn lại. Mỗi lần làm mới đều đọc toàn bộ bảng client và bắt đầu ngay trước giới hạn: trong lúc
+  đó, các request khác nhận danh sách mà nút đang có, và một lần đọc thất bại không được lặp lại trong 5 giây. Quá giới
+  hạn, request phải chờ lần đọc, và nếu đọc thất bại thì chỉ `AllowedCorsOrigins` trong cấu hình được áp dụng.
 
 Vì vậy một origin được thêm vào `AllowedCorsOrigins` của một client khiến `/connect/*` hoạt động và không khiến `/api/v1/*`
 hoạt động. Đó là có chủ đích: các đường đó mang cookie phiên và bề mặt quản trị.

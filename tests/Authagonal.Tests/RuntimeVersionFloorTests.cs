@@ -45,16 +45,19 @@ public sealed class RuntimeVersionFloorTests
     // ── the boundary ─────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The releases between the XML advisories and the current floor are exactly the window the old
-    /// 9.0.15 / 10.0.6 floor left unguarded — a host on any of these was running with every fix
-    /// published after the XML pair missing, and was told nothing at all.
+    /// The floor is the lowest release of each major that holds every fix it names: 10.0.16 for the
+    /// System.Text.Json and System.Formats.Cbor fixes (10.0.13 has only the XML and PKCS ones), and
+    /// for .NET 9, which has no runtime release with those, its last release.
     /// </summary>
     [Theory]
     [InlineData("9.0.15")]
-    [InlineData("9.0.16")]
-    [InlineData("9.0.17")]
-    [InlineData("10.0.6")]
+    [InlineData("9.0.18")]
+    [InlineData("9.0.21")]
+    [InlineData("9.0.22")]
     [InlineData("10.0.9")]
+    [InlineData("10.0.10")]
+    [InlineData("10.0.13")]
+    [InlineData("10.0.15")]
     public async Task Below_the_floor_is_critical(string running)
     {
         var (log, check) = Build(running);
@@ -64,13 +67,13 @@ public sealed class RuntimeVersionFloorTests
         Assert.True(log.HasCritical);
         Assert.Contains("GHSA-37gx-xxp4-5rgx", log.Text);
         Assert.Contains("GHSA-w3x6-4m5h-cxqf", log.Text);
+        Assert.Contains("CVE-2026-128145", log.Text);
     }
 
     [Theory]
-    [InlineData("9.0.18")]
-    [InlineData("9.0.19")]
-    [InlineData("10.0.10")]
-    [InlineData("10.0.11")]
+    [InlineData("9.0.23")]
+    [InlineData("10.0.16")]
+    [InlineData("10.0.17")]
     public async Task At_or_above_the_floor_is_silent(string running)
     {
         var (log, check) = Build(running);
@@ -78,6 +81,23 @@ public sealed class RuntimeVersionFloorTests
         await check.StartAsync(CancellationToken.None);
 
         Assert.Empty(log.Entries);
+    }
+
+    /// <summary>
+    /// Updating the .NET 9 runtime reaches its floor but not the JSON and CBOR fix, so the message has to
+    /// say that rather than imply the floor is enough.
+    /// </summary>
+    [Fact]
+    public async Task The_net9_message_says_the_major_is_out_of_support()
+    {
+        var (log9, check9) = Build("9.0.18");
+        var (log10, check10) = Build("10.0.15");
+
+        await check9.StartAsync(CancellationToken.None);
+        await check10.StartAsync(CancellationToken.None);
+
+        Assert.Contains(".NET 9 is out of support", log9.Text);
+        Assert.DoesNotContain("out of support", log10.Text);
     }
 
     /// <summary>
@@ -113,15 +133,20 @@ public sealed class RuntimeVersionFloorTests
 
     // ── refuse versus log ────────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task Require_refuses_to_start_below_the_floor()
+    [Theory]
+    [InlineData("9.0.22", "9.0.23")]
+    [InlineData("10.0.9", "10.0.16")]
+    [InlineData("10.0.10", "10.0.16")]
+    [InlineData("10.0.12", "10.0.16")]
+    [InlineData("10.0.15", "10.0.16")]
+    public async Task Require_refuses_to_start_below_the_floor(string running, string floor)
     {
-        var (_, check) = Build("10.0.9", require: true);
+        var (_, check) = Build(running, require: true);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => check.StartAsync(CancellationToken.None));
 
-        Assert.Contains("10.0.10", ex.Message);
+        Assert.Contains(floor, ex.Message);
         Assert.Contains("Auth:RequireMinimumRuntime", ex.Message);
     }
 
@@ -129,10 +154,12 @@ public sealed class RuntimeVersionFloorTests
     /// The opt-in must not become an unconditional refusal: a patched host with the switch on has to
     /// start, or turning it on would be a coin toss rather than a policy.
     /// </summary>
-    [Fact]
-    public async Task Require_starts_normally_at_the_floor()
+    [Theory]
+    [InlineData("9.0.23")]
+    [InlineData("10.0.16")]
+    public async Task Require_starts_normally_at_the_floor(string running)
     {
-        var (log, check) = Build("10.0.10", require: true);
+        var (log, check) = Build(running, require: true);
 
         await check.StartAsync(CancellationToken.None);
 

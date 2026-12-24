@@ -173,7 +173,7 @@ public static class ClientEndpoints
         if (client.IsDefaultApplication)
             await ClearOtherDefaultsAsync(store, client.ClientId, ct);
         await store.UpsertAsync(client, ct);
-        await InvalidateCorsAsync(http, ct);
+        await DynamicCorsPolicyProvider.InvalidateAfterWriteAsync(http, ct);
         await audit.LogAsync(Actor(http), "client.created", "client", client.ClientId, client.ClientName, ct);
         return Results.Created($"/api/v1/clients/{client.ClientId}", Redacted(client));
     }
@@ -321,7 +321,7 @@ public static class ClientEndpoints
         if (client.IsDefaultApplication && !existing.IsDefaultApplication)
             await ClearOtherDefaultsAsync(store, clientId, ct);
         await store.UpsertAsync(client, ct);
-        await InvalidateCorsAsync(http, ct);
+        await DynamicCorsPolicyProvider.InvalidateAfterWriteAsync(http, ct);
         await audit.LogAsync(Actor(http), "client.updated", "client", clientId, null, ct);
         return TypedResults.Json(Redacted(client), AuthagonalJsonContext.Default.OAuthClient);
     }
@@ -503,34 +503,9 @@ public static class ClientEndpoints
         if (existing is null) return Results.NotFound();
 
         await store.DeleteAsync(clientId, ct);
-        await InvalidateCorsAsync(http, ct);
+        await DynamicCorsPolicyProvider.InvalidateAfterWriteAsync(http, ct);
         await audit.LogAsync(Actor(http), "client.deleted", "client", clientId, null, ct);
         return Results.NoContent();
-    }
-
-    /// <summary>
-    /// Drops every node's cached CORS origins for this tenant after a client write.
-    /// </summary>
-    /// <remarks>
-    /// The credentialed origin list is pooled from the client table and cached for
-    /// <c>Cache:CorsCacheMinutes</c> — 60 by default — with no invalidation at all. So disabling a
-    /// compromised client, or removing an origin from one, left that origin able to make credentialed
-    /// cross-origin calls to the protocol surface for up to an hour on every node with a warm entry.
-    /// Best-effort by design: a bus failure must not fail the write the admin actually asked for, and
-    /// the entry still expires on its own.
-    /// </remarks>
-    private static async Task InvalidateCorsAsync(HttpContext http, CancellationToken ct)
-    {
-        try
-        {
-            // Resolved from the request scope rather than taken as a handler parameter: an embedding
-            // host maps these endpoints into its own pipeline, and a minimal-API parameter it has not
-            // registered is inferred as a BODY parameter, which 400s the route before the handler runs.
-            if (http.RequestServices.GetService<Authagonal.Core.Clustering.IClusterEventBus>() is { } bus)
-                await DynamicCorsPolicyProvider.InvalidateAsync(
-                    bus, http.RequestServices.GetService<ITenantContext>(), ct);
-        }
-        catch (Exception) { /* the cache entry still expires; the write must not fail on a bus hiccup */ }
     }
 
     private static string Actor(HttpContext http) =>

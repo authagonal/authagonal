@@ -50,14 +50,32 @@ namespace Authagonal.Server.Services;
 /// <c>UpstreamRefreshTokens</c> that means "no expiry known", and a sweep must not invent one for a
 /// credential.
 /// </para>
+/// <para>
+/// The same job covers <c>SamlReplayCache</c> and the server-side session tables, which need things the others
+/// do not: <paramref name="age"/> for a row that records when it was written rather than when it expires,
+/// <paramref name="rowKey"/> to hold that to one kind of row in a shared table, and <paramref name="mayDelete"/>
+/// for a row whose own expiry is not the whole answer.
+/// </para>
 /// </remarks>
+/// <param name="age">How long after the instant in <paramref name="expiryProperty"/> a row becomes collectable.</param>
+/// <param name="rowKey">When set, only rows with this RowKey are considered.</param>
+/// <param name="mayDelete">When set, asked for each expired row; a row it refuses is left in place.</param>
 internal sealed class TableExpirySweepService(
     TableClient table,
     string expiryProperty,
     string description,
     ILeaderElection election,
-    ILogger<TableExpirySweepService> logger) : BackgroundService
+    ILogger<TableExpirySweepService> logger,
+    TimeSpan age = default,
+    string? rowKey = null,
+    Func<TableEntity, CancellationToken, Task<bool>>? mayDelete = null) : BackgroundService
 {
+    /// <summary>
+    /// Allowance for the leader's clock running ahead of the node that stamped a row, for the tables whose
+    /// rows are written with a deadline another node enforces.
+    /// </summary>
+    internal static readonly TimeSpan ClockSkewMargin = TimeSpan.FromMinutes(5);
+
     /// <summary>
     /// Less frequent than the rate-limit sweep: these rows are created per sign-in rather than per request,
     /// and none of them is read after expiry regardless.
@@ -101,14 +119,16 @@ internal sealed class TableExpirySweepService(
     /// </remarks>
     internal async Task<(int Removed, int Failures)> SweepOnceAsync(CancellationToken stoppingToken)
     {
-        var now = DateTimeOffset.UtcNow;
+        var cutoff = DateTimeOffset.UtcNow - age;
         var removed = 0;
         var failures = 0;
 
         // Server-side, and built through CreateQueryFilter so the column name is interpolated as an
         // identifier and the timestamp is rendered in the form Table Storage expects. A row whose expiry
         // column is null does not match `le`, which is the intended behaviour — see the remarks.
-        var filter = $"{expiryProperty} le datetime'{now.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fffffffZ}'";
+        var filter = $"{expiryProperty} le datetime'{cutoff.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fffffffZ}'";
+        if (rowKey is not null)
+            filter = $"RowKey eq '{rowKey.Replace("'", "''")}' and {filter}";
 
         var query = table.QueryAsync<TableEntity>(filter: filter, cancellationToken: stoppingToken);
 
@@ -118,6 +138,9 @@ internal sealed class TableExpirySweepService(
         {
             try
             {
+                if (mayDelete is not null && !await mayDelete(entity, stoppingToken).ConfigureAwait(false))
+                    return;
+
                 await table.DeleteEntityAsync(
                     entity.PartitionKey, entity.RowKey, entity.ETag, stoppingToken).ConfigureAwait(false);
                 Interlocked.Increment(ref removed);

@@ -148,16 +148,17 @@ public class DurableRateLimiterTests
     }
 
     /// <summary>
-    /// A store outage allows the request rather than refusing it. The limiter guards the login path; it is
-    /// not the login path, and returning "limited" on a storage blip would lock every user out of a system
-    /// that is otherwise working.
+    /// A store outage does not refuse requests outright. The limiter guards the login path; it is not the
+    /// login path, and returning "limited" on a storage blip would lock every user out of a system that is
+    /// otherwise working. The budget is still enforced, by this instance alone.
     /// </summary>
     [Fact]
-    public async Task AStoreOutageFailsOpen()
+    public async Task AStoreOutageLimitsPerInstance()
     {
-        var store = new InMemoryRateLimitCounterStore { Fail = true };
+        var limiter = Limiter(new InMemoryRateLimitCounterStore { Fail = true });
 
-        Assert.False(await Limiter(store).IsRateLimitedAsync("k", 1, TimeSpan.FromMinutes(1)));
+        Assert.False(await limiter.IsRateLimitedAsync("k", 1, TimeSpan.FromMinutes(1)));
+        Assert.True(await limiter.IsRateLimitedAsync("k", 1, TimeSpan.FromMinutes(1)));
     }
 
     /// <summary>Cancellation is the caller going away, not a store failure, so it must not be swallowed as one.</summary>

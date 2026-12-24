@@ -127,13 +127,13 @@ Appelée uniquement si **toutes** les applications ont renvoyé `approved: true`
 }
 ```
 
-**Réponse attendue :** `2xx` (corps quelconque). Votre application fait passer l'enregistrement en attente à l'état confirmé. Une réponse hors 2xx ou un délai dépassé (10 secondes) compte comme un échec de confirmation. Une réponse de succès signifie que votre application détient désormais le compte de l'utilisateur, quoi qu'elle ait répondu à `/try` : voir [Applications que l'utilisateur avait déjà](#apps-the-user-already-had).
+**Réponse attendue :** `2xx` (corps quelconque). Votre application fait passer l'enregistrement en attente à l'état confirmé. Une réponse hors 2xx ou un délai dépassé (10 secondes) compte comme un échec de confirmation. Seul le statut est lu : la taille du corps n'a donc pas d'importance. Une réponse de succès signifie que votre application détient désormais le compte de l'utilisateur, quoi qu'elle ait répondu à `/try` : voir [Applications que l'utilisateur avait déjà](#apps-the-user-already-had).
 
 ### Phase 3 : Cancel {#phase-3-cancel}
 
 Appelée lorsque la transaction échoue, afin de nettoyer ce qu'elle a laissé :
 
-- Si le Try d'**une quelconque** application a été refusé, a échoué ou a expiré, **chaque application déjà sollicitée par un Try reçoit un cancel** : les applications dont le Try a réussi, et aussi celle dont le Try a échoué, car elle a pu faire du travail avant que le refus ou l'échec n'atteigne Authagonal (un Try expiré en particulier a pu aboutir côté application).
+- Si le Try d'**une quelconque** application a été refusé, a échoué (une réponse de plus de 1 Mio compte comme un échec) ou a expiré, **chaque application déjà sollicitée par un Try reçoit un cancel** : les applications dont le Try a réussi, et aussi celle dont le Try a échoué, car elle a pu faire du travail avant que le refus ou l'échec n'atteigne Authagonal (un Try expiré en particulier a pu aboutir côté application).
 - Si la confirmation d'une application échoue, l'application en échec et chaque application pas encore confirmée reçoivent un cancel (voir [En cas d'échec partiel de la confirmation](#on-partial-confirm-failure)).
 
 Comme l'application en échec est elle aussi annulée, un cancel peut parvenir à une application qui ne détient aucun enregistrement pour le `transactionId` ; répondez-y quand même par `2xx`. Une application qui détenait déjà l'utilisateur peut recevoir un cancel après son confirm (voir [Applications que l'utilisateur avait déjà](#apps-the-user-already-had)).

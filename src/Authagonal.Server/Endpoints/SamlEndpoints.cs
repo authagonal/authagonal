@@ -852,6 +852,7 @@ public static class SamlEndpoints
             signInProperties.IsPersistent = true;
         }
 
+        CookieSignInHelper.MarkCompletedLogin(signInProperties);
         await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, signInProperties);
 
         logger.LogInformation("User {UserId} ({Email}) signed in via SAML connection {ConnectionId}",

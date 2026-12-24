@@ -719,6 +719,23 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         Assert.Equal(["ada"], (await StoredAsync(id))!.MemberUserIds);
     }
 
+    // Confirm is judged by its status: what a 2xx carries, however much, does not fail the change.
+    [Fact]
+    public async Task AConfirmAnswered2xxWithABodyOverTheCap_IsTaken()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada");
+        _apps.On("seats", "groups/confirm", () => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(new byte[Authagonal.Core.Services.SafeOutboundHttp.MaxResponseBytes + 1]),
+        });
+
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+
+        Assert.Equal(["ada"], (await StoredAsync(id))!.MemberUserIds);
+    }
+
     [Theory]
     [InlineData("scim")]
     [InlineData("admin")]

@@ -78,9 +78,12 @@ Não há aqui nenhuma interface a escrever. O armazenamento duradouro
 resgate é interno. Só tem de ativar `RevalidateOnRefresh` nas ligações cujo fornecedor a montante detém uma credencial
 revogável.
 
-O token guardado é removido quando a sessão termina, por qualquer via que a alcance: terminar sessão, revogar uma
-sessão a partir da página da conta, "terminar sessão em todo o lado" e a limpeza por expiração. Se um anfitrião não
-registar nenhum armazenamento, a cópia transportada no cookie de sessão é a alternativa de recurso.
+O token guardado é removido quando a sessão termina por fim de sessão, pela revogação de uma sessão a partir da
+página da conta ou por "terminar sessão em todo o lado", e quando uma sessão expirada é encontrada no início de
+sessão seguinte do seu utilizador. A limpeza por expiração em segundo plano remove apenas as linhas de sessão e
+deixa o token até à sua própria expiração, porque um refresh token emitido a partir da sessão pode durar mais do
+que ela. Se um anfitrião não registar nenhum armazenamento, a cópia transportada no cookie de sessão é a
+alternativa de recurso.
 
 Todas as sessões federadas por OIDC registam também a ligação a que pertencem (a claim `upstream_connection_id`),
 quer essa ligação revalide quer não. Trata-se apenas de registo interno: nada é resgatado para uma ligação sem o

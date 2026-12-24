@@ -32,7 +32,7 @@ COPY --from=frontend /app/dist/ demos/custom-server/wwwroot/
 RUN dotnet publish demos/custom-server/ -c Release -o /app/publish --no-restore
 
 # Stage 3: Runtime
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:de0ee358cdd672f7017a003bed21e9ac9ed48a27c922a59b18175b6e82fa7fee
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:48d998547a4ababd526e52f9d11420393ca8671648025978813ec7f46feae8b4
 WORKDIR /app
 COPY --from=backend /app/publish .
 EXPOSE 8080

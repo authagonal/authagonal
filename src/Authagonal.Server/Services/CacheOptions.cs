@@ -6,7 +6,13 @@ namespace Authagonal.Server.Services;
 /// </summary>
 public sealed class CacheOptions
 {
-    public int CorsCacheMinutes { get; set; } = 60;
+    internal const int DefaultCorsCacheMinutes = 5;
+
+    /// <summary>
+    /// The oldest a cached list of CORS origins may be when it is served. A node that misses an invalidation
+    /// goes on allowing a disabled client's origin for at most this long.
+    /// </summary>
+    public int CorsCacheMinutes { get; set; } = DefaultCorsCacheMinutes;
     public int OidcDiscoveryCacheMinutes { get; set; } = 60;
     public int SamlMetadataCacheMinutes { get; set; } = 60;
     public int OidcStateLifetimeMinutes { get; set; } = 10;

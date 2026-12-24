@@ -527,6 +527,22 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         await OkAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@eng.acme.test" }), HttpStatusCode.Created);
     }
 
+    // The operator's bound is per client, and an organisation-scoped token still has one. A token bound sharing no
+    // domain with it lets no address through.
+    [Fact]
+    public async Task ATokenBoundSharingNoDomainWithTheClientsBound_LetsNoAddressThrough()
+    {
+        _factory.Configuration[$"Scim:Clients:client-{Acme}:AllowedEmailDomains:0"] = "other.test";
+        var directory = await DirectoryAsync(Acme, "acme.test");
+        var person = await SeedAccountAsync("ada@acme.test", Acme, madeFor: Acme,
+            link: new() { UserName = "ada@acme.test", CreatedAccount = true });
+
+        await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName = "new@acme.test" }), HttpStatusCode.BadRequest, "invalidValue");
+        await OkAsync(PatchAsync(directory, person.Id, Replace("userName", "ada.new@acme.test")));
+
+        Assert.Equal("ada@acme.test", (await AccountAsync(person.Id)).Email);
+    }
+
     [Fact]
     public async Task AnAddressOutsideTheDomain_IsKept_ButNotVouchedFor()
     {

@@ -343,8 +343,8 @@
       },
       "Microsoft.AspNetCore.Authentication.JwtBearer": {
         "type": "Transitive",
-        "resolved": "10.0.10",
-        "contentHash": "VAcqS42zb9WJd9DjPdkVTS5YrQENmNzPNJuRu8VAW7x3TEWUipc4d4hHzVJdFB0h/KLdr4XcXZzRHcUOKVanMQ==",
+        "resolved": "10.0.16",
+        "contentHash": "eN8Y/Vybokgsl0kP1EwfknaAqyb/0AH2W9bJmk1jrhxh1z+q0iTi7vV/qMJOZFKU+YqaaVhpLFw7pEaGja0jGQ==",
         "dependencies": {
           "Microsoft.IdentityModel.Protocols.OpenIdConnect": "8.19.2"
         }
@@ -385,8 +385,8 @@
       },
       "Microsoft.Bcl.Cryptography": {
         "type": "Transitive",
-        "resolved": "10.0.2",
-        "contentHash": "LG9Yll3B5aNpxv0+D47g6LiOiKBIlodhcHdQwcYzo8VeexFLGqx5ymetmA2aBRyo9cCcWsQWrFsdbsr8LvmWDw=="
+        "resolved": "10.0.16",
+        "contentHash": "RwBTKBhOWE9vu8iX9RQPoEooRSaBwGdQMK+fRRjzan21cmjstnitC5d31xmxzdtXnpxXSFVhw1GZFOIo7NTHkA=="
       },
       "Microsoft.Bcl.Memory": {
         "type": "Transitive",
@@ -1138,6 +1138,7 @@
       "authagonal.core": {
         "type": "Project",
         "dependencies": {
+          "Microsoft.Bcl.Cryptography": "[10.*, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.3, )",
           "Microsoft.IdentityModel.Tokens": "[8.19.2, )"
         }
@@ -1149,7 +1150,8 @@
           "Authagonal.Core": "[1.0.0, )",
           "Authagonal.Server": "[1.0.0, )",
           "Azure.Data.Tables": "[12.11.0, )",
-          "Microsoft.Data.SqlClient": "[7.0.0, )"
+          "Microsoft.Data.SqlClient": "[7.0.0, )",
+          "System.Security.Cryptography.Pkcs": "[9.*, )"
         }
       },
       "authagonal.protocol": {
@@ -1157,7 +1159,7 @@
         "dependencies": {
           "Authagonal.Core": "[1.0.0, )",
           "BCrypt.Net-Next": "[4.1.0, )",
-          "Microsoft.AspNetCore.Authentication.JwtBearer": "[10.0.10, 11.0.0)",
+          "Microsoft.AspNetCore.Authentication.JwtBearer": "[10.0.16, 11.0.0)",
           "Microsoft.IdentityModel.JsonWebTokens": "[8.19.2, )",
           "Microsoft.IdentityModel.Protocols": "[8.19.2, )",
           "Microsoft.IdentityModel.Protocols.OpenIdConnect": "[8.19.2, )",
@@ -1179,7 +1181,7 @@
           "BCrypt.Net-Next": "[4.1.0, )",
           "DnsClient": "[1.8.0, )",
           "Fido2.AspNet": "[4.0.0, )",
-          "Microsoft.AspNetCore.Authentication.JwtBearer": "[10.0.10, 11.0.0)",
+          "Microsoft.AspNetCore.Authentication.JwtBearer": "[10.0.16, 11.0.0)",
           "Microsoft.Bcl.Memory": "[10.*, )",
           "Microsoft.IdentityModel.JsonWebTokens": "[8.19.2, )",
           "Microsoft.IdentityModel.Protocols": "[8.19.2, )",

@@ -47,7 +47,7 @@ A small number of read-heavy, slow-changing values are cached in memory per inst
 |---|---|---|
 | OIDC discovery documents | 60 minutes (configurable) | Delayed awareness of IdP key rotation |
 | SAML IdP metadata | 60 minutes (configurable) | Same |
-| CORS allowed origins | 60 minutes (configurable) | New origins take up to an hour to propagate |
+| CORS allowed origins | 5 minutes (configurable) | A change applies within 5 minutes, sooner where its announcement arrives |
 
 These caches are acceptable for production use. All durations are configurable via the `Cache` configuration section, see [Configuration](configuration). If you need immediate propagation, restart the affected instances.
 
@@ -59,7 +59,7 @@ By default, limits are enforced **in-process per node** behind the `IRateLimiter
 
 That trade-off is right for the volume limits and wrong for one case: a budget guarding a **guessable secret**. The device flow's `user_code` is a short string from a small alphabet, and the attempt limit is the only thing standing between an attacker and a code that grants a live session. A ceiling that multiplies by replica count is the wrong shape there, and it makes the real bound a property of your ingress configuration rather than of the server.
 
-Set **`Auth:DurableRateLimiting=true`** to move the counters into the store you already run, so every replica shares one budget. It costs a store round trip per rate-limit check, uses fixed windows (a budget of N allows up to 2N across a window boundary), and fails open if the store is unreachable, so it layers on the edge rule rather than replacing it. Counter rows are collected automatically on all three backends. See [Configuration → Cluster-wide limits](configuration#cluster-wide-limits-authdurableratelimiting).
+Set **`Auth:DurableRateLimiting=true`** to move the counters into the store you already run, so every replica shares one budget. It costs a store round trip per rate-limit check, uses fixed windows (a budget of N allows up to 2N across a window boundary), and falls back to per-instance limiting if the store is unreachable, so it layers on the edge rule rather than replacing it. Counter rows are collected automatically on all three backends. See [Configuration → Cluster-wide limits](configuration#cluster-wide-limits-authdurableratelimiting).
 
 ## Clustering
 

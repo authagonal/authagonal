@@ -127,13 +127,13 @@ Solo se llama si **todas** las aplicaciones devolvieron `approved: true` en la f
 }
 ```
 
-**Respuesta esperada:** `2xx` (con cualquier cuerpo). Su aplicación promueve el registro pendiente a confirmado. Una respuesta distinta de 2xx o un tiempo de espera agotado (10 segundos) cuenta como un Confirm fallido. Una respuesta correcta significa que su aplicación tiene ahora la cuenta del usuario, sea cual sea lo que respondió a `/try`: consulte [Aplicaciones que el usuario ya tenía](#apps-the-user-already-had).
+**Respuesta esperada:** `2xx` (con cualquier cuerpo). Su aplicación promueve el registro pendiente a confirmado. Una respuesta distinta de 2xx o un tiempo de espera agotado (10 segundos) cuenta como un Confirm fallido. Solo se lee el estado, así que el tamaño del cuerpo no importa. Una respuesta correcta significa que su aplicación tiene ahora la cuenta del usuario, sea cual sea lo que respondió a `/try`: consulte [Aplicaciones que el usuario ya tenía](#apps-the-user-already-had).
 
 ### Fase 3: Cancel {#phase-3-cancel}
 
 Se llama cuando la transacción falla, para limpiar lo que dejó:
 
-- Si el Try de **alguna** aplicación se rechazó, falló o agotó el tiempo de espera, **se envía Cancel a todas las aplicaciones que ya recibieron Try**: las aplicaciones cuyo Try tuvo éxito y también la aplicación cuyo Try falló, porque puede haber hecho trabajo antes de que el rechazo o el fallo llegara a Authagonal (un Try que agotó el tiempo de espera, en particular, puede haber terminado en el lado de la aplicación).
+- Si el Try de **alguna** aplicación se rechazó, falló (una respuesta de más de 1 MiB cuenta como fallo) o agotó el tiempo de espera, **se envía Cancel a todas las aplicaciones que ya recibieron Try**: las aplicaciones cuyo Try tuvo éxito y también la aplicación cuyo Try falló, porque puede haber hecho trabajo antes de que el rechazo o el fallo llegara a Authagonal (un Try que agotó el tiempo de espera, en particular, puede haber terminado en el lado de la aplicación).
 - Si el Confirm de una aplicación falla, se envía Cancel a la aplicación que falló y a todas las que aún no se han confirmado (consulte [En caso de fallo parcial de Confirm](#on-partial-confirm-failure)).
 
 Como también se cancela la aplicación que falló, un Cancel puede llegar a una aplicación que no tiene ningún registro para el `transactionId`; respóndalo igualmente con `2xx`. A una aplicación que ya tenía al usuario se le puede enviar un Cancel después de su Confirm (consulte [Aplicaciones que el usuario ya tenía](#apps-the-user-already-had)).

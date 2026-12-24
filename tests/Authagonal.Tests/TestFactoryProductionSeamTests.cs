@@ -210,7 +210,7 @@ public class TestFactoryProductionSeamTests
 
     /// <summary>
     /// The rate limiter must reach the tenant-scoping decorator in both containers. Registering the bare
-    /// in-process limiter here meant every key was counted WITHOUT its tenant prefix, so the cross-tenant
+    /// in-process limiter here meant every key was counted WITHOUT its tenant, so the cross-tenant
     /// budget exhaustion the decorator prevents was unobservable from the suite.
     /// </summary>
     [Fact]

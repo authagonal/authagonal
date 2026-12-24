@@ -20,6 +20,12 @@ public static class SafeOutboundHttp
         CancellationToken ct = default, Authagonal.Core.Services.OutboundAllowlist? allowlist = null) =>
         Authagonal.Core.Services.SafeOutboundHttp.SendAsync(client, request, logger, ct, allowlist);
 
+    /// <inheritdoc cref="Authagonal.Core.Services.SafeOutboundHttp.SendForStatusAsync"/>
+    public static Task<HttpResponseMessage> SendForStatusAsync(
+        HttpClient client, HttpRequestMessage request, ILogger? logger = null,
+        CancellationToken ct = default, Authagonal.Core.Services.OutboundAllowlist? allowlist = null) =>
+        Authagonal.Core.Services.SafeOutboundHttp.SendForStatusAsync(client, request, logger, ct, allowlist);
+
     /// <inheritdoc cref="Authagonal.Core.Services.SafeOutboundHttp.GetStringAsync"/>
     public static Task<string> GetStringAsync(
         HttpClient client, string url, ILogger? logger = null, CancellationToken ct = default,

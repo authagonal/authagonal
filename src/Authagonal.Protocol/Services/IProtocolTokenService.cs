@@ -132,6 +132,12 @@ public interface IProtocolTokenService
         IReadOnlyList<string> scopes,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Revokes a refresh token issued to <paramref name="clientId"/> and the access tokens it tracks. For a
+    /// token that has already been rotated, also revokes the live token that descends from it; the subject's
+    /// other refresh token chains at the client are left alone. False when the token is unknown or belongs to
+    /// another client.
+    /// </summary>
     Task<bool> RevokeRefreshTokenAsync(
         string token,
         string clientId,

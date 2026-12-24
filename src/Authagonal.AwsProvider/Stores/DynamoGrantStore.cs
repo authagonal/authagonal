@@ -109,7 +109,13 @@ public sealed class DynamoGrantStore(
     public async Task<PersistedGrant?> GetAsync(string key, CancellationToken ct = default)
     {
         var item = await grants.GetAsync(partitioner.PK(HashKey(key)), GrantSk, ct).ConfigureAwait(false);
-        return item is null ? null : await ReadGrantAsync(item, ct).ConfigureAwait(false);
+        if (item is null) return null;
+
+        var grant = await ReadGrantAsync(item, ct).ConfigureAwait(false);
+        // The item has no version attribute, so the stored document itself says which state was read. As stored,
+        // not re-encrypted: the cipher need not give the same text twice.
+        grant.Version = item.GetStr("data");
+        return grant;
     }
 
     public async Task ConsumeAsync(string key, CancellationToken ct = default)
@@ -179,15 +185,24 @@ public sealed class DynamoGrantStore(
         item.PutS("data", json);
 
         // Same condition as the consume-mark: the row must exist and must not be consumed. A concurrent
-        // consume or delete fails the condition and this caller loses.
+        // consume or delete fails the condition and this caller loses. For a grant that was read from here the
+        // document must also still be the one that was read.
+        var put = new PutItemRequest
+        {
+            TableName = grants.Name,
+            Item = item,
+            ConditionExpression = "attribute_exists(pk) AND attribute_not_exists(consumedAt)",
+        };
+        if (grant.Version is not null)
+        {
+            put.ConditionExpression += " AND #data = :read";
+            put.ExpressionAttributeNames = new Dictionary<string, string> { ["#data"] = "data" }; // a reserved word
+            put.ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":read"] = new() { S = grant.Version } };
+        }
+
         try
         {
-            await grants.Client.PutItemAsync(new PutItemRequest
-            {
-                TableName = grants.Name,
-                Item = item,
-                ConditionExpression = "attribute_exists(pk) AND attribute_not_exists(consumedAt)",
-            }, ct).ConfigureAwait(false);
+            await grants.Client.PutItemAsync(put, ct).ConfigureAwait(false);
         }
         catch (ConditionalCheckFailedException)
         {
@@ -358,7 +373,7 @@ public sealed class DynamoGrantStore(
 
     /// <summary>
     /// Bulk subject removal. <paramref name="types"/> null means every type; otherwise only those types
-    /// are removed (the index item carries <c>type</c>, so this costs no extra reads).
+    /// are removed (the type leads the index item's sort key, so this costs no extra reads).
     /// </summary>
     private async Task<int> RemoveBySubjectCoreAsync(
         string subjectId, string? clientId, HashSet<string>? types, CancellationToken ct,
@@ -371,7 +386,7 @@ public sealed class DynamoGrantStore(
         var items = new List<Dictionary<string, AttributeValue>>();
         await foreach (var item in grantsBySubject.QueryAsync(spk, filterExpression: filter, values: values, consistentRead: true, ct: ct).ConfigureAwait(false))
         {
-            if (types is not null && !types.Contains(item.GetStr("type"))) continue;
+            if (types is not null && !types.Contains(TypeFromSubjectSk(item.GetStr(Dyn.Sk)))) continue;
             items.Add(item);
         }
 
@@ -465,6 +480,13 @@ public sealed class DynamoGrantStore(
             SessionId = grant.SessionId,
             Issuer = grant.Issuer,
         }, AwsJsonContext.Default.PersistedGrant);
+
+    /// <summary>The grant type that leads a subject-index sort key.</summary>
+    private static string TypeFromSubjectSk(string sk)
+    {
+        var bar = sk.IndexOf('|');
+        return bar >= 0 ? sk[..bar] : sk;
+    }
 
     /// <summary>The hashed key embedded in a subject-index sort key.</summary>
     private static string HashedKeyFromSubjectSk(string sk)

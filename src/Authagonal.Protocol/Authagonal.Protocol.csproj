@@ -42,8 +42,8 @@
          this package is published to nuget.org, so a net9.0 consumer restoring the old floor got
          them silently. net10.0 was an exact 10.0.5, which is the opposite of a floor: it forbade the
          five security releases that followed it rather than requiring them. -->
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="[9.0.18,10.0.0)" Condition="'$(TargetFramework)' == 'net9.0'" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="[10.0.10,11.0.0)" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="[9.0.23,10.0.0)" Condition="'$(TargetFramework)' == 'net9.0'" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="[10.0.16,11.0.0)" Condition="'$(TargetFramework)' == 'net10.0'" />
     <PackageReference Include="BCrypt.Net-Next" Version="4.1.0" />
   </ItemGroup>
 

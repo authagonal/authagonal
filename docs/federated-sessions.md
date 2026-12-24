@@ -76,9 +76,11 @@ There is no interface to write here. The durable store
 redemption is internal. You only flip `RevalidateOnRefresh` on the connections whose upstream owns a
 revocable credential.
 
-The stored token is removed when the session ends by any route that reaches it: sign-out, revoking a session
-from the account page, "sign out everywhere", and the expiry sweep. If a host registers no store, the copy
-carried on the session cookie is the fallback.
+The stored token is removed when the session ends by sign-out, revoking a session from the account page, or
+"sign out everywhere", and when an expired session is met at its user's next sign-in. The background expiry
+sweep removes only the session rows and leaves the token to its own expiry, because a refresh token issued
+from the session can outlive it. If a host registers no store, the copy carried on the session cookie is the
+fallback.
 
 Every OIDC-federated session also records which connection owns it (the `upstream_connection_id` claim),
 whether or not that connection revalidates. That is bookkeeping only: nothing is redeemed for a connection

@@ -24,7 +24,9 @@ namespace Authagonal.Server.Middleware;
 /// </para>
 /// <para>
 /// It acts on <c>/connect/authorize</c> whatever the method (the test is on the path alone, trailing
-/// slash trimmed) and on <c>POST /connect/par</c>, and on nothing else. Path-gated on purpose: it costs
+/// slash trimmed) and on <c>POST /connect/par</c>, and on nothing else. The parameters of a resumed
+/// pushed request are not on the wire here: the authorize endpoint holds those to the pin, by the same
+/// <see cref="OrganizationPin"/> rule. Path-gated on purpose: it costs
 /// a store read, and it must not ride on <c>/assets/*</c>, the login document or any other traffic the
 /// host serves. A host registers whatever sets <see cref="ITenantContext"/> before
 /// <c>UseAuthagonal</c>, which places this after it.
@@ -32,20 +34,14 @@ namespace Authagonal.Server.Middleware;
 /// </remarks>
 public sealed class OrganizationPinMiddleware(RequestDelegate next, ILogger<OrganizationPinMiddleware> logger)
 {
-    /// <summary>
-    /// The authorize-request parameter names that carry an organisation. All three are accepted by the
-    /// authorize endpoints, so a pin that only inspected <c>organization</c> would be bypassable by
-    /// sending <c>org_id</c> instead.
-    /// </summary>
-    private static readonly string[] OrganizationParameters = ["organization", "org_slug", "org_id"];
-
     /// <summary>The OIDC authorization endpoint — the only path that reads the organisation parameter off the query string.</summary>
     private const string AuthorizePath = "/connect/authorize";
 
     /// <summary>
     /// The pushed-authorization endpoint. A pushed request's parameters are stored here and read back from
     /// that payload when <c>/connect/authorize?request_uri=…</c> resumes — the query string of that
-    /// resume call is never consulted for them — so this is where a pushed request has to be pinned.
+    /// resume call is never consulted for them — so they are pinned here as they are stored, and again
+    /// by the authorize endpoint on whichever host resumes them.
     /// </summary>
     private const string PushedAuthorizationPath = "/connect/par";
 
@@ -55,10 +51,6 @@ public sealed class OrganizationPinMiddleware(RequestDelegate next, ILogger<Orga
     /// endpoint's bound exists to prevent.
     /// </summary>
     private const long MaxPushedAuthorizationBodyBytes = 32 * 1024;
-
-    /// <summary>The refusal body, written as a literal so the trimmer has no serialiser to preserve.</summary>
-    private const string RefusalBody =
-        "{\"error\":\"access_denied\",\"error_description\":\"The requested organization is not available on this domain.\"}";
 
     public async Task InvokeAsync(HttpContext context)
     {
@@ -89,36 +81,12 @@ public sealed class OrganizationPinMiddleware(RequestDelegate next, ILogger<Orga
     /// </summary>
     private async Task<bool> ApplyPinnedOrganizationAsync(HttpContext context, bool isPushed)
     {
-        var tenantContext = context.RequestServices.GetService<ITenantContext>();
-        if (tenantContext is null
-            || !tenantContext.OrganizationIdIsAuthoritative
-            || string.IsNullOrEmpty(tenantContext.OrganizationId))
+        if (await OrganizationPin.FindAsync(context, logger) is not { } pin)
             return false;
-
-        var pinnedId = tenantContext.OrganizationId;
-
-        // Resolved from the request's services rather than up front: a multi-tenant host registers the
-        // store per tenant, and this middleware also runs for requests that never resolve a tenant.
-        var organizations = context.RequestServices.GetService<IOrganizationStore>();
-        var pinned = organizations is null
-            ? null
-            : await organizations.GetAsync(pinnedId, context.RequestAborted);
-
-        if (pinned is null)
-        {
-            // Dangling pin: the organisation was deleted and the host outlived it, which is deliberate —
-            // deleting an organisation does not delete the hosts pinned to it. Treat it as no pin at
-            // all, so the host keeps working as the tenant-level host it was before, rather than
-            // injecting an id the endpoint would then refuse and failing every login on the host.
-            logger.LogWarning(
-                "Host {Host} is pinned to organization {OrganizationId}, which no longer exists in tenant {TenantId}; serving it as a tenant-level host",
-                context.Request.Host.Host, pinnedId, tenantContext.TenantId);
-            return false;
-        }
 
         return isPushed
-            ? await PinPushedAuthorizationAsync(context, organizations!, pinned)
-            : await PinAuthorizeQueryAsync(context, organizations!, pinned);
+            ? await PinPushedAuthorizationAsync(context, pin.Store, pin.Organization)
+            : await PinAuthorizeQueryAsync(context, pin.Store, pin.Organization);
     }
 
     /// <summary>
@@ -129,31 +97,37 @@ public sealed class OrganizationPinMiddleware(RequestDelegate next, ILogger<Orga
         HttpContext context, IOrganizationStore organizations, Organization pinned)
     {
         var query = context.Request.Query;
-        string? requested = null;
-        foreach (var name in OrganizationParameters)
-        {
-            if (query[name].FirstOrDefault() is { } value && !string.IsNullOrWhiteSpace(value))
-            {
-                requested = value.Trim();
-                break;
-            }
-        }
+        var naming = await OrganizationPin.CheckAsync(
+            organizations, pinned,
+            query.SelectMany(p => p.Value.Select(v => (p.Key, v))),
+            context.RequestAborted);
 
-        if (requested is not null)
-            return await RefuseUnlessPinnedAsync(context, organizations, pinned, requested);
+        if (naming == OrganizationPin.Naming.Refused)
+            return await RefusePinnedAsync(context, pinned, "the request named a different organization");
+
+        // The query is read ignoring case, so the endpoint sees the pinned organisation in either casing. A
+        // blank value beside it names nothing, but would be read as the parameter repeated, so it is dropped.
+        if (naming != OrganizationPin.Naming.None)
+        {
+            if (query.Any(p => p.Value.Any(v => OrganizationPin.IsBlankOrganization(p.Key, v))))
+                context.Request.QueryString = QueryString.Create(query.SelectMany(p => p.Value
+                    .Where(v => !OrganizationPin.IsBlankOrganization(p.Key, v))
+                    .Select(v => new KeyValuePair<string, string?>(p.Key, v))));
+            return false;
+        }
 
         // A pushed request resumes here with a request_uri, and the endpoint then reads its parameters
         // from the stored payload — this query string is never consulted for them. Appending would be a
-        // silent no-op; that leg is pinned at /connect/par instead.
+        // silent no-op; the endpoint pins the stored parameters instead.
         if (!string.IsNullOrWhiteSpace(query["request_uri"].FirstOrDefault()))
             return false;
 
         // Any blank alias the request carries names no organisation, but the endpoint would still read
         // it beside the pin as a repeated or conflicting parameter, so they are dropped first.
         var kept = query
-            .Where(p => !OrganizationParameters.Contains(p.Key, StringComparer.OrdinalIgnoreCase))
+            .Where(p => !OrganizationPin.IsOrganizationParameter(p.Key))
             .SelectMany(p => p.Value.Select(v => new KeyValuePair<string, string?>(p.Key, v)));
-        context.Request.QueryString = QueryString.Create(kept).Add("organization", pinned.Id);
+        context.Request.QueryString = QueryString.Create(kept).Add(OrganizationPin.Parameter, pinned.Id);
         logger.LogDebug(
             "Pinned authorization request on {Host} to organization {OrganizationId}",
             context.Request.Host.Host, pinned.Id);
@@ -198,34 +172,35 @@ public sealed class OrganizationPinMiddleware(RequestDelegate next, ILogger<Orga
         var body = System.Text.Encoding.UTF8.GetString(raw);
         var fields = QueryHelpers.ParseQuery(body);
 
-        string? requested = null;
-        foreach (var name in OrganizationParameters)
-        {
-            if (fields.TryGetValue(name, out var values)
-                && values.FirstOrDefault() is { } value
-                && !string.IsNullOrWhiteSpace(value))
-            {
-                requested = value.Trim();
-                break;
-            }
-        }
+        var naming = await OrganizationPin.CheckAsync(
+            organizations, pinned,
+            fields.SelectMany(f => f.Value.Select(v => (f.Key, v))),
+            context.RequestAborted);
 
-        if (requested is not null)
+        if (naming == OrganizationPin.Naming.Refused)
+            return await RefusePinnedAsync(context, pinned, "the request named a different organization");
+
+        var pinnedByName = naming == OrganizationPin.Naming.Pinned;
+        if (pinnedByName && !fields.Any(f => f.Value.Any(v => OrganizationPin.IsBlankOrganization(f.Key, v))))
         {
-            // Put the body back either way: the refusal path writes a response and never calls the
-            // endpoint, but an accepted one must hand it a readable stream.
+            // Hand the endpoint the body as it arrived.
             request.Body = new MemoryStream(raw);
             request.ContentLength = raw.Length;
-            return await RefuseUnlessPinnedAsync(context, organizations, pinned, requested);
+            return false;
         }
 
-        // Blank aliases are dropped for the same reason as on the query: beside the pin they would be
-        // stored as a repeated or conflicting organisation parameter.
+        // Blank values are dropped for the same reason as on the query: beside the pin they would be stored
+        // as a repeated or conflicting organisation parameter. Where the request does not name the pin in a
+        // casing the stored request is read by, every organisation name goes and the pin is supplied.
         var keptBody = string.Join("&", fields
-            .Where(f => !OrganizationParameters.Contains(f.Key, StringComparer.OrdinalIgnoreCase))
-            .SelectMany(f => f.Value.Select(v => Uri.EscapeDataString(f.Key) + "=" + Uri.EscapeDataString(v ?? ""))));
-        var pinnedBody = System.Text.Encoding.UTF8.GetBytes(
-            (keptBody.Length == 0 ? "" : keptBody + "&") + "organization=" + Uri.EscapeDataString(pinned.Id));
+            .SelectMany(f => f.Value
+                .Where(v => !OrganizationPin.IsOrganizationParameter(f.Key)
+                    || (pinnedByName && !OrganizationPin.IsBlankOrganization(f.Key, v)))
+                .Select(v => Uri.EscapeDataString(f.Key) + "=" + Uri.EscapeDataString(v ?? ""))));
+        var pinnedBody = System.Text.Encoding.UTF8.GetBytes(pinnedByName
+            ? keptBody
+            : (keptBody.Length == 0 ? "" : keptBody + "&")
+              + OrganizationPin.Parameter + "=" + Uri.EscapeDataString(pinned.Id));
         request.Body = new MemoryStream(pinnedBody);
         request.ContentLength = pinnedBody.Length;
         logger.LogDebug(
@@ -235,60 +210,23 @@ public sealed class OrganizationPinMiddleware(RequestDelegate next, ILogger<Orga
     }
 
     /// <summary>
-    /// Refuses the request unless <paramref name="requested"/> names the pinned organisation. Returns
-    /// true when it was refused.
+    /// Writes the pin's refusal and returns true, so every caller can <c>return await</c> it. The
+    /// <paramref name="reason"/> is logged, never sent.
     /// </summary>
     /// <remarks>
-    /// The requested value is resolved before comparing, by the rule <see cref="OrganizationSelector"/>
-    /// uses everywhere else: a value carrying any uppercase character cannot be a slug (slugs are
-    /// lowercase-only), so it is read as an id, exactly and once; an all-lowercase value could be either
-    /// and is tried as a slug first. Comparing the raw strings instead would refuse a relying party that
-    /// names the pinned organisation by its slug while the host pins its id.
-    /// <para>
     /// The refusal is delivered directly rather than reflected to <c>redirect_uri</c>. Reflecting it
     /// would mean re-implementing the registered-redirect-URI check here, and bouncing an OAuth error to
     /// a URI this middleware has not validated against the client is the open redirect that check exists
     /// to prevent. The condition is a misconfiguration between a pinned host and a relying party, not an
     /// end-user state, so a visible error is the useful one.
-    /// </para>
     /// <para>
     /// The requested value is caller-supplied and so is never echoed into the response or the log
     /// message — an error_description travels to the relying party and often onto a screen.
     /// </para>
     /// </remarks>
-    private async Task<bool> RefuseUnlessPinnedAsync(
-        HttpContext context, IOrganizationStore organizations, Organization pinned, string requested)
-    {
-        var resolved = await OrganizationSelector.ResolveBySlugThenIdAsync(
-            organizations, requested, context.RequestAborted);
-
-        if (resolved is not null && string.Equals(resolved.Id, pinned.Id, StringComparison.Ordinal))
-            return false;
-
-        return await RefusePinnedAsync(context, pinned, "the request named a different organization");
-    }
-
-    /// <summary>
-    /// Writes the one refusal this middleware has and returns true, so every caller can
-    /// <c>return await</c> it. The <paramref name="reason"/> is logged, never sent.
-    /// </summary>
-    /// <remarks>
-    /// One body for every reason on purpose. A caller learns only that the request may not proceed on
-    /// this host, not which of the checks stopped it — a conflicting organisation, a content type whose
-    /// fields cannot be inspected, or a body too large to inspect are all "this request cannot be
-    /// pinned, so it does not run", and telling them apart would only help someone looking for the shape
-    /// that does not get inspected.
-    /// </remarks>
     private async Task<bool> RefusePinnedAsync(HttpContext context, Organization pinned, string reason)
     {
-        logger.LogWarning(
-            "Refusing an authorization request on {Host}: the host is pinned to organization {OrganizationId} and {Reason}",
-            context.Request.Host.Host, pinned.Id, reason);
-
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        context.Response.Headers.CacheControl = "no-store";
-        context.Response.ContentType = "application/json; charset=utf-8";
-        await context.Response.WriteAsync(RefusalBody, context.RequestAborted);
+        await OrganizationPin.RefuseAsync(context, pinned, reason, logger);
         return true;
     }
 

@@ -126,13 +126,13 @@ Called only if **all** apps returned `approved: true` in the try phase.
 }
 ```
 
-**Expected response:** `2xx` (any body). Your app promotes the pending record to confirmed. A non-2xx response or a timeout (10 seconds) counts as a failed confirm. A successful answer means your app holds the user's account now, whatever it answered to `/try`: see [Apps the user already had](#apps-the-user-already-had).
+**Expected response:** `2xx` (any body). Your app promotes the pending record to confirmed. A non-2xx response or a timeout (10 seconds) counts as a failed confirm. Only the status is read, so the size of the body does not matter. A successful answer means your app holds the user's account now, whatever it answered to `/try`: see [Apps the user already had](#apps-the-user-already-had).
 
 ### Phase 3: Cancel
 
 Called when the transaction fails, to clean up what it left:
 
-- If **any** app's try was rejected, failed or timed out, **every app already tried is sent cancel**: the apps whose try succeeded, and the app whose try failed too, because it may have done work before the refusal or the failure reached Authagonal (a timed-out try in particular may have finished on the app's side).
+- If **any** app's try was rejected, failed (a response over 1 MiB counts as failed) or timed out, **every app already tried is sent cancel**: the apps whose try succeeded, and the app whose try failed too, because it may have done work before the refusal or the failure reached Authagonal (a timed-out try in particular may have finished on the app's side).
 - If an app's confirm fails, the failing app and every app not yet confirmed are sent cancel (see [On Partial Confirm Failure](#on-partial-confirm-failure)).
 
 Because the failing app is cancelled too, a cancel can reach an app that holds no record for the `transactionId`; answer it with `2xx` all the same. An app that already held the user can be sent cancel after its confirm (see [Apps the user already had](#apps-the-user-already-had)).

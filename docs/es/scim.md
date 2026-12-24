@@ -121,6 +121,8 @@ Los operadores también pueden establecer un límite en la configuración:
 Los dos se **intersecan**, y una lista vacía en cualquiera de las dos fuentes significa "esta fuente no impone ningún límite". Así, si
 ambas están vacías, no hay restricción; si solo hay una, se aplica por sí sola; y cuando ambas están establecidas, solo se
 permiten los dominios presentes en las dos: emitir un token puede reducir el límite configurado por un operador, pero nunca ampliarlo.
+Si ambas están establecidas y no comparten ningún dominio, el token no permite ninguna dirección, y la emisión de un token así se rechaza
+con `400 invalid_request`. (Cuando cambia el límite configurado, un token emitido antes solo se rechaza para cualquier dirección si tiene un límite propio que no comparte ningún dominio con el nuevo; en caso contrario sigue funcionando, para los dominios que permiten ambos límites o, si solo está definido uno de los dos, para ese.)
 
 Se aplica por igual en la creación, en `PUT` y en `PATCH`, de modo que un cambio de nombre no puede trasladar una cuenta a un dominio que la credencial
 no tiene permitido aprovisionar.
@@ -236,6 +238,8 @@ desaprovisionamiento `active: false` detrás de un atributo sin relación.)
 La flexibilización es limitada: una ruta BÁSICA mal escrita, como `name.givenNam`, sigue respondiendo `400`, y
 los atributos de solo lectura (`id`, `meta`, `groups`) mantienen su rechazo por `mutability`.
 
+Una operación PATCH sin `path` aplica todos los atributos anteriores que nombre su `value`, incluidos `emails` (cuando no se indica `userName`), `displayName` (cuando no se indica ni `name.givenName` ni `name.familyName`) y los nombres escritos como `name.givenName`. Los demás atributos básicos de un valor así no se almacenan y se omiten, y el resto del valor se aplica. En un `add` sin `path`, una entrada de `emails` cambia la dirección de la cuenta solo si es principal, de tipo `work` o sin tipo; otra dirección la deja como está. Un valor de `emails` que no nombra ninguna dirección (una cadena o una matriz vacías, o entradas cuyo `value` falta, es `null` o está vacío) deja la dirección como está, y el resto de la operación se aplica. Un atributo de cadena (`userName`, `externalId`, las partes del nombre, `displayName`, `preferredLanguage`, `locale`) con un valor que no es una cadena, un `emails` que no es ni una cadena ni una matriz, una entrada de `emails` que no es un objeto, y una entrada de `emails` con un `value` de otro tipo se rechazan con 400 `invalidValue`, con o sin `path`. `null` es distinto: para `emails` o un atributo de cadena se ignora en una operación sin `path`, y se rechaza con 400 cuando un `path` nombra el atributo. `active` con valor `null` se rechaza con 400 en ambos casos. Los `members` de un grupo solo los cambia una operación cuyo `path` los nombre, y ahí una entrada que no es un objeto se rechaza con 400 `invalidValue`.
+
 Tenga en cuenta que el atributo empresarial `organization` **no** se convierte en el `org_id` del usuario. Ese valor lo
 afirma el propio proveedor de identidad del cliente, mientras que la vinculación de la credencial descrita arriba la establece el
 operador; use en su lugar `organizationId` en el token.
@@ -304,6 +308,8 @@ negativo se rechaza con un `400` en lugar de ajustarse.
 - **Quitar un miembro concreto (matriz de valores):** `op: "remove"` con `path: "members"` y una matriz de valores con los ids de los miembros que se quitan (la forma que envía Entra ID).
 - **Quitar un miembro concreto (filtro de ruta):** `op: "remove"` con `path: 'members[value eq "user-id"]'`, con el id en el filtro de ruta y sin valor (la forma que envía Okta para desaprovisionar).
 - **Quitar todos los miembros:** `op: "remove"` con `path: "members"` y sin valor vacía el grupo.
+
+Un valor de `members` que no sea un array se rechaza con `400 invalidValue`.
 
 ### Asignación de grupos a roles {#group-to-role-mapping}
 La pertenencia a un grupo SCIM puede conceder roles de aplicación. Las asignaciones son una fila por cada par (grupo, rol), y un grupo puede conceder varios roles. Se resuelven al **emitir el token**: los roles efectivos de un usuario son sus roles asignados directamente más los roles de cada grupo con asignación de roles al que pertenece, de modo que añadir o quitar un miembro de un grupo surte efecto en el siguiente token sin tocar el registro del usuario. Un almacén de asignaciones vacío no tiene ningún efecto.

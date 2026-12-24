@@ -9,8 +9,8 @@ namespace Authagonal.Core.Services;
 /// <para>
 /// A store that cannot be reached is an outage: the cluster-wide bound is unavailable, and refusing every
 /// request would turn a storage blip into a total authentication outage. That is the documented posture and
-/// it stays — <see cref="DurableRateLimiter"/> logs at Error and allows the call, leaving the per-node
-/// limiter and the edge as what remains.
+/// it stays — <see cref="DurableRateLimiter"/> logs at Error and counts the call in the instance that received
+/// it, against a budget of the same size.
 /// </para>
 /// <para>
 /// Losing a compare-and-set race repeatedly on one counter is the opposite situation. A rate-limit bucket is

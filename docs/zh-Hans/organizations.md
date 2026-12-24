@@ -500,7 +500,7 @@ Organizations__PinnedHosts__login.acme.example=org_7f3a
 
 在具有权威性的绑定下，`/connect/authorize` 和 `POST /connect/par`（不包括其他端点）被限定在所绑定的组织：
 
-- 未指明组织（`organization`、`org_slug` 或 `org_id`）的请求会被加上 `organization=<所绑定的 id>`：加到查询字符串中；对于 PAR，则加到表单正文中。携带 `request_uri` 的授权请求保持不变。
+- 未指明组织（`organization`、`org_slug` 或 `org_id`）的请求会被加上 `organization=<所绑定的 id>`：加到查询字符串中；对于 PAR，则加到表单正文中。对于携带 `request_uri` 的授权请求，绑定会应用于它所指向的已存储请求的参数：未指明组织的请求以所绑定的组织继续，指明其他组织的请求则按下文所述被拒绝。这些参数名称的匹配不区分大小写。
 - 通过 slug 或 id 指明所绑定组织的请求予以放行。
 - 指明任何其他组织或不存在的组织的请求会被拒绝，且绝不会被重定向：
 

@@ -127,13 +127,13 @@ Chamada apenas se **todas** as aplicações tiverem devolvido `approved: true` n
 }
 ```
 
-**Resposta esperada:** `2xx` (qualquer corpo). A sua aplicação promove o registo pendente a confirmado. Uma resposta que não seja 2xx ou um tempo limite esgotado (10 segundos) conta como confirmação falhada. Uma resposta de sucesso significa que a sua aplicação tem agora a conta do utilizador, independentemente do que respondeu a `/try`: veja [Aplicações que o utilizador já tinha](#apps-the-user-already-had).
+**Resposta esperada:** `2xx` (qualquer corpo). A sua aplicação promove o registo pendente a confirmado. Uma resposta que não seja 2xx ou um tempo limite esgotado (10 segundos) conta como confirmação falhada. Só o estado é lido, pelo que o tamanho do corpo não importa. Uma resposta de sucesso significa que a sua aplicação tem agora a conta do utilizador, independentemente do que respondeu a `/try`: veja [Aplicações que o utilizador já tinha](#apps-the-user-already-had).
 
 ### Fase 3: Cancel {#phase-3-cancel}
 
 Chamada quando a transação falha, para limpar o que ela deixou:
 
-- Se o Try de **alguma** aplicação for rejeitado, falhar ou esgotar o tempo limite, **é enviado Cancel a todas as aplicações já testadas com Try**: as aplicações cujo Try teve êxito e também a aplicação cujo Try falhou, porque pode ter feito trabalho antes de a rejeição ou a falha chegar ao Authagonal (um Try que esgotou o tempo limite, em particular, pode ter terminado do lado da aplicação).
+- Se o Try de **alguma** aplicação for rejeitado, falhar (uma resposta superior a 1 MiB conta como falha) ou esgotar o tempo limite, **é enviado Cancel a todas as aplicações já testadas com Try**: as aplicações cujo Try teve êxito e também a aplicação cujo Try falhou, porque pode ter feito trabalho antes de a rejeição ou a falha chegar ao Authagonal (um Try que esgotou o tempo limite, em particular, pode ter terminado do lado da aplicação).
 - Se a confirmação de uma aplicação falhar, é enviado Cancel à aplicação que falhou e a todas as que ainda não foram confirmadas (ver [Em caso de falha parcial da confirmação](#on-partial-confirm-failure)).
 
 Como a aplicação que falhou também é cancelada, um Cancel pode chegar a uma aplicação que não tem nenhum registo para o `transactionId`; responda-lhe na mesma com `2xx`. Uma aplicação que já detinha o utilizador pode receber um Cancel depois do seu Confirm (consulte [Aplicações que o utilizador já tinha](#apps-the-user-already-had)).

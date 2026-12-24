@@ -79,9 +79,11 @@ Aquí no hay ninguna interfaz que escribir. El almacén duradero
 el canje es interno. Usted solo activa `RevalidateOnRefresh` en las conexiones cuyo IdP de origen gestiona una
 credencial revocable.
 
-El token almacenado se elimina cuando la sesión termina, sea cual sea la vía que llegue a ella: el cierre de sesión,
-la revocación de una sesión desde la página de la cuenta, «cerrar sesión en todas partes» y la limpieza por
-caducidad. Si un host no registra ningún almacén, se recurre a la copia que lleva la cookie de sesión.
+El token almacenado se elimina cuando la sesión termina por cierre de sesión, por la revocación de una sesión desde
+la página de la cuenta o por «cerrar sesión en todas partes», y cuando en el siguiente inicio de sesión de su
+usuario se encuentra una sesión caducada. La limpieza por caducidad en segundo plano elimina solo las filas de
+sesión y deja el token hasta su propia caducidad, porque un token de actualización emitido desde la sesión puede
+sobrevivirla. Si un host no registra ningún almacén, se recurre a la copia que lleva la cookie de sesión.
 
 Toda sesión federada por OIDC también registra qué conexión es su propietaria (el claim `upstream_connection_id`),
 tanto si esa conexión revalida como si no. Es solo un registro contable: no se canjea nada para una conexión que no

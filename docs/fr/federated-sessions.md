@@ -79,9 +79,11 @@ Il n'y a aucune interface à écrire ici. Le stockage durable (`IUpstreamRefresh
 automatiquement par les fournisseurs de stockage Azure, AWS et SQL, et l'échange est interne. Il vous suffit
 d'activer `RevalidateOnRefresh` sur les connexions dont l'amont détient un identifiant révocable.
 
-Le jeton stocké est supprimé lorsque la session prend fin, quelle que soit la voie qui y aboutit : déconnexion,
-révocation d'une session depuis la page du compte, « se déconnecter partout » et balayage des expirations. Si un
-hôte n'enregistre aucun stockage, la copie portée par le cookie de session sert de solution de repli.
+Le jeton stocké est supprimé lorsque la session prend fin par déconnexion, par révocation d'une session depuis la
+page du compte ou par « se déconnecter partout », et lorsqu'une session expirée est rencontrée à la prochaine
+connexion de son utilisateur. Le balayage des expirations en arrière-plan ne supprime que les lignes de session et
+laisse le jeton jusqu'à sa propre expiration, car un jeton d'actualisation émis depuis la session peut lui survivre.
+Si un hôte n'enregistre aucun stockage, la copie portée par le cookie de session sert de solution de repli.
 
 Chaque session fédérée par OIDC enregistre aussi la connexion à laquelle elle appartient (la revendication
 `upstream_connection_id`), que cette connexion revalide ou non. Il ne s'agit que de comptabilité : rien n'est

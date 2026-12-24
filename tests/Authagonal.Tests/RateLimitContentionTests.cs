@@ -1,7 +1,14 @@
 using Authagonal.AzureProvider.Stores;
 using Authagonal.Core.Services;
+using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
+using Azure;
+using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Data.Tables;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Tests;
@@ -11,8 +18,8 @@ namespace Authagonal.Tests;
 /// </summary>
 /// <remarks>
 /// A durable limiter has two failure modes and they need opposite answers. A store it cannot reach is an
-/// outage: refusing every request would turn a storage blip into a total authentication outage, so it allows
-/// the call and logs at Error. Losing every compare-and-set on one counter is not an outage — a rate-limit
+/// outage: refusing every request would turn a storage blip into a total authentication outage, so it counts
+/// the call in the instance and logs at Error. Losing every compare-and-set on one counter is not an outage — a rate-limit
 /// bucket is the most contended row in the system by design, so that is many callers hitting one budget at
 /// this instant, which is the condition being measured.
 /// <para>
@@ -40,12 +47,12 @@ public sealed class DurableRateLimiterFailureDirectionTests
         => Assert.True(await IsLimitedAsync(new RateLimitContentionException("25 attempts, all lost")));
 
     /// <summary>
-    /// A store that cannot be reached fails OPEN, which is the documented posture and stays.
+    /// A store that cannot be reached does not refuse the request; it is counted in this process instead.
     /// </summary>
     /// <remarks>
     /// The control that keeps the fix honest. "Refuse when anything goes wrong" would satisfy the assertion
     /// above and would mean a storage blip signs out the entire deployment — which is the outcome the
-    /// fail-open was chosen to avoid, and the reason the two cases had to be told apart rather than merged.
+    /// per-instance fallback avoids, and the reason the two cases had to be told apart rather than merged.
     /// </remarks>
     [Fact]
     public async Task AnUnreachableStore_AllowsTheRequest()
@@ -63,6 +70,193 @@ public sealed class DurableRateLimiterFailureDirectionTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             limiter.IsRateLimitedAsync("k", 5, TimeSpan.FromMinutes(1), cts.Token));
+    }
+
+    /// <summary>Stands for a caller that leaves as the store gives up on a contended counter.</summary>
+    private sealed class CancelThenContend(CancellationTokenSource caller) : IRateLimitCounterStore
+    {
+        public Task<long> IncrementAsync(string bucketKey, DateTimeOffset expiresAt, CancellationToken ct = default)
+        {
+            caller.Cancel();
+            throw new RateLimitContentionException("25 attempts, all lost");
+        }
+    }
+
+    [Fact]
+    public async Task ACallerThatHasCancelled_IsNotAnsweredAsContention()
+    {
+        using var cts = new CancellationTokenSource();
+        var limiter = new DurableRateLimiter(new CancelThenContend(cts), NullLogger<DurableRateLimiter>.Instance);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            limiter.IsRateLimitedAsync("k", 5, TimeSpan.FromMinutes(1), cts.Token));
+    }
+}
+
+/// <summary>
+/// A bucket key holds what the budget is counted against (an address, an email, a device code). The
+/// counter store's messages name the kind of bucket and leave the key out.
+/// </summary>
+[Collection("Azurite")]
+public sealed class AzureRateLimitMessageTests(AzuriteFixture azurite)
+{
+    private const string Key = "login|id|person@example.com|1|2";
+
+    /// <summary>Runs <paramref name="act"/> against the table ahead of each conditional write.</summary>
+    private sealed class BeforeUpdates(Func<Task> act) : HttpPipelinePolicy
+    {
+        public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
+        {
+            if (message.Request.Method == RequestMethod.Put) await act();
+            await ProcessNextAsync(message, pipeline);
+        }
+
+        public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline) =>
+            ProcessNext(message, pipeline);
+    }
+
+    private async Task<TableRateLimitCounterStore> SeededStoreAsync(
+        Func<TableClient, TableEntity, Task> beforeUpdate, ILogger<TableRateLimitCounterStore>? logger = null)
+    {
+        var name = $"ratelimit{Guid.NewGuid():N}"[..20];
+        var plain = new TableClient(azurite.ConnectionString, name);
+        plain.CreateIfNotExists();
+        await new TableRateLimitCounterStore(plain, EnvPartitioner.Live)
+            .IncrementAsync(Key, DateTimeOffset.UtcNow.AddMinutes(5));
+
+        var options = new TableClientOptions();
+        options.AddPolicy(new BeforeUpdates(async () =>
+        {
+            await foreach (var row in plain.QueryAsync<TableEntity>())
+                await beforeUpdate(plain, row);
+        }), HttpPipelinePosition.PerCall);
+        return new TableRateLimitCounterStore(
+            new TableClient(azurite.ConnectionString, name, options), EnvPartitioner.Live, logger);
+    }
+
+    [Fact]
+    public async Task ASpentRetryBudget_IsReportedWithoutTheKey()
+    {
+        var store = await SeededStoreAsync(
+            (plain, row) => plain.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace));
+
+        var error = await Assert.ThrowsAsync<RateLimitContentionException>(() =>
+            store.IncrementAsync(Key, DateTimeOffset.UtcNow.AddMinutes(5)));
+
+        Assert.DoesNotContain("person@example.com", error.Message);
+        Assert.Contains("'login'", error.Message);
+    }
+
+    [Fact]
+    public async Task ABucketCollectedWhileLive_IsReportedWithoutTheKey()
+    {
+        var logs = new RecordingLoggerProvider();
+        using var loggers = LoggerFactory.Create(builder => builder.AddProvider(logs));
+        var store = await SeededStoreAsync(
+            (plain, row) => plain.DeleteEntityAsync(row.PartitionKey, row.RowKey),
+            loggers.CreateLogger<TableRateLimitCounterStore>());
+
+        Assert.Equal(1, await store.IncrementAsync(Key, DateTimeOffset.UtcNow.AddMinutes(5)));
+
+        var message = Assert.Single(logs.Messages, m => m.Contains("collected while still live"));
+        Assert.DoesNotContain("person@example.com", message);
+        Assert.Contains("'login'", message);
+    }
+
+    private sealed class FixedTenant(string tenantId) : ITenantContext
+    {
+        public string TenantId => tenantId;
+        public string Issuer => "https://issuer.example";
+    }
+
+    private sealed class FixedAccessor(HttpContext context) : IHttpContextAccessor
+    {
+        public HttpContext? HttpContext { get; set; } = context;
+    }
+
+    /// <summary>Keeps the contention the limiter answers, and gives the store all the time it needs.</summary>
+    private sealed class KeepsContention(IRateLimitCounterStore inner) : IRateLimitCounterStore
+    {
+        public RateLimitContentionException? Contention { get; private set; }
+
+        public async Task<long> IncrementAsync(string bucketKey, DateTimeOffset expiresAt, CancellationToken ct = default)
+        {
+            try
+            {
+                return await inner.IncrementAsync(bucketKey, expiresAt, CancellationToken.None);
+            }
+            catch (RateLimitContentionException ex)
+            {
+                Contention = ex;
+                throw;
+            }
+        }
+    }
+
+    private static TenantScopedRateLimiter ScopedTo(string tenant, IRateLimitCounterStore store)
+    {
+        var services = new ServiceCollection().AddSingleton<ITenantContext>(new FixedTenant(tenant)).BuildServiceProvider();
+        return new TenantScopedRateLimiter(
+            new DurableRateLimiter(store, NullLogger<DurableRateLimiter>.Instance),
+            new FixedAccessor(new DefaultHttpContext { RequestServices = services }));
+    }
+
+    /// <summary>The message of the contention met by the second request on <paramref name="key"/>.</summary>
+    private async Task<string> ContentionMessageAsync(string tenant, string key)
+    {
+        var name = $"ratelimit{Guid.NewGuid():N}"[..20];
+        var plain = new TableClient(azurite.ConnectionString, name);
+        plain.CreateIfNotExists();
+        var options = new TableClientOptions();
+        options.AddPolicy(new BeforeUpdates(async () =>
+        {
+            await foreach (var row in plain.QueryAsync<TableEntity>())
+                await plain.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace);
+        }), HttpPipelinePosition.PerCall);
+        var store = new KeepsContention(new TableRateLimitCounterStore(
+            new TableClient(azurite.ConnectionString, name, options), EnvPartitioner.Live));
+        var limiter = ScopedTo(tenant, store);
+
+        // The first request creates the row, so the second has to update it, and loses every time.
+        Assert.False(await limiter.IsRateLimitedAsync(key, 100, TimeSpan.FromDays(1)));
+        Assert.True(await limiter.IsRateLimitedAsync(key, 100, TimeSpan.FromDays(1)));
+
+        return Assert.IsType<RateLimitContentionException>(store.Contention).Message;
+    }
+
+    [Fact]
+    public async Task ATenantScopedKey_IsReportedByItsKind()
+    {
+        var message = await ContentionMessageAsync("acme-tenant", "login|id|person@example.com");
+
+        Assert.Contains("of kind 'login'", message);
+        Assert.DoesNotContain("acme-tenant", message);
+        Assert.DoesNotContain("person@example.com", message);
+    }
+
+    [Fact]
+    public async Task ATenantScopedKeyWithNoKind_PrintsNoPartOfItself()
+    {
+        var message = await ContentionMessageAsync("acme-tenant", "person@example.com");
+
+        Assert.DoesNotContain("person", message);
+        Assert.DoesNotContain("example.com", message);
+    }
+
+    [Theory]
+    [InlineData("login|id|person@example.com")]
+    [InlineData("person@example.com")]
+    public async Task TwoTenantsWithTheSameKey_KeepSeparateBudgets(string key)
+    {
+        var table = new TableClient(azurite.ConnectionString, $"ratelimit{Guid.NewGuid():N}"[..20]);
+        table.CreateIfNotExists();
+        var store = new TableRateLimitCounterStore(table, EnvPartitioner.Live);
+        var one = ScopedTo("tenant-one", store);
+        var two = ScopedTo("tenant-two", store);
+
+        Assert.False(await one.IsRateLimitedAsync(key, 1, TimeSpan.FromDays(1)));
+        Assert.True(await one.IsRateLimitedAsync(key, 1, TimeSpan.FromDays(1)));
+        Assert.False(await two.IsRateLimitedAsync(key, 1, TimeSpan.FromDays(1)));
     }
 }
 

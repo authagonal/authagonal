@@ -76,9 +76,10 @@ khác giữ một bản sao đã chết.
 diễn ra bên trong. Bạn chỉ cần bật `RevalidateOnRefresh` trên những kết nối mà upstream sở hữu một thông tin xác
 thực có thể thu hồi.
 
-Token đã lưu bị xóa khi phiên kết thúc theo bất kỳ đường nào chạm tới nó: đăng xuất, thu hồi một phiên
-từ trang tài khoản, "đăng xuất ở mọi nơi", và đợt quét hết hạn. Nếu host không đăng ký store nào, bản sao
-được mang trên cookie phiên sẽ là phương án dự phòng.
+Token đã lưu bị xóa khi phiên kết thúc do đăng xuất, thu hồi một phiên từ trang tài khoản, hoặc "đăng xuất ở mọi
+nơi", và khi một phiên đã hết hạn được gặp ở lần đăng nhập tiếp theo của người dùng đó. Đợt quét hết hạn chạy nền
+chỉ xóa các dòng phiên và để token đến khi chính nó hết hạn, vì refresh token được cấp từ phiên có thể sống lâu
+hơn phiên. Nếu host không đăng ký store nào, bản sao được mang trên cookie phiên sẽ là phương án dự phòng.
 
 Mọi phiên liên kết qua OIDC cũng ghi lại kết nối nào sở hữu nó (claim `upstream_connection_id`),
 bất kể kết nối đó có xác minh lại hay không. Đó chỉ là việc ghi chép: không có gì được đổi cho một kết nối

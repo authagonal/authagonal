@@ -42,8 +42,13 @@ internal static class ProvisioningCallbacks
     }
 
     /// <summary>Sends <paramref name="json"/> to <paramref name="url"/> and hands back whatever the app answered.</summary>
+    /// <param name="client">A client of its own for this call: its timeout is set here.</param>
+    /// <param name="statusOnly">
+    /// For a call judged by its status alone, confirm and cancel: a successful answer's body is not read, and
+    /// a failed one's is kept only where it is within the cap and arrives in time.
+    /// </param>
     internal static async Task<HttpResponseMessage> PostAsync(
-        HttpClient client, string url, string? apiKey, string json, TimeSpan timeout,
+        HttpClient client, string url, string? apiKey, string json, TimeSpan timeout, bool statusOnly,
         ILogger logger, OutboundAllowlist? allowlist, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
@@ -55,8 +60,23 @@ internal static class ProvisioningCallbacks
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
+        // The guard's own deadline is the client's timeout, or ten seconds for a client with none, as this one is
+        // registered. A Try may be allowed longer than that.
+        client.Timeout = timeout;
         // As on the deprovision path: the guard travels with the send.
-        return await SafeOutboundHttp.SendAsync(client, request, logger, cts.Token, allowlist).ConfigureAwait(false);
+        if (!statusOnly)
+            return await SafeOutboundHttp.SendAsync(client, request, logger, cts.Token, allowlist).ConfigureAwait(false);
+
+        var response = await SafeOutboundHttp.SendForStatusAsync(client, request, logger, cts.Token, allowlist)
+            .ConfigureAwait(false);
+        // No body is read after a success, so nothing further would notice a caller that has gone meanwhile.
+        if (ct.IsCancellationRequested)
+        {
+            response.Dispose();
+            ct.ThrowIfCancellationRequested();
+        }
+
+        return response;
     }
 
     /// <summary>
@@ -76,8 +96,8 @@ internal static class ProvisioningCallbacks
         cts.CancelAfter(DeleteTimeout);
         try
         {
-            // Through SafeOutboundHttp, so the guard and the send are one call.
-            using var response = await SafeOutboundHttp.SendAsync(client, request, logger, cts.Token, allowlist)
+            // Through SafeOutboundHttp, so the guard and the send are one call. Judged by status, whatever the body.
+            using var response = await SafeOutboundHttp.SendForStatusAsync(client, request, logger, cts.Token, allowlist)
                 .ConfigureAwait(false);
             var done = response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound;
             return new DeleteOutcome(done, (int)response.StatusCode, null);

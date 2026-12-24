@@ -21,8 +21,8 @@
          numbers are deliberately the same ones RuntimeVersionFloor asserts — the floor is one
          statement, not three. net10.0 was an exact 10.0.5, which is the opposite of a floor: it
          forbade the five security releases that followed it rather than requiring them. -->
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="[9.0.18,10.0.0)" Condition="'$(TargetFramework)' == 'net9.0'" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="[10.0.10,11.0.0)" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="[9.0.23,10.0.0)" Condition="'$(TargetFramework)' == 'net9.0'" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="[10.0.16,11.0.0)" Condition="'$(TargetFramework)' == 'net10.0'" />
     <!-- The whole Microsoft.IdentityModel family on one version ($(IdentityModelVersion), set in
          Directory.Build.props). The last three were previously left transitive and resolved to
          8.0.1 behind JwtBearer's pin, alongside an 8.17.0 .Tokens in the same validation
@@ -37,6 +37,9 @@
     <PackageReference Include="Azure.Storage.Blobs" Version="12.*" />
     <!-- Pin transitive to fix CVE GHSA-73j8-2gch-69rq -->
     <PackageReference Include="Microsoft.Bcl.Memory" Version="10.*" />
+    <!-- Pin the transitive Fido2 takes on net9.0: before 9.0.24 it carries GHSA-vmv3-wvjp-wqpj. net10.0
+         uses the assembly in the framework. -->
+    <PackageReference Include="System.Formats.Cbor" Version="9.*" Condition="'$(TargetFramework)' == 'net9.0'" />
     <!-- System.Security.Cryptography.Xml is NOT referenced here, deliberately.
          It used to be, pinned to fix GHSA-37gx-xxp4-5rgx and GHSA-w3x6-4m5h-cxqf (the EncryptedXml
          infinite loop and uncontrolled resource consumption, both reachable from SamlResponseParser),
@@ -46,8 +49,8 @@
          verified absent from every published package back to 0.2.4 — and NU1510 was exactly the
          diagnostic reporting that. It also quietly downgraded the net10.0 graph to the 9.x package.
          The guarantee that actually holds is the runtime floor: RuntimeVersionFloor asserts it at
-         startup, at 9.0.18 / 10.0.10 — the current security patch of each supported major, not just
-         the release that carried the XML pair — where a consumer can act on it.
+         startup, at 9.0.23 / 10.0.16 (.NET 9 is out of support; 9.0.23 is its last release) — not
+         just the release that carried the XML pair — where a consumer can act on it.
          A non-Web project that genuinely needs the standalone package should reference it itself. -->
   </ItemGroup>
 
