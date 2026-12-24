@@ -398,6 +398,10 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **A deleted signing key is dropped at the next refresh even while another key cannot be read.** A refresh that could
+  not complete left the node signing with, and publishing, a key that had been removed from the store. It now stops
+  using it at that refresh, and the published successor takes over where one can; with no key left that may sign, token
+  requests answer 503. While the store cannot be listed at all, the node keeps the keys it has, as before.
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
   writes, so a corrupt later file left earlier tables already cleaned and partly written. Every file in scope,
   tombstones included, is now hash-checked, decrypted, decompressed and parsed first, and any failure refuses the

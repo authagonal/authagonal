@@ -1,3 +1,4 @@
+using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Microsoft.Extensions.DependencyInjection;
@@ -39,10 +40,11 @@ public sealed class ProtocolKeyManager : IKeyManager, IHostedService, IDisposabl
 
     /// <summary>What one refresh read, published by a single assignment so the signer and the JWKS can
     /// never come from different refreshes.</summary>
+    /// <param name="Credentials">Null once the store no longer holds the key that was signing.</param>
     /// <param name="ExpiresAt">So a stale cache cannot keep signing with a retired key between refreshes.</param>
     /// <param name="Successor">The published key that takes over at <paramref name="ExpiresAt"/>, if any.</param>
     private sealed record KeySet(
-        SigningCredentials Credentials, DateTimeOffset ExpiresAt,
+        SigningCredentials? Credentials, DateTimeOffset ExpiresAt,
         SigningCredentials? Successor, DateTimeOffset SuccessorExpiresAt,
         IReadOnlyList<JsonWebKey> Jwks);
 
@@ -117,11 +119,16 @@ public sealed class ProtocolKeyManager : IKeyManager, IHostedService, IDisposabl
             ?? throw new InvalidOperationException("Signing key has not been initialized. Ensure ProtocolKeyManager is started.");
 
         var now = DateTimeOffset.UtcNow;
-        if (now < keys.ExpiresAt)
-            return keys.Credentials;
+        if (keys.Credentials is { } credentials && now < keys.ExpiresAt)
+            return credentials;
 
         if (keys.Successor is { } successor && now < keys.SuccessorExpiresAt)
             return successor;
+
+        if (keys.Credentials is null)
+            throw new InvalidOperationException(
+                "The signing key this node was using is no longer in the store and no published successor can " +
+                "take over. A refresh is due.");
 
         throw new InvalidOperationException(
             $"The cached signing key '{keys.Credentials.Key.KeyId}' expired at {keys.ExpiresAt:O}. Refusing to " +
@@ -193,48 +200,18 @@ public sealed class ProtocolKeyManager : IKeyManager, IHostedService, IDisposabl
             await using var scope = _scopeFactory.CreateAsyncScope();
             var keyStore = scope.ServiceProvider.GetRequiredService<ISigningKeyStore>();
 
-            var lifetimeDays = _options.CurrentValue.SigningKeyLifetimeDays;
-            var rotationLeadTimeDays = _options.CurrentValue.KeyRotationLeadTimeDays;
-            // The lease and node identity are optional — a host without clustering registers neither,
-            // and a single node cannot race itself.
-            var lease = scope.ServiceProvider.GetService<Authagonal.Core.Clustering.ILeaseProvider>();
-            var nodeId = scope.ServiceProvider.GetService<Authagonal.Core.Clustering.ILeaderElection>()?.NodeId;
-
-            var activeKey = await ProtocolSigningKeyOps.EnsureActiveKeyAsync(
-                keyStore, lifetimeDays, _logger, ct, lease, nodeId, rotationLeadTimeDays);
-
-            // Publish the NEXT key before it is needed, so no verifier meets it for the first time inside a
-            // token. Runs after the active key is settled and before the JWKS document is rebuilt below, so a
-            // successor published on this pass is advertised on this pass.
             try
             {
-                await ProtocolSigningKeyOps.PublishSuccessorIfDueAsync(
-                    keyStore, lifetimeDays, _logger, ct, lease, nodeId, rotationLeadTimeDays);
+                await ReadAndCacheKeysAsync(scope.ServiceProvider, keyStore, ct);
+                succeeded = true;
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception) when (!ct.IsCancellationRequested && _keys is not null)
             {
-                // A readable active key can sign whether or not its successor could be written just now.
-                _logger.LogError(ex, "Publishing the successor signing key failed; it is retried at the next refresh");
+                // The cached set stays in use while a refresh cannot complete, but not the keys the store no
+                // longer holds.
+                await DropWithdrawnKeysAsync(keyStore, ct);
+                throw;
             }
-
-            var stored = await keyStore.GetAllAsync(ct);
-            var jwks = ProtocolSigningKeyOps.BuildJwks(stored, _logger, _keys?.Jwks);
-            if (jwks.All(k => k.Kid != activeKey.KeyId))
-                jwks.Add(ProtocolSigningKeyOps.BuildJwk(activeKey));
-
-            var now = DateTimeOffset.UtcNow;
-            var successor = ProtocolSigningKeyOps.FindSuccessor(
-                stored, activeKey.ExpiresAt > now ? activeKey.ExpiresAt : now, lifetimeDays, rotationLeadTimeDays);
-
-            _keys = new KeySet(
-                ProtocolSigningKeyOps.BuildSigningCredentials(activeKey), activeKey.ExpiresAt,
-                successor is null ? null : ProtocolSigningKeyOps.BuildSigningCredentials(successor),
-                successor?.ExpiresAt ?? default, jwks);
-            succeeded = true;
-
-            _logger.LogInformation(
-                "Signing keys refreshed. Active key: {KeyId}, Total valid keys in JWKS: {Count}",
-                activeKey.KeyId, jwks.Count);
         }
         finally
         {
@@ -249,5 +226,98 @@ public sealed class ProtocolKeyManager : IKeyManager, IHostedService, IDisposabl
                 _lock.Release();
             }
         }
+    }
+
+    private async Task ReadAndCacheKeysAsync(IServiceProvider services, ISigningKeyStore keyStore, CancellationToken ct)
+    {
+        var lifetimeDays = _options.CurrentValue.SigningKeyLifetimeDays;
+        var rotationLeadTimeDays = _options.CurrentValue.KeyRotationLeadTimeDays;
+        // The lease and node identity are optional — a host without clustering registers neither,
+        // and a single node cannot race itself.
+        var lease = services.GetService<Authagonal.Core.Clustering.ILeaseProvider>();
+        var nodeId = services.GetService<Authagonal.Core.Clustering.ILeaderElection>()?.NodeId;
+
+        var activeKey = await ProtocolSigningKeyOps.EnsureActiveKeyAsync(
+            keyStore, lifetimeDays, _logger, ct, lease, nodeId, rotationLeadTimeDays);
+
+        // Publish the NEXT key before it is needed, so no verifier meets it for the first time inside a
+        // token. Runs after the active key is settled and before the JWKS document is rebuilt below, so a
+        // successor published on this pass is advertised on this pass.
+        try
+        {
+            await ProtocolSigningKeyOps.PublishSuccessorIfDueAsync(
+                keyStore, lifetimeDays, _logger, ct, lease, nodeId, rotationLeadTimeDays);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // A readable active key can sign whether or not its successor could be written just now.
+            _logger.LogError(ex, "Publishing the successor signing key failed; it is retried at the next refresh");
+        }
+
+        var stored = await keyStore.GetAllAsync(ct);
+        var jwks = ProtocolSigningKeyOps.BuildJwks(stored, _logger, _keys?.Jwks);
+        if (jwks.All(k => k.Kid != activeKey.KeyId))
+            jwks.Add(ProtocolSigningKeyOps.BuildJwk(activeKey));
+
+        var now = DateTimeOffset.UtcNow;
+        var successor = ProtocolSigningKeyOps.FindSuccessor(
+            stored, activeKey.ExpiresAt > now ? activeKey.ExpiresAt : now, lifetimeDays, rotationLeadTimeDays);
+
+        _keys = new KeySet(
+            ProtocolSigningKeyOps.BuildSigningCredentials(activeKey), activeKey.ExpiresAt,
+            successor is null ? null : ProtocolSigningKeyOps.BuildSigningCredentials(successor),
+            successor?.ExpiresAt ?? default, jwks);
+
+        _logger.LogInformation(
+            "Signing keys refreshed. Active key: {KeyId}, Total valid keys in JWKS: {Count}",
+            activeKey.KeyId, jwks.Count);
+    }
+
+    /// <summary>
+    /// Takes out of the cached set what the store no longer holds: a key whose row is gone stops signing and is no
+    /// longer published. A store that cannot be listed leaves the set as it was.
+    /// </summary>
+    private async Task DropWithdrawnKeysAsync(ISigningKeyStore keyStore, CancellationToken ct)
+    {
+        var held = _keys!;
+        IReadOnlyList<SigningKeyInfo> stored;
+        try
+        {
+            stored = await keyStore.GetAllAsync(ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "The signing keys cannot be listed; the cached set stays in use");
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var listed = stored.Select(k => k.KeyId).ToHashSet(StringComparer.Ordinal);
+        var signer = held.Credentials is { } cached && listed.Contains(cached.Key.KeyId) ? cached : null;
+
+        // The successor takes over by the rule a starting node follows: not while another key is active and
+        // unexpired, whether or not it can be read.
+        var successor = held.Successor;
+        if (successor is not null)
+        {
+            var row = stored.FirstOrDefault(k => k.KeyId == successor.Key.KeyId);
+            if (row is null || (signer is null && !row.IsActive && stored.Any(k => k.IsActive && k.ExpiresAt > now)))
+                successor = null;
+        }
+
+        var jwks = held.Jwks.Where(k => listed.Contains(k.Kid)).ToList();
+
+        if (signer == held.Credentials && successor == held.Successor && jwks.Count == held.Jwks.Count)
+            return;
+
+        _keys = new KeySet(
+            signer, signer is null ? DateTimeOffset.MinValue : held.ExpiresAt,
+            successor, successor is null ? default : held.SuccessorExpiresAt, jwks);
+
+        _logger.LogWarning(
+            "Signing keys withdrawn from the store are no longer used: {Count} key(s) remain in the JWKS, and the "
+            + "cached signing key {SignerState}",
+            jwks.Count,
+            signer is not null ? "is unchanged" : successor is not null ? "gives way to its successor" : "no longer signs");
     }
 }
