@@ -1,43 +1,14 @@
 using Azure.Core;
 using Azure.Data.Tables;
 using Authagonal.Backup;
+using Authagonal.Tools;
 
 // ---------------------------------------------------------------------------
 // Authagonal Table Storage Restore CLI
 // Thin wrapper over Authagonal.Backup library.
 // ---------------------------------------------------------------------------
 
-var cliArgs = Environment.GetCommandLineArgs().Skip(1).ToArray();
-
-var connectionString = GetArg(cliArgs, "--connection-string") ?? Environment.GetEnvironmentVariable("STORAGE_CONNECTION_STRING");
-var inputDir = GetArg(cliArgs, "--input");
-var tableFilter = GetArg(cliArgs, "--tables")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-var prefix = GetArg(cliArgs, "--prefix") ?? "";
-var modeStr = GetArg(cliArgs, "--mode") ?? "upsert";
-var dryRun = HasFlag(cliArgs, "--dry-run");
-var cleanEnv = GetArg(cliArgs, "--clean-env");
-var allowCleanIncremental = HasFlag(cliArgs, "--allow-clean-from-incremental");
-var allowCleanAllEnvs = HasFlag(cliArgs, "--allow-clean-all-envs");
-var allowUnverified = HasFlag(cliArgs, "--allow-unverified");
-var allowUnauthenticatedManifest = HasFlag(cliArgs, "--allow-unauthenticated-manifest");
-var allowUnencrypted = HasFlag(cliArgs, "--allow-unencrypted");
-
-// RestoreOptions has carried EncryptionKey and ManifestKey since backup encryption and manifest
-// signing landed, and this tool set neither: an encrypted archive was unrestorable by the shipped
-// CLI, and a signed manifest was never checked by it. Both keys must come from outside the backup
-// target — a vault entry, a KMS key, an environment secret on the restoring host — or they protect
-// nothing.
-byte[]? encryptionKey = ReadKey(cliArgs, "--encryption-key", exactBytes: 32);
-byte[]? manifestKey = ReadKey(cliArgs, "--manifest-key", minBytes: 32);
-if (KeyError is not null)
-{
-    Console.Error.WriteLine(KeyError);
-    return 1;
-}
-
-if (connectionString is null || inputDir is null || HasFlag(cliArgs, "--help"))
-{
-    Console.WriteLine("""
+const string Usage = """
     Authagonal Table Storage Restore Tool
 
     Usage:
@@ -75,8 +46,55 @@ if (connectionString is null || inputDir is null || HasFlag(cliArgs, "--help"))
       --dry-run                    Show what would be restored without writing
                                    (writes nothing and deletes nothing)
       --help                       Show this help
-    """);
-    return (connectionString is null || inputDir is null) && !HasFlag(cliArgs, "--help") ? 1 : 0;
+
+    Switches may be followed by true or false. --DryRun is accepted for --dry-run.
+    Any other argument, or an option without its value, is refused before anything is touched.
+    """;
+
+// The whole command line is checked first: nothing is connected to, written or deleted while any of it is not
+// understood.
+var cli = ToolCommands.Restore.Parse(args);
+if (cli.Help)
+{
+    Console.WriteLine(Usage);
+    return 0;
+}
+if (cli.Errors.Count > 0)
+{
+    cli.WriteErrors(Usage);
+    return 1;
+}
+
+var connectionString = cli.Get("connection-string") ?? Environment.GetEnvironmentVariable("STORAGE_CONNECTION_STRING");
+var inputDir = cli.Get("input");
+var tableFilter = cli.Get("tables")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+var prefix = cli.Get("prefix") ?? "";
+var modeStr = cli.Get("mode") ?? "upsert";
+var dryRun = cli.Has("dry-run");
+var cleanEnv = cli.Get("clean-env");
+var allowCleanIncremental = cli.Has("allow-clean-from-incremental");
+var allowCleanAllEnvs = cli.Has("allow-clean-all-envs");
+var allowUnverified = cli.Has("allow-unverified");
+var allowUnauthenticatedManifest = cli.Has("allow-unauthenticated-manifest");
+var allowUnencrypted = cli.Has("allow-unencrypted");
+
+// RestoreOptions has carried EncryptionKey and ManifestKey since backup encryption and manifest
+// signing landed, and this tool set neither: an encrypted archive was unrestorable by the shipped
+// CLI, and a signed manifest was never checked by it. Both keys must come from outside the backup
+// target — a vault entry, a KMS key, an environment secret on the restoring host — or they protect
+// nothing.
+byte[]? encryptionKey = ReadKey(cli, "--encryption-key", exactBytes: 32);
+byte[]? manifestKey = ReadKey(cli, "--manifest-key", minBytes: 32);
+if (KeyError is not null)
+{
+    Console.Error.WriteLine(KeyError);
+    return 1;
+}
+
+if (connectionString is null || inputDir is null)
+{
+    Console.WriteLine(Usage);
+    return 1;
 }
 
 var mode = modeStr.ToLowerInvariant() switch
@@ -92,11 +110,23 @@ clientOptions.Retry.Delay = TimeSpan.FromMilliseconds(500);
 clientOptions.Retry.MaxDelay = TimeSpan.FromSeconds(30);
 clientOptions.Retry.Mode = RetryMode.Exponential;
 
-var serviceClient = new TableServiceClient(connectionString, clientOptions);
+TableServiceClient serviceClient;
+try
+{
+    serviceClient = new TableServiceClient(connectionString, clientOptions);
+}
+catch (Exception)
+{
+    // The SDK's own message can repeat part of the string, which carries the account key.
+    Console.Error.WriteLine("ERROR: --connection-string (or STORAGE_CONNECTION_STRING) is not a usable Table Storage connection string.");
+    return 1;
+}
 
 // Determine the backup ID from the input path
-var rootDir = Path.GetDirectoryName(inputDir)!;
-var backupId = Path.GetFileName(inputDir);
+// A trailing separator (shell completion adds one) would leave no directory name to use as the backup id.
+var inputPath = inputDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+var rootDir = Path.GetDirectoryName(inputPath) ?? "";
+var backupId = Path.GetFileName(inputPath);
 var source = new FileSystemBackupSource(rootDir);
 
 var options = new RestoreOptions
@@ -116,7 +146,15 @@ var options = new RestoreOptions
 };
 
 var service = new RestoreService(serviceClient, source, options);
-var result = await service.RunAsync(backupId);
+RestoreResult result;
+try
+{
+    result = await service.RunAsync(backupId);
+}
+catch (Exception ex)
+{
+    return Failed(ex);
+}
 
 Console.WriteLine();
 foreach (var (table, info) in result.Tables)
@@ -126,21 +164,21 @@ foreach (var (table, info) in result.Tables)
 }
 if (result.CleanedTables.Count > 0)
     Console.WriteLine($"  {(dryRun ? "Would clean" : "Cleaned")}: {string.Join(", ", result.CleanedTables)}");
-Console.WriteLine($"Done: {result.TotalRestored:N0} entities restored, {result.TotalErrors} errors");
+Console.WriteLine(dryRun
+    ? $"Dry run: {result.TotalRestored:N0} entities would be restored" + (result.TotalErrors > 0 ? $", {result.TotalErrors} errors" : "")
+    : $"Done: {result.TotalRestored:N0} entities restored, {result.TotalErrors} errors");
 
 return result.TotalErrors > 0 ? 2 : 0;
 
-// Set by ReadKey rather than thrown: top-level statements run before the help block, and a malformed
-// key must not stop `--help` from printing.
 /// <remarks>
 /// Falls back to an environment variable, exactly as --connection-string does. argv-only was the whole
 /// problem: a Kubernetes CronJob or Job spec then literally contains the base64 KEK and the manifest HMAC
 /// key, readable by anyone with get/list on those objects — a far wider set than holders of the Secret — and
 /// present in /proc/&lt;pid&gt;/cmdline, shell history and CI logs besides.
 /// </remarks>
-static byte[]? ReadKey(string[] args, string name, int? exactBytes = null, int? minBytes = null)
+static byte[]? ReadKey(CliArguments cli, string name, int? exactBytes = null, int? minBytes = null)
 {
-    var raw = GetArg(args, name) ?? Environment.GetEnvironmentVariable(EnvVarFor(name));
+    var raw = cli.Get(name[2..]) ?? Environment.GetEnvironmentVariable(EnvVarFor(name));
     if (string.IsNullOrWhiteSpace(raw)) return null;
 
     byte[] key;
@@ -159,6 +197,14 @@ static byte[]? ReadKey(string[] args, string name, int? exactBytes = null, int? 
     return KeyError is null ? key : null;
 }
 
+static int Failed(Exception ex)
+{
+    Console.Error.WriteLine($"ERROR: {ex.Message}");
+    if (ex.InnerException is { } inner && !ex.Message.Contains(inner.Message, StringComparison.Ordinal))
+        Console.Error.WriteLine($"  {inner.Message}");
+    return 1;
+}
+
 /// <summary><c>--encryption-key</c> → <c>BACKUP_ENCRYPTION_KEY</c>, matching the backup tool.</summary>
 static string EnvVarFor(string argName) => argName switch
 {
@@ -166,15 +212,5 @@ static string EnvVarFor(string argName) => argName switch
     "--manifest-key" => "BACKUP_MANIFEST_KEY",
     _ => argName.TrimStart('-').Replace('-', '_').ToUpperInvariant(),
 };
-
-static string? GetArg(string[] args, string name)
-{
-    for (int i = 0; i < args.Length - 1; i++)
-        if (args[i] == name) return args[i + 1];
-    return null;
-}
-
-static bool HasFlag(string[] args, string name) => args.Contains(name);
-
 
 partial class Program { private static string? KeyError; }

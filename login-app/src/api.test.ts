@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
-import { exportMyData, getSignInMethods, login, logout, ApiRequestError } from './api';
+import { exportMyData, getProfile, getSignInMethods, login, logout, revokeSession, mfaTotpSetup, ApiRequestError } from './api';
 
 /**
  * The GDPR data export's content-type guard.
@@ -173,5 +173,51 @@ describe('logout', () => {
     respondWith('<!doctype html>', html, 'http://localhost/maintenance');
 
     await expect(logout()).rejects.toThrow();
+  });
+});
+
+describe('a call that finds the session gone', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const answer = (status: number, body: string, contentType: string, redirectedTo?: string) => {
+    const response = new Response(body, { status, headers: { 'content-type': contentType } });
+    if (redirectedTo) Object.defineProperties(response, { redirected: { value: true }, url: { value: redirectedTo } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+  };
+
+  const loginPage = 'https://id.example/login?ReturnUrl=%2Fapi%2Fauth%2Fprofile';
+
+  it('is not authenticated when redirected to the login page', async () => {
+    answer(200, '<!doctype html>', 'text/html', loginPage);
+    await expect(getProfile()).rejects.toMatchObject({ error: 'not_authenticated', status: 401 });
+  });
+
+  it('is not authenticated when a redirected DELETE finds no route', async () => {
+    answer(405, '', 'text/plain', loginPage);
+    await expect(revokeSession('s')).rejects.toMatchObject({ error: 'not_authenticated' });
+  });
+
+  it.each([
+    ['', 'text/plain'],
+    ['{"title":"Unauthorized","status":401}', 'application/problem+json'],
+  ])('is not authenticated on a 401 that names no error (%s)', async (body, type) => {
+    answer(401, body, type);
+    // The message is what a page shows for an error it has no text for, so it stays the one it was.
+    await expect(mfaTotpSetup('expired')).rejects.toMatchObject(
+      { error: 'not_authenticated', message: 'Request failed with status 401' });
+  });
+
+  it('keeps the error a 401 names', async () => {
+    answer(401, '{"error":"invalid_credentials"}', 'application/json');
+    const refused = await login('a@b.c', 'wrong').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(ApiRequestError);
+    expect(refused).toMatchObject({ error: 'invalid_credentials', status: 401 });
+  });
+
+  it('keeps the error a 401 names on the export too', async () => {
+    answer(401, '{"error":"account_disabled"}', 'application/json');
+    await expect(exportMyData()).rejects.toMatchObject({ error: 'account_disabled' });
   });
 });

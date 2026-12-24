@@ -1,7 +1,10 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine@sha256:620e765fe18186c08399f7aa978f79f04b6bbf0ee1b3b8a91e2d5c9619e59da1 AS build
 WORKDIR /src
+COPY src/Authagonal.Backup/Authagonal.Backup.csproj src/Authagonal.Backup/
 COPY tools/Authagonal.Backup/Authagonal.Backup.csproj tools/Authagonal.Backup/
 RUN dotnet restore tools/Authagonal.Backup/Authagonal.Backup.csproj
+COPY src/Authagonal.Backup/ src/Authagonal.Backup/
+COPY tools/Shared/ tools/Shared/
 COPY tools/Authagonal.Backup/ tools/Authagonal.Backup/
 RUN dotnet publish tools/Authagonal.Backup/Authagonal.Backup.csproj -c Release -o /app
 

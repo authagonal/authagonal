@@ -13,6 +13,23 @@ namespace Authagonal.Migration.Cli;
 /// </summary>
 internal static class StoreFactory
 {
+    /// <summary>Whether the client can read the string at all. The SDK's own message can repeat part of it.</summary>
+    public static bool CanRead(string connectionString)
+    {
+        try
+        {
+            _ = new TableServiceClient(connectionString);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    public const string UnreadableTarget =
+        "ERROR: --Target:ConnectionString is not a usable Table Storage connection string.";
+
     /// <param name="fieldCipher">
     /// At-rest field encryption and blind-index tokenization for the TARGET deployment. Null means the
     /// operator declared the target has neither (see Program.cs) — the same tables written by the server
@@ -21,10 +38,12 @@ internal static class StoreFactory
     /// migrated user cannot be found by email at all.
     /// </param>
     /// <param name="indexTokenizer"><inheritdoc cref="fieldCipher" path="/summary"/></param>
+    /// <param name="createTables">False for a dry run: nothing may be written to the target, tables included.</param>
     public static DuendeMigrationStores Create(
         string connectionString,
         IFieldCipher? fieldCipher = null,
-        IIndexTokenizer? indexTokenizer = null)
+        IIndexTokenizer? indexTokenizer = null,
+        bool createTables = true)
     {
         var serviceClient = new TableServiceClient(connectionString);
         var partitioner = EnvPartitioner.Live;
@@ -32,7 +51,7 @@ internal static class StoreFactory
         TableClient Table(string name)
         {
             var client = serviceClient.GetTableClient(name);
-            client.CreateIfNotExists();
+            if (createTables) client.CreateIfNotExists();
             return client;
         }
 

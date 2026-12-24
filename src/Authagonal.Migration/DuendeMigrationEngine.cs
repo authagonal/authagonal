@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Endpoints;
 using Authagonal.Server.Services;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
@@ -33,11 +35,36 @@ public sealed class DuendeMigrationEngine(
     private readonly HashSet<string> _createdScopeNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _deletedUserIds = new(StringComparer.Ordinal);
 
+    // Source users with no row in the target because another user holds their email address. The passes keyed on
+    // user id write nothing for them.
+    private readonly ConcurrentDictionary<string, bool> _usersNotCreated = new(StringComparer.Ordinal);
+
+    // Source users the Users pass read as deleted or blocked, to choose between rows claiming one thing.
+    private readonly Dictionary<string, (bool Deleted, bool Blocked)> _userStates = new(StringComparer.Ordinal);
+
+    // Source users with TwoFactorEnabled that the Users pass carried over.
+    private List<string> _mfaUserIds = [];
+
+    // The source's authenticator key and recovery codes, by user id.
+    private Dictionary<string, (string? Key, string? Recovery)> _mfaTokens = new(StringComparer.Ordinal);
+
+    // Users whose row this run wrote, those whose factors went with it, and those known to have one.
+    private readonly ConcurrentDictionary<string, bool> _rowsWritten = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _factorsCopied = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _withFactor = new(StringComparer.Ordinal);
+
     public async Task<DuendeMigrationReport> RunAsync(DuendeMigrationOptions options, CancellationToken ct = default)
     {
         _createdClientIds.Clear();
         _createdScopeNames.Clear();
         _deletedUserIds.Clear();
+        _usersNotCreated.Clear();
+        _rowsWritten.Clear();
+        _factorsCopied.Clear();
+        _withFactor.Clear();
+        _userStates.Clear();
+        _mfaUserIds = [];
+        _mfaTokens = new(StringComparer.Ordinal);
 
         var connectionString = options.Source.ConnectionString
             ?? throw new InvalidOperationException("Migration:Source:ConnectionString is required.");
@@ -81,7 +108,11 @@ public sealed class DuendeMigrationEngine(
 
         // 8. MFA (TOTP + recovery codes).
         if (usersOk)
-            await RunPass(report, "Mfa", () => MigrateMfaAsync(sql, options, report, now, ct));
+            await RunPass(report, "Mfa", async () =>
+            {
+                await MigrateMfaAsync(sql, options, report, now, ct);
+                await WarnMfaWithoutCredentialAsync(options, report, ct);
+            });
         else
             SkipPassAfterUsersFailure(report, "Mfa");
 
@@ -138,6 +169,28 @@ public sealed class DuendeMigrationEngine(
         return Parallel.ForEachAsync(items, parallelOptions, async (item, _) => await body(item));
     }
 
+    /// <summary>Adds a parallel pass's counters to the report however the pass ends, so a failed one says what it wrote.</summary>
+    private sealed class OnExit(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
+
+    /// <summary>
+    /// Lists from the target. A dry run creates no tables, so in one a table that does not exist yet reads as empty.
+    /// </summary>
+    private static async Task<IReadOnlyList<T>> ListTargetAsync<T>(
+        DuendeMigrationOptions options, Func<Task<IReadOnlyList<T>>> list)
+    {
+        try
+        {
+            return await list();
+        }
+        catch (Azure.RequestFailedException ex) when (options.DryRun && ex.Status == 404)
+        {
+            return [];
+        }
+    }
+
     // ---------------------------------------------------------------------------
     // 1. Validate
     // ---------------------------------------------------------------------------
@@ -169,7 +222,7 @@ public sealed class DuendeMigrationEngine(
                     """;
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
-                    report.Warnings.Add($"Duplicate email '{reader.GetString(0)}' × {reader.GetInt32(1)} — later rows may collide.");
+                    report.Warnings.Add($"Duplicate email '{reader.GetString(0)}' × {reader.GetInt32(1)} — one user can hold an address, so the others are skipped.");
             }
 
             await using (var cmd = sql.CreateCommand())
@@ -206,7 +259,7 @@ public sealed class DuendeMigrationEngine(
         if (!await sql.TableExistsAsync(table, ct))
             return;
 
-        var existing = (await stores.Scopes.ListAsync(ct)).Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var existing = (await ListTargetAsync(options, () => stores.Scopes.ListAsync(ct))).Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var scopes = new List<(int Id, Scope Scope, bool Enabled)>();
         await using (var cmd = sql.CreateCommand())
@@ -419,8 +472,8 @@ public sealed class DuendeMigrationEngine(
         var claimsByResource = await LoadIntStringMapAsync(sql, "ApiResourceClaims", "ApiResourceId", "Type", ct);
         var scopesByResource = await LoadIntStringMapAsync(sql, "ApiResourceScopes", "ApiResourceId", "Scope", ct);
 
-        var liveClients = await stores.Clients.GetAllAsync(ct);
-        var liveScopes = await stores.Scopes.ListAsync(ct);
+        var liveClients = await ListTargetAsync(options, () => stores.Clients.GetAllAsync(ct));
+        var liveScopes = await ListTargetAsync(options, () => stores.Scopes.ListAsync(ct));
         var scopesByName = liveScopes.ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
 
         var dirtyClients = new HashSet<OAuthClient>();
@@ -538,7 +591,7 @@ public sealed class DuendeMigrationEngine(
         if (!await sql.TableExistsAsync("AspNetRoles", ct))
             return;
 
-        var existing = (await stores.Roles.ListAsync(ct)).Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var existing = (await ListTargetAsync(options, () => stores.Roles.ListAsync(ct))).Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var toCreate = new List<Role>();
         await using (var cmd = sql.CreateCommand())
@@ -588,6 +641,9 @@ public sealed class DuendeMigrationEngine(
                 list.Add(rname);
             }
         }
+
+        // Read before any row is written: a user must not arrive ahead of a factor the source holds.
+        _mfaTokens = await ReadMfaTokensAsync(sql, ct);
 
         // user → claims
         var userClaims = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
@@ -650,7 +706,8 @@ public sealed class DuendeMigrationEngine(
                 {
                     Id = id,
                     Email = email,
-                    NormalizedEmail = reader.GetStringOrNull(3) ?? email.ToUpperInvariant(),
+                    // The stores look an address up upper-cased, so a source that keeps it otherwise is folded here.
+                    NormalizedEmail = (reader.GetStringOrNull(3) ?? email).ToUpperInvariant(),
                     EmailConfirmed = !reader.IsDBNull(4) && reader.GetBoolean(4),
                     PasswordHash = reader.GetStringOrNull(5),        // null is fine: external-SSO-only users
                     SecurityStamp = reader.GetStringOrNull(6) ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
@@ -667,55 +724,350 @@ public sealed class DuendeMigrationEngine(
                 if (userRoles.TryGetValue(id, out var roles)) user.Roles = roles;
                 if (userClaims.TryGetValue(id, out var claims)) DuendeMappings.ApplyClaims(user, claims, overwrite: true);
 
-                ApplyOptionalUserColumns(user, reader, optionalOrdinals, report);
+                var state = ApplyOptionalUserColumns(user, reader, optionalOrdinals, report);
+                if (state.Deleted || state.Blocked) _userStates[id] = state;
                 toWrite.Add(user);
             }
         }
 
-        if (options.DryRun)
-        {
-            report.UsersCreated += toWrite.Count;
-            return;
-        }
+        var sourceIds = toWrite.Select(u => u.Id).ToList();
+        var setAside = await SetAsideSharedEmailsAsync(toWrite, options, report, ct);
+        _mfaUserIds = toWrite.Where(u => u.MfaEnabled).Select(u => u.Id).ToList();
 
         var created = 0;
         var updated = 0;
         var skipped = 0;
-        await ForEachAsync(toWrite, options, async user =>
+        var factors = 0;
+        var factorWarnings = new ConcurrentBag<string>();
+        var refused = new ConcurrentDictionary<string, Refusal>(StringComparer.Ordinal);
+        using var tally = new OnExit(() =>
         {
+            foreach (var (id, refusal) in refused.OrderBy(r => r.Key, StringComparer.Ordinal))
+            {
+                if (refusal.Holder is null) continue;
+                if (!refusal.Exists) _usersNotCreated[id] = true;
+                skipped++;
+                report.Warnings.Add(SharedEmailWarning(id, refusal.Holder, refusal.Exists));
+            }
+
+            report.UsersCreated += created;
+            report.UsersUpdated += updated;
+            report.UsersSkipped += skipped;
+            report.MfaCredentialsCreated += factors;
+            foreach (var id in _deletedUserIds.Keys)
+                report.Warnings.Add($"User '{id}': deleted while the migration was updating it — skipped, with its logins, MFA and refresh tokens.");
+            report.Warnings.AddRange(factorWarnings.Order(StringComparer.Ordinal));
+        });
+
+        void Keep(string userId, FactorCopy copy)
+        {
+            // One whose tokens were not there when read is left to the Mfa pass, which reads them again.
+            if (_mfaTokens.ContainsKey(userId)) _factorsCopied[userId] = true;
+            if (copy.Credentials.Count > 0) _withFactor[userId] = true;
+            if (copy.Warning is not null) factorWarnings.Add(copy.Warning);
+            Interlocked.Add(ref factors, copy.Credentials.Count);
+        }
+
+        // The users a dry run would move off their address, which frees it for another row.
+        var released = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+
+        async Task WriteAsync(AuthUser user)
+        {
+            // A refused update leaves its own token on the object, which the next attempt would trip over.
+            user.ConcurrencyToken = null;
+            var exists = false;
+            var written = true;
+            // Ahead of the row, and outside the try below: a factor that cannot be stored fails the pass with the
+            // row unwritten, and a rerun finishes it.
+            var copy = await CopyFactorsAsync(user, options, now, ct);
             try
             {
-                await stores.Users.CreateAsync(user, ct);
-                Interlocked.Increment(ref created);
-            }
-            catch (Azure.RequestFailedException ex) when (ex.Status == 409)
-            {
-                if (options.UsersMode == UsersMode.Upsert)
+                try
                 {
-                    try
+                    if (options.DryRun)
                     {
-                        await stores.Users.UpdateAsync(user, ct);
-                        Interlocked.Increment(ref updated);
+                        // Answered as the write would be, from the target as it stands.
+                        var row = await stores.Users.GetAsync(user.Id, ct);
+                        exists = row is not null;
+                        var claims = row is null || (options.UsersMode == UsersMode.Upsert
+                            && !string.Equals(row.NormalizedEmail, user.NormalizedEmail, StringComparison.Ordinal));
+                        if (claims
+                            && await stores.Users.FindByEmailAsync(user.NormalizedEmail, ct) is { } holder
+                            && holder.Id != user.Id && !released.ContainsKey(holder.Id))
+                            throw new InvalidOperationException("The email address is held by another user.");
+
+                        if (!exists)
+                        {
+                            Interlocked.Increment(ref created);
+                        }
+                        else if (options.UsersMode == UsersMode.Upsert)
+                        {
+                            if (claims) released[user.Id] = true;
+                            Interlocked.Increment(ref updated);
+                        }
+                        else
+                        {
+                            copy = null;
+                            written = false;
+                            Interlocked.Increment(ref skipped);
+                        }
                     }
-                    catch (UserNotFoundException)
+                    else
                     {
-                        _deletedUserIds[user.Id] = 0;
+                        try
+                        {
+                            await stores.Users.CreateAsync(user, ct);
+                        }
+                        catch
+                        {
+                            await TakeBackFactorsAsync(user.Id, copy);
+                            throw;
+                        }
+
+                        Interlocked.Increment(ref created);
+                    }
+                }
+                catch (Exception ex) when (ex is Azure.RequestFailedException { Status: 409 } or InvalidOperationException)
+                {
+                    // The SQL and DynamoDB stores refuse an existing id the way they refuse a held address.
+                    if (ex is InvalidOperationException
+                        && (options.DryRun || await stores.Users.GetAsync(user.Id, ct) is null)) throw;
+
+                    exists = true;
+                    if (options.UsersMode == UsersMode.Upsert)
+                    {
+                        try
+                        {
+                            await stores.Users.UpdateAsync(user, ct);
+                            Interlocked.Increment(ref updated);
+                        }
+                        catch (UserNotFoundException)
+                        {
+                            await RemoveFactorsAsync(user.Id, copy, options, ct);
+                            copy = null;
+                            _deletedUserIds[user.Id] = 0;
+                            Interlocked.Increment(ref skipped);
+                        }
+                    }
+                    else
+                    {
+                        await RemoveFactorsAsync(user.Id, copy, options, ct);
+                        copy = null;
+                        written = false;
                         Interlocked.Increment(ref skipped);
                     }
                 }
-                else
-                {
-                    Interlocked.Increment(ref skipped);
-                }
             }
+            catch (InvalidOperationException ex)
+            {
+                // The stores report "another user holds this email address" this way, among other things.
+                var owner = await stores.Users.FindByEmailAsync(user.NormalizedEmail, ct);
+                if (owner?.Id == user.Id) throw;
+
+                await RemoveFactorsAsync(user.Id, copy, options, ct);
+                // No holder: either it has just given the address up, or the refusal was something else.
+                refused[user.Id] = new Refusal(user, exists, owner?.Id, ExceptionDispatchInfo.Capture(ex));
+                return;
+            }
+
+            refused.TryRemove(user.Id, out _);
+            if (exists && !options.DryRun) await ReindexIfUnfindableAsync(user.Id, factorWarnings.Add, ct);
+            if (written) _rowsWritten[user.Id] = true;
+            if (copy is not null) Keep(user.Id, copy);
+        }
+
+        await ForEachAsync(toWrite, options, WriteAsync, ct);
+
+        // The holder of a refused address may be a row that moves off it later in this run, so try again, one at a
+        // time, for as long as that gets another row written.
+        bool progressed;
+        do
+        {
+            var waiting = refused.Values.OrderBy(r => r.User.Id, StringComparer.Ordinal).ToList();
+            foreach (var refusal in waiting)
+                await WriteAsync(refusal.User);
+            progressed = refused.Count < waiting.Count;
+        }
+        while (progressed && !refused.IsEmpty);
+
+        // CreateOnly rewrites no row, so one stored as an earlier release read it stays unfindable.
+        if (options.UsersMode == UsersMode.CreateOnly)
+            await WarnStoredInLowerCaseAsync(sourceIds.Where(id => !_rowsWritten.ContainsKey(id)).ToList(), options, setAside, report, ct);
+
+        foreach (var refusal in refused.Values.Where(r => r.Holder is null))
+            refusal.Error.Throw();
+    }
+
+    private async Task WarnStoredInLowerCaseAsync(
+        List<string> userIds, DuendeMigrationOptions options, Dictionary<string, string> setAside,
+        DuendeMigrationReport report, CancellationToken ct)
+    {
+        var unfindable = new ConcurrentBag<(string Id, string? Holder)>();
+        await ForEachAsync(userIds, options, async id =>
+        {
+            var row = await stores.Users.GetAsync(id, ct);
+            if (row is null || row.NormalizedEmail == row.NormalizedEmail.ToUpperInvariant()) return;
+            // The lookup upper-cases what it is given.
+            var holder = (await stores.Users.FindByEmailAsync(row.NormalizedEmail, ct))?.Id;
+            // A dry run gives nobody the address, so the source user it would go to is named instead.
+            if (holder != id) unfindable.Add((id, holder ?? setAside.GetValueOrDefault(id)));
         }, ct);
 
-        report.UsersCreated += created;
-        report.UsersUpdated += updated;
-        report.UsersSkipped += skipped;
-        foreach (var id in _deletedUserIds.Keys)
-            report.Warnings.Add($"User '{id}': deleted while the migration was updating it — skipped, with its logins, MFA and refresh tokens.");
+        report.Warnings.AddRange(unfindable.OrderBy(u => u.Id, StringComparer.Ordinal).Select(u =>
+            $"User {u.Id}: cannot be found by email, because their row in the target stores the address in lower case."
+            + (u.Holder is null ? "" : $" That address belongs to user {u.Holder}, so first give one of them another address in the source.")
+            + " Before cutover, run with UsersMode Upsert, which rewrites other users too; after cutover, correct the row by hand."));
     }
+
+    private sealed record Refusal(AuthUser User, bool Exists, string? Holder, ExceptionDispatchInfo Error);
+
+    private sealed record FactorCopy(List<MfaCredential> Credentials, string? Warning);
+
+    /// <summary>
+    /// Writes a user's source factors ahead of the row that will ask for them. Covers a row this run is about to
+    /// create, and one an Upsert is about to turn MFA on for; any other user already in the target is left to the
+    /// Mfa pass. Null when nothing was copied here.
+    /// </summary>
+    private async Task<FactorCopy?> CopyFactorsAsync(
+        AuthUser user, DuendeMigrationOptions options, DateTimeOffset now, CancellationToken ct)
+    {
+        var hasSource = _mfaTokens.TryGetValue(user.Id, out var tokens);
+        if (!hasSource && !user.MfaEnabled) return null;
+
+        var row = await stores.Users.GetAsync(user.Id, ct);
+        if (row is not null && !(options.UsersMode == UsersMode.Upsert && user.MfaEnabled && !row.MfaEnabled))
+            return null;
+
+        var held = await ListTargetAsync(options, () => stores.Mfa.GetCredentialsAsync(user.Id, ct));
+        // A user already there with a factor of their own keeps what they have. An unfinished set-up is not one.
+        if (row is not null && !held.Where(MfaSetupEndpoints.IsConfirmed).All(IsMigrated)) return null;
+
+        var (credentials, warning) = hasSource
+            ? await BuildCredentialsAsync(user.Id, tokens, options, now, ct)
+            : ([], null);
+
+        if (row is not null)
+        {
+            // Only what a stopped run did not get to: rewriting would make a spent recovery code usable again.
+            credentials.RemoveAll(c => held.Any(h => h.Id == c.Id));
+            if (credentials.Count == 0) return null;
+        }
+        else if (!options.DryRun)
+        {
+            // Nobody can have used a factor of a user with no row, so what the source no longer has is left over
+            // from a stopped run.
+            foreach (var stale in held.Where(h => IsMigrated(h) && credentials.All(c => c.Id != h.Id)))
+                await stores.Mfa.DeleteCredentialAsync(user.Id, stale.Id, ct);
+        }
+
+        if (!options.DryRun)
+        {
+            foreach (var credential in credentials)
+                await stores.Mfa.CreateCredentialAsync(credential, ct);
+        }
+
+        return new FactorCopy(credentials, warning);
+    }
+
+    /// <summary>Takes back what <see cref="CopyFactorsAsync"/> wrote for a row that was then not written.</summary>
+    private async Task RemoveFactorsAsync(
+        string userId, FactorCopy? copy, DuendeMigrationOptions options, CancellationToken ct)
+    {
+        if (options.DryRun) return;
+        foreach (var credential in copy?.Credentials ?? [])
+            await stores.Mfa.DeleteCredentialAsync(userId, credential.Id, ct);
+    }
+
+    // A create that failed may still have written the row, so only a user confirmed absent loses their factors.
+    // Not cancelled with the run, and never throws: the caller has the create's own failure to report.
+    private async Task TakeBackFactorsAsync(string userId, FactorCopy? copy)
+    {
+        if (copy is not { Credentials.Count: > 0 }) return;
+        try
+        {
+            if (await stores.Users.GetAsync(userId, CancellationToken.None) is not null) return;
+            foreach (var credential in copy.Credentials)
+                await stores.Mfa.DeleteCredentialAsync(userId, credential.Id, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Duende migration could not remove the factors written ahead of user {UserId}", userId);
+        }
+    }
+
+    private static string SharedEmailWarning(string skipped, string holder, bool hasRow)
+        => $"User {skipped} skipped: its email address belongs to user {holder}."
+            + (hasRow
+                ? " It already has a row in the target, which was not changed: nothing else the source says about that row, deactivation included, was applied."
+                : "");
+
+    /// <summary>
+    /// Takes out of <paramref name="users"/> every row that loses its email address to another source row, before
+    /// any is written, so the winner does not depend on which write lands first. A user already in the target keeps
+    /// the address, unless an Upsert moves them to another; otherwise not deleted beats deleted, then not blocked
+    /// beats blocked, then the lowest id. In CreateOnly a row already in the target is not rewritten, so it cannot
+    /// take an address it does not hold. Returns each user taken out, with the id of the one that has the address.
+    /// </summary>
+    private async Task<Dictionary<string, string>> SetAsideSharedEmailsAsync(
+        List<AuthUser> users, DuendeMigrationOptions options, DuendeMigrationReport report, CancellationToken ct)
+    {
+        var losers = new Dictionary<string, string>(StringComparer.Ordinal);
+        var sourceEmails = users.ToDictionary(u => u.Id, u => u.NormalizedEmail, StringComparer.Ordinal);
+        // The store folds addresses to upper case invariantly, which is what OrdinalIgnoreCase compares.
+        foreach (var group in users.GroupBy(u => u.NormalizedEmail, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+        {
+            // First: a row that cannot be found by its address does not look like its holder.
+            if (!options.DryRun)
+                foreach (var user in group)
+                    await ReindexIfUnfindableAsync(user.Id, report.Warnings.Add, ct);
+
+            var holder = (await stores.Users.FindByEmailAsync(group.Key, ct))?.Id;
+            if (options.UsersMode == UsersMode.Upsert && holder is not null
+                && sourceEmails.TryGetValue(holder, out var moved)
+                && !string.Equals(moved, group.Key, StringComparison.OrdinalIgnoreCase))
+                holder = null;
+
+            var rows = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var user in group)
+                if (await stores.Users.GetAsync(user.Id, ct) is not null) rows.Add(user.Id);
+
+            var winner = holder
+                ?? PreferredClaimant(
+                    group.Where(u => options.UsersMode == UsersMode.Upsert || !rows.Contains(u.Id)).Select(u => u.Id));
+            // Every one of them is in the target already, and is left as it is.
+            if (winner is null) continue;
+
+            foreach (var user in group.Where(u => u.Id != winner).OrderBy(u => u.Id, StringComparer.Ordinal))
+            {
+                losers.Add(user.Id, winner);
+                // A row an earlier run left in the target keeps its logins and MFA; one with no row gets none.
+                var hasRow = rows.Contains(user.Id);
+                if (!hasRow) _usersNotCreated[user.Id] = true;
+                report.UsersSkipped++;
+                report.Warnings.Add(SharedEmailWarning(user.Id, winner, hasRow));
+            }
+        }
+
+        users.RemoveAll(u => losers.ContainsKey(u.Id));
+        return losers;
+    }
+
+    // A run stopped between a user's row and their email index leaves them unfindable by email.
+    private async Task ReindexIfUnfindableAsync(string userId, Action<string> warn, CancellationToken ct)
+    {
+        var row = await stores.Users.GetAsync(userId, ct);
+        if (row is null || await stores.Users.FindByEmailAsync(row.NormalizedEmail, ct) is not null) return;
+        try { await stores.Users.ReindexUserAsync(userId, ct); }
+        // The index entry is claimed by another id.
+        catch (InvalidOperationException) { warn($"User {userId} cannot be found by email, and their address could not be indexed."); }
+    }
+
+    // Not deleted beats deleted, then not blocked beats blocked, then the lowest id.
+    private string? PreferredClaimant(IEnumerable<string> userIds)
+        => userIds.OrderBy(id => _userStates.GetValueOrDefault(id).Deleted)
+            .ThenBy(id => _userStates.GetValueOrDefault(id).Blocked)
+            .ThenBy(id => id, StringComparer.Ordinal)
+            .FirstOrDefault();
 
     private static readonly DateTime TableStorageMinDate = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
@@ -765,7 +1117,7 @@ public sealed class DuendeMigrationEngine(
     /// identity server emits given_name/family_name from these columns), a blocked or deleted user is
     /// inactive, and DateCreated becomes CreatedAt. A missing column or a NULL value changes nothing.
     /// </summary>
-    private static void ApplyOptionalUserColumns(
+    private static (bool Deleted, bool Blocked) ApplyOptionalUserColumns(
         AuthUser user, SqlDataReader reader, IReadOnlyDictionary<string, int> ordinals, DuendeMigrationReport report)
     {
         string? ReadString(string column) =>
@@ -797,7 +1149,8 @@ public sealed class DuendeMigrationEngine(
         var lastName = ReadString("LastName");
         if (!string.IsNullOrWhiteSpace(lastName)) user.LastName = lastName;
 
-        user.IsActive = !(ReadFlag("IsBlocked") || ReadFlag("IsDeleted"));
+        var state = (Deleted: ReadFlag("IsDeleted"), Blocked: ReadFlag("IsBlocked"));
+        user.IsActive = !(state.Blocked || state.Deleted);
         user.PasswordChangeRequired = ReadFlag("ChangePassword");
         user.PhoneNumberConfirmed = ReadFlag("PhoneNumberConfirmed");
 
@@ -816,6 +1169,8 @@ public sealed class DuendeMigrationEngine(
             else
                 user.CreatedAt = dateCreated;
         }
+
+        return state;
     }
 
     // ---------------------------------------------------------------------------
@@ -845,11 +1200,37 @@ public sealed class DuendeMigrationEngine(
         }
 
         logins.RemoveAll(l => _deletedUserIds.ContainsKey(l.UserId));
-        if (options.DryRun) { report.LoginsCreated += logins.Count; return; }
+        report.LoginsSkipped += logins.RemoveAll(l => _usersNotCreated.ContainsKey(l.UserId));
+
+        // One provider and key signs in one user, and writing a login replaces whoever it signed in. The user the
+        // target has it on keeps it; between source rows, the same order as for a shared address.
+        var toAdd = new ConcurrentBag<ExternalLoginInfo>();
+        var taken = new ConcurrentBag<string>();
+        await ForEachAsync(logins.GroupBy(l => (l.Provider, l.ProviderKey)).ToList(), options, async claims =>
+        {
+            var holder = (await stores.Users.FindLoginAsync(claims.Key.Provider, claims.Key.ProviderKey, ct))?.UserId
+                ?? PreferredClaimant(claims.Select(l => l.UserId));
+
+            foreach (var login in claims)
+            {
+                if (login.UserId == holder) toAdd.Add(login);
+                else taken.Add($"Login of user {login.UserId} with provider '{login.Provider}' skipped: it belongs to user {holder}.");
+            }
+        }, ct);
+
+        report.LoginsSkipped += taken.Count;
+        report.Warnings.AddRange(taken.Order(StringComparer.Ordinal));
+        if (options.DryRun) { report.LoginsCreated += toAdd.Count; return; }
 
         var created = 0;
         var skipped = 0;
-        await ForEachAsync(logins, options, async login =>
+        using var tally = new OnExit(() =>
+        {
+            report.LoginsCreated += created;
+            report.LoginsSkipped += skipped;
+        });
+
+        await ForEachAsync(toAdd.ToList(), options, async login =>
         {
             try
             {
@@ -861,22 +1242,25 @@ public sealed class DuendeMigrationEngine(
                 Interlocked.Increment(ref skipped);
             }
         }, ct);
-
-        report.LoginsCreated += created;
-        report.LoginsSkipped += skipped;
     }
 
     // ---------------------------------------------------------------------------
     // 8. MFA — no-op on prod (zero rows), correct for dev/test/future.
     // ---------------------------------------------------------------------------
-    private async Task MigrateMfaAsync(
-        SqlConnection sql, DuendeMigrationOptions options, DuendeMigrationReport report, DateTimeOffset now, CancellationToken ct)
-    {
-        if (!await sql.TableExistsAsync("AspNetUserTokens", ct))
-            return;
+    private const string TotpCredentialId = "duende-totp";
+    private const string RecoveryCredentialPrefix = "duende-rc-";
 
-        // user → { AuthenticatorKey, RecoveryCodes }; LoginProvider ignored.
+    private static bool IsMigrated(MfaCredential credential)
+        => credential.Id == TotpCredentialId || credential.Id.StartsWith(RecoveryCredentialPrefix, StringComparison.Ordinal);
+
+    // user → { AuthenticatorKey, RecoveryCodes }; LoginProvider ignored.
+    private static async Task<Dictionary<string, (string? Key, string? Recovery)>> ReadMfaTokensAsync(
+        SqlConnection sql, CancellationToken ct)
+    {
         var byUser = new Dictionary<string, (string? Key, string? Recovery)>(StringComparer.Ordinal);
+        if (!await sql.TableExistsAsync("AspNetUserTokens", ct))
+            return byUser;
+
         await using (var cmd = sql.CreateCommand())
         {
             cmd.CommandText = "SELECT UserId, Name, Value FROM AspNetUserTokens WHERE Name IN ('AuthenticatorKey', 'RecoveryCodes')";
@@ -894,73 +1278,64 @@ public sealed class DuendeMigrationEngine(
             }
         }
 
+        return byUser;
+    }
+
+    private async Task MigrateMfaAsync(
+        SqlConnection sql, DuendeMigrationOptions options, DuendeMigrationReport report, DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var byUser = await ReadMfaTokensAsync(sql, ct);
+
+        foreach (var userId in byUser.Keys.Where(_factorsCopied.ContainsKey).ToList())
+            byUser.Remove(userId);
+
         foreach (var id in _deletedUserIds.Keys) byUser.Remove(id);
+        foreach (var userId in byUser.Keys.Where(_usersNotCreated.ContainsKey).ToList())
+        {
+            byUser.Remove(userId);
+            report.MfaUsersSkipped++;
+        }
 
         var usersSkipped = 0;
         var credentialsCreated = 0;
         var warnings = new ConcurrentBag<string>();
+        using var tally = new OnExit(() =>
+        {
+            report.MfaUsersSkipped += usersSkipped;
+            report.MfaCredentialsCreated += credentialsCreated;
+            report.Warnings.AddRange(warnings);
+        });
 
         await ForEachAsync(byUser.ToList(), options, async entry =>
         {
             var userId = entry.Key;
             var tokens = entry.Value;
 
-            // Skip if this user already has MFA credentials (idempotent re-run).
-            if ((await stores.Mfa.GetCredentialsAsync(userId, ct)).Count > 0)
+            // Skip if this user already has a factor (idempotent re-run). An unfinished set-up is not one.
+            var held = await ListTargetAsync(options, () => stores.Mfa.GetCredentialsAsync(userId, ct));
+            if (held.Any(MfaSetupEndpoints.IsConfirmed))
+            {
+                // Theirs stays, so the source's is never copied, and nothing else would say so.
+                if (!held.Any(IsMigrated)
+                    && (!string.IsNullOrWhiteSpace(tokens.Key) || !string.IsNullOrWhiteSpace(tokens.Recovery)))
+                    warnings.Add($"User {userId}: already has a factor in the target that did not come from the source, so the source's authenticator key and recovery codes were not copied.");
+
+                _withFactor[userId] = true;
+                Interlocked.Increment(ref usersSkipped);
+                return;
+            }
+
+            // This pass is for users already in the target; a new one gets its factors with its row.
+            if (await stores.Users.GetAsync(userId, ct) is null)
             {
                 Interlocked.Increment(ref usersSkipped);
                 return;
             }
 
-            var credentials = new List<MfaCredential>();
-
-            if (!string.IsNullOrWhiteSpace(tokens.Key))
-            {
-                byte[] secret;
-                try
-                {
-                    secret = TotpService.Base32Decode(tokens.Key);
-                }
-                catch (FormatException)
-                {
-                    warnings.Add($"User {userId}: AuthenticatorKey is not valid base32 — TOTP not migrated.");
-                    secret = [];
-                }
-
-                if (secret.Length > 0)
-                {
-                    var protectedSecret = options.DryRun
-                        ? "(dry-run)"
-                        : await secretProvider.ProtectAsync($"mfa-totp-{userId}", Convert.ToBase64String(secret), ct);
-
-                    credentials.Add(new MfaCredential
-                    {
-                        Id = "duende-totp",
-                        UserId = userId,
-                        Type = MfaCredentialType.Totp,
-                        Name = "Authenticator app",
-                        SecretProtected = protectedSecret,
-                        CreatedAt = now,
-                    });
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(tokens.Recovery))
-            {
-                var codes = tokens.Recovery.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                for (var i = 0; i < codes.Length; i++)
-                {
-                    credentials.Add(new MfaCredential
-                    {
-                        Id = $"duende-rc-{i}",
-                        UserId = userId,
-                        Type = MfaCredentialType.RecoveryCode,
-                        Name = $"Recovery code {i + 1}",
-                        SecretProtected = recoveryCodes.HashForStorage(codes[i]),
-                        CreatedAt = now,
-                    });
-                }
-            }
+            var (credentials, warning) = await BuildCredentialsAsync(userId, tokens, options, now, ct);
+            if (warning is not null) warnings.Add(warning);
+            if (credentials.Count > 0) _withFactor[userId] = true;
 
             foreach (var credential in credentials)
             {
@@ -968,10 +1343,96 @@ public sealed class DuendeMigrationEngine(
                 Interlocked.Increment(ref credentialsCreated);
             }
         }, ct);
+    }
 
-        report.MfaUsersSkipped += usersSkipped;
-        report.MfaCredentialsCreated += credentialsCreated;
-        foreach (var warning in warnings) report.Warnings.Add(warning);
+    /// <summary>The credentials a user's source tokens become. The ids are fixed, so writing them again replaces them.</summary>
+    private async Task<(List<MfaCredential> Credentials, string? Warning)> BuildCredentialsAsync(
+        string userId, (string? Key, string? Recovery) tokens, DuendeMigrationOptions options, DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var credentials = new List<MfaCredential>();
+        string? warning = null;
+
+        if (!string.IsNullOrWhiteSpace(tokens.Key))
+        {
+            byte[] secret;
+            try
+            {
+                secret = TotpService.Base32Decode(tokens.Key);
+            }
+            catch (FormatException)
+            {
+                warning = $"User {userId}: AuthenticatorKey is not valid base32 — TOTP not migrated.";
+                secret = [];
+            }
+
+            if (secret.Length > 0)
+            {
+                var protectedSecret = options.DryRun
+                    ? "(dry-run)"
+                    : await secretProvider.ProtectAsync($"mfa-totp-{userId}", Convert.ToBase64String(secret), ct);
+
+                credentials.Add(new MfaCredential
+                {
+                    Id = TotpCredentialId,
+                    UserId = userId,
+                    Type = MfaCredentialType.Totp,
+                    Name = "Authenticator app",
+                    SecretProtected = protectedSecret,
+                    CreatedAt = now,
+                });
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(tokens.Recovery))
+        {
+            var codes = tokens.Recovery.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            for (var i = 0; i < codes.Length; i++)
+            {
+                credentials.Add(new MfaCredential
+                {
+                    Id = $"{RecoveryCredentialPrefix}{i}",
+                    UserId = userId,
+                    Type = MfaCredentialType.RecoveryCode,
+                    Name = $"Recovery code {i + 1}",
+                    SecretProtected = recoveryCodes.HashForStorage(codes[i]),
+                    CreatedAt = now,
+                });
+            }
+        }
+
+        return (credentials, warning);
+    }
+
+    private const int MaxListedUserIds = 20;
+
+    /// <summary>
+    /// Names the users carried over with MFA enabled and nothing to satisfy it with: TwoFactorEnabled without an
+    /// authenticator key is usually email or SMS codes, which do not migrate. MFA stays on for them, and they
+    /// enrol a factor at their next sign-in.
+    /// </summary>
+    private async Task WarnMfaWithoutCredentialAsync(
+        DuendeMigrationOptions options, DuendeMigrationReport report, CancellationToken ct)
+    {
+        var candidates = _mfaUserIds.Where(id => !_withFactor.ContainsKey(id) && !_usersNotCreated.ContainsKey(id)
+            && !_deletedUserIds.ContainsKey(id));
+        var without = new ConcurrentBag<string>();
+
+        await ForEachAsync(candidates.ToList(), options, async userId =>
+        {
+            // The target may have moved on since an earlier run: MFA reset, or a factor enrolled.
+            // A dry run has not made the writes it planned, so those rows are not judged by what the target holds.
+            if (!_rowsWritten.ContainsKey(userId) && await stores.Users.GetAsync(userId, ct) is { MfaEnabled: false }) return;
+            if (!(await ListTargetAsync(options, () => stores.Mfa.GetCredentialsAsync(userId, ct))).Any(MfaSetupEndpoints.IsConfirmed))
+                without.Add(userId);
+        }, ct);
+
+        if (without.IsEmpty) return;
+
+        var listed = string.Join(", ", without.Order(StringComparer.Ordinal).Take(MaxListedUserIds));
+        var rest = without.Count > MaxListedUserIds ? $" and {without.Count - MaxListedUserIds} more" : "";
+        report.Warnings.Add(
+            $"{without.Count} user(s) have MFA enabled and no MFA credential, and must set one up at their next sign-in: {listed}{rest}.");
     }
 
     // ---------------------------------------------------------------------------
@@ -1144,10 +1605,17 @@ public sealed class DuendeMigrationEngine(
         }
 
         grants.RemoveAll(g => g.SubjectId is { } subject && _deletedUserIds.ContainsKey(subject));
+        report.RefreshTokensSkipped += grants.RemoveAll(g => g.SubjectId is not null && _usersNotCreated.ContainsKey(g.SubjectId));
         if (options.DryRun) { report.RefreshTokensCreated += grants.Count; return; }
 
         var created = 0;
         var skipped = 0;
+        using var tally = new OnExit(() =>
+        {
+            report.RefreshTokensCreated += created;
+            report.RefreshTokensSkipped += skipped;
+        });
+
         await ForEachAsync(grants, options, async grant =>
         {
             try
@@ -1160,8 +1628,5 @@ public sealed class DuendeMigrationEngine(
                 Interlocked.Increment(ref skipped);
             }
         }, ct);
-
-        report.RefreshTokensCreated += created;
-        report.RefreshTokensSkipped += skipped;
     }
 }

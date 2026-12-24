@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.AzureProvider.Stores;
 using Authagonal.Migration;
 using Authagonal.Server.Services; // PasswordHasher, TotpService, RecoveryCodeService, PlaintextSecretProvider
@@ -42,7 +44,7 @@ public sealed class DuendeMigrationArchetypeFixture : IAsyncLifetime
     }
 }
 
-public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixture)
+public partial class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixture)
     : IClassFixture<DuendeMigrationArchetypeFixture>
 {
     // Known plaintext credentials for the seeded archetypes.
@@ -375,6 +377,371 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         Assert.InRange(user.CreatedAt, before, DateTimeOffset.UtcNow.AddMinutes(1));
 
         GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>One email collision must not abort the whole Users pass, nor every re-run.</summary>
+    [Fact]
+    public async Task One_email_collision_does_not_abort_the_users_pass_or_its_reruns()
+    {
+        var csb = await CreateDatabaseAsync("EmailCollision");
+        var clean = Enumerable.Range(1, 20).Select(i => $"clean-{i:00}").ToList();
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, PdfShapedUsersDdl);
+            await Exec(conn, "CREATE TABLE dbo.AspNetUserLogins (LoginProvider nvarchar(128), ProviderKey nvarchar(256), ProviderDisplayName nvarchar(256), UserId nvarchar(256));");
+            foreach (var id in clean)
+                await AddUser(conn, id, $"{id}@test.com", null, twoFactor: false);
+            // Same address up to case, different ids: the store normalises the email to upper case.
+            await AddUser(conn, "dup-1", "A@x.com", null, twoFactor: false);
+            await AddUser(conn, "dup-2", "a@x.com", null, twoFactor: false);
+            await Exec(conn, "INSERT INTO dbo.AspNetUserLogins VALUES ('Google', 'gk-clean-01', 'Google', 'clean-01');");
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var options = new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        };
+
+        async Task<string> Describe(string label, DuendeMigrationReport r)
+        {
+            var existing = new List<string>();
+            foreach (var id in clean.Concat(new[] { "dup-1", "dup-2" }))
+                if (await stores.Users.GetAsync(id) is not null) existing.Add(id);
+            return $"[{label}] Errors=[{string.Join(" | ", r.Errors)}] UsersCreated={r.UsersCreated} UsersSkipped={r.UsersSkipped} "
+                 + $"LoginsCreated={r.LoginsCreated} usersExisting={existing.Count}/22 ({string.Join(",", existing.Where(i => i.StartsWith("dup")))}) "
+                 + $"loginForClean01={(await stores.Users.GetLoginsAsync("clean-01")).Count}";
+        }
+
+        var first = await NewEngine(stores).RunAsync(options);
+        var d1 = await Describe("run1", first);
+        var second = await NewEngine(stores).RunAsync(options);
+        var d2 = await Describe("run2", second);
+        var diag = d1 + "\n" + d2;
+
+        // The Users pass reports no error from the collision (the colliding row is skipped/reported, not thrown).
+        Assert.True(!first.Errors.Any(e => e.StartsWith("Users: ", StringComparison.Ordinal)), "Users pass errored on run 1\n" + diag);
+        Assert.True(!second.Errors.Any(e => e.StartsWith("Users: ", StringComparison.Ordinal)), "Users pass errored on run 2\n" + diag);
+        // Every clean user exists.
+        foreach (var id in clean)
+            Assert.True(await stores.Users.GetAsync(id) is not null, $"clean user {id} missing\n{diag}");
+        // UsersCreated matches what is actually in the store (21 = 20 clean + the one collision winner).
+        Assert.True(first.UsersCreated == 21, $"UsersCreated != 21 on run 1\n{diag}");
+        Assert.True(first.LoginsCreated == 1, $"ExternalLogins did not run on run 1\n{diag}");
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>
+    /// Which user gets a shared address does not depend on which write lands first: one already in the target,
+    /// then not deleted, then not blocked, then the lowest id in ordinal order.
+    /// </summary>
+    [Fact]
+    public async Task A_shared_email_goes_to_the_target_holder_then_by_state_then_by_id()
+    {
+        var csb = await CreateDatabaseAsync("EmailWinners");
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, PdfShapedUsersDdl);
+            foreach (var (id, email) in new[]
+            {
+                ("win-a-deleted", "alive@win.test"), ("win-b-alive", "Alive@win.test"),
+                ("win-c-blocked", "free@win.test"), ("win-d-free", "free@WIN.test"),
+                ("win-e-deleted", "both@win.test"), ("win-f-blocked", "both@win.test"),
+                ("win-a", "ordinal@win.test"), ("win-B", "ORDINAL@win.test"),
+                ("win-h-1", "held@win.test"), ("win-h-2", "held@win.test"),
+                ("win-a-k", "kept@win.test"), ("win-k-deleted", "kept@win.test"),
+                ("win-lone", "lone@win.test"),
+            })
+                await AddUser(conn, id, email, null, twoFactor: false);
+            await Exec(conn, "UPDATE AspNetUsers SET IsDeleted = 1 WHERE Id IN ('win-a-deleted', 'win-e-deleted', 'win-k-deleted');");
+            await Exec(conn, "UPDATE AspNetUsers SET IsBlocked = 1 WHERE Id IN ('win-c-blocked', 'win-f-blocked');");
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        foreach (var (id, email) in new[]
+        {
+            ("win-h-holder", "held@win.test"), ("win-k-deleted", "kept@win.test"), ("win-lone-holder", "lone@win.test"),
+        })
+            await stores.Users.CreateAsync(new AuthUser { Id = id, Email = email, NormalizedEmail = email.ToUpperInvariant() });
+
+        var options = new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = true,
+            UsersMode = UsersMode.CreateOnly,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        };
+
+        var dry = await NewEngine(stores).RunAsync(options);
+        Assert.Empty(dry.Errors);
+        Assert.Equal(9, dry.UsersSkipped);
+        Assert.Null(await stores.Users.GetAsync("win-b-alive"));
+
+        options.DryRun = false;
+        var report = await NewEngine(stores).RunAsync(options);
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(4, report.UsersCreated);
+        Assert.Equal(9, report.UsersSkipped);
+        foreach (var id in new[] { "win-b-alive", "win-d-free", "win-f-blocked", "win-B" })
+            Assert.NotNull(await stores.Users.GetAsync(id));
+        foreach (var (skipped, holder) in new[]
+        {
+            ("win-a-deleted", "win-b-alive"), ("win-c-blocked", "win-d-free"), ("win-e-deleted", "win-f-blocked"),
+            ("win-a", "win-B"), ("win-h-1", "win-h-holder"), ("win-h-2", "win-h-holder"),
+            ("win-a-k", "win-k-deleted"), ("win-lone", "win-lone-holder"),
+        })
+        {
+            Assert.Null(await stores.Users.GetAsync(skipped));
+            Assert.Contains($"User {skipped} skipped: its email address belongs to user {holder}.", report.Warnings);
+        }
+
+        GC.KeepAlive(tableClients);
+    }
+
+    [Fact]
+    public async Task Nothing_is_written_for_a_user_who_lost_their_email_and_a_rerun_agrees()
+    {
+        var csb = await CreateDatabaseAsync("EmailLosers");
+        var authenticatorKey = TotpService.Base32Encode(RandomNumberGenerator.GetBytes(20));
+        // lose-2 loses to another source row, lose-3 to a user that is only in the target.
+        var ids = new[] { "lose-1", "lose-2", "lose-3" };
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, PdfShapedUsersDdl);
+            await Exec(conn, KeyedByUserIdDdl);
+            await AddUser(conn, "lose-1", "shared@lose.test", null, twoFactor: true);
+            await AddUser(conn, "lose-2", "Shared@lose.test", null, twoFactor: true);
+            await AddUser(conn, "lose-3", "target@lose.test", null, twoFactor: true);
+            foreach (var id in ids)
+                await AddKeyedRows(conn, id, authenticatorKey);
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        await stores.Users.CreateAsync(new AuthUser
+        {
+            Id = "lose-holder", Email = "target@lose.test", NormalizedEmail = "TARGET@LOSE.TEST",
+        });
+        var options = new DuendeMigrationOptions
+        {
+            Enabled = true,
+            UsersMode = UsersMode.CreateOnly,
+            MigrateRefreshTokens = true,
+            SourceGrantKeysAreUnhashed = true,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        };
+
+        async Task AssertOnlyTheWinnerHasData()
+        {
+            Assert.Single(await stores.Users.GetLoginsAsync("lose-1"));
+            Assert.Equal(3, (await stores.Mfa.GetCredentialsAsync("lose-1")).Count);
+            Assert.NotNull(await stores.Grants.GetAsync("grant-lose-1"));
+            foreach (var loser in new[] { "lose-2", "lose-3" })
+            {
+                Assert.Null(await stores.Users.GetAsync(loser));
+                Assert.Empty(await stores.Users.GetLoginsAsync(loser));
+                Assert.Empty(await stores.Mfa.GetCredentialsAsync(loser));
+                Assert.Null(await stores.Grants.GetAsync($"grant-{loser}"));
+            }
+        }
+
+        var first = await NewEngine(stores).RunAsync(options);
+        Assert.Empty(first.Errors);
+        Assert.Equal((1, 2), (first.UsersCreated, first.UsersSkipped));
+        Assert.Equal((1, 2), (first.LoginsCreated, first.LoginsSkipped));
+        Assert.Equal((3, 2), (first.MfaCredentialsCreated, first.MfaUsersSkipped));
+        Assert.Equal((1, 2), (first.RefreshTokensCreated, first.RefreshTokensSkipped));
+        await AssertOnlyTheWinnerHasData();
+
+        var second = await NewEngine(stores).RunAsync(options);
+        Assert.Empty(second.Errors);
+        Assert.Equal((0, 3), (second.UsersCreated, second.UsersSkipped));
+        Assert.Equal(3, second.MfaUsersSkipped);
+        await AssertOnlyTheWinnerHasData();
+
+        GC.KeepAlive(tableClients);
+    }
+
+    [Fact]
+    public async Task An_upsert_that_would_take_anothers_email_skips_that_row_and_keeps_the_users_logins()
+    {
+        var csb = await CreateDatabaseAsync("EmailUpsert");
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        foreach (var (id, email) in new[]
+        {
+            ("up-1", "one@up.test"), ("up-2", "two@up.test"), ("up-3", "three@up.test"), ("up-holder", "held@up.test"),
+        })
+            await stores.Users.CreateAsync(new AuthUser { Id = id, Email = email, NormalizedEmail = email.ToUpperInvariant() });
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, PdfShapedUsersDdl);
+            await Exec(conn, KeyedByUserIdDdl);
+            // Since the last run up-1 took up-2's address in the source, and up-3 one only the target knows about.
+            await AddUser(conn, "up-1", "two@up.test", null, twoFactor: false);
+            await AddUser(conn, "up-2", "two@up.test", null, twoFactor: false);
+            await AddUser(conn, "up-3", "held@up.test", null, twoFactor: false);
+            await AddKeyedRows(conn, "up-1", authenticatorKey: null);
+            await AddKeyedRows(conn, "up-3", authenticatorKey: null);
+        }
+
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            UsersMode = UsersMode.Upsert,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal((0, 1, 2), (report.UsersCreated, report.UsersUpdated, report.UsersSkipped));
+        Assert.Contains("User up-1 skipped: its email address belongs to user up-2."
+            + " It already has a row in the target, which was not changed: nothing else the source says about that row, deactivation included, was applied.", report.Warnings);
+        Assert.Contains("User up-3 skipped: its email address belongs to user up-holder."
+            + " It already has a row in the target, which was not changed: nothing else the source says about that row, deactivation included, was applied.", report.Warnings);
+        Assert.Equal("one@up.test", (await stores.Users.GetAsync("up-1"))!.Email);
+        Assert.Equal("three@up.test", (await stores.Users.GetAsync("up-3"))!.Email);
+        Assert.Single(await stores.Users.GetLoginsAsync("up-1"));
+        Assert.Single(await stores.Users.GetLoginsAsync("up-3"));
+
+        GC.KeepAlive(tableClients);
+    }
+
+    [Fact]
+    public async Task A_users_pass_that_fails_partway_reports_what_it_wrote()
+    {
+        var csb = await CreateDatabaseAsync("PartialUsers");
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, PdfShapedUsersDdl);
+            foreach (var id in new[] { "part-1", "part-2", "part-3" })
+                await AddUser(conn, id, $"{id}@part.test", null, twoFactor: false);
+        }
+
+        // An InvalidOperationException that is not an email collision still fails the pass.
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients,
+            wrapUsers: users => FailingUserStore.Wrap(users, failCreateFor: "part-3"));
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            UsersMode = UsersMode.CreateOnly,
+            MaxDegreeOfParallelism = 1,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Contains("Users: the store is unavailable", report.Errors);
+        Assert.Equal(2, report.UsersCreated);
+
+        GC.KeepAlive(tableClients);
+    }
+
+    /// <summary>An <see cref="IUserStore"/> that passes everything through except creating one user.</summary>
+    public class FailingUserStore : DispatchProxy
+    {
+        private IUserStore _inner = null!;
+        private string _failCreateFor = null!;
+
+        public static IUserStore Wrap(IUserStore inner, string failCreateFor)
+        {
+            var proxy = Create<IUserStore, FailingUserStore>();
+            ((FailingUserStore)(object)proxy)._inner = inner;
+            ((FailingUserStore)(object)proxy)._failCreateFor = failCreateFor;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => targetMethod!.Name == nameof(IUserStore.CreateAsync) && ((AuthUser)args![0]!).Id == _failCreateFor
+                ? Task.FromException(new InvalidOperationException("the store is unavailable"))
+                : targetMethod.Invoke(_inner, args);
+    }
+
+    [Fact]
+    public async Task A_dry_run_against_a_target_with_no_tables_reports_the_plan_and_creates_none()
+    {
+        await using var azurite = new AzuriteBuilder("mcr.microsoft.com/azure-storage/azurite:latest").Build();
+        await azurite.StartAsync();
+        var csb = await CreateDatabaseAsync("DryRunNoTables");
+        await SeedDuendeAsync(csb.ConnectionString);
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            // Reaches every pass that reads from the target: scopes, clients, roles, API resources, MFA and providers.
+            await AddUser(conn, "u-nokey", "nokey@test.com", null, twoFactor: true);
+            await Exec(conn, """
+                CREATE TABLE ApiResources (Id int, Name nvarchar(200), Enabled bit);
+                CREATE TABLE ApiResourceClaims (ApiResourceId int, Type nvarchar(200));
+                CREATE TABLE ApiResourceScopes (ApiResourceId int, Scope nvarchar(200));
+                INSERT INTO ApiResources VALUES (1, 'orders-api', 1);
+                CREATE TABLE ApiScopes (Id int, Name nvarchar(200), DisplayName nvarchar(200), Description nvarchar(1000),
+                    Required bit, Emphasize bit, ShowInDiscoveryDocument bit, Enabled bit);
+                INSERT INTO ApiScopes VALUES (1, 'orders', NULL, NULL, 0, 0, 1, 1);
+                CREATE TABLE IdentityResources (Id int, Name nvarchar(200), DisplayName nvarchar(200), Description nvarchar(1000),
+                    Required bit, Emphasize bit, ShowInDiscoveryDocument bit, Enabled bit);
+                INSERT INTO IdentityResources VALUES (1, 'profile', NULL, NULL, 0, 0, 1, 1);
+                CREATE TABLE SamlProviderConfigurations (Id int, EntityId nvarchar(400), MetadataLocation nvarchar(400),
+                    AllowedDomains nvarchar(400), ConnectionName nvarchar(200));
+                INSERT INTO SamlProviderConfigurations VALUES (1, 'urn:idp', 'https://idp.test/metadata', 'saml.test', 'idp');
+                """);
+        }
+
+        var stores = BuildStores(azurite.GetConnectionString(), out _, createTables: false);
+        var report = await NewEngine(stores).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = true,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.True(report.ScopesCreated > 0);
+        Assert.True(report.UsersCreated > 0);
+        Assert.True(report.RolesCreated > 0);
+        Assert.True(report.MfaCredentialsCreated > 0);
+        Assert.Contains(report.Warnings, w => w.Contains("no MFA credential") && w.Contains("u-nokey"));
+
+        var tables = new List<string>();
+        await foreach (var table in new TableServiceClient(azurite.GetConnectionString()).QueryAsync())
+            tables.Add(table.Name);
+        Assert.Empty(tables);
+    }
+
+    private const string KeyedByUserIdDdl = """
+        CREATE TABLE dbo.AspNetUserLogins (LoginProvider nvarchar(128), ProviderKey nvarchar(256), ProviderDisplayName nvarchar(256), UserId nvarchar(256));
+        CREATE TABLE dbo.AspNetUserTokens (UserId nvarchar(256), LoginProvider nvarchar(128), Name nvarchar(128), Value nvarchar(max));
+        CREATE TABLE dbo.PersistedGrants (
+            [Key] nvarchar(200) PRIMARY KEY, [Type] nvarchar(50), SubjectId nvarchar(200),
+            ClientId nvarchar(200), [Data] nvarchar(max), CreationTime datetime2,
+            Expiration datetime2 NULL, ConsumedTime datetime2 NULL);
+        """;
+
+    /// <summary>A login, a refresh token and, given a key, an authenticator with two recovery codes for one user.</summary>
+    private static async Task AddKeyedRows(SqlConnection conn, string id, string? authenticatorKey)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO dbo.AspNetUserLogins (LoginProvider, ProviderKey, ProviderDisplayName, UserId)
+                VALUES ('Google', @pk, 'Google', @id);
+            INSERT INTO dbo.PersistedGrants ([Key], [Type], SubjectId, ClientId, [Data], CreationTime, Expiration)
+                VALUES (@grant, 'refresh_token', @id, 'some-client', '{}', GETUTCDATE(), DATEADD(day, 30, GETUTCDATE()));
+            INSERT INTO dbo.AspNetUserTokens (UserId, LoginProvider, Name, Value)
+                SELECT @id, '[AspNetUserStore]', n, v
+                FROM (VALUES ('AuthenticatorKey', @key), ('RecoveryCodes', 'AAAA-1111;BBBB-2222')) AS t(n, v)
+                WHERE @key IS NOT NULL;
+            """;
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.AddWithValue("@pk", $"google-key-{id}");
+        cmd.Parameters.AddWithValue("@grant", $"grant-{id}");
+        cmd.Parameters.Add("@key", System.Data.SqlDbType.NVarChar, 128).Value = (object?)authenticatorKey ?? DBNull.Value;
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private const string PdfShapedUsersDdl = """
@@ -1202,7 +1569,9 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
     // ---------------------------------------------------------------------------
     // Store wiring (mirrors the CLI StoreFactory / AzureProvider table names).
     // ---------------------------------------------------------------------------
-    private static DuendeMigrationStores BuildStores(string connectionString, out object tableClients, string tablePrefix = "")
+    private static DuendeMigrationStores BuildStores(
+        string connectionString, out object tableClients, string tablePrefix = "", Func<IUserStore, IUserStore>? wrapUsers = null,
+        bool createTables = true)
     {
         var serviceClient = new TableServiceClient(connectionString);
         var partitioner = EnvPartitioner.Live;
@@ -1211,15 +1580,16 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         TableClient T(string name)
         {
             var c = serviceClient.GetTableClient(tablePrefix + name);
-            c.CreateIfNotExists();
+            if (createTables) c.CreateIfNotExists();
             created.Add(c);
             return c;
         }
 
+        IUserStore users = new TableUserStore(T("Users"), T("UserEmails"), T("UserLogins"), T("UserExternalIds"),
+            T("UserFirstNames"), T("UserLastNames"), partitioner);
         var stores = new DuendeMigrationStores
         {
-            Users = new TableUserStore(T("Users"), T("UserEmails"), T("UserLogins"), T("UserExternalIds"),
-                T("UserFirstNames"), T("UserLastNames"), partitioner),
+            Users = wrapUsers?.Invoke(users) ?? users,
             Roles = new TableRoleStore(T("Roles"), partitioner),
             Scopes = new TableScopeStore(T("Scopes"), partitioner),
             Clients = new TableClientStore(T("Clients"), partitioner),

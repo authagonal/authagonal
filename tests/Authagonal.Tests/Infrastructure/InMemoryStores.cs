@@ -718,8 +718,12 @@ public sealed class InMemoryMfaStore : IMfaStore
     private readonly ConcurrentDictionary<string, MfaChallenge> _challenges = new();    // key: challengeId
     private readonly ConcurrentDictionary<string, (string UserId, string CredentialId)> _webAuthnIndex = new(); // key: sha256(webAuthnCredId) hex
 
+    /// <summary>Makes every credential listing fail, as an unreachable or undecryptable store would.</summary>
+    public bool FailCredentialReads { get; set; }
+
     public Task<IReadOnlyList<MfaCredential>> GetCredentialsAsync(string userId, CancellationToken ct = default)
     {
+        if (FailCredentialReads) throw new InvalidOperationException("The credential store is unavailable.");
         var creds = _credentials.Values.Where(c => c.UserId == userId).Select(Detach).ToList();
         return Task.FromResult<IReadOnlyList<MfaCredential>>(creds);
     }

@@ -77,6 +77,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Authagonal.Tests" />
+    <!-- The migration engine applies the same rule as sign-in to what counts as a factor. -->
+    <InternalsVisibleTo Include="Authagonal.Migration" />
   </ItemGroup>
 
 </Project>

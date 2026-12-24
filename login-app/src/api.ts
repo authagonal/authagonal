@@ -12,8 +12,10 @@ class ApiRequestError extends Error {
   public resetToken?: string;
   /** Set on a sign-in rule's refusal: the methods the organization allows. */
   public allowedMethods?: SignInMethodOption[];
+  /** The HTTP status of the refused request, when the error came from a response. */
+  public status?: number;
 
-  constructor(apiError: ApiError) {
+  constructor(apiError: ApiError, status?: number) {
     super(apiError.message || apiError.error);
     this.name = 'ApiRequestError';
     this.error = apiError.error;
@@ -21,7 +23,23 @@ class ApiRequestError extends Error {
     this.redirectUrl = apiError.redirectUrl;
     this.resetToken = apiError.resetToken;
     this.allowedMethods = apiError.allowedMethods;
+    this.status = status;
   }
+}
+
+/**
+ * Throws `not_authenticated` for a session that has gone: a 401 that names no error of its own, or the cookie
+ * scheme's redirect to the login page, which fetch has followed. A 401 that does name one keeps it.
+ */
+async function refuseSignedOut(response: Response): Promise<void> {
+  const redirected = response.redirected && new URL(response.url).searchParams.has('ReturnUrl');
+  if (!redirected) {
+    if (response.status !== 401) return;
+    const body = await response.clone().json().catch(() => null) as ApiError | null;
+    if (body?.error) return;
+  }
+  // The message is what a page shows for an error it has no text of its own for.
+  throw new ApiRequestError({ error: 'not_authenticated', message: 'Request failed with status 401' }, 401);
 }
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
@@ -36,6 +54,8 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
     },
   });
 
+  await refuseSignedOut(response);
+
   if (!response.ok) {
     let apiError: ApiError;
     try {
@@ -43,7 +63,7 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
     } catch {
       apiError = { error: 'unknown_error', message: `Request failed with status ${response.status}` };
     }
-    throw new ApiRequestError(apiError);
+    throw new ApiRequestError(apiError, response.status);
   }
 
   return response.json() as Promise<T>;
@@ -158,21 +178,25 @@ export async function exportMyData(): Promise<Blob> {
     credentials: 'include',
     headers: { accept: 'application/json' },
   });
-  if (!response.ok) {
-    let apiError: ApiError;
-    try { apiError = await response.json() as ApiError; }
-    catch { apiError = { error: 'export_failed', message: `Request failed with status ${response.status}` }; }
-    throw new ApiRequestError(apiError);
-  }
-
   const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('json')) {
+  await refuseSignedOut(response);
+  // No route: the SPA fallback answers 200 with HTML, and a host without one answers 404 or 405 without JSON.
+  const unrouted = !contentType.includes('json')
+    && (response.ok || response.status === 404 || response.status === 405);
+  if (unrouted) {
     throw new ApiRequestError({
       error: 'export_unavailable',
       message:
         'The data export endpoint is not available on this deployment. It is provided by the Authagonal ' +
         'Cloud auth host; a self-hosted server must implement GET /api/v1/account/export itself.',
-    });
+    }, response.status);
+  }
+
+  if (!response.ok) {
+    let apiError: ApiError;
+    try { apiError = await response.json() as ApiError; }
+    catch { apiError = { error: 'export_failed', message: `Request failed with status ${response.status}` }; }
+    throw new ApiRequestError(apiError, response.status);
   }
 
   return response.blob();

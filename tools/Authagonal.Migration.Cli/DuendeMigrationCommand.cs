@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Authagonal.Migration;
 using Authagonal.Server.Services;
+using Authagonal.Tools;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 
 namespace Authagonal.Migration.Cli;
@@ -20,11 +22,51 @@ namespace Authagonal.Migration.Cli;
 /// </remarks>
 internal static class DuendeMigrationCommand
 {
+    private const string Usage = """
+        Duende IdentityServer → Authagonal migration
+
+        Usage:
+          Authagonal.Migration.Cli --Source:ConnectionString <sql> --Target:ConnectionString <table> [options]
+          Authagonal.Migration.Cli import-ndjson-users --help
+
+        Options:
+          --Source:ConnectionString <conn>        The Duende SQL Server (required)
+          --Target:ConnectionString <conn>        Azure Table Storage to write to (required)
+          --DryRun                                Report what would be migrated; write nothing (also --dry-run)
+          --UsersMode <mode>                      CreateOnly (default) or Upsert
+          --MigrateClients <true|false>           Default true
+          --MigrateRefreshTokens                  Needs --SourceGrantKeysAreUnhashed
+          --SourceGrantKeysAreUnhashed            The source grant store holds handles verbatim
+          --MaxDegreeOfParallelism <n>            Concurrent writes (default 32)
+          --SecretProvider:VaultUri <uri>         Protect secrets in the target's Key Vault
+          --SecretProvider:RequireVaultReferences
+          --AllowPlaintextSecrets                 Write secrets unprotected (when there is no vault)
+          --AllowPlaintextPii                     Confirms the target encrypts no PII (required)
+          --Enabled, --Version, --LeaseWaitMinutes, --StartupDelaySeconds
+                                                  Accepted; they only affect the in-host runner
+          --help                                  Show this help
+
+        Switches may be followed by true or false. --name=value and /name value work as well.
+        Any other argument, or an option without its value, is refused before anything is touched.
+        """;
+
     public static async Task<int> RunAsync(string[] args)
     {
+        var cli = ToolCommands.DuendeMigration.Parse(args);
+        if (cli.Help)
+        {
+            Console.WriteLine(Usage);
+            return 0;
+        }
+        if (cli.Errors.Count > 0)
+        {
+            cli.WriteErrors(Usage);
+            return 1;
+        }
+
         var config = new ConfigurationBuilder()
             .AddJsonFile("appsettings.json", optional: true)
-            .AddCommandLine(args)
+            .AddCommandLine(cli.ToConfigurationArgs())
             .Build();
 
         var options = config.Get<DuendeMigrationOptions>() ?? new DuendeMigrationOptions();
@@ -37,10 +79,27 @@ internal static class DuendeMigrationCommand
             return 1;
         }
 
+        try
+        {
+            _ = new SqlConnectionStringBuilder(options.Source.ConnectionString);
+        }
+        catch (Exception)
+        {
+            // The parser's message can repeat part of the string, which carries the password.
+            Console.Error.WriteLine("ERROR: --Source:ConnectionString is not a usable SQL Server connection string.");
+            return 1;
+        }
+
         var targetConnectionString = config["Target:ConnectionString"];
         if (string.IsNullOrWhiteSpace(targetConnectionString))
         {
             Console.Error.WriteLine("ERROR: --Target:ConnectionString is required (Azure Table Storage).");
+            return 1;
+        }
+
+        if (!StoreFactory.CanRead(targetConnectionString))
+        {
+            Console.Error.WriteLine(StoreFactory.UnreadableTarget);
             return 1;
         }
 
@@ -122,7 +181,8 @@ internal static class DuendeMigrationCommand
         Console.WriteLine("           backup sees the migrated rows.");
         Console.WriteLine();
 
-        var stores = StoreFactory.Create(targetConnectionString);
+        // A dry run must leave the target as it found it, so no table is created for one.
+        var stores = StoreFactory.Create(targetConnectionString, createTables: !options.DryRun);
         var engine = new DuendeMigrationEngine(stores, secretProvider, new RecoveryCodeService());
 
         var report = await engine.RunAsync(options);

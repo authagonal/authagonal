@@ -11,6 +11,7 @@ import { CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { resolveRedirect, isSameOriginPath } from '@/lib/returnUrl';
 import { readMfaSetupToken, forgetMfaSetupToken } from '@/lib/mfaSetupToken';
 import { passwordChangeResetPath } from '@/lib/passwordChange';
+import { signInPath } from '@/lib/signInPath';
 
 // Helper: Base64URL decode to Uint8Array
 function base64UrlToBuffer(base64url: string): ArrayBuffer {
@@ -51,6 +52,8 @@ export default function MfaSetupPage() {
   const [forced, setForced] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  // The account has a factor and this page is held on a set-up token, which may no longer change anything.
+  const [signInRequired, setSignInRequired] = useState(false);
 
   // TOTP setup state
   const [totpSetup, setTotpSetup] = useState<{ setupToken: string; qrCodeDataUri: string; manualKey: string } | null>(null);
@@ -84,6 +87,11 @@ export default function MfaSetupPage() {
     }
   }
 
+  function showError(err: unknown, message: string) {
+    if (err instanceof ApiRequestError && err.error === 'mfa_required') setSignInRequired(true);
+    else setError(message);
+  }
+
   // When this was a forced enrolment, redirect after MFA is successfully set up
   async function handleSetupComplete() {
     // Whatever happens next, the token has been spent: the server consumed the challenge and signed a
@@ -113,11 +121,7 @@ export default function MfaSetupPage() {
       const result = await mfaTotpSetup(mfaSetupToken);
       setTotpSetup(result);
     } catch (err) {
-      if (err instanceof ApiRequestError && err.error === 'totp_already_enrolled') {
-        setError(t('mfaTotpAlreadyEnrolled'));
-      } else {
-        setError(t('errorUnexpected'));
-      }
+      showError(err, t(err instanceof ApiRequestError && err.error === 'totp_already_enrolled' ? 'mfaTotpAlreadyEnrolled' : 'errorUnexpected'));
     } finally {
       setTotpLoading(false);
     }
@@ -135,11 +139,7 @@ export default function MfaSetupPage() {
       await loadStatus();
     } catch (err) {
       if (goToPasswordReset(err)) return;
-      if (err instanceof ApiRequestError && err.error === 'invalid_code') {
-        setError(t('mfaInvalidCode'));
-      } else {
-        setError(t('errorUnexpected'));
-      }
+      showError(err, t(err instanceof ApiRequestError && err.error === 'invalid_code' ? 'mfaInvalidCode' : 'errorUnexpected'));
     } finally {
       setTotpLoading(false);
     }
@@ -195,7 +195,7 @@ export default function MfaSetupPage() {
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
         setError(t('mfaWebAuthnCancelled'));
       } else if (err instanceof ApiRequestError) {
-        setError(err.message || t('errorUnexpected'));
+        showError(err, err.message || t('errorUnexpected'));
       } else {
         setError(t('errorUnexpected'));
       }
@@ -212,11 +212,7 @@ export default function MfaSetupPage() {
       setRecoveryCodes(result.codes);
       await loadStatus();
     } catch (err) {
-      if (err instanceof ApiRequestError && err.error === 'primary_method_required') {
-        setError(t('mfaRecoveryRequiresPrimary'));
-      } else {
-        setError(t('errorUnexpected'));
-      }
+      showError(err, t(err instanceof ApiRequestError && err.error === 'primary_method_required' ? 'mfaRecoveryRequiresPrimary' : 'errorUnexpected'));
     } finally {
       setRecoveryLoading(false);
     }
@@ -227,13 +223,25 @@ export default function MfaSetupPage() {
     try {
       await mfaDeleteCredential(credentialId, mfaSetupToken);
       await loadStatus();
-    } catch {
-      setError(t('errorUnexpected'));
+    } catch (err) {
+      showError(err, t('errorUnexpected'));
     }
   }
 
   if (loading) {
     return <div className="text-center py-10 text-gray-500 dark:text-gray-400">{t('mfaLoading')}</div>;
+  }
+
+  if (signInRequired) {
+    return (
+      <div>
+        <CardTitle>{t('mfaSetupTitle')}</CardTitle>
+        <CardDescription className="mb-6">{t('mfaSetupSignInRequired')}</CardDescription>
+        <Link to={signInPath('/', returnUrl, continueClient)}>
+          <Button className="w-full">{t('signIn')}</Button>
+        </Link>
+      </div>
+    );
   }
 
   // MFA is turned off for this tenant (every client's policy is Disabled) and this isn't a forced setup,

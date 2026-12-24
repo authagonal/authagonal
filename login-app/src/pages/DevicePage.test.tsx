@@ -17,7 +17,7 @@ function Where() {
   return <div data-testid="where">{location.search}</div>;
 }
 
-/** Opens the device page under the app's /login basename, presses Sign In and returns the returnUrl it sent. */
+/** Opens the device page under the app's /login basename, presses Sign in and returns the returnUrl it sent. */
 async function returnUrlSentFrom(search: string): Promise<URL> {
   render(
     <MemoryRouter basename="/login" initialEntries={[`/login/device${search}`]}>
@@ -27,7 +27,7 @@ async function returnUrlSentFrom(search: string): Promise<URL> {
       </Routes>
     </MemoryRouter>,
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'Sign In' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
   const query = new URLSearchParams((await screen.findByTestId('where')).textContent!);
   return new URL(query.get('returnUrl')!, 'http://localhost');
 }
@@ -65,7 +65,7 @@ describe('DevicePage when the session has ended at approve', () => {
     fireEvent.submit(screen.getByRole('textbox').closest('form')!);
     fireEvent.click(await screen.findByRole('button', { name: /^Approve/ }));
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Sign In' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
     const query = new URLSearchParams((await screen.findByTestId('where')).textContent!);
     const returnUrl = new URL(query.get('returnUrl')!, 'http://localhost');
     expect(returnUrl.searchParams.get('user_code')).toBe('ABCD-EFGH');
@@ -83,7 +83,7 @@ describe('DevicePage returned to by a refused sign-in', () => {
         </Routes>
       </MemoryRouter>,
     );
-    await screen.findByRole('button', { name: 'Sign In' });
+    await screen.findByRole('button', { name: 'Sign in' });
     return container.textContent!;
   }
 
@@ -98,7 +98,7 @@ describe('DevicePage returned to by a refused sign-in', () => {
 
   it('shows nothing for a code it does not know', async () => {
     const shown = await open('?user_code=ABCD-EFGH&error=made_up&error_description=Call%20555');
-    expect(shown).toBe('Sign in to continueSign in to approve access for your device.Sign In');
+    expect(shown).toBe('Sign in to continueSign in to approve access for your device.Sign in');
     expect(shown).not.toContain('555');
   });
 });

@@ -191,6 +191,25 @@ public static class MfaSetupEndpoints
             AuthagonalJsonContext.Default.MfaStatusResponse);
     }
 
+    /// <summary>
+    /// The refusal a set-up token gets once the account has a factor, or null. Other tokens issued before
+    /// that factor was proved stay valid, and none of them may then change how the account signs in.
+    /// </summary>
+    private static async Task<IResult?> RefuseSetupTokenAsync(
+        string userId, IUserStore userStore, IMfaStore mfaStore, CancellationToken ct)
+    {
+        if (await userStore.GetAsync(userId, ct) is not { MfaEnabled: true })
+            return null;
+
+        var hasFactor = (await mfaStore.GetCredentialsAsync(userId, ct))
+            .Any(c => IsConfirmed(c) && !(c.Type == MfaCredentialType.RecoveryCode && c.IsConsumed));
+        return hasFactor
+            ? TypedResults.Json(
+                new ErrorInfoResponse { Error = "mfa_required", Message = "Sign in again with your second factor to change your sign-in methods." },
+                AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 403)
+            : null;
+    }
+
     private static async Task<IResult> TotpSetupAsync(
         HttpContext httpContext,
         IMfaStore mfaStore,
@@ -200,8 +219,10 @@ public static class MfaSetupEndpoints
         Authagonal.Core.Services.ITenantContext tenantContext,
         CancellationToken ct)
     {
-        var (userId, _) = await ResolveUserIdAsync(httpContext, mfaStore, ct);
+        var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, ct);
         if (userId is null) return Results.Unauthorized();
+        if (setupChallenge is not null && await RefuseSetupTokenAsync(userId, userStore, mfaStore, ct) is { } refused)
+            return refused;
 
         // Get email — from cookie claims or user store
         var email = httpContext.User.FindFirstValue(ClaimTypes.Email);
@@ -279,6 +300,8 @@ public static class MfaSetupEndpoints
     {
         var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, ct);
         if (userId is null) return Results.Unauthorized();
+        if (setupChallenge is not null && await RefuseSetupTokenAsync(userId, userStore, mfaStore, ct) is { } refused)
+            return refused;
 
         if (string.IsNullOrWhiteSpace(request.SetupToken) || string.IsNullOrWhiteSpace(request.Code))
             return JsonResults.Error("invalid_request");
@@ -423,8 +446,10 @@ public static class MfaSetupEndpoints
         WebAuthnService webAuthnService,
         CancellationToken ct)
     {
-        var (userId, _) = await ResolveUserIdAsync(httpContext, mfaStore, ct);
+        var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, ct);
         if (userId is null) return Results.Unauthorized();
+        if (setupChallenge is not null && await RefuseSetupTokenAsync(userId, userStore, mfaStore, ct) is { } refused)
+            return refused;
 
         var user = await userStore.GetAsync(userId, ct);
         if (user is null) return Results.Unauthorized();
@@ -495,6 +520,8 @@ public static class MfaSetupEndpoints
     {
         var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, ct);
         if (userId is null) return Results.Unauthorized();
+        if (setupChallenge is not null && await RefuseSetupTokenAsync(userId, userStore, mfaStore, ct) is { } refused)
+            return refused;
 
         if (string.IsNullOrWhiteSpace(request.SetupToken) || string.IsNullOrWhiteSpace(request.AttestationResponse))
             return JsonResults.Error("invalid_request");

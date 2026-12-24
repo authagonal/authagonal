@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Upgrading
+- **Finish an unfinished Duende migration first.** If a migration run from an earlier release or build stopped, or failed
+  before its MFA pass finished, finish the migration with this release's CLI before the upgraded server takes sign-ins.
+  Users that run wrote can have MFA on and no factor, and until an MFA pass succeeds this release offers them a new
+  set-up after their password, after which the source's authenticator is never imported. The hosted runner cannot do
+  this, because it runs after the server is listening. To see whether you are affected, and what to do if the CLI cannot
+  write your target, see "Before you upgrade" in `docs/migration.md`.
 - **Finish the upgrade before a directory sends a very large group to Azure Table Storage.** A SCIM group of more
   members than one table property holds (about 900) is stored across several, and a node on v0.32.0 or earlier reads,
   and writes back, only the first part of it.
@@ -516,6 +522,80 @@
   with no material. `SigningKeyInfo` gains `ReadError`, which a custom `ISigningKeyStore` sets for a row it holds but
   cannot read (a store that throws instead behaves as before). The SQL and DynamoDB stores no longer decrypt and
   re-encrypt a key to deactivate it.
+- **The French "Sign out" button reads "Se déconnecter"** rather than "Se déconnecte", and the button that ends another
+  session reads "Déconnecter".
+- **The "Delete my account" confirm button no longer clips its label.** On a narrow screen, or in several languages,
+  the label wrapped inside a fixed-height button; the two buttons now stack when they do not fit side by side. The
+  "Set up two-factor authentication" button above it grows to hold a two-line label.
+- **Login app texts that showed in English in every language are translated.** The security, active sessions and
+  "Your data" blocks of the account page, the "Manage account" button and several MFA setup messages passed keys that
+  were in no locale file, and the device sign-in page passed none at all. All eleven locales now have them, and
+  `npm run check:i18n` fails when the source names a key that `en.json` lacks. A host that fills in these keys itself with
+  `i18n.addResourceBundle(lng, 'translation', resources, true, false)` (deep, no overwrite) now gets the shipped text;
+  pass `true` as the last argument to keep its own.
+- **A failed backup or restore exits `1` with a message.** A restore that was refused (an unsigned or corrupt
+  archive, a wrong input path), a bad connection string, or an unreachable store ended both tools as an unhandled
+  exception with exit code `134`; the documented code is `1`. The error now goes to stderr, without the connection
+  string. The migration CLI does the same for a source or target connection string it cannot read. A dry run of restore ends "Dry run: N entities would be restored" rather than "Done: N entities restored", and
+  `--input` with a trailing slash works.
+- **The account page no longer offers a data export or account deletion that the server cannot do.** "Download my data"
+  and "Delete my account" were always shown, although this library maps neither `GET /api/v1/account/export` nor
+  `POST /api/v1/account/erasure`, and clicking them said "Please try again". `GET /api/auth/profile` now returns
+  `accountExport` and `accountErasure`, worked out from the routes the host maps, however it serves the login app,
+  and each button, or the whole "Your data" block, is hidden when its route is missing. A host that answers a route some other way (a gateway in front
+  of it, middleware, or a different route template) must now set `Auth:ShowAccountExport` or `Auth:ShowAccountErasure`
+  to `true`, or its button disappears. Where a button is shown and the call finds no route, the page says the feature is
+  not available and to contact the administrator, and an expired session asks the user to sign in, whether it is found on loading the page, saving, listing or ending sessions, exporting or deleting. An
+  older server without the two fields still shows both buttons.
+- **The backup tool's image builds again.** `tools/Authagonal.Backup/Dockerfile` did not copy the
+  `Authagonal.Backup` library the tool is built from, so `docker build` failed.
+- **The command-line tools refuse what they do not understand.** `authagonal-backup`, `authagonal-restore` and both
+  commands of the migration CLI ignored a mistyped or unknown argument, so `--DryRun` on restore performed a real
+  restore and `--mode clen` restored as `upsert`. Each now says what is wrong, lists the valid options and exits `1`
+  before it connects to anything, so a script that passed an ignored argument will now fail. `--DryRun` and `--dry-run`
+  both work in every tool, a switch may be followed by `true` or `false` (`--dry-run false` on backup and restore used
+  to mean a dry run), `--help` prints the options, and a dry run of the migration CLI no longer creates tables in the
+  target. Command lines that used to run and are now refused: `--encryption-key ""`, such as from an unset shell
+  variable, which made an unencrypted backup with only a warning; `--tables ""`, which backed up no tables, and `--tables`
+  with no table name in it, such as `,`; `--output ""`; `--mode ""`; `--manifest-key ""`; a value that is only white
+  space; an option whose value begins with `--`, such as `--output --x`; `--UsersMode` or `--OnDuplicate` given as a
+  number; and `--Version=` with nothing after it. `--name=value` and other casings, which backup and restore ignored
+  before, now take effect, so `--mode=clean --allow-clean-all-envs` now deletes.
+- **A federated sign-in for a user with MFA enabled and no credential asks them to set one up.** A SAML or OIDC
+  sign-in for such an account went to an MFA challenge with no method to choose. It now goes to the MFA setup page, as
+  under a `Required` policy. A connection with `ChallengeMfaAfterLogin: false` still skips MFA, and an account with any
+  confirmed credential is still challenged.
+- **A user with MFA enabled and no credential can sign in again.** A password sign-in for such an account (typically
+  migrated from ASP.NET Identity with email or SMS two-factor, or with an authenticator key that could not be decoded)
+  returned `mfaRequired` with no methods, a dead end. It now returns `mfaSetupRequired`, so the user enrolls a factor
+  before getting a session; that includes users migrated before this release. `MfaEnabled` stays on. An account with
+  any confirmed credential, usable or not, is still challenged. The Duende migration now warns with the count and ids
+  of the users it carries over in this state. It writes the
+  authenticator key and recovery codes of a user it creates before the user's row, so a target that is already serving
+  sign-ins never asks such a user to enroll a new factor while the old one is still to be copied, except one who turns
+  two-factor on in the source while the run is reading users (see "Two-factor users" in `docs/migration.md`); a factor
+  that cannot be stored leaves the row unwritten and fails the users pass. The MFA pass no longer writes credentials for
+  a user the target does not have, and factors written ahead of a row are taken back when the row cannot be created. It
+  warns when it leaves a source user's factor out because they have one of their own in the target. A set-up left
+  unfinished in the target no longer stops it copying a user's source factor. Completing that enrollment does not update
+  `LastLoginAt` or clear the failed-attempt count, or upgrade an imported password hash; the next sign-in does. A set-up
+  token no longer changes sign-in methods once the account has a factor: with MFA enabled and a confirmed authenticator
+  or passkey, or an unused recovery code, the setup and confirm calls answer it `403 mfa_required`, and the set-up page
+  then says that the account already has a sign-in method and links to the sign-in page.
+- **One email collision no longer fails the Duende users pass.** Two source users whose emails differ only in case, or a
+  source email that another user in the target already holds, made the users pass fail on every run, so the migration
+  could not finish and external logins and MFA were never copied. The colliding row is now skipped with a warning naming
+  both ids, and the run completes (the migration CLI exits `0` where it exited `2`). An `Upsert` run that moves
+  an address from one user to another gives it to the new one, whichever is written first. Which row wins is fixed: a user
+  already in the target, otherwise not deleted over deleted, then not blocked over blocked, then the lowest id; under
+  `CreateOnly` a row already in the target cannot win an address it does not hold. Nothing
+  keyed on the id of a skipped user with no row in the target is written; one who has a row keeps it unchanged, and the
+  warning says that nothing else about the row, deactivation included, was applied. A dry run reports
+  the same collisions and counts, including those with users only the target holds. A
+  source `NormalizedEmail` that is not upper case is folded, where it was stored as written: that user could not be
+  found by email, and the pass could fail on the address. A `CreateOnly` run does not rewrite a row already stored
+  that way, and warns that it cannot be found by email. A rerun keeps a login the target has since linked to another
+  user, and warns. A pass that does fail now reports the rows it had written instead of 0. A rerun indexes by email a user already in the target that an interrupted run left unfindable; a dry run repairs nothing, so where such a user shares an address it can name the other one as the winner. A rerun against the SQL or DynamoDB stores no longer fails on a user already there.
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
   logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when
   the users pass failed (for example an `IsBlocked` column of a type that cannot be read as a flag) the run still wrote

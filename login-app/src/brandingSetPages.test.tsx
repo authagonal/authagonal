@@ -95,7 +95,7 @@ describe('a boot payload carrying a set\'s branding', () => {
     ['forgotten password', `/login/forgot-password?${RETURN}`, 'Send reset link'],
     ['password reset', `/login/reset-password?p=token&${RETURN}`, 'Reset password'],
     ['MFA challenge', `/login/mfa-challenge?challengeId=c&methods=totp&${RETURN}`, 'Verify'],
-    ['device', '/login/device?user_code=ABCD-EFGH&client_id=reader', 'Sign In'],
+    ['device', '/login/device?user_code=ABCD-EFGH&client_id=reader', 'Sign in'],
   ])('brands the %s page', async (_page, address, action) => {
     await open(address);
     expect(await button(action)).toBeTruthy();

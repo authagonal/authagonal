@@ -228,7 +228,7 @@ Authagonal を実際のトラフィックに公開する前に、次の点を確
 Duende IdentityServer + SQL Server からの移行用です。
 
 ```bash
-docker run authagonal-migration -- \
+docker run authagonal-migration \
   --Source:ConnectionString "Server=...;Database=...;" \
   --Target:ConnectionString "DefaultEndpointsProtocol=https;..." \
   [--DryRun true] \

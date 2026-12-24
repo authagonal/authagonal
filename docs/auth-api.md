@@ -49,7 +49,7 @@ Content-Type: application/json
 
 The client should redirect to an MFA challenge page and call `POST /api/auth/mfa/verify`.
 
-**MFA setup required (200):** If `MfaPolicy` is `Required` and the user has no MFA enrolled:
+**MFA setup required (200):** If `MfaPolicy` is `Required` and the user has no MFA enrolled, or, under any policy, if the account has MFA enabled and no confirmed factor:
 
 ```json
 {
@@ -58,7 +58,7 @@ The client should redirect to an MFA challenge page and call `POST /api/auth/mfa
 }
 ```
 
-The client should redirect to an MFA setup page. The setup token authenticates the user to the MFA setup endpoints via the `X-MFA-Setup-Token` header.
+The client should redirect to an MFA setup page. The setup token authenticates the user to the MFA setup endpoints via the `X-MFA-Setup-Token` header. A set-up token no longer changes sign-in methods once the account has a factor: the setup and confirm calls then answer `403 mfa_required`.
 
 **Error responses:**
 
@@ -233,7 +233,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-The authenticated user reads/updates their own non-sensitive profile fields: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Null fields are unchanged; email, password, roles, active state and organization are **not** editable here. Both return the profile `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`.
+The authenticated user reads/updates their own non-sensitive profile fields: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Null fields are unchanged; email, password, roles, active state and organization are **not** editable here. Both return the profile `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. `GET` also returns `accountExport` and `accountErasure`, which say whether the account page offers the data export and account deletion (see [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication)).
 
 ### Sessions (self-service)
 

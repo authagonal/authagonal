@@ -27,6 +27,9 @@ function toLangOption(code?: string): string {
   return LANGUAGES.some((l) => l.code === base) ? base : 'en';
 }
 
+// api() throws this for any call that finds the session gone.
+const isSignedOut = (e: unknown) => e instanceof ApiRequestError && e.error === 'not_authenticated';
+
 export default function AccountPage() {
   const { t, i18n } = useTranslation();
   const branding = useBranding();
@@ -48,6 +51,10 @@ export default function AccountPage() {
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
   const [sessionsBusy, setSessionsBusy] = useState(false);
 
+  // Neither until the profile says. Only an explicit false hides: an older server says nothing about its routes.
+  const [offersExport, setOffersExport] = useState(false);
+  const [offersErasure, setOffersErasure] = useState(false);
+
   async function handleExport() {
     setExporting(true);
     try {
@@ -60,8 +67,14 @@ export default function AccountPage() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-    } catch {
-      setError(t('account.exportError', 'Could not export your data. Please try again.'));
+    } catch (e) {
+      if (isSignedOut(e)) {
+        setUnauthenticated(true);
+        return;
+      }
+      setError(e instanceof ApiRequestError && e.error === 'export_unavailable'
+        ? t('account.exportUnavailable', 'Could not export your data. This feature is not available here; please contact your administrator.')
+        : t('account.exportError', 'Could not export your data. Please try again.'));
     } finally {
       setExporting(false);
     }
@@ -75,8 +88,13 @@ export default function AccountPage() {
       setDeleteQueued(true);
       setShowDelete(false);
     } catch (e) {
-      if (e instanceof ApiRequestError && e.error === 'last_owner_cannot_erase') {
+      if (isSignedOut(e)) {
+        setUnauthenticated(true);
+      } else if (e instanceof ApiRequestError && e.error === 'last_owner_cannot_erase') {
         setDeleteError(t('account.deleteOwnerError', 'You own this account and cannot delete your own record. Transfer ownership first.'));
+      // unknown_error is api()'s name for a body that is not JSON; a JSON 404 comes from a route that exists.
+      } else if (e instanceof ApiRequestError && e.error === 'unknown_error' && (e.status === 404 || e.status === 405)) {
+        setDeleteError(t('account.deleteUnavailable', 'Could not schedule deletion. This feature is not available here; please contact your administrator.'));
       } else {
         setDeleteError(t('account.deleteError', 'Could not schedule deletion. Please try again.'));
       }
@@ -89,6 +107,8 @@ export default function AccountPage() {
     getProfile()
       .then((p) => {
         setEmail(p.email ?? '');
+        setOffersExport(p.accountExport !== false);
+        setOffersErasure(p.accountErasure !== false);
         setForm({
           firstName: p.firstName ?? '',
           lastName: p.lastName ?? '',
@@ -117,7 +137,7 @@ export default function AccountPage() {
   // Server-side sessions: only surfaced when the tenant tracks them (an empty list = feature off, so the
   // whole section stays hidden). Newest activity first, current device flagged.
   useEffect(() => {
-    listSessions().then((r) => setSessions(r.sessions)).catch(() => {});
+    listSessions().then((r) => setSessions(r.sessions)).catch((e) => { if (isSignedOut(e)) setUnauthenticated(true); });
   }, []);
 
   async function handleRevokeSession(id: string) {
@@ -125,7 +145,10 @@ export default function AccountPage() {
     try {
       await revokeSession(id);
       setSessions((prev) => prev.filter((s) => s.sessionId !== id));
-    } catch { /* transient failure: leave the list as-is */ }
+    } catch (e) {
+      // Any other failure is transient: leave the list as it is.
+      if (isSignedOut(e)) setUnauthenticated(true);
+    }
     finally { setSessionsBusy(false); }
   }
 
@@ -134,7 +157,9 @@ export default function AccountPage() {
     try {
       await revokeOtherSessions();
       setSessions((prev) => prev.filter((s) => s.current));
-    } catch { /* transient failure: leave the list as-is */ }
+    } catch (e) {
+      if (isSignedOut(e)) setUnauthenticated(true);
+    }
     finally { setSessionsBusy(false); }
   }
 
@@ -164,8 +189,9 @@ export default function AccountPage() {
       });
       if (updated.locale) i18n.changeLanguage(updated.locale);
       setSaved(true);
-    } catch {
-      setError(t('account.saveError'));
+    } catch (e) {
+      if (isSignedOut(e)) setUnauthenticated(true);
+      else setError(t('account.saveError'));
     } finally {
       setSaving(false);
     }
@@ -272,7 +298,7 @@ export default function AccountPage() {
           <h2 className="text-sm font-medium text-gray-900 dark:text-white mb-1">{t('account.security', 'Security')}</h2>
           <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">{t('account.securitySubtitle', 'Add two-factor authentication to keep your account secure.')}</p>
           <Link to="/mfa-setup">
-            <Button type="button" variant="secondary" className="w-full">{t('account.setupMfa', 'Set up two-factor authentication')}</Button>
+            <Button type="button" variant="secondary" className="h-auto min-h-11 w-full">{t('account.setupMfa', 'Set up two-factor authentication')}</Button>
           </Link>
         </div>
         )}
@@ -317,35 +343,43 @@ export default function AccountPage() {
         )}
 
         {/* Your data — GDPR export (Art. 15/20) + delete (Art. 17). */}
+        {(offersExport || offersErasure) && (
         <div className="mt-6 border-t border-gray-200 dark:border-gray-800 pt-4">
           <h2 className="text-sm font-medium text-gray-900 dark:text-white mb-1">{t('account.dataTitle', 'Your data')}</h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">{t('account.dataSubtitle', 'Download a copy of your personal data, or delete your account.')}</p>
+          {offersExport && offersErasure && (
+            <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">{t('account.dataSubtitle', 'Download a copy of your personal data, or delete your account.')}</p>
+          )}
 
           {deleteQueued ? (
             <Alert variant="success">{t('account.deleteQueued', "Your account is scheduled for deletion. We've emailed you a cancellation link — use it any time in the next 30 days to keep your account.")}</Alert>
           ) : (
             <div className="space-y-2">
-              <Button type="button" variant="secondary" className="w-full" loading={exporting} onClick={handleExport}>
-                {t('account.exportData', 'Download my data')}
-              </Button>
+              {offersExport && (
+                <Button type="button" variant="secondary" className="w-full" loading={exporting} onClick={handleExport}>
+                  {t('account.exportData', 'Download my data')}
+                </Button>
+              )}
 
-              {!showDelete ? (
+              {offersErasure && (!showDelete ? (
                 <Button type="button" variant="ghost" className="w-full text-red-600 hover:text-red-700 dark:text-red-400" onClick={() => { setShowDelete(true); setDeleteError(''); }}>
                   {t('account.deleteAccount', 'Delete my account')}
                 </Button>
               ) : (
                 <div className="rounded-md border border-red-200 dark:border-red-900/50 p-3 space-y-2">
-                  <p className="text-sm text-gray-700 dark:text-gray-300">{t('account.deleteConfirmBody', 'This schedules your account for permanent deletion in 30 days or less. You will be signed out and emailed a cancellation link. Download your data first if you want a copy.')}</p>
+                  <p className="text-sm text-gray-700 dark:text-gray-300">{offersExport
+                    ? t('account.deleteConfirmBody', 'This schedules your account for permanent deletion in 30 days or less. You will be signed out and emailed a cancellation link. Download your data first if you want a copy.')
+                    : t('account.deleteConfirmBodyNoExport', 'This schedules your account for permanent deletion in 30 days or less. You will be signed out and emailed a cancellation link.')}</p>
                   {deleteError && <Alert variant="error">{deleteError}</Alert>}
-                  <div className="flex gap-2">
-                    <Button type="button" variant="secondary" className="flex-1" disabled={deleting} onClick={() => setShowDelete(false)}>{t('cancel', 'Cancel')}</Button>
-                    <Button type="button" className="flex-1 bg-red-600 text-white hover:bg-red-700" loading={deleting} onClick={handleDelete}>{t('account.deleteConfirm', 'Delete my account')}</Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" variant="secondary" className="w-auto flex-auto" disabled={deleting} onClick={() => setShowDelete(false)}>{t('cancel', 'Cancel')}</Button>
+                    <Button type="button" className="h-auto min-h-11 w-auto flex-auto bg-red-600 text-white hover:bg-red-700" loading={deleting} onClick={handleDelete}>{t('account.deleteConfirm', 'Delete my account')}</Button>
                   </div>
                 </div>
-              )}
+              ))}
             </div>
           )}
         </div>
+        )}
         </>
       )}
     </>

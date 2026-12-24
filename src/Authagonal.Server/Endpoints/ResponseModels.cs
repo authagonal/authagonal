@@ -451,6 +451,14 @@ public sealed class ProfileResponse
     [JsonPropertyName("companyName")] public string? CompanyName { get; set; }
     [JsonPropertyName("phone")] public string? Phone { get; set; }
     [JsonPropertyName("locale")] public string? Locale { get; set; }
+
+    /// <summary>Whether the account page offers the data export. Set on <c>GET</c> only.</summary>
+    [JsonPropertyName("accountExport"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AccountExport { get; set; }
+
+    /// <summary>Whether the account page offers account deletion. Set on <c>GET</c> only.</summary>
+    [JsonPropertyName("accountErasure"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AccountErasure { get; set; }
 }
 
 /// <summary>One of the caller's own active server-side sessions.</summary>

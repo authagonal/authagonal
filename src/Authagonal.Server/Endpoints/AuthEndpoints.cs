@@ -274,16 +274,30 @@ public static class AuthEndpoints
         user.LastLoginAt = DateTimeOffset.UtcNow;
         user.UpdatedAt = DateTimeOffset.UtcNow;
 
-        // Rehash if needed (BCrypt -> PBKDF2 migration)
-        string? rehashedPassword = null;
-        if (verifyResult == PasswordVerifyResult.SuccessRehashNeeded)
-        {
-            rehashedPassword = passwordHasher.HashPassword(request.Password);
-            user.PasswordHash = rehashedPassword;
-            logger.LogInformation("Password rehashed for user {UserId}", user.Id);
-        }
+        // Half-finished enrolments are not factors: a setup abandoned or errored before confirm leaves a pending
+        // row, which must never be offered as a method (a passkey challenge built for one locks the account
+        // out). Read before the success stamp, so a failed read changes nothing.
+        var confirmedCreds = user.MfaEnabled
+            ? (await mfaStore.GetCredentialsAsync(user.Id, ct)).Where(MfaSetupEndpoints.IsConfirmed).ToList()
+            : [];
+        // MfaEnabled with nothing on file (an account imported without its factor) cannot be challenged, so it
+        // enrols. Any factor on file, usable or not, has to be presented: otherwise a password could replace it.
+        var needsEnrolment = user.MfaEnabled && confirmedCreds.Count == 0;
 
-        await userStore.RecordSuccessfulLoginAsync(user.Id, rehashedPassword, ct);
+        // A sign-in that still has to enrol is not complete, so the failure counter stays.
+        if (!needsEnrolment)
+        {
+            // Rehash if needed (BCrypt -> PBKDF2 migration)
+            string? rehashedPassword = null;
+            if (verifyResult == PasswordVerifyResult.SuccessRehashNeeded)
+            {
+                rehashedPassword = passwordHasher.HashPassword(request.Password);
+                user.PasswordHash = rehashedPassword;
+                logger.LogInformation("Password rehashed for user {UserId}", user.Id);
+            }
+
+            await userStore.RecordSuccessfulLoginAsync(user.Id, rehashedPassword, ct);
+        }
 
         // --- MFA check ---
         // Resolve client from returnUrl (OAuth authorize context carries client_id)
@@ -299,17 +313,9 @@ public static class AuthEndpoints
         // An MFA-enrolled user is ALWAYS challenged, regardless of the client resolved from the
         // (attacker-controllable) returnUrl or the client's MfaPolicy. MFA is a property of the
         // user/session, not of the requesting client — this closes the returnUrl-driven MFA bypass.
-        if (user.MfaEnabled)
+        if (user.MfaEnabled && !needsEnrolment)
         {
             // Create MFA challenge
-            var credentials = await mfaStore.GetCredentialsAsync(user.Id, ct);
-            // Exclude half-finished enrolments: a passkey setup that errored before confirm leaves a
-            // "WebAuthn (pending)" credential (same for "TOTP (pending)"). They must never count as usable
-            // MFA methods — otherwise login tries to build a passkey challenge for a credential that isn't
-            // real and can lock the account out.
-            var confirmedCreds = credentials
-                .Where(c => c.Name is not "TOTP (pending)" and not "WebAuthn (pending)")
-                .ToList();
             var methods = confirmedCreds
                 .Where(c => !c.IsConsumed)
                 .Select(c => c.Type)
@@ -366,8 +372,8 @@ public static class AuthEndpoints
             return Results.Content(mfaBody.ToJsonString(), "application/json");
         }
 
-        // Not enrolled, but policy requires MFA → force enrollment before any session is issued.
-        if (effectivePolicy == MfaPolicy.Required)
+        // Not enrolled, but the account or the policy requires MFA → force enrollment before any session is issued.
+        if (needsEnrolment || effectivePolicy == MfaPolicy.Required)
         {
             // Issue a setup token (reuses MfaChallenge with longer TTL)
             var setupChallenge = new MfaChallenge
@@ -1739,17 +1745,33 @@ public static class AuthEndpoints
         };
     }
 
+    // The account page calls these. This library maps neither; a host that serves them maps them itself.
+    private const string AccountExportRoute = "api/v1/account/export";
+    private const string AccountErasureRoute = "api/v1/account/erasure";
+
     // Self-service profile: the authenticated user reads and updates their own non-sensitive profile
     // fields (incl. locale). Email, password, roles, active state and org are NOT editable here.
-    private static async Task<IResult> GetProfileAsync(HttpContext httpContext, IUserStore userStore, CancellationToken ct)
+    private static async Task<IResult> GetProfileAsync(
+        HttpContext httpContext, IUserStore userStore, IOptions<AuthOptions> authOptions, EndpointDataSource endpoints,
+        CancellationToken ct)
     {
         var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? httpContext.User.FindFirstValue("sub");
         var user = userId is null ? null : await userStore.GetAsync(userId, ct);
         if (user is null)
             return JsonResults.Error("user_not_found", 404);
 
-        return TypedResults.Json(ProfileOf(user), AuthagonalJsonContext.Default.ProfileResponse);
+        var profile = ProfileOf(user);
+        // Read per request, so that routes the host maps after Authagonal's own are counted.
+        profile.AccountExport = authOptions.Value.ShowAccountExport ?? IsMapped(endpoints, HttpMethods.Get, AccountExportRoute);
+        profile.AccountErasure = authOptions.Value.ShowAccountErasure ?? IsMapped(endpoints, HttpMethods.Post, AccountErasureRoute);
+        return TypedResults.Json(profile, AuthagonalJsonContext.Default.ProfileResponse);
     }
+
+    private static bool IsMapped(EndpointDataSource source, string method, string route) =>
+        source.Endpoints.OfType<RouteEndpoint>().Any(endpoint =>
+            string.Equals(endpoint.RoutePattern.RawText?.Trim('/'), route, StringComparison.OrdinalIgnoreCase)
+            && (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods is not { Count: > 0 } methods
+                || methods.Contains(method, StringComparer.OrdinalIgnoreCase)));
 
     private static async Task<IResult> UpdateProfileAsync(ProfileUpdateRequest request, HttpContext httpContext, IUserStore userStore, IEnumerable<IAuthHook> authHooks, CancellationToken ct)
     {

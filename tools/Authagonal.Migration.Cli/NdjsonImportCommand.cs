@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Authagonal.Migration;
+using Authagonal.Tools;
 using Microsoft.Extensions.Configuration;
 
 namespace Authagonal.Migration.Cli;
@@ -19,11 +20,44 @@ namespace Authagonal.Migration.Cli;
 /// </remarks>
 internal static class NdjsonImportCommand
 {
+    private const string Usage = """
+        NDJSON user import
+
+        Usage:
+          Authagonal.Migration.Cli import-ndjson-users --Input <file> --Target:ConnectionString <table> [options]
+
+        Options:
+          --Input <file>                    NDJSON file, one user per line (required)
+          --Target:ConnectionString <conn>  Azure Table Storage to write to (required)
+          --DryRun                          Report what would be imported; write nothing (also --dry-run)
+          --OnDuplicate <action>            Skip (default), Fail or Update
+          --BatchSize <n>                   Lines between progress messages (default 500)
+          --AllowUnknownFields              Ignore fields outside the schema
+          --ContinueOnError                 Exit 0 even if lines failed
+          --AllowPlaintextPii               Confirms the target encrypts no PII (required)
+          --help                            Show this help
+
+        Switches may be followed by true or false. --name=value and /name value work as well.
+        Any other argument, or an option without its value, is refused before anything is touched.
+        """;
+
     public static async Task<int> RunAsync(string[] args)
     {
+        var cli = ToolCommands.NdjsonImport.Parse(args);
+        if (cli.Help)
+        {
+            Console.WriteLine(Usage);
+            return 0;
+        }
+        if (cli.Errors.Count > 0)
+        {
+            cli.WriteErrors(Usage);
+            return 1;
+        }
+
         var config = new ConfigurationBuilder()
             .AddJsonFile("appsettings.json", optional: true)
-            .AddCommandLine(args)
+            .AddCommandLine(cli.ToConfigurationArgs())
             .Build();
 
         var options = config.Get<NdjsonUserImportOptions>() ?? new NdjsonUserImportOptions();
@@ -44,6 +78,12 @@ internal static class NdjsonImportCommand
         if (string.IsNullOrWhiteSpace(targetConnectionString))
         {
             Console.Error.WriteLine("ERROR: --Target:ConnectionString is required (Azure Table Storage).");
+            return 1;
+        }
+
+        if (!StoreFactory.CanRead(targetConnectionString))
+        {
+            Console.Error.WriteLine(StoreFactory.UnreadableTarget);
             return 1;
         }
 
@@ -80,7 +120,8 @@ internal static class NdjsonImportCommand
         Console.WriteLine("           backup sees the imported rows.");
         Console.WriteLine();
 
-        var duendeStores = StoreFactory.Create(targetConnectionString);
+        // A dry run must leave the target as it found it, so no table is created for one.
+        var duendeStores = StoreFactory.Create(targetConnectionString, createTables: !options.DryRun);
         var stores = new NdjsonUserImportStores { Users = duendeStores.Users };
         var engine = new NdjsonUserImportEngine(stores);
 

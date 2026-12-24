@@ -181,12 +181,20 @@ public class MfaChallengePurposeTests : IAsyncDisposable
         });
 
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        var challengeId = await LoginForChallengeAsync(client);
+        var login = await client.PostAsJsonAsync("/api/auth/login",
+            new { email = "test@example.com", password = "Test1234!" });
+        login.EnsureSuccessStatusCode();
+        var body = await login.Content.ReadFromJsonAsync<JsonElement>();
+
+        // With only an unproved factor on file there is nothing to challenge: the sign-in enrols instead.
+        Assert.True(body.GetProperty("mfaSetupRequired").GetBoolean());
+        Assert.False(body.TryGetProperty("challengeId", out _));
+        Assert.False(login.Headers.Contains("Set-Cookie"));
 
         // A CORRECT code for the pending seed must still be refused: the factor was never proved.
         var code = totpService.GenerateCode(secret);
         var verify = await client.PostAsJsonAsync("/api/auth/mfa/verify",
-            new { challengeId, method = "totp", code });
+            new { challengeId = body.GetProperty("setupToken").GetString(), method = "totp", code });
 
         Assert.False(verify.IsSuccessStatusCode);
     }

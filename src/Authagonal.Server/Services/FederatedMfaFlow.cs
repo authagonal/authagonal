@@ -55,14 +55,19 @@ public static class FederatedMfaFlow
 
         var loginBase = loginAppBase.TrimEnd('/');
 
+        // Half-finished enrolments are not factors (same rule as the password path). A read that fails throws:
+        // it must never pass for "no factor".
+        var confirmedCreds = user.MfaEnabled
+            ? (await mfaStore.GetCredentialsAsync(user.Id, ct)).Where(MfaSetupEndpoints.IsConfirmed).ToList()
+            : [];
+
+        // MFA on with no factor at all (a migrated account): nothing can answer a challenge, so enrol. Any
+        // confirmed credential, usable or not, keeps the challenge.
+        var needsEnrolment = user.MfaEnabled && confirmedCreds.Count == 0;
+
         // Enrolled → always challenge (MFA is a property of the user/session, not the requesting client).
-        if (user.MfaEnabled)
+        if (user.MfaEnabled && !needsEnrolment)
         {
-            var credentials = await mfaStore.GetCredentialsAsync(user.Id, ct);
-            // Exclude half-finished enrolments and spent recovery codes (same rule as the password path).
-            var confirmedCreds = credentials
-                .Where(c => c.Name is not "TOTP (pending)" and not "WebAuthn (pending)")
-                .ToList();
             var methods = confirmedCreds
                 .Where(c => !c.IsConsumed)
                 .Select(c => c.Type)
@@ -139,7 +144,7 @@ public static class FederatedMfaFlow
         }
 
         // Not enrolled but the policy requires MFA → force enrolment before any session is issued.
-        if (effectivePolicy == MfaPolicy.Required)
+        if (needsEnrolment || effectivePolicy == MfaPolicy.Required)
         {
             var setupChallenge = new MfaChallenge
             {

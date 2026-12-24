@@ -82,8 +82,11 @@ The login flow with MFA works as follows:
 | Policy | User has MFA? | Result |
 |---|---|---|
 | Any | Yes | Returns `mfaRequired`: user must verify |
+| Any | Marked MFA-enabled, with no credential on file | Returns `mfaSetupRequired`: user must enroll |
 | `Disabled` / `Enabled` | No | Cookie set, login complete |
 | `Required` | No | Returns `mfaSetupRequired`: user must enroll |
+
+An account can be marked MFA-enabled and have no credential at all, most often one [migrated from ASP.NET Identity](migration.md#two-factor-users) with email or SMS codes. There is nothing to challenge it with, so the sign-in asks it to enroll, whether by password or through a SAML or OIDC connection that challenges for MFA. This applies only when no confirmed credential exists (a half-finished enrollment does not count). An account with any credential on file is challenged, even when that credential cannot currently be used (spent recovery codes, a passkey this host cannot verify, a secret that no longer decrypts); an administrator has to reset its MFA.
 
 ### MFA Challenge
 
@@ -116,7 +119,7 @@ A missing, expired, or already-consumed challenge returns `invalid_challenge`.
 
 ### Federated Logins
 
-After a successful SAML or OIDC assertion, the server resolves the same effective MFA policy. An MFA-enrolled user is redirected to the hosted MFA challenge page (with a `challengeId`) instead of receiving a session; a user without MFA under a `Required` policy is redirected to the MFA setup page (with a `setupToken`). The session is only marked MFA-authenticated once verification completes.
+After a successful SAML or OIDC assertion, the server resolves the same effective MFA policy. An MFA-enrolled user is redirected to the hosted MFA challenge page (with a `challengeId`) instead of receiving a session; a user without MFA under a `Required` policy, or one marked MFA-enabled with no credential on file, is redirected to the MFA setup page, with the setup token in an HttpOnly cookie rather than in the URL. The session is only marked MFA-authenticated once verification completes.
 
 This challenge is per connection: a SAML or OIDC connection with `ChallengeMfaAfterLogin` set to `false` skips the local challenge for users who arrive through it. The default is `true`.
 
@@ -126,7 +129,7 @@ When `mfaSetupRequired` is returned, the response includes a `setupToken`. This 
 
 ## Enrolling MFA
 
-Users enroll MFA through the self-service setup endpoints. These require either an authenticated cookie session or a setup token.
+Users enroll MFA through the self-service setup endpoints. These require either an authenticated cookie session or a setup token. A set-up token no longer changes sign-in methods once the account has a factor (MFA enabled and a confirmed authenticator or passkey, or an unused recovery code): the setup and confirm calls then answer `403 mfa_required`, and the user signs in again with that factor.
 
 ### TOTP Setup
 

@@ -1,74 +1,14 @@
 using Azure.Core;
 using Azure.Data.Tables;
 using Authagonal.Backup;
+using Authagonal.Tools;
 
 // ---------------------------------------------------------------------------
 // Authagonal Table Storage Backup CLI
 // Thin wrapper over Authagonal.Backup library.
 // ---------------------------------------------------------------------------
 
-var cliArgs = Environment.GetCommandLineArgs().Skip(1).ToArray();
-
-var connectionString = GetArg(cliArgs, "--connection-string") ?? Environment.GetEnvironmentVariable("STORAGE_CONNECTION_STRING");
-var outputRoot = GetArg(cliArgs, "--output") ?? "./backups";
-
-// Both keys accept an environment variable, exactly as --connection-string already does.
-//
-// argv-only was the whole problem: the shipped image puts these in the container's command line, so a
-// Kubernetes CronJob spec literally contains the base64 KEK and the manifest HMAC key. Anyone with
-// get/list on cronjobs or pods in that namespace — a far wider set than holders of the Secret, and
-// routinely granted to read-only dashboards and CI service accounts — reads both with
-// `kubectl get cronjob -o yaml`. The same values sit in /proc/<pid>/cmdline for any process on the node
-// and in any shell history or CI log that assembled the command. The connection string had an env path
-// for exactly this reason; the two keys that protect the archive did not.
-byte[]? encryptionKey = null;
-var encryptionKeyArg = GetArg(cliArgs, "--encryption-key")
-    ?? Environment.GetEnvironmentVariable("BACKUP_ENCRYPTION_KEY");
-if (!string.IsNullOrWhiteSpace(encryptionKeyArg))
-{
-    try { encryptionKey = Convert.FromBase64String(encryptionKeyArg); }
-    catch (FormatException)
-    {
-        Console.Error.WriteLine("ERROR: --encryption-key must be base64.");
-        return 1;
-    }
-
-    if (encryptionKey.Length != 32)
-    {
-        Console.Error.WriteLine($"ERROR: --encryption-key must decode to exactly 32 bytes (got {encryptionKey.Length}).");
-        return 1;
-    }
-}
-// The manifest MAC. BackupOptions has carried this since manifest signing landed and no CLI flag
-// ever set it, so every backup the shipped tool produced was unsigned — the library could
-// authenticate a manifest that nothing in the release could actually sign.
-byte[]? manifestKey = null;
-var manifestKeyArg = GetArg(cliArgs, "--manifest-key")
-    ?? Environment.GetEnvironmentVariable("BACKUP_MANIFEST_KEY");
-if (!string.IsNullOrWhiteSpace(manifestKeyArg))
-{
-    try { manifestKey = Convert.FromBase64String(manifestKeyArg); }
-    catch (FormatException)
-    {
-        Console.Error.WriteLine("ERROR: --manifest-key must be base64.");
-        return 1;
-    }
-
-    if (manifestKey.Length < 32)
-    {
-        Console.Error.WriteLine($"ERROR: --manifest-key must decode to at least 32 bytes (got {manifestKey.Length}).");
-        return 1;
-    }
-}
-var incremental = HasFlag(cliArgs, "--incremental");
-var tableFilter = GetArg(cliArgs, "--tables")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-var prefix = GetArg(cliArgs, "--prefix") ?? "";
-var dryRun = HasFlag(cliArgs, "--dry-run");
-var useGzip = HasFlag(cliArgs, "--gzip");
-
-if (connectionString is null || HasFlag(cliArgs, "--help"))
-{
-    Console.WriteLine("""
+const string Usage = """
     Authagonal Table Storage Backup Tool
 
     Usage:
@@ -92,8 +32,85 @@ if (connectionString is null || HasFlag(cliArgs, "--help"))
                                    corruption but not tampering. Keep it OUTSIDE the backup target.
       --dry-run                    Show what would be backed up without writing
       --help                       Show this help
-    """);
-    return connectionString is null && !HasFlag(cliArgs, "--help") ? 1 : 0;
+
+    Switches may be followed by true or false. --DryRun is accepted for --dry-run.
+    Any other argument, or an option without its value, is refused before anything is touched.
+    """;
+
+// The whole command line is checked first: nothing is connected to or written while any of it is not understood.
+var cli = ToolCommands.Backup.Parse(args);
+if (cli.Help)
+{
+    Console.WriteLine(Usage);
+    return 0;
+}
+if (cli.Errors.Count > 0)
+{
+    cli.WriteErrors(Usage);
+    return 1;
+}
+
+var connectionString = cli.Get("connection-string") ?? Environment.GetEnvironmentVariable("STORAGE_CONNECTION_STRING");
+var outputRoot = cli.Get("output") ?? "./backups";
+
+// Both keys accept an environment variable, exactly as --connection-string already does.
+//
+// argv-only was the whole problem: the shipped image puts these in the container's command line, so a
+// Kubernetes CronJob spec literally contains the base64 KEK and the manifest HMAC key. Anyone with
+// get/list on cronjobs or pods in that namespace — a far wider set than holders of the Secret, and
+// routinely granted to read-only dashboards and CI service accounts — reads both with
+// `kubectl get cronjob -o yaml`. The same values sit in /proc/<pid>/cmdline for any process on the node
+// and in any shell history or CI log that assembled the command. The connection string had an env path
+// for exactly this reason; the two keys that protect the archive did not.
+byte[]? encryptionKey = null;
+var encryptionKeyArg = cli.Get("encryption-key")
+    ?? Environment.GetEnvironmentVariable("BACKUP_ENCRYPTION_KEY");
+if (!string.IsNullOrWhiteSpace(encryptionKeyArg))
+{
+    try { encryptionKey = Convert.FromBase64String(encryptionKeyArg); }
+    catch (FormatException)
+    {
+        Console.Error.WriteLine("ERROR: --encryption-key must be base64.");
+        return 1;
+    }
+
+    if (encryptionKey.Length != 32)
+    {
+        Console.Error.WriteLine($"ERROR: --encryption-key must decode to exactly 32 bytes (got {encryptionKey.Length}).");
+        return 1;
+    }
+}
+// The manifest MAC. BackupOptions has carried this since manifest signing landed and no CLI flag
+// ever set it, so every backup the shipped tool produced was unsigned — the library could
+// authenticate a manifest that nothing in the release could actually sign.
+byte[]? manifestKey = null;
+var manifestKeyArg = cli.Get("manifest-key")
+    ?? Environment.GetEnvironmentVariable("BACKUP_MANIFEST_KEY");
+if (!string.IsNullOrWhiteSpace(manifestKeyArg))
+{
+    try { manifestKey = Convert.FromBase64String(manifestKeyArg); }
+    catch (FormatException)
+    {
+        Console.Error.WriteLine("ERROR: --manifest-key must be base64.");
+        return 1;
+    }
+
+    if (manifestKey.Length < 32)
+    {
+        Console.Error.WriteLine($"ERROR: --manifest-key must decode to at least 32 bytes (got {manifestKey.Length}).");
+        return 1;
+    }
+}
+var incremental = cli.Has("incremental");
+var tableFilter = cli.Get("tables")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+var prefix = cli.Get("prefix") ?? "";
+var dryRun = cli.Has("dry-run");
+var useGzip = cli.Has("gzip");
+
+if (connectionString is null)
+{
+    Console.WriteLine(Usage);
+    return 1;
 }
 
 var clientOptions = new TableClientOptions();
@@ -102,7 +119,17 @@ clientOptions.Retry.Delay = TimeSpan.FromMilliseconds(500);
 clientOptions.Retry.MaxDelay = TimeSpan.FromSeconds(30);
 clientOptions.Retry.Mode = RetryMode.Exponential;
 
-var serviceClient = new TableServiceClient(connectionString, clientOptions);
+TableServiceClient serviceClient;
+try
+{
+    serviceClient = new TableServiceClient(connectionString, clientOptions);
+}
+catch (Exception)
+{
+    // The SDK's own message can repeat part of the string, which carries the account key.
+    Console.Error.WriteLine("ERROR: --connection-string (or STORAGE_CONNECTION_STRING) is not a usable Table Storage connection string.");
+    return 1;
+}
 var normalizedPrefix = string.IsNullOrEmpty(prefix) ? null : prefix;
 // Nests this run's backups under {outputRoot}/{prefix}/ — see FileSystemBackupTarget's constructor
 // remarks. Without it, two --prefix values run against the same --output within the same
@@ -146,7 +173,15 @@ if (selected.Count > 0 && !dryRun && encryptionKey is null)
 }
 
 var service = new BackupService(serviceClient, target, options);
-var manifest = await service.RunAsync();
+BackupManifest manifest;
+try
+{
+    manifest = await service.RunAsync();
+}
+catch (Exception ex)
+{
+    return Failed(ex);
+}
 
 Console.WriteLine();
 Console.WriteLine($"Backup: {manifest.BackupId}");
@@ -167,11 +202,10 @@ Console.WriteLine($"Done: {manifest.TotalEntities:N0} entities in {manifest.Dura
 
 return 0;
 
-static string? GetArg(string[] args, string name)
+static int Failed(Exception ex)
 {
-    for (int i = 0; i < args.Length - 1; i++)
-        if (args[i] == name) return args[i + 1];
-    return null;
+    Console.Error.WriteLine($"ERROR: {ex.Message}");
+    if (ex.InnerException is { } inner && !ex.Message.Contains(inner.Message, StringComparison.Ordinal))
+        Console.Error.WriteLine($"  {inner.Message}");
+    return 1;
 }
-
-static bool HasFlag(string[] args, string name) => args.Contains(name);

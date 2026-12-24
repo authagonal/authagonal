@@ -29,6 +29,8 @@ dotnet run --project tools/Authagonal.Backup -- \
 | `--manifest-key <base64>` | ≥32-byte HMAC key. Signs the manifest so restore can prove the recorded hashes were not rewritten with the files. Keep it **outside** the backup target. Also reads `BACKUP_MANIFEST_KEY` (prefer that; see below). |
 | `--dry-run` | Show what would be backed up without writing |
 
+Both tools check the whole command line before they connect to anything. An argument they do not know, an option without its value or a value they cannot read (a switch given something other than `true` or `false`, an unknown `--mode`) is reported and the tool exits `1`. A switch on its own means `true`, `--DryRun` is the same as `--dry-run`, names and values of switches and modes ignore case, `--name=value` works as well as `--name value`, and `--help` lists the options.
+
 ### Output format
 
 Each backup creates a timestamped directory:

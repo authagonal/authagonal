@@ -42,7 +42,13 @@
 
   <!-- Built, not referenced: the process tests run each tool from its own output. -->
   <ItemGroup>
+    <ProjectReference Include="..\..\tools\Authagonal.Backup\Authagonal.Backup.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\tools\Authagonal.Restore\Authagonal.Restore.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\tools\Authagonal.Migration.Cli\Authagonal.Migration.Cli.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\tools\Shared\CliArguments.cs" Link="Tools\CliArguments.cs" />
   </ItemGroup>
 
 </Project>

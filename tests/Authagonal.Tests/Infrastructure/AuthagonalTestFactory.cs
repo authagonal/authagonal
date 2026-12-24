@@ -173,6 +173,9 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// </summary>
     public Dictionary<string, string?> Configuration { get; } = [];
 
+    /// <summary>Routes the embedding host maps of its own, after <c>MapAuthagonalEndpoints</c>.</summary>
+    public Action<Microsoft.AspNetCore.Routing.IEndpointRouteBuilder>? MapHostEndpoints { get; set; }
+
     /// <summary>
     /// Leave <see cref="Authagonal.Core.Services.ITenantContext"/> to the production registration
     /// (<c>DefaultTenantContext</c>, which pins hosts from <c>Organizations:PinnedHosts</c>) instead of
@@ -587,6 +590,7 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         _app.MapAuthagonalEndpoints();
 
         // SCIM endpoints are wired via MapAuthagonalEndpoints already
+        MapHostEndpoints?.Invoke(_app);
 
         _app.StartAsync().GetAwaiter().GetResult();
         _started = true;

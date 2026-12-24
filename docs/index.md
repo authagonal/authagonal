@@ -36,9 +36,11 @@ A single, self-contained deployment. The server and login UI ship as one Docker 
 - **GDPR Self-Service** *(Authagonal Cloud)*: data export and scheduled account deletion from the hosted
   account page. The login app ships the UI for it, but the endpoints it calls
   (`GET /api/v1/account/export`, `POST /api/v1/account/erasure`) are served by the Cloud auth host and are
-  **not** part of this library's surface. A self-hosted deployment must implement them, or leave the two
-  buttons out of its account page: `MapFallbackToFile` answers an unimplemented route with 200 and the SPA's
-  own HTML, so an export that is not implemented has to be recognised rather than downloaded.
+  **not** part of this library's surface. The two buttons follow the routes: each is shown only when the
+  server maps its route, so a self-hosted deployment that implements neither shows neither. Where something
+  in front of the server answers a route, turn its button on with
+  [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication). The page learns
+  which to show from `GET /api/auth/profile`, so this works however the host serves the login app.
 - **TCC Provisioning**: Try-Confirm-Cancel provisioning into downstream apps at authorize time
 - **Brandable Login UI**: runtime-configurable via a JSON file, logo, colors, CSS custom properties, no rebuild needed; localized into 11 languages
 - **Auth Hooks**: `IAuthHook` extensibility for audit logging, custom validation, webhooks

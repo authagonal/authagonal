@@ -228,7 +228,7 @@ Organizations__PinnedHosts__login.acme.example=org_7f3a
 用于从 Duende IdentityServer + SQL Server 迁移：
 
 ```bash
-docker run authagonal-migration -- \
+docker run authagonal-migration \
   --Source:ConnectionString "Server=...;Database=...;" \
   --Target:ConnectionString "DefaultEndpointsProtocol=https;..." \
   [--DryRun true] \

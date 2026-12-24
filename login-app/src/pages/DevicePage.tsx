@@ -75,7 +75,7 @@ export default function DevicePage() {
     setError('');
     const code = userCode.trim().toUpperCase();
     if (!code) {
-      setError('Please enter the code shown on your device.');
+      setError(t('device.enterCode'));
       return;
     }
 
@@ -93,12 +93,12 @@ export default function DevicePage() {
         const body = await res.json().catch(() => ({}));
         setError(
           body.error === 'invalid_user_code'
-            ? 'Invalid or expired code. Check the code on your device and try again.'
-            : body.message || 'Could not look up that code. Please try again.',
+            ? t('device.invalidCode')
+            : body.message || t('device.lookupError'),
         );
       }
     } catch {
-      setError('Something went wrong. Please try again.');
+      setError(t('consent.submitError'));
     } finally {
       setLoadingInfo(false);
     }
@@ -111,7 +111,7 @@ export default function DevicePage() {
 
     const code = formatUserCode(userCode);
     if (!code) {
-      setError('Please enter the code shown on your device.');
+      setError(t('device.enterCode'));
       setLoading(false);
       return;
     }
@@ -133,13 +133,13 @@ export default function DevicePage() {
       } else {
         const body = await res.json().catch(() => ({}));
         if (body.error === 'invalid_user_code') {
-          setError('Invalid or expired code. Check the code on your device and try again.');
+          setError(t('device.invalidCode'));
         } else {
-          setError(body.message || 'Failed to approve. Please try again.');
+          setError(body.message || t('device.approveError'));
         }
       }
     } catch {
-      setError('Something went wrong. Please try again.');
+      setError(t('consent.submitError'));
     } finally {
       setLoading(false);
     }
@@ -170,17 +170,17 @@ export default function DevicePage() {
         setDenied(true);
       } else {
         const body = await res.json().catch(() => ({}));
-        setError(body.message || 'Failed to deny the request. Please try again.');
+        setError(body.message || t('device.denyError'));
       }
     } catch {
-      setError('Something went wrong. Please try again.');
+      setError(t('consent.submitError'));
     } finally {
       setLoading(false);
     }
   }
 
   if (checking) {
-    return <p className="text-sm text-gray-500 dark:text-gray-400 text-center">Loading...</p>;
+    return <p className="text-sm text-gray-500 dark:text-gray-400 text-center">{t('consent.loading')}</p>;
   }
 
   // Not authenticated — redirect to login with returnUrl back to this page
@@ -202,16 +202,16 @@ export default function DevicePage() {
 
     return (
       <div className="text-center">
-        <CardTitle className="mb-4">Sign in to continue</CardTitle>
+        <CardTitle className="mb-4">{t('device.signInTitle')}</CardTitle>
         {refusal && <Alert variant="error" className="mb-4">{refusal}</Alert>}
         <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
-          Sign in to approve access for your device.
+          {t('device.signInPrompt')}
         </p>
         <Button
           className="w-full"
           onClick={() => navigate(`/?returnUrl=${encodeURIComponent(returnUrl)}`)}
         >
-          Sign In
+          {t('signIn')}
         </Button>
       </div>
     );
@@ -221,7 +221,7 @@ export default function DevicePage() {
   if (approved) {
     return (
       <div className="text-center">
-        <CardTitle className="mb-4">Device approved</CardTitle>
+        <CardTitle className="mb-4">{t('device.approvedTitle')}</CardTitle>
         <div className="flex justify-center mb-4">
           <div className="w-16 h-16 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center">
             <svg className="w-8 h-8 text-green-600 dark:text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -230,7 +230,7 @@ export default function DevicePage() {
           </div>
         </div>
         <p className="text-sm text-gray-500 dark:text-gray-400">
-          You can close this window. Your device should be signed in momentarily.
+          {t('device.approvedMessage')}
         </p>
       </div>
     );
@@ -241,9 +241,9 @@ export default function DevicePage() {
   if (denied) {
     return (
       <div className="text-center">
-        <CardTitle className="mb-4">Request denied</CardTitle>
+        <CardTitle className="mb-4">{t('device.deniedTitle')}</CardTitle>
         <p className="text-sm text-gray-500 dark:text-gray-400">
-          The device has been told you declined. You can close this window.
+          {t('device.deniedMessage')}
         </p>
       </div>
     );
@@ -252,9 +252,9 @@ export default function DevicePage() {
   // Enter code form
   return (
     <div>
-      <CardTitle className="mb-2 text-center">Authorize device</CardTitle>
+      <CardTitle className="mb-2 text-center">{t('device.title')}</CardTitle>
       <p className="text-sm text-gray-500 dark:text-gray-400 text-center mb-6">
-        Enter the code displayed on your device.
+        {t('device.subtitle')}
       </p>
 
       {error && <Alert variant="error" className="mb-4">{error}</Alert>}
@@ -262,7 +262,7 @@ export default function DevicePage() {
       {!info ? (
         <form onSubmit={handleLookup}>
           <div className="mb-4">
-            <Label htmlFor="user_code">Device code</Label>
+            <Label htmlFor="user_code">{t('device.codeLabel')}</Label>
             <Input
               id="user_code"
               type="text"
@@ -276,7 +276,7 @@ export default function DevicePage() {
             />
           </div>
           <Button type="submit" className="w-full" loading={loadingInfo}>
-            Continue
+            {t('continue')}
           </Button>
         </form>
       ) : (
@@ -294,7 +294,7 @@ export default function DevicePage() {
               </div>
             </div>
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-1">
-              This application is requesting access to:
+              {t('device.requesting')}
             </p>
             {info.scopes.length > 0 ? (
               <ul className="text-sm space-y-1">
@@ -316,12 +316,12 @@ export default function DevicePage() {
                 ))}
               </ul>
             ) : (
-              <p className="text-sm italic text-gray-500 dark:text-gray-400">No permissions</p>
+              <p className="text-sm italic text-gray-500 dark:text-gray-400">{t('device.noPermissions')}</p>
             )}
           </div>
 
           <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-            Only approve this if you started signing in on that device yourself.
+            {t('device.warning')}
           </p>
 
           <Button
@@ -330,10 +330,10 @@ export default function DevicePage() {
             loading={loading}
             disabled={info.scopes.length > 0 && selectedScopes.length === 0}
           >
-            Approve {info.clientName}
+            {t('device.approve', { app: info.clientName })}
           </Button>
           <Button variant="secondary" className="w-full" onClick={handleDeny} disabled={loading}>
-            Deny
+            {t('consent.deny')}
           </Button>
         </div>
       )}

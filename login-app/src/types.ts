@@ -165,6 +165,9 @@ export interface ProfileResponse {
   phone?: string;
   /** Preferred UI/communication language (BCP-47); drives localised emails + the OIDC locale claim. */
   locale?: string;
+  /** Whether the host serves the data export and account deletion. Absent on an older server, and then both are offered. */
+  accountExport?: boolean;
+  accountErasure?: boolean;
 }
 
 /** One of the signed-in user's active server-side sessions. */

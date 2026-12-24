@@ -9,6 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\CliArguments.cs" Link="CliArguments.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Authagonal.Backup\Authagonal.Backup.csproj" />
   </ItemGroup>
 

@@ -14,6 +14,16 @@ Server into Authagonal's stores. The same engine is available two ways:
 
 SqlClient lives only in this package, so hosts that don't migrate never inherit it.
 
+## Before you upgrade: finish an unfinished migration
+
+**If a migration run from an earlier release or build stopped, or failed before its MFA pass finished, finish the migration with this release's [CLI](#cli) before the upgraded server takes sign-ins.**
+
+- **Why.** Users that run wrote can have MFA on and no factor yet. Until an MFA pass succeeds, the upgraded server offers such a user a new set-up after their password. Once they complete it, the authenticator in the source is never imported.
+- **The hosted runner cannot do this.** It runs in the background of a server that is already listening (by default it starts 30 seconds later). Keep it off while the CLI runs.
+- **Are you affected?** You are if the report of your last real run has an `Mfa:` error, or that run never finished. To check, run this release's CLI with `--DryRun true`: `MfaCredentialsCreated` above `0` means there are factors still to be copied (those of users not yet in the target count too). It also names, in a warning, anyone who already has a factor of their own in place of the source's.
+
+Run the CLI until it exits `0`. If the CLI cannot write your target, because it encrypts PII or is not Azure Table Storage, keep sign-ins away from the upgraded server until the hosted runner has completed without errors.
+
 ## Hosted runner
 
 Add it after `AddAuthagonal` (it depends on the stores, the secret provider, and cluster leadership):
@@ -78,19 +88,21 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
   --DryRun true
 ```
 
+The command line is checked before anything is connected to or written. An argument the tool does not know, an option without its value or a value it cannot read (a switch given something other than `true` or `false`, a mode it does not have) is reported and the tool exits `1`. A switch on its own means `true`, `--dry-run` is the same as `--DryRun`, and names and values ignore case. `--help` lists the options. A dry run writes nothing to the target and creates no tables in it.
+
 ## What gets migrated
 
 | Source (SQL Server) | Target | Notes |
 |---|---|---|
 | `AspNetUsers` + `AspNetUserClaims` | Users + email/name indexes | Ids preserved verbatim. Claim folding: `given_name`→FirstName, `family_name`→LastName, `company`→CompanyName, `org_id`→OrganizationId (xmlsoap variants too); email claims dropped; everything else → custom attributes. Claim types compare ignoring case, so `Company`, `company` and `COMPANY` are one claim and any other claim type, `Industry` for one, is one custom attribute in any case; claims are read in claim-`Id` order and the last row of a type wins. Null password hashes (external-SSO-only users) are fine. When the source `AspNetUsers` has them, the `FirstName`, `LastName`, `DateCreated`, `IsBlocked`, `IsDeleted`, `ChangePassword` and `PhoneNumberConfirmed` columns are carried too (IdentityExpress-style schemas; a plain Duende schema without them migrates as before): a non-empty `FirstName`/`LastName` column wins over the `given_name`/`family_name` claims, a blocked or deleted user is migrated inactive (`IsActive = false`, so they cannot sign in), `DateCreated` becomes the user's creation date (otherwise the migration time), `ChangePassword` makes the user change their password at their first password sign-in, and `PhoneNumberConfirmed` is kept beside the phone number (see below). BCrypt, ASP.NET Identity V2 and ASP.NET Identity V3 (every Microsoft PRF: HMAC-SHA1, SHA256, SHA512) hashes verify unchanged and upgrade to native PBKDF2 on next login. |
-| `AspNetUserLogins` | UserLogins | `409 Conflict` = skip (idempotent) |
+| `AspNetUserLogins` | UserLogins | A login the target has on another user stays there, with a warning; of several source rows for one provider and key, one not deleted, then not blocked, then lowest user id wins |
 | `AspNetRoles` + `AspNetUserRoles` | Roles + user role links | Role id→name map resolves user assignments |
 | `ApiScopes` + `IdentityResources` | Scopes | Existing (seed) names skipped; scope claims copied |
 | Duende `Clients` + child tables | Clients | Secrets tagged `SHA256$`/`SHA512$` by digest length (others dropped with a warning); expired secrets skipped; config-seeded clients win (skipped) |
 | Duende `ApiResources` | (flattened) | Audiences → migration-created clients; resource claims → migration-created scopes |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | `AllowedDomains` CSV split into SSO domain records |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | Same domain splitting |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | TOTP secret base32→protected (`duende-totp`); recovery codes hashed (`duende-rc-{n}`); user skipped if MFA already present |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | TOTP secret base32→protected (`duende-totp`); recovery codes hashed (`duende-rc-{n}`); written before the row of a user the run creates; a user already in the target with any confirmed credential is skipped |
 | Duende `PersistedGrants` (refresh tokens) | Grants | **Not possible against stock Duende**, see below. Requires `MigrateRefreshTokens` *and* `SourceGrantKeysAreUnhashed`; otherwise skipped with a warning and users re-login. |
 
 ### Password change, phone confirmation, claims and column types
@@ -103,12 +115,32 @@ These optional `AspNetUsers` columns and claims are read when the source has the
 - **Unreadable flag columns fail the users pass.** A `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` or `IsDeleted` column that is neither `bit` nor an integer type fails the users pass and writes no user, rather than migrating users as if the flag were clear.
 - **Source column types.** A `DateCreated` of type `datetimeoffset`, `datetime` or `datetime2` is read (`datetime` and `datetime2` carry no offset and are read as UTC), and a source database created with a case-sensitive collation (for example `Latin1_General_100_CS_AS`) migrates with nothing lost. The test suite migrates one of each.
 
+### One email address, one user
+
+Authagonal holds one user per email address, compared without regard to case, and a Duende source can hold several. The users pass gives the address to one of them and skips the rest, with a warning naming both ids:
+
+1. a user already in the target keeps it, unless an `Upsert` moves them to another address;
+2. under `CreateOnly` a row already in the target is not rewritten, so it cannot win an address it does not hold there;
+3. otherwise a source row that is not deleted beats a deleted one, then not blocked beats blocked, then the lowest id in ordinal order.
+
+A row the target refuses is tried again after the others, for as long as that gets another row written, so under `Upsert` an address that one user has given up reaches the user who has it now, whichever is written first. Two users who have exchanged addresses block each other, and both are reported and left as they were.
+
+For a skipped user with no row in the target, nothing keyed on their id (external logins, MFA, refresh tokens) is written, and each pass counts what it left out as skipped. A skipped user who already has a row keeps it as it is: nothing else the source says about that row, deactivation included, is applied, although their logins, factors and refresh tokens are still copied. The warning says so. A skipped row is a warning, not an error: the run completes and the CLI exits `0`, so read the report's warnings. To give the address to a different row, correct the emails in the source (and delete the holder from the target, if it is already there) and run again.
+
+### Two-factor users
+
+`TwoFactorEnabled` is carried over as `MfaEnabled` whether or not a factor can be copied. Only an authenticator key and recovery codes migrate; in ASP.NET Identity, two-factor without an authenticator key usually means email or SMS codes, which have nothing to copy. Turning MFA off for those users would remove a protection they had, so it stays on: at their next sign-in (by password, or through a SAML or OIDC connection that challenges for MFA) they are asked to set up a factor before they get a session, whatever the client's `MfaPolicy`. Until then their first factor alone decides who enrolls.
+
+A user the run creates gets their authenticator key and recovery codes before their row, so the run can write to a target that is already serving sign-ins. The same order applies when `Upsert` turns MFA on for a user already there. If a factor cannot be stored, the row is not written, the users pass fails, and running again completes it. Until the MFA pass at the end reaches them, a user who turns two-factor on in the source while the run is reading users can still have MFA on and no factor, as can one [an earlier run left that way](#before-you-upgrade-finish-an-unfinished-migration).
+
+The run warns with the number of users it carries over with MFA on and no factor (a factor setup that was never completed does not count as one) and the ids of the first 20 (by id order), so you can tell them beforehand or reset them.
+
 ## Options
 
 | Option | Default | Description |
 |---|---|---|
 | `Enabled` | `false` | Master switch for the hosted runner |
-| `DryRun` | `false` | Walk the source and produce the full validation report (id charset/length, duplicate emails, table/column inventory, per-pass counts) without writing |
+| `DryRun` | `false` | Walk the source and produce the full validation report (id charset/length, duplicate emails, table/column inventory, per-pass counts) without writing. Its user and login counts and collision warnings are those of a real run against the target as it stands, with one exception: a dry run repairs no index, so where a user in the target who is not indexed by email shares an address, it can name the other one as the winner |
 | `Version` | `"1"` | Run marker. Bump to re-run a delta sweep. Only a `Completed`, non-`DryRun` marker blocks a re-run |
 | `UsersMode` | `CreateOnly` | `CreateOnly` skips existing users; `Upsert` overwrites. **Never `Upsert` post-cutover**, it clobbers rehashed passwords and new MFA |
 | `MigrateClients` | `true` | Migrate OAuth clients. Config-seeded clients always win and existing clients are skipped |
@@ -121,9 +153,11 @@ These optional `AspNetUsers` columns and claims are read when the source has the
 
 ## Idempotency & delta sweeps
 
-Every pass is idempotent (skip-if-exists, deterministic MFA ids), so the migration is safe to re-run.
+Every pass is idempotent (skip-if-exists, deterministic MFA ids), so the migration is safe to re-run. A run stopped between writing a user's row and its email index leaves that user unfindable by email until the next run, which indexes them.
 Run it days ahead of cutover, then bump `Version` for a final delta sweep close to cutover to pick up
 users registered since. Existing records are skipped (or updated under `Upsert`), never duplicated.
+
+Run one migration at a time: not the CLI beside the hosted runner, nor two CLI runs. A run that finds that another has just written a user's row takes back the factors it wrote for that user, which are the other run's too. Its MFA pass copies them again, but if its users pass fails, the user is left with MFA on and no factor.
 
 ## What is NOT migrated
 
@@ -141,6 +175,8 @@ users registered since. Existing records are skipped (or updated under `Upsert`)
   signing key from Duende and import it into the `SigningKeys` table close to cutover.
 
 ## Cutover strategy
+
+Upgrading a deployment where an earlier migration run did not finish? Read [Before you upgrade](#before-you-upgrade-finish-an-unfinished-migration) first.
 
 1. Deploy dark (`Enabled=false`).
 2. `Enabled=true, DryRun=true` → restart → review the report at `/admin/migration/status`.
@@ -230,7 +266,9 @@ The report is printed as JSON: `TotalLines`, `Imported`, `Updated`, `Skipped`, `
 
 - `0`: success (or `--ContinueOnError true` with one or more failed lines)
 - `1`: one or more lines failed to parse/validate, and `--ContinueOnError` was not set
-- `2`: the run aborted: `--OnDuplicate fail` hit an existing email, or a required option was missing
+- `2`: the run aborted: `--OnDuplicate fail` hit an existing email
+
+A missing required option or an argument the tool does not understand also exits `1`, before anything is connected to.
 
 ### Idempotency
 

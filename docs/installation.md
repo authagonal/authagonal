@@ -227,7 +227,7 @@ Before exposing Authagonal to real traffic, confirm the following. Each item is 
 For migrating from Duende IdentityServer + SQL Server:
 
 ```bash
-docker run authagonal-migration -- \
+docker run authagonal-migration \
   --Source:ConnectionString "Server=...;Database=...;" \
   --Target:ConnectionString "DefaultEndpointsProtocol=https;..." \
   [--DryRun true] \

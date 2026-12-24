@@ -7,7 +7,7 @@
  * English for that one string. `oidcErrorGeneric` sat missing from seven of the ten shipped locales
  * for exactly that reason. Nothing in the repository could have told anyone.
  *
- * Four assertions, all of them things a human reviewer will not catch in a 174-key JSON diff:
+ * Five assertions, all of them things a human reviewer will not catch in a 174-key JSON diff:
  *
  *  1. Registration — every locale file on disk is listed in i18n/index.ts and vice versa. That file
  *     is the single source for both i18next resources and every language picker, and hi/af/ar have
@@ -19,6 +19,9 @@
  *     A dropped {{appName}} does not fail anything at runtime, it just renders a sentence with a
  *     hole in it. (Machine translation drops these routinely.)
  *  4. Non-empty — no locale carries "" for a key, which renders as a blank label.
+ *  5. Source coverage — every key the source names literally, in t('key') or <Trans i18nKey="key">,
+ *     is in en. t('key', 'English default') renders fine without it, in English in every language,
+ *     and the parity checks cannot see a key no locale has. Keys built at run time are not checked.
  *
  * Run: npm run check:i18n
  */
@@ -26,7 +29,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-const I18N_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'i18n');
+const SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+const I18N_DIR = join(SRC_DIR, 'i18n');
 const REFERENCE = 'en';
 
 const problems = [];
@@ -97,11 +101,93 @@ for (const code of files) {
   }
 }
 
+// --- keys the source asks for -------------------------------------------------------------------
+// A scan rather than a parse, for the same reason as above: CI runs this without an npm install.
+const STRING = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/y;
+
+// The arguments after the key, up to the call's closing paren, with string contents blanked so that
+// a default text mentioning "count" is not read as an option.
+function restOfCall(source, from) {
+  let depth = 0;
+  let out = '';
+  for (let i = from; i < source.length; i++) {
+    STRING.lastIndex = i;
+    const str = STRING.exec(source);
+    if (str) {
+      out += `'${'_'.repeat(str[0].length - 2)}'`;
+      i += str[0].length - 1;
+      continue;
+    }
+    const c = source[i];
+    if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c) && depth-- === 0) break;
+    out += c;
+  }
+  return out;
+}
+
+// Whether en can answer this call. i18next looks up key[_context][_ordinal][_pluralCategory] and
+// falls back towards the bare key.
+function defined(key, args, rawArgs) {
+  const option = (name) => new RegExp(`(?<=[{,]\\s*)${name}(?=\\s*[:,}])`).exec(args);
+  const plural = option('count') !== null;
+  const type = option('ordinal') ? 'ordinal' : 'cardinal';
+  const infix = type === 'ordinal' ? '_ordinal_' : '_';
+  const present = (base) =>
+    base in reference ||
+    (plural && new Intl.PluralRules(REFERENCE, { type }).resolvedOptions().pluralCategories
+      .every((category) => `${base}${infix}${category}` in reference));
+
+  if (present(key)) return true;
+  const context = option('context');
+  if (!context) return false;
+  const literal = /^context\s*:\s*(['"`])/.exec(args.slice(context.index));
+  if (literal) {
+    const start = context.index + literal[0].length;
+    return present(`${key}_${rawArgs.slice(start, args.indexOf("'", start))}`);
+  }
+  // The context is only known at run time: accept any variant of the key.
+  return referenceKeys.some((k) => k.startsWith(`${key}_`));
+}
+
+const sources = readdirSync(SRC_DIR, { recursive: true })
+  .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
+  .sort();
+const absent = new Map();
+
+for (const file of sources) {
+  // Comments are dropped only where they start a line or a JSX brace; newlines are kept so that
+  // line numbers stay right.
+  const source = readFileSync(join(SRC_DIR, file), 'utf8')
+    .replace(/(?<=^[ \t]*|\{)\/\*[\s\S]*?\*\//gm, (m) => m.replace(/[^\n]/g, ''))
+    .replace(/^[ \t]*\/\/.*$/gm, '');
+
+  for (const match of source.matchAll(/(?:(?<![\w$])t(?:\?\.)?\(|\bi18nKey=\{?)\s*(?=['"`])/g)) {
+    STRING.lastIndex = match.index + match[0].length;
+    const literal = STRING.exec(source);
+    if (!literal) continue;
+    const key = literal[0].slice(1, -1);
+    if (literal[0][0] === '`' && key.includes('${')) continue;
+
+    const isCall = match[0].includes('(');
+    const args = isCall ? restOfCall(source, STRING.lastIndex) : '';
+    const rawArgs = source.slice(literal.index + literal[0].length).slice(0, args.length);
+    if (defined(key, args, rawArgs)) continue;
+
+    const line = source.slice(0, match.index).split('\n').length;
+    absent.set(key, [...(absent.get(key) ?? []), `src/${file.replaceAll('\\', '/')}:${line}`]);
+  }
+}
+
+for (const [key, sites] of [...absent].sort(([a], [b]) => a.localeCompare(b))) {
+  fail(`${key} is used in the source but is not in ${REFERENCE}.json — ${sites.join(', ')}`);
+}
+
 if (problems.length) {
   console.error(`check-i18n: ${problems.length} problem(s)\n`);
   for (const p of problems) console.error(`  ${p}`);
-  console.error(`\nEvery locale must carry the same key set as ${REFERENCE}.json. i18next silently falls back to ${REFERENCE}, so a missing key ships as untranslated English rather than as an error.`);
+  console.error(`\nEvery key the source names must be in ${REFERENCE}.json, and every locale must carry the same key set. i18next silently falls back to ${REFERENCE}, so a missing key ships as untranslated English rather than as an error.`);
   process.exit(1);
 }
 
-console.log(`check-i18n: ${files.length} locales, ${referenceKeys.length} keys each — no drift.`);
+console.log(`check-i18n: ${files.length} locales, ${referenceKeys.length} keys each, every literal key in the source present — no drift.`);

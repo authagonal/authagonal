@@ -23,6 +23,18 @@ public sealed class AuthOptions
     public bool AllowInsecureHttp { get; set; }
 
     /// <summary>
+    /// Whether the account page offers "Download my data" (<c>GET /api/v1/account/export</c>). Null, the
+    /// default, follows the routes the host maps; set it where something in front of the host serves the route.
+    /// </summary>
+    public bool? ShowAccountExport { get; set; }
+
+    /// <summary>
+    /// Whether the account page offers "Delete my account" (<c>POST /api/v1/account/erasure</c>). Null, the
+    /// default, follows the routes the host maps.
+    /// </summary>
+    public bool? ShowAccountErasure { get; set; }
+
+    /// <summary>
     /// Refuse to start when the .NET shared framework is older than the security floor this server
     /// requires (9.0.23 / 10.0.16). Default false: the mismatch is a Critical log and the server starts.
     /// </summary>
