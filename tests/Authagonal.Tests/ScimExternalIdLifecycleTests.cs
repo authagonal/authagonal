@@ -95,6 +95,197 @@ public abstract class ExternalIdLifecycleScenarios : IAsyncLifetime
             $"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
     }
+
+    // ── the order a replace or a patch writes in ────────────────────────────────
+
+    private sealed record Host(
+        AuthagonalTestFactory Factory, HttpClient Client, string Scim, IUserStore Store, StoreFaults Faults)
+        : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            Client.Dispose();
+            await Factory.DisposeAsync();
+        }
+    }
+
+    private async Task<Host> HostAsync()
+    {
+        var store = await StoreAsync();
+        var (wrapped, faults) = StoreFaults.Wrap(store);
+        var factory = new AuthagonalTestFactory { UserStoreOverride = wrapped };
+        var client = factory.CreateClient();
+        await factory.SeedTestDataAsync();
+        var (_, scim) = await factory.SeedScimClientAsync(ScimClient);
+        return new Host(factory, client, scim, store, faults);
+    }
+
+    private static Task<HttpResponseMessage> ChangeExternalIdAsync(
+        Host host, bool patch, string id, string userName, string externalId)
+        => patch
+            ? SendAsync(host.Client, host.Scim, HttpMethod.Patch, $"/scim/v2/Users/{id}", new
+            {
+                schemas = new[] { "urn:ietf:params:scim:api:messages:2.0:PatchOp" },
+                Operations = new[] { new { op = "replace", path = "externalId", value = externalId } },
+            })
+            : SendAsync(host.Client, host.Scim, HttpMethod.Put, $"/scim/v2/Users/{id}", new { userName, externalId });
+
+    private static async Task<List<string>> FilterByExternalIdAsync(Host host, string externalId)
+    {
+        var response = await SendAsync(host.Client, host.Scim, HttpMethod.Get,
+            $"/scim/v2/Users?filter=externalId%20eq%20%22{externalId}%22");
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return body.GetProperty("Resources").EnumerateArray().Select(r => r.GetProperty("id").GetString()!).ToList();
+    }
+
+    private static string NewName() => $"{Guid.NewGuid():N}@example.com";
+    private static string NewExternalId() => $"ext-{Guid.NewGuid():N}";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeAnswered404_LeavesNoExternalIdRow(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, before, after) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        host.Faults.BeforeUpdate = () => host.Store.DeleteAsync(id);
+
+        var response = await ChangeExternalIdAsync(host, patch, id, userName, after);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        await host.Store.CreateAsync(NewUser(id));
+        Assert.Null(await host.Store.FindByExternalIdAsync(ScimClient, after));
+        Assert.Null(await host.Store.FindByExternalIdAsync(ScimClient, before));
+        await CreateByScimAsync(host.Client, host.Scim, NewName(), after);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeStoppedBeforeTheNewRow_IsFinishedByTheSameRequestAgain(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, before, after) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        host.Faults.Fail = nameof(IUserStore.SetExternalIdAsync);
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+            (await ChangeExternalIdAsync(host, patch, id, userName, after)).EnsureSuccessStatusCode());
+
+        var again = await ChangeExternalIdAsync(host, patch, id, userName, after);
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal([id], await FilterByExternalIdAsync(host, after));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeStoppedBeforeTheOldRowIsRemoved_LeavesTheOldExternalIdFree(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, before, after) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        host.Faults.Fail = nameof(IUserStore.RemoveExternalIdAsync);
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+            (await ChangeExternalIdAsync(host, patch, id, userName, after)).EnsureSuccessStatusCode());
+        var again = await ChangeExternalIdAsync(host, patch, id, userName, after);
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+
+        Assert.Empty(await FilterByExternalIdAsync(host, before));
+        Assert.Equal([id], await FilterByExternalIdAsync(host, after));
+        var other = await CreateByScimAsync(host.Client, host.Scim, NewName(), before);
+        Assert.Equal([other], await FilterByExternalIdAsync(host, before));
+    }
+
+    [Fact]
+    public async Task ARowNamingAnAccountThatIsGone_DoesNotStopALaterCreate()
+    {
+        await using var host = await HostAsync();
+        var externalId = NewExternalId();
+        await host.Store.SetExternalIdAsync($"gone-{Guid.NewGuid():N}", ScimClient, externalId);
+
+        var id = await CreateByScimAsync(host.Client, host.Scim, NewName(), externalId);
+
+        Assert.Equal([id], await FilterByExternalIdAsync(host, externalId));
+    }
+
+    [Fact]
+    public async Task ADeleteStoppedBeforeTheRowIsRemoved_DoesNotStopALaterCreate()
+    {
+        await using var host = await HostAsync();
+        var externalId = NewExternalId();
+        var id = await CreateByScimAsync(host.Client, host.Scim, NewName(), externalId);
+        host.Faults.Fail = nameof(IUserStore.RemoveExternalIdAsync);
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+            (await SendAsync(host.Client, host.Scim, HttpMethod.Delete, $"/scim/v2/Users/{id}")).EnsureSuccessStatusCode());
+
+        var next = await CreateByScimAsync(host.Client, host.Scim, NewName(), externalId);
+
+        Assert.Equal([next], await FilterByExternalIdAsync(host, externalId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnExternalIdTakenWhileTheChangeWasBeingWritten_IsAConflict_AndTheOldOneStays(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, before, wanted) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        var other = NewUser(Guid.NewGuid().ToString("N"), wanted);
+        host.Faults.BeforeUpdate = async () =>
+        {
+            await host.Store.CreateAsync(other);
+            await host.Store.SetExternalIdAsync(other.Id, ScimClient, wanted);
+        };
+
+        var response = await ChangeExternalIdAsync(host, patch, id, userName, wanted);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(before, (await host.Store.GetAsync(id))!.ExternalId);
+        Assert.Equal([id], await FilterByExternalIdAsync(host, before));
+    }
+}
+
+/// <summary>A user store that fails one call by name, or runs something just before the next update.</summary>
+public class StoreFaults : System.Reflection.DispatchProxy
+{
+    private IUserStore _inner = null!;
+
+    public string? Fail { get; set; }
+    public Func<Task>? BeforeUpdate { get; set; }
+
+    public static (IUserStore Store, StoreFaults Faults) Wrap(IUserStore inner)
+    {
+        var proxy = Create<IUserStore, StoreFaults>();
+        var faults = (StoreFaults)(object)proxy;
+        faults._inner = inner;
+        return (proxy, faults);
+    }
+
+    protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+    {
+        if (method!.Name == Fail)
+        {
+            Fail = null;
+            return Task.FromException(new IOException("The store did not answer."));
+        }
+
+        if (method.Name == nameof(IUserStore.UpdateAsync) && BeforeUpdate is { } queued)
+        {
+            BeforeUpdate = null;
+            return ThenAsync(queued, () => (Task)method.Invoke(_inner, args)!);
+        }
+
+        return method.Invoke(_inner, args);
+    }
+
+    private static async Task ThenAsync(Func<Task> first, Func<Task> then)
+    {
+        await first();
+        await then();
+    }
 }
 
 public abstract class SqlExternalIdLifecycleScenarios : ExternalIdLifecycleScenarios

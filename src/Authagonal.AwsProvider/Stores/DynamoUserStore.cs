@@ -1469,10 +1469,19 @@ public sealed class DynamoUserStore(
             var existing = await userExternalIds.GetAsync(pk, Lookup, ct).ConfigureAwait(false);
             var owner = existing?.GetS("userId");
             if (owner is { Length: > 0 } && !string.Equals(owner, userId, StringComparison.Ordinal))
-                throw new InvalidOperationException(
-                    $"The externalId is already assigned to a different user ({pk}).");
-
-            await userExternalIds.PutAsync(LookupItem(pk, userId), ct).ConfigureAwait(false);
+            {
+                // A row naming an account that is gone (a delete before rows went with it) holds nothing.
+                // Taken only as it was read, and only into an empty place, so one claim of it wins.
+                if (await ExistsAsync(owner, ct).ConfigureAwait(false)
+                    || !await userExternalIds.DeleteIfAttrEqualsAsync(pk, Lookup, "userId", owner, ct).ConfigureAwait(false)
+                    || !await userExternalIds.PutIfAbsentAsync(LookupItem(pk, userId), ct).ConfigureAwait(false))
+                    throw new InvalidOperationException(
+                        $"The externalId is already assigned to a different user ({pk}).");
+            }
+            else
+            {
+                await userExternalIds.PutAsync(LookupItem(pk, userId), ct).ConfigureAwait(false);
+            }
         }
         await LogUpsertAsync("UserExternalIds", pk, Lookup, ct).ConfigureAwait(false);
     }

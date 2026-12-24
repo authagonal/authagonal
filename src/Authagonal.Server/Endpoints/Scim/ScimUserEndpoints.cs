@@ -128,7 +128,9 @@ public static class ScimUserEndpoints
                 ? await userStore.FindByEmailAsync(indexedValue, ct)
                 : await userStore.FindByExternalIdAsync(clientId, indexedValue, ct);
             // Same scoping as the listing: only users this SCIM client provisioned.
+            // A row its user no longer agrees with does not answer for them.
             var resources = IsVisibleTo(match, clientId)
+                && (indexedAttribute == "username" || string.Equals(match!.ExternalId, indexedValue, StringComparison.Ordinal))
                 ? new List<ScimUserResource> { ScimUserResource.FromUser(match!, baseUrl) }
                 : [];
             return ScimResults.Success(new ScimListResponse<object>
@@ -365,8 +367,8 @@ public static class ScimUserEndpoints
         // Check externalId uniqueness
         if (!string.IsNullOrEmpty(request.ExternalId))
         {
-            var byExtId = await userStore.FindByExternalIdAsync(clientId, request.ExternalId, ct);
-            if (byExtId is not null && byExtId.ScimDeletedAt is null && (!reclaiming || byExtId.Id != existing!.Id))
+            var byExtId = await HolderOfExternalIdAsync(userStore, clientId, request.ExternalId, ct);
+            if (byExtId is not null && (!reclaiming || byExtId.Id != existing!.Id))
                 return ScimResults.Conflict($"User with externalId '{request.ExternalId}' already exists");
         }
 
@@ -574,24 +576,16 @@ public static class ScimUserEndpoints
 
         // Same uniqueness rule as create and PATCH: an update must not repoint another user's
         // (clientId, externalId) mapping at this record.
+        AuthUser? externalIdOwner = null;
         if (!string.IsNullOrEmpty(request.ExternalId))
         {
-            var externalIdOwner = await userStore.FindByExternalIdAsync(clientId, request.ExternalId, ct);
+            externalIdOwner = await HolderOfExternalIdAsync(userStore, clientId, request.ExternalId, ct);
             if (externalIdOwner is not null && !string.Equals(externalIdOwner.Id, user.Id, StringComparison.Ordinal))
                 return ScimResults.Conflict($"User with externalId '{request.ExternalId}' already exists");
         }
 
-        // Update externalId
         var oldExternalId = user.ExternalId;
         user.ExternalId = request.ExternalId;
-
-        if (!string.Equals(oldExternalId, request.ExternalId, StringComparison.Ordinal))
-        {
-            if (!string.IsNullOrEmpty(oldExternalId))
-                await userStore.RemoveExternalIdAsync(user.Id, clientId, oldExternalId, ct);
-            if (!string.IsNullOrEmpty(request.ExternalId))
-                await userStore.SetExternalIdAsync(user.Id, clientId, request.ExternalId, ct);
-        }
 
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await userStore.UpdateAsync(user, ct);
@@ -610,6 +604,9 @@ public static class ScimUserEndpoints
             logger.LogInformation(
                 "SCIM user {UserId} deactivated via PUT by client {ClientId}; grants revoked", user.Id, clientId);
         }
+
+        if (await IndexExternalIdAsync(userStore, user, clientId, oldExternalId, externalIdOwner, ct) is { } taken)
+            return taken;
 
         return ScimResults.Success(ScimUserResource.FromUser(user, baseUrl));
     }
@@ -695,19 +692,12 @@ public static class ScimUserEndpoints
         // (clientId, externalId) index at THIS user while another user still believed it owned that
         // mapping — after which the provisioning client's next lookup by externalId resolved to the
         // wrong account, and a deprovision aimed at one user hit another.
+        AuthUser? externalIdOwner = null;
         if (!string.IsNullOrEmpty(user.ExternalId))
         {
-            var externalIdOwner = await userStore.FindByExternalIdAsync(clientId, user.ExternalId, ct);
+            externalIdOwner = await HolderOfExternalIdAsync(userStore, clientId, user.ExternalId, ct);
             if (externalIdOwner is not null && !string.Equals(externalIdOwner.Id, user.Id, StringComparison.Ordinal))
                 return ScimResults.Conflict($"User with externalId '{user.ExternalId}' already exists");
-        }
-
-        if (!string.Equals(oldExternalId, user.ExternalId, StringComparison.Ordinal))
-        {
-            if (!string.IsNullOrEmpty(oldExternalId))
-                await userStore.RemoveExternalIdAsync(user.Id, clientId, oldExternalId, ct);
-            if (!string.IsNullOrEmpty(user.ExternalId))
-                await userStore.SetExternalIdAsync(user.Id, clientId, user.ExternalId, ct);
         }
 
         user.UpdatedAt = DateTimeOffset.UtcNow;
@@ -725,7 +715,67 @@ public static class ScimUserEndpoints
             logger.LogInformation("SCIM deactivated user {UserId}, grants revoked", user.Id);
         }
 
+        if (await IndexExternalIdAsync(userStore, user, clientId, oldExternalId, externalIdOwner, ct) is { } taken)
+            return taken;
+
         return ScimResults.Success(ScimUserResource.FromUser(user, baseUrl));
+    }
+
+    /// <summary>
+    /// The account that holds an externalId. The record says whose it is; the index row is only how to find
+    /// it. A row its user does not agree with, left by a write that stopped part-way or by a delete, holds
+    /// nothing and is removed, so the externalId can be used again.
+    /// </summary>
+    private static async Task<AuthUser?> HolderOfExternalIdAsync(
+        IUserStore userStore, string clientId, string externalId, CancellationToken ct)
+    {
+        var found = await userStore.FindByExternalIdAsync(clientId, externalId, ct);
+        if (found is null)
+            return null;
+        if (found.ScimDeletedAt is null
+            && string.Equals(found.ScimProvisionedByClientId, clientId, StringComparison.Ordinal)
+            && string.Equals(found.ExternalId, externalId, StringComparison.Ordinal))
+            return found;
+
+        await userStore.RemoveExternalIdAsync(found.Id, clientId, externalId, ct);
+        return null;
+    }
+
+    /// <summary>
+    /// Brings the externalId index into line with a record that has just been written. Always after the
+    /// record: a change answered 404, or one that stops part-way, then leaves no row for an externalId the
+    /// account does not carry. The old row goes last.
+    /// </summary>
+    private static async Task<IResult?> IndexExternalIdAsync(
+        IUserStore userStore, AuthUser user, string clientId, string? oldExternalId, AuthUser? holder,
+        CancellationToken ct)
+    {
+        var externalId = user.ExternalId;
+        var changed = !string.Equals(oldExternalId, externalId, StringComparison.Ordinal);
+
+        // Also with no change and no row: the same request again finishes one that stopped part-way.
+        if (!string.IsNullOrEmpty(externalId) && (changed || holder is null))
+        {
+            try
+            {
+                await userStore.SetExternalIdAsync(user.Id, clientId, externalId, ct);
+            }
+            catch (InvalidOperationException)
+            {
+                // Taken since it was checked. The account keeps the one it had.
+                user.ExternalId = oldExternalId;
+                await userStore.UpdateAsync(user, ct);
+                return ScimResults.Conflict($"User with externalId '{externalId}' already exists");
+            }
+
+            // A delete that landed since the record was written did not see this row.
+            if (await userStore.GetAsync(user.Id, ct) is null or { ScimDeletedAt: not null })
+                await userStore.RemoveExternalIdAsync(user.Id, clientId, externalId, ct);
+        }
+
+        if (changed && !string.IsNullOrEmpty(oldExternalId))
+            await userStore.RemoveExternalIdAsync(user.Id, clientId, oldExternalId, ct);
+        return null;
     }
 
     private static async Task<IResult> DeleteUserAsync(

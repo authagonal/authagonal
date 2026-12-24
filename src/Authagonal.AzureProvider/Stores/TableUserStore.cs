@@ -2547,10 +2547,26 @@ public sealed class TableUserStore(
             // idempotent; a different user holding it is the collision this exists to catch.
             var existing = await TryGetExternalIdUserIdAsync(entity.PartitionKey, ct);
             if (existing is not null && !string.Equals(existing, userId, StringComparison.Ordinal))
-                throw new InvalidOperationException(
-                    $"The externalId is already assigned to a different user ({entity.PartitionKey}).");
-
-            await userExternalIdsTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
+            {
+                // A row naming an account that is gone (a delete before rows went with it) holds nothing.
+                // Removed only as it was read, and written only into an empty place, so one claim of it wins.
+                var taken = $"The externalId is already assigned to a different user ({entity.PartitionKey}).";
+                if (await ExistsAsync(existing, ct))
+                    throw new InvalidOperationException(taken);
+                await TryDeleteExternalIdAsync(entity.PartitionKey, existing, ct);
+                try
+                {
+                    await userExternalIdsTable.AddEntityAsync(entity, ct);
+                }
+                catch (RequestFailedException again) when (again.Status == 409)
+                {
+                    throw new InvalidOperationException(taken, again);
+                }
+            }
+            else
+            {
+                await userExternalIdsTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
+            }
         }
 
         await LogUpsertAsync("UserExternalIds", entity.PartitionKey, UserExternalIdEntity.LookupRowKey, ct);
