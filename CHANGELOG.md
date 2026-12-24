@@ -398,6 +398,12 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **A new Production deployment with an unencrypted key ring is now refused at startup, as documented.** ASP.NET Core
+  writes the first DataProtection key from a hosted service registered ahead of the check, so a new ring always looked
+  like one already in service and the host started, leaving an unencrypted key behind. The check now runs before any
+  hosted service starts and no key is written. A host that was relying on this sets `DataProtection:KeyVaultKeyId` or
+  `DataProtection:CertificateThumbprint`, or `DataProtection:AllowUnencryptedKeyRing=true`. Deployments whose ring
+  already has keys start as before, and `Development` is never refused.
 - **A SAML LogoutRequest no longer ends a session that cannot be decoded.** It cannot be matched by connection and
   NameID, so `/saml/{connectionId}/slo` answers `400` and leaves the session row and cookie.
 - **A browser-started SAML logout asks before it ends a session.** `GET /saml/{connectionId}/logout` signed out whoever

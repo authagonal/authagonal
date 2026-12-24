@@ -19,6 +19,7 @@ builder.Services.AddAuthagonal(builder.Configuration);
 
 ```csharp
 // SQLite — one file, nothing to run
+// Outside Development a new database also needs a key-ring setting; see "DataProtection keys" below.
 builder.Services.AddAuthagonalSqlite("Data Source=authagonal.db");
 builder.Services.AddAuthagonal(builder.Configuration);
 ```

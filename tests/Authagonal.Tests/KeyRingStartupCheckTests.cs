@@ -1,10 +1,14 @@
 using System.Xml.Linq;
+using Authagonal.Server;
 using Authagonal.SqlProvider;
 using Authagonal.SqlProvider.Sql;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.DataProtection.Repositories;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -75,12 +79,12 @@ public sealed class KeyRingStartupCheckTests
         var options = services.BuildServiceProvider().GetRequiredService<IOptions<KeyManagementOptions>>();
         var log = new Capture();
 
-        IHostedService check = new Authagonal.Server.Services.KeyRingStartupCheck(
+        IHostedLifecycleService check = new Authagonal.Server.Services.KeyRingStartupCheck(
             options, new FakeEnvironment(environment), log, allowUnencrypted);
 
         try
         {
-            check.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+            check.StartingAsync(CancellationToken.None).GetAwaiter().GetResult();
             return (null, log);
         }
         catch (Exception ex)
@@ -217,6 +221,32 @@ public sealed class KeyRingStartupCheckTests
         Assert.Null(refusal);
         Assert.True(log.HasCritical);
         Assert.Contains("AllowUnencryptedKeyRing is set", log.CriticalText);
+    }
+
+    // ── a whole host ─────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The framework creates the first key from a hosted service of its own, registered ahead of this library's, so
+    /// the check has to have refused before any hosted service starts.
+    /// </summary>
+    [Fact]
+    public async Task AProductionHostWithANewUnencryptedRing_RefusesToStart_AndWritesNoKey()
+    {
+        var source = SqlTestSource.Sqlite();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
+        builder.WebHost.UseTestServer();
+        builder.Configuration["Issuer"] = "https://keyring.test";
+        builder.Services.AddAuthagonalSqlStorage(source);
+        builder.Services.AddAuthagonal(builder.Configuration);
+        await using var app = builder.Build();
+
+        var refusal = await Record.ExceptionAsync(() => app.StartAsync());
+
+        Assert.NotNull(refusal);
+        Assert.Contains("persisted but not encrypted", refusal!.ToString());
+        var ring = SqlPersisted(source).BuildServiceProvider()
+            .GetRequiredService<IOptions<KeyManagementOptions>>().Value.XmlRepository!;
+        Assert.Empty(ring.GetAllElements());
     }
 
     // ── the edges ────────────────────────────────────────────────────────────────

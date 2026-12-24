@@ -39,14 +39,19 @@ namespace Authagonal.Server.Services;
 /// repository cannot be read at all, the two cases are indistinguishable and it degrades to the
 /// warning — availability is the safer default when the alternative is guessing.
 /// </para>
+/// <para>
+/// It runs in <see cref="StartingAsync"/>, before any hosted service's <c>StartAsync</c>. DataProtection's own
+/// hosted service is registered ahead of this one and writes the first key from <c>StartAsync</c>, which made
+/// every new ring look like one already in service.
+/// </para>
 /// </remarks>
 internal sealed class KeyRingStartupCheck(
     IOptions<KeyManagementOptions> keyManagement,
     IHostEnvironment environment,
     ILogger<KeyRingStartupCheck> logger,
-    bool allowUnencryptedKeyRing) : IHostedService
+    bool allowUnencryptedKeyRing) : IHostedLifecycleService
 {
-    public Task StartAsync(CancellationToken ct)
+    public Task StartingAsync(CancellationToken ct)
     {
         KeyManagementOptions options;
         try
@@ -105,7 +110,15 @@ internal sealed class KeyRingStartupCheck(
             "DataProtection:AllowUnencryptedKeyRing=true to accept the risk explicitly.");
     }
 
+    public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+
+    public Task StartedAsync(CancellationToken ct) => Task.CompletedTask;
+
+    public Task StoppingAsync(CancellationToken ct) => Task.CompletedTask;
+
     public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+
+    public Task StoppedAsync(CancellationToken ct) => Task.CompletedTask;
 
     /// <summary>
     /// Whether this ring is already in service. Any read failure answers "yes", because the caller
