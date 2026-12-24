@@ -797,6 +797,10 @@ public sealed class DuendeMigrationEngine(
                 exists = true;
                 if (options.UsersMode == UsersMode.Upsert)
                 {
+                    // The source's flag says nothing about a factor enrolled here, so a rerun does not turn MFA
+                    // off over one.
+                    if (!user.MfaEnabled) user.MfaEnabled = await HasMfaHereAsync(user.Id, options, ct);
+
                     try
                     {
                         await stores.Users.UpdateAsync(user, ct);
@@ -1008,6 +1012,16 @@ public sealed class DuendeMigrationEngine(
         }
 
         return new FactorCopy(credentials, warning);
+    }
+
+    /// <summary>
+    /// Whether the target already asks this user for a second factor and holds one. An unfinished set-up is not one.
+    /// </summary>
+    private async Task<bool> HasMfaHereAsync(string userId, DuendeMigrationOptions options, CancellationToken ct)
+    {
+        if (await stores.Users.GetAsync(userId, ct) is not { MfaEnabled: true }) return false;
+        var held = await ListTargetAsync(options, () => stores.Mfa.GetCredentialsAsync(userId, ct));
+        return held.Any(MfaSetupEndpoints.IsConfirmed);
     }
 
     /// <summary>Takes back what <see cref="CopyFactorsAsync"/> wrote for a row that was then not written.</summary>
@@ -1294,7 +1308,8 @@ public sealed class DuendeMigrationEngine(
     private static bool IsMigrated(MfaCredential credential)
         => credential.Id == TotpCredentialId || credential.Id.StartsWith(RecoveryCredentialPrefix, StringComparison.Ordinal);
 
-    // user → { AuthenticatorKey, RecoveryCodes }; LoginProvider ignored.
+    // user → { AuthenticatorKey, RecoveryCodes }; LoginProvider ignored. Both are null for a user with two-factor off:
+    // ASP.NET Identity makes the key on the first visit to its set-up page, so it may never have been verified.
     private static async Task<Dictionary<string, (string? Key, string? Recovery)>> ReadMfaTokensAsync(
         SqlConnection sql, CancellationToken ct)
     {
@@ -1304,14 +1319,18 @@ public sealed class DuendeMigrationEngine(
 
         await using (var cmd = sql.CreateCommand())
         {
-            cmd.CommandText = "SELECT UserId, Name, Value FROM AspNetUserTokens WHERE Name IN ('AuthenticatorKey', 'RecoveryCodes')";
+            cmd.CommandText = """
+                SELECT t.UserId, t.Name, t.Value, u.TwoFactorEnabled FROM AspNetUserTokens t
+                JOIN AspNetUsers u ON u.Id = t.UserId
+                WHERE t.Name IN ('AuthenticatorKey', 'RecoveryCodes')
+                """;
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
                 if (reader.IsDBNull(0) || reader.IsDBNull(1)) continue;
                 var uid = reader.GetString(0);
                 var name = reader.GetString(1);
-                var value = reader.GetStringOrNull(2);
+                var value = !reader.IsDBNull(3) && reader.GetBoolean(3) ? reader.GetStringOrNull(2) : null;
                 byUser.TryGetValue(uid, out var entry);
                 if (name == "AuthenticatorKey") entry.Key = value;
                 else if (name == "RecoveryCodes") entry.Recovery = value;
@@ -1328,6 +1347,8 @@ public sealed class DuendeMigrationEngine(
     {
         var byUser = await ReadMfaTokensAsync(sql, ct);
 
+        foreach (var userId in byUser.Where(e => e.Value is (null, null)).Select(e => e.Key).ToList())
+            byUser.Remove(userId);
         foreach (var userId in byUser.Keys.Where(_factorsCopied.ContainsKey).ToList())
             byUser.Remove(userId);
 
