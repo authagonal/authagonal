@@ -172,8 +172,9 @@ public sealed class SamlLogoutConfirmationTests(AzuriteFixture azurite) : IAsync
 
     private async Task CorruptSessionAsync()
     {
-        await _factory.SeedTestUserAsync();
-        var login = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        // Outside the domain the connection claims, or the password sign-in is refused.
+        await _factory.SeedTestUserAsync("local@example.org");
+        var login = await _client.PostAsJsonAsync("/api/auth/login", new { email = "local@example.org", password = "Test1234!" });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         await foreach (var row in _sessions.QueryAsync<SessionEntity>())
         {

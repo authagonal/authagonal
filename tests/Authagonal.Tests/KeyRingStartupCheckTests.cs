@@ -236,6 +236,9 @@ public sealed class KeyRingStartupCheckTests
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
         builder.WebHost.UseTestServer();
         builder.Configuration["Issuer"] = "https://keyring.test";
+        // The server's appsettings.json lands beside the tests and names the Azure storage emulator, which would
+        // add an Azure key repository in place of the SQL one.
+        builder.Configuration["Storage:ConnectionString"] = "";
         builder.Services.AddAuthagonalSqlStorage(source);
         builder.Services.AddAuthagonal(builder.Configuration);
         await using var app = builder.Build();
