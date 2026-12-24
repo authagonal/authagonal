@@ -787,12 +787,13 @@
 - **A session that cannot be read no longer returns 500 on every page.** With server-side sessions, a storage error, a
   failing at-rest cipher or a corrupt session row made every request carrying that cookie fail, the login page and
   discovery included. Such a request is now handled as signed out and logged at Warning with a hash of the session id.
-  No row is removed for failing to read: the session works again once a storage or cipher failure ends, and a row that
-  cannot be decoded is left for the expiry sweep, since a newer node may be able to read it. Signing out is the
-  exception. While the session cannot be read, `/connect/endsession`, `/api/auth/logout` and the SAML logout endpoints
-  answer 503 `temporarily_unavailable` with `Retry-After: 30` and keep the cookie, rather than report a sign-out that
-  left the session alive. Signing out of a session that cannot be decoded removes its row, and `/connect/endsession`
-  asks for confirmation first. Signing out of it through `/connect/endsession`, `/api/auth/logout` or
+  No row is removed for failing to read: unless a new login replaces it, the session works again once a storage or
+  cipher failure ends, and a row that cannot be decoded is left for the expiry sweep, since a newer node may be able to
+  read it. Signing out is the other exception. While the session cannot be read, `/connect/endsession`,
+  `/api/auth/logout` and the SAML logout endpoints answer 503 `temporarily_unavailable` with `Retry-After: 30` and keep
+  the cookie, rather than report a sign-out that left the session alive. Signing out of a session that cannot be decoded
+  removes its row, and `/connect/endsession` and `/saml/{connectionId}/logout` ask for confirmation first. Signing out
+  of it through `/connect/endsession`, `/api/auth/logout` or
   `/saml/{connectionId}/logout` also revokes the user's session-bound grants and notifies the relying parties, using the
   user id stored on the row. Those notifications carry no `sid`, which cannot be read, and from `/api/auth/logout` and
   `/saml/{connectionId}/logout` they go over the back channel only. A session past the expiry stored on its row counts
@@ -824,9 +825,9 @@
   replaced at most once, after it is an hour old; with two or more unreadable, unexpired successors nothing more is
   published and an Error names them. `/health` answers Degraded, which keeps its status 200, while the key it reads
   first cannot be read and another active key signs, and Unhealthy when none does. A running node whose refresh fails
-  now keeps its previous signing key and JWKS together. Keys more than two hours past expiry are no longer read through
-  the cipher at all: the built-in stores return them with empty `KeyMaterialJson`, and their `StoreAsync` refuses a key
-  with no material. `SigningKeyInfo` gains `ReadError`, which a custom `ISigningKeyStore` sets for a row it holds but
+  now keeps its previous signing key and JWKS together, less any key deleted or deactivated since. Keys more than two
+  hours past expiry are no longer read through the cipher at all: the built-in stores return them with empty
+  `KeyMaterialJson`, and their `StoreAsync` refuses a key with no material. `SigningKeyInfo` gains `ReadError`, which a custom `ISigningKeyStore` sets for a row it holds but
   cannot read (a store that throws instead behaves as before). The SQL and DynamoDB stores no longer decrypt and
   re-encrypt a key to deactivate it.
 - **The French "Sign out" button reads "Se déconnecter"** rather than "Se déconnecte", and the button that ends another
