@@ -117,7 +117,7 @@ API が `connectionId` (GUID) を生成し、`Location` ヘッダーとレスポ
 | `GET /saml/{connectionId}/login?returnUrl=...&loginHint=...` | SP 起点の SSO を開始します。AuthnRequest を組み立て (該当する場合は署名し)、IdP にリダイレクトします。`loginHint` は、それを尊重する IdP (Entra、Google) に `login_hint` として渡されます。 |
 | `POST /saml/{connectionId}/acs` | アサーションコンシューマーサービスです。SAML Response を受け取って検証し、ユーザーを作成/サインインさせます。 |
 | `GET /saml/{connectionId}/metadata` | IdP の設定に使う SP メタデータの XML です。 |
-| `GET /saml/{connectionId}/logout?returnUrl=...` | SP 起点のシングルログアウトです。ローカルセッションを終了し、IdP が SLO をサポートしている場合は IdP に LogoutRequest を送信します。 |
+| `GET /saml/{connectionId}/logout?returnUrl=...` | SP 起点のシングルログアウトです。ローカルセッションを終了し、IdP が SLO をサポートしている場合は IdP に LogoutRequest を送信します。リクエストに証明がない場合（下記参照）は、まずユーザーに確認を求めます。 |
 | `GET/POST /saml/{connectionId}/slo` | シングルログアウトのエンドポイントです。IdP 起点の LogoutRequest (Redirect または POST バインディング) と、SP 起点の SLO の LogoutResponse を受け取ります。 |
 
 ログイン後の戻り先の URL は、RelayState ではなく、サーバー側で保存された AuthnRequest に (リクエスト ID をキーとして) 保持されます。SAML の仕様は RelayState を 80 バイトに制限しており、それを切り詰める IdP もあるからです。RelayState が参照されるのは IdP 起点のフローだけです。
@@ -140,7 +140,7 @@ SP メタデータは証明書を `signing` と `encryption` の両方の `KeyDe
 
 ACS は、ログアウトを IdP のセッションと関連付けられるよう、SAML のセッションを認証 Cookie に記録します (`saml_connection`、`saml_name_id`、`saml_name_id_format`、`saml_session_index` の各クレーム)。
 
-- **SP 起点:** `GET /saml/{connectionId}/logout` は常に、まずローカルの Cookie セッションを終了します (ユーザーはログアウトを求めており、IdP の SLO はベストエフォートだからです)。ブラウザのセッションがこの接続から得られたもので、IdP のメタデータが `SingleLogoutService` を公開している場合は、LogoutRequest (NameID + SessionIndex。SP が鍵を持っていれば署名付き) を Redirect バインディングで送信します。IdP の LogoutResponse は `/slo` に戻り、ユーザーは保存された `returnUrl` にたどり着きます。SLO エンドポイントを持たない IdP (Google) の場合は、ローカルのサインアウトだけが行われます。
+- **SP 起点:** `GET /saml/{connectionId}/logout` は、IdP に何かを送る前にローカルの Cookie セッションを終了します（IdP の SLO はベストエフォートです）。終了するのは `/connect/endsession` と同じ証明がある場合だけです。すなわち、セッションのサブジェクトを示す `id_token_hint`、またはユーザーの確認です。セッションに対するそれ以外のリクエストには確認ページを返し、何も終了しません。したがって、この URL へのリンクはそのページを表示し、ボタンは同じ URL に POST します。POST に応答するページは meta refresh でブラウザーを次へ進めます。セッションがなければ確認することはなく、ブラウザーはそのまま次へ送られます。ブラウザのセッションがこの接続から得られたもので、IdP のメタデータが `SingleLogoutService` を公開している場合は、LogoutRequest (NameID + SessionIndex。SP が鍵を持っていれば署名付き) を Redirect バインディングで送信します。IdP の LogoutResponse は `/slo` に戻り、ユーザーは保存された `returnUrl` にたどり着きます。SLO エンドポイントを持たない IdP (Google) の場合は、ローカルのサインアウトだけが行われます。
 - **IdP 起点:** IdP が `/saml/{connectionId}/slo` に LogoutRequest を送信します (Redirect の GET または POST バインディング)。署名付きのリクエストは、IdP のメタデータの証明書で検証されます。**署名のない、または検証できない LogoutRequest は、どのセッションも参照する前に 400 で拒否されます**。セッションに限定したフォールバックはありません。サードパーティのページが*被害者の*ブラウザをここへナビゲートさせた場合、渡されるのは攻撃者ではなく被害者のセッションなので、フォールバックを現在のセッションに限定しても、ログアウトさせられる相手を制限することにはならないからです。いずれにせよ Profiles §4.4.3.1 は、Redirect または POST バインディングでの LogoutRequest に IdP が署名することを求めており、接続のメタデータはすでに証明書を提供しています。そのため、署名のないリクエストを拒否しても、準拠した IdP が困ることは何もありません。IdP が SLO エンドポイントを持っている場合は、署名付きの LogoutResponse が返されます。フロントチャネルのみです。メッセージはユーザーのブラウザに届くため、Cookie セッションを終了するとそのブラウザだけがログアウトされます。
 
 ## メタデータのキャッシュと証明書のロールオーバー {#metadata-caching--cert-rollover}

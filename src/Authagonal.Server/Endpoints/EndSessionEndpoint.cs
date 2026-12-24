@@ -185,7 +185,7 @@ public static class EndSessionEndpoint
     }
 
     /// <summary>What a validated <c>id_token_hint</c> tells us: which client is asking, and about whom.</summary>
-    private sealed record IdTokenHint(string? ClientId, string? Subject);
+    internal sealed record IdTokenHint(string? ClientId, string? Subject);
 
     /// <summary>
     /// Validates <c>id_token_hint</c> and returns both the client and the subject it names, or null if it
@@ -198,7 +198,7 @@ public static class EndSessionEndpoint
     /// not validated (the user is logging out, so an expired ID token is the normal case), which is exactly
     /// why the signature and issuer checks have to carry the weight.
     /// </remarks>
-    private static async Task<IdTokenHint?> ValidateIdTokenHintAsync(
+    internal static async Task<IdTokenHint?> ValidateIdTokenHintAsync(
         string? idToken, Authagonal.Core.Services.IKeyManager keyManager, string issuer)
     {
         if (string.IsNullOrWhiteSpace(idToken)) return null;

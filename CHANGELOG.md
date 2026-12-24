@@ -398,6 +398,12 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **A browser-started SAML logout asks before it ends a session.** `GET /saml/{connectionId}/logout` signed out whoever
+  followed the URL, from any site. It now takes the proof `/connect/endsession` takes: an `id_token_hint` naming the
+  session's subject, or the confirmation page's own post. Hosts see the difference: a plain link to the URL now shows a
+  "Sign out of …?" page first, and after confirming, the browser is moved on by a meta refresh page (`200`) rather than a
+  `302`, because the page policy's `form-action 'self'` covers where a post redirects. A post that carries no session
+  cookie no longer answers with one that expires it. With no session, a `GET` behaves as before.
 - **Ending a session from the account page removes that session's grants.** The page passed the session store's own id
   where grants carry the sign-in's `sid`, so ending another session removed no grant, and "sign out other devices"
   removed every session's grants, the current one's included. Both now match on the `sid`, and relying parties are told

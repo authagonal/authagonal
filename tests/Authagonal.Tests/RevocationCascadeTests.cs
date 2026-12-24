@@ -369,13 +369,32 @@ public sealed class RevocationCascadeTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, (await CallUserinfoAsync(accessToken)).StatusCode);
 
-        var logout = await _client.GetAsync("/saml/acme/logout");
-        Assert.True(
-            logout.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Found or HttpStatusCode.OK,
-            $"unexpected {(int)logout.StatusCode}");
+        var logout = await SamlLogoutConfirmationTests.ConfirmedLogoutAsync(_client, "acme");
+        Assert.Equal("/", await SamlLogoutConfirmationTests.MovesOnToAsync(logout));
 
         Assert.True(await _factory.RevokedTokenStore.IsRevokedAsync(JtiOf(accessToken)));
         Assert.Equal(HttpStatusCode.BadRequest, (await PostRefreshAsync(refreshToken)).StatusCode);
+    }
+
+    /// <summary>The proof /connect/endsession accepts in place of the confirmation is accepted here too.</summary>
+    [Fact]
+    public async Task SamlLogout_WithThisSessionsIdTokenHint_NeedsNoConfirmation()
+    {
+        await _factory.SamlProviderStore.UpsertAsync(new SamlProviderConfig
+        {
+            ConnectionId = "acme",
+            ConnectionName = "Acme",
+            EntityId = "urn:acme",
+            MetadataXml = SamlTestHelper.BuildIdpMetadata(),
+        });
+        var tokens = await GetTokensViaPkce();
+
+        var logout = await _client.GetAsync(
+            $"/saml/acme/logout?id_token_hint={tokens.GetProperty("id_token").GetString()}");
+
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await PostRefreshAsync(tokens.GetProperty("refresh_token").GetString()!)).StatusCode);
     }
 
     private async Task AsAdminAsync(HttpMethod method, string path, object? body)

@@ -432,9 +432,8 @@ public sealed class SamlSpKeySloEndpointTests(AzuriteFixture azurite) : IAsyncLi
         Assert.Equal(HttpStatusCode.Redirect, acs.StatusCode);
 
         // SP-initiated logout → LogoutRequest to the IdP with NameID + SessionIndex.
-        var logout = await _client.GetAsync($"/saml/{connectionId}/logout?returnUrl=/goodbye");
-        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
-        var logoutUrl = logout.Headers.Location!.ToString();
+        var logout = await SamlLogoutConfirmationTests.ConfirmedLogoutAsync(_client, connectionId, "?returnUrl=/goodbye");
+        var logoutUrl = await SamlLogoutConfirmationTests.MovesOnToAsync(logout);
         Assert.StartsWith("https://idp.test/slo", logoutUrl);
 
         var query = System.Web.HttpUtility.ParseQueryString(new Uri(logoutUrl).Query);

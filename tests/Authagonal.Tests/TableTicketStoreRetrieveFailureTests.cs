@@ -665,7 +665,6 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
 
     [Theory]
     [InlineData("POST", "/api/auth/logout", HttpStatusCode.Found)]
-    [InlineData("GET", "/saml/acme/logout", HttpStatusCode.Found)]
     public async Task Host_UndecodableRow_SigningOutRemovesItAndClearsTheCookie(
         string method, string path, HttpStatusCode expected)
     {

@@ -117,7 +117,7 @@ API 会生成 `connectionId`（一个 GUID），并在 `Location` 响应头和�
 | `GET /saml/{connectionId}/login?returnUrl=...&loginHint=...` | 发起 SP 发起的 SSO。构建 AuthnRequest（适用时进行签名）并重定向到 IdP。对于支持的 IdP（Entra、Google），`loginHint` 会作为 `login_hint` 传递。 |
 | `POST /saml/{connectionId}/acs` | 断言消费服务。接收 SAML Response，对其进行校验，然后创建用户或让用户登录。 |
 | `GET /saml/{connectionId}/metadata` | 用于配置 IdP 的 SP 元数据 XML。 |
-| `GET /saml/{connectionId}/logout?returnUrl=...` | SP 发起的单点注销。先结束本地会话，若 IdP 支持 SLO，再向其发送 LogoutRequest。 |
+| `GET /saml/{connectionId}/logout?returnUrl=...` | SP 发起的单点注销。先结束本地会话，若 IdP 支持 SLO，再向其发送 LogoutRequest。除非请求带有证明（见下文），否则会先要求用户确认。 |
 | `GET/POST /saml/{connectionId}/slo` | 单点注销端点。接收 IdP 发起的 LogoutRequest（Redirect 或 POST 绑定），以及 SP 发起的 SLO 中的 LogoutResponse 一环。 |
 
 登录后的返回 URL 保存在服务器端已存储的 AuthnRequest 上（以请求 ID 为键），而不是放在 RelayState 中：SAML 规范将 RelayState 限制为 80 字节，而且有些 IdP 会截断它。只有 IdP 发起的流程才会参考 RelayState。
@@ -140,7 +140,7 @@ SP 元数据会把该证书同时发布为 `signing` 和 `encryption` 两个 `Ke
 
 ACS 会在认证 Cookie 上记录 SAML 会话（`saml_connection`、`saml_name_id`、`saml_name_id_format`、`saml_session_index` 声明），以便将注销关联回 IdP 会话。
 
-- **SP 发起：**`GET /saml/{connectionId}/logout` 总是先结束本地 Cookie 会话（用户已要求注销；IdP SLO 是尽力而为的）。如果浏览器的会话来自这个连接，并且 IdP 元数据公布了 `SingleLogoutService`，就会通过 Redirect 绑定发送一个 LogoutRequest（NameID + SessionIndex，SP 有密钥时进行签名）；IdP 的 LogoutResponse 会回到 `/slo`，再把用户带到已存储的 `returnUrl`。没有 SLO 端点的 IdP（Google）只会执行本地注销。
+- **SP 发起：**`GET /saml/{connectionId}/logout` 在向 IdP 发送任何内容之前结束本地 Cookie 会话（IdP SLO 是尽力而为的），并且只在具备 `/connect/endsession` 所要求的证明时才这样做：指明该会话主体的 `id_token_hint`，或用户的确认。针对某个会话的其他任何请求都只会得到一个确认页面，不结束任何内容；因此指向此 URL 的链接会显示该页面，页面上的按钮向同一 URL 发送 POST，响应该 POST 的页面通过 meta refresh 让浏览器继续前进。没有会话时无需询问，浏览器直接继续。如果浏览器的会话来自这个连接，并且 IdP 元数据公布了 `SingleLogoutService`，就会通过 Redirect 绑定发送一个 LogoutRequest（NameID + SessionIndex，SP 有密钥时进行签名）；IdP 的 LogoutResponse 会回到 `/slo`，再把用户带到已存储的 `returnUrl`。没有 SLO 端点的 IdP（Google）只会执行本地注销。
 - **IdP 发起：**IdP 向 `/saml/{connectionId}/slo` 发送 LogoutRequest（Redirect GET 或 POST 绑定）。签名的请求会根据 IdP 元数据中的证书进行验证。**未签名或无法验证的 LogoutRequest 会以 400 被拒绝**，这发生在查询任何会话之前。不存在限定于会话的回退机制：把*受害者*的浏览器导航到这里的第三方页面提供的是受害者的会话，而不是攻击者的，因此把回退限定于当前会话也无法限制谁会被注销。Profiles §4.4.3.1 本来就要求 IdP 在 Redirect 或 POST 绑定上对 LogoutRequest 签名，而连接的元数据已经提供了证书，因此拒绝未签名的请求不会给任何符合规范的 IdP 带来损失。当 IdP 有 SLO 端点时，会返回一个签名的 LogoutResponse。仅限前端通道：消息到达的是用户的浏览器，因此结束 Cookie 会话注销的恰好就是那个浏览器。
 
 ## 元数据缓存与证书轮换 {#metadata-caching--cert-rollover}

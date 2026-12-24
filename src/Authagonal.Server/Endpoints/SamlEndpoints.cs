@@ -7,8 +7,10 @@ using Authagonal.Server.Services;
 using Authagonal.Server.Services.Saml;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Options;
 
 namespace Authagonal.Server.Endpoints;
@@ -66,6 +68,8 @@ public static class SamlEndpoints
         // F55: single logout. /logout starts SP-initiated SLO for the current session; /slo receives
         // IdP-initiated LogoutRequests and the LogoutResponse leg of SP-initiated SLO.
         app.MapGet("/saml/{connectionId}/logout", LogoutAsync).AllowAnonymous();
+        // The confirmation page's own post.
+        app.MapPost("/saml/{connectionId}/logout", LogoutAsync).AllowAnonymous().DisableAntiforgery();
         app.MapGet("/saml/{connectionId}/slo", SloAsync).AllowAnonymous();
         app.MapPost("/saml/{connectionId}/slo", SloAsync).AllowAnonymous().DisableAntiforgery();
 
@@ -1064,6 +1068,10 @@ public static class SamlEndpoints
     /// (redirect binding, signed when the SP has a key). IdPs with no SLO (Google) just get the
     /// local sign-out.
     /// </summary>
+    /// <remarks>
+    /// A session is ended on the same proof <c>/connect/endsession</c> takes: an <c>id_token_hint</c> naming its
+    /// subject, or the post of the confirmation page, which any other request for a session gets.
+    /// </remarks>
     private static async Task<IResult> LogoutAsync(
         string connectionId,
         string? returnUrl,
@@ -1079,6 +1087,7 @@ public static class SamlEndpoints
         Authagonal.Core.Services.ITenantContext tenantContext,
         Authagonal.Core.Services.ISecretProvider secretProvider,
         IOptions<CacheOptions> cacheOptions,
+        IStringLocalizer<SharedMessages> localizer,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1086,7 +1095,15 @@ public static class SamlEndpoints
         if (config is null)
             return Results.NotFound(new { error = "not_found", error_description = $"SAML connection '{connectionId}' not found" });
 
+        var request = httpContext.Request;
+        var posted = HttpMethods.IsPost(request.Method);
+        var form = request.HasFormContentType ? await request.ReadFormAsync(ct) : null;
+        returnUrl ??= form?["returnUrl"].FirstOrDefault();
         var target = SanitizeReturnUrl(returnUrl);
+
+        // The page policy's form-action 'self' also covers where the answer to a post redirects, so a post is
+        // moved on by a page instead.
+        IResult MoveOn(string url) => posted ? RenderContinuation(url, localizer) : Results.Redirect(url);
 
         var auth = await httpContext.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         if (SessionReadState.RefuseSignOut(httpContext) is { } refusal)
@@ -1096,6 +1113,27 @@ public static class SamlEndpoints
         var nameId = principal?.FindFirst("saml_name_id")?.Value;
         var nameIdFormat = principal?.FindFirst("saml_name_id_format")?.Value;
         var sessionIndex = principal?.FindFirst("saml_session_index")?.Value;
+        var subjectId = principal?.FindFirst("sub")?.Value
+            ?? principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        if (LogoutConfirmationPayload(httpContext, subjectId, principal?.FindFirst("sid")?.Value) is { } confirmation)
+        {
+            var idTokenHint = request.Query["id_token_hint"].FirstOrDefault() ?? form?["id_token_hint"].FirstOrDefault();
+            var hint = await EndSessionEndpoint.ValidateIdTokenHintAsync(idTokenHint, keyManager, tenantContext.Issuer);
+            var hintMatchesSession = hint is not null
+                && !string.IsNullOrEmpty(subjectId)
+                && string.Equals(hint.Subject, subjectId, StringComparison.Ordinal);
+
+            if (!hintMatchesSession && !HasLogoutConfirmation(httpContext, form, confirmation))
+                return RenderLogoutConfirmation(
+                    httpContext, confirmation, returnUrl, idTokenHint, tenantContext.Issuer, localizer);
+        }
+        else if (posted)
+        {
+            // Another site's post arrives without the SameSite=Lax session cookie. Signing out here would still
+            // expire that cookie in the browser.
+            return MoveOn(target);
+        }
 
         // What "logged out" means, shared with /connect/endsession and POST /api/auth/logout. Both SAML
         // legs signed out the cookie and NOTHING else: no relying party was notified and no grant was
@@ -1106,8 +1144,7 @@ public static class SamlEndpoints
         // live principal.
         await SessionTermination.NotifyAndRevokeAsync(
             httpContext,
-            principal?.FindFirst("sub")?.Value
-                ?? principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+            subjectId,
             principal?.FindFirst("sid")?.Value,
             clientStore, grantStore, keyManager, tenantContext, httpClientFactory, ct);
 
@@ -1115,7 +1152,7 @@ public static class SamlEndpoints
         await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
 
         if (nameId is null || !string.Equals(sessionConnection, connectionId, StringComparison.OrdinalIgnoreCase))
-            return Results.Redirect(target);
+            return MoveOn(target);
 
         SamlIdpMetadata metadata;
         try
@@ -1125,10 +1162,10 @@ public static class SamlEndpoints
         catch (Exception ex)
         {
             logger.LogWarning(ex, "SAML SLO: could not load IdP metadata for {ConnectionId}; local sign-out only", connectionId);
-            return Results.Redirect(target);
+            return MoveOn(target);
         }
         if (string.IsNullOrEmpty(metadata.SingleLogoutServiceUrl))
-            return Results.Redirect(target);
+            return MoveOn(target);
 
         var requestId = "_" + Guid.NewGuid().ToString("N");
         // Namespaced away from pending AuthnRequest IDs, which share this store under the same sort
@@ -1160,7 +1197,98 @@ public static class SamlEndpoints
         }
 
         logger.LogInformation("SAML SP-initiated logout for connection {ConnectionId}, RequestId={RequestId}", connectionId, requestId);
-        return Results.Redirect(url);
+        return MoveOn(url);
+    }
+
+    /// <summary>Purpose string for the confirmation token of a browser-started SAML logout.</summary>
+    private const string LogoutConfirmationPurpose = "Authagonal.SamlLogout.Confirm.v1";
+
+    /// <summary>How long a rendered confirmation page stays actionable.</summary>
+    private static readonly TimeSpan LogoutConfirmationLifetime = TimeSpan.FromMinutes(15);
+
+    private static ITimeLimitedDataProtector LogoutConfirmationProtector(HttpContext httpContext) =>
+        httpContext.RequestServices
+            .GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(LogoutConfirmationPurpose)
+            .ToTimeLimitedDataProtector();
+
+    /// <summary>
+    /// What a confirmation token is bound to: the session's subject and sid, or for a session that cannot be
+    /// decoded a hash of the key the cookie carries. Null when the request has no session.
+    /// </summary>
+    private static string? LogoutConfirmationPayload(HttpContext httpContext, string? subjectId, string? sessionId)
+    {
+        if (!string.IsNullOrEmpty(subjectId))
+            return $"{subjectId}|{sessionId}";
+
+        return SessionReadState.UndecodableKey(httpContext) is { } key
+            ? $"|undecodable|{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))}"
+            : null;
+    }
+
+    private static bool HasLogoutConfirmation(HttpContext httpContext, IFormCollection? form, string expected)
+    {
+        if (!HttpMethods.IsPost(httpContext.Request.Method)) return false;
+
+        var supplied = form?["logout_confirm"].FirstOrDefault();
+        if (string.IsNullOrEmpty(supplied)) return false;
+
+        try
+        {
+            var payload = LogoutConfirmationProtector(httpContext).Unprotect(supplied);
+            return string.Equals(payload, expected, StringComparison.Ordinal);
+        }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            // Tampered, expired, or minted under a different key ring.
+            return false;
+        }
+    }
+
+    /// <summary>A page with no side effects whose only action posts back here with the confirmation token.</summary>
+    private static IResult RenderLogoutConfirmation(
+        HttpContext httpContext,
+        string confirmation,
+        string? returnUrl,
+        string? idTokenHint,
+        string issuer,
+        IStringLocalizer<SharedMessages> localizer)
+    {
+        static string Enc(string? v) => System.Net.WebUtility.HtmlEncode(v ?? string.Empty);
+
+        var token = LogoutConfirmationProtector(httpContext).Protect(confirmation, LogoutConfirmationLifetime);
+        var hidden = new System.Text.StringBuilder();
+        hidden.Append($"<input type=\"hidden\" name=\"logout_confirm\" value=\"{Enc(token)}\">");
+        if (!string.IsNullOrWhiteSpace(returnUrl))
+            hidden.Append($"<input type=\"hidden\" name=\"returnUrl\" value=\"{Enc(returnUrl)}\">");
+        if (!string.IsNullOrWhiteSpace(idTokenHint))
+            hidden.Append($"<input type=\"hidden\" name=\"id_token_hint\" value=\"{Enc(idTokenHint)}\">");
+
+        var prompt = Enc(string.Format(
+            System.Globalization.CultureInfo.CurrentCulture, localizer["EndSession_ConfirmPrompt"].Value, issuer));
+        var action = Enc($"{httpContext.Request.PathBase}{httpContext.Request.Path}");
+
+        var html = $"<!DOCTYPE html><html {HtmlDocumentLocale.HtmlAttributes()}><head><meta charset=\"utf-8\"><title>{Enc(localizer["EndSession_TitleConfirm"].Value)}</title></head><body>" +
+                   $"<p>{prompt}</p>" +
+                   $"<form method=\"post\" action=\"{action}\">" +
+                   hidden +
+                   $"<button type=\"submit\">{Enc(localizer["EndSession_ConfirmButton"].Value)}</button>" +
+                   "</form></body></html>";
+
+        return Results.Content(html, "text/html; charset=utf-8");
+    }
+
+    /// <summary>The page that moves a browser on after the confirmation post, by meta refresh: no script.</summary>
+    private static IResult RenderContinuation(string url, IStringLocalizer<SharedMessages> localizer)
+    {
+        static string Enc(string v) => System.Net.WebUtility.HtmlEncode(v);
+
+        var html = $"<!DOCTYPE html><html {HtmlDocumentLocale.HtmlAttributes()}><head><meta charset=\"utf-8\">" +
+                   $"<meta http-equiv=\"refresh\" content=\"0;url={Enc(url)}\">" +
+                   $"<title>{Enc(localizer["EndSession_TitleSignedOut"].Value)}</title></head>" +
+                   $"<body><p><a href=\"{Enc(url)}\">{Enc(localizer["EndSession_SignedOut"].Value)}</a></p></body></html>";
+
+        return Results.Content(html, "text/html; charset=utf-8");
     }
 
     /// <summary>
