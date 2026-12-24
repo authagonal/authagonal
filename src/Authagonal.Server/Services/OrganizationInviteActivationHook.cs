@@ -20,7 +20,8 @@ namespace Authagonal.Server.Services;
 /// </para>
 /// <para>
 /// Only <see cref="MembershipStatus.Invited"/> rows move; a suspended membership is an operator's decision
-/// and stays suspended. Roles, inviter and invitation time are kept. Best-effort: the confirmation is
+/// and stays suspended. An invitation a directory had already switched on or off keeps its status and gains
+/// <see cref="OrganizationMembership.JoinedAt"/>. Roles, inviter and invitation time are kept. Best-effort: the confirmation is
 /// already persisted when this runs, and a failure here must not turn a successful password setup into an
 /// error page, so it is logged and the membership can still be activated by hand. Idempotent: a second run
 /// finds nothing invited.
@@ -63,7 +64,12 @@ public sealed class OrganizationInviteActivationHook(
 
         foreach (var membership in await memberships.ListByUserAsync(userId, ct))
         {
-            if (!await TryActivateAsync(memberships, membership, ct)) continue;
+            if (!await TryActivateAsync(memberships, membership, ct))
+            {
+                await TryRecordAcceptanceAsync(memberships, membership, ct);
+                continue;
+            }
+
             await RefreshGroupRolesAsync(services, membership.OrganizationId, userId);
             if (audit is not null)
                 await audit.LogAsync(new AuditEntry(userId, "organization.member.joined", "organization", membership.OrganizationId,
@@ -89,6 +95,24 @@ public sealed class OrganizationInviteActivationHook(
             read = await memberships.GetAsync(read.OrganizationId, read.UserId, ct);
         }
         return false;
+    }
+
+    // An invitation a directory has already switched on or off: the status stands, and the row now says the person
+    // accepted.
+    private static async Task TryRecordAcceptanceAsync(
+        IOrganizationMembershipStore memberships, OrganizationMembership read, CancellationToken ct)
+    {
+        var current = (OrganizationMembership?)read;
+        for (var attempt = 0; attempt < 5 && current is { InvitedAt: not null, JoinedAt: null }
+             && current.Status is MembershipStatus.Active or MembershipStatus.Suspended; attempt++)
+        {
+            var next = OrganizationEventDiff.Clone(current)!;
+            next.JoinedAt = next.UpdatedAt = DateTimeOffset.UtcNow;
+            if (await memberships.ReplaceIfUnchangedAsync(current, next, ct))
+                return;
+
+            current = await memberships.GetAsync(current.OrganizationId, current.UserId, ct);
+        }
     }
 
     // The row just saved was read before it, with whatever group roles it held then. A failure is this

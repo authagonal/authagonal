@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services.OrganizationEvents;
 using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Server.Services;
@@ -107,6 +108,14 @@ public static class FederatedOrganizationBinding
                     "Created an active membership of organization {OrganizationId} for {UserId}, who signed in "
                     + "through organization-scoped connection {ConnectionId}",
                     organizationId, userId, connectionId);
+            }
+            else if (existing is { Status: MembershipStatus.Active, InvitedAt: not null, JoinedAt: null })
+            {
+                // An invitation a directory switched on: signing in through the organization's own connection is
+                // the person accepting it.
+                var accepted = OrganizationEventDiff.Clone(existing)!;
+                accepted.JoinedAt = accepted.UpdatedAt = DateTimeOffset.UtcNow;
+                return await memberships.ReplaceIfUnchangedAsync(existing, accepted, ct);
             }
             else if (string.Equals(existing.Status, MembershipStatus.Invited, StringComparison.Ordinal))
             {

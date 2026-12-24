@@ -219,11 +219,15 @@ internal sealed class OrganizationScimWriter(
     /// <summary>
     /// Whether the organisation may write the person's name, language and address: the address, and the new one
     /// if there is one, are in its domain; or its directory made the account, neither address is in another
-    /// organisation's domain, and no other organisation has the person.
+    /// organisation's domain, and no other organisation has the person. In neither case is the address of somebody
+    /// who was invited and has not accepted moved (<see cref="IsAwaitingAcceptanceAsync"/>).
     /// </summary>
     private async Task<bool> MayWriteProfileAsync(
         OrganizationScimWrite write, AuthUser account, string? newEmail, CancellationToken ct)
     {
+        if (newEmail is not null && await IsAwaitingAcceptanceAsync(write, account, ct))
+            return false;
+
         if (await HoldsDomainAsync(write.Organization, account.Email, ct)
             && (newEmail is null || await HoldsDomainAsync(write.Organization, newEmail, ct)))
             return true;
@@ -234,6 +238,27 @@ internal sealed class OrganizationScimWriter(
             && !await IsAnothersAddressAsync(write.Organization, newEmail, ct)
             && (await memberships.ListByUserAsync(account.Id, ct))
                 .All(m => m.OrganizationId == write.Organization.Id || m.Status == MembershipStatus.Removed);
+    }
+
+    /// <summary>
+    /// Whether the person was invited and has not accepted: by the row here, whatever the directory has set it to
+    /// since, or, for an account nobody has yet used, by an invitation to another organisation. Nobody has shown
+    /// that the account is theirs, and moving its address hands it to whoever reads the new one.
+    /// </summary>
+    private async Task<bool> IsAwaitingAcceptanceAsync(
+        OrganizationScimWrite write, AuthUser account, CancellationToken ct)
+    {
+        if (write.Membership is { } row && IsUnaccepted(row))
+            return true;
+
+        return !account.EmailConfirmed
+            && account.LastLoginAt is null
+            && write.Membership?.Scim is not { CreatedAccount: true }
+            && (await memberships.ListByUserAsync(account.Id, ct))
+                .Any(m => m.Status != MembershipStatus.Removed && IsUnaccepted(m));
+
+        static bool IsUnaccepted(OrganizationMembership membership) =>
+            membership.Status == MembershipStatus.Invited || membership is { InvitedAt: not null, JoinedAt: null };
     }
 
     /// <summary>
@@ -962,7 +987,11 @@ internal sealed class OrganizationScimWriter(
 
         if (write.Active is { } active)
             next.Status = active ? MembershipStatus.Active : MembershipStatus.Suspended;
-        if (next.Status == MembershipStatus.Active && row?.Status != MembershipStatus.Active)
+        // An invitation the directory switches on or off is not one its person has accepted: the row goes on saying
+        // it was an invitation, and JoinedAt waits for the person.
+        if (row?.Status == MembershipStatus.Invited && next.Status != MembershipStatus.Invited)
+            next.InvitedAt ??= row.CreatedAt;
+        if (next.Status == MembershipStatus.Active && row?.Status != MembershipStatus.Active && next.InvitedAt is null)
             next.JoinedAt ??= now;
 
         next.Scim = Link(write, row?.Scim);

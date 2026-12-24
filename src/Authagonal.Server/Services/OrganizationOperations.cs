@@ -417,7 +417,9 @@ public sealed partial class OrganizationOperations(
             {
                 if (!IsValidStatus(status))
                     return OperationResult<MembershipDto>.Invalid("invalid_status");
-                if (status == MembershipStatus.Active && membership.Status != MembershipStatus.Active)
+                // An invitation a directory switched on has no JoinedAt yet: this request lets the person in.
+                if (status == MembershipStatus.Active
+                    && (membership.Status != MembershipStatus.Active || membership.InvitedAt is not null))
                     membership.JoinedAt ??= DateTimeOffset.UtcNow;
                 membership.Status = status;
                 membership.NeverAdmitted = false;
