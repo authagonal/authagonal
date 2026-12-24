@@ -95,7 +95,7 @@ Authagonal effectue trois types d'appels HTTP vers votre point de terminaison de
 }
 ```
 
-Les champs nuls (y compris `customAttributes` lorsque l'utilisateur n'en a pas) sont omis de la charge utile.
+Les champs nuls (y compris `customAttributes` lorsque l'utilisateur n'en a pas) sont omis de la charge utile. `organizationId` est celui du compte ; il est omis tant que la personne est suspendue dans cette organisation ou en a été retirée.
 
 **Réponses attendues :**
 

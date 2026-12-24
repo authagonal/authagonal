@@ -95,7 +95,7 @@ Authagonal hace tres tipos de llamadas HTTP a su endpoint de aprovisionamiento. 
 }
 ```
 
-Los campos nulos (incluido `customAttributes` cuando el usuario no tiene ninguno) se omiten de la carga.
+Los campos nulos (incluido `customAttributes` cuando el usuario no tiene ninguno) se omiten de la carga. `organizationId` es la propia de la cuenta y se omite mientras la persona esté suspendida en esa organización o haya sido eliminada de ella.
 
 **Respuestas esperadas:**
 

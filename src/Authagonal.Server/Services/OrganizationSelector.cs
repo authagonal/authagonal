@@ -333,6 +333,15 @@ public sealed class OrganizationSelector(
         return (stands, active ? GrantableRoles(membership!, organization, user) ?? [] : []);
     }
 
+    /// <summary>
+    /// Whether the user is suspended in or removed from the organisation that <paramref name="organizationId"/>,
+    /// an account's own value, names: by its id, or as a legacy value. Reads only.
+    /// </summary>
+    internal async Task<bool> IsSetOutOfAsync(string organizationId, string userId, CancellationToken ct = default) =>
+        await organizations.GetAsync(organizationId, ct) is null
+            ? await HasLegacyMembershipAgainstTagAsync(organizationId, userId, ct)
+            : await HasMembershipAgainstTagAsync(organizationId, userId, ct);
+
     private static bool OutranksTag(string? status) =>
         status is MembershipStatus.Suspended or MembershipStatus.Removed;
 

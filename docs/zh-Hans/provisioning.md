@@ -95,7 +95,7 @@ Authagonal 会向你的预配端点发起三类 HTTP 调用。它们都使用 `P
 }
 ```
 
-值为 null 的字段（包括用户没有自定义属性时的 `customAttributes`）会从载荷中省略。
+值为 null 的字段（包括用户没有自定义属性时的 `customAttributes`）会从载荷中省略。`organizationId` 是账户自身的值；当该用户在此组织中被停用或已被移除时，会省略该字段。
 
 **预期响应：**
 

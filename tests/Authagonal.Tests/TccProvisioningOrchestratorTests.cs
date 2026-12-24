@@ -196,6 +196,10 @@ public class TccProvisioningOrchestratorTests
     /// <summary>Set by the tests that exercise the write-back of the /try merge.</summary>
     private InMemoryUserStore? _users;
 
+    /// <summary>The organisations and memberships the request resolves; none unless a test sets them.</summary>
+    private WritableOrganizationStore? _organizations;
+    private WritableOrganizationMembershipStore? _memberships;
+
     private TccProvisioningOrchestrator NewOrchestrator(params ProvisioningApp[] apps)
     {
         // The orchestrator resolves its stores from the current request's services.
@@ -204,6 +208,8 @@ public class TccProvisioningOrchestratorTests
             .AddSingleton<IOwedCompensationStore>(_owed);
         if (_userStore is not null) services.AddSingleton(_userStore);
         else if (_users is not null) services.AddSingleton<IUserStore>(_users);
+        if (_organizations is not null)
+            services.AddSingleton(new OrganizationSelector(_organizations, _memberships!, NullLogger<OrganizationSelector>.Instance));
         var accessor = new HttpContextAccessor
         {
             HttpContext = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() }
@@ -1884,4 +1890,48 @@ public class TccProvisioningOrchestratorTests
         Assert.Equal(["app1:/try", "app2:/try", "app1:/cancel", "app2:/cancel"], CallSequence);
     }
 
+    // ── The organisation an app is told ──────────────────────────────
+
+    private async Task<string> TriedWithAsync(string tag, string? status)
+    {
+        _organizations = new WritableOrganizationStore().With("org-1", "acme", "Acme Corp");
+        _memberships = new WritableOrganizationMembershipStore();
+        if (status is not null)
+            _memberships.With("org-1", "user-1", status);
+        var user = User();
+        user.OrganizationId = tag;
+
+        await NewOrchestrator(App("app1")).ProvisionAsync(user);
+
+        Assert.Equal(tag, user.OrganizationId);
+        return Assert.Single(_handler.Calls, c => c.Phase == "/try").Body;
+    }
+
+    [Theory]
+    [InlineData("org-1", MembershipStatus.Suspended)]
+    [InlineData("org-1", MembershipStatus.Removed)]
+    [InlineData("Acme Corp", MembershipStatus.Suspended)]
+    [InlineData("Acme Corp", MembershipStatus.Removed)]
+    public async Task AnAppIsNotSentAnOrganisationThePersonIsSuspendedInOrRemovedFrom(string tag, string status)
+    {
+        var body = await TriedWithAsync(tag, status);
+
+        Assert.DoesNotContain(tag, body);
+        using var sent = System.Text.Json.JsonDocument.Parse(body);
+        Assert.True(!sent.RootElement.TryGetProperty("organizationId", out var organization)
+                    || organization.ValueKind == System.Text.Json.JsonValueKind.Null, body);
+    }
+
+    [Theory]
+    [InlineData("org-1", MembershipStatus.Active)]
+    [InlineData("org-1", null)]
+    [InlineData("Acme Corp", MembershipStatus.Active)]
+    [InlineData("somewhere-else", MembershipStatus.Suspended)]
+    public async Task OtherwiseTheAccountsOrganisationIsSentAsBefore(string tag, string? status)
+    {
+        var body = await TriedWithAsync(tag, status);
+
+        using var sent = System.Text.Json.JsonDocument.Parse(body);
+        Assert.Equal(tag, sent.RootElement.GetProperty("organizationId").GetString());
+    }
 }

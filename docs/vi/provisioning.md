@@ -95,7 +95,7 @@ Authagonal thực hiện ba loại lời gọi HTTP tới endpoint cấp phát c
 }
 ```
 
-Các trường null (bao gồm `customAttributes` khi người dùng không có thuộc tính nào) bị lược khỏi payload.
+Các trường null (bao gồm `customAttributes` khi người dùng không có thuộc tính nào) bị lược khỏi payload. `organizationId` là của chính tài khoản, và được bỏ đi khi người dùng đang bị đình chỉ hoặc đã bị xóa khỏi tổ chức đó.
 
 **Response mong đợi:**
 

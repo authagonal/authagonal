@@ -95,7 +95,7 @@ Authagonal ruft Ihren Provisionierungs-Endpunkt mit drei Arten von HTTP-Aufrufen
 }
 ```
 
-Felder mit dem Wert null (auch `customAttributes`, wenn der Benutzer keine hat) werden im Payload weggelassen.
+Felder mit dem Wert null (auch `customAttributes`, wenn der Benutzer keine hat) werden im Payload weggelassen. `organizationId` ist die des Kontos selbst und wird weggelassen, solange die Person in dieser Organisation gesperrt oder aus ihr entfernt ist.
 
 **Erwartete Antworten:**
 

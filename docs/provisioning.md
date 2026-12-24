@@ -94,7 +94,7 @@ Authagonal makes three types of HTTP calls to your provisioning endpoint. All us
 }
 ```
 
-Null fields (including `customAttributes` when the user has none) are omitted from the payload.
+Null fields (including `customAttributes` when the user has none) are omitted from the payload. `organizationId` is the account's own, and is left out while the person is suspended in or removed from that organization.
 
 **Expected responses:**
 

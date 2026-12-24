@@ -913,7 +913,7 @@ public sealed class TccProvisioningOrchestrator(
             Email = user.Email,
             FirstName = user.FirstName,
             LastName = user.LastName,
-            OrganizationId = admission?.OrganizationId ?? user.OrganizationId,
+            OrganizationId = admission?.OrganizationId ?? await AccountOrganizationAsync(user, ct),
             CustomAttributes = SentAttributes(user)
         };
 
