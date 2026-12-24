@@ -50,8 +50,14 @@ public sealed class ProtocolTestHost : IAsyncDisposable
     /// </summary>
     public bool AllowInsecureHttp { get; set; } = true;
 
+    /// <summary>Runs after the package has registered its services, so a test can replace one.</summary>
+    public Action<IServiceCollection>? ConfigureServices { get; set; }
+
     private WebApplication? _app;
     private bool _started;
+
+    /// <summary>The running host's services; only after the first <see cref="CreateClient"/>.</summary>
+    public IServiceProvider Services => _app!.Services;
 
     public HttpClient CreateClient(bool allowAutoRedirect = false)
     {
@@ -91,6 +97,7 @@ public sealed class ProtocolTestHost : IAsyncDisposable
             o.AuthenticationScheme = CookieAuthenticationDefaults.AuthenticationScheme;
             o.AllowInsecureHttp = AllowInsecureHttp;
         });
+        ConfigureServices?.Invoke(services);
 
         _app = builder.Build();
         _app.UseAuthentication();

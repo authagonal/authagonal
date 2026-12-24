@@ -31,6 +31,7 @@ public sealed class ClientSecretThrottleTests : IAsyncLifetime
     private const string Secret = "s3cret-of-sufficient-length-000000";
 
     private readonly AuthagonalTestFactory _factory = new();
+    private readonly StretchedClientSecretWindow _window = new();
     private HttpClient _client = null!;
 
     public async Task InitializeAsync()
@@ -43,6 +44,7 @@ public sealed class ClientSecretThrottleTests : IAsyncLifetime
         // changes.
         _factory.Configuration["ForwardedHeaders:KnownProxies:0"] = "127.0.0.1";
         _factory.Configuration["ForwardedHeaders:KnownNetworks:0"] = "0.0.0.0/0";
+        _factory.ConfigureServices = _window.Apply;
 
         _client = _factory.CreateClient(new() { AllowAutoRedirect = false });
         await _factory.SeedTestDataAsync();
@@ -68,7 +70,7 @@ public sealed class ClientSecretThrottleTests : IAsyncLifetime
     /// The two "sources" here are distinguished the only way a test host can distinguish them: a declared
     /// proxy plus different <c>X-Forwarded-For</c> values, which is what <c>SourceQuota.Key</c> keys on when
     /// the operator has declared their proxy. Without the source dimension both callers share one bucket and
-    /// the second request set is refused with <c>invalid_client</c> / "Too many authentication attempts"
+    /// the second request set is refused with "Too many authentication attempts"
     /// having never reached the hash.
     /// </remarks>
     [Fact]
@@ -78,17 +80,18 @@ public sealed class ClientSecretThrottleTests : IAsyncLifetime
         for (var i = 0; i < 40; i++)
         {
             var attacker = await PostTokenAsync("wrong-secret", from: "203.0.113.9");
-            Assert.Equal(HttpStatusCode.Unauthorized, attacker.StatusCode);
+            Assert.Equal(i < 30 ? HttpStatusCode.Unauthorized : HttpStatusCode.TooManyRequests, attacker.StatusCode);
         }
 
         // The attacker's own budget is spent — that part must still work.
         var spent = await PostTokenAsync(Secret, from: "203.0.113.9");
-        Assert.Equal(HttpStatusCode.Unauthorized, spent.StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, spent.StatusCode);
         Assert.Contains("Too many", await spent.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
         // The real client, from its own address, is unaffected.
         var legitimate = await PostTokenAsync(Secret, from: "198.51.100.7");
         Assert.Equal(HttpStatusCode.OK, legitimate.StatusCode);
+        _window.AssertAskedForThirtyAMinute();
     }
 
     /// <summary>The CPU bound still exists: one source cannot make unbounded verification attempts.</summary>
@@ -109,8 +112,9 @@ public sealed class ClientSecretThrottleTests : IAsyncLifetime
             body = await response.Content.ReadAsStringAsync();
         }
 
-        Assert.Equal(HttpStatusCode.Unauthorized, last);
+        Assert.Equal(HttpStatusCode.TooManyRequests, last);
         Assert.Contains("Too many", body, StringComparison.Ordinal);
+        _window.AssertAskedForThirtyAMinute();
     }
 
     private async Task<HttpResponseMessage> PostTokenAsync(string secret, string from)

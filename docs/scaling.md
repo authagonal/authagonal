@@ -11,7 +11,7 @@ Authagonal is designed to scale both vertically and horizontally with no special
 
 All persistent state is stored in the backing store (Azure Table Storage, DynamoDB on the AWS backend, or PostgreSQL on the self-hosted SQL backend). There is no in-process state that requires sticky sessions or coordination between instances:
 
-- **Signing keys**: loaded from Table Storage, refreshed hourly
+- **Signing keys**: loaded from Table Storage, refreshed hourly and as the active key expires
 - **Authorization codes and refresh tokens**: stored in Table Storage with single-use enforcement
 - **SAML replay prevention**: request IDs tracked in Table Storage with atomic delete
 - **OIDC state and PKCE verifiers**: stored in Table Storage
@@ -94,6 +94,10 @@ builder.Services.AddAuthagonal(builder.Configuration,
 > **Note:** with the in-process default on multiple nodes, *every* node believes it is the leader. That's harmless for most workloads, but enable a real lease backend before turning on `Auth:KeyRotationEnabled` across multiple instances.
 
 Signing-key **generation** is separate from that leader-gated deactivation, and is not driven by it: every node calls `EnsureActiveKeyAsync` at startup and on each `Auth:SigningKeyCacheRefreshMinutes` refresh, so with `KeyRotationEnabled` off, the default, rollover at the 90-day expiry is driven entirely by that path. Generation takes its own short cluster lease, so it is single-writer wherever a real lease backend is configured. With the in-process default on multiple nodes there is no such coordination and two nodes that reach an expired key at the same moment can each generate one; both end up in the JWKS and tokens signed by either verify, but which key is reported active can flap. This is another reason to configure a real lease backend for multi-node deployments.
+
+A stored key that cannot be read, for example while the at-rest cipher is unavailable, is never treated as missing. It is logged with its id and is never signed with. A node that had already published it keeps serving its public key until the key can be read again or its retention ends; a node that never read it leaves it out of the JWKS while another active, unexpired key can sign. Otherwise the start or refresh fails and nothing is generated, so a running node goes on signing with the key it has cached until that key expires. If the cipher key is lost for good, delete the named row.
+
+A successor that was published ahead and cannot be read is replaced at most once, after it is an hour old. With two or more unreadable, unexpired successors nothing more is published, and an error names them.
 
 See the [Configuration](configuration#cluster) page for all cluster settings.
 

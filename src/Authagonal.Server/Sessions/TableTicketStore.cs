@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
@@ -8,6 +10,8 @@ using Azure.Data.Tables;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Server;
 
@@ -57,6 +61,9 @@ internal sealed class TableTicketStore(
     /// </remarks>
     private IFieldCipher Cipher =>
         services?.GetService(typeof(IFieldCipher)) as IFieldCipher ?? NullFieldCipher.Instance;
+
+    private ILogger Logger =>
+        services?.GetService<ILogger<TableTicketStore>>() ?? (ILogger)NullLogger.Instance;
 
     private string SessionPk => partitioner.PK(Partition);
     private string UserPk(string userId) => partitioner.PK(userId);
@@ -117,28 +124,105 @@ internal sealed class TableTicketStore(
         httpContext.Items[ReplacedKeysItem] is Dictionary<string, string> replaced
             && replaced.TryGetValue(key, out var current) ? current : key;
 
-    public async Task<AuthenticationTicket?> RetrieveAsync(string key)
+    public Task<AuthenticationTicket?> RetrieveAsync(string key) => RetrieveAsync(key, CancellationToken.None);
+
+    public Task<AuthenticationTicket?> RetrieveAsync(string key, CancellationToken cancellationToken) =>
+        ReadAsync(key, httpContextAccessor.HttpContext, cancellationToken);
+
+    /// <summary>The overload the cookie handler calls.</summary>
+    public Task<AuthenticationTicket?> RetrieveAsync(
+        string key, HttpContext httpContext, CancellationToken cancellationToken) =>
+        ReadAsync(key, httpContext, cancellationToken);
+
+    /// <summary>A session that cannot be read is answered as signed out.</summary>
+    /// <remarks>
+    /// The cookie handler does not catch what this throws, and authentication runs ahead of every route and
+    /// static file, so an exception here is a 500 on whatever was asked for, for as long as the cause lasts.
+    /// No failure to read removes the row. It reads again after a cipher or storage failure, and a row this node
+    /// cannot decode may be one a newer node can; the expiry sweep takes it otherwise.
+    /// </remarks>
+    private async Task<AuthenticationTicket?> ReadAsync(
+        string key, HttpContext? httpContext, CancellationToken cancellationToken)
     {
         try
         {
-            var response = await sessions.GetEntityAsync<SessionEntity>(SessionPk, key);
-            var ticket = TicketSerializer.Default.Deserialize(
-                Convert.FromBase64String(await Cipher.ResolveAsync(response.Value.Data)));
-            if (ticket?.Properties.ExpiresUtc is { } expires && expires < DateTimeOffset.UtcNow)
+            SessionEntity row;
+            try
             {
-                await RemoveAsync(key);
+                row = (await sessions.GetEntityAsync<SessionEntity>(
+                    SessionPk, key, cancellationToken: cancellationToken)).Value;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                // No row. A 404 from anything later, the cipher's key lookup for one, is a failure to read it.
                 return null;
             }
+
+            var data = await Cipher.ResolveAsync(row.Data, cancellationToken);
+
+            var bytes = new byte[data.Length];
+            var decoded = Convert.TryFromBase64String(data, bytes, out var length);
+            // A cipher's token (vault:v1:...) holds a ':' and base64 never does. Such a value was written through a
+            // cipher this node has not registered, and reads again on a node that has it.
+            if (!decoded && data.Contains(':'))
+            {
+                Logger.LogWarning(
+                    "Session {Session} is encrypted and no registered IFieldCipher recognises it; treated as signed out",
+                    LogHash(key));
+                if (httpContext is not null) SessionReadState.MarkUndecodable(httpContext, key);
+                return null;
+            }
+
+            var ticket = decoded ? TryDeserialize(bytes[..length]) : null;
+            if (ticket is null)
+            {
+                Logger.LogWarning(
+                    "Session {Session} holds a ticket that cannot be decoded; treated as signed out and the row is kept",
+                    LogHash(key));
+                if (httpContext is not null) SessionReadState.MarkUndecodable(httpContext, key);
+                return null;
+            }
+
+            if (ticket.Properties.ExpiresUtc is { } expires && expires < DateTimeOffset.UtcNow)
+            {
+                await TryRemoveAsync(key);
+                return null;
+            }
+
             // Stash the current session id under the shared library convention so the self-service
             // endpoints can flag / protect "this session".
-            if (httpContextAccessor.HttpContext is { } hc) hc.Items[IUserSessionRegistry.CurrentSessionItem] = key;
+            if (httpContext is not null) httpContext.Items[IUserSessionRegistry.CurrentSessionItem] = key;
             return ticket;
         }
-        catch (RequestFailedException ex) when (ex.Status == 404)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
+            if (httpContext is not null) SessionReadState.MarkUnreadable(httpContext);
+            LogFailure(ex, key, "could not be read; treated as signed out and the row is kept");
             return null;
         }
     }
+
+    private static AuthenticationTicket? TryDeserialize(byte[] bytes)
+    {
+        try { return TicketSerializer.Default.Deserialize(bytes); }
+        catch (Exception) { return null; }
+    }
+
+    private async Task TryRemoveAsync(string key)
+    {
+        try { await RemoveAsync(key); }
+        catch (Exception ex) { LogFailure(ex, key, "could not be removed; a later read retries"); }
+    }
+
+    // The exception is logged as its type and message, with the key cut out: a storage error can quote the row it
+    // was asked for, and the key is the credential the cookie carries.
+    private void LogFailure(Exception ex, string key, string outcome) =>
+        Logger.LogWarning(
+            "Session {Session} {Outcome}. {ExceptionType}: {Reason}",
+            LogHash(key), outcome, ex.GetType().Name, ex.Message.Replace(key, "[session]"));
+
+    private static string LogHash(string key) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..12];
 
     public Task RemoveAsync(string key) => RemoveSessionAsync(key, dropUpstreamToken: true);
 
@@ -294,7 +378,7 @@ internal sealed class TableTicketStore(
                 if (e.ExpiresUtc is { } exp && exp < now) expired.Add(e.RowKey);
             foreach (var sid in expired) await RemoveAsync(sid);
         }
-        catch (RequestFailedException)
+        catch (Exception)
         {
             // Opportunistic — the next login retries.
         }

@@ -183,6 +183,34 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         Assert.Equal("key-active", Assert.Single(await store.GetAllAsync()).KeyId);
     }
 
+    private sealed class RefusingCipher : Authagonal.Core.Services.IFieldCipher
+    {
+        public Task<string> ProtectAsync(string plaintext, CancellationToken ct = default) => Task.FromResult("enc:" + plaintext);
+
+        public Task<string> ResolveAsync(string stored, CancellationToken ct = default)
+            => throw new System.Security.Cryptography.CryptographicException("refused");
+    }
+
+    [Fact]
+    public async Task SigningKeyStore_UnreadableKey_IsReportedAndCanStillBeDeactivated()
+    {
+        var table = await T("pcSigningKeysUnreadable");
+        var store = new DynamoSigningKeyStore(table, EnvPartitioner.Live, fieldCipher: new RefusingCipher());
+        await store.StoreAsync(new SigningKeyInfo
+        {
+            KeyId = "key", Algorithm = "ES256", KeyMaterialJson = "secret", IsActive = true,
+            CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(90),
+        });
+
+        await store.DeactivateKeyAsync("key");
+
+        var read = Assert.Single(await store.GetAllAsync());
+        Assert.False(read.IsActive);
+        Assert.IsType<System.Security.Cryptography.CryptographicException>(read.ReadError);
+        Assert.Equal("enc:secret", (await table.GetAsync(EnvPartitioner.Live.PK("signing"), "key"))!["keyMaterialJson"].S);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.StoreAsync(read));
+    }
+
     // ----- DynamoRevokedTokenStore -----------------------------------------------
 
     [Fact]

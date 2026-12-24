@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router';
 import i18n from '../i18n';
 import LoginPage from './LoginPage';
 import { BrandingContext, brandingDefaults } from '../branding';
-import { getSignInMethods, login, ssoCheck, passkeyLoginBegin, passkeyLoginComplete, ApiRequestError } from '../api';
+import { getSignInMethods, login, logout, ssoCheck, passkeyLoginBegin, passkeyLoginComplete, ApiRequestError } from '../api';
 import type { SignInMethodOption } from '../types';
 
 // -------------------------------------------------------------------------------------------------
@@ -410,5 +410,42 @@ describe('LoginPage\'s links keep the sign-in the page belongs to', () => {
   it('gives the forgotten-password page no returnUrl it would not use itself, and still the client', async () => {
     await renderLinks({ returnUrl: 'https://elsewhere.example/cb', continue_client: 'reader' });
     expect(target('Forgot password?')).toEqual({ path: '/forgot-password', params: { continue_client: 'reader' } });
+  });
+});
+
+describe('LoginPage\'s Sign out button', () => {
+  const FAILED = 'An unexpected error occurred. Please try again.';
+
+  beforeEach(async () => {
+    vi.mocked(getSession).mockResolvedValue({ authenticated: true, userId: 'u1', email: 'ann@corp.example', name: 'Ann' });
+    render(<MemoryRouter><LoginPage /></MemoryRouter>);
+    await screen.findByText('Signed in as Ann');
+  });
+
+  const signOut = () => fireEvent.click(screen.getByText('Sign out'));
+
+  it('stays signed in and says so when the sign-out fails', async () => {
+    vi.mocked(logout).mockRejectedValue(new ApiRequestError({ error: 'temporarily_unavailable' }));
+
+    signOut();
+
+    expect(await screen.findByText(FAILED)).toBeTruthy();
+    expect(screen.getByText('Signed in as Ann')).toBeTruthy();
+  });
+
+  it('clears the error on a new try, and signs out when that try succeeds', async () => {
+    vi.mocked(logout).mockRejectedValueOnce(new Error('network'));
+    signOut();
+    await screen.findByText(FAILED);
+
+    let succeed!: (v: { success: true }) => void;
+    vi.mocked(logout).mockImplementationOnce(() => new Promise((resolve) => { succeed = resolve; }));
+    signOut();
+    // Gone while the new try is still out.
+    expect(screen.queryByText(FAILED)).toBeNull();
+
+    succeed({ success: true });
+    await waitFor(() => expect(screen.queryByText('Signed in as Ann')).toBeNull());
+    expect(screen.queryByText(FAILED)).toBeNull();
   });
 });

@@ -715,7 +715,7 @@ public sealed class SamlSpKeySloEndpointTests(AzuriteFixture azurite) : IAsyncLi
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
-    private static string LogoutRequestXml(
+    internal static string LogoutRequestXml(
         string connectionId,
         string nameId,
         string issuer = "https://idp.test",
@@ -741,7 +741,7 @@ public sealed class SamlSpKeySloEndpointTests(AzuriteFixture azurite) : IAsyncLi
     /// The IdP-initiated SLO leg as a conformant IdP delivers it: redirect binding, signed over the
     /// query string with the key the connection's metadata publishes (Profiles §4.4.3.1).
     /// </summary>
-    private static string SignedSloPath(string connectionId, string logoutRequestXml) =>
+    internal static string SignedSloPath(string connectionId, string logoutRequestXml) =>
         new Uri(SamlRedirectBinding.Sign(
             $"{SloUrl(connectionId)}?SAMLRequest={DeflateEncode(logoutRequestXml)}",
             SamlTestHelper.TestKey)).PathAndQuery;

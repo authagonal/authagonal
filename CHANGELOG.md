@@ -430,6 +430,92 @@
   other than a token-endpoint error status (the identity provider unreachable, a body that is not JSON, a session store
   that throws) also raised an unhandled rejection, which Node's default turns into exit code 1, although the caller had
   handled the error. The caller still gets the error.
+- **The token endpoint no longer answers `invalid_grant` for a failure of the server's own.** With no usable signing
+  key, or when a store client threw an `InvalidOperationException` of its own (SqlClient does when its connection pool
+  is exhausted), `/connect/token` answered 400 `invalid_grant`, on which clients end the session, and an authorization
+  code or device code presented meanwhile was used up. With no usable signing key it now answers 503
+  `temporarily_unavailable` with `Retry-After: 30`, before a code, refresh token or approval is consumed, so the same
+  one works once the key is back. Any other such exception is now an unexpected error like any other (500). Refusals
+  keep their codes and messages, and so does a hook that throws to refuse. A custom `IProtocolTokenService` or subject
+  resolver that threw `InvalidOperationException` to refuse now gets a 500; throw `ProtocolTokenException` instead.
+- **A rate-limited client authentication answers 429, not `invalid_client`.** Over the client-secret limit, the token,
+  PAR, introspection, revocation and device authorization endpoints answered 401 `invalid_client`, which tells a client
+  that its credentials are wrong. They now answer 429 `temporarily_unavailable` with `Retry-After: 60` and no
+  `WWW-Authenticate` challenge. The limit itself is unchanged.
+- **The Azure lease provider holds a lease for one node, as `ILeaseProvider` says.** It remembered a lease by resource
+  alone, so with two node ids in one process the second was told it held the first one's lease, and could release it.
+  A second node id is now refused while the lease is held, and only the holder's release does anything.
+- **Releasing a lease no longer throws.** `ILeaseProvider.ReleaseAsync` is documented as never throwing, but the SQL and
+  DynamoDB providers let a timeout or a cancellation out, and the Azure provider those and a network failure that
+  outlasted its retries. All three now log it at Debug and leave the lease to expire.
+- **A cluster event poll that keeps failing no longer logs an Error at every poll interval.** The Azure Table, SQL and
+  DynamoDB buses log the first failure, then at most one line a minute with the number of polls that failed since the
+  last one, and one Information line when polling recovers. `Authagonal.Core` gains `ClusterPollFailures`.
+- **One cluster event that cannot be decoded no longer holds up its whole topic.** A row whose payload was not base64,
+  or was otherwise malformed, failed every later poll of that topic for as long as the row lasted, so events around it
+  were delivered again at each poll or not at all. The Azure Table, SQL and DynamoDB buses now skip it with one Warning
+  naming the topic and row id, and deliver the rest once. On SQL and DynamoDB a row with no payload is skipped in the
+  same way instead of being delivered as an empty event.
+- **A federated login no longer returns 500 when the upstream IdP is down and nothing is cached.**
+  `/oidc/{connectionId}/login` now answers as the callback does for the same failure: a redirect to `returnUrl` with
+  `error=oidc_error`, logged at Warning with the connection id. A `jwks_uri` that answers something other than a key
+  set, such as a maintenance page, is handled the same way. A connection whose metadata URL or document is wrong
+  fails as before. A `returnUrl` (SAML: `RelayState`) still carrying `error` or `error_description` from an earlier
+  attempt has them replaced, so the page no longer reads the old pair.
+- **`Cache:OidcDiscoveryCacheMinutes` set to 0 or less no longer breaks every federated OIDC login.** The cache refused
+  the lifetime and the login failed with an error; such a value is now read as 1 minute, as for SAML metadata.
+- **A replica no longer drops out of cluster coordination until it is restarted.** The event bus poll loop (Azure Table,
+  SQL and DynamoDB) ended for good on any cancellation that was not a shutdown, such as an HTTP timeout inside a
+  subscriber, and nothing was logged. Now only stopping the bus ends it, and a failed poll is logged at Error and tried
+  again at the next poll interval. On Azure, a first create of the lease container or the event table that failed was
+  never retried, so the replica could not become leader or publish; it is now tried again, and a container or table
+  deleted while the replica runs is created again. A create that keeps failing is logged at Warning the first time, then
+  at most once a minute with a count, and at Information when it succeeds. A blob lease attempt that finds its container
+  or blob missing now returns "not acquired" instead of throwing. An identity that may use the container or table but
+  not create it (the create answers 401 or 403) is logged once, and the existing one is used.
+- **Federated OIDC login no longer fails for up to an hour after the IdP rotates its signing key.** An id_token the
+  cached keys do not verify now refetches the discovery document and JWKS and is validated once more, at most once
+  every 5 minutes per metadata URL.
+- **An upstream IdP outage no longer breaks logins as soon as the discovery cache expires.** The last document read is
+  served for up to 24 hours past its expiry, with a Warning, and a failed fetch is not retried for 10 seconds. Logins
+  that arrive while a fetch is running share it, and each fetch is bounded to 30 seconds. Upstream token refresh uses
+  the same cache. A `jwks_uri` answer without a `keys` array, such as `{}` or a JSON error, counts as a failed fetch.
+- **A session that cannot be read no longer returns 500 on every page.** With server-side sessions, a storage error, a
+  failing at-rest cipher or a corrupt session row made every request carrying that cookie fail, the login page and
+  discovery included. Such a request is now handled as signed out and logged at Warning with a hash of the session id.
+  No row is removed for failing to read: the session works again once a storage or cipher failure ends, and a row that
+  cannot be decoded is left for the expiry sweep, since a newer node may be able to read it. Signing out is the
+  exception. While the session cannot be read, `/connect/endsession`, `/api/auth/logout` and the SAML logout endpoints
+  answer 503 `temporarily_unavailable` with `Retry-After: 30` and keep the cookie, rather than report a sign-out that
+  left the session alive. Signing out of a session that cannot be decoded removes its row. A host's own `ITicketStore`
+  is unchanged. The login app's Sign out button now stays signed in and shows an error when the sign-out fails, instead
+  of showing the user as signed out.
+- **A node no longer stops issuing tokens when its cached signing key expires.** It could not sign from the expiry
+  until its next cache refresh, up to an hour later, although the successor was already published. The successor read at
+  the last refresh now takes over at the expiry instant, and a refresh also runs shortly before the expiry and again at
+  it. A refresh that fails within five minutes of the expiry, or after it, is retried after 1, 2, 4 seconds and so on up
+  to 30, each failure logged, instead of waiting for `Auth:SigningKeyCacheRefreshMinutes`. A failure to publish the
+  successor is logged and no longer fails the refresh. If the signing key options cannot be read, after a bad
+  configuration reload for one, that is logged at Error and the refresh is tried again in 30 seconds.
+- **A published signing key that cannot be read for a while stays in the JWKS.** A refresh that found a key's row but
+  could not decrypt it dropped its public key from `/.well-known/openid-configuration/jwks`, so tokens signed with it
+  stopped validating. The node now keeps the public key it had already published, and logs at Error, until the key can
+  be read again or its retention ends. It never signs with a key it cannot read, and a node that
+  has not read the key since it started has nothing to keep.
+- **One signing key that cannot be read no longer stops the host from starting.** A key the at-rest cipher refuses, or
+  whose material does not parse, is logged at Error with its id and, on a node that has not published it before, left
+  out of the JWKS while another active, unexpired key can sign. The successor's due time is then measured on the key
+  that does sign, and when that key expires its published successor takes over. When no active key can sign and no
+  successor can take over, start and refresh fail with an error naming the key ids and no replacement is generated;
+  restore the cipher, or delete the row if its key is lost for good. A published successor that cannot be read is
+  replaced at most once, after it is an hour old; with two or more unreadable, unexpired successors nothing more is
+  published and an Error names them. `/health` answers Degraded, which keeps its status 200, while the key it reads
+  first cannot be read and another active key signs, and Unhealthy when none does. A running node whose refresh fails
+  now keeps its previous signing key and JWKS together. Keys more than two hours past expiry are no longer read through
+  the cipher at all: the built-in stores return them with empty `KeyMaterialJson`, and their `StoreAsync` refuses a key
+  with no material. `SigningKeyInfo` gains `ReadError`, which a custom `ISigningKeyStore` sets for a row it holds but
+  cannot read (a store that throws instead behaves as before). The SQL and DynamoDB stores no longer decrypt and
+  re-encrypt a key to deactivate it.
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
   logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when
   the users pass failed (for example an `IsBlocked` column of a type that cannot be read as a flag) the run still wrote

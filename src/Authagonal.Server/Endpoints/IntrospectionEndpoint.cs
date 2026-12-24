@@ -48,7 +48,7 @@ public static class IntrospectionEndpoint
         // methods the token endpoint accepts.
         var (client, authError) = await Authagonal.Protocol.Endpoints.ClientAuthentication.AuthenticateAsync(
             httpContext, form, clientStore, secretVerifier,
-            (err, description) => JsonResults.UnauthorizedClient(err, description, realm: "introspect"), ct,
+            (err, description) => JsonResults.ClientRefusal(err, description, realm: "introspect"), ct,
             requireAuthenticatedClient: true);
         if (authError is not null)
             return authError;

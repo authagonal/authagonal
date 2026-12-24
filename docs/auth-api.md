@@ -153,6 +153,8 @@ Ends the caller's session the same way `/connect/endsession` does: back-channel 
 
 `frontchannel_logout_uris` lists the front-channel logout URLs the caller should load (hidden iframes) to finish sign-out in the browser; it is empty when no client registered one. See [Front-Channel Logout](front-channel-logout).
 
+With server-side sessions, if the session cannot be read (a storage or at-rest cipher failure) nothing is signed out: the answer is `503 temporarily_unavailable` with `Retry-After: 30`, and the cookie is kept. `/connect/endsession` and the SAML logout endpoints answer the same way.
+
 ### Forgot Password
 
 ```

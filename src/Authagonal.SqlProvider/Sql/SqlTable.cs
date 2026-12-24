@@ -566,7 +566,7 @@ public sealed class SqlTable(SqlDataSource source, string name)
         var rows = new List<SqlRow>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            rows.Add(ReadRow(reader, filter.IncludeData));
+            rows.Add(ReadRow(reader, filter.IncludeData, filter.EmptyUnreadableAttrs));
         return rows;
     }
 
@@ -622,7 +622,7 @@ public sealed class SqlTable(SqlDataSource source, string name)
     private static string Columns(bool includeData)
         => includeData ? "pk, sk, data, attrs, version, expires_at" : "pk, sk, attrs, version, expires_at";
 
-    private static SqlRow ReadRow(DbDataReader reader, bool includeData)
+    private static SqlRow ReadRow(DbDataReader reader, bool includeData, bool emptyUnreadableAttrs = false)
     {
         var i = 0;
         var pk = reader.GetString(i++);
@@ -633,7 +633,9 @@ public sealed class SqlTable(SqlDataSource source, string name)
             data = reader.IsDBNull(i) ? null : reader.GetString(i);
             i++;
         }
-        var attrs = DeserializeAttrs(reader.IsDBNull(i) ? null : reader.GetString(i));
+        Dictionary<string, string> attrs;
+        try { attrs = DeserializeAttrs(reader.IsDBNull(i) ? null : reader.GetString(i)); }
+        catch (JsonException) when (emptyUnreadableAttrs) { attrs = []; }
         i++;
         var version = reader.GetInt64(i++);
         var expires = reader.IsDBNull(i) ? null : reader.GetString(i);

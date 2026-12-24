@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Authagonal.Core.Clustering;
@@ -62,7 +63,7 @@ public static class ProtocolSigningKeyOps
         var activeKey = await keyStore.GetActiveKeyAsync(ct);
 
         if (!NeedsGeneration(activeKey, now))
-            return activeKey!;
+            return await ReadableActiveKeyAsync(keyStore, activeKey!, successorFloor, logger, ct);
 
         var holdsLease = false;
         if (lease is not null && !string.IsNullOrEmpty(nodeId))
@@ -86,7 +87,7 @@ public static class ProtocolSigningKeyOps
                 await Task.Delay(TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
                 activeKey = await keyStore.GetActiveKeyAsync(ct);
                 if (!NeedsGeneration(activeKey, DateTimeOffset.UtcNow))
-                    return activeKey!;
+                    return await ReadableActiveKeyAsync(keyStore, activeKey!, successorFloor, logger, ct);
             }
         }
 
@@ -98,7 +99,18 @@ public static class ProtocolSigningKeyOps
             {
                 activeKey = await keyStore.GetActiveKeyAsync(ct);
                 if (!NeedsGeneration(activeKey, DateTimeOffset.UtcNow))
-                    return activeKey!;
+                    return await ReadableActiveKeyAsync(keyStore, activeKey!, successorFloor, logger, ct);
+            }
+
+            // A promotion that failed after storing the successor leaves it active beside the key it replaces, and the
+            // store may hand out either. The one that can sign is used and the other retired.
+            var signing = OtherSigningKey(await keyStore.GetAllAsync(ct), DateTimeOffset.UtcNow);
+            if (signing is not null)
+            {
+                if (activeKey is not null)
+                    await keyStore.DeactivateKeyAsync(activeKey.KeyId, ct);
+
+                return signing;
             }
 
             // Promote the successor that was published ahead, if there is one.
@@ -123,13 +135,21 @@ public static class ProtocolSigningKeyOps
                     "Promoting pre-published signing key {KeyId} (published {Age:F0}h ago) to active",
                     successor.KeyId, (DateTimeOffset.UtcNow - successor.CreatedAt).TotalHours);
 
+                // The successor is stored first: a failure between the two writes then leaves a key that signs.
+                successor.IsActive = true;
+                await keyStore.StoreAsync(successor, ct);
                 if (activeKey is not null)
                     await keyStore.DeactivateKeyAsync(activeKey.KeyId, ct);
 
-                successor.IsActive = true;
-                await keyStore.StoreAsync(successor, ct);
                 return successor;
             }
+
+            // An unexpired key that cannot be read is not a missing key. Generating over it would have every node
+            // mint a new key for as long as the cipher is unavailable.
+            var all = await keyStore.GetAllAsync(ct);
+            var unreadable = UnreadableUnexpired(all, DateTimeOffset.UtcNow);
+            if (unreadable.Count > 0)
+                throw UnreadableKeys(unreadable, logger);
 
             // Nothing was published ahead — first boot, or a key that expired faster than the publish-ahead
             // window. Mint one now and accept the cache lag, which is the old behaviour and the only option.
@@ -240,13 +260,107 @@ public static class ProtocolSigningKeyOps
         ISigningKeyStore keyStore, DateTimeOffset now, TimeSpan successorFloor, CancellationToken ct)
     {
         var all = await keyStore.GetAllAsync(ct);
-        return all
-            .Where(k => !k.IsActive
-                        && k.ExpiresAt > now
-                        && k.ExpiresAt - now > successorFloor
-                        && IsSupportedAlgorithm(k.Algorithm))
-            .OrderByDescending(k => k.CreatedAt)
-            .FirstOrDefault();
+        return SuccessorCandidates(all, now, successorFloor).FirstOrDefault(k => ReadFailure(k) is null);
+    }
+
+    /// <summary>The published successor that can take over at <paramref name="at"/>, by the rule that promotes it.</summary>
+    internal static SigningKeyInfo? FindSuccessor(
+        IReadOnlyList<SigningKeyInfo> keys, DateTimeOffset at, int keyLifetimeDays, int rotationLeadTimeDays)
+    {
+        var (_, successorFloor) = PublishAheadThresholds(keyLifetimeDays, rotationLeadTimeDays, NullLogger.Instance);
+        return SuccessorCandidates(keys, at, successorFloor).FirstOrDefault(k => ReadFailure(k) is null);
+    }
+
+    private static IEnumerable<SigningKeyInfo> SuccessorCandidates(
+        IReadOnlyList<SigningKeyInfo> all, DateTimeOffset now, TimeSpan successorFloor) =>
+        all.Where(k => !k.IsActive
+                       && k.ExpiresAt > now
+                       && k.ExpiresAt - now > successorFloor
+                       && IsSupportedAlgorithm(k.Algorithm))
+            .OrderByDescending(k => k.CreatedAt);
+
+    /// <summary>Why a stored key cannot be used, or null when it can.</summary>
+    private static Exception? ReadFailure(SigningKeyInfo key)
+    {
+        if (key.ReadError is not null)
+            return key.ReadError;
+
+        try
+        {
+            using var ecdsa = ECDsa.Create(DeserializeEcParameters(key.KeyMaterialJson));
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
+
+    /// <summary>The key that signs when the first active one cannot be read.</summary>
+    private static SigningKeyInfo? OtherSigningKey(IReadOnlyList<SigningKeyInfo> keys, DateTimeOffset now) =>
+        keys.Where(k => k.IsActive && CanSign(k, now)).OrderByDescending(k => k.CreatedAt).FirstOrDefault();
+
+    internal static bool CanSign(SigningKeyInfo key, DateTimeOffset now) =>
+        key.ExpiresAt > now && IsSupportedAlgorithm(key.Algorithm) && ReadFailure(key) is null;
+
+    private static List<(SigningKeyInfo Key, Exception Error)> UnreadableUnexpired(
+        IEnumerable<SigningKeyInfo> keys, DateTimeOffset now) =>
+        keys.Where(k => k.ExpiresAt > now && IsSupportedAlgorithm(k.Algorithm))
+            .Select(k => (Key: k, Error: ReadFailure(k)))
+            .Where(k => k.Error is not null)
+            .Select(k => (k.Key, k.Error!))
+            .ToList();
+
+    private static InvalidOperationException UnreadableKeys(
+        List<(SigningKeyInfo Key, Exception Error)> unreadable, ILogger logger)
+    {
+        foreach (var (key, error) in unreadable)
+            logger.LogError(error, "Signing key {KeyId} is unexpired and cannot be read", key.KeyId);
+
+        return new InvalidOperationException(
+            $"Signing key(s) {string.Join(", ", unreadable.Select(k => k.Key.KeyId))} cannot be read and no other "
+            + "active, unexpired key can sign. No replacement is generated, because the at-rest cipher may only be "
+            + "temporarily unavailable. Restore access to it, or remove the row if its key is lost for good.",
+            unreadable[0].Error);
+    }
+
+    /// <summary>
+    /// The active key itself when it can be read, otherwise another active, unexpired key that can.
+    /// </summary>
+    private static async Task<SigningKeyInfo> ReadableActiveKeyAsync(
+        ISigningKeyStore keyStore, SigningKeyInfo activeKey, TimeSpan successorFloor, ILogger logger,
+        CancellationToken ct)
+    {
+        var error = ReadFailure(activeKey);
+        if (error is null)
+            return activeKey;
+
+        var now = DateTimeOffset.UtcNow;
+        var all = await keyStore.GetAllAsync(ct);
+        var other = OtherSigningKey(all, now);
+        if (other is not null)
+            return other;
+
+        // The key that signed beside the unreadable one has expired: its published successor takes over. The expired
+        // row is deactivated, or it could later be read as the active key ahead of the successor.
+        var expired = all.Where(k => k.IsActive && k.ExpiresAt <= now).ToList();
+        if (expired.Count > 0
+            && SuccessorCandidates(all, now, successorFloor).FirstOrDefault(k => ReadFailure(k) is null) is { } successor)
+        {
+            logger.LogInformation("Promoting pre-published signing key {KeyId} to active", successor.KeyId);
+            // Stored before the expired rows are retired, so a failure in between leaves a key that signs.
+            successor.IsActive = true;
+            await keyStore.StoreAsync(successor, ct);
+            foreach (var key in expired)
+                await keyStore.DeactivateKeyAsync(key.KeyId, ct);
+
+            return successor;
+        }
+
+        var unreadable = UnreadableUnexpired(all, now);
+        if (unreadable.All(k => k.Key.KeyId != activeKey.KeyId))
+            unreadable.Insert(0, (activeKey, error));
+        throw UnreadableKeys(unreadable, logger);
     }
 
     /// <summary>
@@ -281,11 +395,18 @@ public static class ProtocolSigningKeyOps
         var activeKey = await keyStore.GetActiveKeyAsync(ct);
 
         // No active key at all is EnsureActiveKeyAsync's job, not this one.
-        if (activeKey is null || activeKey.ExpiresAt - now > publishWhenRemaining)
+        if (activeKey is null)
+            return false;
+
+        // What falls due is the key that signs, which is another active one when the first cannot be read.
+        if (ReadFailure(activeKey) is not null)
+            activeKey = OtherSigningKey(await keyStore.GetAllAsync(ct), now) ?? activeKey;
+
+        if (activeKey.ExpiresAt - now > publishWhenRemaining)
             return false;
 
         // Already published — nothing to do. Checked before taking the lease so the common case is one read.
-        if (await FindPublishedSuccessorAsync(keyStore, now, successorFloor, ct) is not null)
+        if (!SuccessorWanted(await keyStore.GetAllAsync(ct), successorFloor, logger))
             return false;
 
         var holdsLease = false;
@@ -325,7 +446,7 @@ public static class ProtocolSigningKeyOps
         try
         {
             // Re-read under the lease: another node may have published between the check above and here.
-            if (await FindPublishedSuccessorAsync(keyStore, DateTimeOffset.UtcNow, successorFloor, ct) is not null)
+            if (!SuccessorWanted(await keyStore.GetAllAsync(ct), successorFloor, logger))
                 return false;
 
             var successor = GenerateNewKey(DateTimeOffset.UtcNow, keyLifetimeDays);
@@ -348,6 +469,37 @@ public static class ProtocolSigningKeyOps
                 catch { /* best effort — the lease expires on its own */ }
             }
         }
+    }
+
+    /// <summary>
+    /// Whether to publish a successor. None is wanted while a readable one is held, and unreadable ones must not pile
+    /// up: one is replaced once, since one damaged row must not end in an outage at expiry.
+    /// </summary>
+    private static bool SuccessorWanted(
+        IReadOnlyList<SigningKeyInfo> held, TimeSpan successorFloor, ILogger logger)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var successors = SuccessorCandidates(held, now, successorFloor).ToList();
+        if (successors.Any(k => ReadFailure(k) is null))
+            return false;
+
+        if (successors.Count >= 2)
+        {
+            logger.LogError(ReadFailure(successors[0]),
+                "Successor signing keys {KeyIds} cannot be read; no other is published. Restore access to the at-rest "
+                + "cipher, or remove the rows if their keys are lost for good",
+                string.Join(", ", successors.Select(k => k.KeyId)));
+            return false;
+        }
+
+        // Only just published and already unreadable points at the cipher, so it is replaced once it is an hour old.
+        if (successors.Any(k => now - k.CreatedAt < TimeSpan.FromHours(1)))
+        {
+            logger.LogWarning("The published successor signing key cannot be read; not publishing another yet");
+            return false;
+        }
+
+        return true;
     }
 
     private static bool NeedsGeneration(SigningKeyInfo? key, DateTimeOffset now) =>
@@ -390,6 +542,9 @@ public static class ProtocolSigningKeyOps
 
     public static SigningCredentials BuildSigningCredentials(SigningKeyInfo key)
     {
+        if (key.ReadError is not null)
+            throw new InvalidOperationException($"Signing key '{key.KeyId}' could not be read from the store.", key.ReadError);
+
         var ecParams = DeserializeEcParameters(key.KeyMaterialJson);
         var ecdsa = ECDsa.Create(ecParams);
         var securityKey = new ECDsaSecurityKey(ecdsa) { KeyId = key.KeyId };
@@ -406,13 +561,27 @@ public static class ProtocolSigningKeyOps
     /// and every relying party rejected it. A verification key is needed for as long as any token it
     /// signed can still be live, which is a different lifetime from "may still be used for signing".
     /// </remarks>
-    public static readonly TimeSpan JwksRetentionGrace = TimeSpan.FromHours(2);
+    public static readonly TimeSpan JwksRetentionGrace = SigningKeyInfo.RetentionGrace;
 
+    /// <summary>The JWKS of the stored keys. Throws what reading a key still inside its retention threw: a set without
+    /// it would replace a good one for a caller that serves what this returns.</summary>
     public static async Task<List<JsonWebKey>> BuildJwksAsync(
         ISigningKeyStore keyStore, CancellationToken ct = default)
     {
+        var keys = await keyStore.GetAllAsync(ct);
+        // Back by the grace, so that an expired key BuildJwks would still publish counts too.
+        if (UnreadableUnexpired(keys, DateTimeOffset.UtcNow - JwksRetentionGrace) is [var first, ..])
+            ExceptionDispatchInfo.Throw(first.Error);
+
+        return BuildJwks(keys, NullLogger.Instance);
+    }
+
+    /// <param name="published">What this node served before. A key that is still stored and inside its retention but
+    /// cannot be read just now keeps the public key from there: the tokens it signed are still live.</param>
+    internal static List<JsonWebKey> BuildJwks(
+        IReadOnlyList<SigningKeyInfo> allKeys, ILogger logger, IReadOnlyList<JsonWebKey>? published = null)
+    {
         var now = DateTimeOffset.UtcNow;
-        var allKeys = await keyStore.GetAllAsync(ct);
         var validKeys = new List<JsonWebKey>();
 
         foreach (var keyInfo in allKeys)
@@ -422,24 +591,44 @@ public static class ProtocolSigningKeyOps
             if (keyInfo.ExpiresAt.Add(JwksRetentionGrace) <= now) continue;
             if (!IsSupportedAlgorithm(keyInfo.Algorithm)) continue;
 
-            // Hand-build the JWK rather than using JsonWebKeyConverter — older versions of
-            // Microsoft.IdentityModel don't reliably populate Crv from an in-memory ECDsa
-            // when the curve was attached via ECParameters (vs. from a key file).
-            var ecParams = DeserializeEcParameters(keyInfo.KeyMaterialJson);
-            var jwk = new JsonWebKey
+            if (ReadFailure(keyInfo) is { } error)
             {
-                Kty = "EC",
-                Crv = CurveName,
-                X = ecParams.Q.X is null ? null : Base64UrlEncoder.Encode(ecParams.Q.X),
-                Y = ecParams.Q.Y is null ? null : Base64UrlEncoder.Encode(ecParams.Q.Y),
-                Kid = keyInfo.KeyId,
-                Use = JsonWebKeyUseNames.Sig,
-                Alg = Algorithm,
-            };
-            validKeys.Add(jwk);
+                var kept = published?.FirstOrDefault(k => k.Kid == keyInfo.KeyId);
+                if (kept is null)
+                {
+                    logger.LogError(error, "Signing key {KeyId} cannot be read and is left out of the JWKS", keyInfo.KeyId);
+                    continue;
+                }
+
+                logger.LogError(error,
+                    "Signing key {KeyId} cannot be read; its public key stays in the JWKS as published before",
+                    keyInfo.KeyId);
+                validKeys.Add(kept);
+                continue;
+            }
+
+            validKeys.Add(BuildJwk(keyInfo));
         }
 
         return validKeys;
+    }
+
+    internal static JsonWebKey BuildJwk(SigningKeyInfo key)
+    {
+        // Hand-build the JWK rather than using JsonWebKeyConverter — older versions of
+        // Microsoft.IdentityModel don't reliably populate Crv from an in-memory ECDsa
+        // when the curve was attached via ECParameters (vs. from a key file).
+        var ecParams = DeserializeEcParameters(key.KeyMaterialJson);
+        return new JsonWebKey
+        {
+            Kty = "EC",
+            Crv = CurveName,
+            X = ecParams.Q.X is null ? null : Base64UrlEncoder.Encode(ecParams.Q.X),
+            Y = ecParams.Q.Y is null ? null : Base64UrlEncoder.Encode(ecParams.Q.Y),
+            Kid = key.KeyId,
+            Use = JsonWebKeyUseNames.Sig,
+            Alg = Algorithm,
+        };
     }
 
     public static SigningKeyInfo GenerateNewKey(DateTimeOffset now, int lifetimeDays)

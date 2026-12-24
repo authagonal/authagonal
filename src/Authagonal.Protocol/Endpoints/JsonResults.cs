@@ -36,6 +36,15 @@ internal static class JsonResults
         => new ClientChallenge(error, description, realm);
 
     /// <summary>
+    /// The answer to a <see cref="ClientAuthentication"/> refusal: 429 for an attempt that was rate
+    /// limited, otherwise the 401 challenge.
+    /// </summary>
+    public static IResult ClientRefusal(string error, string description, string realm)
+        => error == "temporarily_unavailable"
+            ? OAuthError(error, description, StatusCodes.Status429TooManyRequests)
+            : UnauthorizedClient(error, description, realm);
+
+    /// <summary>
     /// Wraps a result so it carries <c>Cache-Control: no-store</c> and <c>Pragma: no-cache</c>.
     /// </summary>
     /// <remarks>

@@ -219,7 +219,7 @@ public sealed class ScopeRoleGateTests
 
         // Nothing left to issue a token for, so the refresh fails rather than handing back an
         // empty-scoped token the client would treat as success.
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<TokenRefusedException>(() =>
             tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId));
     }
 

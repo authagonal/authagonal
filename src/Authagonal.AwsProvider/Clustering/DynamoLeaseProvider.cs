@@ -75,9 +75,9 @@ public sealed class DynamoLeaseProvider(IAmazonDynamoDB db, string tableName, IL
         {
             // Already taken over by another node — nothing for us to release.
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            logger.LogDebug(ex, "Lease release failed for {Resource}", resource);
+            logger.LogDebug(ex, "A lease release failed; the lease expires on its own");
         }
     }
 

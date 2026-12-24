@@ -28,7 +28,7 @@ public sealed class TableSigningKeyStore(
         var model = entity.ToModel();
         // ResolveAsync passes legacy plaintext through unchanged, so keys written before the cipher
         // was configured keep loading.
-        model.KeyMaterialJson = await _cipher.ResolveAsync(model.KeyMaterialJson ?? "", ct).ConfigureAwait(false);
+        await model.LoadKeyMaterialAsync(_cipher, model.KeyMaterialJson ?? "", ct).ConfigureAwait(false);
         return model;
     }
 
@@ -65,6 +65,10 @@ public sealed class TableSigningKeyStore(
 
     public async Task StoreAsync(SigningKeyInfo key, CancellationToken ct = default)
     {
+        // A key that was not loaded has no material; writing it back would destroy what is at rest.
+        if (string.IsNullOrEmpty(key.KeyMaterialJson))
+            throw new InvalidOperationException($"Signing key '{key.KeyId}' has no key material and will not be written.");
+
         var entity = SigningKeyEntity.FromModel(key);
         entity.PartitionKey = partitioner.PK(entity.PartitionKey);
         entity.KeyMaterialJson = await _cipher.ProtectAsync(key.KeyMaterialJson, ct).ConfigureAwait(false);

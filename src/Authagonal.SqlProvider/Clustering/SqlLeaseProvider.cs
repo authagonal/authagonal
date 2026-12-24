@@ -31,9 +31,9 @@ public sealed class SqlLeaseProvider(SqlTable table, ILogger<SqlLeaseProvider> l
             // lease deleted by the previous holder's late release.
             await table.DeleteIfAttrEqualsAsync(LeaseKey(resource), LeaseSk, "owner", nodeId, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            logger.LogDebug(ex, "Lease release failed for {Resource}", resource);
+            logger.LogDebug(ex, "A lease release failed; the lease expires on its own");
         }
     }
 

@@ -764,7 +764,8 @@ public static class AuthorizeEndpoint
         var kept = relativeUrl[(at + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Where(pair =>
             {
-                var name = pair.Split('=', 2)[0];
+                // As the query parser reads the name, encoded or not.
+                var name = Uri.UnescapeDataString(pair.Split('=', 2)[0]);
                 return !name.Equals("error", StringComparison.Ordinal)
                     && !name.Equals("error_description", StringComparison.Ordinal);
             });

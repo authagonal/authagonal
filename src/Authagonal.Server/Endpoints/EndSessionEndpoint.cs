@@ -30,6 +30,10 @@ public static class EndSessionEndpoint
         IStringLocalizer<SharedMessages> localizer,
         CancellationToken ct)
     {
+        await httpContext.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        if (SessionReadState.RefuseSignOut(httpContext) is { } refusal)
+            return refusal;
+
         var request = httpContext.Request;
         var hasForm = request.HasFormContentType;
         var idTokenHint = request.Query["id_token_hint"].FirstOrDefault()

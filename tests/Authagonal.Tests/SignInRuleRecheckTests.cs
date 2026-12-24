@@ -8,6 +8,8 @@ using Authagonal.Core.Constants;
 using Authagonal.Protocol;
 using Authagonal.Protocol.Models;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Authagonal.Tests;
 
@@ -316,6 +318,28 @@ public sealed class SignInRuleRecheckTests : IAsyncLifetime
 
         // The method is carried across the rotation.
         Assert.Contains("\"SignInMethod\":\"password\"", await GrantDataAsync(RefreshOf(refreshed)));
+    }
+
+    [Fact]
+    public async Task H4_ARetryOfARotatedRefreshToken_RefusedByTheRule_IsInvalidGrant()
+    {
+        var conn = await CreateOidcAsync("Acme Entra");
+        var orgId = await OrgWithRuleAsync(Rule(["password", conn]));
+        await PasswordSessionAsync();
+        var refreshToken = RefreshOf(await AuthorizeAndRedeemAsync());
+        // Off by default on this host; without it the retry below is a replay.
+        _factory.Services.GetRequiredService<IOptions<Authagonal.Protocol.AuthagonalProtocolOptions>>().Value
+            .RefreshTokenReuseGraceSeconds = 30;
+        await AssertRefreshedAsync(await RefreshAsync(refreshToken), "the rotation");
+
+        await PutRuleAsync(orgId, Rule([conn]));
+        var retry = await RefreshAsync(refreshToken);
+
+        Assert.Equal(HttpStatusCode.BadRequest, retry.StatusCode);
+        Assert.Equal("invalid_grant", (await JsonAsync(retry)).GetProperty("error").GetString());
+
+        await PutRuleAsync(orgId, Rule(["password", conn]));
+        await AssertRefreshedAsync(await RefreshAsync(refreshToken), "the same retry once the rule is put back");
     }
 
     // ===== H5: an administrator's token ========================================================================

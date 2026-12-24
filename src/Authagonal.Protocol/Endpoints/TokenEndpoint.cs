@@ -24,7 +24,7 @@ internal static class TokenEndpoint
             var form = await httpContext.Request.ReadFormAsync(ct);
 
             var (client, authError) = await ClientAuthentication.AuthenticateAsync(
-                httpContext, form, clientStore, secretVerifier, TokenGrantHandlers.TokenError, ct);
+                httpContext, form, clientStore, secretVerifier, TokenGrantHandlers.ClientError, ct);
             if (authError is not null)
                 return authError;
 
@@ -48,7 +48,15 @@ internal static class TokenEndpoint
                 // the one an integrator reaches for precisely to keep their own policy in the loop — did not,
                 // so a hook registered to refuse issuance for a suspended tenant was accepted at registration
                 // and never consulted. Before minting, so a rejection persists nothing.
-                await authHooks.RunOnTokenIssuedAsync(null, client.ClientId, grantType, ct);
+                try
+                {
+                    await authHooks.RunOnTokenIssuedAsync(null, client.ClientId, grantType, ct);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    // A hook refuses by throwing.
+                    return TokenGrantHandlers.TokenError("invalid_grant", ex.Message);
+                }
 
                 return grantType switch
                 {
@@ -59,9 +67,13 @@ internal static class TokenEndpoint
                     _ => throw new UnreachableException()
                 };
             }
-            catch (InvalidOperationException ex)
+            catch (TokenRefusedException ex)
             {
                 return TokenGrantHandlers.TokenError("invalid_grant", ex.Message);
+            }
+            catch (SigningKeyUnavailableException ex)
+            {
+                return TokenGrantHandlers.SigningKeyUnavailable(httpContext, ex);
             }
         })
         .AllowAnonymous()

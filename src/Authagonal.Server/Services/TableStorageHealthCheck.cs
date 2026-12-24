@@ -1,4 +1,5 @@
 using Authagonal.Core.Stores;
+using Authagonal.Protocol.Services;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 
@@ -55,7 +56,19 @@ public sealed class TableStorageHealthCheck(ISigningKeyStore signingKeyStore, IO
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(cacheOptions.Value.HealthCheckTimeoutSeconds));
 
-            await signingKeyStore.GetActiveKeyAsync(cts.Token);
+            var active = await signingKeyStore.GetActiveKeyAsync(cts.Token);
+
+            // The exception stays out of the result: /health is anonymous and a host may write results out.
+            if (active?.ReadError is not null)
+            {
+                // Signing falls back to another active key, and every node reads the same rows: failing here
+                // would take out all of them while they sign.
+                var now = DateTimeOffset.UtcNow;
+                var keys = await signingKeyStore.GetAllAsync(cts.Token);
+                return keys.Any(k => k.IsActive && ProtocolSigningKeyOps.CanSign(k, now))
+                    ? HealthCheckResult.Degraded($"Signing key {active.KeyId} cannot be read; another active key signs")
+                    : HealthCheckResult.Unhealthy("The active signing key cannot be read");
+            }
 
             return HealthCheckResult.Healthy("Table Storage is accessible");
         }

@@ -25,13 +25,14 @@ public static class TokenEndpoint
             IClientSecretVerifier secretVerifier,
             IEnumerable<IAuthHook> authHooks,
             Authagonal.Core.Services.IRateLimiter rateLimiter,
+            Authagonal.Core.Services.IKeyManager keyManager,
             CancellationToken ct) =>
         {
             var form = await httpContext.Request.ReadFormAsync(ct);
 
             // Authenticate client
             var (client, authError) = await ClientAuthentication.AuthenticateAsync(
-                httpContext, form, clientStore, secretVerifier, TokenGrantHandlers.TokenError, ct);
+                httpContext, form, clientStore, secretVerifier, TokenGrantHandlers.ClientError, ct);
             if (authError is not null)
                 return authError;
 
@@ -51,23 +52,35 @@ public static class TokenEndpoint
             {
                 // Run the onTokenIssued hook BEFORE minting, so a rejection doesn't mint/persist
                 // orphaned tokens (and never returns a token to the caller).
-                await authHooks.RunOnTokenIssuedAsync(null, clientId, grantType, ct);
+                try
+                {
+                    await authHooks.RunOnTokenIssuedAsync(null, clientId, grantType, ct);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    // A hook refuses by throwing.
+                    return TokenGrantHandlers.TokenError("invalid_grant", ex.Message);
+                }
 
                 var result = grantType switch
                 {
                     GrantTypes.AuthorizationCode => await TokenGrantHandlers.HandleAuthorizationCode(form, tokenService, clientId, ct),
                     GrantTypes.RefreshToken => await TokenGrantHandlers.HandleRefreshToken(form, tokenService, clientId, ct),
                     GrantTypes.ClientCredentials => await TokenGrantHandlers.HandleClientCredentials(form, tokenService, clientId, ct),
-                    GrantTypes.DeviceCode => await HandleDeviceCode(form, tokenService, grantStore, userStore, subjectResolver, rateLimiter, client, ct),
+                    GrantTypes.DeviceCode => await HandleDeviceCode(form, tokenService, grantStore, userStore, subjectResolver, rateLimiter, keyManager, client, ct),
                     GrantTypes.TokenExchange => await TokenGrantHandlers.HandleTokenExchange(form, tokenService, clientId, ct),
                     _ => throw new UnreachableException()
                 };
 
                 return result;
             }
-            catch (InvalidOperationException ex)
+            catch (TokenRefusedException ex)
             {
                 return TokenGrantHandlers.TokenError("invalid_grant", ex.Message);
+            }
+            catch (SigningKeyUnavailableException ex)
+            {
+                return TokenGrantHandlers.SigningKeyUnavailable(httpContext, ex);
             }
         })
         .AllowAnonymous()
@@ -84,6 +97,7 @@ public static class TokenEndpoint
         IUserStore userStore,
         UserStoreOidcSubjectResolver subjectResolver,
         Authagonal.Core.Services.IRateLimiter rateLimiter,
+        Authagonal.Core.Services.IKeyManager keyManager,
         OAuthClient client,
         CancellationToken ct)
     {
@@ -148,6 +162,9 @@ public static class TokenEndpoint
         var user = await userStore.GetAsync(data.SubjectId, ct);
         if (user is null || !user.IsActive)
             return TokenGrantHandlers.TokenError("invalid_grant", "User not found or inactive");
+
+        // Before the consume: a node that cannot sign must leave the device code redeemable.
+        SigningKeyUnavailableException.Require(keyManager);
 
         // Consume the device code atomically (F39): after approval, two polls could both pass the
         // ConsumedAt==null check above and both mint token sets. The ETag-conditional mark lets only

@@ -20,7 +20,7 @@ POST /connect/par
 Content-Type: application/x-www-form-urlencoded
 ```
 
-Authentication is the same as `/connect/token`: HTTP Basic with `client_id`/`client_secret`, or form-encoded credentials. Confidential clients must authenticate; public clients post without a secret. Client-authentication failures return `401` (per RFC 9126, unlike the token endpoint, where only `invalid_client` is a 401).
+Authentication is the same as `/connect/token`: HTTP Basic with `client_id`/`client_secret`, or form-encoded credentials. Confidential clients must authenticate; public clients post without a secret. Client-authentication failures return `401` (per RFC 9126, unlike the token endpoint, where only `invalid_client` is a 401). A client over the client-secret rate limit gets `429 temporarily_unavailable` with `Retry-After` instead.
 
 The form body carries the same parameters that would normally go on `/connect/authorize` (`response_type`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `nonce`, `resource`, etc.). `request_uri` itself is rejected, chaining a PAR is forbidden by §2.1 of the spec. If the body carries a `client_id`, it must match the authenticated client. Like the token endpoint, the route refuses a plaintext `http` request unless `AuthagonalProtocolOptions.AllowInsecureHttp` is set.
 

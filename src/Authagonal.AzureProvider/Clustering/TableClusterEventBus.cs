@@ -27,6 +27,12 @@ public sealed class TableClusterEventBus : IClusterEventBus, IHostedService, IAs
     private Task? _loop;
     private int _pollCount;
     private volatile bool _tableReady;
+    private volatile bool _createRefusalLogged;
+    // Publishers and the poll loop both ensure the table, so this one is taken under itself.
+    private readonly ClusterPollFailures _ensureFailures = new();
+
+    /// <summary>What the failure log lines are timed against.</summary>
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
     public TableClusterEventBus(TableClient table, TimeSpan pollInterval, ILogger<TableClusterEventBus> logger)
     {
@@ -44,7 +50,15 @@ public sealed class TableClusterEventBus : IClusterEventBus, IHostedService, IAs
             RowKey = NewRowKey(DateTimeOffset.UtcNow),
             Payload = Convert.ToBase64String(payload.Span),
         };
-        await _table.AddEntityAsync(entity, ct).ConfigureAwait(false);
+        try
+        {
+            await _table.AddEntityAsync(entity, ct).ConfigureAwait(false);
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            _tableReady = false; // the table is gone; the next call creates it again
+            throw;
+        }
     }
 
     public IDisposable Subscribe(string topic, Func<ReadOnlyMemory<byte>, CancellationToken, Task> handler)
@@ -79,31 +93,117 @@ public sealed class TableClusterEventBus : IClusterEventBus, IHostedService, IAs
     private async Task EnsureTableAsync(CancellationToken ct)
     {
         if (_tableReady) return;
-        try { await _table.CreateIfNotExistsAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Event table ensure failed"); }
+        try
+        {
+            await _table.CreateIfNotExistsAsync(ct).ConfigureAwait(false);
+            TableReady();
+        }
+        catch (RequestFailedException ex) when (ex.Status is 401 or 403 && !ct.IsCancellationRequested)
+        {
+            // The identity may be allowed to use a table it may not create. Only a query tells whether it is there.
+            if (!await TableAnswersAsync(ct).ConfigureAwait(false))
+            {
+                LogEnsureFailure(ex);
+                return;
+            }
+
+            TableReady();
+            if (_createRefusalLogged) return;
+            _createRefusalLogged = true;
+            _logger.LogWarning(ex, "Event table create was refused; the existing table is used");
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            LogEnsureFailure(ex);
+        }
+    }
+
+    private void TableReady()
+    {
         _tableReady = true;
+        bool recovered;
+        lock (_ensureFailures) recovered = _ensureFailures.Succeeded();
+        if (recovered) _logger.LogInformation("Event table ensure recovered");
+    }
+
+    private async Task<bool> TableAnswersAsync(CancellationToken ct)
+    {
+        try
+        {
+            // No row has an empty partition key.
+            await foreach (var _ in _table.QueryAsync<TableEntity>("PartitionKey eq ''", 1, cancellationToken: ct)
+                .ConfigureAwait(false))
+                break;
+            return true;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    private void LogEnsureFailure(Exception ex)
+    {
+        int count;
+        lock (_ensureFailures)
+            if (!_ensureFailures.Failed(Clock, out count)) return;
+
+        if (count == 0)
+            _logger.LogWarning(ex, "Event table ensure failed; it is retried at the next call");
+        else
+            _logger.LogWarning(ex,
+                "Event table ensure still failing: {Count} failed attempt(s) since the last line", count);
     }
 
     private async Task PollLoopAsync(CancellationToken ct)
     {
         await EnsureTableAsync(ct).ConfigureAwait(false);
 
+        // Only this bus's own token ends the loop. A cancellation from anywhere else is an HTTP timeout, in the SDK
+        // or in a handler, and is a failure like any other.
         using var timer = new PeriodicTimer(_pollInterval);
         while (await SafeWaitAsync(timer, ct).ConfigureAwait(false))
         {
-            foreach (var topic in _topics.Values)
+            try
             {
-                topic.Cursor ??= NewRowKey(DateTimeOffset.UtcNow);
-                try { await DrainTopicAsync(topic, ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogDebug(ex, "Cluster event poll failed for topic {Topic}", topic.Name);
-                }
-            }
+                await EnsureTableAsync(ct).ConfigureAwait(false);
 
-            if (Interlocked.Increment(ref _pollCount) % 20 == 0)
-                await PruneAsync(ct).ConfigureAwait(false);
+                foreach (var topic in _topics.Values)
+                {
+                    topic.Cursor ??= NewRowKey(DateTimeOffset.UtcNow);
+                    try
+                    {
+                        await DrainTopicAsync(topic, ct).ConfigureAwait(false);
+                        if (topic.Failures.Succeeded())
+                            _logger.LogInformation("Cluster event poll recovered for topic {Topic}", topic.Name);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        if (ex is RequestFailedException { Status: 404 }) _tableReady = false;
+                        LogPollFailure(topic, ex);
+                    }
+                }
+
+                if (Interlocked.Increment(ref _pollCount) % 20 == 0)
+                    await PruneAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "Cluster event poll failed");
+            }
         }
+    }
+
+    private void LogPollFailure(Topic topic, Exception ex)
+    {
+        if (!topic.Failures.Failed(Clock, out var count)) return;
+
+        if (count == 0)
+            _logger.LogError(ex, "Cluster event poll failed for topic {Topic}", topic.Name);
+        else
+            _logger.LogError(ex,
+                "Cluster event poll still failing for topic {Topic}: {Count} failed poll(s) since the last line",
+                topic.Name, count);
     }
 
     private async Task DrainTopicAsync(Topic topic, CancellationToken ct)
@@ -114,7 +214,7 @@ public sealed class TableClusterEventBus : IClusterEventBus, IHostedService, IAs
         var futureRows = 0;
         var filter = $"PartitionKey eq '{Escape(topic.Name)}' and RowKey gt '{cursor}'";
 
-        await foreach (var e in _table.QueryAsync<ClusterEventEntity>(filter, cancellationToken: ct).ConfigureAwait(false))
+        await foreach (var e in _table.QueryAsync<TableEntity>(filter, cancellationToken: ct).ConfigureAwait(false))
         {
             // A row dated in the future does NOT advance the cursor.
             //
@@ -141,11 +241,18 @@ public sealed class TableClusterEventBus : IClusterEventBus, IHostedService, IAs
             // Re-read on a later poll because the cursor was held back — not a second event.
             if (alreadyDelivered) continue;
 
-            ReadOnlyMemory<byte> payload = Convert.FromBase64String(e.Payload);
+            if (Decode(e.TryGetValue("Payload", out var value) ? value as string : null) is not { } payload)
+            {
+                // Skipped, and the cursor moves past it: failing here would fail every later poll. Its id only is
+                // logged, never what it holds.
+                _logger.LogWarning("Cluster event {RowId} on topic {Topic} cannot be decoded and is skipped", e.RowKey, topic.Name);
+                continue;
+            }
+
             foreach (var sub in topic.Handlers.Keys)
             {
                 try { await sub.Handler(payload, ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
                     _logger.LogDebug(ex, "Cluster event handler failed for topic {Topic}", topic.Name);
                 }
@@ -170,17 +277,25 @@ public sealed class TableClusterEventBus : IClusterEventBus, IHostedService, IAs
             var filter = $"PartitionKey eq '{Escape(topic.Name)}' and RowKey lt '{cutoff}'";
             try
             {
-                await foreach (var e in _table.QueryAsync<ClusterEventEntity>(filter, cancellationToken: ct).ConfigureAwait(false))
+                await foreach (var e in _table.QueryAsync<TableEntity>(filter, cancellationToken: ct).ConfigureAwait(false))
                 {
                     try { await _table.DeleteEntityAsync(e.PartitionKey, e.RowKey, ETag.All, ct).ConfigureAwait(false); }
                     catch (RequestFailedException) { /* already gone */ }
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 _logger.LogDebug(ex, "Cluster event prune failed for topic {Topic}", topic.Name);
             }
         }
+    }
+
+    // Null for a payload that is missing, not a string, or not base64.
+    private static byte[]? Decode(string? payload)
+    {
+        if (payload is null) return null;
+        try { return Convert.FromBase64String(payload); }
+        catch (FormatException) { return null; }
     }
 
     // RowKey sorts ascending by time so "gt cursor" yields only newer events; the guid suffix
@@ -214,6 +329,7 @@ public sealed class TableClusterEventBus : IClusterEventBus, IHostedService, IAs
         /// <see cref="ClusterEventCursor"/> for why a future row is delivered but must not move the cursor.
         /// </summary>
         public ClusterEventDeduper Dedupe { get; } = new();
+        public ClusterPollFailures Failures { get; } = new();
         public ConcurrentDictionary<Subscription, byte> Handlers { get; } = new();
     }
 

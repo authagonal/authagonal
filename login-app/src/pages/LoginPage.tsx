@@ -81,6 +81,7 @@ export default function LoginPage() {
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileKey, setTurnstileKey] = useState(0); // bump to re-mount the widget for a fresh challenge
   const [session, setSession] = useState<{ name: string; email: string } | null>(null);
+  const [signOutFailed, setSignOutFailed] = useState(false);
   const [sessionApp, setSessionApp] = useState<{ clientName: string; homeUri: string } | null>(null);
   const [mfaPrompt, setMfaPrompt] = useState<{ returnUrl: string; userId: string; clientId: string } | null>(null);
 
@@ -444,6 +445,7 @@ export default function LoginPage() {
       <div>
         <CardTitle>{t('signedInAs', { name: session.name || session.email })}</CardTitle>
         <p className="text-center text-gray-500 dark:text-gray-400">{t('signedInMessage')}</p>
+        {signOutFailed && <Alert variant="error">{t('errorUnexpected')}</Alert>}
         <CardFooter className="flex flex-col gap-2">
           {sessionApp && (
             <a href={sessionApp.homeUri} className="block no-underline" data-testid="continue-to-app">
@@ -456,10 +458,11 @@ export default function LoginPage() {
           <Button
             variant="secondary"
             onClick={() => {
+              setSignOutFailed(false);
               logout().then(() => {
                 setSession(null);
               }).catch(() => {
-                setSession(null);
+                setSignOutFailed(true);
               });
             }}
           >

@@ -33,7 +33,7 @@ public static class RevocationEndpoint
             // compromised token's life was the one it could not reach.
             var (client, authError) = await Authagonal.Protocol.Endpoints.ClientAuthentication.AuthenticateAsync(
                 httpContext, form, clientStore, secretVerifier,
-                (err, description) => JsonResults.UnauthorizedClient(err, description, realm: "revocation"), ct);
+                (err, description) => JsonResults.ClientRefusal(err, description, realm: "revocation"), ct);
             if (authError is not null)
                 return authError;
 

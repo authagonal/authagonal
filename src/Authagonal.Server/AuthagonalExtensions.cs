@@ -863,6 +863,35 @@ public static class AuthagonalExtensions
                 return Task.CompletedTask;
             };
 
+            // /api/auth/logout requires authentication, so a session that cannot be read ends here and never
+            // reaches its handler.
+            var redirectToLogin = options.Events.OnRedirectToLogin;
+            options.Events.OnRedirectToLogin = async context =>
+            {
+                var http = context.HttpContext;
+                if (http.GetEndpoint()?.Metadata.GetMetadata<SessionReadState.SignOutRoute>() is not null)
+                {
+                    if (SessionReadState.RefuseSignOut(http) is { } refusal)
+                    {
+                        await refusal.ExecuteAsync(http);
+                        return;
+                    }
+
+                    if (SessionReadState.UndecodableKey(http) is not null && InteractiveOriginGuard.Check(http) is null)
+                        await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                }
+
+                await redirectToLogin(context);
+            };
+
+            // The handler removes only a session it could read, so a row it could not decode is removed here.
+            options.Events.OnSigningOut = async context =>
+            {
+                if (SessionReadState.UndecodableKey(context.HttpContext) is { } key
+                    && context.Options.SessionStore is { } sessionStore)
+                    await sessionStore.RemoveAsync(key, context.HttpContext, context.HttpContext.RequestAborted);
+            };
+
             options.Events.OnValidatePrincipal = async context =>
             {
                 var stampClaim = context.Principal?.FindFirst("security_stamp")?.Value;

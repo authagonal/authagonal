@@ -48,6 +48,12 @@ public sealed record SqlKeyFilter
     /// </summary>
     public bool IncludeData { get; init; } = true;
 
+    /// <summary>
+    /// A row whose <c>attrs</c> column cannot be read comes back with no attributes instead of failing the query,
+    /// for a reader that has to get past it.
+    /// </summary>
+    internal bool EmptyUnreadableAttrs { get; init; }
+
     /// <summary>Every row in one partition.</summary>
     public static SqlKeyFilter Partition(string pk) => new() { Pk = pk };
 

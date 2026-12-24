@@ -39,9 +39,10 @@ public sealed class SqlSigningKeyStore(
         var row = await table.GetAsync(partitioner.PK(Partition), keyId, ct: ct).ConfigureAwait(false);
         if (row is null) return;
 
-        var key = await ReadAsync(row, ct).ConfigureAwait(false);
-        key.IsActive = false;
-        await Write(key, ct).ConfigureAwait(false);
+        // Flips the flag on the row as stored: no cipher round-trip, so a key that cannot be read can
+        // still be retired and its ciphertext is left alone.
+        row.PutBool("active", false);
+        await table.PutAsync(row, ct).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(string keyId, CancellationToken ct = default)
@@ -67,6 +68,10 @@ public sealed class SqlSigningKeyStore(
 
     private async Task Write(SigningKeyInfo key, CancellationToken ct)
     {
+        // A key that was not loaded has no material; writing it back would destroy what is at rest.
+        if (string.IsNullOrEmpty(key.KeyMaterialJson))
+            throw new InvalidOperationException($"Signing key '{key.KeyId}' has no key material and will not be written.");
+
         var row = new SqlRow(partitioner.PK(Partition), key.KeyId);
         row.PutS("algorithm", key.Algorithm);
         row.PutS("keyMaterialJson", await _cipher.ProtectAsync(key.KeyMaterialJson, ct).ConfigureAwait(false));
@@ -76,15 +81,20 @@ public sealed class SqlSigningKeyStore(
         await table.PutAsync(row, ct).ConfigureAwait(false);
     }
 
-    private async Task<SigningKeyInfo> ReadAsync(SqlRow row, CancellationToken ct) => new()
+    private async Task<SigningKeyInfo> ReadAsync(SqlRow row, CancellationToken ct)
     {
-        KeyId = row.Sk,
-        Algorithm = row.GetStr("algorithm"),
+        var key = new SigningKeyInfo
+        {
+            KeyId = row.Sk,
+            Algorithm = row.GetStr("algorithm"),
+            KeyMaterialJson = "",
+            IsActive = row.GetBool("active"),
+            CreatedAt = row.GetDate("createdAt"),
+            ExpiresAt = row.GetDate("expiresAt"),
+        };
         // ResolveAsync passes an unrecognised (legacy plaintext) value through unchanged, so keys
         // written before the cipher was configured keep loading.
-        KeyMaterialJson = await _cipher.ResolveAsync(row.GetStr("keyMaterialJson") ?? "", ct).ConfigureAwait(false),
-        IsActive = row.GetBool("active"),
-        CreatedAt = row.GetDate("createdAt"),
-        ExpiresAt = row.GetDate("expiresAt"),
-    };
+        await key.LoadKeyMaterialAsync(_cipher, row.GetStr("keyMaterialJson") ?? "", ct).ConfigureAwait(false);
+        return key;
+    }
 }

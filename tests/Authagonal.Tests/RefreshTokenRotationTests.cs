@@ -45,7 +45,7 @@ public sealed class RefreshTokenRotationTests
 
         // Replay of the original consumed handle — with default (grace = 0) — revokes
         // all grants for this subject+client.
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<TokenRefusedException>(() =>
             tokens.HandleRefreshTokenAsync(handle, ClientId));
 
         // The successor must have been swept up by the revoke policy.
@@ -109,7 +109,7 @@ public sealed class RefreshTokenRotationTests
 
         // Replay of the original handle: its successor (first.RefreshToken) has been
         // consumed by the second rotation, so grace window cannot idempotently replay.
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<TokenRefusedException>(() =>
             tokens.HandleRefreshTokenAsync(handle, ClientId));
 
         // Entire family swept.

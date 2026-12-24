@@ -76,8 +76,18 @@ public static class OidcEndpoints
         if (config is null)
             return Results.NotFound(new { error = "not_found", error_description = $"OIDC connection '{connectionId}' not found" });
 
-        // Fetch discovery document
-        var discovery = await discoveryClient.GetDiscoveryAsync(config.MetadataLocation, ct);
+        // Fetch discovery document. An upstream that cannot be reached is answered as the callback answers it; a
+        // connection that is wrong itself is left to fail.
+        OidcDiscoveryDocument discovery;
+        try
+        {
+            discovery = await discoveryClient.GetDiscoveryAsync(config.MetadataLocation, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && IsUpstreamFailure(ex))
+        {
+            logger.LogWarning(ex, "Failed to fetch OIDC discovery document for connection {ConnectionId}", connectionId);
+            return RedirectWithError(SanitizeReturnUrl(returnUrl), "oidc_error", "Failed to fetch provider configuration");
+        }
 
         // Generate PKCE parameters
         var stateBytes = RandomNumberGenerator.GetBytes(32);
@@ -295,6 +305,17 @@ public static class OidcEndpoints
             };
 
             validationResult = await tokenHandler.ValidateTokenAsync(idToken, validationParameters);
+
+            // The upstream may be signing with a key published since the cached JWKS was read.
+            if (validationResult.Exception is SecurityTokenSignatureKeyNotFoundException
+                    or SecurityTokenInvalidSignatureException
+                && await discoveryClient.TryRefetchAsync(config.MetadataLocation, discovery, ct) is { } refetched)
+            {
+                discovery = refetched;
+                validationParameters.ValidIssuer = refetched.Issuer;
+                validationParameters.IssuerSigningKeys = refetched.SigningKeys;
+                validationResult = await tokenHandler.ValidateTokenAsync(idToken, validationParameters);
+            }
 
             if (!validationResult.IsValid)
             {
@@ -1053,17 +1074,22 @@ public static class OidcEndpoints
     private static string SanitizeReturnUrl(string? url)
         => Authagonal.Core.Services.LocalRedirect.Sanitize(url, NoReturnUrl);
 
-    // F48c: appends the OAuth error to returnUrl with the correct separator. returnUrl is the original
-    // /authorize URL, which already carries a query string — a naive "?error=" produced a malformed
-    // double-"?" that swallowed the error params.
-    private static IResult RedirectWithError(string returnUrl, string error, string description)
+    /// <summary>
+    /// True when a discovery fetch failed because the upstream could not be reached or did not answer properly,
+    /// rather than because of what the connection is configured with.
+    /// </summary>
+    private static bool IsUpstreamFailure(Exception ex) => ex switch
     {
-        // An error an earlier, failed federation appended is replaced, not added to: authorize reads two as one
-        // comma-joined value that matches no code.
-        returnUrl = AuthorizeEndpoint.WithoutErrorParameters(returnUrl);
-        var sep = returnUrl.Contains('?') ? '&' : '?';
-        return Results.Redirect($"{returnUrl}{sep}error={Uri.EscapeDataString(error)}&error_description={Uri.EscapeDataString(description)}");
-    }
+        HttpRequestException http => http.StatusCode is null or >= System.Net.HttpStatusCode.InternalServerError
+            or System.Net.HttpStatusCode.RequestTimeout or System.Net.HttpStatusCode.TooManyRequests,
+        OperationCanceledException or IOException or JsonException => true,
+        // A failure remembered from moments ago carries the original.
+        InvalidOperationException { InnerException: { } inner } => IsUpstreamFailure(inner),
+        _ => false,
+    };
+
+    private static IResult RedirectWithError(string returnUrl, string error, string description)
+        => Results.Redirect(ReturnUrlError.Append(returnUrl, error, description));
 
     /// <summary>
     /// Claim names we never propagate as federation claims because they're protocol

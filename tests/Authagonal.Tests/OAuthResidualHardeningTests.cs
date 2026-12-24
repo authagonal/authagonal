@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.JsonWebTokens;
 
 namespace Authagonal.Tests;
@@ -31,10 +32,12 @@ public sealed class OAuthResidualHardeningTests : IAsyncLifetime
     {
         ConfigureAuthOptions = o => o.DynamicClientRegistrationEnabled = true,
     };
+    private readonly StretchedClientSecretWindow _window = new();
     private HttpClient _client = null!;
 
     public async Task InitializeAsync()
     {
+        _factory.ConfigureServices = _window.Apply;
         _client = _factory.CreateClient(new() { AllowAutoRedirect = false });
         await _factory.SeedTestDataAsync();
     }
@@ -150,12 +153,13 @@ public sealed class OAuthResidualHardeningTests : IAsyncLifetime
         for (var i = 0; i < 31; i++)
         {
             var response = await _client.PostAsync("/connect/deviceauthorization", Attempt());
-            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            Assert.Equal(i < 30 ? HttpStatusCode.Unauthorized : HttpStatusCode.TooManyRequests, response.StatusCode);
             description = (await response.Content.ReadFromJsonAsync<JsonElement>())
                 .GetProperty("error_description").GetString();
         }
 
         Assert.Equal("Too many authentication attempts", description);
+        _window.AssertAskedForThirtyAMinute();
     }
 
     // =====================================================================================
@@ -369,8 +373,32 @@ public sealed class OAuthResidualHardeningTests : IAsyncLifetime
 public sealed class ProtocolHostClientSecretThrottleTests : IAsyncDisposable
 {
     private readonly ProtocolTestHost _host = new();
+    private readonly List<(int Max, TimeSpan Window)> _budgets = [];
+    private Type? _packageLimiter;
+
+    public ProtocolHostClientSecretThrottleTests()
+    {
+        // The limiter the package registers still does the counting. Only its window is stretched, so
+        // that 31 password-hash verifications taking over a minute cannot hand out a fresh budget.
+        _host.ConfigureServices = services =>
+        {
+            _packageLimiter = services.Single(d => d.ServiceType == typeof(IRateLimiter)).ImplementationType;
+            services.Replace(ServiceDescriptor.Singleton<IRateLimiter>(new StretchedWindow(_budgets)));
+        };
+    }
 
     public ValueTask DisposeAsync() => _host.DisposeAsync();
+
+    private sealed class StretchedWindow(List<(int, TimeSpan)> budgets) : IRateLimiter
+    {
+        private readonly InProcessRateLimiter _inner = new();
+
+        public Task<bool> IsRateLimitedAsync(string key, int maxAttempts, TimeSpan window, CancellationToken ct = default)
+        {
+            budgets.Add((maxAttempts, window));
+            return _inner.IsRateLimitedAsync(key, maxAttempts, TimeSpan.FromDays(1), ct);
+        }
+    }
 
     [Fact]
     public async Task ProtocolOnlyHost_RepeatedBadClientSecret_IsThrottled()
@@ -385,15 +413,16 @@ public sealed class ProtocolHostClientSecretThrottleTests : IAsyncDisposable
             ["scope"] = "machine-api",
         });
 
-        string? description = null;
-        for (var i = 0; i < 31; i++)
-        {
-            var response = await client.PostAsync("/connect/token", Attempt());
-            description = (await response.Content.ReadFromJsonAsync<JsonElement>())
-                .GetProperty("error_description").GetString();
-        }
+        for (var i = 0; i < 30; i++)
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync("/connect/token", Attempt())).StatusCode);
 
-        Assert.Equal("Too many authentication attempts", description);
+        var refused = await client.PostAsync("/connect/token", Attempt());
+        Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
+        Assert.Equal("Too many authentication attempts",
+            (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error_description").GetString());
+
+        Assert.Equal(typeof(InProcessRateLimiter), _packageLimiter);
+        Assert.All(_budgets, budget => Assert.Equal((30, TimeSpan.FromMinutes(1)), budget));
     }
 }
 

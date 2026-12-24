@@ -163,10 +163,10 @@ public sealed class GraceWindowConcurrencyTests
             ? chain.Factory.GrantStore.RemoveAsync(chain.Successor)
             : chain.Factory.GrantStore.ConsumeAsync(chain.Successor));
 
-        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => chain.RefreshAsync(chain.Rotated));
+        var refused = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => chain.RefreshAsync(chain.Rotated));
 
         Assert.Contains("replay detected", refused.Message);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => chain.RefreshAsync(chain.OtherSession));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => chain.RefreshAsync(chain.OtherSession));
     }
 
     /// <summary>

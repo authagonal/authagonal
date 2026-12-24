@@ -1,4 +1,6 @@
+using System.Reflection;
 using Amazon.DynamoDBv2;
+using Amazon.DynamoDBv2.Model;
 using Authagonal.AwsProvider.Clustering;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.Tests.Infrastructure;
@@ -27,6 +29,83 @@ public class DynamoClusteringTests(DynamoFixture dynamo)
     {
         await DynamoTableProvisioner.EnsureTableAsync(_db, table);
         return new DynamoClusterEventBus(new DynamoTable(_db, table), poll, NullLogger<DynamoClusterEventBus>.Instance);
+    }
+
+    [Fact]
+    public async Task Bus_HandlerTimeout_LaterEventsStillDelivered() =>
+        await ClusterBusScenarios.LaterEventsSurviveAHandlerTimeoutAsync(
+            await NewBusAsync("clBusHandlerTimeout", TimeSpan.FromMilliseconds(100)));
+
+    [Fact]
+    public async Task Bus_QueryTimesOut_PollingContinues()
+    {
+        await DynamoTableProvisioner.EnsureTableAsync(_db, "clBusQueryTimeout");
+        var db = DispatchProxy.Create<IAmazonDynamoDB, TimingOutQueries>();
+        var fault = (TimingOutQueries)(object)db;
+        fault.Inner = _db;
+        fault.Remaining = 3;
+        var bus = new DynamoClusterEventBus(
+            new DynamoTable(db, "clBusQueryTimeout"), TimeSpan.FromMilliseconds(100), NullLogger<DynamoClusterEventBus>.Instance);
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscription = bus.Subscribe("t", (_, _) =>
+        {
+            received.TrySetResult();
+            return Task.CompletedTask;
+        });
+
+        await bus.StartAsync(CancellationToken.None);
+        try
+        {
+            await bus.PublishAsync("t", new byte[] { 1 });
+            await received.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.True(fault.Remaining < 0, "the queries that were meant to time out were never made");
+        }
+        finally
+        {
+            await bus.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Bus_UndecodableItems_AreSkippedAndTheRestDeliveredOnce()
+    {
+        await DynamoTableProvisioner.EnsureTableAsync(_db, "clBusPoison");
+        var table = new DynamoTable(_db, "clBusPoison");
+        var log = new MessageLog<DynamoClusterEventBus>();
+        var bus = new DynamoClusterEventBus(table, TimeSpan.FromSeconds(1), log);
+
+        await ClusterBusScenarios.UndecodableRowsAreSkippedAsync(bus, log, async () =>
+        {
+            AttributeValue?[] payloads = [new() { S = ClusterBusScenarios.NotBase64 }, null, new() { N = "5" }];
+            var ids = new List<string>();
+            foreach (var payload in payloads)
+            {
+                var id = ClusterBusScenarios.NewRowId();
+                var item = new Dictionary<string, AttributeValue>
+                {
+                    ["pk"] = new() { S = ClusterBusScenarios.PoisonTopic },
+                    ["sk"] = new() { S = id },
+                };
+                if (payload is not null) item["payload"] = payload;
+                await table.PutAsync(item);
+                ids.Add(id);
+            }
+            return ids;
+        });
+    }
+
+    /// <summary>The first <see cref="Remaining"/> queries time out, as an SDK call does.</summary>
+    public class TimingOutQueries : DispatchProxy
+    {
+        public IAmazonDynamoDB Inner = null!;
+        public int Remaining;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name == nameof(IAmazonDynamoDB.QueryAsync) && Interlocked.Decrement(ref Remaining) >= 0)
+                return Task.FromException<QueryResponse>(new TaskCanceledException("simulated SDK timeout"));
+            return targetMethod.Invoke(Inner, args);
+        }
     }
 
     // ----- DynamoLeaseProvider (leader election) ---------------------------------

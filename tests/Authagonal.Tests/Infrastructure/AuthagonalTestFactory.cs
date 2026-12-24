@@ -154,6 +154,10 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// <summary>Optional mutator applied to AuthOptions at DI configuration time.</summary>
     public Action<AuthOptions>? ConfigureAuthOptions { get; set; }
 
+    /// <summary>Runs just before <c>AddAuthagonalCore</c>, for a registration the host's TryAdds must see
+    /// first (an <c>ITicketStore</c>, say).</summary>
+    public Action<IServiceCollection>? ConfigureServicesBeforeCore { get; set; }
+
     /// <summary>
     /// Registrations applied right after <c>AddAuthagonalCore</c>, where a host calls what has to come
     /// after it: the organisation stores above are already registered, so a test turns organisation
@@ -487,6 +491,7 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         // limiter, the named clients, the outbound allowlist — lives in Core. TestFactoryMirrorsProduction
         // Tests asserts the remainder against a container built from the full AddAuthagonal.
         // ---------------------------------------------------------------------------
+        ConfigureServicesBeforeCore?.Invoke(services);
         services.AddAuthagonalCore(builder.Configuration);
 
         // A test's own post-Core registrations (organisation events). Null for every other test.

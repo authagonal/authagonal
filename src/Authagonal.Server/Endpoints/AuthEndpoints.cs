@@ -42,7 +42,8 @@ public static class AuthEndpoints
         // forgot-password, reset-password, confirm-email) are deliberately NOT guarded: they carry no
         // ambient credential to abuse, and an Origin check on them would break a legitimate cross-origin
         // sign-in from a first-party SPA.
-        group.MapPost("/logout", LogoutAsync).RequireAuthorization().DisableAntiforgery().RequireOwnOrigin();
+        group.MapPost("/logout", LogoutAsync).RequireAuthorization().DisableAntiforgery().RequireOwnOrigin()
+            .WithMetadata(new SessionReadState.SignOutRoute());
         group.MapPost("/forgot-password", ForgotPasswordAsync).AllowAnonymous().DisableAntiforgery();
         group.MapPost("/reset-password", ResetPasswordAsync).AllowAnonymous().DisableAntiforgery();
         group.MapGet("/session", GetSessionAsync).RequireAuthorization();

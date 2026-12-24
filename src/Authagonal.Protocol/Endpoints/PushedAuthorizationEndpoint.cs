@@ -67,11 +67,11 @@ internal static class PushedAuthorizationEndpoint
             }
 
             // RFC 9126 client-auth failures are all 401 here (unlike the token endpoint,
-            // where only invalid_client is), and every one of them carries the RFC 6749 §5.2
-            // challenge — the token endpoint's fix never reached this sibling.
+            // where only invalid_client is; a rate-limited attempt is a 429 on both), and every
+            // 401 carries the RFC 6749 §5.2 challenge — the token endpoint's fix never reached this sibling.
             var (client, authError) = await ClientAuthentication.AuthenticateAsync(
                 httpContext, form, clientStore, secretVerifier,
-                (error, description) => JsonResults.UnauthorizedClient(error, description, realm: "par"), ct);
+                (error, description) => JsonResults.ClientRefusal(error, description, realm: "par"), ct);
             if (authError is not null)
                 return authError;
 

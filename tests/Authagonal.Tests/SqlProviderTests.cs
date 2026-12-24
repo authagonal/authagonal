@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.SqlProvider.Clustering;
@@ -1095,6 +1096,108 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
             await bus.StopAsync(CancellationToken.None);
             await bus.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task ClusterBus_HandlerTimeout_LaterEventsStillDelivered()
+    {
+        await using var bus = new SqlClusterEventBus(
+            await T("ClusterEventsHandlerTimeout"), TimeSpan.FromMilliseconds(50), NullLogger<SqlClusterEventBus>.Instance);
+        await ClusterBusScenarios.LaterEventsSurviveAHandlerTimeoutAsync(bus);
+    }
+
+    [Fact]
+    public async Task ClusterBus_UndecodableRows_AreSkippedAndTheRestDeliveredOnce()
+    {
+        var log = new MessageLog<SqlClusterEventBus>();
+        await using var bus = new SqlClusterEventBus(await T("ClusterEventsPoison"), TimeSpan.FromSeconds(1), log);
+
+        await ClusterBusScenarios.UndecodableRowsAreSkippedAsync(bus, log, async () =>
+        {
+            // Not base64, no payload, a payload that is not a string, and a column that is not an object at all.
+            string[] attrs =
+                [$$"""{"payload":"{{ClusterBusScenarios.NotBase64}}"}""", "{}", """{"payload":5}""", "[1]"];
+            var ids = new List<string>();
+            await using var connection = await _source.OpenAsync(CancellationToken.None);
+            foreach (var value in attrs)
+            {
+                var id = ClusterBusScenarios.NewRowId();
+                await using var cmd = connection.CreateCommand();
+                cmd.CommandText = $"INSERT INTO {_source.Dialect.TableRef("ClusterEventsPoison")} (pk, sk, attrs, version) "
+                    + $"VALUES (@pk, @sk, {_source.Dialect.AttrsParameter}, 1)";
+                foreach (var (name, parameterValue) in new[]
+                    { ("@pk", ClusterBusScenarios.PoisonTopic), ("@sk", id), ("@attrs", value) })
+                {
+                    var parameter = cmd.CreateParameter();
+                    parameter.ParameterName = name;
+                    parameter.Value = parameterValue;
+                    cmd.Parameters.Add(parameter);
+                }
+                await cmd.ExecuteNonQueryAsync();
+                ids.Add(id);
+            }
+            return ids;
+        });
+    }
+
+    [Fact]
+    public async Task ClusterBus_QueryTimesOut_PollingContinues()
+    {
+        await _source.EnsureTableAsync("ClusterEventsQueryTimeout");
+        var dialect = new TimingOutConnections(_source.Dialect);
+        await using var source = new SqlDataSource(dialect);
+        await using var bus = new SqlClusterEventBus(
+            new SqlTable(source, "ClusterEventsQueryTimeout"), TimeSpan.FromMilliseconds(50),
+            NullLogger<SqlClusterEventBus>.Instance);
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscription = bus.Subscribe("t", (_, _) =>
+        {
+            received.TrySetResult();
+            return Task.CompletedTask;
+        });
+
+        dialect.Remaining = 3;
+        await bus.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(() => Volatile.Read(ref dialect.Remaining) < 0);
+            await bus.PublishAsync("t", new byte[] { 1 });
+            await received.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally
+        {
+            await bus.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Condition not met within timeout");
+            await Task.Delay(20);
+        }
+    }
+
+    /// <summary>The next <see cref="Remaining"/> connections time out, as a driver call does.</summary>
+    private sealed class TimingOutConnections(ISqlDialect inner) : ISqlDialect
+    {
+        public int Remaining;
+
+        public Task PrepareAsync(DbConnection connection, CancellationToken ct) =>
+            Interlocked.Decrement(ref Remaining) >= 0
+                ? Task.FromException(new TaskCanceledException("simulated driver timeout"))
+                : inner.PrepareAsync(connection, ct);
+
+        public string Name => inner.Name;
+        public DbConnection CreateConnection() => inner.CreateConnection();
+        public string TableRef(string table) => inner.TableRef(table);
+        public string AttrExpression(string attribute, string? alias = null) => inner.AttrExpression(attribute, alias);
+        public string AttrsParameter => inner.AttrsParameter;
+        public IReadOnlyList<string> CreateTableStatements(string table) => inner.CreateTableStatements(table);
+        public Task VerifyTableAsync(DbConnection connection, string table, CancellationToken ct) =>
+            inner.VerifyTableAsync(connection, table, ct);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────

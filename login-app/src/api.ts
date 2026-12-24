@@ -83,10 +83,34 @@ export function register(email: string, password: string, firstName?: string, la
   });
 }
 
-export function logout(): Promise<{ success: true }> {
-  return api<{ success: true }>('/api/auth/logout', {
+/**
+ * Resolves when the caller ends up signed out, and rejects when the session may still be there (a 503 while it
+ * cannot be read, a network failure).
+ */
+export async function logout(): Promise<{ success: true }> {
+  const response = await fetch(`${API_URL}/api/auth/logout`, {
     method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
   });
+
+  // With no session to end, the cookie handler answers before the endpoint does: a 302 to the login page with
+  // this request as its ReturnUrl, which fetch has already followed. A 401 says the same.
+  const challenged = response.redirected
+    && new URL(response.url).searchParams.get('ReturnUrl')?.endsWith('/api/auth/logout');
+  if (challenged || response.status === 401) return { success: true };
+
+  if (!response.ok) {
+    let apiError: ApiError;
+    try {
+      apiError = await response.json() as ApiError;
+    } catch {
+      apiError = { error: 'unknown_error', message: `Request failed with status ${response.status}` };
+    }
+    throw new ApiRequestError(apiError);
+  }
+
+  return response.json() as Promise<{ success: true }>;
 }
 
 /** The signed-in user's own profile (requires an authenticated session cookie). */

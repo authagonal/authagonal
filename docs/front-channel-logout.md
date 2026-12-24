@@ -39,6 +39,8 @@ Add a front-channel logout URI to the `OAuthClient` record:
 
 When the browser visits `/connect/endsession` (GET or POST):
 
+With server-side sessions, a session that cannot be read (a storage or at-rest cipher failure) is not signed out: the server answers `503 temporarily_unavailable` with `Retry-After: 30` and keeps the cookie.
+
 1. **Confirmation (CSRF guard).** If the browser has a signed-in session and the request does not carry an `id_token_hint` whose `sub` matches that session, the server first renders a "sign out?" page with a confirm button instead of logging the user out. The button POSTs back with a short-lived (15 minutes) token bound to that session. This is what stops a third-party page from ending a user's session by navigating to the endpoint (the session cookie is `SameSite=Lax`, so it accompanies a cross-site top-level GET). A matching `id_token_hint` stands in for the confirmation.
 2. The server finds all clients the user currently has grants with.
 3. For each client with a `FrontChannelLogoutUri` that passes the outbound-URL check (loopback is allowed because the user's own browser makes the request, but private-range and link-local addresses are not), the server builds a URL, appending `iss=<issuer>` (and `sid=<session_id>`, when the session has one) if `FrontChannelLogoutSessionRequired` is `true`.

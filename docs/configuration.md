@@ -60,7 +60,7 @@ Storage can be configured one of two ways, supply **either** `Storage:Connection
 | `Auth:DynamicClientRegistrationEnabled` | `false` | Enable the `POST /connect/register` dynamic client registration endpoint (RFC 7591). Off by default because open registration can be abused in multi-tenant deployments. See [Dynamic Client Registration](client-registration). |
 | `Auth:DynamicClientRegistrationScopes` | *(empty)* | Scopes an anonymous registrant may assign to itself, on top of the always-registrable OIDC built-ins (`openid`, `profile`, `email`, `phone`, `offline_access`). Empty means the built-ins and nothing else: a scope existing in the store is not permission for a self-registered client to declare it. Role-gated scopes are never registrable regardless. See [Dynamic Client Registration](client-registration). |
 | `Auth:SigningKeyLifetimeDays` | `90` | Signing key lifetime before automatic rotation (keys are ES256 / P-256) |
-| `Auth:SigningKeyCacheRefreshMinutes` | `60` | How often signing keys are reloaded from storage |
+| `Auth:SigningKeyCacheRefreshMinutes` | `60` | How often signing keys are reloaded from storage. They are also reloaded as the cached key reaches its expiry |
 | `Auth:KeyRotationEnabled` | `false` | Enable automatic signing key rotation |
 | `Auth:KeyRotationCheckIntervalMinutes` | `360` | How often to check if the active key needs rotation |
 | `Auth:KeyRotationLeadTimeDays` | `14` | Rotate when the active key expires within this many days |
@@ -97,7 +97,7 @@ Startup enforces this from the *resolved* key-ring options, so it applies identi
 | Setting | Default | Description |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `5` | Oldest a cached list of CORS origins may be when it is served |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC discovery document cache duration, and that of the signing keys of [SCIM external issuers](scim#external-issuers) |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | How long an upstream IdP's discovery document and JWKS are cached; for these a value below 1 is read as 1. An id_token the cached keys do not verify refetches them sooner, and if a fetch fails the last copy is used for up to 24 hours more ([details](oidc-federation#upstream-metadata-and-key-rotation)). It is also how long the signing keys of [SCIM external issuers](scim#external-issuers) are cached |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP metadata cache duration |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC authorization state parameter lifetime |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID lifetime (replay prevention) |

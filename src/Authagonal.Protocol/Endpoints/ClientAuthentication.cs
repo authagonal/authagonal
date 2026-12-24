@@ -239,7 +239,13 @@ internal static class ClientAuthentication
             if (limiter is not null && await limiter.IsRateLimitedAsync(
                     $"client-secret|{client.ClientId}|{SourceQuota.Key(httpContext)}",
                     30, TimeSpan.FromMinutes(1), ct))
-                return (null, error("invalid_client", "Too many authentication attempts"));
+            {
+                // Not invalid_client: the credentials have not been looked at, and a client told they are
+                // wrong may discard its session. The limiter answers only yes or no, so Retry-After is the
+                // whole window, after which both shipped limiters have a fresh budget.
+                httpContext.Response.Headers.RetryAfter = "60";
+                return (null, error("temporarily_unavailable", "Too many authentication attempts"));
+            }
 
             if (!await secretVerifier.VerifyAsync(client, clientSecret, ct))
                 return (null, error("invalid_client", "Invalid client credentials"));

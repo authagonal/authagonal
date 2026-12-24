@@ -23,6 +23,10 @@ internal static class JsonResults
     public static IResult UnauthorizedClient(string error, string description, string realm)
         => Protocol.Endpoints.JsonResults.UnauthorizedClient(error, description, realm);
 
+    /// <summary>A rate-limited client authentication as 429, any other failure as the 401 challenge.</summary>
+    public static IResult ClientRefusal(string error, string description, string realm)
+        => Protocol.Endpoints.JsonResults.ClientRefusal(error, description, realm);
+
     /// <summary>Adds the RFC 6749 §5.1 caching headers to a response that carries tokens or claims.</summary>
     public static IResult NoStore(IResult inner)
         => Protocol.Endpoints.JsonResults.NoStore(inner);

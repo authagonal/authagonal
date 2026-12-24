@@ -28,6 +28,9 @@ public sealed class SqlClusterEventBus(SqlTable table, TimeSpan pollInterval, IL
     private Task? _loop;
     private int _pollCount;
 
+    /// <summary>What the poll-failure log lines are timed against.</summary>
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
     public async Task PublishAsync(string topic, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
     {
         var row = new SqlRow(topic, NewRowKey(DateTimeOffset.UtcNow));
@@ -66,22 +69,48 @@ public sealed class SqlClusterEventBus(SqlTable table, TimeSpan pollInterval, IL
 
     private async Task PollLoopAsync(CancellationToken ct)
     {
+        // Only this bus's own token ends the loop. A cancellation from anywhere else is an HTTP timeout, in the SDK
+        // or in a handler, and is a failure like any other.
         using var timer = new PeriodicTimer(pollInterval);
         while (await SafeWaitAsync(timer, ct).ConfigureAwait(false))
         {
-            foreach (var topic in _topics.Values)
+            try
             {
-                topic.Cursor ??= NewRowKey(DateTimeOffset.UtcNow);
-                try { await DrainTopicAsync(topic, ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                foreach (var topic in _topics.Values)
                 {
-                    logger.LogDebug(ex, "Cluster event poll failed for topic {Topic}", topic.Name);
+                    topic.Cursor ??= NewRowKey(DateTimeOffset.UtcNow);
+                    try
+                    {
+                        await DrainTopicAsync(topic, ct).ConfigureAwait(false);
+                        if (topic.Failures.Succeeded())
+                            logger.LogInformation("Cluster event poll recovered for topic {Topic}", topic.Name);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        LogPollFailure(topic, ex);
+                    }
                 }
-            }
 
-            if (Interlocked.Increment(ref _pollCount) % 20 == 0)
-                await PruneAsync(ct).ConfigureAwait(false);
+                if (Interlocked.Increment(ref _pollCount) % 20 == 0)
+                    await PruneAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Cluster event poll failed");
+            }
         }
+    }
+
+    private void LogPollFailure(Topic topic, Exception ex)
+    {
+        if (!topic.Failures.Failed(Clock, out var count)) return;
+
+        if (count == 0)
+            logger.LogError(ex, "Cluster event poll failed for topic {Topic}", topic.Name);
+        else
+            logger.LogError(ex,
+                "Cluster event poll still failing for topic {Topic}: {Count} failed poll(s) since the last line",
+                topic.Name, count);
     }
 
     private async Task DrainTopicAsync(Topic topic, CancellationToken ct)
@@ -91,7 +120,7 @@ public sealed class SqlClusterEventBus(SqlTable table, TimeSpan pollInterval, IL
         var nowBound = ClusterEventCursor.TimeBound(DateTimeOffset.UtcNow);
         var futureRows = 0;
 
-        var filter = SqlKeyFilter.Partition(topic.Name) with { SkAfter = cursor };
+        var filter = SqlKeyFilter.Partition(topic.Name) with { SkAfter = cursor, EmptyUnreadableAttrs = true };
         await foreach (var row in table.QueryAsync(filter, ct).ConfigureAwait(false))
         {
             // A row dated in the future does NOT advance the cursor.
@@ -119,11 +148,18 @@ public sealed class SqlClusterEventBus(SqlTable table, TimeSpan pollInterval, IL
             // Re-read on a later poll because the cursor was held back — not a second event.
             if (alreadyDelivered) continue;
 
-            ReadOnlyMemory<byte> payload = Convert.FromBase64String(row.GetStr("payload"));
+            if (Decode(row.Attrs.GetValueOrDefault("payload")) is not { } payload)
+            {
+                // Skipped, and the cursor moves past it: failing here would fail every later poll. Its id only is
+                // logged, never what it holds.
+                logger.LogWarning("Cluster event {RowId} on topic {Topic} cannot be decoded and is skipped", row.Sk, topic.Name);
+                continue;
+            }
+
             foreach (var sub in topic.Handlers.Keys)
             {
                 try { await sub.Handler(payload, ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
                     logger.LogDebug(ex, "Cluster event handler failed for topic {Topic}", topic.Name);
                 }
@@ -147,18 +183,26 @@ public sealed class SqlClusterEventBus(SqlTable table, TimeSpan pollInterval, IL
         {
             try
             {
-                var filter = SqlKeyFilter.Partition(topic.Name) with { SkBefore = cutoff };
+                var filter = SqlKeyFilter.Partition(topic.Name) with { SkBefore = cutoff, EmptyUnreadableAttrs = true };
                 await foreach (var row in table.QueryAsync(filter, ct).ConfigureAwait(false))
                 {
                     try { await table.DeleteAsync(row.Pk, row.Sk, ct).ConfigureAwait(false); }
                     catch (Exception) { /* already gone */ }
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogDebug(ex, "Cluster event prune failed for topic {Topic}", topic.Name);
             }
         }
+    }
+
+    // Null for a payload that is missing, not a string, or not base64.
+    private static byte[]? Decode(string? payload)
+    {
+        if (payload is null) return null;
+        try { return Convert.FromBase64String(payload); }
+        catch (FormatException) { return null; }
     }
 
     // sk sorts ascending by time so "sk > cursor" yields only newer events; the guid suffix breaks ties
@@ -190,6 +234,7 @@ public sealed class SqlClusterEventBus(SqlTable table, TimeSpan pollInterval, IL
         /// <see cref="ClusterEventCursor"/> for why a future row is delivered but must not move the cursor.
         /// </summary>
         public ClusterEventDeduper Dedupe { get; } = new();
+        public ClusterPollFailures Failures { get; } = new();
         public ConcurrentDictionary<Subscription, byte> Handlers { get; } = new();
     }
 

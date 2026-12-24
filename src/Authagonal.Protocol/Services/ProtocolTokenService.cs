@@ -149,7 +149,7 @@ public sealed class ProtocolTokenService(
         // the emission point refuses to write a scope claim that would parse back into more scopes than
         // it was handed.
         if (AdminScopeReservation.FindMalformedScope(scopeList) is { } malformed)
-            throw new InvalidOperationException(
+            throw new TokenRefusedException(
                 $"Refusing to mint a token for client '{client.ClientId}': scope entry '{malformed}' is not a " +
                 "single scope token. A scope containing whitespace expands into several scopes in the claim.");
 
@@ -301,7 +301,7 @@ public sealed class ProtocolTokenService(
             // no safe token to issue here; the callers that can produce this refuse with a protocol error and
             // this exists to catch the next caller that forgets.
             if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() == 0)
-                throw new InvalidOperationException(
+                throw new TokenRefusedException(
                     "Refusing to mint a token with an empty authorization_details array: it evaluates as "
                     + "unrestricted authority. Refuse the request instead — see AuthorityJson.SerializesToNothing.");
 
@@ -320,7 +320,7 @@ public sealed class ProtocolTokenService(
             Issuer = Issuer,
             IssuedAt = now.UtcDateTime,
             Expires = expires.UtcDateTime,
-            SigningCredentials = keyManager.GetSigningCredentials(),
+            SigningCredentials = SigningKeyUnavailableException.Require(keyManager),
             // RFC 9068 §2.1: an OAuth 2.0 access token in JWT form carries typ "at+jwt". Without it every
             // token this server signs had the identical header `typ: JWT` — access tokens, id_tokens and
             // both logout tokens — so nothing downstream could tell them apart by inspection. That is what
@@ -472,7 +472,7 @@ public sealed class ProtocolTokenService(
             Audience = client.ClientId,
             IssuedAt = now.UtcDateTime,
             Expires = expires.UtcDateTime,
-            SigningCredentials = keyManager.GetSigningCredentials(),
+            SigningCredentials = SigningKeyUnavailableException.Require(keyManager),
             Claims = claims
         };
 
@@ -582,7 +582,7 @@ public sealed class ProtocolTokenService(
     {
         var grant = await grantStore.GetAsync(code, ct);
         if (grant is null || grant.Type != "authorization_code")
-            throw new InvalidOperationException("Invalid authorization code");
+            throw new TokenRefusedException("Invalid authorization code");
 
         // Single-use, with the row KEPT and marked consumed rather than deleted.
         //
@@ -609,8 +609,11 @@ public sealed class ProtocolTokenService(
         if (grant.ConsumedAt is not null)
         {
             await RevokeForReplayAsync();
-            throw new InvalidOperationException("Authorization code has already been used");
+            throw new TokenRefusedException("Authorization code has already been used");
         }
+
+        // Before the consume: a node that cannot sign must leave the code redeemable.
+        SigningKeyUnavailableException.Require(keyManager);
 
         grant.Key = code;
         grant.ConsumedAt = DateTimeOffset.UtcNow;
@@ -619,33 +622,33 @@ public sealed class ProtocolTokenService(
         if (!await grantStore.TryMarkConsumedAsync(grant, ct))
         {
             await RevokeForReplayAsync();
-            throw new InvalidOperationException("Authorization code has already been used");
+            throw new TokenRefusedException("Authorization code has already been used");
         }
 
         if (grant.ExpiresAt <= DateTimeOffset.UtcNow)
-            throw new InvalidOperationException("Authorization code has expired");
+            throw new TokenRefusedException("Authorization code has expired");
 
         var authCode = JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.ProtocolAuthorizationCode)
-            ?? throw new InvalidOperationException("Failed to deserialize authorization code");
+            ?? throw new TokenRefusedException("Failed to deserialize authorization code");
 
         if (!string.Equals(authCode.ClientId, clientId, StringComparison.Ordinal))
-            throw new InvalidOperationException("Client ID mismatch");
+            throw new TokenRefusedException("Client ID mismatch");
 
         if (!string.Equals(authCode.RedirectUri, redirectUri, StringComparison.Ordinal))
-            throw new InvalidOperationException("Redirect URI mismatch");
+            throw new TokenRefusedException("Redirect URI mismatch");
 
         var client = await clientStore.GetAsync(clientId, ct)
-            ?? throw new InvalidOperationException($"Client '{clientId}' not found");
+            ?? throw new TokenRefusedException($"Client '{clientId}' not found");
 
         if (client.RequirePkce && string.IsNullOrEmpty(authCode.CodeChallenge))
-            throw new InvalidOperationException("PKCE is required for this client but no code_challenge was present");
+            throw new TokenRefusedException("PKCE is required for this client but no code_challenge was present");
 
         if (!string.IsNullOrEmpty(authCode.CodeChallenge))
         {
             // No `?? "plain"` fallback: RFC 7636 makes a missing method mean plain, and plain is not
             // accepted, so a challenge stored without one must fail rather than quietly downgrade.
             if (!PkceValidator.ValidateCodeVerifier(codeVerifier, authCode.CodeChallenge, authCode.CodeChallengeMethod))
-                throw new InvalidOperationException("PKCE validation failed");
+                throw new TokenRefusedException("PKCE validation failed");
         }
 
         var subject = authCode.Subject;
@@ -695,23 +698,23 @@ public sealed class ProtocolTokenService(
     {
         var grant = await grantStore.GetAsync(refreshToken, ct);
         if (grant is null || grant.Type != "refresh_token")
-            throw new InvalidOperationException("Invalid refresh token");
+            throw new TokenRefusedException("Invalid refresh token");
 
         if (!string.Equals(grant.ClientId, clientId, StringComparison.Ordinal))
-            throw new InvalidOperationException("Client ID mismatch for refresh token");
+            throw new TokenRefusedException("Client ID mismatch for refresh token");
 
         var now = DateTimeOffset.UtcNow;
 
         if (grant.ExpiresAt <= now)
-            throw new InvalidOperationException("Refresh token has expired");
+            throw new TokenRefusedException("Refresh token has expired");
 
         var data = JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.RefreshTokenData)
-            ?? throw new InvalidOperationException("Failed to deserialize refresh token data");
+            ?? throw new TokenRefusedException("Failed to deserialize refresh token data");
 
         // Claimed by a revocation rather than rotated, so presenting it is not replay: this chain is ending
         // and the subject's other sign-ins stay as they are.
         if (data.Revoked)
-            throw new InvalidOperationException("Refresh token has been revoked");
+            throw new TokenRefusedException("Refresh token has been revoked");
 
         // Replay handling — reuse inside grace window replays the successor idempotently,
         // reuse outside it (or of a missing successor) revokes the whole family.
@@ -737,7 +740,7 @@ public sealed class ProtocolTokenService(
                 // A successor that a revocation has claimed is not evidence of replay either.
                 if (await grantStore.GetAsync(data.SuccessorKey, ct) is { } claimed
                     && ReadRefreshTokenData(claimed)?.Revoked == true)
-                    throw new InvalidOperationException("Refresh token has been revoked");
+                    throw new TokenRefusedException("Refresh token has been revoked");
             }
 
             logger.LogError(
@@ -746,11 +749,11 @@ public sealed class ProtocolTokenService(
 
             await RevokeRotationFamilyAsync(grant, ct);
 
-            throw new InvalidOperationException("Refresh token has been revoked (replay detected)");
+            throw new TokenRefusedException("Refresh token has been revoked (replay detected)");
         }
 
         var client = await clientStore.GetAsync(clientId, ct)
-            ?? throw new InvalidOperationException($"Client '{clientId}' not found");
+            ?? throw new TokenRefusedException($"Client '{clientId}' not found");
 
         // Re-engage the host's subject resolver so it can re-check session validity
         // (deactivation, revoked share links, role changes, etc.).
@@ -760,7 +763,7 @@ public sealed class ProtocolTokenService(
         OidcSubject freshSubject = resolved switch
         {
             OidcSubjectResult.Allowed a => a.Subject,
-            OidcSubjectResult.Rejected r => throw new InvalidOperationException(
+            OidcSubjectResult.Rejected r => throw new TokenRefusedException(
                 $"Subject resolver rejected refresh: {r.Reason}{(r.Description is null ? "" : $" ({r.Description})")}"),
             _ => throw new InvalidOperationException("Unknown subject resolver result"),
         };
@@ -774,7 +777,7 @@ public sealed class ProtocolTokenService(
         if (entitledScopes.Count < data.Scopes.Count)
         {
             if (entitledScopes.Count == 0)
-                throw new InvalidOperationException(
+                throw new TokenRefusedException(
                     "The subject is no longer entitled to any of this grant's scopes");
 
             logger.LogInformation("Dropping role-gated scopes on refresh for {SubjectId} on client {ClientId}: {Dropped}",
@@ -800,7 +803,7 @@ public sealed class ProtocolTokenService(
             var stillAllowed = data.Scopes.Where(clientAllowedScopes.Contains).ToList();
 
             if (stillAllowed.Count == 0)
-                throw new InvalidOperationException(
+                throw new TokenRefusedException(
                     "This client is no longer allowed any of this grant's scopes");
 
             logger.LogInformation(
@@ -821,7 +824,7 @@ public sealed class ProtocolTokenService(
             foreach (var r in requestedResources)
             {
                 if (!allowed.Contains(r, StringComparer.Ordinal))
-                    throw new InvalidOperationException($"Resource '{r}' is not permitted for this refresh token");
+                    throw new TokenRefusedException($"Resource '{r}' is not permitted for this refresh token");
             }
             tokenResources = requestedResources;
         }
@@ -885,14 +888,14 @@ public sealed class ProtocolTokenService(
                 await DelayBeforeRewriteAsync(ct);
                 grant = await grantStore.GetAsync(refreshToken, ct);
                 if (grant is null || grant.ConsumedAt.HasValue)
-                    throw new InvalidOperationException("Refresh token has been revoked");
+                    throw new TokenRefusedException("Refresh token has been revoked");
 
                 // Not invalid_grant: the grant is good, and a client told otherwise would discard it.
                 if (attempt == ReUseWriteAttempts)
                     throw new TimeoutException("The refresh token grant could not be updated");
 
                 data = JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.RefreshTokenData)
-                    ?? throw new InvalidOperationException("Failed to deserialize refresh token data");
+                    ?? throw new TokenRefusedException("Failed to deserialize refresh token data");
             }
 
             string? reuseIdToken = null;
@@ -988,10 +991,10 @@ public sealed class ProtocolTokenService(
         CancellationToken ct)
     {
         var data = JsonSerializer.Deserialize(successor.Data, ProtocolJsonContext.Default.RefreshTokenData)
-            ?? throw new InvalidOperationException("Failed to deserialize successor refresh token data");
+            ?? throw new TokenRefusedException("Failed to deserialize successor refresh token data");
 
         var client = await clientStore.GetAsync(successor.ClientId, ct)
-            ?? throw new InvalidOperationException($"Client '{successor.ClientId}' not found");
+            ?? throw new TokenRefusedException($"Client '{successor.ClientId}' not found");
 
         var requestedResources = resources?.Where(r => !string.IsNullOrWhiteSpace(r)).ToList();
         List<string>? tokenResources;
@@ -1001,7 +1004,7 @@ public sealed class ProtocolTokenService(
             foreach (var r in requestedResources)
             {
                 if (!allowed.Contains(r, StringComparer.Ordinal))
-                    throw new InvalidOperationException($"Resource '{r}' is not permitted for this refresh token");
+                    throw new TokenRefusedException($"Resource '{r}' is not permitted for this refresh token");
             }
             tokenResources = requestedResources;
         }
@@ -1032,7 +1035,7 @@ public sealed class ProtocolTokenService(
                 // A rejection marked KeepsGrant refuses this retry with invalid_grant and revokes nothing, so
                 // the grant survives and refreshes again once whatever the resolver refused on is put back. Any
                 // other rejection falls through to replay handling.
-                OidcSubjectResult.Rejected { KeepsGrant: true } r => throw new InvalidOperationException(
+                OidcSubjectResult.Rejected { KeepsGrant: true } r => throw new TokenRefusedException(
                     $"Subject resolver rejected refresh: {r.Reason}{(r.Description is null ? "" : $" ({r.Description})")}"),
                 _ => null,
             };
@@ -1109,7 +1112,7 @@ public sealed class ProtocolTokenService(
 
             successor = current;
             data = JsonSerializer.Deserialize(successor.Data, ProtocolJsonContext.Default.RefreshTokenData)
-                ?? throw new InvalidOperationException("Failed to deserialize successor refresh token data");
+                ?? throw new TokenRefusedException("Failed to deserialize successor refresh token data");
         }
 
         // The refreshed subject and the gated scope set, not the frozen snapshot — otherwise the id_token
@@ -1145,10 +1148,10 @@ public sealed class ProtocolTokenService(
         CancellationToken ct = default)
     {
         var client = await clientStore.GetAsync(clientId, ct)
-            ?? throw new InvalidOperationException($"Client '{clientId}' not found");
+            ?? throw new TokenRefusedException($"Client '{clientId}' not found");
 
         if (!client.AllowedGrantTypes.Contains(GrantTypes.ClientCredentials))
-            throw new InvalidOperationException($"Client '{clientId}' does not support client_credentials grant type");
+            throw new TokenRefusedException($"Client '{clientId}' does not support client_credentials grant type");
 
         var scopeList = scopes.ToList();
 
@@ -1213,7 +1216,7 @@ public sealed class ProtocolTokenService(
             notAfter = DateTimeOffset.UtcNow.AddSeconds(profile.MaxTokenLifetimeSeconds);
             expiresIn = Math.Min(expiresIn, profile.MaxTokenLifetimeSeconds);
 
-            await Hooks.RunOnTokenIssuingAsync(
+            await RunAgentIssuanceGateAsync(
                 new TokenIssuanceContext(clientId, null, GrantTypes.ClientCredentials, scopeList, authorityJson)
                 {
                     EffectiveAuthorityJson = authorityJson,
@@ -1277,18 +1280,22 @@ public sealed class ProtocolTokenService(
         CancellationToken ct = default)
     {
         if (subjectTokenType is not (TokenTypeIdentifiers.AccessToken or TokenTypeIdentifiers.Jwt))
-            throw new InvalidOperationException(
+            throw new TokenRefusedException(
                 $"subject_token_type '{subjectTokenType}' is not supported (only this server's own access tokens can be exchanged)");
 
         if (requestedTokenType is not null and not (TokenTypeIdentifiers.AccessToken or TokenTypeIdentifiers.Jwt))
-            throw new InvalidOperationException(
+            throw new TokenRefusedException(
                 $"requested_token_type '{requestedTokenType}' is not supported");
 
         var client = await clientStore.GetAsync(clientId, ct)
-            ?? throw new InvalidOperationException($"Client '{clientId}' not found");
+            ?? throw new TokenRefusedException($"Client '{clientId}' not found");
 
         if (!client.AllowedGrantTypes.Contains(GrantTypes.TokenExchange, StringComparer.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"Client '{clientId}' does not support token-exchange grant type");
+            throw new TokenRefusedException($"Client '{clientId}' does not support token-exchange grant type");
+
+        // Before the subject token is judged against the cached keys, of which there may be none, and before
+        // any approval is consumed.
+        SigningKeyUnavailableException.Require(keyManager);
 
         // Validate the subject token exactly like userinfo does: our issuer, our signing keys,
         // live lifetime — any audience, because the AS accepts its own tokens regardless of the
@@ -1319,7 +1326,7 @@ public sealed class ProtocolTokenService(
         var handler = new JsonWebTokenHandler();
         var validated = await handler.ValidateTokenAsync(subjectToken, validation);
         if (!validated.IsValid)
-            throw new InvalidOperationException("subject_token is not a valid access token issued by this server");
+            throw new TokenRefusedException("subject_token is not a valid access token issued by this server");
 
         var tokenClaims = validated.Claims;
 
@@ -1330,15 +1337,15 @@ public sealed class ProtocolTokenService(
         // check above is meaningful rather than skipped.
         if (!tokenClaims.TryGetValue("client_id", out var clientIdProbe)
             || clientIdProbe is not string { Length: > 0 })
-            throw new InvalidOperationException("subject_token carries no client_id and is not an access token");
+            throw new TokenRefusedException("subject_token carries no client_id and is not an access token");
 
         if (!tokenClaims.TryGetValue("jti", out var jtiProbe)
             || jtiProbe is not string { Length: > 0 })
-            throw new InvalidOperationException("subject_token carries no jti and is not an access token");
+            throw new TokenRefusedException("subject_token carries no jti and is not an access token");
 
         // An id_token carries nonce; a logout token carries events. Neither is ever an access token.
         if (tokenClaims.ContainsKey("events") || tokenClaims.ContainsKey("nonce"))
-            throw new InvalidOperationException("subject_token is not an access token");
+            throw new TokenRefusedException("subject_token is not an access token");
 
         // Revocation has to be honoured HERE, not only at the resource server. A revoked access token
         // keeps a valid signature and a live exp — that is the whole point of revoking before expiry —
@@ -1351,12 +1358,12 @@ public sealed class ProtocolTokenService(
             && !string.IsNullOrEmpty(subjectJtiValue)
             && await revokedTokenStore.IsRevokedAsync(subjectJtiValue, ct))
         {
-            throw new InvalidOperationException("subject_token has been revoked");
+            throw new TokenRefusedException("subject_token has been revoked");
         }
 
         // Delegation of a user identity only: a client-credentials token has no sub to act for.
         if (!tokenClaims.TryGetValue("sub", out var subValue) || subValue is not string sub || string.IsNullOrEmpty(sub))
-            throw new InvalidOperationException("subject_token carries no subject (sub) and cannot be exchanged");
+            throw new TokenRefusedException("subject_token carries no subject (sub) and cannot be exchanged");
 
         // An agent profile is what turns this exchange into a composite delegation; without
         // one the method behaves exactly as it always has (plus optional RAR narrowing below).
@@ -1548,7 +1555,7 @@ public sealed class ProtocolTokenService(
         switch (transformed)
         {
             case OidcSubjectResult.Rejected rejected:
-                throw new InvalidOperationException(
+                throw new TokenRefusedException(
                     $"Exchange rejected: {rejected.Description ?? rejected.Reason.ToString()}");
             case OidcSubjectResult.Allowed allowed:
                 subject = allowed.Subject;
@@ -1807,7 +1814,7 @@ public sealed class ProtocolTokenService(
         {
             // Called here, AFTER `effective` is computed and before the token is created, so the gate
             // sees what is actually being granted rather than what was asked for.
-            await Hooks.RunOnTokenIssuingAsync(new TokenIssuanceContext(
+            await RunAgentIssuanceGateAsync(new TokenIssuanceContext(
                 clientId, sub, GrantTypes.TokenExchange, grantedScopes, authorizationDetailsJson)
             {
                 EffectiveAuthorityJson = effectiveJson,
@@ -2162,6 +2169,22 @@ public sealed class ProtocolTokenService(
     /// <summary>A single string-valued claim off a validated token, or null when absent or empty.</summary>
     private static string? ExtractString(IDictionary<string, object> claims, string name) =>
         claims.TryGetValue(name, out var value) && value is string { Length: > 0 } text ? text : null;
+
+    /// <summary>
+    /// The veto on an agent's mint. A hook refuses by throwing, so an <see cref="InvalidOperationException"/>
+    /// from one is a refusal and not a failure of this server.
+    /// </summary>
+    private async Task RunAgentIssuanceGateAsync(TokenIssuanceContext context, CancellationToken ct)
+    {
+        try
+        {
+            await Hooks.RunOnTokenIssuingAsync(context, ct);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new TokenRefusedException(ex.Message);
+        }
+    }
 
     /// <summary>
     /// The host's per-(user, client, request) veto, run immediately before an interactive grant mints

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
-import { exportMyData, getSignInMethods, login, ApiRequestError } from './api';
+import { exportMyData, getSignInMethods, login, logout, ApiRequestError } from './api';
 
 /**
  * The GDPR data export's content-type guard.
@@ -118,5 +118,60 @@ describe('getSignInMethods', () => {
     expect(err).toBeInstanceOf(ApiRequestError);
     expect((err as ApiRequestError).error).toBe('sign_in_method_not_allowed');
     expect((err as ApiRequestError).allowedMethods).toEqual(refusal.allowedMethods);
+  });
+});
+
+/**
+ * `POST /api/auth/logout` requires the session cookie, so a caller with no session is not answered by the
+ * handler but by the cookie handler's challenge: a 302 to `/login?ReturnUrl=...`, which `fetch` follows to the
+ * login page's HTML. That is "already signed out" and must not read as a failure. A 503 (the session could not
+ * be read, and was kept) must.
+ */
+describe('logout', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** `redirected` and `url` are what `fetch` sets after following a redirect; the constructor cannot. */
+  const respondWith = (body: string, init: ResponseInit, redirectedTo?: string) => {
+    const response = new Response(body, init);
+    if (redirectedTo) {
+      Object.defineProperty(response, 'redirected', { value: true });
+      Object.defineProperty(response, 'url', { value: redirectedTo });
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+  };
+
+  const html = { status: 200, headers: { 'content-type': 'text/html' } };
+
+  it('POSTs the logout with the cookie and resolves on success', async () => {
+    respondWith('{"success":true,"frontchannel_logout_uris":[]}', { status: 200 });
+
+    await expect(logout()).resolves.toMatchObject({ success: true });
+    expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.objectContaining({ method: 'POST', credentials: 'include' }));
+  });
+
+  it('rejects the 503 of a session that could not be read', async () => {
+    respondWith('{"error":"temporarily_unavailable"}', { status: 503, headers: { 'Retry-After': '30' } });
+
+    await expect(logout()).rejects.toMatchObject({ error: 'temporarily_unavailable' });
+  });
+
+  it('resolves when the server redirects to the login page because there is no session', async () => {
+    respondWith('<!doctype html>', html, 'http://localhost/login?ReturnUrl=%2Fapi%2Fauth%2Flogout');
+
+    await expect(logout()).resolves.toEqual({ success: true });
+  });
+
+  it('resolves on a 401', async () => {
+    respondWith('', { status: 401 });
+
+    await expect(logout()).resolves.toEqual({ success: true });
+  });
+
+  it('rejects a redirect that is not the sign-in challenge for this request', async () => {
+    respondWith('<!doctype html>', html, 'http://localhost/maintenance');
+
+    await expect(logout()).rejects.toThrow();
   });
 });

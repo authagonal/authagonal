@@ -1,6 +1,8 @@
 using Authagonal.Core.Models;
 using Authagonal.Protocol.Services;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Protocol.Endpoints;
 
@@ -57,7 +59,7 @@ internal static class TokenGrantHandlers
         {
             return TokenError(ex.Error, ex.Description);
         }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Resource '", StringComparison.Ordinal))
+        catch (TokenRefusedException ex) when (ex.Message.StartsWith("Resource '", StringComparison.Ordinal))
         {
             return TokenError("invalid_target", ex.Message);
         }
@@ -93,7 +95,7 @@ internal static class TokenGrantHandlers
         {
             return TokenError(ex.Error, ex.Description);
         }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Resource '", StringComparison.Ordinal))
+        catch (TokenRefusedException ex) when (ex.Message.StartsWith("Resource '", StringComparison.Ordinal))
         {
             return TokenError("invalid_target", ex.Message);
         }
@@ -178,17 +180,17 @@ internal static class TokenGrantHandlers
         {
             return TokenError(ex.Error, ex.Description);
         }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Scope '", StringComparison.Ordinal))
+        catch (TokenRefusedException ex) when (ex.Message.StartsWith("Scope '", StringComparison.Ordinal))
         {
             return TokenError("invalid_scope", ex.Message);
         }
-        catch (InvalidOperationException ex) when (
+        catch (TokenRefusedException ex) when (
             ex.Message.StartsWith("Resource '", StringComparison.Ordinal) ||
             ex.Message.StartsWith("Exchange rejected", StringComparison.Ordinal))
         {
             return TokenError("invalid_target", ex.Message);
         }
-        catch (InvalidOperationException ex) when (
+        catch (TokenRefusedException ex) when (
             ex.Message.Contains("subject_token_type", StringComparison.Ordinal) ||
             ex.Message.Contains("requested_token_type", StringComparison.Ordinal))
         {
@@ -216,6 +218,25 @@ internal static class TokenGrantHandlers
             httpContext.Response.Headers.Pragma = "no-cache";
             return Results.Json(response, ProtocolJsonContext.Default.TokenResponse).ExecuteAsync(httpContext);
         }
+    }
+
+    /// <summary>A <see cref="ClientAuthentication"/> refusal at the token endpoint.</summary>
+    public static IResult ClientError(string error, string description) =>
+        error == "temporarily_unavailable"
+            ? JsonResults.ClientRefusal(error, description, realm: "token")
+            : TokenError(error, description);
+
+    /// <summary>503 while there is no usable signing key, so that a client keeps its grant and retries.</summary>
+    public static IResult SigningKeyUnavailable(HttpContext httpContext, SigningKeyUnavailableException ex)
+    {
+        httpContext.RequestServices.GetRequiredService<ILoggerFactory>()
+            .CreateLogger("Authagonal.TokenEndpoint")
+            .LogError(ex, "No usable signing key; the token request is answered 503");
+
+        // ProtocolKeyManager retries at most this far apart while its cached key cannot be used.
+        httpContext.Response.Headers.RetryAfter = "30";
+        return JsonResults.OAuthError("temporarily_unavailable", "The server cannot sign tokens at the moment",
+            StatusCodes.Status503ServiceUnavailable);
     }
 
     public static IResult TokenError(string error, string description)

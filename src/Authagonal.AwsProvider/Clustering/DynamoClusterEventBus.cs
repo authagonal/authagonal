@@ -24,6 +24,9 @@ public sealed class DynamoClusterEventBus(DynamoTable table, TimeSpan pollInterv
     private Task? _loop;
     private int _pollCount;
 
+    /// <summary>What the poll-failure log lines are timed against.</summary>
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
     public async Task PublishAsync(string topic, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
     {
         var item = Dyn.Item(topic, NewRowKey(DateTimeOffset.UtcNow));
@@ -62,22 +65,48 @@ public sealed class DynamoClusterEventBus(DynamoTable table, TimeSpan pollInterv
 
     private async Task PollLoopAsync(CancellationToken ct)
     {
+        // Only this bus's own token ends the loop. A cancellation from anywhere else is an HTTP timeout, in the SDK
+        // or in a handler, and is a failure like any other.
         using var timer = new PeriodicTimer(pollInterval);
         while (await SafeWaitAsync(timer, ct).ConfigureAwait(false))
         {
-            foreach (var topic in _topics.Values)
+            try
             {
-                topic.Cursor ??= NewRowKey(DateTimeOffset.UtcNow);
-                try { await DrainTopicAsync(topic, ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                foreach (var topic in _topics.Values)
                 {
-                    logger.LogDebug(ex, "Cluster event poll failed for topic {Topic}", topic.Name);
+                    topic.Cursor ??= NewRowKey(DateTimeOffset.UtcNow);
+                    try
+                    {
+                        await DrainTopicAsync(topic, ct).ConfigureAwait(false);
+                        if (topic.Failures.Succeeded())
+                            logger.LogInformation("Cluster event poll recovered for topic {Topic}", topic.Name);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        LogPollFailure(topic, ex);
+                    }
                 }
-            }
 
-            if (Interlocked.Increment(ref _pollCount) % 20 == 0)
-                await PruneAsync(ct).ConfigureAwait(false);
+                if (Interlocked.Increment(ref _pollCount) % 20 == 0)
+                    await PruneAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Cluster event poll failed");
+            }
         }
+    }
+
+    private void LogPollFailure(Topic topic, Exception ex)
+    {
+        if (!topic.Failures.Failed(Clock, out var count)) return;
+
+        if (count == 0)
+            logger.LogError(ex, "Cluster event poll failed for topic {Topic}", topic.Name);
+        else
+            logger.LogError(ex,
+                "Cluster event poll still failing for topic {Topic}: {Count} failed poll(s) since the last line",
+                topic.Name, count);
     }
 
     private async Task DrainTopicAsync(Topic topic, CancellationToken ct)
@@ -120,11 +149,18 @@ public sealed class DynamoClusterEventBus(DynamoTable table, TimeSpan pollInterv
             // Re-read on a later poll because the cursor was held back — not a second event.
             if (alreadyDelivered) continue;
 
-            ReadOnlyMemory<byte> payload = Convert.FromBase64String(e.GetStr("payload"));
+            if (Decode(e.TryGetValue("payload", out var value) ? value.S : null) is not { } payload)
+            {
+                // Skipped, and the cursor moves past it: failing here would fail every later poll. Its id only is
+                // logged, never what it holds.
+                logger.LogWarning("Cluster event {RowId} on topic {Topic} cannot be decoded and is skipped", sk, topic.Name);
+                continue;
+            }
+
             foreach (var sub in topic.Handlers.Keys)
             {
                 try { await sub.Handler(payload, ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
                     logger.LogDebug(ex, "Cluster event handler failed for topic {Topic}", topic.Name);
                 }
@@ -158,11 +194,19 @@ public sealed class DynamoClusterEventBus(DynamoTable table, TimeSpan pollInterv
                     catch (Exception) { /* already gone */ }
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogDebug(ex, "Cluster event prune failed for topic {Topic}", topic.Name);
             }
         }
+    }
+
+    // Null for a payload that is missing, not a string, or not base64.
+    private static byte[]? Decode(string? payload)
+    {
+        if (payload is null) return null;
+        try { return Convert.FromBase64String(payload); }
+        catch (FormatException) { return null; }
     }
 
     // sk sorts ascending by time so "sk > cursor" yields only newer events; the guid suffix breaks
@@ -194,6 +238,7 @@ public sealed class DynamoClusterEventBus(DynamoTable table, TimeSpan pollInterv
         /// <see cref="ClusterEventCursor"/> for why a future row is delivered but must not move the cursor.
         /// </summary>
         public ClusterEventDeduper Dedupe { get; } = new();
+        public ClusterPollFailures Failures { get; } = new();
         public ConcurrentDictionary<Subscription, byte> Handlers { get; } = new();
     }
 

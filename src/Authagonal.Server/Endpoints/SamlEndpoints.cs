@@ -1021,6 +1021,8 @@ public static class SamlEndpoints
         var target = SanitizeReturnUrl(returnUrl);
 
         var auth = await httpContext.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        if (SessionReadState.RefuseSignOut(httpContext) is { } refusal)
+            return refusal;
         var principal = auth.Succeeded ? auth.Principal : null;
         var sessionConnection = principal?.FindFirst("saml_connection")?.Value;
         var nameId = principal?.FindFirst("saml_name_id")?.Value;
@@ -1309,6 +1311,11 @@ public static class SamlEndpoints
             return Results.BadRequest(new { error = "saml_invalid", error_description = "LogoutRequest carries no NameID." });
         }
 
+        // Read, and refused, ahead of the replay record: the IdP's retry of this same request must still be good.
+        var sloAuth = await httpContext.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        if (SessionReadState.RefuseSignOut(httpContext) is { } refusal)
+            return refusal;
+
         // Single-use, in the same per-connection namespace assertions use. Within the freshness
         // window a captured request was otherwise replayable without limit.
         if (!await replayCache.CheckAndStoreAssertionIdAsync(
@@ -1322,7 +1329,6 @@ public static class SamlEndpoints
         // session was established with. Without it, a signed LogoutRequest naming ANY subject ended
         // whichever session happened to be in the browser that fetched the URL — so an attacker who
         // obtained one signed request could log out an arbitrary user by getting them to load it.
-        var sloAuth = await httpContext.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         if (sloAuth.Succeeded)
         {
             // A session that this connection did not establish is not this IdP's to end. Both halves
@@ -1502,16 +1508,8 @@ public static class SamlEndpoints
 
     private static string SanitizeReturnUrl(string? url) => Authagonal.Core.Services.LocalRedirect.Sanitize(url);
 
-    // F48c: append the error to relayState with the correct separator (relayState is the original
-    // /authorize URL and already carries a query, so a naive "?error=" produced a malformed double-"?").
     private static IResult RedirectWithError(string relayState, string error, string description)
-    {
-        // An error an earlier, failed federation appended is replaced, not added to: authorize reads two as one
-        // comma-joined value that matches no code.
-        relayState = AuthorizeEndpoint.WithoutErrorParameters(relayState);
-        var sep = relayState.Contains('?') ? '&' : '?';
-        return Results.Redirect($"{relayState}{sep}error={Uri.EscapeDataString(error)}&error_description={Uri.EscapeDataString(description)}");
-    }
+        => Results.Redirect(ReturnUrlError.Append(relayState, error, description));
 
     private static async Task<SamlIdpMetadata> GetCachedMetadataAsync(
         SamlProviderConfig config,
