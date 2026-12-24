@@ -25,6 +25,11 @@ namespace Authagonal.Tests;
 [Collection("Azurite")]
 public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsyncLifetime
 {
+    /// <summary>A request carrying this header waits, once authenticated, until <see cref="_release"/> is set.</summary>
+    private const string HoldHeader = "X-Hold";
+
+    private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private AuthagonalTestFactory _factory = null!;
     private HttpClient _client = null!;
 
@@ -35,7 +40,21 @@ public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsync
             .Build();
         _factory = new AuthagonalTestFactory
         {
-            ConfigureServices = services => services.AddAuthagonalServerSideSessions(storage),
+            ConfigureServices = services =>
+            {
+                services.AddAuthagonalServerSideSessions(storage);
+                services.PostConfigure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o =>
+                {
+                    var validate = o.Events.OnValidatePrincipal;
+                    o.Events.OnValidatePrincipal = async context =>
+                    {
+                        await validate(context);
+                        if (!context.Request.Headers.ContainsKey(HoldHeader)) return;
+                        _held.TrySetResult();
+                        await _release.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                    };
+                });
+            },
             // Every authenticated request renews the session, so a revoking request has a renewal pending.
             ConfigureAuthOptions = o => o.SecurityStampRevalidationMinutes = 0,
         };
@@ -101,6 +120,111 @@ public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsync
 
         Assert.True(Assert.Single(await SessionsAsync()).GetProperty("current").GetBoolean());
     }
+
+    /// <summary>
+    /// A request authenticated before the user signed in again, and answered after, sends no session cookie: the
+    /// one it could send names a session that is gone, and the browser has the new one.
+    /// </summary>
+    [Fact]
+    public async Task ARequestThatOutlivesASignIn_SendsNoSessionCookie()
+    {
+        await _factory.SeedTestUserAsync(email: "overlap@example.com");
+        var first = await LoginAsync("overlap@example.com");
+        var pending = GetSessionWithAsync(first, hold: true);
+        await _held.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        var second = await LoginAsync("overlap@example.com");
+
+        _release.SetResult();
+        var late = await pending;
+
+        Assert.Equal(HttpStatusCode.OK, late.StatusCode);
+        // Neither the old cookie nor a removal of the cookie: either would replace the new one in the browser.
+        Assert.Empty(SessionCookieHeaders(late));
+        Assert.Equal(HttpStatusCode.OK, (await GetSessionWithAsync(second)).StatusCode);
+        Assert.Equal(HttpStatusCode.Found, (await GetSessionWithAsync(first)).StatusCode);
+    }
+
+    /// <summary>The same for a session revoked while its request was being served, which stays revoked.</summary>
+    [Fact]
+    public async Task ARequestThatOutlivesItsSessionsRevocation_SendsNoSessionCookie()
+    {
+        await _factory.SeedTestUserAsync(email: "outlived@example.com");
+        var cookie = await LoginAsync("outlived@example.com");
+        var key = Assert.Single(await SessionsAsync()).GetProperty("sessionId").GetString();
+        var pending = GetSessionWithAsync(cookie, hold: true);
+        await _held.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(HttpStatusCode.OK, (await _client.DeleteAsync($"/api/auth/sessions/{key}")).StatusCode);
+
+        _release.SetResult();
+        var late = await pending;
+
+        Assert.Empty(SessionCookieHeaders(late));
+        Assert.Equal(HttpStatusCode.Found, (await GetSessionWithAsync(cookie)).StatusCode);
+    }
+
+    /// <summary>The control: a renewal of a session that is still there is sent its cookie.</summary>
+    [Fact]
+    public async Task ARenewalOfALiveSession_SendsItsCookie()
+    {
+        await _factory.SeedTestUserAsync(email: "kept@example.com");
+        var cookie = await LoginAsync("kept@example.com");
+        _release.SetResult();
+
+        var response = await GetSessionWithAsync(cookie, hold: true);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.NotEmpty(SessionCookieHeaders(response));
+    }
+
+    /// <summary>
+    /// A ticket format of a host's own, set after every other configuration in place of whatever was there, is
+    /// wrapped like one set before it, so signing in over a session still leaves the user signed in.
+    /// </summary>
+    [Fact]
+    public async Task AHostsPostConfiguredTicketFormat_SurvivesSigningInAgain()
+    {
+        var storage = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Storage:ConnectionString"] = azurite.ConnectionString })
+            .Build();
+        RecordingWrapper? own = null;
+        await using var factory = new AuthagonalTestFactory
+        {
+            ConfigureServices = services =>
+            {
+                services.AddAuthagonalServerSideSessions(storage);
+                services.PostConfigure<CookieAuthenticationOptions>(
+                    CookieAuthenticationDefaults.AuthenticationScheme,
+                    o => o.TicketDataFormat = own = new RecordingWrapper(
+                        new TicketDataFormat(new EphemeralDataProtectionProvider().CreateProtector("host"))));
+            },
+        };
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await factory.SeedTestDataAsync();
+        await factory.SeedTestUserAsync(email: "format@example.com");
+        var login = new { email = "format@example.com", password = "Test1234!" };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/auth/login", login)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/auth/login", login)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+        Assert.True(own!.Written > 0);
+    }
+
+    private sealed class RecordingWrapper(ISecureDataFormat<AuthenticationTicket> inner)
+        : ISecureDataFormat<AuthenticationTicket>
+    {
+        public int Written { get; private set; }
+        public string Protect(AuthenticationTicket data) => Protect(data, null);
+        public string Protect(AuthenticationTicket data, string? purpose) { Written++; return inner.Protect(data, purpose); }
+        public AuthenticationTicket? Unprotect(string? protectedText) => inner.Unprotect(protectedText);
+        public AuthenticationTicket? Unprotect(string? protectedText, string? purpose) => inner.Unprotect(protectedText, purpose);
+    }
+
+    private static IEnumerable<string> SessionCookieHeaders(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Set-Cookie", out var values)
+            ? values.Where(v => v.StartsWith(".AspNetCore.Cookies", StringComparison.Ordinal))
+            : [];
 
     /// <summary>A password reset changes the security stamp. A cookie copied before it stays dead after the user
     /// signs in again.</summary>
@@ -172,11 +296,14 @@ public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsync
     }
 
     /// <summary>A host's own ticket format still writes the cookie, with the new key in it, whichever side of the
-    /// core registration the sessions are added.</summary>
+    /// core registration the sessions are added, and whether it is set with <c>Configure</c> or
+    /// <c>PostConfigure</c>.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AHostsOwnTicketFormat_IsGivenTheNewKey(bool sessionsFirst)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AHostsOwnTicketFormat_IsGivenTheNewKey(bool sessionsFirst, bool postConfigured)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Storage:ConnectionString"] = azurite.ConnectionString })
@@ -186,11 +313,15 @@ public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsync
         services.AddSingleton<IConfiguration>(configuration);
         services.AddLogging();
         services.AddDataProtection();
-        services.Configure<CookieAuthenticationOptions>(
-            CookieAuthenticationDefaults.AuthenticationScheme, o => o.TicketDataFormat = own);
+        if (!postConfigured)
+            services.Configure<CookieAuthenticationOptions>(
+                CookieAuthenticationDefaults.AuthenticationScheme, o => o.TicketDataFormat = own);
         if (sessionsFirst) services.AddAuthagonalServerSideSessions(configuration);
         services.AddAuthagonalCore(configuration);
         if (!sessionsFirst) services.AddAuthagonalServerSideSessions(configuration);
+        if (postConfigured)
+            services.PostConfigure<CookieAuthenticationOptions>(
+                CookieAuthenticationDefaults.AuthenticationScheme, o => o.TicketDataFormat = own);
         using var provider = services.BuildServiceProvider();
         var format = provider.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
             .Get(CookieAuthenticationDefaults.AuthenticationScheme).TicketDataFormat;
@@ -201,6 +332,38 @@ public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsync
         format.Protect(Ticket("old"));
 
         Assert.Equal("new", Assert.Single(own.Written!.Principal.Claims).Value);
+    }
+
+    /// <summary>The wrapping is done as a validation, so a host's own validation sees the host's types only when it
+    /// is registered before the core registration.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHostsOwnValidation_SeesItsOwnCookieManager_OnlyIfRegisteredFirst(bool first)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Storage:ConnectionString"] = azurite.ConnectionString })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddLogging();
+        services.AddDataProtection();
+        void Validate() => services
+            .AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
+            .Validate(o => o.CookieManager is ChunkingCookieManager);
+        if (first) Validate();
+        services.AddAuthagonalCore(configuration);
+        services.AddAuthagonalServerSideSessions(configuration);
+        if (!first) Validate();
+        using var provider = services.BuildServiceProvider();
+        var monitor = provider.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>();
+
+        var failure = Record.Exception(() => monitor.Get(CookieAuthenticationDefaults.AuthenticationScheme));
+
+        if (first)
+            Assert.Null(failure);
+        else
+            Assert.IsType<OptionsValidationException>(failure);
     }
 
     private sealed class RecordingFormat : ISecureDataFormat<AuthenticationTicket>
@@ -235,10 +398,11 @@ public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsync
     }
 
     // A client with no cookie jar, so that the request carries exactly the cookie given.
-    private Task<HttpResponseMessage> GetSessionWithAsync(string cookie)
+    private Task<HttpResponseMessage> GetSessionWithAsync(string cookie, bool hold = false)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/session");
         request.Headers.Add("Cookie", cookie);
+        if (hold) request.Headers.Add(HoldHeader, "1");
         return _factory.CreateClient().SendAsync(request);
     }
 

@@ -5,7 +5,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Web;
+using Authagonal.Core.Models;
+using Authagonal.Core.Stores;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Authagonal.Tests;
 
@@ -18,9 +21,12 @@ public sealed class ProtocolEndpointsTests : IAsyncLifetime
 {
     private readonly ProtocolTestHost _host = new();
     private HttpClient _client = null!;
+    private InterleavingGrantStore _grants = null!;
 
     public Task InitializeAsync()
     {
+        _host.ConfigureServices = services =>
+            services.AddSingleton<IGrantStore>(_grants = new InterleavingGrantStore(_host.GrantStore));
         _client = _host.CreateClient();
         return Task.CompletedTask;
     }
@@ -120,6 +126,32 @@ public sealed class ProtocolEndpointsTests : IAsyncLifetime
         var second = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(string.IsNullOrEmpty(second.GetProperty("access_token").GetString()));
         Assert.NotEqual(firstRefresh, second.GetProperty("refresh_token").GetString());
+    }
+
+    /// <summary>A grant that stays too busy to write is answered here as by the server: 503, to be sent again.</summary>
+    [Fact]
+    public async Task RefreshTokenGrant_OnAGrantTooBusyToWrite_IsTemporarilyUnavailable()
+    {
+        await SignInAsync();
+        var (verifier, challenge) = NewPkcePair();
+        var code = await AuthorizeAndExtractCodeAsync(AuthorizeUrl(challenge));
+        var refreshToken = (await RedeemCodeAsync(code, verifier)).GetProperty("refresh_token").GetString()!;
+        var client = (await _host.ClientStore.GetAsync(ProtocolTestHost.SpaClientId))!;
+        client.RefreshTokenUsage = RefreshTokenUsage.ReUse;
+        await _host.ClientStore.UpsertAsync(client);
+        _grants.ConditionalUpdatesToLose = int.MaxValue;
+
+        var response = await _client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "refresh_token",
+            ["client_id"] = ProtocolTestHost.SpaClientId,
+            ["refresh_token"] = refreshToken,
+        }));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.True(response.Headers.RetryAfter?.Delta > TimeSpan.Zero);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("temporarily_unavailable", body.GetProperty("error").GetString());
     }
 
     [Fact]

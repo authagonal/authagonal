@@ -20,6 +20,9 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
     /// <summary>Runs before a write lost that way is reported.</summary>
     public Func<Task>? WhenWriteLost { get; set; }
 
+    /// <summary>How many of the next claims of a grant report a lost race without writing.</summary>
+    public int ClaimsToLose { get; set; }
+
     /// <summary>Runs <paramref name="writer"/> once, straight after the next read of <paramref name="key"/>.</summary>
     public void AfterNextRead(string key, Func<Task> writer) => _pending = (key, writer);
 
@@ -59,6 +62,14 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
 
     /// <summary>Runs <paramref name="writer"/> once, straight before the next removal by key.</summary>
     public void BeforeNextRemove(Func<Task> writer) => _beforeRemove = writer;
+
+    private Func<Task>? _beforeClaim;
+
+    /// <summary>
+    /// The next claim of a grant runs <paramref name="writer"/> and then reports a lost race without writing, as a
+    /// store does when that writer changed the row between its read and its conditional write.
+    /// </summary>
+    public void LoseNextClaimTo(Func<Task> writer) => _beforeClaim = writer;
 
     public async Task<PersistedGrant?> GetAsync(string key, CancellationToken ct = default)
     {
@@ -100,6 +111,19 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
     }
     public async Task<bool> TryMarkConsumedAsync(PersistedGrant grant, CancellationToken ct = default)
     {
+        if (ClaimsToLose > 0)
+        {
+            ClaimsToLose--;
+            return false;
+        }
+
+        if (_beforeClaim is { } earlier)
+        {
+            _beforeClaim = null;
+            await earlier();
+            return false;
+        }
+
         var marked = await inner.TryMarkConsumedAsync(grant, ct);
         if (marked && _afterConsume is { } writer)
         {

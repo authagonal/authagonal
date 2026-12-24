@@ -1,6 +1,7 @@
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
+using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -35,6 +36,10 @@ public static class UserinfoEndpoint
             // Validate the JWT
             var issuer = tenantContext.Issuer;
             var keys = keyManager.GetSecurityKeys().Select(Authagonal.Protocol.Services.ProtocolSigningKeyOps.JwkToSecurityKey).ToList();
+            // With no key read, a good token cannot be told from a bad one, and invalid_token ends it.
+            if (keys.Count == 0)
+                return Authagonal.Protocol.Endpoints.TokenGrantHandlers.SigningKeyUnavailable(
+                    httpContext, SigningKeyUnavailableException.NoneRead());
 
             var validationParams = new TokenValidationParameters
             {

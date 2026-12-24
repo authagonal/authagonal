@@ -84,6 +84,7 @@ public sealed class DurableRateLimiter(
     private readonly InProcessRateLimiter _fallback = new();
 
     private int _outage;
+    private int _abandonedReported;
     private long _lastFaultTicks;
 
     public async Task<bool> IsRateLimitedAsync(
@@ -112,10 +113,14 @@ public sealed class DurableRateLimiter(
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(StoreTimeout);
 
+        // Waited on rather than only cancelled, because not every store returns when its token fires. Task.Run
+        // takes the call off this request's path, and one given up on is left to finish on its own.
+        var call = Task.Run(
+            () => store.IncrementAsync(bucketKey, expiresAt, timeout.Token), CancellationToken.None);
         long count;
         try
         {
-            count = await store.IncrementAsync(bucketKey, expiresAt, timeout.Token);
+            count = await call.WaitAsync(timeout.Token);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -153,6 +158,11 @@ public sealed class DurableRateLimiter(
             StoreFaulted(ex);
             return await _fallback.IsRateLimitedAsync(key, maxAttempts, window, ct);
         }
+        finally
+        {
+            if (timeout.IsCancellationRequested && !call.IsCompletedSuccessfully)
+                ObserveAbandoned(call);
+        }
 
         StoreAnswered();
         return count > maxAttempts;
@@ -170,6 +180,24 @@ public sealed class DurableRateLimiter(
             "The cluster-wide bound is NOT in effect meanwhile.");
     }
 
+    /// <summary>
+    /// Logs why a call that was given up on failed, which the timeout that gave up on it does not say. Once per
+    /// outage, and observed every time.
+    /// </summary>
+    private void ObserveAbandoned(Task<long> call) => _ = call.ContinueWith(
+        failed =>
+        {
+            var error = failed.Exception!.GetBaseException();
+            if (error is OperationCanceledException || Interlocked.Exchange(ref _abandonedReported, 1) != 0)
+                return;
+
+            logger.LogWarning(error,
+                "Durable rate limiter: a store call it had stopped waiting for has failed since.");
+        },
+        CancellationToken.None,
+        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+        TaskScheduler.Default);
+
     private void StoreAnswered()
     {
         if (Volatile.Read(ref _outage) == 0
@@ -177,6 +205,7 @@ public sealed class DurableRateLimiter(
             || Interlocked.Exchange(ref _outage, 0) == 0)
             return;
 
+        Interlocked.Exchange(ref _abandonedReported, 0);
         logger.LogWarning("Durable rate limiter store is answering again; budgets are cluster-wide.");
     }
 }

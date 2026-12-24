@@ -61,6 +61,11 @@ public static class IntrospectionEndpoint
 
         // Try to validate as a JWT (access token / id token)
         var handler = new JsonWebTokenHandler();
+        // With no key read, a JWT of ours cannot be told from any other: not "inactive", which says it is dead.
+        if (handler.CanReadToken(token) && keyManager.GetSecurityKeys().Count == 0)
+            return Authagonal.Protocol.Endpoints.TokenGrantHandlers.SigningKeyUnavailable(
+                httpContext, SigningKeyUnavailableException.NoneRead());
+
         try
         {
             var jwt = handler.ReadJsonWebToken(token);

@@ -56,7 +56,7 @@ Trong `appsettings.json`:
 }
 ```
 
-`TryTimeoutSeconds` là tùy chọn (mặc định 60). Giá trị này áp dụng trọn vẹn cho Try khi SCIM thêm ai đó vào một tổ chức hoặc cho họ trở lại, và cho `/groups/try`; mọi Try khác (đăng ký, đăng nhập, quản trị viên tạo) bị bỏ sau tối đa 10 giây, bất kể giá trị là bao nhiêu. Hãy tăng nó khi ứng dụng downstream thực hiện công việc thực sự trong hai lệnh gọi đó. Confirm, Cancel và Deprovision luôn dùng một thời gian chờ cố định ngắn (10 giây) và không điều chỉnh được; chúng lúc nào cũng nên nhẹ.
+`TryTimeoutSeconds` là tùy chọn (mặc định 60). Giá trị này áp dụng trọn vẹn cho Try khi SCIM thêm ai đó vào một tổ chức hoặc cho họ trở lại, và cho `/groups/try`; mọi Try khác (đăng ký, đăng nhập, quản trị viên tạo) bị bỏ sau tối đa 10 giây, bất kể giá trị là bao nhiêu. Hãy tăng nó khi ứng dụng downstream thực hiện công việc thực sự trong hai lệnh gọi đó. Confirm, Cancel và Deprovision luôn dùng một thời gian chờ cố định ngắn (10 giây) và không điều chỉnh được; chúng lúc nào cũng nên nhẹ. Giá trị bằng 0 hoặc nhỏ hơn đặt trong cấu hình sẽ khiến host không khởi động được, kèm thông báo nêu tên thiết lập.
 
 Mục cấu hình `ProvisioningApps` chỉ được đọc khi không có `IProvisioningAppStore` nào được đăng ký. Các provider Azure Table, AWS và SQL đều đăng ký một store như vậy, và khi đó thư viện phân giải ứng dụng từ store (xem [Tùy biến cách phân giải ứng dụng](#custom-app-resolution)), nên với một provider lưu trữ bền vững, hãy định nghĩa ứng dụng qua admin API thay vì trong `appsettings.json`.
 

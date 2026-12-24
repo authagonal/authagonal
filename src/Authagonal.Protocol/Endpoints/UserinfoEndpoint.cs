@@ -1,6 +1,7 @@
 using Authagonal.Core.Constants;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Protocol.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -33,6 +34,9 @@ internal static class UserinfoEndpoint
             // JsonWebKey already implements SecurityKey — no conversion needed,
             // and this works for both EC and RSA without algorithm-specific handling.
             var keys = keyManager.GetSecurityKeys().Select(Authagonal.Protocol.Services.ProtocolSigningKeyOps.JwkToSecurityKey).ToList();
+            // With no key read, a good token cannot be told from a bad one, and invalid_token ends it.
+            if (keys.Count == 0)
+                return TokenGrantHandlers.SigningKeyUnavailable(httpContext, SigningKeyUnavailableException.NoneRead());
 
             var validationParams = new TokenValidationParameters
             {

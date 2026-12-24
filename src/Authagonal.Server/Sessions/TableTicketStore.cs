@@ -46,6 +46,10 @@ internal sealed class TableTicketStore(
     /// <summary><c>HttpContext.Items</c> key set when a sign-in on this request raises <c>SigningIn</c>.</summary>
     internal const string SigningInItem = "Authagonal.Sessions.SigningIn";
 
+    /// <summary><c>HttpContext.Items</c> key set when the cookie handler's renewal found no session to renew, so
+    /// that <see cref="SessionCookieManager"/> sends no cookie for it.</summary>
+    internal const string SessionGoneItem = "Authagonal.Sessions.Gone";
+
     /// <summary>
     /// At-rest protection for the serialized ticket. Passthrough when no <see cref="IFieldCipher"/> is
     /// registered, which is the historical layout and keeps an existing deployment reading its own rows.
@@ -95,11 +99,16 @@ internal sealed class TableTicketStore(
     public async Task RenewAsync(string key, AuthenticationTicket ticket, HttpContext httpContext, CancellationToken cancellationToken)
     {
         var current = CurrentKey(httpContext, key);
+        httpContext.Items.Remove(SessionGoneItem);
         if (httpContext.Items[SignedOutItem] as string != key && !CookieSignInHelper.IsCompletedLogin(ticket.Properties))
         {
             try
             {
-                await RenewAsync(current, ticket);
+                // Removed while this request was running: a sign-in elsewhere in the browser gave the session a new
+                // id, or it was revoked. The handler goes on to send the cookie of the old id, which would replace
+                // whatever cookie the browser holds by now.
+                if (!await WriteAsync(current, ticket, isNew: false))
+                    httpContext.Items[SessionGoneItem] = true;
             }
             // The handler renews a session it authenticated as the response starts, so a throw here answers 500 to
             // every request with this cookie for as long as writes fail. A SignInAsync has something to report, and
@@ -313,7 +322,8 @@ internal sealed class TableTicketStore(
         catch (RequestFailedException ex) when (ex.Status == 404) { /* already gone */ }
     }
 
-    private async Task WriteAsync(string key, AuthenticationTicket ticket, bool isNew)
+    /// <returns>False when a renewal found the session gone.</returns>
+    private async Task<bool> WriteAsync(string key, AuthenticationTicket ticket, bool isNew)
     {
         // Taken off before the ticket is serialised: it describes this write, not the session.
         var completedLogin = CookieSignInHelper.TakeCompletedLogin(ticket.Properties);
@@ -336,9 +346,9 @@ internal sealed class TableTicketStore(
         if (isNew || completedLogin)
             await sessions.UpsertEntityAsync(session, TableUpdateMode.Replace);
         else if (!await UpdateIfExistsAsync(sessions, session, TableUpdateMode.Replace))
-            return;
+            return false;
 
-        if (string.IsNullOrEmpty(userId)) return;
+        if (string.IsNullOrEmpty(userId)) return true;
 
         var ctx = httpContextAccessor.HttpContext;
         var indexEntity = new SessionIndexEntity
@@ -363,12 +373,16 @@ internal sealed class TableTicketStore(
             indexEntity.CreatedAt = now;
             await sessionsByUser.UpsertEntityAsync(indexEntity, TableUpdateMode.Replace);
             if (!(await sessions.GetEntityIfExistsAsync<SessionEntity>(SessionPk, key)).HasValue)
+            {
                 await DeleteIfExistsAsync(sessionsByUser, indexEntity.PartitionKey, key);
+                return false;
+            }
         }
 
         // A new session (login) is the trigger to reap this user's expired ones — cheap, no background
         // job, and off the per-request renew path.
         if (isNew) await SweepExpiredForUserAsync(userId);
+        return true;
     }
 
     // If-Match: * — the write lands only on a row that is still there.

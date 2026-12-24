@@ -36,10 +36,13 @@ public sealed class RuntimeVersionFloorTests
         public string Text => string.Join("\n", Entries.Select(e => e.Message));
     }
 
-    private static (Capture Log, RuntimeVersionFloor Check) Build(string running, bool require = false)
+    /// <summary>Both shared frameworks at <paramref name="running"/>, unless ASP.NET Core is given its own.</summary>
+    private static (Capture Log, RuntimeVersionFloor Check) Build(
+        string running, bool require = false, string? aspNetCore = null)
     {
         var log = new Capture();
-        return (log, new RuntimeVersionFloor(log, require, () => Version.Parse(running)));
+        return (log, new RuntimeVersionFloor(
+            log, require, () => Version.Parse(running), () => Version.Parse(aspNetCore ?? running)));
     }
 
     // ── the boundary ─────────────────────────────────────────────────────────────
@@ -124,11 +127,78 @@ public sealed class RuntimeVersionFloorTests
     public async Task Unreadable_version_is_not_judged()
     {
         var log = new Capture();
-        var check = new RuntimeVersionFloor(log, requireMinimumRuntime: true, () => null);
+        var check = new RuntimeVersionFloor(log, requireMinimumRuntime: true, () => null, () => null);
 
         await check.StartAsync(CancellationToken.None);
 
         Assert.Empty(log.Entries);
+    }
+
+    // ── the two shared frameworks ────────────────────────────────────────────────
+
+    /// <summary>
+    /// The XML, PKCS and CBOR fixes ship in the ASP.NET Core shared framework, which can be a patch behind a
+    /// runtime that is at the floor. The message names the one that is behind, and only that one.
+    /// </summary>
+    [Theory]
+    [InlineData("10.0.16", "10.0.11", "ASP.NET Core 10.0.11", ".NET shared framework")]
+    [InlineData("10.0.11", "10.0.16", ".NET 10.0.11", "ASP.NET Core")]
+    [InlineData("9.0.23", "9.0.19", "ASP.NET Core 9.0.19", ".NET shared framework")]
+    public async Task Either_shared_framework_below_the_floor_is_named(
+        string runtime, string aspNetCore, string named, string notNamed)
+    {
+        var (log, check) = Build(runtime, aspNetCore: aspNetCore);
+
+        await check.StartAsync(CancellationToken.None);
+
+        Assert.True(log.HasCritical);
+        Assert.Contains($"Running on {named}, below", log.Text);
+        Assert.DoesNotContain(notNamed == "ASP.NET Core" ? "ASP.NET Core shared framework" : "the .NET shared framework", log.Text);
+    }
+
+    [Fact]
+    public async Task Both_below_the_floor_are_both_named()
+    {
+        var (log, check) = Build("10.0.14", aspNetCore: "10.0.11");
+
+        await check.StartAsync(CancellationToken.None);
+
+        Assert.Contains("Running on .NET 10.0.14 and ASP.NET Core 10.0.11, below", log.Text);
+    }
+
+    /// <summary>A self-contained build can put the two on different majors, each with a floor of its own.</summary>
+    [Fact]
+    public async Task Frameworks_of_different_majors_are_each_given_their_own_floor()
+    {
+        var (log, check) = Build("10.0.14", aspNetCore: "9.0.22");
+
+        await check.StartAsync(CancellationToken.None);
+
+        Assert.Contains("10.0.16 for .NET and 9.0.23 for ASP.NET Core", log.Text);
+        Assert.Contains(
+            "Update the .NET shared framework to 10.0.16 or later and the ASP.NET Core shared framework to 9.0.23 or later.",
+            log.Text);
+    }
+
+    [Fact]
+    public async Task Require_refuses_when_only_ASP_NET_Core_is_below_the_floor()
+    {
+        var (_, check) = Build("10.0.16", require: true, aspNetCore: "10.0.15");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => check.StartAsync(CancellationToken.None));
+
+        Assert.Contains("ASP.NET Core 10.0.15", ex.Message);
+    }
+
+    /// <summary>What is read is the version of the framework the process loaded, which its install path names.</summary>
+    [Fact]
+    public void The_ASP_NET_Core_version_read_is_the_loaded_frameworks()
+    {
+        var installed = Path.GetFileName(Path.GetDirectoryName(
+            typeof(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationHandler).Assembly.Location))!;
+
+        Assert.Equal(Version.Parse(installed.Split('-')[0]), RuntimeVersionFloor.ReadAspNetCoreVersion());
     }
 
     // ── refuse versus log ────────────────────────────────────────────────────────

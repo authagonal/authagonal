@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using Authagonal.Core.Models;
 using Authagonal.Protocol.Services;
 using Microsoft.AspNetCore.Http;
@@ -226,12 +228,38 @@ internal static class TokenGrantHandlers
             ? JsonResults.ClientRefusal(error, description, realm: "token")
             : TokenError(error, description);
 
+    /// <summary>503 for a grant too busy to write, so that the caller sends the request again.</summary>
+    public static IResult GrantBusy(HttpContext httpContext, GrantBusyException ex)
+    {
+        // Already logged where the write was given up on.
+        httpContext.Response.Headers.RetryAfter =
+            ((int)GrantBusyException.RetryAfter.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+        return JsonResults.OAuthError("temporarily_unavailable", ex.Message, StatusCodes.Status503ServiceUnavailable);
+    }
+
+    /// <summary>When each host last logged that it had read no key.</summary>
+    private static readonly ConditionalWeakTable<ILoggerFactory, StrongBox<long>> NoKeyReadLogged = new();
+
+    /// <summary>
+    /// The key set and userinfo answer anyone, so a node that has read no key says so at most once in 30 seconds
+    /// rather than for every request.
+    /// </summary>
+    private static bool NoKeyReadIsDue(ILoggerFactory host)
+    {
+        var last = NoKeyReadLogged.GetValue(host, static _ => new StrongBox<long>(long.MinValue));
+        var seen = Interlocked.Read(ref last.Value);
+        var now = Environment.TickCount64;
+        return (seen == long.MinValue || now - seen >= 30_000)
+            && Interlocked.CompareExchange(ref last.Value, now, seen) == seen;
+    }
+
     /// <summary>503 while there is no usable signing key, so that a client keeps its grant and retries.</summary>
     public static IResult SigningKeyUnavailable(HttpContext httpContext, SigningKeyUnavailableException ex)
     {
-        httpContext.RequestServices.GetRequiredService<ILoggerFactory>()
-            .CreateLogger("Authagonal.TokenEndpoint")
-            .LogError(ex, "No usable signing key; the token request is answered 503");
+        var loggers = httpContext.RequestServices.GetRequiredService<ILoggerFactory>();
+        if (!ex.NoKeyRead || NoKeyReadIsDue(loggers))
+            loggers.CreateLogger("Authagonal.TokenEndpoint")
+                .LogError(ex, "No usable signing key; the request is answered 503");
 
         // ProtocolKeyManager retries at most this far apart while its cached key cannot be used.
         httpContext.Response.Headers.RetryAfter = "30";

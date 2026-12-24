@@ -1,13 +1,17 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using Authagonal.AzureProvider;
 using Authagonal.AzureProvider.Stores;
 using Authagonal.Core.Services;
+using Authagonal.SqlProvider.Sql;
+using Authagonal.SqlProvider.Stores;
 using Authagonal.Tests.Infrastructure;
 using Azure;
 using Azure.Core;
 using Azure.Core.Pipeline;
 using Azure.Data.Tables;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -84,6 +88,135 @@ public sealed class RateLimitStoreFaultTests
 
         Assert.NotEqual(HttpStatusCode.TooManyRequests, statuses[0]);
         Assert.Equal(HttpStatusCode.TooManyRequests, statuses[1]);
+    }
+
+    /// <summary>
+    /// A store that does not stop for its token is not waited for past the time allowed. SQLite is one: its
+    /// calls run on the caller's thread and retry a locked database until the command times out.
+    /// </summary>
+    [Fact]
+    public async Task ALockedSqliteDatabase_DoesNotHoldTheCheckPastItsTime()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"authagonal-locked-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={path};Default Timeout=15;Pooling=False";
+        try
+        {
+            await using var source = new SqlDataSource(new SqliteDialect(connectionString));
+            await source.EnsureTableAsync("RateLimitCounters");
+            var limiter = new DurableRateLimiter(
+                new SqlRateLimitCounterStore(new SqlTable(source, "RateLimitCounters"), EnvPartitioner.Live),
+                NullLogger<DurableRateLimiter>.Instance);
+            await using var holder = new SqliteConnection(connectionString);
+            await holder.OpenAsync();
+            await using (var begin = holder.CreateCommand())
+            {
+                begin.CommandText = "BEGIN EXCLUSIVE";
+                await begin.ExecuteNonQueryAsync();
+            }
+
+            var clock = Stopwatch.StartNew();
+            var first = await limiter.IsRateLimitedAsync("locked", 1, TimeSpan.FromMinutes(10));
+            var firstTook = clock.Elapsed;
+            var second = await limiter.IsRateLimitedAsync("locked", 1, TimeSpan.FromMinutes(10));
+
+            Assert.InRange(firstTook, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(6));
+            // Counted in this instance, against the same budget.
+            Assert.False(first);
+            Assert.True(second);
+        }
+        finally
+        {
+            foreach (var file in new[] { path, path + "-wal", path + "-shm" })
+            {
+                try { File.Delete(file); }
+                catch (IOException) { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Each SQLite call blocks the thread that makes it, so a burst on a locked database must not be given a
+    /// thread per check: the answers need threads too.
+    /// </summary>
+    [Fact]
+    public async Task ABurstOnALockedSqliteDatabase_IsAnsweredInItsTime_AndTheLogSaysWhy()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"authagonal-locked-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={path};Default Timeout=15;Pooling=False";
+        try
+        {
+            await using var source = new SqlDataSource(new SqliteDialect(connectionString));
+            await source.EnsureTableAsync("RateLimitCounters");
+            var log = new CauseLogger();
+            var limiter = new DurableRateLimiter(
+                new SqlRateLimitCounterStore(new SqlTable(source, "RateLimitCounters"), EnvPartitioner.Live), log);
+            await using var holder = new SqliteConnection(connectionString);
+            await holder.OpenAsync();
+            await using (var begin = holder.CreateCommand())
+            {
+                begin.CommandText = "BEGIN EXCLUSIVE";
+                await begin.ExecuteNonQueryAsync();
+            }
+
+            var clock = Stopwatch.StartNew();
+            var answers = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => Task.Run(
+                () => limiter.IsRateLimitedAsync("burst", 25, TimeSpan.FromHours(1)))));
+            var took = clock.Elapsed;
+
+            Assert.True(took < TimeSpan.FromSeconds(8), $"50 checks took {took.TotalSeconds:F1} s");
+            // All counted in this instance, against the same budget.
+            Assert.Equal(25, answers.Count(limited => limited));
+            Assert.Contains(log.Causes, cause => cause.Contains("database is locked", StringComparison.Ordinal));
+        }
+        finally
+        {
+            foreach (var file in new[] { path, path + "-wal", path + "-shm" })
+            {
+                try { File.Delete(file); }
+                catch (IOException) { }
+            }
+        }
+    }
+
+    /// <summary>Fails some seconds after it was asked, whatever its token says.</summary>
+    private sealed class LateFailureStore : IRateLimitCounterStore
+    {
+        public async Task<long> IncrementAsync(string bucketKey, DateTimeOffset expiresAt, CancellationToken ct = default)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), CancellationToken.None);
+            throw new InvalidOperationException("the store's own reason");
+        }
+    }
+
+    [Fact]
+    public async Task ACallGivenUpOn_HasItsFailureLogged()
+    {
+        var log = new CauseLogger();
+        var limiter = new DurableRateLimiter(new LateFailureStore(), log);
+
+        await limiter.IsRateLimitedAsync("late", 1, TimeSpan.FromMinutes(1));
+        for (var i = 0; i < 100 && !log.Causes.Contains("the store's own reason"); i++)
+            await Task.Delay(100);
+
+        Assert.Contains("the store's own reason", log.Causes);
+    }
+
+    /// <summary>Keeps the message of each exception logged.</summary>
+    private sealed class CauseLogger : ILogger<DurableRateLimiter>
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _causes = new();
+
+        public IReadOnlyCollection<string> Causes => _causes;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (exception is not null) _causes.Enqueue(exception.GetBaseException().Message);
+        }
     }
 
     [Fact]

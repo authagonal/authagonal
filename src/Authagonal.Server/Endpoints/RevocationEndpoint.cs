@@ -60,19 +60,38 @@ public static class RevocationEndpoint
             // token_type_hint exists to disambiguate.
             //
             // Try access_token first when hinted, otherwise try refresh_token first (historical default).
-            if (tokenTypeHint == "access_token")
+            try
             {
-                if (!await TryRevokeAccessTokenAsync(token, clientId, keyManager, tenantContext, revokedTokenStore, ct))
-                    await tokenService.RevokeRefreshTokenAsync(token, clientId, ct);
+                if (tokenTypeHint == "access_token")
+                {
+                    if (!await TryRevokeAccessTokenAsync(token, clientId, keyManager, tenantContext, revokedTokenStore, ct))
+                        await tokenService.RevokeRefreshTokenAsync(token, clientId, ct);
+                }
+                else
+                {
+                    var refreshRevoked = await tokenService.RevokeRefreshTokenAsync(token, clientId, ct);
+                    if (!refreshRevoked)
+                        await TryRevokeAccessTokenAsync(token, clientId, keyManager, tenantContext, revokedTokenStore, ct);
+                }
             }
-            else
+            catch (GrantBusyException ex)
             {
-                var refreshRevoked = await tokenService.RevokeRefreshTokenAsync(token, clientId, ct);
-                if (!refreshRevoked)
-                    await TryRevokeAccessTokenAsync(token, clientId, keyManager, tenantContext, revokedTokenStore, ct);
+                // RFC 7009 §2.2.1: on a 503 the client takes the token to be still there and may send it again.
+                return Authagonal.Protocol.Endpoints.TokenGrantHandlers.GrantBusy(httpContext, ex);
+            }
+            catch (SigningKeyUnavailableException ex)
+            {
+                return Authagonal.Protocol.Endpoints.TokenGrantHandlers.SigningKeyUnavailable(httpContext, ex);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // The caller hung up, or the host's request timeout ran out: not a fault to log. Not a 200
+                // either, for a caller still there, since the revocation may not have been made.
+                return Results.StatusCode(StatusCodes.Status499ClientClosedRequest);
             }
 
-            // Per RFC 7009, always return 200 OK
+            // Per RFC 7009, 200 OK whether or not there was anything to revoke. A revocation that could not be
+            // finished has not come this far.
             return Results.Ok();
         })
         .AllowAnonymous()
@@ -86,10 +105,19 @@ public static class RevocationEndpoint
         string token, string clientId, IKeyManager keyManager, ITenantContext tenantContext,
         IRevokedTokenStore revokedTokenStore, CancellationToken ct)
     {
+        var handler = new JsonWebTokenHandler();
+        // Anything else is not an access token, and may be a refresh token presented with the wrong hint.
+        if (!handler.CanReadToken(token)) return false;
+
+        // Outside the catch below, which would take a node with no key for a token that is not one of ours.
+        var published = keyManager.GetSecurityKeys();
+        if (published.Count == 0) throw SigningKeyUnavailableException.NoneRead();
+
+        string? jti;
+        DateTimeOffset expiresAt;
         try
         {
-            var handler = new JsonWebTokenHandler();
-            var keys = keyManager.GetSecurityKeys().Select(Authagonal.Protocol.Services.ProtocolSigningKeyOps.JwkToSecurityKey).ToList();
+            var keys = published.Select(Authagonal.Protocol.Services.ProtocolSigningKeyOps.JwkToSecurityKey).ToList();
 
             var result = await handler.ValidateTokenAsync(token, new TokenValidationParameters
             {
@@ -109,10 +137,9 @@ public static class RevocationEndpoint
             var tokenClientId = result.Claims.TryGetValue("client_id", out var cidObj) ? cidObj?.ToString() : null;
             if (!string.Equals(tokenClientId, clientId, StringComparison.Ordinal)) return false;
 
-            var jti = result.Claims.TryGetValue("jti", out var jtiObj) ? jtiObj?.ToString() : null;
+            jti = result.Claims.TryGetValue("jti", out var jtiObj) ? jtiObj?.ToString() : null;
             if (string.IsNullOrWhiteSpace(jti)) return false;
 
-            DateTimeOffset expiresAt;
             if (result.Claims.TryGetValue("exp", out var expObj) && expObj is not null &&
                 long.TryParse(expObj.ToString(), out var expSeconds))
             {
@@ -122,14 +149,15 @@ public static class RevocationEndpoint
             {
                 expiresAt = DateTimeOffset.UtcNow.AddHours(24);
             }
-
-            await revokedTokenStore.AddAsync(jti, expiresAt, clientId, ct);
-            return true;
         }
         catch
         {
             return false;
         }
+
+        // Outside the catch: a store that will not take the entry has revoked nothing.
+        await revokedTokenStore.AddAsync(jti, expiresAt, clientId, ct);
+        return true;
     }
 
 }

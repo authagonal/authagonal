@@ -9,6 +9,10 @@
   set-up after their password, after which the source's authenticator is never imported. The hosted runner cannot do
   this, because it runs after the server is listening. To see whether you are affected, and what to do if the CLI cannot
   write your target, see "Before you upgrade" in `docs/migration.md`.
+- **Remove a `ProvisioningApps:{id}:TryTimeoutSeconds` of zero or less from configuration before upgrading,** where
+  apps are read from configuration. The host now refuses to start, naming it. Such a value gave a Try no time: zero
+  cancelled it as it was being made, and a negative number failed it. With an `IProvisioningAppStore` registered, as
+  the Azure, AWS and SQL providers do, the section is not read and the host starts as before.
 - **Finish the upgrade before a directory sends a very large group to Azure Table Storage.** A SCIM group of more
   members than one table property holds (about 900) is stored across several, and a node on v0.32.0 or earlier reads,
   and writes back, only the first part of it.
@@ -635,6 +639,14 @@
   one works once the key is back. Any other such exception is now an unexpected error like any other (500). Refusals
   keep their codes and messages, and so does a hook that throws to refuse. A custom `IProtocolTokenService` or subject
   resolver that threw `InvalidOperationException` to refuse now gets a 500; throw `ProtocolTokenException` instead.
+- **A node that has read no signing key no longer judges a token.** It answered `/connect/revocation` of an access token
+  with `200` without revoking it, `/connect/introspect` with `active: false`, userinfo with `401 invalid_token`, and the
+  JWKS with an empty key set that could be cached for an hour. All now answer `503` `temporarily_unavailable` with
+  `Retry-After: 30`. An invalid token on a node that has its keys is answered as before, and a refresh token, which
+  needs no key, is still introspected and revoked without one. Elsewhere such a node answers as before: end-session
+  ignores the ID token hint, and the admin API and the other endpoints behind the bearer scheme answer `401`. A custom
+  `IKeyManager` is read the same way: an empty `GetSecurityKeys` now means that no key has been read, so one that signs
+  must list the public key it signs with, or the four endpoints above answer `503` for as long as the list is empty.
 - **A rate-limited client authentication answers 429, not `invalid_client`.** Over the client-secret limit, the token,
   PAR, introspection, revocation and device authorization endpoints answered 401 `invalid_client`, which tells a client
   that its credentials are wrong. They now answer 429 `temporarily_unavailable` with `Retry-After: 60` and no
@@ -867,19 +879,42 @@
 - **A reused refresh token's grant is written back only while it is still live.** For a client that reuses its refresh
   token, a grant revoked or consumed while the refresh was being served stays so, and the request answers
   `invalid_grant`. Refreshes of one token running at once each record their access token on the grant, so revoking the
-  refresh token revokes all of them, and two retries inside the reuse grace window are both served. To that end a grant
-  read by key carries `PersistedGrant.Version`, and `TryUpdateDataIfUnconsumedAsync` writes only if the row is still at
-  it. A host's own `IGrantStore` behaves as before until it sets the property and checks it. A write still beaten after
-  ten attempts fails the request as a server error, not `invalid_grant`, and ends no session.
+  refresh token revokes them too, and two retries inside the reuse grace window are both served. The one exception is a
+  revocation that overlaps a refresh: an access token issued by a `ReUse` refresh, or by a retry inside the grace
+  window, while the revocation is being made can stay valid until it expires. To that end a grant read by key carries
+  `PersistedGrant.Version`, and `TryUpdateDataIfUnconsumedAsync` writes only if the row is still at it. A host's own
+  `IGrantStore` behaves as before until it sets the property and checks it. A write that loses to another is made again
+  after a random, growing pause, and a `ReUse` refresh keeps the scopes it filtered when it does, so its answer's `scope`
+  and ID token leave out what the client or the user is no longer allowed. A request whose grant cannot be written within
+  5 seconds answers `503` `temporarily_unavailable` with `Retry-After`: no access token is issued, the refresh token
+  stays good and no session ends. A retry inside the grace window gives that answer only while the request it asks for
+  still falls inside the window, giving up sooner to leave the time; with less than 3 seconds of the window left it
+  tries for the whole 5 seconds and then answers `invalid_grant`, revoking nothing.
+- **A retry inside the reuse grace window is checked as a refresh is.** It is answered with only the scopes the client is
+  still allowed, and with `invalid_grant`, revoking nothing, when none is left. The host's issuance gate
+  (`IAuthHook.OnTokenIssuingAsync`) is now asked about it, with the same inputs as for any refresh, so a host that
+  refuses the user answers `access_denied` and ends nothing. A retry got neither check before. A refresh that loses the
+  rotation to another of the same token is served as a retry, and asks the gate a second time.
+- **A revocation that cannot finish is not answered as done.** `/connect/revocation` answers `503`
+  `temporarily_unavailable` with `Retry-After` when a refresh token's grant cannot be claimed within 5 seconds (it gave
+  up after ten lost claims, with a server error). An access token whose revocation the store refuses now fails with a
+  server error; it was answered `200` and stayed valid. Send the request again in both cases.
 - **Renewing a server-side session updates only a session that still exists,** so a session revoked while a request is
   running stays revoked and reads as signed out on the next request. **A completed login over a session now gets a new
   session id**, including one made after the request's cookie failed revalidation: the session the request's cookie
   names is removed, so a copy of that cookie opens nothing (it used to open the new session, even after a password
-  reset). The login ends with a session even if the one its cookie named was revoked while it was running. A host that
+  reset). The login ends with a session even if the one its cookie named was revoked while it was running. A request
+  whose renewal finds the session gone, one still running when the browser signed in again included, sends no session
+  cookie: it used to send the old one back over the new, which signed the browser out. A host that
   signs users in with its own `SignInAsync` call on the cookie scheme marks that with
   `CookieSignInHelper.MarkCompletedLogin`; without the mark, a sign-in over a live session is treated as a renewal and
-  keeps the id. A host that sets the cookie scheme's `TicketDataFormat` does so with `Configure`, not `PostConfigure`,
-  which would replace the format that writes the new id.
+  keeps the id. With server-side sessions the cookie scheme's `TicketDataFormat` and `CookieManager` are wrapped after
+  every `Configure` and `PostConfigure`, so a host's own are kept, however it sets them. The wrapping is done as an
+  options validation: a validation of these options that a host registers after `AddAuthagonal` sees the wrappers, so
+  one that requires its own `CookieManager` or `TicketDataFormat` type now fails (with `ValidateOnStart`, the host does
+  not start). Register it before `AddAuthagonal`. (A format set in a
+  `PostConfigure` would otherwise replace the one that writes the new id, and that browser is signed out by its second
+  sign-in with nothing in the log.)
 - **A server-side session that cannot be renewed no longer fails the request.** With storage readable but refusing
   writes, a session due for renewal (past half its lifetime, or for security stamp revalidation) answered `500` on every
   page requested with its cookie. The cookie handler's own renewal is now logged at Warning with a hash of the session
@@ -902,7 +937,9 @@
   and the rows remain, as do rows written by an earlier version. A table for expiring rows that already has TTL on
   another attribute is left as it is, and the host logs a warning at start naming the table and both attributes.
 - **The cluster-wide rate limit falls back to a per-instance limit when its store cannot answer.** With
-  `Auth:DurableRateLimiting` on, a request the store cannot count, because it throws or does not answer in time, is now
+  `Auth:DurableRateLimiting` on, a request the store cannot count, because it throws or does not answer in time (a
+  locked SQLite database included: its counts are now made one at a time and give up after about 1.5 seconds, so a
+  burst of checks no longer holds a thread each and is answered), is now
   counted in process against a budget of the same size, and an outage is logged once at its start and once at its end.
   The two counts are kept apart, so an instance whose store fails only some calls can allow two to three times the
   budget in a window. An Azure Tables counter that runs out of time under concurrent writes is counted the same way; one
@@ -964,12 +1001,17 @@
   server references `System.Text.Json` 10.0.16, which does. The published images move to 10.0.16, the
   `Microsoft.AspNetCore.Authentication.JwtBearer` lower bounds to 10.0.16 and 9.0.23, and the migration CLI's
   `System.Security.Cryptography.Xml` to 10.0.16. The SDK pin is unchanged.
+- **The floor is checked against the ASP.NET Core shared framework as well as the .NET runtime.** The XML, PKCS and
+  CBOR assemblies ship in the former, which one host can have at an older patch than the runtime; only the runtime was
+  read, so such a host was told nothing. The message names which of the two is behind.
 - **Referenced packages move to patched releases,** so the shipped projects no longer resolve a package NuGet audit
   reports where a patched release of the same line exists: `Microsoft.Bcl.Cryptography` 10.0.16 (was 10.0.2),
   `System.Text.Json` 10.0.16 on .NET 9, `System.Formats.Cbor` 9.0.24 on .NET 9, and
   `System.Security.Cryptography.Xml` and `System.Security.Cryptography.Pkcs` where they resolved lower.
   `Microsoft.AspNetCore.DataProtection`, a direct reference of the AWS and SQL providers, also moves from 10.0.11 to
-  10.0.13, and from 9.0.19 to 9.0.21 on .NET 9, with its transitive packages. That one is not an audit fix.
+  10.0.13, and from 9.0.19 to 9.0.21 on .NET 9, with its transitive packages. That one is an audit fix too: through it
+  those two providers resolved `System.Security.Cryptography.Xml` and `System.Security.Cryptography.Pkcs` 10.0.11
+  (9.0.19 on .NET 9), and now resolve 10.0.13 (9.0.21).
 - **BFF log lines no longer carry a session's id.** `Authagonal.Bff` names a session by a short hash instead, and
   logs an error that names the id without it; `@authagonal/bff` writes `[session id]` in its place. Store errors in a
   browser's request name a short session reference too, as in a refresh. `Authagonal.Bff` throws one that named the id

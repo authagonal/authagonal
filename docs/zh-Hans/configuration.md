@@ -36,7 +36,7 @@ Authagonal 通过 `appsettings.json` 或环境变量进行配置。环境变量�
 | `Authentication:AllowInsecureCookie` | `false` | 允许会话 Cookie 通过明文 http 发送（使用 `SameAsRequest` 而不是 `Always`）。**仅限开发环境。**Cookie 本身就是会话，而 `SameAsRequest` 只有在终止 TLS 的代理之后才看起来与之等效：它依赖于 `X-Forwarded-Proto` 能够到达并被信任，因此配置错误的入口、明文 HTTP 上的健康探测，或丢弃该请求头的代理，都会产生一个非 Secure 的 Cookie，该 Cookie 随后会附在发往同一主机的任何明文请求上。这种失败是悄无声息的。 |
 | `Authentication:CookieDomain` | *（未设置）* | 将会话 Cookie 的作用范围设为父域，使其被发送到同级子域（`app.example.com` 以及 `auth.example.com`）。**这会牺牲来源绑定：**Cookie 将无法再携带 `__Host-` 前缀，而正是这个前缀让浏览器拒绝不满足 Secure、`Path=/` 且不带 `Domain` 条件的 Cookie，因此任何能在父域上设置 Cookie 的子域，以及任何能接管其中某个子域的人，都会落入影响范围。除非某个同级来源确实需要该会话，否则请不要设置。 |
 | `Auth:AllowInsecureHttp` | `false` | 允许 OAuth 端点（`/connect/*`）响应明文 http 请求。**仅限开发环境。**RFC 6749 §3.1/§3.2 要求授权端点和令牌端点使用 TLS，因此默认情况下，对其中任何一个发出的非 https 请求都会以 `invalid_request` 拒绝。协议方案在转发请求头处理*之后*才进行判定，因此终止 TLS 并转发 `X-Forwarded-Proto: https` 的代理在此项关闭时也能通过检查，前提是该代理已在 [`ForwardedHeaders:KnownNetworks` / `KnownProxies`](#the-two-headers-are-not-trusted-on-the-same-terms) 中声明，否则该请求头会被忽略。只有真正使用明文的部署（随附的 `docker-compose.yml`、自定义服务器演示）才需要它，并且只要开启，服务器就会在启动时记录一条警告。它会传递到 `AuthagonalProtocolOptions.AllowInsecureHttp`，因此也控制由 `Authagonal.Protocol` 提供的端点（参见[可扩展性](extensibility#embedding-authagonalprotocol-alone)）。 |
-| `Auth:RequireMinimumRuntime` | `false` | 当 .NET 共享框架早于 Authagonal 要求的安全基线（**9.0.23 / 10.0.16**）时拒绝启动。10.0.16 是第一个包含 `System.Text.Json` / `System.Formats.Cbor` 中 CVE-2026-128145 修复的版本。.NET 9 已停止支持：9.0.23 是其最后一个版本，且没有任何 9.0 运行时包含该修复。在 .NET 9 上，服务器引用包含该修复的 `System.Text.Json` 10.0.16，以及 `System.Formats.Cbor` 9.0.24；该安全公告未列出 CBOR 包的任何 9.0 版本。之所以存在这条基线，是因为 GHSA-37gx-xxp4-5rgx 和 GHSA-w3x6-4m5h-cxqf 的修复（`System.Security.Cryptography.Xml` 中的一个无限循环，以及一对 XXE / 资源耗尽问题，两者都可以从**匿名**的 SAML ACS 端点触发）随运行时发布，而不在本库可以固定版本的包中，因此你的任何依赖都无法保证包含它们。保持 `false` 时，旧的运行时会产生一条 `Critical` 日志，服务器照常启动：如果默认拒绝启动，那么对于运行时只落后一个补丁的服务器群，升级 Authagonal 版本就会变成一次服务中断。如果在未打补丁的运行时上不启动比提供未经身份验证的 XML 处理更可取，请将其设置为 `true`。 |
+| `Auth:RequireMinimumRuntime` | `false` | 当 .NET 或 ASP.NET Core 共享框架早于 Authagonal 要求的安全基线（**9.0.23 / 10.0.16**）时拒绝启动。两者都会检查，因为同一台主机上它们的补丁级别可能不同；XML、PKCS 和 CBOR 程序集属于 ASP.NET Core，JSON 程序集属于 .NET。10.0.16 是第一个包含 `System.Text.Json` / `System.Formats.Cbor` 中 CVE-2026-128145 修复的版本。.NET 9 已停止支持：9.0.23 是其最后一个版本，且没有任何 9.0 运行时包含该修复。在 .NET 9 上，服务器引用包含该修复的 `System.Text.Json` 10.0.16，以及 `System.Formats.Cbor` 9.0.24；该安全公告未列出 CBOR 包的任何 9.0 版本。之所以存在这条基线，是因为 GHSA-37gx-xxp4-5rgx 和 GHSA-w3x6-4m5h-cxqf 的修复（`System.Security.Cryptography.Xml` 中的一个无限循环，以及一对 XXE / 资源耗尽问题，两者都可以从**匿名**的 SAML ACS 端点触发）随共享框架发布，而不在本库可以固定版本的包中，因此你的任何依赖都无法保证包含它们。保持 `false` 时，旧的运行时会产生一条 `Critical` 日志，服务器照常启动：如果默认拒绝启动，那么对于运行时只落后一个补丁的服务器群，升级 Authagonal 版本就会变成一次服务中断。如果在未打补丁的运行时上不启动比提供未经身份验证的 XML 处理更可取，请将其设置为 `true`。 |
 | `Auth:MaxFailedAttempts` | `5` | 账户被锁定前允许的失败登录次数 |
 | `Auth:LockoutDurationMinutes` | `10` | 达到最大失败次数后的账户锁定时长 |
 | `Auth:MaxLoginAttemptsPerIp` | `30` | 每个来源地址在每个 `Auth:LoginWindowMinutes` 内允许的密码尝试次数，并且（另行计算）同一时间窗口内每个所提交邮箱允许的次数，账户查找视为同一地址的各种写法合并计数。按账户锁定无法限制撒网式攻击（对数千个账户各尝试一次），而每次未经身份验证的尝试都要完整执行一次 PBKDF2，因此这项设置对两者都加以限制。超出时返回 `429 too_many_attempts`（`AuthEndpoints.cs:105-120`）。 |
@@ -302,6 +302,12 @@ Clients__0__BrandingSet=reader
 |---|---|
 | `OneTime`（默认） | 每次刷新都签发一个新的刷新令牌并使旧令牌失效。默认情况下（`Auth:RefreshTokenReuseGraceSeconds = 0`），对已被消耗的令牌的任何重用都会立即撤销该用户+客户端的所有令牌，默认**没有**宽限窗口。将 `Auth:RefreshTokenReuseGraceSeconds` 设置为正值，即可启用重试容忍窗口。在 `/connect/revocation` 撤销一个已经轮换过的令牌，影响范围更小：只结束该令牌自身的链（由它衍生出的有效令牌及其访问令牌），用户在该客户端的其他登录不受影响。 |
 | `ReUse` | 在过期之前重复使用同一个刷新令牌。 |
+
+同时使用同一个令牌的请求（`ReUse` 令牌，或宽限窗口内的重试）会依次把各自的访问令牌记录到该令牌的授权上，一次写入一个。5 秒后仍无法记录的请求会返回 `503` `temporarily_unavailable` 并附带 `Retry-After`：不会签发访问令牌，刷新令牌依然有效，请在 `Retry-After` 之后重新发送请求。宽限窗口内的重试只有在届时重新发送仍处于窗口内时才会得到这一响应，并会早于 5 秒放弃，以留出这段时间。当窗口剩余不足 3 秒时，它会持续尝试满 5 秒，然后返回 `400` `invalid_grant`，且不撤销任何内容：后继令牌和该用户的其他登录保持不变。
+
+宽限窗口内的重试与刷新接受同样的检查：它只获得客户端当前仍被允许的作用域（若一个也不剩，则返回 `invalid_grant`，且不撤销任何内容），并且要经过宿主的签发关卡（`IAuthHook.OnTokenIssuingAsync`），该关卡的拒绝不会终止任何内容。
+
+在 `/connect/revocation` 撤销刷新令牌会同时撤销由它签发的访问令牌，但有两个例外。与撤销同时进行的 `ReUse` 刷新或宽限窗口内重试所签发的访问令牌，可能在过期之前一直有效。另外，一个授权只记录其最新的 50 个未过期访问令牌：如果客户端在一个访问令牌的有效期内刷新超过 50 次，更早的令牌不会被撤销，在过期之前一直有效。无法完成的撤销不会返回 `200`：5 秒内无法占用其授权的刷新令牌，或在服务器尚未读取到任何签名密钥时提交的访问令牌，会返回 `503` `temporarily_unavailable` 并附带 `Retry-After`；存储拒绝记录撤销的访问令牌会返回服务器错误。请重新发送请求。
 
 ### 预配应用 {#provisioning-apps}
 
@@ -670,7 +676,7 @@ Authagonal 以客户端 IP 作为限流和账户锁定的键，并且只在 HTTP
 
 Authagonal 会向并非由它自己选择的 URL 发起服务器端 HTTP 请求：上游 IdP 的 SAML 元数据或 OIDC 发现文档、`private_key_jwt` 身份验证期间客户端的 `jwks_uri`、后端通道注销 URI、预配回调。其中一些 URL 由注册客户端的人提供，于是一个指向 `169.254.169.254` 或你集群内部主机的 URL，就成了 Authagonal 代替攻击者发出的请求。
 
-每个请求还都有时间上限。发起请求的客户端的超时时间（Authagonal 注册的客户端为 10 秒）覆盖整个交换过程，包括重定向跳转和响应正文。预配调用有自己的超时时间，同样覆盖整个交换过程：try 可以允许超过 10 秒（参见[预配](provisioning)中的 `TryTimeoutSeconds`）。对于 SAML 元数据、OIDC 发现文档和密钥集、客户端的 `jwks_uri` 以及预配的 try，超过 1 MiB 的响应会被拒绝。只使用状态码的请求（预配的 confirm、cancel 和删除用户，以及后端通道登出）不读取成功响应的正文。1 MiB 上限不适用于管理 API 的预配测试调用，也不适用于发往上游 OIDC 提供方的令牌、userinfo 和刷新请求。
+每个请求还都有时间上限。发起请求的客户端的超时时间（Authagonal 注册的客户端为 10 秒）覆盖整个交换过程，包括重定向跳转和响应正文。预配调用有自己的超时时间，同样覆盖整个交换过程：try 可以允许超过 10 秒（参见[预配](provisioning)中的 `TryTimeoutSeconds`）。对于 SAML 元数据、OIDC 发现文档和密钥集、客户端的 `jwks_uri`、预配的 try 以及 `/groups/try`，超过 1 MiB 的响应会被拒绝。只使用状态码的请求（预配的 confirm、cancel 和删除用户，以及后端通道登出）不读取成功响应的正文。1 MiB 上限不适用于管理 API 的预配测试调用，也不适用于发往上游 OIDC 提供方的令牌、userinfo 和刷新请求。
 
 每一个这样的请求都受到两重防护。**URL 检查**在接受 URL 的那一刻（一次管理端写入、一次动态客户端注册）拒绝非 http(s) 协议方案、字面形式的内部地址，以及 `localhost` / `.local` / `.internal` 名称，此时错误可以归咎于输入它的人。**地址检查**在套接字层运行：它解析主机名，拒绝返回的每一个内部地址，并连接到一个它实际检查过的地址，而不是把名称交还给操作系统。第二重检查是文本检查做不到的，因为主机名并不是攻击者必须如实提供的文本：`logout.attacker.test` 能通过所有后缀规则和字面规则，然后解析为云元数据地址。由于重定向是一次新的连接，地址检查会在每一跳上重新运行。
 
@@ -757,7 +763,7 @@ BFF 的出站客户端和邮件投递。`AuthagonalBffOptions.Upstreams[].Target
   原子递增，而正确性正依赖于这一性质。
 - **存储故障时按实例限流。**如果存储抛出异常，或在 2 秒内没有响应，请求会在接收它的实例内计数，
   使用一个大小相同、与存储计数分开的额度，因此存储只有部分调用失败的实例，在一个窗口内可能放行两到三倍的额度。
-  故障只记录一次日志。如果 2 秒耗尽时其他调用方仍在写入某个计数器，也按同样方式计数。此时每个实例只限制它自己看到的请求：限流器既不会让登录路径瘫痪，也不会停止限流。
+  故障只记录一次日志。如果 2 秒耗尽时其他调用方仍在写入某个计数器，也按同样方式计数。超过该时间后不再等待存储调用，即使该调用无法取消：它会自行完成，仍可能计入存储的计数，如果以失败告终，该失败会记录到日志。SQLite 的计数逐个进行，对被锁定数据库的计数约 1.5 秒后以 `database is locked` 失败，因此集中涌入的检查在等待期间不会各占用一个线程。此时每个实例只限制它自己看到的请求：限流器既不会让登录路径瘫痪，也不会停止限流。
   请保留边缘层的规则。
 - **重试次数用尽时请求会被拒绝。**在 Azure Table Storage 上，一次递增是一次读取加一次条件写入。如果在 2 秒内 25 次尝试全部
   输给其他写入方，请求会被拒绝，而不是被计数。

@@ -419,8 +419,22 @@ public sealed class SqlTable(SqlDataSource source, string name)
     /// never this caller's, either of which turns the budget into an approximation.
     /// </para>
     /// </remarks>
-    public async Task<long> IncrementAsync(
+    public Task<long> IncrementAsync(
         string pk, string sk, DateTimeOffset expiresAt, CancellationToken ct = default)
+        => IncrementAsync(pk, sk, expiresAt, briefly: false, ct);
+
+    /// <summary>
+    /// <see cref="IncrementAsync(string, string, DateTimeOffset, CancellationToken)"/> on SQLite, failing with
+    /// "database is locked" after about 1.5 seconds of a locked database rather than at the command timeout.
+    /// </summary>
+    internal Task<long> IncrementBrieflyAsync(
+        string pk, string sk, DateTimeOffset expiresAt, CancellationToken ct)
+        => IncrementAsync(pk, sk, expiresAt, briefly: true, ct);
+
+    internal bool IsSqlite => source.Dialect.Name == "sqlite";
+
+    private async Task<long> IncrementAsync(
+        string pk, string sk, DateTimeOffset expiresAt, bool briefly, CancellationToken ct)
     {
         await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
@@ -432,6 +446,15 @@ public sealed class SqlTable(SqlDataSource source, string name)
                    expires_at = excluded.expires_at
             RETURNING version
             """;
+        if (briefly)
+        {
+            // Both bounds are needed: SQLite's own wait inside one attempt, then the driver's retrying of it,
+            // whose timeout counts whole seconds. The next open of this pooled connection sets its wait again.
+            await using var wait = connection.CreateCommand();
+            wait.CommandText = "PRAGMA busy_timeout=1500";
+            await wait.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            cmd.CommandTimeout = 1;
+        }
         BindRow(cmd, new SqlRow(pk, sk) { ExpiresAt = expiresAt });
         var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return result is null or DBNull ? 1 : Convert.ToInt64(result);

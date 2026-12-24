@@ -510,7 +510,7 @@ public static class AuthagonalExtensions
         // which are precisely the ones the automatic upgrade cannot reach.
         services.AddSingleton<IHostedService, LegacySecretHashWarning>();
 
-        // The shared framework's security fixes come from the runtime, not from a package this library
+        // The shared frameworks' security fixes come from the runtime, not from a package this library
         // can pin — so the floor is asserted rather than assumed. Auth:RequireMinimumRuntime turns the
         // Critical log into a refusal to start, for the deployment that would rather be down than serve
         // the anonymous SAML ACS endpoint on an unpatched runtime.
@@ -535,6 +535,9 @@ public static class AuthagonalExtensions
         services.AddSingleton<IHostedService, AtRestBackfillService>();
         services.AddSingleton<IHostedService, Services.Cluster.InternalEndpointAccessWarning>();
         services.AddSingleton<IHostedService, NullAuditLoggerWarning>();
+
+        // A configured provisioning app that no call could be made to stops the start, not every sign-up.
+        services.AddSingleton<IHostedService, ProvisioningTimeoutCheck>();
 
         // Rate limiting is in-process per node; the authoritative global limit is enforced at the edge.
         // The concrete limiter, plus a decorator that scopes every key to the current tenant. Without the
@@ -1067,16 +1070,23 @@ public static class AuthagonalExtensions
                 });
         }
 
-        // A login over a server-side session gives it a new id, which the cookie handler cannot be told, so the
-        // format that writes the cookie puts it there. Registered after AddCookie, so that TicketDataFormat is
-        // already set, by its post-configure or by a host's Configure, and can be wrapped. A host that sets it in a
-        // PostConfigure of its own replaces this, and a login over a session then ends signed out.
+        // Server-side sessions have to see the cookie being written: a login over a session gives it a new id,
+        // which the cookie handler cannot be told, and a renewal can find its session gone, when no cookie is to be
+        // sent. Done as a validation, which the options factory runs after every PostConfigure, so that whatever
+        // format and cookie manager the scheme ends up with are wrapped, including a host's own set in a
+        // PostConfigure registered after this one. It validates nothing.
         services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
-            .PostConfigure<IServiceProvider>((options, sp) =>
+            .Validate<IServiceProvider>((options, sp) =>
             {
-                if (sp.GetService<TableTicketStore>() is not null && options.TicketDataFormat is not SessionKeyTicketFormat)
+                if (sp.GetService<TableTicketStore>() is null)
+                    return true;
+
+                if (options.TicketDataFormat is not SessionKeyTicketFormat)
                     options.TicketDataFormat = new SessionKeyTicketFormat(
                         options.TicketDataFormat, sp.GetRequiredService<IHttpContextAccessor>());
+                if (options.CookieManager is not SessionCookieManager)
+                    options.CookieManager = new SessionCookieManager(options.CookieManager);
+                return true;
             });
 
         // ---------------------------------------------------------------------------

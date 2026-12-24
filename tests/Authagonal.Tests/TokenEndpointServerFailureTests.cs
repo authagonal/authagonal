@@ -13,6 +13,7 @@ using Authagonal.Core.Stores;
 using Authagonal.Protocol;
 using Authagonal.Protocol.Services;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
@@ -322,6 +323,158 @@ public sealed class TokenEndpointServerFailureTests
 
         await ((Node)factory.Services.GetRequiredService<IKeyManager>()).ReadKeysAsync();
         await AssertIssuedAsync(await client.PostAsync("/connect/token", Poll()));
+    }
+
+    // ── A token of this server's own, on a node that has read no key ─
+
+    /// <summary>A server that has issued an access token and then restarted without reading its keys.</summary>
+    private static async Task<(AuthagonalTestFactory Factory, HttpClient Client, Node Keys, string AccessToken)>
+        ServerThatLostItsKeysAsync()
+    {
+        var factory = KeylessServer();
+        var client = factory.CreateClient();
+        await factory.SeedTestDataAsync();
+        var keys = (Node)factory.Services.GetRequiredService<IKeyManager>();
+        await keys.ReadKeysAsync();
+        var issued = await AssertIssuedAsync(await client.PostAsync("/connect/token",
+            AdminForm(("grant_type", "client_credentials"), ("scope", AuthagonalTestFactory.AdminScope))));
+        keys.Restart();
+        return (factory, client, keys, issued.GetProperty("access_token").GetString()!);
+    }
+
+    private static HttpRequestMessage Userinfo(string accessToken) => new(HttpMethod.Get, "/connect/userinfo")
+    {
+        Headers = { Authorization = new("Bearer", accessToken) },
+    };
+
+    [Theory]
+    [InlineData("access_token")]
+    [InlineData("refresh_token")]
+    public async Task ServerRevocation_OfAnAccessToken_WithNoSigningKey_Answers503_AndRevokesItOnceRead(string hint)
+    {
+        var (factory, client, keys, accessToken) = await ServerThatLostItsKeysAsync();
+        await using var _ = factory;
+        var jti = new JsonWebToken(accessToken).Id;
+        FormUrlEncodedContent Revoke() => AdminForm(("token", accessToken), ("token_type_hint", hint));
+
+        await AssertUnavailableAsync(await client.PostAsync("/connect/revocation", Revoke()));
+        Assert.False(await factory.RevokedTokenStore.IsRevokedAsync(jti));
+
+        await keys.ReadKeysAsync();
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/connect/revocation", Revoke())).StatusCode);
+        Assert.True(await factory.RevokedTokenStore.IsRevokedAsync(jti));
+    }
+
+    /// <summary>A refresh token is opaque, so no key is needed to find and revoke it.</summary>
+    [Theory]
+    [InlineData("access_token")]
+    [InlineData("refresh_token")]
+    public async Task ServerRevocation_OfARefreshToken_WithNoSigningKey_IsStillMade(string hint)
+    {
+        var (factory, client, _, _) = await ServerThatLostItsKeysAsync();
+        await using var disposing = factory;
+        var spa = (await factory.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId))!;
+        string token;
+        await using (var scope = factory.Services.CreateAsyncScope())
+            token = await scope.ServiceProvider.GetRequiredService<IProtocolTokenService>().CreateRefreshTokenAsync(
+                new OidcSubject { SubjectId = "someone" }, spa, ["openid", "offline_access"]);
+
+        var response = await client.PostAsync("/connect/revocation", Form(
+            ("client_id", AuthagonalTestFactory.TestClientId), ("token", token), ("token_type_hint", hint)));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.NotNull((await factory.GrantStore.GetAsync(token))!.ConsumedAt);
+    }
+
+    /// <summary>RFC 7009 §2.2: an invalid token is not an error.</summary>
+    [Fact]
+    public async Task ServerRevocation_OfAnInvalidAccessToken_WithTheKeysRead_IsStillOk()
+    {
+        var (factory, client, keys, accessToken) = await ServerThatLostItsKeysAsync();
+        await using var _ = factory;
+        await keys.ReadKeysAsync();
+        var tampered = accessToken[..accessToken.LastIndexOf('.')] + ".AAAA";
+
+        var response = await client.PostAsync("/connect/revocation",
+            AdminForm(("token", tampered), ("token_type_hint", "access_token")));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ServerIntrospection_WithNoSigningKey_Answers503_AndNotInactive()
+    {
+        var (factory, client, keys, accessToken) = await ServerThatLostItsKeysAsync();
+        await using var _ = factory;
+        FormUrlEncodedContent Introspect() => AdminForm(("token", accessToken));
+
+        await AssertUnavailableAsync(await client.PostAsync("/connect/introspect", Introspect()));
+
+        await keys.ReadKeysAsync();
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/connect/introspect", Introspect())).StatusCode);
+    }
+
+    [Fact]
+    public async Task ServerUserinfo_WithNoSigningKey_Answers503_AndNotInvalidToken()
+    {
+        var (factory, client, keys, accessToken) = await ServerThatLostItsKeysAsync();
+        await using var _ = factory;
+
+        await AssertUnavailableAsync(await client.SendAsync(Userinfo(accessToken)));
+
+        // A machine token carries no openid scope: genuine, and refused for that.
+        await keys.ReadKeysAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(Userinfo(accessToken))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Userinfo_WithNoSigningKey_Answers503_AndNotInvalidToken()
+    {
+        var (host, client, keys, store) = await KeylessHostAsync();
+        await using var _ = host;
+        await RecoverAsync(keys, store);
+        var issued = await AssertIssuedAsync(await client.PostAsync("/connect/token", MachineForm()));
+        var accessToken = issued.GetProperty("access_token").GetString()!;
+        keys.Restart();
+
+        await AssertUnavailableAsync(await client.SendAsync(Userinfo(accessToken)));
+
+        await keys.ReadKeysAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(Userinfo(accessToken))).StatusCode);
+    }
+
+    /// <summary>An empty key set would be cached by relying parties, for an hour by the header it is served with.</summary>
+    [Fact]
+    public async Task Jwks_WithNoSigningKey_Answers503_AndNotAnEmptySet()
+    {
+        var (factory, client, keys, _) = await ServerThatLostItsKeysAsync();
+        await using var disposing = factory;
+        const string jwks = "/.well-known/openid-configuration/jwks";
+        var (host, hostClient, _, _) = await KeylessHostAsync();
+        await using var other = host;
+
+        await AssertUnavailableAsync(await client.GetAsync(jwks));
+        await AssertUnavailableAsync(await hostClient.GetAsync(jwks));
+
+        await keys.ReadKeysAsync();
+        var served = await client.GetFromJsonAsync<JsonElement>(jwks);
+        Assert.NotEmpty(served.GetProperty("keys").EnumerateArray());
+    }
+
+    /// <summary>Anyone can ask these, so a node with no key does not write an Error line for each request.</summary>
+    [Fact]
+    public async Task AnonymousRequestsToANodeWithNoKey_AreNotEachLogged()
+    {
+        var (factory, client, _, accessToken) = await ServerThatLostItsKeysAsync();
+        await using var disposing = factory;
+
+        for (var i = 0; i < 20; i++)
+        {
+            await AssertUnavailableAsync(await client.GetAsync("/.well-known/openid-configuration/jwks"));
+            await AssertUnavailableAsync(await client.SendAsync(Userinfo(accessToken)));
+        }
+
+        Assert.Single(factory.LogSink.Messages, m => m.StartsWith("No usable signing key", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
+using Authagonal.Protocol;
 using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
@@ -182,7 +183,7 @@ public sealed class GraceWindowConcurrencyTests
         await using var chain = await RotatedChain.CreateAsync();
         chain.Grants.ConditionalUpdatesToLose = int.MaxValue;
 
-        await Assert.ThrowsAsync<TimeoutException>(() => chain.RefreshAsync(chain.Rotated));
+        await Assert.ThrowsAnyAsync<TimeoutException>(() => chain.RefreshAsync(chain.Rotated));
 
         chain.Grants.ConditionalUpdatesToLose = 0;
         await chain.RefreshAsync(chain.Successor);

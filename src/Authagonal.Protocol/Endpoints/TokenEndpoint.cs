@@ -75,6 +75,10 @@ internal static class TokenEndpoint
             {
                 return TokenGrantHandlers.SigningKeyUnavailable(httpContext, ex);
             }
+            catch (GrantBusyException ex)
+            {
+                return TokenGrantHandlers.GrantBusy(httpContext, ex);
+            }
         })
         .AllowAnonymous()
         .DisableAntiforgery()

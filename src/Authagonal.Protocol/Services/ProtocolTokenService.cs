@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -57,8 +58,23 @@ public sealed class ProtocolTokenService(
 
     private const int RefreshTokenSizeBytes = 64;
 
-    /// <summary>How often a ReUse refresh redoes a grant write that another writer of the row beat.</summary>
-    private const int ReUseWriteAttempts = 10;
+    /// <summary>
+    /// How long a grant write that keeps losing to other writers is made again, a refresh's or a revocation's,
+    /// before the request is answered as temporarily unavailable. Time rather than a number of attempts: how many
+    /// it takes grows with the number of callers on one grant, and how long each takes is the store's.
+    /// </summary>
+    private static readonly TimeSpan GrantWriteBudget = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// What is left of the reuse grace window, beyond the <c>Retry-After</c>, when a retry's grant write is given up
+    /// in time to be sent again: time for the answer to reach the client and the next request to reach the server.
+    /// </summary>
+    private static readonly TimeSpan RetryTravelTime = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// The clock a refresh is timed by: the reuse grace window, and the time its grant write is given. A test seam.
+    /// </summary>
+    internal TimeProvider Clock { get; set; } = TimeProvider.System;
 
     private TimeSpan RefreshTokenReuseGraceWindow =>
         TimeSpan.FromSeconds(protocolOptions.Value.RefreshTokenReuseGraceSeconds);
@@ -703,7 +719,7 @@ public sealed class ProtocolTokenService(
         if (!string.Equals(grant.ClientId, clientId, StringComparison.Ordinal))
             throw new TokenRefusedException("Client ID mismatch for refresh token");
 
-        var now = DateTimeOffset.UtcNow;
+        var now = Clock.GetUtcNow();
 
         if (grant.ExpiresAt <= now)
             throw new TokenRefusedException("Refresh token has expired");
@@ -731,8 +747,9 @@ public sealed class ProtocolTokenService(
                     successor.ExpiresAt > now &&
                     // Null means the successor was consumed or revoked underneath us, which puts this
                     // presentation outside the grace window after all — fall through to replay handling.
-                    await ReissueFromSuccessorAsync(successor, data.SuccessorKey, resources, ct)
-                        is { } reissued)
+                    await ReissueFromSuccessorAsync(
+                        successor, data.SuccessorKey, grant.ConsumedAt.Value + RefreshTokenReuseGraceWindow,
+                        resources, ct) is { } reissued)
                 {
                     return reissued;
                 }
@@ -871,12 +888,19 @@ public sealed class ProtocolTokenService(
             // refresh token killed nothing: every access token issued against it stayed valid to its own exp.
             var issued = new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt };
 
+            // The scopes this answer is for: those the client and the subject are still allowed, whatever the
+            // stored grant says. A write made again starts from a fresh read of the grant, which still names
+            // every scope it was given.
+            var scopes = data.Scopes;
+
             // Written only while the row is unconsumed and as it was read (PersistedGrant.Version), so that a
             // grant revoked or consumed since is not written back, and a concurrent refresh of this token cannot
             // drop the access token this one records, nor this one drop its. A write lost while the grant is
-            // still live is made again on top of a fresh read.
-            for (var attempt = 1; ; attempt++)
+            // still live is made again on top of a fresh read. The access token leaves only once it is recorded.
+            var writingSince = Clock.GetTimestamp();
+            for (var losses = 1; ; losses++)
             {
+                data.Scopes = scopes;
                 data.AccessTokens = PruneAccessTokens([.. data.AccessTokens ?? [], issued], now);
                 // Grants read back from storage carry no Key — only its hash is persisted — so it has to be
                 // re-set before writing. See the rotation note below.
@@ -885,22 +909,20 @@ public sealed class ProtocolTokenService(
                 if (await grantStore.TryUpdateDataIfUnconsumedAsync(grant, ct))
                     break;
 
-                await DelayBeforeRewriteAsync(ct);
+                await DelayBeforeRewriteAsync(losses, ct);
                 grant = await grantStore.GetAsync(refreshToken, ct);
                 if (grant is null || grant.ConsumedAt.HasValue)
                     throw new TokenRefusedException("Refresh token has been revoked");
 
-                // Not invalid_grant: the grant is good, and a client told otherwise would discard it.
-                if (attempt == ReUseWriteAttempts)
-                    throw new TimeoutException("The refresh token grant could not be updated");
+                ThrowIfGrantWriteTimeSpent(writingSince, clientId, GrantWriteBudget);
 
                 data = JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.RefreshTokenData)
                     ?? throw new TokenRefusedException("Failed to deserialize refresh token data");
             }
 
             string? reuseIdToken = null;
-            if (data.Scopes.Contains(StandardScopes.OpenId))
-                reuseIdToken = await CreateIdTokenAsync(freshSubject, client, data.Scopes, ct: ct);
+            if (scopes.Contains(StandardScopes.OpenId))
+                reuseIdToken = await CreateIdTokenAsync(freshSubject, client, scopes, ct: ct);
 
             return new TokenResponse
             {
@@ -908,7 +930,7 @@ public sealed class ProtocolTokenService(
                 ExpiresIn = accessToken.ExpiresInSeconds,
                 IdToken = reuseIdToken,
                 RefreshToken = refreshToken,
-                Scope = string.Join(' ', data.Scopes),
+                Scope = string.Join(' ', scopes),
             };
         }
 
@@ -970,10 +992,29 @@ public sealed class ProtocolTokenService(
     }
 
     /// <summary>
-    /// Waits briefly, for a random time, before a lost grant write is made again, so that the callers who lost
-    /// it together do not all come back together.
+    /// Waits for a random time before a lost grant write is made again, under a ceiling that doubles with each
+    /// loss up to a quarter of a second, so that the callers who lost together spread out instead of all coming
+    /// back to lose together again.
     /// </summary>
-    private static Task DelayBeforeRewriteAsync(CancellationToken ct) => Task.Delay(Random.Shared.Next(2, 12), ct);
+    private Task DelayBeforeRewriteAsync(int losses, CancellationToken ct)
+        => Task.Delay(TimeSpan.FromMilliseconds(
+            Random.Shared.Next(1, Math.Min(5 << Math.Min(losses, 6), 250) + 1)), Clock, ct);
+
+    /// <summary>
+    /// Gives up on a refresh's grant write once <paramref name="budget"/> has passed. Temporary, not
+    /// <c>invalid_grant</c>: the grant is good, and a client told otherwise would discard it.
+    /// </summary>
+    private void ThrowIfGrantWriteTimeSpent(long writingSince, string clientId, TimeSpan budget)
+    {
+        if (Clock.GetElapsedTime(writingSince) < budget)
+            return;
+
+        logger.LogWarning(
+            "A refresh token grant of client {ClientId} could not be written in {Seconds:0.#}s of trying; answering "
+            + "temporarily_unavailable. No access token was issued.",
+            clientId, budget.TotalSeconds);
+        throw new GrantBusyException("The refresh token could not be used just now. Send the request again.");
+    }
 
     /// <summary>
     /// Serves a retry from the successor of an already-consumed refresh token, or null when it cannot.
@@ -987,6 +1028,7 @@ public sealed class ProtocolTokenService(
     private async Task<TokenResponse?> ReissueFromSuccessorAsync(
         PersistedGrant successor,
         string successorKey, // successor.Key is empty on grants read back from storage
+        DateTimeOffset windowEnds, // of the reuse grace window this retry came inside
         IEnumerable<string>? resources,
         CancellationToken ct)
     {
@@ -1063,6 +1105,23 @@ public sealed class ProtocolTokenService(
             graceScopes = [.. graceEntitled];
         }
 
+        // And the client's own AllowedScopes, as the rotation path does and for the same reason. With none left
+        // the retry is refused rather than left to replay handling: the client lost its scopes, and nothing says
+        // the token was replayed.
+        var graceAllowed = graceScopes.Where(client.AllowedScopes.Contains).ToList();
+        if (graceAllowed.Count < graceScopes.Count)
+        {
+            if (graceAllowed.Count == 0)
+                throw new TokenRefusedException("This client is no longer allowed any of this grant's scopes");
+
+            graceScopes = graceAllowed;
+        }
+
+        // The host's gate, asked as before any other refresh. A refusal records no token and leaves the successor
+        // as it is.
+        await RunIssuanceGateAsync(
+            successor.ClientId, graceSubject, GrantTypes.RefreshToken, graceScopes, ct);
+
         var accessToken = await MintAccessTokenAsync(graceSubject, client, graceScopes, tokenResources, ct: ct);
 
         // The grace path mints against a successor that already exists, so the jti has to be appended
@@ -1087,7 +1146,16 @@ public sealed class ProtocolTokenService(
         // legitimate client. A write lost while the successor is still live is another matter, a concurrent
         // retry having recorded its own access token: null would send that to replay handling and end the
         // user's sessions, so it is made again on top of a fresh read.
-        for (var attempt = 1; ; attempt++)
+        // A 503 tells the client to present the rotated token again after Retry-After, which once the window has
+        // closed is read as replay and ends the user's sessions. So it is answered only while such a retry still
+        // fits, and the attempts end early enough for one to. Where none fits there is nothing to end them early for:
+        // this request came inside the window and may be the last that can, so it has the whole time.
+        var writingSince = Clock.GetTimestamp();
+        var untilNoRetryFits = windowEnds - Clock.GetUtcNow() - GrantBusyException.RetryAfter - RetryTravelTime;
+        var budget = untilNoRetryFits > TimeSpan.Zero && untilNoRetryFits < GrantWriteBudget
+            ? untilNoRetryFits
+            : GrantWriteBudget;
+        for (var losses = 1; ; losses++)
         {
             data.AccessTokens = PruneAccessTokens([.. data.AccessTokens ?? [], issued], DateTimeOffset.UtcNow);
             successor.Key = successorKey; // grants read back from storage carry no key; see the rotation note
@@ -1095,7 +1163,7 @@ public sealed class ProtocolTokenService(
             if (await grantStore.TryUpdateDataIfUnconsumedAsync(successor, ct))
                 break;
 
-            await DelayBeforeRewriteAsync(ct);
+            await DelayBeforeRewriteAsync(losses, ct);
             var current = await grantStore.GetAsync(successorKey, ct);
             if (current is null || current.ConsumedAt.HasValue)
             {
@@ -1106,9 +1174,19 @@ public sealed class ProtocolTokenService(
                 return null;
             }
 
-            // Not invalid_grant: the grant is good, and a client told otherwise would discard it.
-            if (attempt == ReUseWriteAttempts)
-                throw new TimeoutException("The refresh token grant could not be updated");
+            // Asked again here, since a slow store can take a write well past its time. invalid_grant and not a
+            // server error, which a client sends again: the token presented is spent, and nothing is revoked.
+            if (Clock.GetElapsedTime(writingSince) >= budget
+                && windowEnds - Clock.GetUtcNow() <= GrantBusyException.RetryAfter + RetryTravelTime / 2)
+            {
+                logger.LogWarning(
+                    "Grace-window retry for client {ClientId} could not be written and the window ends too soon for "
+                    + "another; answering invalid_grant. No access token was issued and nothing was revoked.",
+                    successor.ClientId);
+                throw new TokenRefusedException("The refresh token could not be used in time. Sign in again.");
+            }
+
+            ThrowIfGrantWriteTimeSpent(writingSince, successor.ClientId, budget);
 
             successor = current;
             data = JsonSerializer.Deserialize(successor.Data, ProtocolJsonContext.Default.RefreshTokenData)
@@ -2304,8 +2382,9 @@ public sealed class ProtocolTokenService(
         // failed to do what the operator believed it had done.
         await GrantRevocation.RevokeTrackedAccessTokensAsync(revokedTokenStore, grant, logger, ct);
 
-        // Only this token's own chain: the subject's other sign-ins at the client are untouched.
-        if (live is not null && live.Key != token)
+        // Only this token's own chain: the subject's other sign-ins at the client are untouched. A claim that was
+        // lost and made again is made on a later read of the row, which may record access tokens the first did not.
+        if (live is not null && !ReferenceEquals(live, grant))
             await GrantRevocation.RevokeTrackedAccessTokensAsync(revokedTokenStore, live, logger, ct);
 
         // The live end's row stays, marked revoked, until it expires: a retry of the token before it would otherwise
@@ -2330,6 +2409,7 @@ public sealed class ProtocolTokenService(
     private async Task<PersistedGrant?> ClaimLiveEndAsync(string key, PersistedGrant grant, CancellationToken ct)
     {
         var current = grant;
+        var claimingSince = Stopwatch.GetTimestamp();
         var lostClaims = 0;
         while (current is { Type: "refresh_token" })
         {
@@ -2347,8 +2427,15 @@ public sealed class ProtocolTokenService(
                     return current;
 
                 // Rotated, rewritten or removed since it was read: the re-read says which.
-                if (++lostClaims == ReUseWriteAttempts)
-                    throw new TimeoutException("The refresh token grant could not be revoked");
+                await DelayBeforeRewriteAsync(++lostClaims, ct);
+                if (Stopwatch.GetElapsedTime(claimingSince) >= GrantWriteBudget)
+                {
+                    logger.LogWarning(
+                        "A refresh token grant of client {ClientId} could not be claimed for revocation in {Seconds}s "
+                        + "of trying; answering temporarily_unavailable. Nothing was revoked.",
+                        grant.ClientId, GrantWriteBudget.TotalSeconds);
+                    throw new GrantBusyException("The token could not be revoked just now. Send the request again.");
+                }
             }
             else
             {

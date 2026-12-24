@@ -68,6 +68,22 @@ public sealed class BffRefreshTransientFailureTests
         Assert.NotNull(await store.GetAsync(session.SessionId));
     }
 
+    /// <summary>What the token endpoint answers while a grant row is too busy to write.</summary>
+    [Fact]
+    public async Task ABusyGrant503_KeepsTheSessionAndItsRefreshToken()
+    {
+        await using var idp = FakeIdp.Start(503, "{\"error\":\"temporarily_unavailable\"}", "2");
+        var (coordinator, store, session) = await ArrangeAsync(idp);
+        var presented = session.RefreshToken;
+        Assert.NotNull(presented);
+
+        var result = await coordinator.EnsureFreshAsync(session);
+
+        Assert.Equal(1, idp.TokenCalls);
+        Assert.Equal("access-1", result?.AccessToken);
+        Assert.Equal(presented, (await store.GetAsync(session.SessionId))?.RefreshToken);
+    }
+
     [Fact]
     public async Task TheLogOfARefusedRefresh_IsAWarningNamingTheOAuthErrorCode()
     {
