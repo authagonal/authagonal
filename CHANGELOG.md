@@ -408,6 +408,10 @@
   `PUT` or `PATCH` that would move it writes none of name, language or email, and the answer shows what is stored. The
   directory turning an invited member on or off no longer stamps `JoinedAt`: accepting the invitation, signing in
   through the organization's connection, or an administrator setting the member `active` does.
+- **A lapsed domain no longer lets an organization's directory change an account's address.** A SCIM `PUT` or `PATCH`
+  changes the address of an account the directory did not create only while the domain of its present address is
+  verified by the organization and has not lapsed. Otherwise none of name, language or email is written, and the answer
+  shows what is stored.
 - **The Duende migration copies an authenticator key and recovery codes only for a user with two-factor on**, and an
   `Upsert` rerun no longer turns MFA off for a user who has it on with a confirmed factor in the target. Accounts an
   earlier run left in either state stay in it: see [Two-factor users](docs/migration.md#two-factor-users) for how to

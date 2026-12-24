@@ -219,7 +219,8 @@ internal sealed class OrganizationScimWriter(
     /// <summary>
     /// Whether the organisation may write the person's name, language and address: the address, and the new one
     /// if there is one, are in its domain; or its directory made the account, neither address is in another
-    /// organisation's domain, and no other organisation has the person. In neither case is the address of somebody
+    /// organisation's domain, and no other organisation has the person. An address is moved on the domain alone
+    /// only while the claim on the present address's domain has not lapsed. In no case is the address of somebody
     /// who was invited and has not accepted moved (<see cref="IsAwaitingAcceptanceAsync"/>).
     /// </summary>
     private async Task<bool> MayWriteProfileAsync(
@@ -228,12 +229,14 @@ internal sealed class OrganizationScimWriter(
         if (newEmail is not null && await IsAwaitingAcceptanceAsync(write, account, ct))
             return false;
 
+        // Taking up an unfinished create, it is the directory's account before there is a link to say so.
+        var madeByDirectory = write.Resumes || write.Membership?.Scim is { CreatedAccount: true };
         if (await HoldsDomainAsync(write.Organization, account.Email, ct)
             && (newEmail is null || await HoldsDomainAsync(write.Organization, newEmail, ct)))
-            return true;
+            return newEmail is null || madeByDirectory
+                || await AdmitsAddressAsync(write.Organization, account.Email, ct);
 
-        // Taking up an unfinished create, it is the directory's account before there is a link to say so.
-        return (write.Resumes || write.Membership?.Scim is { CreatedAccount: true })
+        return madeByDirectory
             && !await IsAnothersAddressAsync(write.Organization, account.Email, ct)
             && !await IsAnothersAddressAsync(write.Organization, newEmail, ct)
             && (await memberships.ListByUserAsync(account.Id, ct))
