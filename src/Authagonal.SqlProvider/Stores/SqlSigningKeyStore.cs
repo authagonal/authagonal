@@ -42,6 +42,7 @@ public sealed class SqlSigningKeyStore(
         // Flips the flag on the row as stored: no cipher round-trip, so a key that cannot be read can
         // still be retired and its ciphertext is left alone.
         row.PutBool("active", false);
+        row.PutBool("deactivated", true);
         await table.PutAsync(row, ct).ConfigureAwait(false);
     }
 
@@ -76,6 +77,7 @@ public sealed class SqlSigningKeyStore(
         row.PutS("algorithm", key.Algorithm);
         row.PutS("keyMaterialJson", await _cipher.ProtectAsync(key.KeyMaterialJson, ct).ConfigureAwait(false));
         row.PutBool("active", key.IsActive);
+        row.PutBool("deactivated", key.Deactivated);
         row.PutDate("createdAt", key.CreatedAt);
         row.PutDate("expiresAt", key.ExpiresAt);
         await table.PutAsync(row, ct).ConfigureAwait(false);
@@ -89,6 +91,7 @@ public sealed class SqlSigningKeyStore(
             Algorithm = row.GetStr("algorithm"),
             KeyMaterialJson = "",
             IsActive = row.GetBool("active"),
+            Deactivated = row.GetBool("deactivated"),
             CreatedAt = row.GetDate("createdAt"),
             ExpiresAt = row.GetDate("expiresAt"),
         };

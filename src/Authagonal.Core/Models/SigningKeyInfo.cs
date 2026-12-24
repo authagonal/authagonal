@@ -17,6 +17,13 @@ public sealed class SigningKeyInfo
     public required string KeyMaterialJson { get; set; }
 
     public bool IsActive { get; set; }
+
+    /// <summary>
+    /// The key was taken out of signing and does not return to it. It stays published until it expires.
+    /// <see cref="Stores.ISigningKeyStore.DeactivateKeyAsync"/> sets it; a store has to persist it and read it back.
+    /// </summary>
+    public bool Deactivated { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
 

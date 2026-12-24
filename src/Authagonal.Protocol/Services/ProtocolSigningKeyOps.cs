@@ -268,6 +268,7 @@ public static class ProtocolSigningKeyOps
     private static IEnumerable<SigningKeyInfo> SuccessorCandidates(
         IReadOnlyList<SigningKeyInfo> all, DateTimeOffset now, TimeSpan successorFloor) =>
         all.Where(k => !k.IsActive
+                       && !k.Deactivated
                        && k.ExpiresAt > now
                        && k.ExpiresAt - now > successorFloor
                        && IsSupportedAlgorithm(k.Algorithm))

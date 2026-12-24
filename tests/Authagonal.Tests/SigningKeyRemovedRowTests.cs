@@ -144,6 +144,41 @@ public sealed class SigningKeyRemovedRowTests
     }
 
     [Fact]
+    public async Task ADeactivatedSigningKey_NoLongerSigns_AndStaysPublished()
+    {
+        var signer = Key();
+        var unreadable = Retired();
+        MakeUnreadable(unreadable);
+        var (store, manager) = await StartedAsync(signer, unreadable);
+        using var _ = manager;
+
+        await store.DeactivateKeyAsync(signer.KeyId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.ForceRefreshAsync());
+
+        Assert.Throws<SigningKeyUnavailableException>(() => SigningKeyUnavailableException.Require(manager));
+        Assert.Equal(Ids(signer), Kids(manager));
+    }
+
+    /// <summary>A rotation made elsewhere, seen by a node whose cipher has since stopped answering.</summary>
+    [Fact]
+    public async Task ADeactivatedSigningKey_GivesWayToTheSuccessorPromotedElsewhere()
+    {
+        var signer = Key();
+        var successor = Next();
+        var (store, manager) = await StartedAsync(signer, successor);
+        using var _ = manager;
+
+        successor.IsActive = true;
+        await store.DeactivateKeyAsync(signer.KeyId);
+        MakeUnreadable(successor);
+        MakeUnreadable(signer);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.ForceRefreshAsync());
+
+        Assert.Equal(successor.KeyId, manager.GetSigningCredentials().Key.KeyId);
+        Assert.Equal(Ids(signer, successor), Kids(manager));
+    }
+
+    [Fact]
     public async Task AStoreThatCannotBeListed_LeavesTheKeysAsTheyWere()
     {
         var signer = Key();

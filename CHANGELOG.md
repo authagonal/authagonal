@@ -398,6 +398,12 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **A deactivated signing key never signs again.** A key deactivated while it had long enough left counted as the
+  published successor, so it could be made the signing key again. `DeactivateKeyAsync` now records
+  `SigningKeyInfo.Deactivated`; such a key is neither promoted nor counted as a successor, a node stops signing with
+  it at its next refresh, and it stays in the JWKS until it expires. A custom `ISigningKeyStore` must persist the
+  property. Keys deactivated by an earlier release carry no marker: delete any that must not return. Upgrade every
+  node, since an older one can write a key row back without it.
 - **A deleted signing key is dropped at the next refresh even while another key cannot be read.** A refresh that could
   not complete left the node signing with, and publishing, a key that had been removed from the store. It now stops
   using it at that refresh, and the published successor takes over where one can; with no key left that may sign, token

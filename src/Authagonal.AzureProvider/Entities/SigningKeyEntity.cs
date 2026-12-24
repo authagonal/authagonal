@@ -16,6 +16,7 @@ public sealed class SigningKeyEntity : ITableEntity
     public required string Algorithm { get; set; }
     public required string KeyMaterialJson { get; set; }
     public bool IsActive { get; set; }
+    public bool Deactivated { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
 
@@ -26,6 +27,7 @@ public sealed class SigningKeyEntity : ITableEntity
         Algorithm = key.Algorithm,
         KeyMaterialJson = key.KeyMaterialJson,
         IsActive = key.IsActive,
+        Deactivated = key.Deactivated,
         CreatedAt = key.CreatedAt,
         ExpiresAt = key.ExpiresAt,
     };
@@ -36,6 +38,7 @@ public sealed class SigningKeyEntity : ITableEntity
         Algorithm = Algorithm,
         KeyMaterialJson = KeyMaterialJson,
         IsActive = IsActive,
+        Deactivated = Deactivated,
         CreatedAt = CreatedAt,
         ExpiresAt = ExpiresAt,
     };

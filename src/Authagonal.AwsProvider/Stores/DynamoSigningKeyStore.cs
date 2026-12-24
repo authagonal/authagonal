@@ -63,6 +63,7 @@ public sealed class DynamoSigningKeyStore(
         // Flips the flag on the item as stored: no cipher round-trip, so a key that cannot be read can
         // still be retired and its ciphertext is left alone.
         item.PutBool("active", false);
+        item.PutBool("deactivated", true);
         await table.PutAsync(item, ct).ConfigureAwait(false);
     }
 
@@ -84,6 +85,7 @@ public sealed class DynamoSigningKeyStore(
         item.PutS("algorithm", key.Algorithm);
         item.PutS("keyMaterialJson", await _cipher.ProtectAsync(key.KeyMaterialJson, ct).ConfigureAwait(false));
         item.PutBool("active", key.IsActive);
+        item.PutBool("deactivated", key.Deactivated);
         item.PutDate("createdAt", key.CreatedAt);
         item.PutDate("expiresAt", key.ExpiresAt);
         await table.PutAsync(item, ct).ConfigureAwait(false);
@@ -97,6 +99,7 @@ public sealed class DynamoSigningKeyStore(
             Algorithm = item.GetStr("algorithm"),
             KeyMaterialJson = "",
             IsActive = item.GetBool("active"),
+            Deactivated = item.GetBool("deactivated"),
             CreatedAt = item.GetDate("createdAt"),
             ExpiresAt = item.GetDate("expiresAt"),
         };

@@ -96,6 +96,8 @@ builder.Services.AddAuthagonal(builder.Configuration,
 
 Việc **tạo** khóa ký tách biệt với việc vô hiệu hóa giới hạn cho leader nói trên, và không do nó điều khiển: mọi node gọi `EnsureActiveKeyAsync` lúc khởi động và ở mỗi lần làm mới theo `Auth:SigningKeyCacheRefreshMinutes`, nên khi `KeyRotationEnabled` tắt, tức mặc định, việc chuyển khóa ở mốc hết hạn 90 ngày hoàn toàn do đường đó điều khiển. Việc tạo khóa dùng một lease cluster ngắn riêng, nên nó chỉ có một bên ghi ở bất cứ đâu có cấu hình backend lease thực. Với mặc định trong tiến trình trên nhiều node thì không có sự phối hợp như vậy, và hai node cùng gặp một khóa hết hạn vào đúng một thời điểm có thể mỗi node tạo một khóa; cả hai đều nằm trong JWKS và token được ký bởi khóa nào cũng xác minh được, nhưng khóa nào được báo là đang hoạt động có thể dao động qua lại. Đây là thêm một lý do để cấu hình backend lease thực cho các bản triển khai nhiều node.
 
+Một nút ngừng ký bằng một khóa kể từ lần làm mới khóa tiếp theo sau khi khóa đó bị vô hiệu hóa hoặc dòng của nó bị xóa, kể cả khi lúc đó không đọc được mọi khóa khác. Khóa đã vô hiệu hóa không bao giờ trở lại làm khóa ký và vẫn nằm trong JWKS cho đến khi hết hạn; khóa đã xóa cũng rời khỏi JWKS. Nếu không khóa nào nút đọc được được phép ký, yêu cầu token trả về 503. Khi hoàn toàn không liệt kê được kho khóa, nút giữ nguyên các khóa đang có. `ISigningKeyStore` tùy chỉnh phải lưu `SigningKeyInfo.Deactivated`. Các khóa bị vô hiệu hóa bởi bản phát hành trước không có dấu này, vì vậy hãy xóa những khóa không được phép quay lại và nâng cấp mọi nút: một nút cũ có thể ghi lại khóa mà không có dấu đó.
+
 Xem trang [Cấu hình](configuration#cluster) để biết mọi thiết lập cluster.
 
 ### Triển khai multi-tenant {#multi-tenant-deployments}

@@ -85,6 +85,7 @@ public sealed class TableSigningKeyStore(
 
             var entity = response.Value;
             entity.IsActive = false;
+            entity.Deactivated = true;
             await signingKeysTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
         }
         catch (RequestFailedException ex) when (ex.Status == 404) { }

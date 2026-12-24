@@ -498,7 +498,10 @@ public sealed class InMemorySigningKeyStore : ISigningKeyStore
     public Task DeactivateKeyAsync(string keyId, CancellationToken ct = default)
     {
         if (_keys.TryGetValue(keyId, out var key))
+        {
             key.IsActive = false;
+            key.Deactivated = true;
+        }
         return Task.CompletedTask;
     }
 

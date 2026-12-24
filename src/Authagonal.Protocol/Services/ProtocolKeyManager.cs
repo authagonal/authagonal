@@ -274,8 +274,9 @@ public sealed class ProtocolKeyManager : IKeyManager, IHostedService, IDisposabl
     }
 
     /// <summary>
-    /// Takes out of the cached set what the store no longer holds: a key whose row is gone stops signing and is no
-    /// longer published. A store that cannot be listed leaves the set as it was.
+    /// Takes out of the cached set what the store has withdrawn: a key whose row is gone stops signing and is no
+    /// longer published, and a deactivated key stops signing and stays published. A store that cannot be listed
+    /// leaves the set as it was.
     /// </summary>
     private async Task DropWithdrawnKeysAsync(ISigningKeyStore keyStore, CancellationToken ct)
     {
@@ -293,7 +294,9 @@ public sealed class ProtocolKeyManager : IKeyManager, IHostedService, IDisposabl
 
         var now = DateTimeOffset.UtcNow;
         var listed = stored.Select(k => k.KeyId).ToHashSet(StringComparer.Ordinal);
-        var signer = held.Credentials is { } cached && listed.Contains(cached.Key.KeyId) ? cached : null;
+        var signer = held.Credentials is { } cached && stored.Any(k => k.KeyId == cached.Key.KeyId && k.IsActive)
+            ? cached
+            : null;
 
         // The successor takes over by the rule a starting node follows: not while another key is active and
         // unexpired, whether or not it can be read.
@@ -301,8 +304,12 @@ public sealed class ProtocolKeyManager : IKeyManager, IHostedService, IDisposabl
         if (successor is not null)
         {
             var row = stored.FirstOrDefault(k => k.KeyId == successor.Key.KeyId);
-            if (row is null || (signer is null && !row.IsActive && stored.Any(k => k.IsActive && k.ExpiresAt > now)))
+            if (row is null
+                || (!row.IsActive && (row.Deactivated
+                                      || (signer is null && stored.Any(k => k.IsActive && k.ExpiresAt > now)))))
+            {
                 successor = null;
+            }
         }
 
         var jwks = held.Jwks.Where(k => listed.Contains(k.Kid)).ToList();
@@ -315,7 +322,7 @@ public sealed class ProtocolKeyManager : IKeyManager, IHostedService, IDisposabl
             successor, successor is null ? default : held.SuccessorExpiresAt, jwks);
 
         _logger.LogWarning(
-            "Signing keys withdrawn from the store are no longer used: {Count} key(s) remain in the JWKS, and the "
+            "Signing keys removed or deactivated in the store are no longer used: {Count} key(s) remain in the JWKS, and the "
             + "cached signing key {SignerState}",
             jwks.Count,
             signer is not null ? "is unchanged" : successor is not null ? "gives way to its successor" : "no longer signs");
