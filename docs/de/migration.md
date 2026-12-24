@@ -15,6 +15,16 @@ Server in die Speicher von Authagonal durch. Dieselbe Engine steht auf zwei Wege
 
 SqlClient ist nur in diesem Paket enthalten, sodass Hosts, die nicht migrieren, es nie mitbekommen.
 
+## Vor dem Upgrade: eine unfertige Migration abschließen {#before-you-upgrade-finish-an-unfinished-migration}
+
+**Wenn ein Migrationslauf einer früheren Version oder eines früheren Builds abgebrochen wurde oder fehlschlug, bevor sein MFA-Durchlauf fertig war, schließen Sie die Migration mit der [CLI](#cli) dieser Version ab, bevor der aktualisierte Server Anmeldungen annimmt.**
+
+- **Warum.** Von diesem Lauf geschriebene Benutzer können MFA eingeschaltet und noch keinen Faktor haben. Bis ein MFA-Durchlauf erfolgreich ist, bietet der aktualisierte Server einem solchen Benutzer nach dem Passwort eine neue Einrichtung an. Schließt er sie ab, wird der Authenticator der Quelle nie importiert.
+- **Der gehostete Runner kann das nicht leisten.** Er läuft im Hintergrund eines Servers, der bereits lauscht (standardmäßig startet er 30 Sekunden später). Lassen Sie ihn ausgeschaltet, während die CLI läuft.
+- **Sind Sie betroffen?** Ja, wenn der Bericht Ihres letzten echten Laufs einen `Mfa:`-Fehler enthält oder der Lauf nie fertig wurde. Zur Prüfung führen Sie die CLI dieser Version mit `--DryRun true` aus: `MfaCredentialsCreated` über `0` bedeutet, dass noch Faktoren zu kopieren sind (die von Benutzern, die noch nicht im Ziel sind, zählen mit). In einer Warnung nennt er außerdem alle, die anstelle des Faktors der Quelle bereits einen eigenen haben.
+
+Führen Sie die CLI aus, bis sie mit `0` endet. Kann die CLI Ihr Ziel nicht schreiben, weil es personenbezogene Daten verschlüsselt oder kein Azure Table Storage ist, halten Sie Anmeldungen vom aktualisierten Server fern, bis der gehostete Runner ohne Fehler durchgelaufen ist.
+
 ## Gehosteter Runner {#hosted-runner}
 
 Fügen Sie ihn nach `AddAuthagonal` hinzu (er hängt von den Speichern, dem Secret-Provider und der Cluster-Leader-Rolle ab):
@@ -104,6 +114,18 @@ Diese optionalen Spalten und Claims von `AspNetUsers` werden gelesen, sofern die
 - **Nicht lesbare Flag-Spalten lassen den Benutzerdurchlauf fehlschlagen.** Eine Spalte `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` oder `IsDeleted`, die weder `bit` noch ein Ganzzahltyp ist, lässt den Benutzerdurchlauf fehlschlagen und schreibt keinen Benutzer, statt Benutzer so zu migrieren, als wäre das Flag nicht gesetzt.
 - **Spaltentypen der Quelle.** Ein `DateCreated` vom Typ `datetimeoffset`, `datetime` oder `datetime2` wird gelesen (`datetime` und `datetime2` tragen keinen Offset und werden als UTC gelesen), und eine Quelldatenbank, die mit einer Sortierung mit Beachtung der Groß- und Kleinschreibung angelegt wurde (zum Beispiel `Latin1_General_100_CS_AS`), wird ohne Verluste migriert. Die Testsuite migriert je eine davon.
 
+### Eine E-Mail-Adresse, ein Benutzer {#one-email-address-one-user}
+
+Authagonal hält je E-Mail-Adresse einen Benutzer, ohne Beachtung der Groß- und Kleinschreibung verglichen, und eine Duende-Quelle kann mehrere enthalten. Der Benutzerdurchlauf gibt die Adresse einem von ihnen und überspringt die übrigen, mit einer Warnung, die beide IDs nennt:
+
+1. ein Benutzer, der schon im Ziel ist, behält sie, sofern ein `Upsert` ihn nicht auf eine andere Adresse verschiebt;
+2. unter `CreateOnly` wird eine Zeile, die schon im Ziel ist, nicht neu geschrieben, sie kann also keine Adresse gewinnen, die sie dort nicht hält;
+3. andernfalls schlägt eine nicht gelöschte Zeile der Quelle eine gelöschte, dann eine nicht gesperrte eine gesperrte, dann gewinnt die niedrigste ID in ordinaler Reihenfolge.
+
+Eine Zeile, die das Ziel ablehnt, wird nach den anderen erneut versucht, solange dadurch eine weitere Zeile geschrieben wird. Unter `Upsert` erreicht so eine Adresse, die ein Benutzer aufgegeben hat, den Benutzer, der sie jetzt hat, gleich welcher zuerst geschrieben wird. Zwei Benutzer, die ihre Adressen getauscht haben, blockieren sich gegenseitig; beide werden gemeldet und bleiben, wie sie waren.
+
+Für einen übersprungenen Benutzer ohne Zeile im Ziel wird nichts geschrieben, was an seiner ID hängt (externe Logins, MFA, Refresh Tokens), und jeder Durchlauf zählt das Ausgelassene als übersprungen. Ein übersprungener Benutzer, der schon eine Zeile hat, behält sie unverändert: Nichts anderes, was die Quelle über diese Zeile sagt, auch keine Deaktivierung, wird angewandt, obwohl seine Logins, Faktoren und Refresh Tokens weiterhin kopiert werden. Die Warnung sagt das. Eine übersprungene Zeile ist eine Warnung, kein Fehler: Der Lauf wird abgeschlossen und die CLI endet mit `0`, lesen Sie also die Warnungen des Berichts. Um die Adresse einer anderen Zeile zu geben, korrigieren Sie die Adressen in der Quelle (und löschen Sie den Inhaber im Ziel, falls er schon dort ist) und führen Sie den Lauf erneut aus.
+
 ### Benutzer mit Zwei-Faktor-Anmeldung {#two-factor-users}
 
 `TwoFactorEnabled` wird als `MfaEnabled` übernommen, ob ein Faktor kopiert werden kann oder nicht. Nur ein Authenticator-Schlüssel und Wiederherstellungscodes werden migriert, und nur für einen Benutzer mit eingeschalteter Zwei-Faktor-Anmeldung: ASP.NET Identity erzeugt den Schlüssel beim ersten Besuch seiner Einrichtungsseite, bei ausgeschalteter Zwei-Faktor-Anmeldung wurde er also möglicherweise nie bestätigt, und weder er noch die Wiederherstellungscodes werden kopiert. Wer die Zwei-Faktor-Anmeldung ohne kopierbaren Faktor eingeschaltet hat (meist E-Mail- oder SMS-Codes), behält MFA und wird bei der nächsten Anmeldung aufgefordert, einen Faktor einzurichten.
@@ -124,7 +146,7 @@ Ein erneuter Lauf mit `Upsert` schaltet MFA nicht aus für einen Benutzer, der i
 | `Enabled` | `false` | Hauptschalter für den gehosteten Runner |
 | `DryRun` | `false` | Durchläuft die Quelle und erstellt den vollständigen Prüfbericht (Zeichensatz und Länge der IDs, doppelte E-Mail-Adressen, Bestand an Tabellen und Spalten, Zählungen pro Durchlauf), ohne zu schreiben |
 | `Version` | `"1"` | Markierung des Laufs. Erhöhen Sie sie, um einen Delta-Durchlauf erneut auszuführen. Nur eine Markierung `Completed` ohne `DryRun` verhindert einen erneuten Lauf |
-| `UsersMode` | `CreateOnly` | `CreateOnly` überspringt vorhandene Benutzer; `Upsert` überschreibt sie. **Nach der Umstellung nie `Upsert` verwenden**: Es schreibt die Quelle über das, was sich hier seither geändert hat (Passwörter, Sperren, Deaktivierungen, den Security Stamp, Profilfelder). MFA bleibt für einen Benutzer mit einem bestätigten Faktor hier eingeschaltet |
+| `UsersMode` | `CreateOnly` | `CreateOnly` überspringt vorhandene Benutzer; `Upsert` überschreibt sie. **Nach der Umstellung nie `Upsert` verwenden**: Es schreibt die Quelle über das, was sich hier seither geändert hat (Passwörter, Sperren, Deaktivierungen, den Security Stamp, Profilfelder). MFA bleibt für einen Benutzer mit einem bestätigten Faktor hier eingeschaltet. [Was überschrieben wird](#what-an-upsert-rerun-overwrites). |
 | `MigrateClients` | `true` | OAuth-Clients migrieren. Per Seed-Konfiguration angelegte Clients haben immer Vorrang, vorhandene Clients werden übersprungen |
 | `MigrateRefreshTokens` | `false` | Aktive Refresh Tokens einbeziehen. Erfordert `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Sichert zu, dass `PersistedGrants.Key` in der Quelle die Handles unverändert enthält. Trifft nur auf einen Fork mit eigenem Grant-Speicher zu |
@@ -138,6 +160,25 @@ Ein erneuter Lauf mit `Upsert` schaltet MFA nicht aus für einen Benutzer, der i
 Jeder Durchlauf ist idempotent (Überspringen, wenn vorhanden, deterministische MFA-IDs), daher kann die Migration gefahrlos erneut ausgeführt werden.
 Führen Sie sie einige Tage vor der Umstellung aus und erhöhen Sie dann kurz vor der Umstellung `Version` für einen abschließenden Delta-Durchlauf, der die
 seitdem registrierten Benutzer übernimmt. Vorhandene Datensätze werden übersprungen (oder unter `Upsert` aktualisiert), nie dupliziert.
+
+### Was ein erneuter Lauf mit `Upsert` überschreibt {#what-an-upsert-rerun-overwrites}
+
+Bei einem Benutzer, der schon im Ziel ist, ersetzt ein erneuter Lauf mit `Upsert` den Benutzerdatensatz durch einen aus der Quelle gebildeten. Nichts wird zusammengeführt, daher geht alles verloren, was hier seither geändert wurde:
+
+- **Passwort**: der Hash der Quelle. Ein hier gesetztes oder zurückgesetztes Passwort ist weg, und ein Benutzer ohne Passwort in der Quelle hat danach keines. Eine Passwort- oder Claim-Änderung, die noch auf die Bestätigung der Adresse wartet, wird verworfen.
+- **Security Stamp**: der der Quelle, oder ein neuer, wo die Quelle keinen hat.
+- **Sperre und Fehlversuche**: Ende der Sperre, ob Sperren gilt und die Zahl der fehlgeschlagenen Anmeldungen kommen aus der Quelle; eine hier gesetzte Sperre wird also aufgehoben.
+- **Eine Deaktivierung wird rückgängig gemacht**: Der Benutzer ist aktiv, sofern die Quelle für ihn nicht `IsBlocked` oder `IsDeleted` gesetzt hat.
+- **Eine SCIM-Löschung wird rückgängig gemacht**: Die Löschmarkierung wird entfernt, ebenso die externe ID und der Vermerk, welcher SCIM-Client den Benutzer angelegt hat; dieser Client sieht ihn an den mandantenweiten SCIM-Endpunkten also nicht mehr.
+- **E-Mail und ihre Bestätigung**: Adresse und `EmailConfirmed` der Quelle.
+- **Profilfelder**: Vorname, Nachname, Firma, Organisations-ID und benutzerdefinierte Attribute sind die aus den Spalten und Claims der Quelle; ein hier ergänztes Attribut wird also entfernt. Telefonnummer, deren Bestätigung und die erforderliche Passwortänderung kommen ebenfalls aus der Quelle. Sprache (Locale) und Zeitpunkt der letzten Anmeldung werden gelöscht, und das Erstellungsdatum ist `DateCreated` der Quelle oder der Zeitpunkt des Laufs.
+- **Rollen**: die aus `AspNetUserRoles` der Quelle. Eine hier erteilte Rolle wird entfernt, eine hier entzogene kehrt zurück.
+
+MFA bleibt für einen Benutzer mit einem bestätigten Faktor hier eingeschaltet, hier hinzugefügte externe Logins bleiben, und der Lauf schreibt keine Organisationsmitgliedschaften.
+
+Ein hier gelöschter Benutzer ist nicht mehr im Ziel, daher legt ein erneuter Lauf, in beiden Modi, ihn wieder an.
+
+**Führen Sie die Migration nach der Umstellung nicht erneut aus.** Wenn es sein muss, schalten Sie zuvor in der Quelle die Benutzer ab, die hier deaktiviert oder gelöscht sind: Setzen Sie `IsBlocked` oder `IsDeleted`, wo die Quelle diese Spalten hat, oder nehmen Sie sie aus der Quelle heraus; dann bleibt ihr Datensatz hier, wie er ist.
 
 ## Was NICHT migriert wird {#what-is-not-migrated}
 

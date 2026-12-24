@@ -15,6 +15,16 @@ Server a los almacenes de Authagonal. El mismo motor está disponible de dos man
 
 SqlClient solo reside en este paquete, de modo que los hosts que no migran nunca lo heredan.
 
+## Antes de actualizar: termine una migración inacabada {#before-you-upgrade-finish-an-unfinished-migration}
+
+**Si una ejecución de migración de una versión o compilación anterior se detuvo, o falló antes de que terminara su pasada de MFA, termine la migración con la [CLI](#cli) de esta versión antes de que el servidor actualizado acepte inicios de sesión.**
+
+- **Por qué.** Los usuarios que escribió esa ejecución pueden tener MFA activado y ningún factor todavía. Hasta que una pasada de MFA tenga éxito, el servidor actualizado ofrece a ese usuario una configuración nueva tras su contraseña. Cuando la completa, el autenticador del origen ya no se importa nunca.
+- **El ejecutor alojado no puede hacerlo.** Se ejecuta en segundo plano en un servidor que ya está escuchando (de forma predeterminada arranca 30 segundos después). Manténgalo desactivado mientras se ejecuta la CLI.
+- **¿Le afecta?** Sí, si el informe de su última ejecución real tiene un error `Mfa:`, o si esa ejecución nunca terminó. Para comprobarlo, ejecute la CLI de esta versión con `--DryRun true`: `MfaCredentialsCreated` por encima de `0` significa que aún quedan factores por copiar (también cuentan los de usuarios que aún no están en el destino). Además nombra, en una advertencia, a quien ya tenga un factor propio en lugar del del origen.
+
+Ejecute la CLI hasta que termine con `0`. Si la CLI no puede escribir en su destino, porque cifra datos personales o no es Azure Table Storage, mantenga los inicios de sesión lejos del servidor actualizado hasta que el ejecutor alojado haya terminado sin errores.
+
 ## Ejecutor alojado {#hosted-runner}
 
 Añádalo después de `AddAuthagonal` (depende de los almacenes, del proveedor de secretos y del liderazgo del clúster):
@@ -105,6 +115,18 @@ Estas columnas y claims opcionales de `AspNetUsers` se leen cuando el origen los
 - **Las columnas de marca ilegibles hacen fallar la pasada de usuarios.** Una columna `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` o `IsDeleted` que no sea ni `bit` ni un tipo entero hace fallar la pasada de usuarios y no escribe ningún usuario, en lugar de migrarlos como si la marca estuviera desactivada.
 - **Tipos de columna del origen.** Se lee un `DateCreated` de tipo `datetimeoffset`, `datetime` o `datetime2` (`datetime` y `datetime2` no llevan desfase y se leen como UTC), y una base de datos de origen creada con una intercalación sensible a mayúsculas y minúsculas (por ejemplo `Latin1_General_100_CS_AS`) se migra sin perder nada. La suite de pruebas migra una de cada.
 
+### Una dirección de correo, un usuario {#one-email-address-one-user}
+
+Authagonal guarda un usuario por dirección de correo, comparada sin distinguir mayúsculas y minúsculas, y un origen Duende puede tener varios. La pasada de usuarios da la dirección a uno de ellos y omite el resto, con una advertencia que nombra ambos ids:
+
+1. un usuario que ya está en el destino la conserva, salvo que un `Upsert` lo mueva a otra dirección;
+2. en `CreateOnly` no se reescribe una fila que ya está en el destino, así que no puede ganar una dirección que allí no tiene;
+3. en los demás casos, una fila del origen no eliminada gana a una eliminada, después una no bloqueada gana a una bloqueada y por último el id más bajo en orden ordinal.
+
+Una fila que el destino rechaza se vuelve a intentar después de las demás, mientras con ello se escriba otra fila, de modo que en `Upsert` una dirección que un usuario ha dejado llega al usuario que la tiene ahora, se escriba quien se escriba primero. Dos usuarios que han intercambiado sus direcciones se bloquean mutuamente; ambos se notifican y quedan como estaban.
+
+Para un usuario omitido sin fila en el destino no se escribe nada que dependa de su id (inicios de sesión externos, MFA, tokens de actualización), y cada pasada cuenta como omitido lo que ha dejado fuera. Un usuario omitido que ya tiene una fila la conserva tal cual: no se aplica nada más de lo que el origen dice sobre esa fila, incluida la desactivación, aunque sus inicios de sesión, factores y tokens de actualización se siguen copiando. La advertencia lo indica. Una fila omitida es una advertencia, no un error: la ejecución se completa y la CLI termina con `0`, así que lea las advertencias del informe. Para dar la dirección a otra fila, corrija los correos en el origen (y elimine del destino a quien la tiene, si ya está allí) y vuelva a ejecutar.
+
 ### Usuarios con doble factor {#two-factor-users}
 
 `TwoFactorEnabled` se traslada como `MfaEnabled`, se pueda copiar un factor o no. Solo se migran una clave de autenticador y los códigos de recuperación, y solo para un usuario con el doble factor activado: ASP.NET Identity crea la clave en la primera visita a su página de configuración, así que con el doble factor desactivado puede que nunca se haya verificado, y no se copian ni ella ni los códigos de recuperación. Quien tiene el doble factor activado sin un factor que copiar (normalmente códigos por correo o SMS) conserva la MFA y se le pide configurar un factor en su siguiente inicio de sesión.
@@ -125,7 +147,7 @@ Una repetición con `Upsert` no desactiva la MFA de un usuario que la tiene acti
 | `Enabled` | `false` | Interruptor general del ejecutor alojado |
 | `DryRun` | `false` | Recorre el origen y genera el informe de validación completo (juego de caracteres y longitud de los id, correos duplicados, inventario de tablas y columnas, recuentos por pasada) sin escribir nada |
 | `Version` | `"1"` | Marcador de ejecución. Increméntelo para volver a ejecutar un barrido de diferencias. Solo un marcador `Completed` que no sea `DryRun` impide volver a ejecutar |
-| `UsersMode` | `CreateOnly` | `CreateOnly` omite los usuarios existentes; `Upsert` los sobrescribe. **Nunca use `Upsert` después de la transición**: escribe el origen encima de lo que ha cambiado aquí desde entonces (contraseñas, bloqueos, desactivaciones, el sello de seguridad, campos del perfil). La MFA sigue activada para un usuario con un factor confirmado aquí |
+| `UsersMode` | `CreateOnly` | `CreateOnly` omite los usuarios existentes; `Upsert` los sobrescribe. **Nunca use `Upsert` después de la transición**: escribe el origen encima de lo que ha cambiado aquí desde entonces (contraseñas, bloqueos, desactivaciones, el sello de seguridad, campos del perfil). La MFA sigue activada para un usuario con un factor confirmado aquí. [Qué se sobrescribe](#what-an-upsert-rerun-overwrites). |
 | `MigrateClients` | `true` | Migra los clientes OAuth. Los clientes cargados desde la configuración siempre prevalecen y los clientes existentes se omiten |
 | `MigrateRefreshTokens` | `false` | Incluye los tokens de actualización activos. Requiere `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Afirma que `PersistedGrants.Key` del origen contiene los identificadores literalmente. Solo es cierto para un fork con un almacén de concesiones personalizado |
@@ -140,6 +162,25 @@ Cada pasada es idempotente (se omite si ya existe, id de MFA deterministas), as�
 migración. Ejecútela días antes de la transición y después incremente `Version` para un barrido final de diferencias
 cerca de la transición, que recoja los usuarios registrados desde entonces. Los registros existentes se omiten (o se
 actualizan con `Upsert`), nunca se duplican.
+
+### Qué sobrescribe una nueva ejecución con `Upsert` {#what-an-upsert-rerun-overwrites}
+
+Para un usuario que ya está en el destino, una nueva ejecución con `Upsert` sustituye el registro del usuario por uno construido a partir del origen. No se combina nada, así que se pierde todo lo que se haya cambiado aquí desde entonces:
+
+- **Contraseña**: el hash del origen. Una contraseña establecida o restablecida aquí desaparece, y un usuario sin contraseña en el origen no tiene ninguna después. Se descarta un cambio de contraseña o de claims que aún esperaba la confirmación de la dirección.
+- **Sello de seguridad**: el del origen, o uno nuevo donde el origen no tiene.
+- **Bloqueo e intentos fallidos**: el fin del bloqueo, si el bloqueo se aplica y el número de inicios de sesión fallidos son los del origen, así que se levanta un bloqueo puesto aquí.
+- **La desactivación se deshace**: el usuario queda activo salvo que el origen tenga `IsBlocked` o `IsDeleted` marcado para él.
+- **La eliminación por SCIM se deshace**: se quita la marca de eliminación, y también el id externo y la constancia de qué cliente SCIM creó al usuario, de modo que ese cliente deja de verlo en los puntos de conexión SCIM de todo el inquilino.
+- **Correo y su confirmación**: la dirección y `EmailConfirmed` del origen.
+- **Campos de perfil**: nombre, apellidos, empresa, id de organización y atributos personalizados son los de las columnas y claims del origen, así que se elimina un atributo añadido aquí. El teléfono, su confirmación y el cambio de contraseña obligatorio son también los del origen. Se borran la configuración regional y la hora del último inicio de sesión, y la fecha de creación es el `DateCreated` del origen o la hora de la ejecución.
+- **Roles**: los de `AspNetUserRoles` del origen. Un rol concedido aquí se quita, y uno retirado aquí vuelve.
+
+MFA sigue activado para un usuario con un factor confirmado aquí, los inicios de sesión externos añadidos aquí se mantienen y la ejecución no escribe pertenencias a organizaciones.
+
+Un usuario eliminado aquí ya no está en el destino, así que una nueva ejecución, en cualquiera de los dos modos, lo vuelve a crear.
+
+**No vuelva a ejecutar la migración después de la puesta en producción.** Si tiene que hacerlo, desactive antes en el origen a los usuarios que aquí están desactivados o eliminados: marque `IsBlocked` o `IsDeleted` donde el origen tenga esas columnas, o sáquelos del origen, lo que deja su registro aquí tal como está.
 
 ## Qué NO se migra {#what-is-not-migrated}
 

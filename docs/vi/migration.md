@@ -15,6 +15,16 @@ Server sang các store của Authagonal. Cùng một engine có thể được d
 
 SqlClient chỉ nằm trong gói này, nên các host không di chuyển dữ liệu sẽ không bao giờ phải kéo theo nó.
 
+## Trước khi nâng cấp: hoàn tất đợt di chuyển còn dang dở {#before-you-upgrade-finish-an-unfinished-migration}
+
+**Nếu một lần chạy di chuyển của bản phát hành hoặc bản dựng trước đó đã dừng, hoặc thất bại trước khi lượt MFA hoàn tất, hãy hoàn tất việc di chuyển bằng [CLI](#cli) của bản phát hành này trước khi máy chủ đã nâng cấp nhận đăng nhập.**
+
+- **Vì sao.** Người dùng do lần chạy đó ghi có thể đã bật MFA mà chưa có yếu tố nào. Cho đến khi một lượt MFA thành công, máy chủ đã nâng cấp sẽ mời người dùng đó thiết lập mới sau khi nhập mật khẩu. Khi họ hoàn tất, ứng dụng xác thực ở nguồn sẽ không bao giờ được import.
+- **Hosted runner không làm được việc này.** Nó chạy nền trong một máy chủ đã đang lắng nghe (mặc định nó khởi động sau 30 giây). Hãy tắt nó trong khi CLI chạy.
+- **Bạn có bị ảnh hưởng không?** Có, nếu báo cáo của lần chạy thật gần nhất có lỗi `Mfa:`, hoặc lần chạy đó chưa bao giờ kết thúc. Để kiểm tra, chạy CLI của bản phát hành này với `--DryRun true`: `MfaCredentialsCreated` lớn hơn `0` nghĩa là vẫn còn yếu tố cần sao chép (yếu tố của người dùng chưa có ở đích cũng được tính). Nó cũng nêu tên, trong một cảnh báo, những ai đã có yếu tố riêng thay cho yếu tố của nguồn.
+
+Chạy CLI cho đến khi nó thoát với `0`. Nếu CLI không ghi được vào đích của bạn, vì đích mã hóa PII hoặc không phải Azure Table Storage, hãy giữ cho các lượt đăng nhập không đến máy chủ đã nâng cấp cho đến khi hosted runner hoàn tất không có lỗi.
+
 ## Hosted runner {#hosted-runner}
 
 Thêm nó sau `AddAuthagonal` (nó phụ thuộc vào các store, secret provider và quyền leader của cluster):
@@ -104,6 +114,18 @@ Các cột và claim `AspNetUsers` tùy chọn này được đọc khi nguồn 
 - **Cột cờ không đọc được làm lượt người dùng thất bại.** Một cột `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` hoặc `IsDeleted` không phải `bit` cũng không phải kiểu số nguyên sẽ làm lượt người dùng thất bại và không ghi người dùng nào, thay vì di chuyển người dùng như thể cờ không được đặt.
 - **Kiểu cột ở nguồn.** Cột `DateCreated` kiểu `datetimeoffset`, `datetime` hoặc `datetime2` đều được đọc (`datetime` và `datetime2` không mang độ lệch múi giờ và được đọc là UTC), và một cơ sở dữ liệu nguồn được tạo với collation phân biệt hoa thường (ví dụ `Latin1_General_100_CS_AS`) vẫn được di chuyển mà không mất gì. Bộ kiểm thử di chuyển một cơ sở dữ liệu cho mỗi kiểu.
 
+### Một địa chỉ email, một người dùng {#one-email-address-one-user}
+
+Authagonal giữ một người dùng cho mỗi địa chỉ email, so sánh không phân biệt hoa thường, còn nguồn Duende có thể có nhiều người. Lượt người dùng trao địa chỉ cho một người và bỏ qua những người còn lại, kèm cảnh báo nêu cả hai id:
+
+1. người dùng đã có ở đích thì giữ địa chỉ, trừ khi `Upsert` chuyển họ sang địa chỉ khác;
+2. với `CreateOnly`, dòng đã có ở đích không được ghi lại, nên nó không thể giành một địa chỉ mà nó không giữ ở đó;
+3. ngoài ra, dòng nguồn chưa bị xóa thắng dòng đã xóa, rồi dòng không bị chặn thắng dòng bị chặn, rồi id nhỏ nhất theo thứ tự ordinal.
+
+Dòng bị đích từ chối được thử lại sau các dòng khác, chừng nào việc đó còn giúp ghi thêm một dòng, nên với `Upsert`, địa chỉ mà một người dùng đã bỏ sẽ đến với người đang giữ nó, bất kể ai được ghi trước. Hai người dùng đã đổi địa chỉ cho nhau sẽ chặn lẫn nhau; cả hai được báo cáo và giữ nguyên.
+
+Với người dùng bị bỏ qua và chưa có dòng ở đích, không có gì gắn với id của họ được ghi (đăng nhập bên ngoài, MFA, refresh token), và mỗi lượt tính phần để lại là đã bỏ qua. Người dùng bị bỏ qua đã có dòng thì giữ nguyên dòng đó: không điều gì khác mà nguồn nói về dòng ấy được áp dụng, kể cả vô hiệu hóa, dù đăng nhập, yếu tố và refresh token của họ vẫn được sao chép. Cảnh báo nêu rõ điều này. Dòng bị bỏ qua là cảnh báo, không phải lỗi: lần chạy hoàn tất và CLI thoát với `0`, vì vậy hãy đọc các cảnh báo trong báo cáo. Để trao địa chỉ cho dòng khác, hãy sửa email ở nguồn (và xóa người đang giữ khỏi đích, nếu đã có ở đó) rồi chạy lại.
+
 ### Người dùng hai yếu tố {#two-factor-users}
 
 `TwoFactorEnabled` được chuyển thành `MfaEnabled`, dù có sao chép được yếu tố hay không. Chỉ khóa trình xác thực và mã khôi phục được di chuyển, và chỉ cho người dùng đang bật xác thực hai yếu tố: ASP.NET Identity tạo khóa ngay lần đầu người dùng mở trang thiết lập, nên khi xác thực hai yếu tố đang tắt, khóa có thể chưa bao giờ được xác minh, và cả khóa lẫn mã khôi phục đều không được sao chép. Người bật xác thực hai yếu tố mà không có yếu tố nào để sao chép (thường là mã qua email hoặc SMS) vẫn giữ MFA và được yêu cầu thiết lập một yếu tố ở lần đăng nhập tiếp theo.
@@ -124,7 +146,7 @@ Chạy lại với `Upsert` không tắt MFA của người dùng đang bật MF
 | `Enabled` | `false` | Công tắc chính cho hosted runner |
 | `DryRun` | `false` | Duyệt nguồn và tạo báo cáo kiểm tra đầy đủ (bộ ký tự/độ dài id, email trùng lặp, danh mục bảng/cột, số lượng theo từng lượt) mà không ghi gì |
 | `Version` | `"1"` | Marker của lần chạy. Tăng giá trị để chạy lại một đợt quét phần chênh lệch. Chỉ marker `Completed`, không phải `DryRun`, mới chặn việc chạy lại |
-| `UsersMode` | `CreateOnly` | `CreateOnly` bỏ qua người dùng đã tồn tại; `Upsert` ghi đè. **Không bao giờ dùng `Upsert` sau khi chuyển đổi**: nó ghi dữ liệu nguồn đè lên những gì đã thay đổi ở đây từ đó (mật khẩu, khóa tài khoản, vô hiệu hóa, security stamp, các trường hồ sơ). MFA vẫn bật cho người dùng có yếu tố đã xác nhận ở đây |
+| `UsersMode` | `CreateOnly` | `CreateOnly` bỏ qua người dùng đã tồn tại; `Upsert` ghi đè. **Không bao giờ dùng `Upsert` sau khi chuyển đổi**: nó ghi dữ liệu nguồn đè lên những gì đã thay đổi ở đây từ đó (mật khẩu, khóa tài khoản, vô hiệu hóa, security stamp, các trường hồ sơ). MFA vẫn bật cho người dùng có yếu tố đã xác nhận ở đây. [Những gì bị ghi đè](#what-an-upsert-rerun-overwrites). |
 | `MigrateClients` | `true` | Di chuyển các OAuth client. Client được nạp sẵn từ cấu hình luôn được ưu tiên và client đã tồn tại bị bỏ qua |
 | `MigrateRefreshTokens` | `false` | Bao gồm các refresh token đang hoạt động. Cần `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Khẳng định rằng `PersistedGrants.Key` ở nguồn chứa handle nguyên văn. Chỉ đúng với một bản fork có grant store tùy chỉnh |
@@ -138,6 +160,25 @@ Chạy lại với `Upsert` không tắt MFA của người dùng đang bật MF
 Mọi lượt chạy đều idempotent (bỏ qua nếu đã tồn tại, id MFA tất định), nên việc di chuyển có thể chạy lại một cách an toàn.
 Hãy chạy nó trước thời điểm chuyển đổi vài ngày, rồi tăng `Version` cho một đợt quét phần chênh lệch cuối cùng sát thời điểm chuyển đổi để lấy
 những người dùng đã đăng ký kể từ đó. Các bản ghi đã tồn tại bị bỏ qua (hoặc được cập nhật khi dùng `Upsert`), không bao giờ bị nhân đôi.
+
+### Những gì một lần chạy lại với `Upsert` ghi đè {#what-an-upsert-rerun-overwrites}
+
+Với người dùng đã có ở đích, một lần chạy lại với `Upsert` thay bản ghi người dùng bằng bản ghi dựng từ nguồn. Không có gì được trộn, nên mọi thay đổi ở đây kể từ đó đều mất:
+
+- **Mật khẩu**: hash của nguồn. Mật khẩu đặt hoặc đặt lại ở đây sẽ mất, và người dùng không có mật khẩu ở nguồn thì sau đó không có mật khẩu. Thay đổi mật khẩu hoặc claim còn đang chờ xác nhận địa chỉ bị bỏ.
+- **Security stamp**: của nguồn, hoặc giá trị mới nếu nguồn không có.
+- **Khóa tài khoản và số lần sai**: thời điểm hết khóa, việc có áp dụng khóa hay không và số lần đăng nhập sai là của nguồn, nên khóa đặt ở đây được gỡ.
+- **Việc vô hiệu hóa bị hoàn tác**: người dùng hoạt động trừ khi nguồn đặt `IsBlocked` hoặc `IsDeleted` cho họ.
+- **Việc xóa qua SCIM bị hoàn tác**: dấu xóa được gỡ, cùng với external id và thông tin client SCIM nào đã tạo người dùng, nên client đó không còn thấy họ trên các endpoint SCIM toàn tenant.
+- **Email và việc xác nhận**: địa chỉ và `EmailConfirmed` của nguồn.
+- **Trường hồ sơ**: tên, họ, công ty, id tổ chức và thuộc tính tùy chỉnh là theo cột và claim của nguồn, nên thuộc tính thêm ở đây bị xóa. Số điện thoại, việc xác nhận nó và yêu cầu đổi mật khẩu cũng theo nguồn. Locale và thời điểm đăng nhập gần nhất bị xóa, và ngày tạo là `DateCreated` của nguồn, hoặc thời điểm chạy.
+- **Vai trò**: theo `AspNetUserRoles` của nguồn. Vai trò cấp ở đây bị gỡ, và vai trò đã gỡ ở đây quay lại.
+
+MFA vẫn bật với người dùng có yếu tố đã xác nhận ở đây, các đăng nhập bên ngoài thêm ở đây vẫn còn, và lần chạy không ghi tư cách thành viên tổ chức.
+
+Người dùng đã xóa ở đây không còn ở đích, nên một lần chạy lại, ở cả hai chế độ, sẽ tạo lại họ.
+
+**Đừng chạy lại việc di chuyển sau khi đã đưa vào sử dụng.** Nếu bắt buộc, trước hết hãy tắt ở nguồn những người dùng đã bị vô hiệu hóa hoặc xóa ở đây: đặt `IsBlocked` hoặc `IsDeleted` nếu nguồn có các cột đó, hoặc đưa họ ra khỏi nguồn, khi đó bản ghi của họ ở đây giữ nguyên.
 
 ## Những gì KHÔNG được di chuyển {#what-is-not-migrated}
 

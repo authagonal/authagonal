@@ -15,6 +15,16 @@ Server vers les stockages d'Authagonal. Le même moteur est disponible de deux f
 
 SqlClient ne se trouve que dans ce paquet ; les hôtes qui ne migrent pas n'en héritent donc jamais.
 
+## Avant la mise à niveau : terminez une migration inachevée {#before-you-upgrade-finish-an-unfinished-migration}
+
+**Si une exécution de migration d'une version ou d'un build antérieur s'est arrêtée, ou a échoué avant la fin de sa passe MFA, terminez la migration avec la [CLI](#cli) de cette version avant que le serveur mis à niveau n'accepte des connexions.**
+
+- **Pourquoi.** Les utilisateurs écrits par cette exécution peuvent avoir la MFA activée et encore aucun facteur. Tant qu'aucune passe MFA n'a réussi, le serveur mis à niveau propose à un tel utilisateur une nouvelle configuration après son mot de passe. Une fois celle-ci terminée, l'authentificateur de la source n'est jamais importé.
+- **L'exécuteur hébergé ne peut pas le faire.** Il s'exécute en arrière-plan d'un serveur déjà à l'écoute (par défaut il démarre 30 secondes plus tard). Laissez-le désactivé pendant que la CLI s'exécute.
+- **Êtes-vous concerné ?** Oui si le rapport de votre dernière exécution réelle contient une erreur `Mfa:`, ou si cette exécution n'a jamais fini. Pour le vérifier, lancez la CLI de cette version avec `--DryRun true` : un `MfaCredentialsCreated` supérieur à `0` signifie qu'il reste des facteurs à copier (ceux des utilisateurs qui ne sont pas encore dans la cible comptent aussi). Elle nomme aussi, dans un avertissement, toute personne qui a déjà un facteur à elle à la place de celui de la source.
+
+Exécutez la CLI jusqu'à ce qu'elle se termine avec `0`. Si la CLI ne peut pas écrire dans votre cible, parce qu'elle chiffre les données personnelles ou n'est pas Azure Table Storage, tenez les connexions à l'écart du serveur mis à niveau jusqu'à ce que l'exécuteur hébergé ait terminé sans erreur.
+
 ## Exécuteur hébergé {#hosted-runner}
 
 Ajoutez-le après `AddAuthagonal` (il dépend des stockages, du fournisseur de secrets et du rôle de leader du cluster) :
@@ -104,6 +114,18 @@ Ces colonnes et revendications facultatives de `AspNetUsers` sont lues lorsque l
 - **Les colonnes d'indicateur illisibles font échouer la passe des utilisateurs.** Une colonne `ChangePassword`, `PhoneNumberConfirmed`, `IsBlocked` ou `IsDeleted` qui n'est ni `bit` ni un type entier fait échouer la passe des utilisateurs et n'écrit aucun utilisateur, plutôt que de migrer les utilisateurs comme si l'indicateur n'était pas positionné.
 - **Types de colonnes de la source.** Un `DateCreated` de type `datetimeoffset`, `datetime` ou `datetime2` est lu (`datetime` et `datetime2` ne portent pas de décalage et sont lus en UTC), et une base source créée avec un classement sensible à la casse (par exemple `Latin1_General_100_CS_AS`) se migre sans rien perdre. La suite de tests en migre une de chaque.
 
+### Une adresse e-mail, un utilisateur {#one-email-address-one-user}
+
+Authagonal conserve un utilisateur par adresse e-mail, comparée sans tenir compte de la casse, et une source Duende peut en contenir plusieurs. La passe des utilisateurs attribue l'adresse à l'un d'eux et ignore les autres, avec un avertissement qui nomme les deux identifiants :
+
+1. un utilisateur déjà dans la cible la conserve, sauf si un `Upsert` le déplace vers une autre adresse ;
+2. en `CreateOnly`, une ligne déjà dans la cible n'est pas réécrite ; elle ne peut donc pas obtenir une adresse qu'elle n'y détient pas ;
+3. sinon, une ligne source non supprimée l'emporte sur une ligne supprimée, puis une non bloquée sur une bloquée, puis l'identifiant le plus petit en ordre ordinal.
+
+Une ligne que la cible refuse est réessayée après les autres, tant que cela permet d'écrire une autre ligne ; en `Upsert`, une adresse qu'un utilisateur a abandonnée parvient ainsi à celui qui l'a maintenant, quel que soit celui écrit en premier. Deux utilisateurs qui ont échangé leurs adresses se bloquent mutuellement ; les deux sont signalés et laissés tels quels.
+
+Pour un utilisateur ignoré sans ligne dans la cible, rien de ce qui dépend de son identifiant n'est écrit (connexions externes, MFA, jetons d'actualisation), et chaque passe compte comme ignoré ce qu'elle a laissé de côté. Un utilisateur ignoré qui a déjà une ligne la conserve telle quelle : rien d'autre de ce que la source dit de cette ligne, désactivation comprise, n'est appliqué, même si ses connexions, facteurs et jetons d'actualisation sont tout de même copiés. L'avertissement le dit. Une ligne ignorée est un avertissement, pas une erreur : l'exécution se termine et la CLI renvoie `0`, lisez donc les avertissements du rapport. Pour donner l'adresse à une autre ligne, corrigez les adresses dans la source (et supprimez de la cible celui qui la détient, s'il y est déjà) puis relancez.
+
 ### Utilisateurs à deux facteurs {#two-factor-users}
 
 `TwoFactorEnabled` est reporté en `MfaEnabled`, qu'un facteur puisse être copié ou non. Seules une clé d'authentificateur et les codes de récupération sont migrés, et uniquement pour un utilisateur dont la double authentification est activée : ASP.NET Identity crée la clé à la première visite de sa page de configuration ; quand la double authentification est désactivée, elle n'a donc peut-être jamais été vérifiée, et ni elle ni les codes de récupération ne sont copiés. Celui qui a la double authentification activée sans facteur à copier (généralement des codes par e-mail ou SMS) garde la MFA et se voit demander de configurer un facteur à sa prochaine connexion.
@@ -124,7 +146,7 @@ Une nouvelle exécution en `Upsert` ne désactive pas la MFA d'un utilisateur qu
 | `Enabled` | `false` | Interrupteur général de l'exécuteur hébergé |
 | `DryRun` | `false` | Parcourt la source et produit le rapport de validation complet (jeu de caractères et longueur des identifiants, e-mails en double, inventaire des tables et colonnes, décomptes par passe) sans rien écrire |
 | `Version` | `"1"` | Marqueur d'exécution. Incrémentez-le pour relancer un balayage différentiel. Seul un marqueur `Completed` non `DryRun` empêche une nouvelle exécution |
-| `UsersMode` | `CreateOnly` | `CreateOnly` ignore les utilisateurs existants ; `Upsert` les écrase. **N'utilisez jamais `Upsert` après la bascule** : la source est écrite par-dessus ce qui a changé ici depuis (mots de passe, verrouillages, désactivations, tampon de sécurité, champs du profil). La MFA reste activée pour un utilisateur qui a ici un facteur confirmé |
+| `UsersMode` | `CreateOnly` | `CreateOnly` ignore les utilisateurs existants ; `Upsert` les écrase. **N'utilisez jamais `Upsert` après la bascule** : la source est écrite par-dessus ce qui a changé ici depuis (mots de passe, verrouillages, désactivations, tampon de sécurité, champs du profil). La MFA reste activée pour un utilisateur qui a ici un facteur confirmé. [Ce qui est écrasé](#what-an-upsert-rerun-overwrites). |
 | `MigrateClients` | `true` | Migre les clients OAuth. Les clients issus de la configuration l'emportent toujours et les clients existants sont ignorés |
 | `MigrateRefreshTokens` | `false` | Inclut les jetons d'actualisation actifs. Exige `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Affirme que la colonne source `PersistedGrants.Key` contient les identifiants de jeton tels quels. Ne vaut true que pour un fork doté d'un stockage d'octrois personnalisé |
@@ -138,6 +160,25 @@ Une nouvelle exécution en `Upsert` ne désactive pas la MFA d'un utilisateur qu
 Chaque passe est idempotente (ignorée si l'élément existe, identifiants MFA déterministes) ; la migration peut donc être relancée sans risque.
 Exécutez-la plusieurs jours avant la bascule, puis incrémentez `Version` pour un dernier balayage différentiel peu avant la bascule, afin de récupérer
 les utilisateurs inscrits entre-temps. Les enregistrements existants sont ignorés (ou mis à jour en mode `Upsert`), jamais dupliqués.
+
+### Ce qu'une nouvelle exécution en `Upsert` écrase {#what-an-upsert-rerun-overwrites}
+
+Pour un utilisateur déjà dans la cible, une nouvelle exécution en `Upsert` remplace l'enregistrement de l'utilisateur par un enregistrement construit à partir de la source. Rien n'est fusionné : tout ce qui a été modifié ici depuis est perdu.
+
+- **Mot de passe** : l'empreinte de la source. Un mot de passe défini ou réinitialisé ici disparaît, et un utilisateur sans mot de passe dans la source n'en a plus. Un changement de mot de passe ou de revendications encore en attente de la confirmation de l'adresse est abandonné.
+- **Tampon de sécurité** : celui de la source, ou un nouveau là où la source n'en a pas.
+- **Verrouillage et échecs** : la fin du verrouillage, son applicabilité et le nombre de connexions échouées sont ceux de la source ; un verrouillage posé ici est donc levé.
+- **La désactivation est annulée** : l'utilisateur est actif sauf si la source a `IsBlocked` ou `IsDeleted` positionné pour lui.
+- **La suppression par SCIM est annulée** : la marque de suppression est effacée, ainsi que l'identifiant externe et l'indication du client SCIM qui a créé l'utilisateur ; ce client ne le voit donc plus sur les points de terminaison SCIM à l'échelle du locataire.
+- **E-mail et sa confirmation** : l'adresse et `EmailConfirmed` de la source.
+- **Champs de profil** : prénom, nom, société, identifiant d'organisation et attributs personnalisés sont ceux des colonnes et revendications de la source ; un attribut ajouté ici est donc retiré. Le téléphone, sa confirmation et le changement de mot de passe obligatoire sont aussi ceux de la source. La langue (locale) et l'heure de dernière connexion sont effacées, et la date de création est le `DateCreated` de la source, ou l'heure de l'exécution.
+- **Rôles** : ceux de `AspNetUserRoles` dans la source. Un rôle accordé ici est retiré, et un rôle retiré ici revient.
+
+La MFA reste activée pour un utilisateur qui a ici un facteur confirmé, les connexions externes ajoutées ici restent, et l'exécution n'écrit pas les appartenances aux organisations.
+
+Un utilisateur supprimé ici n'est plus dans la cible ; une nouvelle exécution, dans l'un ou l'autre mode, le recrée donc.
+
+**Ne relancez pas la migration après la mise en production.** S'il le faut, désactivez d'abord dans la source les utilisateurs désactivés ou supprimés ici : positionnez `IsBlocked` ou `IsDeleted` si la source a ces colonnes, ou retirez-les de la source, ce qui laisse leur enregistrement ici tel quel.
 
 ## Ce qui n'est PAS migré {#what-is-not-migrated}
 

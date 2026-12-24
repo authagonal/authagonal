@@ -151,7 +151,7 @@ The run warns with the number of users it carries over with MFA on and no factor
 | `Enabled` | `false` | Master switch for the hosted runner |
 | `DryRun` | `false` | Walk the source and produce the full validation report (id charset/length, duplicate emails, table/column inventory, per-pass counts) without writing. Its user and login counts and collision warnings are those of a real run against the target as it stands, with one exception: a dry run repairs no index, so where a user in the target who is not indexed by email shares an address, it can name the other one as the winner |
 | `Version` | `"1"` | Run marker. Bump to re-run a delta sweep. Only a `Completed`, non-`DryRun` marker blocks a re-run |
-| `UsersMode` | `CreateOnly` | `CreateOnly` skips existing users; `Upsert` overwrites. **Never `Upsert` post-cutover**: it writes the source over what has changed here since (passwords, lockouts, deactivations, the security stamp, profile fields). MFA stays on for a user with a confirmed factor here |
+| `UsersMode` | `CreateOnly` | `CreateOnly` skips existing users; `Upsert` overwrites. **Never `Upsert` post-cutover**: it writes the source over what has changed here since (passwords, lockouts, deactivations, the security stamp, profile fields). MFA stays on for a user with a confirmed factor here. [What it overwrites](#what-an-upsert-rerun-overwrites). |
 | `MigrateClients` | `true` | Migrate OAuth clients. Config-seeded clients always win and existing clients are skipped |
 | `MigrateRefreshTokens` | `false` | Include active refresh tokens. Requires `SourceGrantKeysAreUnhashed` |
 | `SourceGrantKeysAreUnhashed` | `false` | Asserts the source `PersistedGrants.Key` holds handles verbatim. Only true for a fork with a custom grant store |
@@ -167,6 +167,25 @@ Run it days ahead of cutover, then bump `Version` for a final delta sweep close 
 users registered since. Existing records are skipped (or updated under `Upsert`), never duplicated.
 
 Run one migration at a time: not the CLI beside the hosted runner, nor two CLI runs. A run that finds that another has just written a user's row takes back the factors it wrote for that user, which are the other run's too. Its MFA pass copies them again, but if its users pass fails, the user is left with MFA on and no factor.
+
+### What an `Upsert` rerun overwrites
+
+For a user who is already in the target, an `Upsert` rerun replaces the user record with one built from the source. Nothing is merged, so whatever was changed here since is lost:
+
+- **Password**: the source's hash. A password set or reset here is gone, and a user with no password in the source has none afterwards. A password or claim change still waiting for the address to be confirmed is dropped.
+- **Security stamp**: the source's, or a new one where the source has none.
+- **Lockout and failed count**: the lockout end, whether lockout applies and the failed sign-in count are the source's, so a lockout set here is lifted.
+- **Deactivation is undone**: the user is active unless the source has `IsBlocked` or `IsDeleted` set for them.
+- **SCIM deletion is undone**: the deletion mark is cleared, and so are the external id and the record of which SCIM client created the user, so that client no longer sees them on the tenant-wide SCIM endpoints.
+- **E-mail and its confirmation**: the source's address and `EmailConfirmed`.
+- **Profile fields**: first name, last name, company, organization id and custom attributes are those of the source's columns and claims, so a custom attribute added here is removed. The phone number, its confirmation and the required password change are the source's too. The locale and the last sign-in time are cleared, and the creation date is the source's `DateCreated`, or the time of the run.
+- **Roles**: those of the source's `AspNetUserRoles`. A role granted here is removed, and one taken away here comes back.
+
+MFA stays on for a user with a confirmed factor here, external logins added here stay, and the run does not write organization memberships.
+
+A user deleted here is no longer in the target, so a rerun, in either mode, creates them again.
+
+**Do not run the migration again after go-live.** If you have to, first switch off in the source the users who are deactivated or deleted here: set `IsBlocked` or `IsDeleted` where the source has those columns, or take them out of the source, which leaves their record here as it is.
 
 ## What is NOT migrated
 
