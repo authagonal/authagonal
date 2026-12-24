@@ -56,6 +56,23 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DeleteIfVersion_RefusesARowWrittenSinceItWasRead()
+    {
+        var table = await T("Cas");
+        await table.PutAsync(new SqlRow("k", "s") { Data = "v0" });
+        var read = await table.GetAsync("k", "s");
+        await table.PutAsync(new SqlRow("k", "s") { Data = "someone-else" });
+
+        Assert.False(await table.DeleteIfVersionAsync("k", "s", read!.Version));
+        var fresh = await table.GetAsync("k", "s");
+        Assert.Equal("someone-else", fresh!.Data);
+
+        Assert.True(await table.DeleteIfVersionAsync("k", "s", fresh.Version));
+        Assert.Null(await table.GetAsync("k", "s"));
+        Assert.False(await table.DeleteIfVersionAsync("k", "s", fresh.Version));
+    }
+
+    [Fact]
     public async Task UpdateIfAttrNull_TransitionsOnceAndNeverInserts()
     {
         var table = await T("Cas");

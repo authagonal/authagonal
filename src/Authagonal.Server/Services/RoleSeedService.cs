@@ -107,7 +107,17 @@ public sealed class RoleSeedService(
 
         user.Roles.Add(roleName);
         user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
+        try
+        {
+            await userStore.UpdateAsync(user, ct);
+        }
+        catch (UserNotFoundException)
+        {
+            // Deleted since the lookup.
+            logger.LogWarning("Seed member {Email} for role {Role} not found — skipping (retried on next boot)",
+                email, roleName);
+            return;
+        }
         logger.LogInformation("Added seed member {Email} to role {Role}", email, roleName);
     }
 

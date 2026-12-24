@@ -1,0 +1,516 @@
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Web;
+using System.Xml;
+using Authagonal.Core.Constants;
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
+using Authagonal.Tests.Infrastructure;
+using Azure.Data.Tables;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit.Abstractions;
+
+namespace Authagonal.Tests;
+
+/// <summary>
+/// Federated sign-in through the real OIDC callback and SAML ACS, with the real Azure Table user store on
+/// Azurite as the host's only user store: subjects such as <c>DOMAIN\user</c>, and a first sign-in whose link fails.
+/// </summary>
+[Collection("Azurite")]
+public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelper output)
+{
+    private const string Subject = "DOMAIN\\jsmith";
+    private const string Email = "jsmith@example.com";
+
+    /// <summary>Fails the change-log write that follows the two login rows, leaving both behind.</summary>
+    private sealed class FailingLoginChangeLog : IChangeWriter
+    {
+        public bool Fail { get; set; }
+
+        public Task WriteUpsertAsync(string tableName, string partitionKey, string rowKey, CancellationToken ct = default)
+            => Fail && tableName == "UserLogins"
+                ? throw new InvalidOperationException("change log unavailable")
+                : Task.CompletedTask;
+
+        public Task WriteAsync(string tableName, string partitionKey, string rowKey, CancellationToken ct = default)
+            => Task.CompletedTask;
+        public Task WriteBatchAsync(string tableName, IEnumerable<(string PartitionKey, string RowKey)> keys, CancellationToken ct = default)
+            => Task.CompletedTask;
+        public Task WriteUpsertBatchAsync(string tableName, IEnumerable<(string PartitionKey, string RowKey)> keys, CancellationToken ct = default)
+            => Task.CompletedTask;
+    }
+
+    /// <summary>Stands in for the store's link calls, to fail or park a sign-in's link at a chosen point.</summary>
+    private sealed class LinkFaults
+    {
+        /// <summary>Replaces <see cref="IUserStore.AddLoginAsync"/>; it is handed the real write.</summary>
+        public Func<Func<Task>, Task>? Add { get; set; }
+        public Exception? Find { get; set; }
+
+        public IUserStore Over(IUserStore users) => Intercept<IUserStore>.Around(users, (method, _, call) => method.Name switch
+        {
+            nameof(IUserStore.AddLoginAsync) when Add is { } add => add(() => (Task)call()!),
+            nameof(IUserStore.FindLoginAsync) when Find is { } error => Task.FromException<ExternalLoginInfo?>(error),
+            _ => call(),
+        });
+    }
+
+    private sealed class Host : IAsyncDisposable
+    {
+        public required AuthagonalTestFactory Factory { get; init; }
+        public required IUserStore Users { get; init; }
+        public required string TablePrefix { get; init; }
+        public required FailingLoginChangeLog ChangeLog { get; init; }
+        public required string Subject { get; init; }
+        public required LinkFaults Links { get; init; }
+        /// <summary>Run by a second created hook, with the new user's id.</summary>
+        public Func<string, Task>? Created { get; set; }
+        public HttpClient Admin { get; set; } = null!;
+        public required Func<HttpClient, Task<HttpResponseMessage>> SignInAsync { get; set; }
+        public string Provider { get; set; } = "";
+
+        public Task<HttpResponseMessage> SignInFromANewBrowserAsync()
+            => SignInAsync(Factory.CreateClient(new() { AllowAutoRedirect = false }));
+
+        public ValueTask DisposeAsync() => Factory.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData("oidc", "DOMAIN\\jsmith")]
+    [InlineData("oidc", "auth0/abc123")]
+    [InlineData("oidc", "auth0#abc123")]
+    [InlineData("oidc", "auth0?abc123")]
+    [InlineData("saml", "DOMAIN\\jsmith")]
+    [InlineData("saml", "DOMAIN/j#smith?")]
+    public async Task AnUnstorableSubject_SignsInTwice(string protocol, string subject)
+    {
+        await using var host = await StartAsync(protocol, subject);
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            var response = await host.SignInFromANewBrowserAsync();
+            await RecordAsync(host, attempt, response);
+            AssertSignedIn(response);
+        }
+
+        var link = await host.Users.FindLoginAsync(host.Provider, host.Subject);
+        var user = await host.Users.FindByEmailAsync(Email);
+        Assert.Equal(user!.Id, link!.UserId);
+        var listed = Assert.Single(await host.Users.GetLoginsAsync(user.Id));
+        Assert.Equal((host.Provider, subject), (listed.Provider, listed.ProviderKey));
+    }
+
+    /// <summary>The admin API reads the subject back from the row, unlinks it, and deletes it with the user.</summary>
+    [Theory]
+    [InlineData("oidc", "auth0#abc123")]
+    [InlineData("oidc", "auth0?abc123")]
+    [InlineData("saml", "DOMAIN\\jsmith")]
+    public async Task TheAdminApi_ListsUnlinksAndDeletesAnUnstorableSubject(string protocol, string subject)
+    {
+        await using var host = await StartAsync(protocol, subject);
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+        var userId = (await host.Users.FindByEmailAsync(Email))!.Id;
+
+        var profile = await host.Admin.GetFromJsonAsync<JsonElement>($"/api/v1/profile/{userId}");
+        var identity = Assert.Single(profile.GetProperty("externalLogins").EnumerateArray().ToList());
+        Assert.Equal(subject, identity.GetProperty("providerKey").GetString());
+        Assert.Equal(host.Provider, identity.GetProperty("provider").GetString());
+
+        var unlinked = await host.Admin.DeleteAsync(
+            $"/api/v1/profile/{userId}/identities/{Uri.EscapeDataString(host.Provider)}/{Uri.EscapeDataString(subject)}");
+        Assert.Equal(HttpStatusCode.NoContent, unlinked.StatusCode);
+        Assert.Empty(await host.Users.GetLoginsAsync(userId));
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, subject));
+
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+        Assert.Single(await host.Users.GetLoginsAsync(userId));
+        Assert.True((await host.Admin.DeleteAsync($"/api/v1/profile/{userId}")).IsSuccessStatusCode);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, subject));
+        Assert.Empty(await AzureStores.UserIndexRowsAsync(azurite.ConnectionString, host.TablePrefix));
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AFirstSignInThatCannotBeLinked_LeavesNoAccountBehind(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        host.Links.Add = _ => Task.FromException(new IOException("link not written"));
+
+        var failed = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        var id = Assert.Single(host.Factory.Provisioning.Provisioned);
+        Assert.Equal(id, Assert.Single(host.Factory.Provisioning.Deprovisioned));
+        Assert.Equal((id, Email, protocol), Assert.Single(host.Factory.AuthHook.UserDeletions));
+        Assert.Null(await host.Users.GetAsync(id));
+        Assert.Null(await host.Users.FindByEmailAsync(Email));
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+        Assert.Empty(await AzureStores.UserIndexRowsAsync(azurite.ConnectionString, host.TablePrefix));
+
+        host.Links.Add = null;
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+    }
+
+    [Theory]
+    [InlineData("oidc", false)]
+    [InlineData("saml", false)]
+    [InlineData("oidc", true)]
+    [InlineData("saml", true)]
+    public async Task AUserTakenBack_LeavesNothingAttachedToThem(string protocol, bool byTheCreatedHook)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var factory = host.Factory;
+        await factory.ScimGroupStore.CreateAsync(new ScimGroup { Id = "g1", DisplayName = "Staff" });
+        async Task AttachAsync(string userId)
+        {
+            await factory.OrganizationMembershipStore.UpsertAsync(
+                new OrganizationMembership { OrganizationId = "org-1", UserId = userId });
+            var group = (await factory.ScimGroupStore.GetAsync("g1"))!;
+            group.MemberUserIds.Add(userId);
+            Assert.True(await factory.ScimGroupStore.TryUpdateAsync(group));
+            await factory.MfaStore.CreateCredentialAsync(
+                new MfaCredential { Id = "totp", UserId = userId, Type = MfaCredentialType.Totp });
+            await factory.GrantStore.StoreAsync(RefreshGrantFor(userId));
+        }
+        if (byTheCreatedHook)
+            host.Created = AttachAsync;
+        else
+            factory.Provisioning.OnProvision = user => AttachAsync(user.Id);
+        host.Links.Add = _ => Task.FromException(new IOException("link not written"));
+
+        var failed = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        var id = Assert.Single(factory.Provisioning.Provisioned);
+        Assert.Null(await host.Users.GetAsync(id));
+        Assert.Empty(await factory.OrganizationMembershipStore.ListByUserAsync(id));
+        Assert.Empty(await factory.ScimGroupStore.GetGroupsByUserIdAsync(id));
+        Assert.Empty(await factory.MfaStore.GetCredentialsAsync(id));
+        Assert.Empty(await factory.GrantStore.GetBySubjectAsync(id));
+    }
+
+    private static PersistedGrant RefreshGrantFor(string userId) => new()
+    {
+        Key = "rt-" + userId, Type = PersistedGrantTypes.RefreshToken, SubjectId = userId, ClientId = "test-client",
+        Data = "{}", CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+    };
+
+    /// <summary>A link written and then reported as failed can already have been found, so its user stays.</summary>
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ASignInThatFoundTheLinkBeforeItsWriteFailed_KeepsItsUser(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var written = new Gate();
+        written.Arm();
+        host.Links.Add = async write =>
+        {
+            host.Links.Add = null;
+            await write();
+            await written.ParkAsync();
+            throw new IOException("the write's answer was lost");
+        };
+
+        var first = host.SignInFromANewBrowserAsync();
+        await written.WaitUntilReachedAsync();
+        var second = await host.SignInFromANewBrowserAsync();
+        written.Release();
+        var failed = await first.WaitAsync(TimeSpan.FromSeconds(30));
+
+        AssertSignedIn(second);
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        var user = await host.Users.FindByEmailAsync(Email);
+        Assert.NotNull(user);
+        Assert.Equal(user.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+        Assert.Empty(host.Factory.Provisioning.Deprovisioned);
+        Assert.Empty(host.Factory.AuthHook.UserDeletions);
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ALinkThatLandedByHalf_KeepsItsUser_AndIsFinished(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var logins = AzureStores.Table(azurite.ConnectionString, host.TablePrefix + "Logins");
+        host.Links.Add = async write =>
+        {
+            host.Links.Add = null;
+            await write();
+            // Take the second of the two rows away again, leaving what a write that stopped between them leaves.
+            await foreach (var row in logins.QueryAsync<TableEntity>())
+            {
+                if (row.RowKey.StartsWith("login|", StringComparison.Ordinal))
+                    await logins.DeleteEntityAsync(row.PartitionKey, row.RowKey);
+            }
+            throw new IOException("the second row was not written");
+        };
+
+        var failed = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        var user = await host.Users.FindByEmailAsync(Email);
+        Assert.NotNull(user);
+        var listed = Assert.Single(await host.Users.GetLoginsAsync(user.Id));
+        Assert.Equal((host.Provider, host.Subject), (listed.Provider, listed.ProviderKey));
+    }
+
+    /// <summary>Finishing the link can fail as the first write did; the user still stays and the link still works.</summary>
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ALandedLinkThatCannotBeFinished_StillKeepsItsUser(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        host.ChangeLog.Fail = true;
+
+        var failed = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        var id = Assert.Single(host.Factory.Provisioning.Provisioned);
+        Assert.NotNull(await host.Users.GetAsync(id));
+        Assert.Empty(host.Factory.Provisioning.Deprovisioned);
+
+        host.ChangeLog.Fail = false;
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+        Assert.Equal(id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+    }
+
+    /// <summary>When the link cannot even be looked up, it is not known to have landed, and the user is removed.</summary>
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AFailedLinkThatCannotBeLookedUp_LeavesNoAccountBehind(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        host.Links.Add = _ =>
+        {
+            host.Links.Find = new IOException("lookup unavailable");
+            return Task.FromException(new IOException("link not written"));
+        };
+
+        var failed = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        Assert.Null(await host.Users.FindByEmailAsync(Email));
+        Assert.Single(host.Factory.AuthHook.UserDeletions);
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnAccountThatAlreadyExisted_SurvivesAFailedLink(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        await host.Users.CreateAsync(new AuthUser
+        {
+            Id = "existing", Email = Email, NormalizedEmail = Email.ToUpperInvariant(), EmailConfirmed = true,
+            SecurityStamp = "stamp",
+        });
+        host.ChangeLog.Fail = true;
+
+        var failed = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        Assert.NotNull(await host.Users.GetAsync("existing"));
+        Assert.Empty(host.Factory.Provisioning.Deprovisioned);
+        Assert.Empty(host.Factory.AuthHook.UserDeletions);
+    }
+
+    [Theory]
+    [InlineData("oidc", true)]
+    [InlineData("oidc", false)]
+    [InlineData("saml", true)]
+    [InlineData("saml", false)]
+    public async Task ALinkToAUserWhoNoLongerExists_IsRewritten(string protocol, bool vouchesForTheDomain)
+    {
+        await using var host = await StartAsync(protocol, "subject-1", vouchesForTheDomain);
+        await host.Users.AddLoginAsync(new ExternalLoginInfo
+        {
+            UserId = "gone", Provider = host.Provider, ProviderKey = host.Subject, DisplayName = "Acme",
+        });
+
+        foreach (var attempt in new[] { 1, 2 })
+        {
+            var response = await host.SignInFromANewBrowserAsync();
+            await RecordAsync(host, attempt, response);
+            AssertSignedIn(response);
+        }
+
+        var user = await host.Users.FindByEmailAsync(Email);
+        Assert.Equal(user!.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+        Assert.Single(await host.Users.GetLoginsAsync(user.Id));
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AUserDeletedMidwayThroughTheCallback_IsSentBackWithAnError(string protocol)
+    {
+        // An account with no name, so the callback writes the one the upstream sends, and the delete lands before it.
+        await using var host = await StartAsync(protocol, Subject, deletedBeforeUpdate: "existing");
+        await host.Users.CreateAsync(new AuthUser
+        {
+            Id = "existing", Email = Email, NormalizedEmail = Email.ToUpperInvariant(), EmailConfirmed = true,
+            SecurityStamp = "stamp",
+        });
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Contains($"error={protocol}_error", response.Headers.Location!.ToString(), StringComparison.Ordinal);
+        Assert.Null(await host.Users.GetAsync("existing"));
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+    }
+
+    /// <summary>A first sign-in over a dead link that cannot write the new one takes its user back.</summary>
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ADeadLinkThatCannotBeRewritten_LeavesNoAccountBehind(string protocol)
+    {
+        await using var host = await StartAsync(protocol, "subject-1");
+        await host.Users.AddLoginAsync(new ExternalLoginInfo
+        {
+            UserId = "gone", Provider = host.Provider, ProviderKey = host.Subject, DisplayName = "Acme",
+        });
+        host.Links.Add = _ => Task.FromException(new IOException("link not written"));
+
+        var failed = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        Assert.Null(await host.Users.FindByEmailAsync(Email));
+
+        host.Links.Add = null;
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+        var user = await host.Users.FindByEmailAsync(Email);
+        Assert.Equal(user!.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+    }
+
+    private async Task<Host> StartAsync(
+        string protocol, string subject, bool vouchesForTheDomain = true, string? deletedBeforeUpdate = null)
+    {
+        var prefix = "fsi" + Guid.NewGuid().ToString("N")[..8];
+        var changes = new FailingLoginChangeLog();
+        var users = AzureStores.UserStore(azurite.ConnectionString, prefix, changes: changes);
+        var oidc = new OidcMockHandler { Subject = subject, Email = Email, EmailVerified = true };
+        var links = new LinkFaults();
+        var factory = new AuthagonalTestFactory
+        {
+            AzuriteConnectionString = azurite.ConnectionString,
+            OidcHttpHandler = oidc,
+        };
+        var host = new Host
+        {
+            Factory = factory, Users = users, TablePrefix = prefix, ChangeLog = changes, Subject = subject,
+            Links = links, SignInAsync = null!,
+        };
+        factory.OverrideStores = services =>
+        {
+            services.AddSingleton(Intercept<IAuthHook>.Around(new TestAuthHook(), (method, args, call) =>
+                method.Name == nameof(IAuthHook.OnUserCreatedAsync) && host.Created is { } created
+                    ? created((string)args![0]!)
+                    : call()));
+            services.AddSingleton(links.Over(
+                deletedBeforeUpdate is null ? users : DeletedBeforeUpdate.Wrap(users, deletedBeforeUpdate)));
+        };
+
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await factory.SeedTestDataAsync();
+        var token = await factory.GetAdminTokenAsync(client);
+        host.Admin = factory.CreateClient();
+        host.Admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        if (protocol == "oidc")
+        {
+            var id = await CreateAsync(client, token, "/api/v1/oidc/connections", new
+            {
+                connectionName = "Acme IdP",
+                metadataLocation = $"{oidc.Issuer}/.well-known/openid-configuration",
+                clientId = "test-oidc-client",
+                clientSecret = "test-oidc-secret",
+                redirectUrl = $"{AuthagonalTestFactory.TestIssuer}/oidc/callback",
+                allowedDomains = vouchesForTheDomain ? new[] { "example.com" } : [],
+                jitProvisioningEnabled = true,
+            });
+            host.Provider = $"oidc:{id}";
+            host.SignInAsync = async browser =>
+            {
+                var login = await browser.GetAsync($"/oidc/{id}/login?returnUrl=/");
+                var query = HttpUtility.ParseQueryString(new Uri(login.Headers.Location!.ToString()).Query);
+                oidc.Nonce = query["nonce"]!;
+                return await browser.GetAsync(
+                    $"/oidc/callback?code=test-auth-code&state={Uri.EscapeDataString(query["state"]!)}");
+            };
+        }
+        else
+        {
+            var id = await CreateAsync(client, token, "/api/v1/saml/connections", new
+            {
+                connectionName = "ADFS",
+                entityId = "https://sp.test/adfs",
+                metadataXml = SamlTestHelper.BuildIdpMetadata(),
+                allowedDomains = vouchesForTheDomain ? new[] { "example.com" } : [],
+                jitProvisioningEnabled = true,
+            });
+            host.Provider = $"saml:{id}";
+            host.SignInAsync = async browser =>
+            {
+                var login = await browser.GetAsync($"/saml/{id}/login");
+                var response = SamlTestHelper.BuildSignedResponse(
+                    $"{AuthagonalTestFactory.TestIssuer}/saml/{id}/acs", "https://sp.test/adfs", subject,
+                    inResponseTo: RequestId(login.Headers.Location!), email: Email, firstName: "Jane", lastName: "Smith");
+                return await browser.PostAsync($"/saml/{id}/acs",
+                    new FormUrlEncodedContent(new Dictionary<string, string> { ["SAMLResponse"] = response }));
+            };
+        }
+
+        return host;
+    }
+
+    private async Task RecordAsync(Host host, int attempt, HttpResponseMessage response)
+    {
+        var user = await host.Users.FindByEmailAsync(Email);
+        string link;
+        try { link = (await host.Users.FindLoginAsync(host.Provider, host.Subject)) is null ? "none" : "found"; }
+        catch (Exception ex) { link = ex.GetType().Name; }
+        var body = await response.Content.ReadAsStringAsync();
+        output.WriteLine($"SURFACE76 {host.Provider[..4].ToUpperInvariant()} sign-in {attempt}: " +
+            $"status={(int)response.StatusCode} location={response.Headers.Location} " +
+            $"userRow={(user is null ? "none" : "exists")} link={link} body={body[..Math.Min(body.Length, 120)]}");
+    }
+
+    private static void AssertSignedIn(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.DoesNotContain("error=", response.Headers.Location!.ToString(), StringComparison.Ordinal);
+    }
+
+    private static async Task<string> CreateAsync(HttpClient client, string token, string path, object body)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var response = await client.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, $"create failed: {response.StatusCode} {text}");
+        return JsonDocument.Parse(text).RootElement.GetProperty("connectionId").GetString()!;
+    }
+
+    private static string RequestId(Uri redirect)
+    {
+        var query = HttpUtility.ParseQueryString(redirect.Query);
+        using var input = new MemoryStream(Convert.FromBase64String(query["SAMLRequest"]!));
+        using var deflate = new DeflateStream(input, CompressionMode.Decompress);
+        using var reader = new StreamReader(deflate, Encoding.UTF8);
+        var doc = new XmlDocument();
+        doc.LoadXml(reader.ReadToEnd());
+        return doc.DocumentElement!.Attributes["ID"]!.Value;
+    }
+}

@@ -241,6 +241,8 @@ Content-Type: application/json
 DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 ```
 
+URL-encode `provider` and `externalUserId`: a value holding `/` is sent with `%2F`, and one holding the characters `%2F` themselves with `%252F`. Only a link that names this user is removed; the answer is `204` whether or not there was one.
+
 ### List a User's Organizations
 
 ```
@@ -631,6 +633,7 @@ Content-Type: application/json
 | 400 | `slug_invalid` | `slug` is not 1 to 64 lowercase letters, digits and interior hyphens |
 | 400 | `name_required` | `name` is missing or blank |
 | 400 | `invalid_branding_json` | `brandingJson` is not a JSON object |
+| 400 | `organization_too_large` | the organization, with its branding and metadata, is larger than the storage provider holds; nothing is created |
 | 409 | `slug_taken` | another organization holds the value as its slug or its id, including a concurrent create |
 
 ### Get Organization
@@ -650,7 +653,7 @@ Content-Type: application/json
 { "name": "Acme Corporation", "enabled": true }
 ```
 
-Every field is optional and changes only itself: `name`, `brandingJson`, `enabled`, `requireMembershipForTokens`, `allowAutoMembership`, and `metadata` (replaced whole; `{}` clears every key except `legacyOrganizationId`, which the backfill stamps and which survives any replacement). `slug` is accepted only to be refused when it differs. Returns `200` with the organization. `404 organization_not_found`, `400 slug_immutable`, `400 invalid_branding_json`.
+Every field is optional and changes only itself: `name`, `brandingJson`, `enabled`, `requireMembershipForTokens`, `allowAutoMembership`, and `metadata` (replaced whole; `{}` clears every key except `legacyOrganizationId`, which the backfill stamps and which survives any replacement). `slug` is accepted only to be refused when it differs. Returns `200` with the organization. `404 organization_not_found`, `400 slug_immutable`, `400 invalid_branding_json`, `400 organization_too_large` (the organization is left as it was).
 
 ### Delete Organization
 
@@ -734,6 +737,7 @@ Content-Type: application/json
 | 400 | `domain_invalid` | not a bare domain name |
 | 409 | `domain_exists` | this organization already claims it |
 | 409 | `domain_taken` | another organization claims it, verified or not |
+| 400 | `organization_too_large` | the organization with this domain is larger than the storage provider holds |
 
 ### Verify Domain
 
@@ -741,7 +745,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Looks up the TXT record. Returns `200` with the domain (`verified: true`), also when it was verified already. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken`, and `409 verification_failed` when the record is missing or wrong; its `error_description` gives the name and value to publish and what was found.
+Looks up the TXT record. Returns `200` with the domain (`verified: true`), also when it was verified already. `404 organization_not_found`, `404 domain_not_found`, `400 organization_too_large`, `409 domain_taken`, and `409 verification_failed` when the record is missing or wrong; its `error_description` gives the name and value to publish and what was found.
 
 ### Remove Domain
 
@@ -749,7 +753,7 @@ Looks up the TXT record. Returns `200` with the domain (`verified: true`), also 
 DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
-`204`. Members are untouched. `404 organization_not_found`, `404 domain_not_found`.
+`204`. Members are untouched. `404 organization_not_found`, `404 domain_not_found`, `400 organization_too_large`.
 
 ### List Organization Events
 

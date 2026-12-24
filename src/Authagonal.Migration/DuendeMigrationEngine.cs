@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
@@ -30,11 +31,13 @@ public sealed class DuendeMigrationEngine(
     // clients/scopes and leaves config-seeded ones (which win) untouched.
     private readonly HashSet<string> _createdClientIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _createdScopeNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _deletedUserIds = new(StringComparer.Ordinal);
 
     public async Task<DuendeMigrationReport> RunAsync(DuendeMigrationOptions options, CancellationToken ct = default)
     {
         _createdClientIds.Clear();
         _createdScopeNames.Clear();
+        _deletedUserIds.Clear();
 
         var connectionString = options.Source.ConnectionString
             ?? throw new InvalidOperationException("Migration:Source:ConnectionString is required.");
@@ -689,8 +692,16 @@ public sealed class DuendeMigrationEngine(
             {
                 if (options.UsersMode == UsersMode.Upsert)
                 {
-                    await stores.Users.UpdateAsync(user, ct);
-                    Interlocked.Increment(ref updated);
+                    try
+                    {
+                        await stores.Users.UpdateAsync(user, ct);
+                        Interlocked.Increment(ref updated);
+                    }
+                    catch (UserNotFoundException)
+                    {
+                        _deletedUserIds[user.Id] = 0;
+                        Interlocked.Increment(ref skipped);
+                    }
                 }
                 else
                 {
@@ -702,6 +713,8 @@ public sealed class DuendeMigrationEngine(
         report.UsersCreated += created;
         report.UsersUpdated += updated;
         report.UsersSkipped += skipped;
+        foreach (var id in _deletedUserIds.Keys)
+            report.Warnings.Add($"User '{id}': deleted while the migration was updating it — skipped, with its logins, MFA and refresh tokens.");
     }
 
     private static readonly DateTime TableStorageMinDate = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -831,6 +844,7 @@ public sealed class DuendeMigrationEngine(
             }
         }
 
+        logins.RemoveAll(l => _deletedUserIds.ContainsKey(l.UserId));
         if (options.DryRun) { report.LoginsCreated += logins.Count; return; }
 
         var created = 0;
@@ -879,6 +893,8 @@ public sealed class DuendeMigrationEngine(
                 byUser[uid] = entry;
             }
         }
+
+        foreach (var id in _deletedUserIds.Keys) byUser.Remove(id);
 
         var usersSkipped = 0;
         var credentialsCreated = 0;
@@ -1127,6 +1143,7 @@ public sealed class DuendeMigrationEngine(
             }
         }
 
+        grants.RemoveAll(g => g.SubjectId is { } subject && _deletedUserIds.ContainsKey(subject));
         if (options.DryRun) { report.RefreshTokensCreated += grants.Count; return; }
 
         var created = 0;

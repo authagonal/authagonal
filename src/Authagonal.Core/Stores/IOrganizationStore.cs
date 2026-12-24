@@ -74,8 +74,18 @@ public interface IOrganizationStore
     /// <summary>
     /// Create or replace an organisation. Implementations maintain the slug lookup used by
     /// <see cref="GetBySlugAsync"/>, and reject a slug already held by a different organisation —
-    /// two rows answering one slug would make the <c>organization</c> parameter ambiguous.
+    /// two rows answering one slug would make the <c>organization</c> parameter ambiguous. A create that
+    /// fails must remove what it wrote, so that the slug is not left held. The exception is a create whose last
+    /// write landed but whose answer was lost or cancelled: the organisation may stay, with its slug.
     /// </summary>
+    /// <remarks>
+    /// Overlapping calls that create one organisation id are not supported: if one fails, its clean-up can
+    /// remove the rows the other reports as written. The server gives every create an id of its own.
+    /// </remarks>
+    /// <exception cref="StoreItemTooLargeException">
+    /// The organisation is larger than the storage service accepts; nothing changed. Optional: a store that
+    /// lets the service's own exception through answers as it always has.
+    /// </exception>
     Task UpsertAsync(Organization organization, CancellationToken ct = default);
 
     /// <summary>

@@ -127,16 +127,20 @@ public sealed class SqlTable(SqlDataSource source, string name)
     /// Insert only if the key is free. True for the caller that inserted, false if the row already
     /// existed — the "first sighting?" primitive behind SAML assertion-id replay detection.
     /// </summary>
-    public async Task<bool> PutIfAbsentAsync(SqlRow row, CancellationToken ct = default)
+    public Task<bool> PutIfAbsentAsync(SqlRow row, CancellationToken ct = default) => PutIfAbsentAsync(row, 0, ct);
+
+    /// <summary><see cref="PutIfAbsentAsync(SqlRow, CancellationToken)"/> with the version the new row starts at.</summary>
+    public async Task<bool> PutIfAbsentAsync(SqlRow row, long initialVersion, CancellationToken ct = default)
     {
         await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = $"""
             INSERT INTO {_ref} (pk, sk, data, attrs, version, expires_at)
-            VALUES (@pk, @sk, @data, {source.Dialect.AttrsParameter}, 0, @expires)
+            VALUES (@pk, @sk, @data, {source.Dialect.AttrsParameter}, @version, @expires)
             ON CONFLICT (pk, sk) DO NOTHING
             """;
         BindRow(cmd, row);
+        Add(cmd, "@version", initialVersion);
         return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
     }
 
@@ -186,6 +190,28 @@ public sealed class SqlTable(SqlDataSource source, string name)
              WHERE pk = @pk AND sk = @sk AND {source.Dialect.AttrExpression(guardAttribute)} IS NULL
             """;
         BindRow(cmd, row);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
+    /// <summary>
+    /// Writes the whole row only if it exists and the named attribute currently equals
+    /// <paramref name="expected"/>. Never inserts.
+    /// </summary>
+    internal async Task<bool> UpdateIfAttrEqualsAsync(
+        SqlRow row, string guardAttribute, string expected, CancellationToken ct = default)
+    {
+        await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE {_ref}
+               SET data = @data,
+                   attrs = {source.Dialect.AttrsParameter},
+                   expires_at = @expires,
+                   version = version + 1
+             WHERE pk = @pk AND sk = @sk AND {source.Dialect.AttrExpression(guardAttribute)} = @expected
+            """;
+        BindRow(cmd, row);
+        Add(cmd, "@expected", expected);
         return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
     }
 
@@ -331,6 +357,21 @@ public sealed class SqlTable(SqlDataSource source, string name)
         Add(cmd, "@pk", pk);
         Add(cmd, "@sk", sk);
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Deletes the row only if its version is still <paramref name="expectedVersion"/>. False when the row is
+    /// gone or has been written since it was read.
+    /// </summary>
+    public async Task<bool> DeleteIfVersionAsync(string pk, string sk, long expectedVersion, CancellationToken ct = default)
+    {
+        await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"DELETE FROM {_ref} WHERE pk = @pk AND sk = @sk AND version = @version";
+        Add(cmd, "@pk", pk);
+        Add(cmd, "@sk", sk);
+        Add(cmd, "@version", expectedVersion);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
     }
 
     /// <summary>

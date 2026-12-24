@@ -288,6 +288,72 @@
   a word.
 - **A passwordless claim's confirmation link keeps its client and `returnUrl`.** The link's credential binding was read
   as the client, and the client as the `returnUrl`, so the page after confirming led to neither.
+- **A SCIM group that the store cannot hold is a `400`.** A group over the storage item limit (1 MiB on Azure Tables,
+  400 KB on DynamoDB) answered a `POST`, `PUT` or `PATCH` with `500`, or `503` to an organization's directory. It is
+  now `400 invalidValue` and the group is left as it was. A third-party `IScimGroupStore` may throw
+  `StoreItemTooLargeException` for the same answer.
+- **Deleting a user while it is being updated no longer leaves index rows behind.** `IUserStore.UpdateAsync` could
+  finish writing the lookup rows after the delete had removed them, so the deleted user's new address stayed taken
+  ("already registered to a different user"). The update now removes what it wrote and throws
+  `UserNotFoundException`, and it no longer drops an old address row that another account has claimed. An update
+  refused because the new address is taken removes the old address's rows too when the user was deleted meanwhile. The
+  delete removes the profile only if it is still the one it read, and otherwise reads it again, so an update in between
+  is cleaned up as well.
+- **The login migration keeps links written with field encryption and no blind index.**
+  `IUserStore.MigrateUserLoginsAsync` tokenised the encrypted columns as if they were plaintext, so the link could no
+  longer be found. Rows an earlier run damaged are not repaired, and those users have to link again. A row that cannot
+  be decrypted is now left as it is, logged without its value through the store's `Logger`, and not counted. A link
+  already stored in the new form is never replaced: the old row for the same subject is dropped.
+- **A federated sign-in repoints a link that names a user who no longer exists.** OIDC and SAML sign-in created or
+  adopted an account but left such a link as it was, so on a connection with no allowed domains the next sign-in was
+  refused with "This email already belongs to an account".
+- **Unlinking an external identity whose provider or subject holds a `/` removes the link.** `DELETE
+  /api/v1/profile/{userId}/identities/{provider}/{externalUserId}` answered `204` and removed nothing, because the
+  encoded slash reached the handler as `%2F`. The path is now decoded once: `%2F` is a `/`, and a subject holding the
+  characters `%2F` is sent as `%252F`. The user's other links are not read, so one that cannot be decrypted no longer
+  stands in the way, and a link that names another user is never removed.
+- **Seeding and migrations skip a user deleted while they were updating it.** `UpdateAsync` no longer creates a
+  missing user, so role seeding skips that member with a warning and the host still starts; the NDJSON import counts
+  the record as skipped; and the Duende migration counts the user as skipped with a warning and writes none of their
+  logins, MFA credentials or refresh tokens.
+- **A failed organization create no longer leaves its slug taken, and an oversized organization is a `400`.** A create
+  whose branding and metadata were more than a storage row holds answered `500`, the same slug then answered
+  `409 slug_taken`, and reading it answered `404`. A create that fails now removes what it wrote, and a slug that names
+  no organization (as earlier versions left behind) can be claimed again. Two exceptions: when the last write landed
+  but its answer was lost or the call was cancelled, the organization and its slug both stay although the caller got an
+  error; and when the storage fails during the clean-up too, the organization can stay and keep its slug. An
+  organization the store cannot hold is `400 organization_too_large` on create, update and every domain route. A
+  third-party `IOrganizationStore` may throw the new `StoreItemTooLargeException` to answer the same. Deleting an
+  organization no longer removes a slug row that has changed owner meanwhile.
+- **Federated users whose subject holds `/`, `\`, `#`, `?` or a control character can sign in on Azure Table Storage.**
+  A SAML NameID such as `DOMAIN\jsmith`, or an OIDC `sub` such as `auth0|a#b`, answered every sign-in with a 500 and
+  left a user with no login link behind. The login index now keys such a subject (and one too long for a key) by its
+  SHA-256; other subjects are keyed as before, so no migration is needed. The subject still reads back as sent.
+  Separately, when a first federated sign-in creates a user and then cannot record the login link, the new user is
+  removed again (and deprovisioned, with its memberships, MFA credentials, SCIM group memberships and grants, and with
+  `IAuthHook.OnUserDeletedAsync`) instead of being left behind. It is kept, and its link completed, when the link was
+  recorded although its write failed.
+- **A user deleted part-way through a federated sign-in or an email confirmation gets a redirect.** The OIDC and SAML
+  callbacks redirect with `oidc_error` or `saml_error`, and the confirmation page answers as it does for an invalid
+  link, not with a JSON error in the browser.
+- **A rename no longer drops a user out of name search.** With an index tokenizer configured, changing a first or last
+  name to one that starts the same way (Alice to Alicia) deleted the prefix rows the two share, on every provider, so
+  `al`, `ali` and `alic` stopped finding the user. The same went for the part of an email address before the `@`.
+  Users already affected are repaired by the at-rest backfill (`Auth:AtRestBackfillEnabled`) or
+  `IUserStore.ReindexUserAsync`.
+- **A write that loses a race with a delete or a deactivation no longer undoes it.** `IUserStore.UpdateAsync` on a
+  user that does not exist never creates it, on any provider: it throws the new `UserNotFoundException`, which the
+  HTTP APIs answer as `404` (`user_not_found`, or a SCIM error under `/scim`). A custom `IUserStore` should do the
+  same. A login stamp or failed-attempt count for a user deleted meanwhile is dropped. The at-rest backfill rewrites
+  a user row only if it is still the one it read, so it cannot restore a deleted user or revert a deactivation or
+  password change, and it migrates a provisioning app's API key on the same terms. On SQL and DynamoDB a new user's row
+  version starts at a random number, so a user deleted and created again under the same id is not taken for the old
+  one. Deleting a user now removes its index rows twice (before and after the profile row), about twice the storage
+  requests of a delete before.
+- **Turning on blind-index tokenization no longer strands a plaintext email-domain row.** A row written before
+  tokenization, naming the domain and the user id, was removed neither by the at-rest backfill nor by deleting the
+  user, on any provider. Both remove it now. Rows left behind by a user already deleted are not found again: run a
+  one-off cleanup of `UserEmailDomains` partitions that are not tokens if that matters to you.
 - **A failed Duende users pass no longer lets the user-keyed passes write for users it did not create.** The external
   logins, MFA and (when enabled) refresh-token passes work by user id and never check that the user exists, so when
   the users pass failed (for example an `IsBlocked` column of a type that cannot be read as a flag) the run still wrote

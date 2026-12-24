@@ -180,6 +180,12 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// </summary>
     public bool OmitBrandingSetStore { get; set; }
 
+    /// <summary>
+    /// Runs after the in-memory stores are registered and before the real registration, so a test can put a
+    /// real provider store (against Azurite) behind the HTTP surface. Set it before the host starts.
+    /// </summary>
+    public Action<IServiceCollection>? OverrideStores { get; set; }
+
     private WebApplication? _app;
     private bool _started;
 
@@ -447,6 +453,9 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         // configuration this host does not have, so the ephemeral default is what a test host gets. Called
         // here rather than left implicit because the cookie handler needs it.
         services.AddDataProtection();
+
+        // Last registration wins on resolve, and the real registration's TryAdds see one already there.
+        OverrideStores?.Invoke(services);
 
         // ---------------------------------------------------------------------------
         // THE REAL REGISTRATION.

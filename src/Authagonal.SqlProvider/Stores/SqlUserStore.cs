@@ -3,6 +3,7 @@ using System.Text.Json;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Microsoft.Extensions.Logging;
 using Authagonal.SqlProvider.Sql;
 
 namespace Authagonal.SqlProvider.Stores;
@@ -48,6 +49,9 @@ public sealed class SqlUserStore(
     private const string Profile = "profile";
     private const string Lookup = "lookup";
     private const string LoginPrefix = "login|";
+
+    /// <summary>Where a row the login migration had to leave behind is reported.</summary>
+    public ILogger? Logger { get; init; }
 
     private readonly IFieldCipher _cipher = fieldCipher ?? NullFieldCipher.Instance;
     private readonly IIndexTokenizer _tokenizer = indexTokenizer ?? NullIndexTokenizer.Instance;
@@ -187,6 +191,11 @@ public sealed class SqlUserStore(
         return local is null ? null : batch.AddRange(NamePrefixesOf(local));
     }
 
+    // A rename that keeps the start of a name shares prefix rows with the old one. Those were just
+    // written for the new name, so they are not the old name's to remove.
+    private static IReadOnlyList<string>? Without(IReadOnlyList<string>? old, IReadOnlyList<string>? kept)
+        => old is null || kept is null ? old : old.Except(kept, StringComparer.Ordinal).ToList();
+
     private Func<IReadOnlyList<string>>? ReserveNameTokens(TokenBatch batch, SqlTable? table, string? normalizedName)
         => table is not null && normalizedName is not null && _indexTokenized
             ? batch.AddRange(NamePrefixesOf(normalizedName))
@@ -299,7 +308,9 @@ public sealed class SqlUserStore(
     /// </remarks>
     public async Task CreateAsync(AuthUser user, CancellationToken ct = default)
     {
-        var inserted = await users.PutIfAbsentAsync(await UserRowAsync(user, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        // A random start, so a writer holding a version read from an earlier user under this id does not match this one.
+        var inserted = await users.PutIfAbsentAsync(
+            await UserRowAsync(user, ct).ConfigureAwait(false), Random.Shared.NextInt64(1, 1L << 52), ct).ConfigureAwait(false);
         if (!inserted)
             throw new InvalidOperationException(
                 $"A user with id '{user.Id}' already exists. CreateAsync will not overwrite an existing user.");
@@ -371,7 +382,10 @@ public sealed class SqlUserStore(
             {
                 var plainDomPk = partitioner.PK(domain!);
                 if (!string.Equals(plainDomPk, partitioner.PK(domainToken()), StringComparison.Ordinal))
+                {
+                    await TryDeleteRowAsync(userEmailDomains!, Bucketed(plainDomPk, userId), userId, "UserEmailDomains", ct).ConfigureAwait(false);
                     await TryDeleteRowAsync(userEmailDomains!, plainDomPk, userId, "UserEmailDomains", ct).ConfigureAwait(false);
+                }
             }
         }
         if (localPrefixTokens is not null)
@@ -407,12 +421,10 @@ public sealed class SqlUserStore(
         {
             if (attempt > 0) await Task.Delay(Random.Shared.Next(2, 12), ct).ConfigureAwait(false);
 
-            var row = await users.GetAsync(partitioner.PK(user.Id), Profile, ct: ct).ConfigureAwait(false);
-            if (row is null)
-            {
-                await CreateAsync(user, ct).ConfigureAwait(false);
-                return;
-            }
+            // An update never creates: a row that is not there was deleted, and writing the caller's
+            // snapshot back would restore the account with its password hash and roles.
+            var row = await users.GetAsync(partitioner.PK(user.Id), Profile, ct: ct).ConfigureAwait(false)
+                ?? throw new UserNotFoundException(user.Id);
 
             // Old plaintext values drive old-index-key removal.
             old = await ReadUserAsync(row, ct).ConfigureAwait(false);
@@ -526,15 +538,30 @@ public sealed class SqlUserStore(
                     // failure instead would hide why the write was refused.
                 }
 
+                // A user deleted while this was being refused: a delete that read the new values left the old
+                // ones' rows, and the old address would stay taken.
+                try
+                {
+                    if (await users.GetAsync(partitioner.PK(user.Id), Profile, ct: CancellationToken.None).ConfigureAwait(false) is null)
+                        await RemoveProfileIndexesAsync(ProfileIndexValues.Of(old), keep: null, user.Id, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // The row keys hold the address and names, and the exception's message may too.
+                    Logger?.LogWarning(
+                        "Index rows of deleted user {UserId} were not removed after a refused address change "
+                        + "({Error}).", user.Id, ex.GetType().Name);
+                }
+
                 throw;
             }
 
-            await DeleteEmailIndexAsync(old.NormalizedEmail, oldEmailToken!(), ct).ConfigureAwait(false);
+            await DeleteEmailIndexAsync(old.NormalizedEmail, oldEmailToken!(), user.Id, ct).ConfigureAwait(false);
 
             if (localChanged)
             {
                 if (newLocalTokens is not null) await WriteEmailLocalPrefixIndexAsync(newLocalTokens(), user.Id, ct).ConfigureAwait(false);
-                if (oldLocalTokens is not null) await DeleteEmailLocalPrefixIndexAsync(oldLocalTokens(), user.Id, ct).ConfigureAwait(false);
+                if (oldLocalTokens is not null) await DeleteEmailLocalPrefixIndexAsync(Without(oldLocalTokens(), newLocalTokens?.Invoke())!, user.Id, ct).ConfigureAwait(false);
             }
             if (domainChanged)
             {
@@ -546,52 +573,136 @@ public sealed class SqlUserStore(
         if (firstChanged)
         {
             if (newFirst is not null) await WriteNameIndexAsync(userFirstNames!, newFirstTokens?.Invoke(), "UserFirstNames", newFirst, user.Id, ct).ConfigureAwait(false);
-            if (oldFirst is not null) await DeleteNameIndexAsync(userFirstNames!, oldFirstTokens?.Invoke(), oldFirst, user.Id, "UserFirstNames", ct).ConfigureAwait(false);
+            if (oldFirst is not null) await DeleteNameIndexAsync(userFirstNames!, Without(oldFirstTokens?.Invoke(), newFirstTokens?.Invoke()), oldFirst, user.Id, "UserFirstNames", ct).ConfigureAwait(false);
         }
         if (lastChanged)
         {
             if (newLast is not null) await WriteNameIndexAsync(userLastNames!, newLastTokens?.Invoke(), "UserLastNames", newLast, user.Id, ct).ConfigureAwait(false);
-            if (oldLast is not null) await DeleteNameIndexAsync(userLastNames!, oldLastTokens?.Invoke(), oldLast, user.Id, "UserLastNames", ct).ConfigureAwait(false);
+            if (oldLast is not null) await DeleteNameIndexAsync(userLastNames!, Without(oldLastTokens?.Invoke(), newLastTokens?.Invoke()), oldLast, user.Id, "UserLastNames", ct).ConfigureAwait(false);
+        }
+
+        // A delete that landed while these rows were being written may have swept before some of them existed,
+        // so they are removed here.
+        if ((emailChanged || firstChanged || lastChanged)
+            && await users.GetAsync(partitioner.PK(user.Id), Profile, ct: ct).ConfigureAwait(false) is null)
+        {
+            var removeWritten = await PlanIndexRemovalAsync(ProfileIndexValues.Of(user), keep: null, user.Id, ct).ConfigureAwait(false);
+            await removeWritten().ConfigureAwait(false);
+            throw new UserNotFoundException(user.Id);
         }
     }
 
     public async Task DeleteAsync(string userId, CancellationToken ct = default)
     {
         var pk = partitioner.PK(userId);
-        var existing = await users.GetAsync(pk, Profile, ct: ct).ConfigureAwait(false);
-        if (existing is null) return;
+        // Every attempt's removals are kept: a change of address between two attempts leaves rows under either.
+        var removals = new List<Func<Task>>();
 
-        var user = await ReadUserAsync(existing, ct).ConfigureAwait(false);
-        var normFirst = Normalize(user.FirstName);
-        var normLast = Normalize(user.LastName);
+        for (var attempt = 1; attempt <= ContendedWriteAttempts; attempt++)
+        {
+            var existing = await users.GetAsync(pk, Profile, ct: ct).ConfigureAwait(false);
+            if (existing is null) break;
+
+            var user = await ReadUserAsync(existing, ct).ConfigureAwait(false);
+            var indexed = ProfileIndexValues.Of(user);
+
+            var removeIndexes = await PlanIndexRemovalAsync(indexed, keep: null, userId, ct).ConfigureAwait(false);
+            removals.Add(removeIndexes);
+            await removeIndexes().ConfigureAwait(false);
+
+            foreach (var login in await GetLoginsAsync(userId, ct).ConfigureAwait(false))
+                await RemoveLoginAsync(userId, login.Provider, login.ProviderKey, ct).ConfigureAwait(false);
+
+            // Tombstone-first (F24e): a crash between delete and tombstone would drop the delete from every
+            // backup, and a restore would resurrect the (possibly GDPR-erased) account.
+            // Repeated on every attempt: the change log keeps one row per key, so an update that beat the last
+            // attempt has recorded an upsert over its delete.
+            if (tombstones is not null)
+                await tombstones.WriteAsync("Users", pk, Profile, ct).ConfigureAwait(false);
+
+            // Delete only the profile the removals were planned from, so an update in between is read and
+            // cleaned up too. The last attempt does not ask: failed sign-ins write this row as well, and must
+            // not be able to hold a delete off.
+            if (attempt == ContendedWriteAttempts)
+                await users.DeleteAsync(pk, Profile, ct).ConfigureAwait(false);
+            else if (await users.DeleteIfVersionAsync(pk, Profile, existing.Version, ct).ConfigureAwait(false))
+                break;
+        }
+
+        // Sweep again: an update or the at-rest backfill may have written index rows while the profile still
+        // existed. Any they write from here on, they remove themselves on finding the profile gone.
+        foreach (var removeIndexes in removals)
+            await removeIndexes().ConfigureAwait(false);
+    }
+
+    /// <summary>The profile values the derived index rows are keyed on, in plaintext.</summary>
+    private sealed record ProfileIndexValues(string NormalizedEmail, string? First, string? Last)
+    {
+        public static ProfileIndexValues Of(AuthUser user) =>
+            new(user.NormalizedEmail, Normalize(user.FirstName), Normalize(user.LastName));
+    }
+
+    /// <summary>
+    /// Removes the index rows <paramref name="indexed"/> describes that <paramref name="keep"/> does not
+    /// also describe; every one of them when <paramref name="keep"/> is null (the user is gone). The email
+    /// row is removed only while it still names this user.
+    /// </summary>
+    private async Task RemoveProfileIndexesAsync(
+        ProfileIndexValues indexed, ProfileIndexValues? keep, string userId, CancellationToken ct)
+        => await (await PlanIndexRemovalAsync(indexed, keep, userId, ct).ConfigureAwait(false))().ConfigureAwait(false);
+
+    /// <summary>
+    /// Computes the index keys once, and returns the removal itself so a caller can run it more than once.
+    /// </summary>
+    private async Task<Func<Task>> PlanIndexRemovalAsync(
+        ProfileIndexValues indexed, ProfileIndexValues? keep, string userId, CancellationToken ct)
+    {
+        var dropEmail = keep is null || !string.Equals(indexed.NormalizedEmail, keep.NormalizedEmail, StringComparison.Ordinal);
+        var dropFirst = indexed.First is not null && userFirstNames is not null
+            && (keep is null || !string.Equals(indexed.First, keep.First, StringComparison.Ordinal));
+        var dropLast = indexed.Last is not null && userLastNames is not null
+            && (keep is null || !string.Equals(indexed.Last, keep.Last, StringComparison.Ordinal));
 
         var batch = new TokenBatch(_tokenizer);
-        var emailToken = batch.Add(user.NormalizedEmail);
-        var domain = userEmailDomains is null ? null : DomainOf(user.NormalizedEmail);
+        var emailToken = dropEmail ? batch.Add(indexed.NormalizedEmail) : null;
+        var domain = !dropEmail || userEmailDomains is null ? null : DomainOf(indexed.NormalizedEmail);
         var domainToken = domain is null ? null : batch.Add(domain);
-        var localPrefixTokens = ReserveLocalPrefixTokens(batch, user.NormalizedEmail);
-        var firstTokens = ReserveNameTokens(batch, userFirstNames, normFirst);
-        var lastTokens = ReserveNameTokens(batch, userLastNames, normLast);
+        var localPrefixTokens = dropEmail ? ReserveLocalPrefixTokens(batch, indexed.NormalizedEmail) : null;
+        var firstTokens = dropFirst ? ReserveNameTokens(batch, userFirstNames, indexed.First) : null;
+        var lastTokens = dropLast ? ReserveNameTokens(batch, userLastNames, indexed.Last) : null;
         await batch.RunAsync(ct).ConfigureAwait(false);
 
-        await DeleteEmailIndexAsync(user.NormalizedEmail, emailToken(), ct).ConfigureAwait(false);
-        if (domainToken is not null)
-            await DeleteDomainIndexAsync(domain!, domainToken(), userId, ct).ConfigureAwait(false);
-        if (localPrefixTokens is not null)
-            await DeleteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, ct).ConfigureAwait(false);
+        return async () =>
+        {
+            if (emailToken is not null)
+            {
+                // Tokenized row + any legacy plaintext row, each only while it names this user.
+                var tokenPk = partitioner.PK(emailToken());
+                await TryDeleteOwnedEmailIndexAsync(tokenPk, userId, ct).ConfigureAwait(false);
+                var plainPk = partitioner.PK(indexed.NormalizedEmail);
+                if (_indexTokenized && !string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
+                    await TryDeleteOwnedEmailIndexAsync(plainPk, userId, ct).ConfigureAwait(false);
+            }
+            if (domainToken is not null)
+                await DeleteDomainIndexAsync(domain!, domainToken(), userId, ct).ConfigureAwait(false);
+            if (localPrefixTokens is not null)
+                await DeleteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, ct).ConfigureAwait(false);
 
-        if (normFirst is not null && userFirstNames is not null)
-            await DeleteNameIndexAsync(userFirstNames, firstTokens?.Invoke(), normFirst, userId, "UserFirstNames", ct).ConfigureAwait(false);
-        if (normLast is not null && userLastNames is not null)
-            await DeleteNameIndexAsync(userLastNames, lastTokens?.Invoke(), normLast, userId, "UserLastNames", ct).ConfigureAwait(false);
+            if (dropFirst)
+                await DeleteNameIndexAsync(userFirstNames!, firstTokens?.Invoke(), indexed.First!, userId, "UserFirstNames", ct).ConfigureAwait(false);
+            if (dropLast)
+                await DeleteNameIndexAsync(userLastNames!, lastTokens?.Invoke(), indexed.Last!, userId, "UserLastNames", ct).ConfigureAwait(false);
+        };
+    }
 
-        foreach (var login in await GetLoginsAsync(userId, ct).ConfigureAwait(false))
-            await RemoveLoginAsync(userId, login.Provider, login.ProviderKey, ct).ConfigureAwait(false);
-
-        // Tombstone-first (F24e): a crash between delete and tombstone would drop the delete from every
-        // backup, and a restore would resurrect the (possibly GDPR-erased) account.
-        if (tombstones is not null) await tombstones.WriteAsync("Users", pk, Profile, ct).ConfigureAwait(false);
-        await users.DeleteAsync(pk, Profile, ct).ConfigureAwait(false);
+    private async Task TryDeleteOwnedEmailIndexAsync(string pk, string ownerUserId, CancellationToken ct)
+    {
+        // The tombstone follows the delete here, unlike TryDeleteRowAsync: one written for a row another
+        // user owns would delete their live binding on restore.
+        if (!await userEmails.DeleteIfAttrEqualsAsync(pk, Lookup, "userId", ownerUserId, ct).ConfigureAwait(false))
+            return;
+        if (tombstones is not null)
+            await tombstones.WriteAsync("UserEmails", pk, Lookup, ct).ConfigureAwait(false);
     }
 
     // ── login-state stamps (attribute-only; no document rewrite, no cipher round-trips) ──
@@ -618,14 +729,16 @@ public sealed class SqlUserStore(
 
         if (stamped) return;
 
-        var user = await GetAsync(userId, ct).ConfigureAwait(false);
-        if (user is null) return; // deleted between auth and stamp — nothing to record
+        var profile = await users.GetAsync(pk, Profile, ct: ct).ConfigureAwait(false);
+        if (profile is null) return; // deleted between auth and stamp — nothing to record
+        var user = await ReadUserAsync(profile, ct).ConfigureAwait(false);
         user.AccessFailedCount = 0;
         user.LockoutEnd = null;
         user.LastLoginAt = DateTimeOffset.UtcNow;
         user.UpdatedAt = DateTimeOffset.UtcNow;
         if (rehashedPassword is not null) user.PasswordHash = rehashedPassword;
-        await users.PutAsync(await UserRowAsync(user, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        // Conditional, never an upsert: a lost race drops the stamp rather than undoing the other write.
+        await users.PutIfVersionAsync(await UserRowAsync(user, ct).ConfigureAwait(false), profile.Version, ct).ConfigureAwait(false);
     }
 
     public async Task<bool> RecordFailedLoginAsync(string userId, int maxAttempts, TimeSpan lockoutDuration, CancellationToken ct = default)
@@ -658,8 +771,9 @@ public sealed class SqlUserStore(
         if (promoted) return stamped && locked;
 
         // Rewrite the whole profile so the promoted group exists, then the fast path applies from here on.
-        var user = await GetAsync(userId, ct).ConfigureAwait(false);
-        if (user is null) return false;
+        var profile = await users.GetAsync(pk, Profile, ct: ct).ConfigureAwait(false);
+        if (profile is null) return false;
+        var user = await ReadUserAsync(profile, ct).ConfigureAwait(false);
 
         user.AccessFailedCount++;
         locked = false;
@@ -670,8 +784,8 @@ public sealed class SqlUserStore(
             locked = true;
         }
         user.UpdatedAt = DateTimeOffset.UtcNow;
-        await users.PutAsync(await UserRowAsync(user, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
-        return locked;
+        var written = await users.PutIfVersionAsync(await UserRowAsync(user, ct).ConfigureAwait(false), profile.Version, ct).ConfigureAwait(false);
+        return written && locked;
     }
 
     // ── listing ──────────────────────────────────────────────────────────────────
@@ -952,18 +1066,47 @@ public sealed class SqlUserStore(
     public async Task ReindexUserAsync(string userId, CancellationToken ct = default)
     {
         var pk = partitioner.PK(userId);
-        var existing = await users.GetAsync(pk, Profile, ct: ct).ConfigureAwait(false);
-        if (existing is null) return;
+        // What this call last wrote index rows for, so rows for a value that has since gone can be removed.
+        ProfileIndexValues? written = null;
 
-        var user = await ReadUserAsync(existing, ct).ConfigureAwait(false);
+        // Re-read and retry rather than skip on a lost race: a login stamp moves the version without
+        // protecting or indexing anything, and UpdateAsync indexes only the fields it changed.
+        for (var attempt = 0; attempt < ContendedWriteAttempts; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(Random.Shared.Next(2, 12), ct).ConfigureAwait(false);
 
-        // 1. Re-write the profile under the current cipher (plaintext → ciphertext; idempotent).
-        await users.PutAsync(await UserRowAsync(user, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
-        await LogUpsertAsync("Users", pk, Profile, ct).ConfigureAwait(false);
+            var row = await users.GetAsync(pk, Profile, ct: ct).ConfigureAwait(false);
+            if (row is null)
+            {
+                if (written is not null) await RemoveProfileIndexesAsync(written, keep: null, userId, ct).ConfigureAwait(false);
+                return;
+            }
 
-        // 2. Rewrite the profile-derived indexes under the current keys, dropping the old rows.
-        await WriteProfileIndexesAsync(
-            user.NormalizedEmail, Normalize(user.FirstName), Normalize(user.LastName), userId, dropLegacy: true, ct).ConfigureAwait(false);
+            var user = await ReadUserAsync(row, ct).ConfigureAwait(false);
+            var current = ProfileIndexValues.Of(user);
+            if (written is not null) await RemoveProfileIndexesAsync(written, current, userId, ct).ConfigureAwait(false);
+
+            // 1. Re-write the profile under the current cipher (plaintext → ciphertext; idempotent), only if
+            //    the row is still the one read: an unconditional write would revert a concurrent
+            //    deactivation or password change, and re-create a deleted user.
+            if (!await users.PutIfVersionAsync(await UserRowAsync(user, ct).ConfigureAwait(false), row.Version, ct).ConfigureAwait(false))
+                continue;
+            await LogUpsertAsync("Users", pk, Profile, ct).ConfigureAwait(false);
+
+            // 2. Rewrite the profile-derived indexes under the current keys, dropping the old rows.
+            await WriteProfileIndexesAsync(
+                current.NormalizedEmail, current.First, current.Last, userId, dropLegacy: true, ct).ConfigureAwait(false);
+            written = current;
+
+            // The rows just written must not outlive a delete or a change that landed while writing them.
+            var after = await users.GetAsync(pk, Profile, ct: ct).ConfigureAwait(false);
+            if (after is null) continue;
+            if (after.Version == row.Version + 1) return;
+            if (ProfileIndexValues.Of(await ReadUserAsync(after, ct).ConfigureAwait(false)) == written) return;
+        }
+
+        throw new InvalidOperationException(
+            $"User '{userId}' kept changing while being re-indexed. Run the backfill again.");
     }
 
     public async Task<int> MigrateExternalIdIndexAsync(bool dryRun, CancellationToken ct = default)
@@ -1004,24 +1147,45 @@ public sealed class SqlUserStore(
                 ? partitioner.Strip(row.Pk).Contains('|')
                 : sk[LoginPrefix.Length..].Contains('|');
             if (!legacy) continue;
+            // The key of a legacy row is plaintext, but its columns are ciphertext when a cipher was on before
+            // the tokenizer. The token is of the plaintext.
+            ExternalLoginInfo login;
+            try
+            {
+                login = await ReadLoginAsync(row, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                // The row key holds the provider key and the cipher's message may too, so neither is logged.
+                Logger?.LogWarning(
+                    "Login of user {UserId} at provider {Provider} was not migrated: it could not be decrypted "
+                    + "({Error}).", row.GetStr("userId"), row.GetStr("provider"), ex.GetType().Name);
+                continue;
+            }
             count++;
             if (dryRun) continue;
 
-            // Columns are plaintext on a legacy row — recompute the token and encrypt for the move.
-            var login = new ExternalLoginInfo
-            {
-                UserId = row.GetStr("userId"),
-                Provider = row.GetStr("provider"),
-                ProviderKey = row.GetStr("providerKey"),
-                DisplayName = row.GetS("displayName"),
-            };
             var token = await _tokenizer.TokenizeAsync($"{login.Provider}|{login.ProviderKey}", ct).ConfigureAwait(false);
+            // A list entry for a subject that is someone else's now is dropped, not carried over.
+            if (isReverse)
+            {
+                var link = await userLogins.GetAsync(partitioner.PK(token), Lookup, ct: ct).ConfigureAwait(false)
+                    ?? await userLogins.GetAsync(partitioner.PK(sk[LoginPrefix.Length..]), Lookup, ct: ct).ConfigureAwait(false);
+                if (link is not null && link.GetStr("userId") != login.UserId)
+                {
+                    await TryDeleteRowAsync(userLogins, row.Pk, sk, "UserLogins", ct).ConfigureAwait(false);
+                    continue;
+                }
+            }
             var moved = await EncryptedLoginRowAsync(
                 isForward ? partitioner.PK(token) : row.Pk,
                 isForward ? Lookup : $"{LoginPrefix}{token}",
                 login, ct).ConfigureAwait(false);
-            await userLogins.PutAsync(moved, ct).ConfigureAwait(false);                                  // write new first
-            await LogUpsertAsync("UserLogins", moved.Pk, moved.Sk, ct).ConfigureAwait(false);
+            // Write new first, and only where there is none: a row already under the token is newer than this one.
+            // One for the same user is recorded too, as an earlier run may have stopped between the two.
+            if (await userLogins.PutIfAbsentAsync(moved, ct).ConfigureAwait(false)
+                || (await userLogins.GetAsync(moved.Pk, moved.Sk, ct: ct).ConfigureAwait(false))?.GetStr("userId") == login.UserId)
+                await LogUpsertAsync("UserLogins", moved.Pk, moved.Sk, ct).ConfigureAwait(false);
             await TryDeleteRowAsync(userLogins, row.Pk, sk, "UserLogins", ct).ConfigureAwait(false);      // then drop legacy
         }
         return count;
@@ -1110,12 +1274,12 @@ public sealed class SqlUserStore(
         var token = await _tokenizer.TokenizeAsync($"{provider}|{providerKey}", ct).ConfigureAwait(false);
         var reversePk = partitioner.PK(userId);
 
-        await TryDeleteRowAsync(userLogins, partitioner.PK(token), Lookup, "UserLogins", ct).ConfigureAwait(false);
+        await DeleteOwnedLoginAsync(partitioner.PK(token), userId, ct).ConfigureAwait(false);
         await TryDeleteRowAsync(userLogins, reversePk, $"{LoginPrefix}{token}", "UserLogins", ct).ConfigureAwait(false);
         if (_indexTokenized)
         {
             // Also drop any not-yet-migrated rows keyed on the plaintext composite.
-            await TryDeleteRowAsync(userLogins, partitioner.PK($"{provider}|{providerKey}"), Lookup, "UserLogins", ct).ConfigureAwait(false);
+            await DeleteOwnedLoginAsync(partitioner.PK($"{provider}|{providerKey}"), userId, ct).ConfigureAwait(false);
             await TryDeleteRowAsync(userLogins, reversePk, $"{LoginPrefix}{provider}|{providerKey}", "UserLogins", ct).ConfigureAwait(false);
         }
     }
@@ -1181,16 +1345,31 @@ public sealed class SqlUserStore(
         await LogUpsertAsync("UserEmails", emailPk, Lookup, ct).ConfigureAwait(false);
     }
 
-    private async Task DeleteEmailIndexAsync(string normalizedEmail, string emailToken, CancellationToken ct)
+    // Drops an address the user has moved off. Another account can hold it by now, if this user was deleted
+    // part-way through the update, and its row is left to it.
+    private async Task DeleteEmailIndexAsync(string normalizedEmail, string emailToken, string ownerUserId, CancellationToken ct)
     {
         var tokenPk = partitioner.PK(emailToken);
-        await TryDeleteRowAsync(userEmails, tokenPk, Lookup, "UserEmails", ct).ConfigureAwait(false);
+        await DeleteOldEmailRowAsync(tokenPk, ownerUserId, ct).ConfigureAwait(false);
         if (_indexTokenized)
         {
             var plainPk = partitioner.PK(normalizedEmail);
             if (!string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
-                await TryDeleteRowAsync(userEmails, plainPk, Lookup, "UserEmails", ct).ConfigureAwait(false);
+                await DeleteOldEmailRowAsync(plainPk, ownerUserId, ct).ConfigureAwait(false);
         }
+    }
+
+    // Tombstone first, as for any delete an update makes, and conditional on the owner.
+    private async Task DeleteOldEmailRowAsync(string pk, string ownerUserId, CancellationToken ct)
+    {
+        var existing = await userEmails.GetAsync(pk, Lookup, ct: ct).ConfigureAwait(false);
+        if (existing is null) return;
+        if (existing.GetS("userId") is { Length: > 0 } owner && !string.Equals(owner, ownerUserId, StringComparison.Ordinal))
+            return;
+
+        if (tombstones is not null)
+            await tombstones.WriteAsync("UserEmails", pk, Lookup, ct).ConfigureAwait(false);
+        await userEmails.DeleteIfAttrEqualsAsync(pk, Lookup, "userId", ownerUserId, ct).ConfigureAwait(false);
     }
 
     private async Task WriteDomainIndexAsync(string domainToken, string userId, CancellationToken ct)
@@ -1211,7 +1390,10 @@ public sealed class SqlUserStore(
         {
             var plainPk = partitioner.PK(domain);
             if (!string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
-                await TryDeleteRowAsync(userEmailDomains!, plainPk, userId, "UserEmailDomains", ct).ConfigureAwait(false);           // legacy: plaintext
+            {
+                await TryDeleteRowAsync(userEmailDomains!, Bucketed(plainPk, userId), userId, "UserEmailDomains", ct).ConfigureAwait(false); // legacy: plaintext
+                await TryDeleteRowAsync(userEmailDomains!, plainPk, userId, "UserEmailDomains", ct).ConfigureAwait(false);                   // legacy: plaintext, unbucketed
+            }
         }
     }
 
@@ -1272,6 +1454,24 @@ public sealed class SqlUserStore(
     // code units yields a bare high surrogate as the partition key.
     private string LegacyNamePk(string normalizedName)
         => partitioner.PK(TextPrefix.Take(normalizedName, NamePrefixMin));
+
+    /// <summary>Removes a sign-in link only while it names <paramref name="userId"/>: the subject may since
+    /// have been linked to someone else, whose link this is then. The delete is recorded before it is made
+    /// (F24e).</summary>
+    private async Task DeleteOwnedLoginAsync(string pk, string userId, CancellationToken ct)
+    {
+        var row = await userLogins.GetAsync(pk, Lookup, ct: ct).ConfigureAwait(false);
+        if (row is null || !string.Equals(row.GetStr("userId"), userId, StringComparison.Ordinal)) return;
+
+        if (tombstones is not null)
+            await tombstones.WriteAsync("UserLogins", pk, Lookup, ct).ConfigureAwait(false);
+        if (await userLogins.DeleteIfAttrEqualsAsync(pk, Lookup, "userId", userId, ct).ConfigureAwait(false)) return;
+
+        // The log keeps one row per key, so ours now says a live link of the new holder's was deleted.
+        var left = await userLogins.GetAsync(pk, Lookup, ct: CancellationToken.None).ConfigureAwait(false);
+        if (left is not null && !string.Equals(left.GetStr("userId"), userId, StringComparison.Ordinal))
+            await LogUpsertAsync("UserLogins", pk, Lookup, CancellationToken.None).ConfigureAwait(false);
+    }
 
     // Tombstone-first (F24e), then an unconditional delete (succeeds even if the row is already gone).
     private async Task TryDeleteRowAsync(SqlTable table, string pk, string sk, string tombstoneTable, CancellationToken ct)

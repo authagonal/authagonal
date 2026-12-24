@@ -90,6 +90,40 @@ public sealed class DynamoTable(IAmazonDynamoDB db, string name)
     }
 
     /// <summary>
+    /// Deletes the item only if its <c>_v</c> is still <paramref name="expectedVersion"/>, null meaning an item
+    /// written before versioning, which has none. False when the item is gone or has been written since it was
+    /// read.
+    /// </summary>
+    public async Task<bool> DeleteIfVersionAsync(string pk, string sk, long? expectedVersion, CancellationToken ct = default)
+    {
+        var request = new DeleteItemRequest
+        {
+            TableName = name,
+            Key = KeyOf(pk, sk),
+            ConditionExpression = "attribute_exists(pk) AND attribute_not_exists(#v)",
+            ExpressionAttributeNames = new Dictionary<string, string> { ["#v"] = "_v" },
+        };
+        if (expectedVersion is { } v)
+        {
+            request.ConditionExpression = "#v = :expected";
+            request.ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+            {
+                [":expected"] = new() { N = v.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+            };
+        }
+
+        try
+        {
+            await db.DeleteItemAsync(request, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Deletes the item only if the named attribute currently equals <paramref name="value"/> — the
     /// "release only what I still hold" primitive, matching the SQL provider's
     /// <c>DeleteIfAttrEqualsAsync</c>. False when the item is gone or someone else owns it.
@@ -182,6 +216,35 @@ public sealed class DynamoTable(IAmazonDynamoDB db, string name)
             i++;
         }
         return (string.Join(" AND ", parts), names, values);
+    }
+
+    /// <summary>
+    /// Writes <paramref name="item"/> only if the stored item exists and the named attribute currently equals
+    /// <paramref name="expected"/>, or is absent when <paramref name="expected"/> is null. Never inserts.
+    /// </summary>
+    internal async Task<bool> PutIfAttrEqualsAsync(
+        Dictionary<string, AttributeValue> item, string attribute, string? expected, CancellationToken ct = default)
+    {
+        try
+        {
+            await db.PutItemAsync(new PutItemRequest
+            {
+                TableName = name,
+                Item = item,
+                ConditionExpression = expected is null
+                    ? "attribute_exists(pk) AND attribute_not_exists(#a)"
+                    : "#a = :v",
+                ExpressionAttributeNames = new Dictionary<string, string> { ["#a"] = attribute },
+                ExpressionAttributeValues = expected is null
+                    ? null
+                    : new Dictionary<string, AttributeValue> { [":v"] = new() { S = expected } },
+            }, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

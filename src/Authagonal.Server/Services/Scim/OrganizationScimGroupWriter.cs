@@ -530,6 +530,14 @@ internal sealed class OrganizationScimGroupWriter(
             await transaction.CancelAsync();
             return stands ? change : null;
         }
+        // Refused whole for its size, so nothing was written and there is nothing to put back. A deletion's mark
+        // that does not fit falls through: it is not the request that is too large.
+        catch (StoreItemTooLargeException ex) when (written is { After: { } tooLarge })
+        {
+            await transaction.CancelAsync();
+            throw ScimRefusal.Invalid(
+                $"A group of {tooLarge.MemberUserIds.Count} members is too large to store. {ex.Message}");
+        }
         catch (Exception ex)
         {
             if (written is not null)

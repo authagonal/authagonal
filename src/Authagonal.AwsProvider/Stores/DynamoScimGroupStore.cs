@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.Core.Models;
@@ -74,7 +75,14 @@ public sealed class DynamoScimGroupStore(
         group.WriteId = Guid.NewGuid().ToString("N");
         var (item, parts) = GroupItem(group);
         await PutMarkAsync(parts, ct).ConfigureAwait(false);
-        await groups.PutAsync(item, ct).ConfigureAwait(false);
+        try
+        {
+            await groups.PutAsync(item, ct).ConfigureAwait(false);
+        }
+        catch (AmazonDynamoDBException ex) when (DynamoErrors.IsItemTooLarge(ex))
+        {
+            throw TooLarge(ex);
+        }
         if (!string.IsNullOrEmpty(group.ExternalId) && !string.IsNullOrEmpty(group.OrganizationId))
             await groupExternalIds.PutAsync(ExternalIdItem(group.OrganizationId, group.ExternalId, group.Id), ct).ConfigureAwait(false);
     }
@@ -116,7 +124,18 @@ public sealed class DynamoScimGroupStore(
         item.PutN(VersionAttribute, version + 1);
         // Before the item that names them.
         await PutMarkAsync(parts, ct).ConfigureAwait(false);
-        if (!await groups.UpdateIfVersionAsync(item, existing.ContainsKey(VersionAttribute) ? version : null, ct).ConfigureAwait(false))
+        bool written;
+        try
+        {
+            written = await groups.UpdateIfVersionAsync(item, existing.ContainsKey(VersionAttribute) ? version : null, ct)
+                .ConfigureAwait(false);
+        }
+        catch (AmazonDynamoDBException ex) when (DynamoErrors.IsItemTooLarge(ex))
+        {
+            throw TooLarge(ex);
+        }
+
+        if (!written)
         {
             // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote.
             var now = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct).ConfigureAwait(false);
@@ -136,6 +155,9 @@ public sealed class DynamoScimGroupStore(
         await ReindexAsync(Read(existing), group, ct).ConfigureAwait(false);
         return true;
     }
+
+    private static StoreItemTooLargeException TooLarge(AmazonDynamoDBException ex)
+        => new("DynamoDB holds at most 400 KB in one group.", ex);
 
     private async Task ReindexAsync(ScimGroup old, ScimGroup group, CancellationToken ct)
     {

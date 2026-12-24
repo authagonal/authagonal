@@ -1,3 +1,4 @@
+using Authagonal.Core.Stores;
 using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Migration;
@@ -96,7 +97,16 @@ public sealed class NdjsonUserImportEngine(NdjsonUserImportStores stores, ILogge
                 if (!options.DryRun)
                 {
                     NdjsonUserMapper.ApplyToExisting(existing, record, now);
-                    await stores.Users.UpdateAsync(existing, ct).ConfigureAwait(false);
+                    try
+                    {
+                        await stores.Users.UpdateAsync(existing, ct).ConfigureAwait(false);
+                    }
+                    catch (UserNotFoundException)
+                    {
+                        // Deleted since the lookup.
+                        report.Skipped++;
+                        break;
+                    }
                 }
 
                 report.Updated++;

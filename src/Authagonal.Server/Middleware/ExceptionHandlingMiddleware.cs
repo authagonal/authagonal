@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Authagonal.Core.Stores;
+using Authagonal.Server.Endpoints.Scim;
 using Microsoft.Extensions.Localization;
 
 namespace Authagonal.Server.Middleware;
@@ -19,6 +21,17 @@ public sealed class ExceptionHandlingMiddleware(
         catch (Exception ex)
         {
             var correlationId = Activity.Current?.Id ?? context.TraceIdentifier;
+
+            // Not a server fault: the user was deleted while this request was about to write it.
+            if (ex is UserNotFoundException && !context.Response.HasStarted)
+            {
+                logger.LogWarning(
+                    "Write to a deleted user refused. CorrelationId: {CorrelationId}, Path: {Path}, Method: {Method}",
+                    correlationId, context.Request.Path, context.Request.Method);
+
+                await WriteUserNotFoundAsync(context, correlationId);
+                return;
+            }
 
             // Nothing can be written once the response has started — the status line and headers are
             // already on the wire, so setting StatusCode throws and the original exception is lost
@@ -63,6 +76,22 @@ public sealed class ExceptionHandlingMiddleware(
             await context.Response.WriteAsync(
                 JsonSerializer.Serialize(errorResponse, AuthagonalJsonContext.Default.ErrorResponse));
         }
+    }
+
+    private async Task WriteUserNotFoundAsync(HttpContext context, string correlationId)
+    {
+        var description = localizer["Admin_UserNotFoundSimple"].Value;
+        if (context.Request.Path.StartsWithSegments("/scim"))
+        {
+            await ScimResults.NotFound(description).ExecuteAsync(context);
+            return;
+        }
+
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(JsonSerializer.Serialize(
+            new ErrorResponse { Error = "user_not_found", ErrorDescription = description, CorrelationId = correlationId },
+            AuthagonalJsonContext.Default.ErrorResponse));
     }
 }
 

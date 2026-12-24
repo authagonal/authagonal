@@ -129,6 +129,10 @@ public sealed partial class OrganizationOperations(
             // raises as InvalidOperationException for a slug or id collision.
             return OperationResult<OrganizationDto>.Conflict("slug_taken");
         }
+        catch (StoreItemTooLargeException)
+        {
+            return TooLarge<OrganizationDto>();
+        }
 
         await audit.LogAsync(new AuditEntry(actor, "organization.created", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
@@ -187,7 +191,14 @@ public sealed partial class OrganizationOperations(
         }
         org.UpdatedAt = DateTimeOffset.UtcNow;
 
-        await orgStore.UpsertAsync(org, ct);
+        try
+        {
+            await orgStore.UpsertAsync(org, ct);
+        }
+        catch (StoreItemTooLargeException)
+        {
+            return TooLarge<OrganizationDto>();
+        }
         DropSignInRuleSnapshot();
         await audit.LogAsync(new AuditEntry(actor, "organization.updated", "organization", org.Id, org.Slug, OrganizationId: org.Id), ct);
 
@@ -526,7 +537,14 @@ public sealed partial class OrganizationOperations(
             {
                 existing.VerifiedAt = DateTimeOffset.UtcNow;
                 org.UpdatedAt = DateTimeOffset.UtcNow;
-                await orgStore.UpsertAsync(org, ct);
+                try
+                {
+                    await orgStore.UpsertAsync(org, ct);
+                }
+                catch (StoreItemTooLargeException)
+                {
+                    return TooLarge<OrganizationDomainDto>();
+                }
                 DropSignInRuleSnapshot();
                 if (await WithdrawIfTakenAsync(org.Id, normalized, remove: false) is { } rival)
                     return DomainTaken(normalized, rival);
@@ -549,7 +567,14 @@ public sealed partial class OrganizationOperations(
         };
         org.Domains.Add(claim);
         org.UpdatedAt = DateTimeOffset.UtcNow;
-        await orgStore.UpsertAsync(org, ct);
+        try
+        {
+            await orgStore.UpsertAsync(org, ct);
+        }
+        catch (StoreItemTooLargeException)
+        {
+            return TooLarge<OrganizationDomainDto>();
+        }
         DropSignInRuleSnapshot();
         if (verified && await WithdrawIfTakenAsync(org.Id, normalized, remove: true) is { } winner)
             return DomainTaken(normalized, winner);
@@ -602,7 +627,14 @@ public sealed partial class OrganizationOperations(
 
         claim.VerifiedAt ??= DateTimeOffset.UtcNow;
         org.UpdatedAt = DateTimeOffset.UtcNow;
-        await orgStore.UpsertAsync(org, ct);
+        try
+        {
+            await orgStore.UpsertAsync(org, ct);
+        }
+        catch (StoreItemTooLargeException)
+        {
+            return TooLarge<OrganizationDomainDto>();
+        }
         DropSignInRuleSnapshot();
         if (await WithdrawIfTakenAsync(org.Id, normalized, remove: false) is { } rival)
             return DomainTaken(normalized, rival);
@@ -626,7 +658,14 @@ public sealed partial class OrganizationOperations(
             return OperationResult<bool>.NotFound("domain_not_found");
 
         org.UpdatedAt = DateTimeOffset.UtcNow;
-        await orgStore.UpsertAsync(org, ct);
+        try
+        {
+            await orgStore.UpsertAsync(org, ct);
+        }
+        catch (StoreItemTooLargeException)
+        {
+            return TooLarge<bool>();
+        }
         DropSignInRuleSnapshot();
 
         await audit.LogAsync(new AuditEntry(actor, "organization.domain_removed", "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), ct);
@@ -959,6 +998,9 @@ public sealed partial class OrganizationOperations(
 
     private static bool IsValidStatus(string status) =>
         status is MembershipStatus.Invited or MembershipStatus.Active or MembershipStatus.Suspended;
+
+    private static OperationResult<T> TooLarge<T>() =>
+        OperationResult<T>.Invalid("organization_too_large", "The organization is too large to store.");
 
     private static bool IsJsonObject(string json)
     {

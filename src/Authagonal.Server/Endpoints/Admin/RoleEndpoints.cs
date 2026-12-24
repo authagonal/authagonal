@@ -128,7 +128,9 @@ public static class RoleEndpoints
                 if (!user.Roles.Contains(newName!, StringComparer.Ordinal))
                     user.Roles.Add(newName!);
                 user.UpdatedAt = DateTimeOffset.UtcNow;
-                await userStore.UpdateAsync(user, ct);
+                // A holder deleted since the listing holds no role; the rest still need rewriting.
+                try { await userStore.UpdateAsync(user, ct); }
+                catch (UserNotFoundException) { }
             }
 
             var gatesRewritten = await RewriteScopeGatesAsync(scopeStore, role.Name, newName, ct);
@@ -229,7 +231,8 @@ public static class RoleEndpoints
             // different entitlement, not this one.
             if (!user.Roles.Remove(existing.Name)) continue;
             user.UpdatedAt = DateTimeOffset.UtcNow;
-            await userStore.UpdateAsync(user, ct);
+            try { await userStore.UpdateAsync(user, ct); }
+            catch (UserNotFoundException) { continue; }
             revoked++;
         }
 

@@ -434,6 +434,7 @@ public sealed class AdminEndpointTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
     }
+
     // -----------------------------------------------------------------------
     // Directory + support routes
     // -----------------------------------------------------------------------

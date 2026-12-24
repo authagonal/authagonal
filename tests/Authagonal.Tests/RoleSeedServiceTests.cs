@@ -71,6 +71,42 @@ public sealed class RoleSeedServiceTests
         Assert.NotNull(await factory.RoleStore.GetByNameAsync("staff-admin"));
     }
 
+    [Fact]
+    public async Task AMemberDeletedWhileBeingAdded_IsSkippedWithAWarning()
+    {
+        await using var factory = new AuthagonalTestFactory();
+        var deleted = await factory.SeedTestUserAsync(email: "leaver@example.com");
+        var member = await factory.SeedTestUserAsync(email: "staff@example.com");
+        var configuration = new ConfigurationBuilder()
+            .AddJsonStream(new MemoryStream("""
+                { "Roles": [ { "Name": "staff-admin", "Members": [ "leaver@example.com", "staff@example.com" ] } ] }
+                """u8.ToArray()))
+            .Build();
+        var logger = new CapturingLogger();
+
+        await new RoleSeedService(
+                factory.RoleStore, DeletedBeforeUpdate.Wrap(factory.UserStore, deleted.Id), configuration, logger)
+            .StartAsync(CancellationToken.None);
+
+        Assert.Equal(
+            "Seed member leaver@example.com for role staff-admin not found — skipping (retried on next boot)",
+            Assert.Single(logger.Warnings));
+        Assert.Null(await factory.UserStore.GetAsync(deleted.Id));
+        Assert.Contains("staff-admin", (await factory.UserStore.GetAsync(member.Id))!.Roles);
+    }
+
+    private sealed class CapturingLogger : ILogger<RoleSeedService>
+    {
+        public List<string> Warnings { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning) Warnings.Add(formatter(state, exception));
+        }
+    }
+
     /// <summary>
     /// Config is not the system of record for who holds what. A role granted through the admin API
     /// must survive the next restart, or every operator action is provisional.

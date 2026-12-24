@@ -113,7 +113,7 @@ The admin API (`AdminApi:Enabled`, the admin scope) manages organizations, membe
 | `GET /api/v1/profile/{userId}/organizations` | The organizations one user belongs to |
 | `POST /api/v1/profile/invite`, `POST /api/v1/profile/{userId}/resend-invite` | Invite someone by email, send the invitation again |
 
-A failure answers `{ "error": "<code>", "error_description": "..." }` with `400` (invalid input), `404` (not found), `409` (conflict) or `502` (`invite_email_failed`).
+A failure answers `{ "error": "<code>", "error_description": "..." }` with `400` (invalid input), `404` (not found), `409` (conflict) or `502` (`invite_email_failed`). An organization is one stored item, domains, metadata and branding included, so one larger than the storage provider holds (on Azure Tables, 64 KiB in one property or 1 MiB in all; on DynamoDB, 400 KB) is `400 organization_too_large`.
 
 ## Domain verification
 

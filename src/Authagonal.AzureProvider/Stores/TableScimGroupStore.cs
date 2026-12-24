@@ -29,6 +29,9 @@ public sealed class TableScimGroupStore(
         }
     }
 
+    private static StoreItemTooLargeException TooLarge(RequestFailedException ex) => new(
+        "Azure Table Storage holds at most 64 KiB in one property and 1 MiB in one group.", ex);
+
     public async Task<ScimGroup?> FindByExternalIdAsync(string organizationId, string externalId, CancellationToken ct = default)
     {
         try
@@ -107,7 +110,14 @@ public sealed class TableScimGroupStore(
         group.WriteId = Guid.NewGuid().ToString("N");
         var entity = ToEntity(group);
         await PutMarkAsync(entity.MoveMarkOut(), ct);
-        await scimGroupsTable.AddEntityAsync(entity.ToTableEntity(), ct);
+        try
+        {
+            await scimGroupsTable.AddEntityAsync(entity.ToTableEntity(), ct);
+        }
+        catch (RequestFailedException ex) when (TableErrors.IsTooLarge(ex))
+        {
+            throw TooLarge(ex);
+        }
 
         if (!string.IsNullOrEmpty(group.ExternalId) && !string.IsNullOrEmpty(group.OrganizationId))
         {
@@ -129,7 +139,14 @@ public sealed class TableScimGroupStore(
 
         var entity = ToEntity(group);
         await PutMarkAsync(entity.MoveMarkOut(), ct);
-        await scimGroupsTable.UpsertEntityAsync(entity.ToTableEntity(), TableUpdateMode.Replace, ct);
+        try
+        {
+            await scimGroupsTable.UpsertEntityAsync(entity.ToTableEntity(), TableUpdateMode.Replace, ct);
+        }
+        catch (RequestFailedException ex) when (TableErrors.IsTooLarge(ex))
+        {
+            throw TooLarge(ex);
+        }
         await DeleteMarkAsync(existing, ct);
         await ReindexAsync(existing, group, ct);
     }
@@ -146,6 +163,10 @@ public sealed class TableScimGroupStore(
         {
             var response = await scimGroupsTable.UpdateEntityAsync(entity.ToTableEntity(), existing.ETag, TableUpdateMode.Replace, ct);
             group.ConcurrencyToken = response.Headers.ETag?.ToString();
+        }
+        catch (RequestFailedException ex) when (TableErrors.IsTooLarge(ex))
+        {
+            throw TooLarge(ex);
         }
         catch (RequestFailedException ex) when (ex.Status is 404 or 412)
         {

@@ -147,51 +147,151 @@ public sealed class TableOrganizationStore(
 
     private async Task WriteRowsAsync(Organization organization, bool isNew, CancellationToken ct)
     {
-        var slugsPk = partitioner.PK(OrganizationSlugEntity.SlugsPartition);
+        var entity = OrganizationEntity.FromModel(organization);
+        entity.PartitionKey = partitioner.PK(entity.PartitionKey);
 
         if (isNew)
         {
-            // F4: uniqueness is enforced by the storage layer's own insert-only primitive rather than
-            // a read-then-write check, so two concurrent creates racing on the same new slug can never
-            // both win — the loser's AddEntityAsync gets the 409, not a check that ran too early.
+            // F4: uniqueness is enforced by the storage layer's own insert-only and ETag primitives
+            // rather than a read-then-write check, so concurrent creates of one slug cannot both win.
             var slugEntity = OrganizationEntity.CreateSlugIndex(organization);
             slugEntity.PartitionKey = partitioner.PK(slugEntity.PartitionKey);
+            await OrganizationSlugClaim.CreateAsync(
+                new SlugRows(this, entity, slugEntity), entity.PartitionKey, entity.RowKey,
+                slugEntity.PartitionKey, slugEntity.RowKey, changeWriter, ct);
+            return;
+        }
+
+        // Existing organization: the slug is unchanged (enforced above), so its slug row already
+        // points here and is left as is — nothing to write on this table for an update.
+        await WriteOrganizationAsync(entity, ct);
+        if (changeWriter is not null)
+            await changeWriter.WriteUpsertAsync("Organizations", entity.PartitionKey, entity.RowKey, ct);
+    }
+
+    private async Task WriteOrganizationAsync(OrganizationEntity entity, CancellationToken ct)
+    {
+        try
+        {
+            await organizationsTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
+        }
+        catch (RequestFailedException ex) when (TableErrors.IsTooLarge(ex))
+        {
+            throw new StoreItemTooLargeException("The organization is larger than Azure Table Storage accepts.", ex);
+        }
+    }
+
+    private sealed class SlugRows(
+        TableOrganizationStore store, OrganizationEntity organization, OrganizationSlugEntity slug) : IOrganizationSlugRows
+    {
+        public async Task<string?> TryAddSlugAsync(CancellationToken ct)
+        {
             try
             {
-                await organizationSlugsTable.AddEntityAsync(slugEntity, ct);
-                if (changeWriter is not null)
-                    await changeWriter.WriteUpsertAsync("OrganizationSlugs", slugEntity.PartitionKey, slugEntity.RowKey, ct);
+                var response = await store.SlugsTable.AddEntityAsync(slug, ct);
+                return response.Headers.ETag?.ToString()
+                    ?? throw new InvalidOperationException("The table service returned no ETag for the slug row.");
             }
             catch (RequestFailedException ex) when (ex.Status == 409)
             {
-                // R2: the slug row can already exist and point at OUR id — a retry of this exact
-                // create after a crash between this insert and the org-row write below. Self-heal by
-                // falling through to (re)write the org row, rather than reporting the organization as
-                // already held by an organization that, from the org table's perspective, was never
-                // created. Only a DIFFERENT owner is a genuine conflict.
-                OrganizationSlugEntity? winner = null;
-                try
-                {
-                    winner = (await organizationSlugsTable.GetEntityAsync<OrganizationSlugEntity>(
-                        slugsPk, organization.Slug, cancellationToken: ct)).Value;
-                }
-                catch (RequestFailedException)
-                {
-                }
-
-                if (winner is null || !string.Equals(winner.OrganizationId, organization.Id, StringComparison.Ordinal))
-                    throw new InvalidOperationException(
-                        $"Slug '{organization.Slug}' is already held by organization '{winner?.OrganizationId ?? "another organization"}'.");
+                return null;
             }
         }
-        // Existing organization: the slug is unchanged (enforced above), so its slug row already
-        // points here and is left as is — nothing to write on this table for an update.
 
-        var entity = OrganizationEntity.FromModel(organization);
-        entity.PartitionKey = partitioner.PK(entity.PartitionKey);
-        await organizationsTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
-        if (changeWriter is not null)
-            await changeWriter.WriteUpsertAsync("Organizations", entity.PartitionKey, entity.RowKey, ct);
+        public async Task<(string OrganizationId, string Token)?> ReadSlugAsync(CancellationToken ct)
+        {
+            var row = await store.ReadSlugAsync(slug.PartitionKey, slug.RowKey, ct);
+            return row is null ? null : (row.OrganizationId, row.ETag.ToString());
+        }
+
+        public async Task<string?> TryReplaceSlugAsync(string token, CancellationToken ct)
+        {
+            try
+            {
+                var response = await store.SlugsTable.UpdateEntityAsync(slug, new ETag(token), TableUpdateMode.Replace, ct);
+                return response.Headers.ETag?.ToString()
+                    ?? throw new InvalidOperationException("The table service returned no ETag for the slug row.");
+            }
+            catch (RequestFailedException ex) when (ex.Status is 412 or 404)
+            {
+                return null;
+            }
+        }
+
+        public Task<bool> TryDeleteSlugAsync(string token, CancellationToken ct)
+            => store.TryDeleteSlugAsync(slug.PartitionKey, slug.RowKey, new ETag(token), ct);
+
+        public async Task<bool> OrganizationExistsAsync(string organizationId, CancellationToken ct)
+            => await store.GetAsync(organizationId, ct) is not null;
+
+        public Task WriteOrganizationAsync(CancellationToken ct) => store.WriteOrganizationAsync(organization, ct);
+
+        public async Task DeleteOrganizationAsync(CancellationToken ct)
+        {
+            try
+            {
+                await store.OrganizationsTable.DeleteEntityAsync(
+                    organization.PartitionKey, organization.RowKey, cancellationToken: ct);
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404) { }
+        }
+    }
+
+    private TableClient OrganizationsTable => organizationsTable;
+
+    private TableClient SlugsTable => organizationSlugsTable;
+
+    private async Task<OrganizationSlugEntity?> ReadSlugAsync(string slugsPk, string slug, CancellationToken ct)
+    {
+        try
+        {
+            return (await organizationSlugsTable.GetEntityAsync<OrganizationSlugEntity>(
+                slugsPk, slug, cancellationToken: ct)).Value;
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            return null;
+        }
+    }
+
+    private async Task<bool> TryDeleteSlugAsync(string slugsPk, string slug, ETag etag, CancellationToken ct)
+    {
+        try
+        {
+            var response = await organizationSlugsTable.DeleteEntityAsync(slugsPk, slug, etag, ct);
+            return response.Status != 404;
+        }
+        catch (RequestFailedException ex) when (ex.Status is 412 or 404)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Removes the slug row only while it names <paramref name="organizationId"/>: another
+    /// organisation may have taken the slug over since it was read.</summary>
+    private async Task DeleteSlugOfAsync(string slug, string organizationId, CancellationToken ct)
+    {
+        var slugsPk = partitioner.PK(OrganizationSlugEntity.SlugsPartition);
+        var tombstoned = false;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var row = await ReadSlugAsync(slugsPk, slug, ct);
+            if (row is null) return;
+            if (!string.Equals(row.OrganizationId, organizationId, StringComparison.Ordinal))
+            {
+                if (tombstoned && changeWriter is not null)
+                    await changeWriter.WriteUpsertAsync("OrganizationSlugs", slugsPk, slug, ct);
+                return;
+            }
+
+            // Tombstone-first (F24e).
+            if (changeWriter is not null)
+                await changeWriter.WriteAsync("OrganizationSlugs", slugsPk, slug, ct);
+            tombstoned = true;
+            if (await TryDeleteSlugAsync(slugsPk, slug, row.ETag, ct)) return;
+        }
+
+        throw new InvalidOperationException($"Slug '{slug}' kept changing while organization '{organizationId}' was being deleted.");
     }
 
     public async Task DeleteAsync(string organizationId, CancellationToken ct = default)
@@ -200,21 +300,12 @@ public sealed class TableOrganizationStore(
         try
         {
             var existing = await organizationsTable.GetEntityAsync<OrganizationEntity>(orgsPk, organizationId, cancellationToken: ct);
-            var slug = existing.Value.Slug;
-            var slugsPk = partitioner.PK(OrganizationSlugEntity.SlugsPartition);
 
-            // Tombstone-first (F24e): record both deletes before removing anything.
+            // Tombstone-first (F24e): record each delete before removing anything.
             if (changeWriter is not null)
-            {
                 await changeWriter.WriteAsync("Organizations", orgsPk, organizationId, ct);
-                await changeWriter.WriteAsync("OrganizationSlugs", slugsPk, slug, ct);
-            }
 
-            try
-            {
-                await organizationSlugsTable.DeleteEntityAsync(slugsPk, slug, cancellationToken: ct);
-            }
-            catch (RequestFailedException ex) when (ex.Status == 404) { }
+            await DeleteSlugOfAsync(existing.Value.Slug, organizationId, ct);
 
             // Memberships are NOT cascaded here — the caller owns that ordering (IOrganizationStore).
             await organizationsTable.DeleteEntityAsync(orgsPk, organizationId, cancellationToken: ct);

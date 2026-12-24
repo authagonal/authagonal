@@ -1231,7 +1231,14 @@ public static class AuthEndpoints
                     clean.PendingClaimJson = null;
                     clean.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
                     clean.UpdatedAt = DateTimeOffset.UtcNow;
-                    await userStore.UpdateAsync(clean, CancellationToken.None);
+                    try
+                    {
+                        await userStore.UpdateAsync(clean, CancellationToken.None);
+                    }
+                    catch (UserNotFoundException)
+                    {
+                        // Deleted since the read: nothing to clean up.
+                    }
                 }
                 logger.LogWarning(ex, "Passwordless-claim conversion rejected for user {UserId}", user.Id);
                 return wantsHtml
@@ -1247,6 +1254,17 @@ public static class AuthEndpoints
             user.PendingClaimJson = null;
             promotedStagedCredential = true;
             logger.LogInformation("Passwordless account claimed by {UserId} — credential promoted after fresh verification", user.Id);
+        }
+
+        // The answer when the account is deleted under this request, whether the re-read or the write finds out.
+        IResult DeletedMidConfirmation()
+        {
+            logger.LogWarning(
+                "Email confirmation for user {UserId} found no stored row — the account was deleted while "
+                + "the confirmation was in flight. Nothing written.", user.Id);
+            return wantsHtml
+                ? Results.Redirect(signIn.LoginUrl("error=invalid_token"))
+                : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
         }
 
         // Rebase onto the stored row before writing, rather than writing the instance held across the
@@ -1275,12 +1293,7 @@ public static class AuthEndpoints
             // deleted account came back with EmailConfirmed = true and, on the claim path, the claimant's
             // promoted password — no concurrency guard consulted, nothing logged. Erasing an account while
             // its owner had a verification link open silently un-erased it.
-            logger.LogWarning(
-                "Email confirmation for user {UserId} found no stored row — the account was deleted while "
-                + "the confirmation was in flight. Nothing written.", user.Id);
-            return wantsHtml
-                ? Results.Redirect(signIn.LoginUrl("error=invalid_token"))
-                : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
+            return DeletedMidConfirmation();
         }
 
         if (promotedStagedCredential && !ReferenceEquals(confirmed, user))
@@ -1326,7 +1339,15 @@ public static class AuthEndpoints
         confirmed.EmailConfirmed = true;
         confirmed.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         confirmed.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(confirmed, CancellationToken.None);
+        try
+        {
+            await userStore.UpdateAsync(confirmed, CancellationToken.None);
+        }
+        catch (UserNotFoundException)
+        {
+            // Deleted between the re-read and the write. Nothing was confirmed, so no hook hears of it.
+            return DeletedMidConfirmation();
+        }
         user = confirmed;
 
         logger.LogInformation("Email confirmed for user {UserId}", user.Id);

@@ -194,7 +194,7 @@ public sealed class SqlUserStoreStaleWriteTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _source.DisposeAsync();
 
-    private async Task<SqlUserStore> NewStoreAsync()
+    private async Task<SqlUserStore> NewStoreAsync(IFieldCipher? cipher = null)
     {
         async Task<SqlTable> T(string name)
         {
@@ -203,7 +203,7 @@ public sealed class SqlUserStoreStaleWriteTests : IAsyncLifetime
         }
         return new SqlUserStore(
             await T("Users"), await T("UserEmails"), await T("UserLogins"), await T("UserExternalIds"),
-            null, null, EnvPartitioner.Live);
+            null, null, EnvPartitioner.Live, fieldCipher: cipher);
     }
 
     private static AuthUser User(string id, string email) => new()
@@ -342,6 +342,27 @@ public sealed class SqlUserStoreStaleWriteTests : IAsyncLifetime
 
         Assert.Equal("owner", (await store.FindByExternalIdAsync("conn", "ext-1"))?.Id);
     }
+
+    [Fact]
+    public async Task AStaleWriterCannotWriteOverAUserReCreatedUnderItsId()
+    {
+        var cipher = new GatedCipher();
+        var store = await NewStoreAsync(cipher);
+        await store.CreateAsync(User("u1", "former@example.com"));
+        var loaded = (await store.GetAsync("u1"))!;
+        loaded.FirstName = "Former";
+        cipher.Gate.Arm(); // the update has read the user and is about to write
+        var update = Task.Run(() => store.UpdateAsync(loaded));
+        await cipher.Gate.WaitUntilReachedAsync();
+
+        var admin = await NewStoreAsync(new GatedCipher());
+        await admin.DeleteAsync("u1");
+        await admin.CreateAsync(User("u1", "successor@example.com"));
+        cipher.Gate.Release();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => update.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal("successor@example.com", (await admin.GetAsync("u1"))?.Email);
+    }
 }
 
 /// <summary>
@@ -354,7 +375,7 @@ public class DynamoUserStoreStaleWriteTests(DynamoFixture dynamo)
 {
     private readonly IAmazonDynamoDB _db = dynamo.CreateClient();
 
-    private async Task<DynamoUserStore> NewStoreAsync(string prefix)
+    private async Task<DynamoUserStore> NewStoreAsync(string prefix, IFieldCipher? cipher = null)
     {
         async Task<DynamoTable> T(string name)
         {
@@ -363,7 +384,7 @@ public class DynamoUserStoreStaleWriteTests(DynamoFixture dynamo)
         }
         return new DynamoUserStore(
             await T("Users"), await T("Emails"), await T("Logins"), await T("ExtIds"), null, null,
-            EnvPartitioner.Live);
+            EnvPartitioner.Live, fieldCipher: cipher);
     }
 
     private static AuthUser User(string id, string email) => new()
@@ -481,5 +502,27 @@ public class DynamoUserStoreStaleWriteTests(DynamoFixture dynamo)
             () => store.SetExternalIdAsync("other", "conn", "ext-1"));
 
         Assert.Equal("owner", (await store.FindByExternalIdAsync("conn", "ext-1"))?.Id);
+    }
+
+    [Fact]
+    public async Task AStaleWriterCannotWriteOverAUserReCreatedUnderItsId()
+    {
+        var cipher = new GatedCipher();
+        var prefix = $"sw{Guid.NewGuid():N}";
+        var store = await NewStoreAsync(prefix, cipher);
+        await store.CreateAsync(User("u1", "former@example.com"));
+        var loaded = (await store.GetAsync("u1"))!;
+        loaded.FirstName = "Former";
+        cipher.Gate.Arm(); // the update has read the user and is about to write
+        var update = Task.Run(() => store.UpdateAsync(loaded));
+        await cipher.Gate.WaitUntilReachedAsync();
+
+        var admin = await NewStoreAsync(prefix, new GatedCipher());
+        await admin.DeleteAsync("u1");
+        await admin.CreateAsync(User("u1", "successor@example.com"));
+        cipher.Gate.Release();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => update.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal("successor@example.com", (await admin.GetAsync("u1"))?.Email);
     }
 }

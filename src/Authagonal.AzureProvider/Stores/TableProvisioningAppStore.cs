@@ -72,10 +72,20 @@ public sealed class TableProvisioningAppStore(TableClient appsTable, EnvPartitio
             // value decrypts to something different → skip. Uses the cipher's own semantics, no envelope
             // prefix hardcoded here.
             if (await _cipher.ResolveAsync(e.ApiKey, ct) != e.ApiKey) continue;
-            count++;
-            if (dryRun) continue;
+            if (dryRun)
+            {
+                count++;
+                continue;
+            }
             e.ApiKey = await _cipher.ProtectAsync(e.ApiKey, ct);
-            await appsTable.UpsertEntityAsync(e, TableUpdateMode.Replace, ct);
+            // Only if the row is still the one read: an app deleted since stays deleted, and one edited
+            // since keeps the edit (which was itself written encrypted).
+            try
+            {
+                await appsTable.UpdateEntityAsync(e, e.ETag, TableUpdateMode.Replace, ct);
+            }
+            catch (RequestFailedException ex) when (ex.Status is 412 or 404) { continue; }
+            count++;
             if (tombstoneWriter is not null)
                 await tombstoneWriter.WriteUpsertAsync("ProvisioningApps", e.PartitionKey, e.RowKey, ct);
         }

@@ -73,6 +73,11 @@ public static class ScimGroupEndpoints
                 $"A group may carry at most {options.MaxScimGroupMembers} members.")
             : null;
 
+    /// <summary>The store's own size limit, which can be reached below <c>Auth:MaxScimGroupMembers</c>.</summary>
+    private static IResult TooLargeToStore(ScimGroup group, StoreItemTooLargeException ex) =>
+        ScimResults.Error(400, "invalidValue",
+            $"A group of {group.MemberUserIds.Count} members is too large to store. {ex.Message}");
+
     /// <summary>Opaque page token for the Groups collection.</summary>
     /// <remarks>
     /// The store pages by index, and a cursor is opaque by contract — the client's only obligation is to hand
@@ -447,7 +452,14 @@ public static class ScimGroupEndpoints
             return ScimResults.Error(400, "invalidValue",
                 "These member ids do not name users provisioned by this client: " + string.Join(", ", rejectedMembers));
 
-        await groupStore.CreateAsync(group, ct);
+        try
+        {
+            await groupStore.CreateAsync(group, ct);
+        }
+        catch (StoreItemTooLargeException ex)
+        {
+            return TooLargeToStore(group, ex);
+        }
 
         logger.LogInformation("SCIM group created: {GroupId} ({DisplayName})", group.Id, group.DisplayName);
 
@@ -520,7 +532,14 @@ public static class ScimGroupEndpoints
             return ScimResults.Error(400, "invalidValue",
                 "These member ids do not name users provisioned by this client: " + string.Join(", ", rejectedMembers));
 
-        await groupStore.UpdateAsync(group, ct);
+        try
+        {
+            await groupStore.UpdateAsync(group, ct);
+        }
+        catch (StoreItemTooLargeException ex)
+        {
+            return TooLargeToStore(group, ex);
+        }
 
         await audit.LogAsync(
             ScimActor.Of(httpContext), "scim.group_replaced", "scim_group", group.Id,
@@ -620,7 +639,14 @@ public static class ScimGroupEndpoints
             return ScimResults.Error(400, "invalidValue",
                 "These member ids do not name users provisioned by this client: " + string.Join(", ", rejectedMembers));
 
-        await groupStore.UpdateAsync(group, ct);
+        try
+        {
+            await groupStore.UpdateAsync(group, ct);
+        }
+        catch (StoreItemTooLargeException ex)
+        {
+            return TooLargeToStore(group, ex);
+        }
 
         logger.LogInformation("SCIM group patched: {GroupId}", group.Id);
 

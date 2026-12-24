@@ -147,7 +147,7 @@ public static class ServiceCollectionExtensions
             new DynamoTable(db, UserEmailDomainsTable),
             new DynamoTable(db, UserEmailLocalPrefixesTable),
             sp.GetService<IFieldCipher>(),
-            sp.GetService<IIndexTokenizer>()));
+            sp.GetService<IIndexTokenizer>()) { Logger = sp.GetService<ILoggerFactory>()?.CreateLogger<DynamoUserStore>() });
         services.TryAddSingleton<IRoleStore>(new DynamoRoleStore(new DynamoTable(db, RolesTable), live, tombstones));
         services.TryAddSingleton<IScopeStore>(new DynamoScopeStore(new DynamoTable(db, ScopesTable), live, tombstones));
         // Its table is NOT in the provisioning list above either: the first set written creates it, so a host

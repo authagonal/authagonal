@@ -37,6 +37,7 @@
 
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
+    <InternalsVisibleTo Include="Authagonal.Tests" />
   </ItemGroup>
 
 </Project>

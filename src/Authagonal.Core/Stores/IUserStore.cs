@@ -8,6 +8,11 @@ public interface IUserStore
     Task<AuthUser?> GetAsync(string userId, CancellationToken ct = default);
     Task<AuthUser?> FindByEmailAsync(string email, CancellationToken ct = default);
     Task CreateAsync(AuthUser user, CancellationToken ct = default);
+
+    /// <summary>
+    /// Writes an existing user. It never creates one: when the user is not there (deleted since the caller
+    /// read it) an implementation throws <see cref="UserNotFoundException"/>.
+    /// </summary>
     Task UpdateAsync(AuthUser user, CancellationToken ct = default);
     Task DeleteAsync(string userId, CancellationToken ct = default);
 
@@ -34,7 +39,14 @@ public interface IUserStore
             locked = true;
         }
         user.UpdatedAt = DateTimeOffset.UtcNow;
-        await UpdateAsync(user, ct);
+        try
+        {
+            await UpdateAsync(user, ct);
+        }
+        catch (UserNotFoundException)
+        {
+            return false; // Deleted since the read: nothing to lock.
+        }
         return locked;
     }
 
@@ -84,6 +96,10 @@ public interface IUserStore
             catch (InvalidOperationException) when (attempt < 2)
             {
                 // The next pass re-reads, picking up the token the winning writer left behind.
+            }
+            catch (UserNotFoundException)
+            {
+                return; // Deleted since the read: nothing to record.
             }
         }
     }
@@ -177,7 +193,8 @@ public interface IUserStore
     /// the blind-index scheme: HMAC-token lookup keys, encrypted ProviderKey/DisplayName columns. Like
     /// <see cref="MigrateExternalIdIndexAsync"/> it is a standalone table scan (no reverse index to drive a
     /// per-user rewrite), write-before-delete, idempotent. Returns rows found (<paramref name="dryRun"/>) /
-    /// migrated (live run). Default: no-op.
+    /// migrated (live run); a row whose columns cannot be decrypted is left as it is and in neither count.
+    /// Default: no-op.
     /// </summary>
     Task<int> MigrateUserLoginsAsync(bool dryRun, CancellationToken ct = default) => Task.FromResult(0);
 
@@ -208,6 +225,10 @@ public interface IUserStore
     Task RemoveExternalIdAsync(string userId, string clientId, string externalId, CancellationToken ct = default);
 
     Task AddLoginAsync(ExternalLoginInfo login, CancellationToken ct = default);
+    /// <summary>
+    /// Unlinks the external login from this user. The user's own entry for it is always removed; the sign-in
+    /// link is removed only if it names this user, so unlinking a subject that another user holds leaves theirs.
+    /// </summary>
     Task RemoveLoginAsync(string userId, string provider, string providerKey, CancellationToken ct = default);
     Task<ExternalLoginInfo?> FindLoginAsync(string provider, string providerKey, CancellationToken ct = default);
     Task<IReadOnlyList<ExternalLoginInfo>> GetLoginsAsync(string userId, CancellationToken ct = default);

@@ -1,8 +1,11 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using Azure;
 using Azure.Data.Tables;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
+using Microsoft.Extensions.Logging;
 using Authagonal.Core.Services;
 using Authagonal.AzureProvider.Entities;
 
@@ -29,6 +32,9 @@ public sealed class TableUserStore(
     TableClient? userOrganizationsTable = null) : IUserStore
 {
     private readonly EnvPartitioner _partitioner = partitioner; // Phase B2 will wrap PartitionKeys with _partitioner.PK
+
+    /// <summary>Where a row the login migration had to leave behind is reported.</summary>
+    public ILogger? Logger { get; init; }
 
     /// <summary>
     /// How many times a full-document write retries a row that keeps moving under it.
@@ -114,6 +120,11 @@ public sealed class TableUserStore(
         return local is null ? null : batch.AddRange(NamePrefixesOf(local));
     }
 
+    // A rename that keeps the start of a name shares prefix rows with the old one. Those were just
+    // written for the new name, so they are not the old name's to remove.
+    private static IReadOnlyList<string>? Without(IReadOnlyList<string>? old, IReadOnlyList<string>? kept)
+        => old is null || kept is null ? old : old.Except(kept, StringComparer.Ordinal).ToList();
+
     // Reserve the prefix tokens for a name index write/delete; null when tokens aren't needed (no table,
     // no name, or tokenization off — the legacy scheme derives its keys from the plaintext name).
     private Func<IReadOnlyList<string>>? ReserveNameTokens(TokenBatch batch, TableClient? table, string? normalizedName)
@@ -160,16 +171,35 @@ public sealed class TableUserStore(
     // Delete a normalized email's lookup row (its token precomputed by the caller's TokenBatch). Removes
     // the tokenized key and, while tokenization is on, also the legacy plaintext key (a row written before
     // backfill), so an email change/delete can't orphan either.
-    private async Task DeleteEmailIndexAsync(string normalizedEmail, string emailToken, CancellationToken ct)
+    // Drops an address the user has moved off. Another account can hold it by now, if this user was deleted
+    // part-way through the update, and its row is left to it.
+    private async Task DeleteEmailIndexAsync(string normalizedEmail, string emailToken, string ownerUserId, CancellationToken ct)
     {
         var tokenPk = _partitioner.PK(emailToken);
-        await TryDeleteEmailIndexAsync(tokenPk, ct);
+        await DeleteOldEmailRowAsync(tokenPk, ownerUserId, ct);
         if (_indexTokenized)
         {
             var plainPk = _partitioner.PK(normalizedEmail);
             if (!string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
-                await TryDeleteEmailIndexAsync(plainPk, ct);
+                await DeleteOldEmailRowAsync(plainPk, ownerUserId, ct);
         }
+    }
+
+    // Tombstone first, as for any delete an update makes, and If-Match.
+    private async Task DeleteOldEmailRowAsync(string pk, string ownerUserId, CancellationToken ct)
+    {
+        try
+        {
+            var existing = (await userEmailsTable.GetEntityAsync<UserEmailEntity>(
+                pk, UserEmailEntity.LookupRowKey, cancellationToken: ct)).Value;
+            if (!string.IsNullOrEmpty(existing.UserId) && !string.Equals(existing.UserId, ownerUserId, StringComparison.Ordinal))
+                return;
+
+            if (tombstoneWriter is not null)
+                await tombstoneWriter.WriteAsync("UserEmails", pk, UserEmailEntity.LookupRowKey, ct);
+            await userEmailsTable.DeleteEntityAsync(pk, UserEmailEntity.LookupRowKey, existing.ETag, ct);
+        }
+        catch (RequestFailedException ex) when (ex.Status is 404 or 412) { }
     }
 
     private async Task TryDeleteEmailIndexAsync(string pk, CancellationToken ct)
@@ -181,6 +211,28 @@ public sealed class TableUserStore(
             await userEmailsTable.DeleteEntityAsync(pk, UserEmailEntity.LookupRowKey, cancellationToken: ct);
         }
         catch (RequestFailedException ex) when (ex.Status == 404) { }
+    }
+
+    // As TryDeleteExternalIdAsync below: only while the row still names this user (or nobody), and If-Match,
+    // so an address another account has claimed in the meantime is left to it.
+    private async Task TryDeleteOwnedEmailIndexAsync(string pk, string ownerUserId, CancellationToken ct)
+    {
+        try
+        {
+            var existing = (await userEmailsTable.GetEntityAsync<UserEmailEntity>(
+                pk, UserEmailEntity.LookupRowKey, cancellationToken: ct)).Value;
+            if (!string.IsNullOrEmpty(existing.UserId) && !string.Equals(existing.UserId, ownerUserId, StringComparison.Ordinal))
+                return;
+
+            await userEmailsTable.DeleteEntityAsync(pk, UserEmailEntity.LookupRowKey, existing.ETag, ct);
+        }
+        catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+        {
+            return;
+        }
+
+        if (tombstoneWriter is not null)
+            await tombstoneWriter.WriteAsync("UserEmails", pk, UserEmailEntity.LookupRowKey, ct);
     }
 
     // externalId lookup index — same shape as email: tokenize the "{clientId}|{externalId}" composite so
@@ -324,7 +376,10 @@ public sealed class TableUserStore(
         {
             var plainPk = _partitioner.PK(domain);
             if (!string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
-                await TryDeleteDomainAsync(plainPk, userId, ct);           // legacy: plaintext (pre-tokenization rows)
+            {
+                await TryDeleteDomainAsync(Bucketed(plainPk, userId), userId, ct); // legacy: plaintext (pre-tokenization rows)
+                await TryDeleteDomainAsync(plainPk, userId, ct);                   // legacy: plaintext, unbucketed
+            }
         }
     }
 
@@ -900,7 +955,10 @@ public sealed class TableUserStore(
             {
                 var plainDomPk = _partitioner.PK(domain!);
                 if (!string.Equals(plainDomPk, _partitioner.PK(domainToken()), StringComparison.Ordinal))
+                {
+                    await TryDeleteDomainAsync(Bucketed(plainDomPk, userId), userId, ct);
                     await TryDeleteDomainAsync(plainDomPk, userId, ct);
+                }
             }
         }
         if (localPrefixTokens is not null)
@@ -924,6 +982,7 @@ public sealed class TableUserStore(
     public async Task UpdateAsync(AuthUser user, CancellationToken ct = default)
     {
         // Fetch the existing entity to check if email changed
+        var stored = false;
         try
         {
             // Read → check the caller's revision → conditional write, retried as a unit. The retry is
@@ -932,7 +991,6 @@ public sealed class TableUserStore(
             // against the fresh row each time. Without it an ordinary sign-in would fail an unrelated
             // administrative write, which is the opposite of the guarantee this is here to give.
             AuthUser? storedModel = null;
-            var stored = false;
             // ETag of the profile row as this call left it, for a conditional compensating revert.
             Azure.ETag? writtenETag = null;
             for (var attempt = 0; attempt < ContendedWriteAttempts && !stored; attempt++)
@@ -972,8 +1030,8 @@ public sealed class TableUserStore(
                     var written = await usersTable.UpdateEntityAsync(
                         candidate, existing.Value.ETag, TableUpdateMode.Replace, ct);
                     writtenETag = written.Headers.ETag;
-                    await LogUpsertAsync("Users", candidate.PartitionKey, candidate.RowKey, ct);
                     stored = true;
+                    await LogUpsertAsync("Users", candidate.PartitionKey, candidate.RowKey, ct);
                 }
                 catch (RequestFailedException ex) when (ex.Status == 412)
                 {
@@ -1086,8 +1144,8 @@ public sealed class TableUserStore(
                     catch (RequestFailedException ex) when (ex.Status is 412 or 404)
                     {
                         // The row moved on (412) or went away (404). Leave it: reverting would undo a write
-                        // that came after ours, or recreate an account someone deleted. This store has no
-                        // logger, and the claim failure that follows is the diagnostic the caller sees.
+                        // that came after ours, or recreate an account someone deleted. The claim failure that
+                        // follows is the diagnostic the caller sees.
                         _ = ex;
                     }
                     catch
@@ -1096,10 +1154,30 @@ public sealed class TableUserStore(
                         // failure instead would hide why the write was refused.
                     }
 
+                    // A user deleted while this was being refused: a delete that read the new values left the
+                    // old ones' rows, and the old address would stay taken.
+                    try
+                    {
+                        if (await ReadProfileOrNullAsync(_partitioner.PK(user.Id), CancellationToken.None) is null)
+                        {
+                            var old = new ProfileIndexValues(
+                                oldNormalizedEmail, oldFirst, oldLast, oldRoles ?? [],
+                                string.IsNullOrWhiteSpace(storedModel.OrganizationId) ? null : storedModel.OrganizationId);
+                            await RemoveProfileIndexesAsync(old, keep: null, user.Id, CancellationToken.None);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        // The row keys hold the address and names, and the exception's message may too.
+                        Logger?.LogWarning(
+                            "Index rows of deleted user {UserId} were not removed after a refused address change "
+                            + "({Error}).", user.Id, ex.GetType().Name);
+                    }
+
                     throw;
                 }
 
-                await DeleteEmailIndexAsync(oldNormalizedEmail, oldEmailToken!(), ct);
+                await DeleteEmailIndexAsync(oldNormalizedEmail, oldEmailToken!(), user.Id, ct);
 
                 // Local-part prefix index: keyed on the bit before '@', so rewrite when THAT changed
                 // (a@acme → a@other keeps it; alistair@acme → wendy@acme moves it). Independent of the
@@ -1108,7 +1186,7 @@ public sealed class TableUserStore(
                 if (localChanged)
                 {
                     if (newLocalTokens is not null) await WriteEmailLocalPrefixIndexAsync(newLocalTokens(), user.Id, ct);
-                    if (oldLocalTokens is not null) await DeleteEmailLocalPrefixIndexAsync(oldLocalTokens(), user.Id, ct);
+                    if (oldLocalTokens is not null) await DeleteEmailLocalPrefixIndexAsync(Without(oldLocalTokens(), newLocalTokens?.Invoke())!, user.Id, ct);
                 }
 
                 // Domain index: only rewrite when the domain part actually changed (a@acme → b@acme keeps it).
@@ -1121,75 +1199,70 @@ public sealed class TableUserStore(
             }
 
             // Names: write the new prefix rows before dropping the old (write-before-delete, as above) so a
-            // mid-call throw never leaves the user unsearchable by name. old≠new ⇒ distinct rows.
+            // mid-call throw never leaves the user unsearchable by name.
             if (firstChanged)
             {
                 if (newFirst is not null) await WriteNameIndexAsync(userFirstNamesTable!, newFirstTokens?.Invoke(), "UserFirstNames", newFirst, user.Id, ct);
-                if (oldFirst is not null) await DeleteNameIndexAsync(userFirstNamesTable!, oldFirstTokens?.Invoke(), oldFirst, user.Id, "UserFirstNames", ct);
+                if (oldFirst is not null) await DeleteNameIndexAsync(userFirstNamesTable!, Without(oldFirstTokens?.Invoke(), newFirstTokens?.Invoke()), oldFirst, user.Id, "UserFirstNames", ct);
             }
             if (lastChanged)
             {
                 if (newLast is not null) await WriteNameIndexAsync(userLastNamesTable!, newLastTokens?.Invoke(), "UserLastNames", newLast, user.Id, ct);
-                if (oldLast is not null) await DeleteNameIndexAsync(userLastNamesTable!, oldLastTokens?.Invoke(), oldLast, user.Id, "UserLastNames", ct);
+                if (oldLast is not null) await DeleteNameIndexAsync(userLastNamesTable!, Without(oldLastTokens?.Invoke(), newLastTokens?.Invoke()), oldLast, user.Id, "UserLastNames", ct);
             }
 
             await SyncRoleIndexAsync(oldRoles, user.Roles, user.Id, ct);
             // Read the old value from the STORED entity for the same reason oldRoles is: the caller may
             // have mutated the instance it read, so the incoming model can already hold the new value.
             await SyncOrganizationIndexAsync(storedModel.OrganizationId, user.OrganizationId, user.Id, ct);
+
+            // A delete that landed while these rows were being written may have swept before some of them
+            // existed, so they are removed here.
+            var reindexed = emailChanged || firstChanged || lastChanged
+                || !(oldRoles ?? []).SequenceEqual(user.Roles ?? [])
+                || !string.Equals(storedModel.OrganizationId, user.OrganizationId, StringComparison.Ordinal);
+            if (reindexed && await ReadProfileOrNullAsync(_partitioner.PK(user.Id), ct) is null)
+            {
+                var written = new ProfileIndexValues(
+                    newNormalizedEmail, newFirst, newLast, user.Roles ?? [],
+                    string.IsNullOrWhiteSpace(user.OrganizationId) ? null : user.OrganizationId);
+                await RemoveProfileIndexesAsync(written, keep: null, user.Id, ct);
+                throw new UserNotFoundException(user.Id);
+            }
         }
-        catch (RequestFailedException ex) when (ex.Status == 404)
+        catch (RequestFailedException ex) when (ex.Status == 404 && !stored)
         {
-            // User doesn't exist, create instead
-            await CreateAsync(user, ct);
+            // An update never creates: a row that is not there was deleted, and writing the caller's
+            // snapshot back would restore the account with its password hash and roles.
+            throw new UserNotFoundException(user.Id, ex);
         }
     }
 
     public async Task DeleteAsync(string userId, CancellationToken ct = default)
     {
-        // Get user to find email for index cleanup
-        try
+        var pk = _partitioner.PK(userId);
+        // Every attempt's removals are kept: a change of address between two attempts leaves rows under either.
+        var removals = new List<Func<Task>>();
+
+        for (var attempt = 1; attempt <= ContendedWriteAttempts; attempt++)
         {
-            var existing = await usersTable.GetEntityAsync<UserEntity>(
-                _partitioner.PK(userId), UserEntity.ProfileRowKey, cancellationToken: ct);
+            // Get user to find email for index cleanup
+            UserEntity existing;
+            try
+            {
+                existing = (await usersTable.GetEntityAsync<UserEntity>(pk, UserEntity.ProfileRowKey, cancellationToken: ct)).Value;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404) { break; }
+
             // Decrypt first: the stored email/names must be plaintext to recompute the index keys to remove.
-            await DecryptEntityAsync(existing.Value, ct);
+            await DecryptEntityAsync(existing, ct);
+            var indexed = ProfileIndexValues.Of(existing, _partitioner);
 
-            var normalizedEmail = existing.Value.NormalizedEmail;
-            var normFirst = Normalize(existing.Value.FirstName);
-            var normLast = Normalize(existing.Value.LastName);
-
-            // Every index key the cleanup needs, computed in ONE tokenizer round-trip.
-            var batch = new TokenBatch(_tokenizer);
-            var emailToken = batch.Add(normalizedEmail);
-            var domain = userEmailDomainsTable is null ? null : UserEmailDomainEntity.DomainOf(normalizedEmail);
-            var domainToken = domain is null ? null : batch.Add(domain);
-            var localPrefixTokens = ReserveLocalPrefixTokens(batch, normalizedEmail);
-            var firstTokens = ReserveNameTokens(batch, userFirstNamesTable, normFirst);
-            var lastTokens = ReserveNameTokens(batch, userLastNamesTable, normLast);
-            await batch.RunAsync(ct);
-
-            // Delete email index (tokenized + any legacy plaintext row) + the domain-index row
-            await DeleteEmailIndexAsync(normalizedEmail, emailToken(), ct);
-            if (domainToken is not null)
-                await DeleteDomainIndexAsync(domain!, domainToken(), userId, ct);
-            if (localPrefixTokens is not null)
-                await DeleteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, ct);
-
-            // Delete name indexes (all prefix-token rows + any legacy row)
-            if (normFirst is not null && userFirstNamesTable is not null)
-                await DeleteNameIndexAsync(userFirstNamesTable, firstTokens?.Invoke(), normFirst, userId, "UserFirstNames", ct);
-            if (normLast is not null && userLastNamesTable is not null)
-                await DeleteNameIndexAsync(userLastNamesTable, lastTokens?.Invoke(), normLast, userId, "UserLastNames", ct);
-
-            // Drop this user's role memberships — otherwise a deleted account keeps answering
-            // "who administers this", which is the one question the index exists to answer.
-            await SyncRoleIndexAsync(existing.Value.ToModel(_partitioner).Roles, roles: null, userId, ct);
-
-            // Drop the organization membership too, or a deleted account keeps being returned by
-            // "who is in this organization" — the same defect as a stale role membership, and the
-            // listing is what an operator reads to decide who still has access.
-            await SyncOrganizationIndexAsync(existing.Value.OrganizationId, current: null, userId, ct);
+            // Email, domain, name, role and organization rows — otherwise a deleted account keeps answering
+            // "who administers this" and "who is in this organization".
+            var removeIndexes = await PlanIndexRemovalAsync(indexed, keep: null, userId, ct);
+            removals.Add(removeIndexes);
+            await removeIndexes();
 
             // Delete all external login entries for this user — independent row pairs, so remove them
             // concurrently instead of one blocking round-trip each.
@@ -1199,55 +1272,185 @@ public sealed class TableUserStore(
             // Delete user profile — tombstone-first (F24e): a crash between the delete and the
             // tombstone would drop the delete from every backup, and restore would resurrect the
             // (possibly GDPR-erased) account.
+            // Repeated on every attempt: the change log keeps one row per key, so an update that beat the last
+            // attempt has recorded an upsert over its delete.
             if (tombstoneWriter is not null)
-                await tombstoneWriter.WriteAsync("Users", _partitioner.PK(userId), UserEntity.ProfileRowKey, ct);
-            await usersTable.DeleteEntityAsync(_partitioner.PK(userId), UserEntity.ProfileRowKey, cancellationToken: ct);
+                await tombstoneWriter.WriteAsync("Users", pk, UserEntity.ProfileRowKey, ct);
+
+            // Delete only the profile the removals were planned from, so an update in between is read and
+            // cleaned up too. The last attempt does not ask: failed sign-ins write this row as well, and must
+            // not be able to hold a delete off.
+            try
+            {
+                await usersTable.DeleteEntityAsync(pk, UserEntity.ProfileRowKey,
+                    attempt < ContendedWriteAttempts ? existing.ETag : ETag.All, ct);
+                break;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404) { break; }
+            catch (RequestFailedException ex) when (ex.Status == 412) { }
         }
-        catch (RequestFailedException ex) when (ex.Status == 404) { }
+
+        // Sweep again: an update or the at-rest backfill may have written index rows while the profile still
+        // existed. Any they write from here on, they remove themselves on finding the profile gone.
+        foreach (var removeIndexes in removals)
+            await removeIndexes();
+    }
+
+    /// <summary>The profile values the derived index rows are keyed on, in plaintext.</summary>
+    private sealed record ProfileIndexValues(
+        string NormalizedEmail, string? First, string? Last, IReadOnlyList<string> Roles, string? OrganizationId)
+    {
+        public static ProfileIndexValues Of(UserEntity decrypted, EnvPartitioner partitioner) => new(
+            decrypted.NormalizedEmail, Normalize(decrypted.FirstName), Normalize(decrypted.LastName),
+            decrypted.ToModel(partitioner).Roles,
+            string.IsNullOrWhiteSpace(decrypted.OrganizationId) ? null : decrypted.OrganizationId);
+
+        public bool SameKeysAs(ProfileIndexValues other) =>
+            string.Equals(NormalizedEmail, other.NormalizedEmail, StringComparison.Ordinal)
+            && string.Equals(First, other.First, StringComparison.Ordinal)
+            && string.Equals(Last, other.Last, StringComparison.Ordinal)
+            && string.Equals(OrganizationId, other.OrganizationId, StringComparison.Ordinal)
+            && Roles.SequenceEqual(other.Roles, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Removes the index rows <paramref name="indexed"/> describes that <paramref name="keep"/> does not
+    /// also describe; every one of them when <paramref name="keep"/> is null (the user is gone). The email
+    /// row is removed only while it still names this user.
+    /// </summary>
+    private async Task RemoveProfileIndexesAsync(
+        ProfileIndexValues indexed, ProfileIndexValues? keep, string userId, CancellationToken ct)
+        => await (await PlanIndexRemovalAsync(indexed, keep, userId, ct))();
+
+    /// <summary>
+    /// Computes the index keys once, and returns the removal itself so a caller can run it more than once.
+    /// </summary>
+    private async Task<Func<Task>> PlanIndexRemovalAsync(
+        ProfileIndexValues indexed, ProfileIndexValues? keep, string userId, CancellationToken ct)
+    {
+        var dropEmail = keep is null || !string.Equals(indexed.NormalizedEmail, keep.NormalizedEmail, StringComparison.Ordinal);
+        var dropFirst = indexed.First is not null && userFirstNamesTable is not null
+            && (keep is null || !string.Equals(indexed.First, keep.First, StringComparison.Ordinal));
+        var dropLast = indexed.Last is not null && userLastNamesTable is not null
+            && (keep is null || !string.Equals(indexed.Last, keep.Last, StringComparison.Ordinal));
+
+        // Every index key the cleanup needs, computed in ONE tokenizer round-trip.
+        var batch = new TokenBatch(_tokenizer);
+        var emailToken = dropEmail ? batch.Add(indexed.NormalizedEmail) : null;
+        var domain = !dropEmail || userEmailDomainsTable is null ? null : UserEmailDomainEntity.DomainOf(indexed.NormalizedEmail);
+        var domainToken = domain is null ? null : batch.Add(domain);
+        var localPrefixTokens = dropEmail ? ReserveLocalPrefixTokens(batch, indexed.NormalizedEmail) : null;
+        var firstTokens = dropFirst ? ReserveNameTokens(batch, userFirstNamesTable, indexed.First) : null;
+        var lastTokens = dropLast ? ReserveNameTokens(batch, userLastNamesTable, indexed.Last) : null;
+        await batch.RunAsync(ct);
+
+        return async () =>
+        {
+            // Email index (tokenized + any legacy plaintext row) + the domain-index row
+            if (emailToken is not null)
+            {
+                var tokenPk = _partitioner.PK(emailToken());
+                await TryDeleteOwnedEmailIndexAsync(tokenPk, userId, ct);
+                var plainPk = _partitioner.PK(indexed.NormalizedEmail);
+                if (_indexTokenized && !string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
+                    await TryDeleteOwnedEmailIndexAsync(plainPk, userId, ct);
+            }
+            if (domainToken is not null)
+                await DeleteDomainIndexAsync(domain!, domainToken(), userId, ct);
+            if (localPrefixTokens is not null)
+                await DeleteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, ct);
+
+            // Name indexes (all prefix-token rows + any legacy row)
+            if (dropFirst)
+                await DeleteNameIndexAsync(userFirstNamesTable!, firstTokens?.Invoke(), indexed.First!, userId, "UserFirstNames", ct);
+            if (dropLast)
+                await DeleteNameIndexAsync(userLastNamesTable!, lastTokens?.Invoke(), indexed.Last!, userId, "UserLastNames", ct);
+
+            await SyncRoleIndexAsync([.. indexed.Roles], keep is null ? null : [.. keep.Roles], userId, ct);
+            await SyncOrganizationIndexAsync(indexed.OrganizationId, keep?.OrganizationId, userId, ct);
+        };
     }
 
     public async Task ReindexUserAsync(string userId, CancellationToken ct = default)
     {
-        UserEntity entity;
+        var pk = _partitioner.PK(userId);
+        // What this call last wrote index rows for, so rows for a value that has since gone can be removed.
+        ProfileIndexValues? written = null;
+
+        // Re-read and retry rather than skip on a lost race: a login stamp moves the ETag without
+        // protecting or indexing anything, and UpdateAsync indexes only the fields it changed.
+        for (var attempt = 0; attempt < ContendedWriteAttempts; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(Random.Shared.Next(2, 12), ct);
+
+            var entity = await ReadProfileOrNullAsync(pk, ct);
+            if (entity is null)
+            {
+                if (written is not null) await RemoveProfileIndexesAsync(written, keep: null, userId, ct);
+                return;
+            }
+
+            // Read plaintext (passthrough if a field is already plaintext) — index keys derive from plaintext.
+            await DecryptEntityAsync(entity, ct);
+            // Captured BEFORE EncryptEntityAsync below rewrites these fields to ciphertext in place.
+            var current = ProfileIndexValues.Of(entity, _partitioner);
+            if (written is not null) await RemoveProfileIndexesAsync(written, current, userId, ct);
+
+            // 1. Re-encrypt the profile in place (plaintext → ciphertext under the current cipher;
+            //    idempotent), only if the row is still the one read: an unconditional write would revert
+            //    a concurrent deactivation or password change, and re-create a deleted user.
+            await EncryptEntityAsync(entity, ct);
+            Azure.ETag writtenETag;
+            try
+            {
+                var response = await usersTable.UpdateEntityAsync(entity, entity.ETag, TableUpdateMode.Replace, ct);
+                writtenETag = response.Headers.ETag!.Value;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 412) { continue; }
+            catch (RequestFailedException ex) when (ex.Status == 404) { continue; } // Deleted: the re-read cleans up.
+            await LogUpsertAsync("Users", entity.PartitionKey, entity.RowKey, ct);
+
+            // 2-4. Rewrite the profile-derived indexes (email lookup, domain, name prefixes) under the current
+            //       keys, dropping any legacy plaintext-keyed rows. Shared with CreateAsync (dropLegacy:false).
+            await WriteProfileIndexesAsync(current.NormalizedEmail, current.First, current.Last, userId, dropLegacy: true, ct);
+
+            // 5. Role membership. This is what backfills the index onto users who existed before it did —
+            //    without it the index only ever describes accounts touched since it shipped, and a role
+            //    granted years ago is invisible. Upsert-only: reindex adds what the user holds now and
+            //    never removes, so it cannot race a concurrent grant into deleting a live membership.
+            foreach (var role in current.Roles)
+            {
+                await WriteRoleIndexAsync(role, userId, ct);
+            }
+
+            // 6. Organization membership, on the same upsert-only terms and for the same reason: the index
+            //    would otherwise describe only accounts touched since it shipped.
+            if (current.OrganizationId is not null)
+                await WriteOrganizationIndexAsync(current.OrganizationId, userId, ct);
+            written = current;
+
+            // The rows just written must not outlive a delete or a change that landed while writing them.
+            var after = await ReadProfileOrNullAsync(pk, ct);
+            if (after is null) continue;
+            if (after.ETag == writtenETag) return;
+            await DecryptEntityAsync(after, ct);
+            if (ProfileIndexValues.Of(after, _partitioner).SameKeysAs(written)) return;
+        }
+
+        throw new InvalidOperationException(
+            $"User '{userId}' kept changing while being re-indexed. Run the backfill again.");
+    }
+
+    private async Task<UserEntity?> ReadProfileOrNullAsync(string pk, CancellationToken ct)
+    {
         try
         {
-            entity = (await usersTable.GetEntityAsync<UserEntity>(_partitioner.PK(userId), UserEntity.ProfileRowKey, cancellationToken: ct)).Value;
+            return (await usersTable.GetEntityAsync<UserEntity>(pk, UserEntity.ProfileRowKey, cancellationToken: ct)).Value;
         }
-        catch (RequestFailedException ex) when (ex.Status == 404) { return; }
-
-        // Read plaintext (passthrough if a field is already plaintext) — index keys derive from plaintext.
-        await DecryptEntityAsync(entity, ct);
-        var normalizedEmail = entity.NormalizedEmail;
-        var normFirst = Normalize(entity.FirstName);
-        var normLast = Normalize(entity.LastName);
-        // Roles must be captured from the plaintext RolesJson BEFORE EncryptEntityAsync below rewrites
-        // it to a ciphertext token in place — reading it off `entity` afterwards deserialises ciphertext
-        // and throws. CustomAttributesJson is protected the same way but nothing downstream reads it.
-        var roles = entity.ToModel(_partitioner).Roles;
-
-        // 1. Re-encrypt the profile in place (plaintext → ciphertext under the current cipher; idempotent).
-        await EncryptEntityAsync(entity, ct);
-        await usersTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
-        await LogUpsertAsync("Users", entity.PartitionKey, entity.RowKey, ct);
-
-        // 2-4. Rewrite the profile-derived indexes (email lookup, domain, name prefixes) under the current
-        //       keys, dropping any legacy plaintext-keyed rows. Shared with CreateAsync (dropLegacy:false).
-        await WriteProfileIndexesAsync(normalizedEmail, normFirst, normLast, userId, dropLegacy: true, ct);
-
-        // 5. Role membership. This is what backfills the index onto users who existed before it did —
-        //    without it the index only ever describes accounts touched since it shipped, and a role
-        //    granted years ago is invisible. Upsert-only: reindex adds what the user holds now and
-        //    never removes, so it cannot race a concurrent grant into deleting a live membership.
-        foreach (var role in roles)
+        catch (RequestFailedException ex) when (ex.Status == 404)
         {
-            await WriteRoleIndexAsync(role, userId, ct);
+            return null;
         }
-
-        // 6. Organization membership, on the same upsert-only terms and for the same reason: the index
-        //    would otherwise describe only accounts touched since it shipped. OrganizationId is stored
-        //    in the clear, so this needs nothing from the decrypt above.
-        if (!string.IsNullOrWhiteSpace(entity.OrganizationId))
-            await WriteOrganizationIndexAsync(entity.OrganizationId, userId, ct);
     }
 
     /// <summary>
@@ -1302,9 +1505,10 @@ public sealed class TableUserStore(
     /// scanned: the forward lookup (RK=<c>lookup</c>, legacy PK = the plaintext "{provider}|{providerKey}"
     /// composite) and the reverse per-user list (RK = <c>login|{provider}|{providerKey}</c>). A migrated
     /// row's key is the HMAC token (forward PK = token; reverse RK = <c>login|{token}</c>) — the token is
-    /// hex, so a legacy key is exactly the one that still contains '|'. For each legacy row the plaintext
-    /// Provider/ProviderKey columns (present because it predates encryption) drive the token and are then
-    /// encrypted. Write-before-delete; idempotent (token-keyed rows skipped). No-op when tokenization off.
+    /// hex, so a legacy key is one that still contains '|' or is the digest of an unstorable composite. For each legacy row the
+    /// Provider/ProviderKey columns, decrypted, drive the token and are then encrypted. A row that cannot be
+    /// decrypted is left as it is and not counted. Write-before-delete; idempotent (token-keyed rows skipped).
+    /// No-op when tokenization off.
     /// </summary>
     public async Task<int> MigrateUserLoginsAsync(bool dryRun, CancellationToken ct = default)
     {
@@ -1323,16 +1527,40 @@ public sealed class TableUserStore(
             var isReverse = row.RowKey.StartsWith(UserLoginEntity.LoginRowKeyPrefix, StringComparison.Ordinal);
             if (!isForward && !isReverse) continue;
 
-            // Legacy iff the key still carries the plaintext composite (contains '|'); a token is pure hex.
-            var legacy = isForward
-                ? _partitioner.Strip(row.PartitionKey).Contains('|')
-                : row.RowKey[UserLoginEntity.LoginRowKeyPrefix.Length..].Contains('|');
-            if (!legacy) continue;
+            // Legacy iff the key still carries the plaintext composite (contains '|') or its digest; a token is pure hex.
+            var key = isForward
+                ? _partitioner.Strip(row.PartitionKey)
+                : row.RowKey[UserLoginEntity.LoginRowKeyPrefix.Length..];
+            if (!key.Contains('|') && !key.StartsWith(HashedLoginKeyPrefix, StringComparison.Ordinal)) continue;
+            // The key of a legacy row is plaintext, but its columns are ciphertext when a cipher was on before
+            // the tokenizer. The token is of the plaintext.
+            try
+            {
+                await DecryptLoginAsync(row, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                // The row key holds the provider key and the cipher's message may too, so neither is logged.
+                Logger?.LogWarning(
+                    "Login of user {UserId} at provider {Provider} was not migrated: it could not be decrypted "
+                    + "({Error}).", row.UserId, row.Provider, ex.GetType().Name);
+                continue;
+            }
             count++;
             if (dryRun) continue;
 
-            // Columns are plaintext on a legacy row — recompute the token from them and encrypt for the move.
             var token = await LoginTokenAsync(row.Provider, row.ProviderKey, ct);
+            // A list entry for a subject that is someone else's now is dropped, not carried over.
+            if (isReverse)
+            {
+                var link = await TryGetLoginAsync(_partitioner.PK(token), ct)
+                    ?? await TryGetLoginAsync(_partitioner.PK(key), ct);
+                if (link is not null && link.UserId != row.UserId)
+                {
+                    await TryDeleteLoginAsync(row.PartitionKey, row.RowKey, ct);
+                    continue;
+                }
+            }
             var moved = new UserLoginEntity
             {
                 PartitionKey = isForward ? _partitioner.PK(token) : row.PartitionKey,
@@ -1343,8 +1571,13 @@ public sealed class TableUserStore(
                 DisplayName = row.DisplayName,
             };
             await EncryptLoginAsync(moved, ct);
-            await userLoginsTable.UpsertEntityAsync(moved, TableUpdateMode.Replace, ct);  // write new first
-            await LogUpsertAsync("UserLogins", moved.PartitionKey, moved.RowKey, ct);
+            // Write new first, and only where there is none: a row already under the token is newer than this one.
+            // One for the same user is recorded too, as an earlier run may have stopped between the two.
+            var written = true;
+            try { await userLoginsTable.AddEntityAsync(moved, ct); }
+            catch (RequestFailedException ex) when (ex.Status == 409) { written = false; }
+            if (written || !isForward || (await TryGetLoginAsync(moved.PartitionKey, ct))?.UserId == row.UserId)
+                await LogUpsertAsync("UserLogins", moved.PartitionKey, moved.RowKey, ct);
             await TryDeleteLoginAsync(row.PartitionKey, row.RowKey, ct);                  // then drop legacy
         }
         return count;
@@ -2041,8 +2274,29 @@ public sealed class TableUserStore(
     // DisplayName — a person's name) are encrypted; Provider + UserId stay plaintext. All passthrough when
     // the tokenizer/cipher are the Null defaults, so the key stays the historical "{provider}|{providerKey}"
     // composite and columns stay plaintext (single-tenant hosts unchanged, and legacy rows keep resolving).
+    //
+    // The service refuses some characters in a key and caps its length, and the provider key is whatever the
+    // IdP sends (DOMAIN\user). A key it would refuse is replaced by its digest; every reader takes Provider
+    // and ProviderKey from the columns, never from the key.
     private async Task<string> LoginTokenAsync(string provider, string providerKey, CancellationToken ct)
-        => await _tokenizer.TokenizeAsync($"{provider}|{providerKey}", ct);
+        => LoginKey(await _tokenizer.TokenizeAsync($"{provider}|{providerKey}", ct));
+
+    private const string HashedLoginKeyPrefix = "~sha256~";
+    private const int MaxKeyLength = 1024;
+
+    // A value that already starts with the digest prefix is digested too, so no raw key can name another
+    // key's rows. The encoding throws on an unpaired surrogate: replacing it would map two keys to one digest.
+    private string LoginKey(string key)
+    {
+        if (!key.StartsWith(HashedLoginKeyPrefix, StringComparison.Ordinal)
+            && !key.Any(c => char.IsControl(c) || StorageKeyCharacters.IsKeyHostile(c))
+            && _partitioner.PK(key).Length <= MaxKeyLength
+            && LoginReverseRk(key).Length <= MaxKeyLength)
+            return key;
+
+        var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetBytes(key);
+        return HashedLoginKeyPrefix + Convert.ToHexStringLower(SHA256.HashData(bytes));
+    }
 
     private static string LoginReverseRk(string token) => $"{UserLoginEntity.LoginRowKeyPrefix}{token}";
 
@@ -2073,6 +2327,46 @@ public sealed class TableUserStore(
             await userLoginsTable.DeleteEntityAsync(pk, rk, cancellationToken: ct);
         }
         catch (RequestFailedException ex) when (ex.Status == 404) { }
+    }
+
+    /// <summary>
+    /// Removes a sign-in link only while it names <paramref name="userId"/>: the subject may since have been
+    /// linked to someone else, whose link this is then. The delete is recorded before it is made (F24e), is
+    /// conditional on the ETag the owner was read at, and nothing on the row is decrypted to decide.
+    /// </summary>
+    private async Task DeleteOwnedLoginAsync(string pk, string userId, CancellationToken ct)
+    {
+        var recorded = false;
+        for (var attempt = 0; attempt < ContendedWriteAttempts; attempt++)
+        {
+            // Once the delete is recorded, the read that may have to take it back outlives the caller.
+            if (await TryGetLoginAsync(pk, recorded ? CancellationToken.None : ct) is not { } existing) return;
+            if (!string.Equals(existing.UserId, userId, StringComparison.Ordinal))
+            {
+                // The log keeps one row per key, so ours now says a live link of theirs was deleted.
+                if (recorded)
+                    await LogUpsertAsync("UserLogins", pk, UserLoginEntity.LookupRowKey, CancellationToken.None);
+                return;
+            }
+
+            if (tombstoneWriter is not null)
+                await tombstoneWriter.WriteAsync("UserLogins", pk, UserLoginEntity.LookupRowKey, ct);
+            recorded = true;
+            try
+            {
+                await userLoginsTable.DeleteEntityAsync(pk, UserLoginEntity.LookupRowKey, existing.ETag, ct);
+                return;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404) { return; }
+            catch (RequestFailedException ex) when (ex.Status == 412) { }
+        }
+
+        // No attempt is left to read what refused the last delete.
+        if (await TryGetLoginAsync(pk, CancellationToken.None) is { } left
+            && !string.Equals(left.UserId, userId, StringComparison.Ordinal))
+            await LogUpsertAsync("UserLogins", pk, UserLoginEntity.LookupRowKey, CancellationToken.None);
+
+        throw new InvalidOperationException($"A login of user '{userId}' kept changing while being removed.");
     }
 
     public async Task AddLoginAsync(ExternalLoginInfo login, CancellationToken ct = default)
@@ -2106,13 +2400,14 @@ public sealed class TableUserStore(
         var token = await LoginTokenAsync(provider, providerKey, ct);
         var reversePk = _partitioner.PK(userId);
 
-        await TryDeleteLoginAsync(_partitioner.PK(token), UserLoginEntity.LookupRowKey, ct);   // forward
+        await DeleteOwnedLoginAsync(_partitioner.PK(token), userId, ct);                        // forward
         await TryDeleteLoginAsync(reversePk, LoginReverseRk(token), ct);                        // reverse
         if (_indexTokenized)
         {
             // Also drop any not-yet-migrated legacy rows keyed on the plaintext composite.
-            await TryDeleteLoginAsync(_partitioner.PK($"{provider}|{providerKey}"), UserLoginEntity.LookupRowKey, ct);
-            await TryDeleteLoginAsync(reversePk, $"{UserLoginEntity.LoginRowKeyPrefix}{provider}|{providerKey}", ct);
+            var legacy = LoginKey($"{provider}|{providerKey}");
+            await DeleteOwnedLoginAsync(_partitioner.PK(legacy), userId, ct);
+            await TryDeleteLoginAsync(reversePk, LoginReverseRk(legacy), ct);
         }
     }
 
@@ -2120,9 +2415,9 @@ public sealed class TableUserStore(
     {
         var token = await LoginTokenAsync(provider, providerKey, ct);
         var entity = await TryGetLoginAsync(_partitioner.PK(token), ct);
-        // Migration-window fallback: a not-yet-re-keyed row still lives at the legacy plaintext PK.
+        // Migration-window fallback: a not-yet-re-keyed row still lives at its untokenized PK.
         if (entity is null && _indexTokenized)
-            entity = await TryGetLoginAsync(_partitioner.PK($"{provider}|{providerKey}"), ct);
+            entity = await TryGetLoginAsync(_partitioner.PK(LoginKey($"{provider}|{providerKey}")), ct);
         if (entity is null) return null;
         await DecryptLoginAsync(entity, ct);
         return entity.ToModel();

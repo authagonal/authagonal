@@ -435,6 +435,8 @@ public static class OidcEndpoints
         var providerKey = sub;
         var existingLogin = await userStore.FindLoginAsync(provider, providerKey, ct);
         var user = existingLogin is not null ? await userStore.GetAsync(existingLogin.UserId, ct) : null;
+        // Set only when this request creates the account, so a failed link can take it back.
+        var createdUser = false;
 
         // The organisation sign-in rule (D-7): this connection, and the tenant and hosted domain its token names
         // for a connection the rule pins (D-3). Against the stored user's address when the federated identity is
@@ -597,6 +599,7 @@ public static class OidcEndpoints
                 user.CustomAttributes["federated_connection"] = config.ConnectionName;
 
             await userStore.CreateAsync(user, ct);
+            createdUser = true;
 
             try
             {
@@ -629,7 +632,17 @@ public static class OidcEndpoints
             if (updated)
             {
                 user.UpdatedAt = DateTimeOffset.UtcNow;
-                await userStore.UpdateAsync(user, ct);
+                try
+                {
+                    await userStore.UpdateAsync(user, ct);
+                }
+                catch (UserNotFoundException)
+                {
+                    // Deleted since it was read. This is a browser navigation, so it goes back with an error
+                    // rather than on to the middleware's JSON 404.
+                    logger.LogWarning("OIDC login for user {UserId} stopped: the account was deleted during the callback", user.Id);
+                    return RedirectWithError(returnUrl, "oidc_error", "This account no longer exists.");
+                }
             }
         }
 
@@ -640,16 +653,27 @@ public static class OidcEndpoints
             return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
         }
 
-        // Establish the federated identity link on first sign-in (provider/providerKey resolved above).
-        if (existingLogin is null)
+        // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or
+        // repoint one that names a user who no longer exists.
+        if (existingLogin?.UserId != user.Id)
         {
-            await userStore.AddLoginAsync(new ExternalLoginInfo
+            var login = new ExternalLoginInfo
             {
                 UserId = user.Id,
                 Provider = provider,
                 ProviderKey = providerKey,
                 DisplayName = config.ConnectionName
-            }, ct);
+            };
+            try
+            {
+                await userStore.AddLoginAsync(login, ct);
+            }
+            catch when (createdUser)
+            {
+                await FederatedUserRollback.RunAsync(
+                    user, login, "oidc", userStore, provisioning, authHooks, httpContext.RequestServices, logger);
+                throw;
+            }
 
             logger.LogInformation("Linked external login {Provider}:{ProviderKey} to user {UserId}",
                 provider, providerKey, user.Id);

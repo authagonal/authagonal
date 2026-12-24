@@ -90,10 +90,13 @@ public sealed class TestAuthHook : IAuthHook
     /// <summary>Set to override MFA policy resolution. Null = return clientPolicy unchanged.</summary>
     public Func<string, string, MfaPolicy, string, MfaPolicy>? MfaPolicyOverride { get; set; }
 
+    /// <summary>Set to act between a verified sign-in and the cookie being issued.</summary>
+    public Func<string, Task>? Authenticated { get; set; }
+
     public Task OnUserAuthenticatedAsync(string userId, string email, string method, string? clientId = null, CancellationToken ct = default)
     {
         Authentications.Add((userId, email, method));
-        return Task.CompletedTask;
+        return Authenticated?.Invoke(userId) ?? Task.CompletedTask;
     }
 
     public Task OnUserCreatedAsync(string userId, string email, string createdVia, CancellationToken ct = default)
@@ -215,8 +218,14 @@ public sealed class TestProvisioningOrchestrator : IProvisioningOrchestrator
         await commit(ct);
     }
 
+    /// <summary>Ids of the users deprovisioning ran for.</summary>
+    public List<string> Deprovisioned { get; } = [];
+
     public Task DeprovisionAllAsync(string userId, CancellationToken ct = default)
-        => Task.CompletedTask;
+    {
+        Deprovisioned.Add(userId);
+        return Task.CompletedTask;
+    }
 }
 
 /// <summary>Mutable token-exchange transformer double: tests set <see cref="OnTransform"/> to

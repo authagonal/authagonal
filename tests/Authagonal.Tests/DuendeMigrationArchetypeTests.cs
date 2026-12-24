@@ -694,6 +694,97 @@ public class DuendeMigrationArchetypeTests(DuendeMigrationArchetypeFixture fixtu
         }
     }
 
+    [Fact]
+    public async Task A_user_deleted_during_an_upsert_is_skipped_and_nothing_keyed_on_them_is_written()
+    {
+        var csb = await CreateDatabaseAsync("UpsertDeleted");
+        var authenticatorKey = TotpService.Base32Encode(RandomNumberGenerator.GetBytes(20));
+        const string gone = "gone-1", kept = "kept-1";
+
+        await using (var conn = new SqlConnection(csb.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, UsersDdlWithFlagTypes("bit", "bit"));
+            await Exec(conn, """
+                CREATE TABLE dbo.AspNetUserLogins (LoginProvider nvarchar(128), ProviderKey nvarchar(256), ProviderDisplayName nvarchar(256), UserId nvarchar(256));
+                CREATE TABLE dbo.AspNetUserTokens (UserId nvarchar(256), LoginProvider nvarchar(128), Name nvarchar(128), Value nvarchar(max));
+                CREATE TABLE dbo.PersistedGrants (
+                    [Key] nvarchar(200) PRIMARY KEY, [Type] nvarchar(50), SubjectId nvarchar(200),
+                    ClientId nvarchar(200), [Data] nvarchar(max), CreationTime datetime2,
+                    Expiration datetime2 NULL, ConsumedTime datetime2 NULL);
+                """);
+            foreach (var id in new[] { gone, kept })
+            {
+                await AddUser(conn, id, $"{id}@upsert.test", null, twoFactor: true);
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    INSERT INTO dbo.AspNetUserLogins (LoginProvider, ProviderKey, ProviderDisplayName, UserId)
+                        VALUES ('Google', @pk, 'Google', @id);
+                    INSERT INTO dbo.AspNetUserTokens (UserId, LoginProvider, Name, Value) VALUES
+                        (@id, '[AspNetUserStore]', 'AuthenticatorKey', @key),
+                        (@id, '[AspNetUserStore]', 'RecoveryCodes', 'AAAA-1111;BBBB-2222');
+                    INSERT INTO dbo.PersistedGrants ([Key], [Type], SubjectId, ClientId, [Data], CreationTime, Expiration)
+                        VALUES (@grant, 'refresh_token', @id, 'some-client', '{}', GETUTCDATE(), DATEADD(day, 30, GETUTCDATE()));
+                    """;
+                cmd.Parameters.AddWithValue("@id", id);
+                cmd.Parameters.AddWithValue("@pk", $"google-key-{id}");
+                cmd.Parameters.AddWithValue("@grant", $"grant-{id}");
+                cmd.Parameters.AddWithValue("@key", authenticatorKey);
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        // Both already exist in the destination, so the upsert updates them.
+        foreach (var id in new[] { gone, kept })
+            await stores.Users.CreateAsync(new AuthUser
+            {
+                Id = id,
+                Email = $"{id}@upsert.test",
+                NormalizedEmail = $"{id}@upsert.test".ToUpperInvariant(),
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+        var racing = new DuendeMigrationStores
+        {
+            Users = DeletedBeforeUpdate.Wrap(stores.Users, gone),
+            Roles = stores.Roles,
+            Scopes = stores.Scopes,
+            Clients = stores.Clients,
+            Mfa = stores.Mfa,
+            SamlProviders = stores.SamlProviders,
+            OidcProviders = stores.OidcProviders,
+            SsoDomains = stores.SsoDomains,
+            Grants = stores.Grants,
+        };
+
+        var report = await NewEngine(racing).RunAsync(new DuendeMigrationOptions
+        {
+            Enabled = true,
+            DryRun = false,
+            UsersMode = UsersMode.Upsert,
+            MigrateRefreshTokens = true,
+            SourceGrantKeysAreUnhashed = true,
+            Source = new DuendeMigrationOptions.SourceOptions { ConnectionString = csb.ConnectionString },
+        });
+
+        Assert.Empty(report.Errors);
+        Assert.Equal(1, report.UsersSkipped);
+        Assert.Equal(1, report.UsersUpdated);
+        Assert.Single(report.Warnings, w => w.Contains($"User '{gone}': deleted while", StringComparison.Ordinal));
+        Assert.Equal(1, report.LoginsCreated);
+        Assert.Equal(3, report.MfaCredentialsCreated);
+        Assert.Equal(1, report.RefreshTokensCreated);
+
+        var tables = (List<TableClient>)tableClients;
+        Assert.Null(await stores.Users.GetAsync(gone));
+        Assert.Empty(tables.Single(t => t.Name == "UserLogins").Query<TableEntity>($"UserId eq '{gone}'"));
+        Assert.Empty(tables.Single(t => t.Name == "MfaCredentials").Query<TableEntity>($"PartitionKey eq '{gone}'"));
+        Assert.Null(await stores.Grants.GetAsync($"grant-{gone}"));
+        Assert.Contains(await stores.Users.GetLoginsAsync(kept), l => l.Provider == "Google");
+        Assert.Equal(3, (await stores.Mfa.GetCredentialsAsync(kept)).Count);
+        Assert.NotNull(await stores.Grants.GetAsync($"grant-{kept}"));
+    }
+
     /// <summary>A DateCreated that is not a date type is ignored with ONE warning for the run, not one per user.</summary>
     [Fact]
     public async Task Non_date_DateCreated_column_is_ignored_with_a_single_warning()

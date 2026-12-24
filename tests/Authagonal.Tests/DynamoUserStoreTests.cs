@@ -292,12 +292,14 @@ public class DynamoUserStoreTests(DynamoFixture dynamo)
     }
 
     [Fact]
-    public async Task Update_OfMissingUser_Creates()
+    public async Task Update_OfMissingUser_Throws_AndCreatesNothing()
     {
         var store = await NewStoreAsync("upsert");
-        await store.UpdateAsync(SampleUser("u1", "up@example.com"));
-        Assert.Equal("u1", (await store.FindByEmailAsync("up@example.com"))?.Id);
+        await Assert.ThrowsAsync<UserNotFoundException>(() => store.UpdateAsync(SampleUser("u1", "up@example.com")));
+        Assert.Null(await store.GetAsync("u1"));
+        Assert.Null(await store.FindByEmailAsync("up@example.com"));
     }
+
     /// <summary>
     /// A row that predates the promoted login-state group keeps its password through a login stamp.
     /// </summary>

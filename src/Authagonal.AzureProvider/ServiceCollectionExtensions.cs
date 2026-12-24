@@ -164,7 +164,7 @@ public static class ServiceCollectionExtensions
             tombstoneWriter: changeWriter,
             fieldCipher: sp.GetService<IFieldCipher>(),
             indexTokenizer: sp.GetService<IIndexTokenizer>(),
-            userRolesTable: userRoles));
+            userRolesTable: userRoles) { Logger = sp.GetService<ILoggerFactory>()?.CreateLogger<TableUserStore>() });
         services.TryAddSingleton<IClientStore>(new TableClientStore(clients, live, changeWriter));
         services.TryAddSingleton<IGrantStore>(sp =>
             new TableGrantStore(grants, grantsBySubject, grantsByExpiry, live,

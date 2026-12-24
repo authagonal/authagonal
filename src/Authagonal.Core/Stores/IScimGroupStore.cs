@@ -2,6 +2,12 @@ using Authagonal.Core.Models;
 
 namespace Authagonal.Core.Stores;
 
+/// <remarks>
+/// A store whose backend limits the size of an item may throw <see cref="StoreItemTooLargeException"/> from
+/// <see cref="CreateAsync"/>, <see cref="UpdateAsync"/> and <see cref="TryUpdateAsync"/>, leaving the group as it was. The SCIM endpoints
+/// answer it as <c>400 invalidValue</c> and include its message, so that names the limit and no stored value.
+/// Throwing it is optional.
+/// </remarks>
 public interface IScimGroupStore
 {
     Task<ScimGroup?> GetAsync(string groupId, CancellationToken ct = default);

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.Core.Models;
@@ -104,39 +105,91 @@ public sealed class DynamoOrganizationStore(
 
     private async Task CreateAsync(Organization organization, CancellationToken ct)
     {
+        var orgPk = partitioner.PK(OrgPartition);
         var slugPk = partitioner.PK(SlugPartition);
 
-        // Insert-only: exactly one concurrent creator of the same brand-new slug wins. This is the
-        // real uniqueness guarantee — the reads above are a fast, friendlier rejection for the
-        // common (non-racing) case, not a substitute for it.
-        var slugItem = Dyn.Item(slugPk, organization.Slug);
-        slugItem.PutS("data", organization.Id);
-        if (await slugs.PutIfAbsentAsync(slugItem, ct).ConfigureAwait(false))
-        {
-            if (tombstones is not null)
-                await tombstones.WriteUpsertAsync("OrganizationSlugs", slugPk, organization.Slug, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            // Lost the race — or this IS the winner, retrying after a crash between this write and
-            // the organization write below. Both look identical from here except for who the slug
-            // row names: the same id means self-heal by proceeding to (re)write the organization
-            // item rather than refusing forever; a different id is a genuine conflict.
-            var current = await slugs.GetAsync(slugPk, organization.Slug, ct).ConfigureAwait(false);
-            if (!string.Equals(current?.GetStr("data"), organization.Id, StringComparison.Ordinal))
-                throw new InvalidOperationException($"Slug '{organization.Slug}' is already held by another organization.");
-        }
-
-        await PutDocumentAsync(organization, ct).ConfigureAwait(false);
+        // Concurrent creates of one slug are settled by conditional writes of the slug item; the reads
+        // above are a fast, friendlier rejection for the common (non-racing) case.
+        await OrganizationSlugClaim.CreateAsync(
+            new SlugRows(this, OrgItem(orgPk, organization), slugPk, organization.Slug),
+            orgPk, organization.Id, slugPk, organization.Slug, tombstones, ct).ConfigureAwait(false);
     }
 
     private async Task PutDocumentAsync(Organization organization, CancellationToken ct)
     {
         var orgPk = partitioner.PK(OrgPartition);
-        await organizations.PutAsync(OrgItem(orgPk, organization), ct).ConfigureAwait(false);
+        await WriteOrganizationAsync(OrgItem(orgPk, organization), ct).ConfigureAwait(false);
         if (tombstones is not null)
             await tombstones.WriteUpsertAsync("Organizations", orgPk, organization.Id, ct).ConfigureAwait(false);
     }
+
+    private async Task WriteOrganizationAsync(Dictionary<string, AttributeValue> item, CancellationToken ct)
+    {
+        try
+        {
+            await organizations.PutAsync(item, ct).ConfigureAwait(false);
+        }
+        catch (AmazonDynamoDBException ex) when (DynamoErrors.IsItemTooLarge(ex))
+        {
+            throw new StoreItemTooLargeException("The organization is larger than DynamoDB accepts in one item.", ex);
+        }
+    }
+
+    /// <summary>The token is the slug item's <c>claim</c> attribute, renewed by every write. An item written
+    /// before the attribute existed reads as the empty token.</summary>
+    private sealed class SlugRows(
+        DynamoOrganizationStore store, Dictionary<string, AttributeValue> organization, string slugPk, string slug)
+        : IOrganizationSlugRows
+    {
+        private const string Claim = "claim";
+
+        private string OrganizationPk => organization[Dyn.Pk].S;
+
+        private string OrganizationId => organization[Dyn.Sk].S;
+
+        private (Dictionary<string, AttributeValue> Item, string Token) NewSlugItem()
+        {
+            var token = Guid.NewGuid().ToString("N");
+            var item = Dyn.Item(slugPk, slug);
+            item.PutS("data", OrganizationId);
+            item.PutS(Claim, token);
+            return (item, token);
+        }
+
+        public async Task<string?> TryAddSlugAsync(CancellationToken ct)
+        {
+            var (item, token) = NewSlugItem();
+            return await store.Slugs.PutIfAbsentAsync(item, ct).ConfigureAwait(false) ? token : null;
+        }
+
+        public async Task<(string OrganizationId, string Token)?> ReadSlugAsync(CancellationToken ct)
+        {
+            var item = await store.Slugs.GetAsync(slugPk, slug, ct).ConfigureAwait(false);
+            return item is null ? null : (item.GetStr("data"), item.GetS(Claim) ?? "");
+        }
+
+        public async Task<string?> TryReplaceSlugAsync(string token, CancellationToken ct)
+        {
+            var (item, next) = NewSlugItem();
+            return await store.Slugs.PutIfAttrEqualsAsync(item, Claim, token.Length == 0 ? null : token, ct)
+                .ConfigureAwait(false) ? next : null;
+        }
+
+        public Task<bool> TryDeleteSlugAsync(string token, CancellationToken ct)
+            => store.Slugs.DeleteIfAttrEqualsAsync(slugPk, slug, Claim, token, ct);
+
+        public async Task<bool> OrganizationExistsAsync(string organizationId, CancellationToken ct)
+            => await store.GetAsync(organizationId, ct).ConfigureAwait(false) is not null;
+
+        public Task WriteOrganizationAsync(CancellationToken ct) => store.WriteOrganizationAsync(organization, ct);
+
+        public Task DeleteOrganizationAsync(CancellationToken ct)
+            => store.Organizations.DeleteAsync(OrganizationPk, OrganizationId, ct);
+    }
+
+    private DynamoTable Organizations => organizations;
+
+    private DynamoTable Slugs => slugs;
 
     public async Task DeleteAsync(string organizationId, CancellationToken ct = default)
     {
@@ -150,8 +203,10 @@ public sealed class DynamoOrganizationStore(
         var slugPk = partitioner.PK(SlugPartition);
         var deleted = Read(old);
         var slug = deleted.Slug;
-        await slugs.DeleteAsync(slugPk, slug, ct).ConfigureAwait(false);
-        if (tombstones is not null)
+        // Only while it names this organisation: with the organisation item gone, a create may already have
+        // taken the slug over.
+        if (await slugs.DeleteIfAttrEqualsAsync(slugPk, slug, "data", organizationId, ct).ConfigureAwait(false)
+            && tombstones is not null)
             await tombstones.WriteAsync("OrganizationSlugs", slugPk, slug, ct).ConfigureAwait(false);
 
         // Last: the organisation is gone, so this is not run again, and a claim left behind is ignored by the lookup

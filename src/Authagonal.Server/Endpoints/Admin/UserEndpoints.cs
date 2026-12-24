@@ -5,6 +5,7 @@ using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Options;
 
@@ -746,11 +747,42 @@ public static class UserEndpoints
         if (user is null)
             return TypedResults.Json(new ErrorInfoResponse { Error = "user_not_found", ErrorDescription = string.Format(localizer["Admin_UserNotFound"].Value, userId) }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 404);
 
+        // Exactly the link asked for, and the user's other links are not listed: one that cannot be decrypted would
+        // otherwise stop every unlink.
+        (provider, externalUserId) = LinkInPath(httpContext, provider, externalUserId);
+
         await userStore.RemoveLoginAsync(userId, provider, externalUserId, ct);
 
         // Audited: an admin write on someone else's account, and this group produced no trail at all.
         await audit.LogAsync(AdminActor.Of(httpContext), "user.identity_unlinked", "user", userId, $"{provider}|{externalUserId}", ct);
         return Results.NoContent();
+    }
+
+    /// <summary>
+    /// The provider and subject an unlink path names, where "/" is sent as "%2F" and a literal "%2F" as "%252F".
+    /// </summary>
+    /// <remarks>
+    /// Route values cannot tell those two apart: routing leaves "%2F" encoded and decodes "%25", so both arrive as
+    /// "%2F". The request target still has them as sent. It is believed only where it names what routing matched,
+    /// because a proxy, a path rewrite or a test host can leave it empty or different; the route values are then all
+    /// there is, and their "%2F" is read as "/".
+    /// </remarks>
+    private static (string Provider, string ProviderKey) LinkInPath(HttpContext httpContext, string provider, string providerKey)
+    {
+        static string Slashed(string value) => value.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase);
+
+        var target = httpContext.Features.Get<IHttpRequestFeature>()?.RawTarget ?? "";
+        var query = target.IndexOf('?');
+        var segments = (query < 0 ? target : target[..query]).TrimEnd('/').Split('/');
+        if (segments.Length >= 2)
+        {
+            var sentProvider = Uri.UnescapeDataString(segments[^2]);
+            var sentKey = Uri.UnescapeDataString(segments[^1]);
+            if (Slashed(sentProvider) == Slashed(provider) && Slashed(sentKey) == Slashed(providerKey))
+                return (sentProvider, sentKey);
+        }
+
+        return (Slashed(provider), Slashed(providerKey));
     }
 
     // Request DTOs

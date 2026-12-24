@@ -391,6 +391,32 @@ public sealed class NdjsonUserImportEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OnDuplicateUpdate_AUserDeletedWhileBeingUpdated_IsSkippedAndTheRestImported()
+    {
+        var firstPath = WriteNdjson(
+            """{"email":"ada@example.com","displayName":"Old Name"}""",
+            """{"email":"grace@example.com","displayName":"Old Name"}""");
+        await Engine().RunAsync(new NdjsonUserImportOptions { Input = firstPath });
+        var ada = (await _stores.Users.FindByEmailAsync("ada@example.com"))!;
+
+        var secondPath = WriteNdjson(
+            """{"email":"ada@example.com","displayName":"New Name"}""",
+            """{"email":"grace@example.com","displayName":"New Name"}""");
+        var engine = new NdjsonUserImportEngine(
+            new NdjsonUserImportStores { Users = DeletedBeforeUpdate.Wrap(_stores.Users, ada.Id) });
+        var report = await engine.RunAsync(
+            new NdjsonUserImportOptions { Input = secondPath, OnDuplicate = OnDuplicateAction.Update });
+
+        Assert.Equal(1, report.Skipped);
+        Assert.Equal(1, report.Updated);
+        Assert.Equal(0, report.Imported);
+        Assert.Equal(0, report.Failed);
+        Assert.Null(await _stores.Users.FindByEmailAsync("ada@example.com"));
+        var grace = await _stores.Users.FindByEmailAsync("grace@example.com");
+        Assert.Equal("New Name", grace!.CustomAttributes["displayName"]);
+    }
+
+    [Fact]
     public async Task OnDuplicateUpdate_ChangesDisplayNameOnReimport()
     {
         var firstPath = WriteNdjson("""{"email":"ada@example.com","displayName":"Old Name"}""");

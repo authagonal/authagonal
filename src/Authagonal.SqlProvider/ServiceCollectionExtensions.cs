@@ -136,7 +136,7 @@ public static class ServiceCollectionExtensions
             T(UserEmailDomainsTable),
             T(UserEmailLocalPrefixesTable),
             sp.GetService<IFieldCipher>(),
-            sp.GetService<IIndexTokenizer>()));
+            sp.GetService<IIndexTokenizer>()) { Logger = sp.GetService<ILoggerFactory>()?.CreateLogger<SqlUserStore>() });
         services.TryAddSingleton<IRoleStore>(new SqlRoleStore(T(RolesTable), live, tombstones));
         services.TryAddSingleton<IScopeStore>(new SqlScopeStore(T(ScopesTable), live, tombstones));
         services.TryAddSingleton<IBrandingSetStore>(new SqlBrandingSetStore(T(BrandingSetsTable), live, tombstones));

@@ -95,6 +95,7 @@ public sealed class InMemoryUserStore : IUserStore
         // Stored detached as well: keeping the caller's instance would leave them holding a live handle on
         // the row, so a later mutation would "persist" with no write — the same property the reads above
         // exist to remove, arriving through the other door.
+        if (!_users.ContainsKey(user.Id)) throw new UserNotFoundException(user.Id);
         _users[user.Id] = Detach(user)!;
         // Re-home the email index: drop any stale mapping for this user, then claim the current one.
         foreach (var stale in _emailToId.Where(e => e.Value == user.Id && e.Key != user.NormalizedEmail).Select(e => e.Key).ToList())
@@ -198,7 +199,10 @@ public sealed class InMemoryUserStore : IUserStore
 
     public Task RemoveLoginAsync(string userId, string provider, string providerKey, CancellationToken ct = default)
     {
-        _logins.TryRemove($"{provider}|{providerKey}", out _);
+        // As the persistent stores do: a link that names another user is that user's to remove.
+        var key = $"{provider}|{providerKey}";
+        if (_logins.TryGetValue(key, out var link) && link.UserId == userId)
+            _logins.TryRemove(KeyValuePair.Create(key, link));
         return Task.CompletedTask;
     }
 

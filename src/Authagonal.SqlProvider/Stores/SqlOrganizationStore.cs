@@ -115,44 +115,78 @@ public sealed class SqlOrganizationStore(
 
     private async Task CreateAsync(Organization organization, CancellationToken ct)
     {
+        var orgPk = partitioner.PK(OrgPartition);
         var slugPk = partitioner.PK(SlugPartition);
+        var orgRow = OrgRow(orgPk, organization);
 
-        // Insert-only: exactly one concurrent creator of the same brand-new slug wins. This is the
-        // real uniqueness guarantee — the read above (slugClash) is a fast, friendlier rejection for
-        // the common non-racing case, not a substitute for it, since it and this insert are not one
-        // atomic operation.
-        var slugRow = new SqlRow(slugPk, organization.Slug);
-        slugRow.PutS("organizationId", organization.Id);
-        if (await slugs.PutIfAbsentAsync(slugRow, ct).ConfigureAwait(false))
-        {
-            if (tombstones is not null)
-                await tombstones.WriteUpsertAsync("OrganizationSlugs", slugPk, organization.Slug, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            // The slug row already exists. That is a genuine conflict UNLESS it is this exact id —
-            // slug-first ordering means a crash between claiming the slug and writing the
-            // organization document leaves precisely this row behind, and a retry of the same
-            // create must self-heal and finish the write rather than read its own earlier claim
-            // back as "held by another organization".
-            var existingSlugRow = await slugs.GetAsync(slugPk, organization.Slug, ct: ct).ConfigureAwait(false);
-            if (!string.Equals(existingSlugRow?.GetStr("organizationId"), organization.Id, StringComparison.Ordinal))
-                throw new InvalidOperationException($"Slug '{organization.Slug}' is already held by another organization.");
-        }
-
-        await PutDocumentAsync(organization, ct).ConfigureAwait(false);
+        // Concurrent creates of one slug are settled by conditional writes of the slug row; the reads
+        // above are a fast, friendlier rejection for the common non-racing case.
+        await OrganizationSlugClaim.CreateAsync(
+            new SlugRows(organizations, slugs, orgRow, slugPk, organization.Slug),
+            orgPk, organization.Id, slugPk, organization.Slug, tombstones, ct).ConfigureAwait(false);
     }
 
     private async Task PutDocumentAsync(Organization organization, CancellationToken ct)
     {
         var orgPk = partitioner.PK(OrgPartition);
-        var orgRow = new SqlRow(orgPk, organization.Id)
-        {
-            Data = JsonSerializer.Serialize(organization, SqlJsonContext.Default.Organization),
-        };
-        await organizations.PutAsync(orgRow, ct).ConfigureAwait(false);
+        await organizations.PutAsync(OrgRow(orgPk, organization), ct).ConfigureAwait(false);
         if (tombstones is not null)
             await tombstones.WriteUpsertAsync("Organizations", orgPk, organization.Id, ct).ConfigureAwait(false);
+    }
+
+    private static SqlRow OrgRow(string orgPk, Organization organization) => new(orgPk, organization.Id)
+    {
+        Data = JsonSerializer.Serialize(organization, SqlJsonContext.Default.Organization),
+    };
+
+    /// <summary>The token is the slug row's <c>claim</c> attribute, renewed by every write. The row version
+    /// restarts at 0 when a row is deleted and inserted again, so it cannot tell the two apart. A row
+    /// written before the attribute existed reads as the empty token.</summary>
+    private sealed class SlugRows(
+        SqlTable organizations, SqlTable slugs, SqlRow organization, string slugPk, string slug) : IOrganizationSlugRows
+    {
+        private const string Claim = "claim";
+
+        private (SqlRow Row, string Token) NewSlugRow()
+        {
+            var token = Guid.NewGuid().ToString("N");
+            var row = new SqlRow(slugPk, slug);
+            row.PutS("organizationId", organization.Sk);
+            row.PutS(Claim, token);
+            return (row, token);
+        }
+
+        public async Task<string?> TryAddSlugAsync(CancellationToken ct)
+        {
+            var (row, token) = NewSlugRow();
+            return await slugs.PutIfAbsentAsync(row, ct).ConfigureAwait(false) ? token : null;
+        }
+
+        public async Task<(string OrganizationId, string Token)?> ReadSlugAsync(CancellationToken ct)
+        {
+            var row = await slugs.GetAsync(slugPk, slug, ct: ct).ConfigureAwait(false);
+            return row is null ? null : (row.GetStr("organizationId"), row.GetS(Claim) ?? "");
+        }
+
+        public async Task<string?> TryReplaceSlugAsync(string token, CancellationToken ct)
+        {
+            var (row, next) = NewSlugRow();
+            var replaced = token.Length == 0
+                ? await slugs.UpdateIfAttrNullAsync(row, Claim, ct).ConfigureAwait(false)
+                : await slugs.UpdateIfAttrEqualsAsync(row, Claim, token, ct).ConfigureAwait(false);
+            return replaced ? next : null;
+        }
+
+        public Task<bool> TryDeleteSlugAsync(string token, CancellationToken ct)
+            => slugs.DeleteIfAttrEqualsAsync(slugPk, slug, Claim, token, ct);
+
+        public async Task<bool> OrganizationExistsAsync(string organizationId, CancellationToken ct)
+            => await organizations.GetAsync(organization.Pk, organizationId, ct: ct).ConfigureAwait(false) is not null;
+
+        public Task WriteOrganizationAsync(CancellationToken ct) => organizations.PutAsync(organization, ct);
+
+        public Task DeleteOrganizationAsync(CancellationToken ct)
+            => organizations.DeleteIfExistsReturningAsync(organization.Pk, organization.Sk, ct);
     }
 
     public async Task DeleteAsync(string organizationId, CancellationToken ct = default)
@@ -168,8 +202,11 @@ public sealed class SqlOrganizationStore(
         var slugPk = partitioner.PK(SlugPartition);
         var deleted = Read(old);
         var slug = deleted.Slug;
-        var removedSlug = await slugs.DeleteIfExistsReturningAsync(slugPk, slug, ct).ConfigureAwait(false);
-        if (removedSlug is not null && tombstones is not null)
+        // Only while it names this organisation: with the organisation row gone, a create may already have
+        // taken the slug over.
+        var removedSlug = await slugs.DeleteIfAttrEqualsAsync(slugPk, slug, "organizationId", organizationId, ct)
+            .ConfigureAwait(false);
+        if (removedSlug && tombstones is not null)
             await tombstones.WriteAsync("OrganizationSlugs", slugPk, slug, ct).ConfigureAwait(false);
 
         // Last: the organisation is gone, so this is not run again, and a claim left behind is ignored by the lookup

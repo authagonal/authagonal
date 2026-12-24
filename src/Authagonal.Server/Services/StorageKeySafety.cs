@@ -1,3 +1,5 @@
+using Authagonal.Core.Services;
+
 namespace Authagonal.Server.Services;
 
 /// <summary>
@@ -28,7 +30,7 @@ internal static class StorageKeySafety
     /// Azure Table Storage rejects these outright in a PartitionKey or RowKey. None of them can appear in an
     /// unquoted addr-spec either, so refusing them costs nothing an IdP would legitimately send.
     /// </remarks>
-    internal static bool IsKeyHostile(char c) => c is '/' or '\\' or '#' or '?';
+    internal static bool IsKeyHostile(char c) => StorageKeyCharacters.IsKeyHostile(c);
 
     /// <summary>
     /// The longest <c>externalId</c> that can be stored. Azure Table's key cap is 1024 characters and the
