@@ -129,34 +129,36 @@ public sealed class TableScimGroupStore(
 
     public async Task UpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
-        group.WriteId = Guid.NewGuid().ToString("N");
-        // Fetch existing to check if externalId changed
-        if (await FindEntityAsync(group.Id, ct) is not { } existing)
-        {
+        if (!await TryReplaceAsync(group, ct))
             await CreateAsync(group, ct);
-            return;
+    }
+
+    public async Task<bool> TryReplaceAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        group.WriteId = Guid.NewGuid().ToString("N");
+        // The last writer wins here, but only over a group that is still there: written only while the row is
+        // the one just read, so a delete in between leaves nothing to write over. Losing that is another write
+        // landing, so going round again follows somebody's progress.
+        while (await FindEntityAsync(group.Id, ct) is { } existing)
+        {
+            if (await PutOverAsync(group, existing, ct))
+                return true;
         }
 
-        var entity = ToEntity(group);
-        await PutMarkAsync(entity.MoveMarkOut(), ct);
-        try
-        {
-            await scimGroupsTable.UpsertEntityAsync(entity.ToTableEntity(), TableUpdateMode.Replace, ct);
-        }
-        catch (RequestFailedException ex) when (TableErrors.IsTooLarge(ex))
-        {
-            throw TooLarge(ex);
-        }
-        await DeleteMarkAsync(existing, ct);
-        await ReindexAsync(existing, group, ct);
+        return false;
     }
 
     public async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
         group.WriteId = Guid.NewGuid().ToString("N");
-        if (await FindEntityAsync(group.Id, ct) is not { } existing || existing.ETag.ToString() != group.ConcurrencyToken)
-            return false;
+        return await FindEntityAsync(group.Id, ct) is { } existing
+            && existing.ETag.ToString() == group.ConcurrencyToken
+            && await PutOverAsync(group, existing, ct);
+    }
 
+    /// <summary>Replaces the row just read, and nothing else: false when it has changed or gone since.</summary>
+    private async Task<bool> PutOverAsync(ScimGroup group, ScimGroupEntity existing, CancellationToken ct)
+    {
         var entity = ToEntity(group);
         await PutMarkAsync(entity.MoveMarkOut(), ct);
         try

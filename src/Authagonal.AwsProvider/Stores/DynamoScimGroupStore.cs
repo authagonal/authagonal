@@ -89,22 +89,24 @@ public sealed class DynamoScimGroupStore(
 
     public async Task UpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
+        if (!await TryReplaceAsync(group, ct).ConfigureAwait(false))
+            await CreateAsync(group, ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> TryReplaceAsync(ScimGroup group, CancellationToken ct = default)
+    {
         group.WriteId = Guid.NewGuid().ToString("N");
         // The last writer wins here, but it still has to move the version on, or a conditional write that read
         // the group before this one would find the version it expects and erase it. Losing the version to
         // another writer is another write landing, so going round again always follows somebody's progress.
-        while (true)
+        // Every write is over the row just read, so a group that is gone stays gone.
+        while (await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct).ConfigureAwait(false) is { } existing)
         {
-            var existing = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct).ConfigureAwait(false);
-            if (existing is null)
-            {
-                await CreateAsync(group, ct).ConfigureAwait(false);
-                return;
-            }
-
             if (await PutOverAsync(group, existing, ct).ConfigureAwait(false))
-                return;
+                return true;
         }
+
+        return false;
     }
 
     public async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)

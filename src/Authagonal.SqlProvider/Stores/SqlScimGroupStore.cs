@@ -65,16 +65,25 @@ public sealed class SqlScimGroupStore(
 
     public async Task UpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
-        group.WriteId = Guid.NewGuid().ToString("N");
-        var existing = await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct: ct).ConfigureAwait(false);
-        if (existing is null)
-        {
+        if (!await TryReplaceAsync(group, ct).ConfigureAwait(false))
             await CreateAsync(group, ct).ConfigureAwait(false);
-            return;
+    }
+
+    public async Task<bool> TryReplaceAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        group.WriteId = Guid.NewGuid().ToString("N");
+        // The last writer wins here, but only over a group that is still there: a delete landing between the
+        // read and the write must leave nothing to write over. Losing the version is another write landing.
+        while (await groups.GetAsync(partitioner.PK(group.Id), GroupSk, ct: ct).ConfigureAwait(false) is { } existing)
+        {
+            if (!await groups.UpdateIfVersionAsync(GroupRow(group), existing.Version, ct).ConfigureAwait(false))
+                continue;
+
+            await ReindexAsync(Read(existing), group, ct).ConfigureAwait(false);
+            return true;
         }
 
-        await groups.PutAsync(GroupRow(group), ct).ConfigureAwait(false);
-        await ReindexAsync(Read(existing), group, ct).ConfigureAwait(false);
+        return false;
     }
 
     public async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)

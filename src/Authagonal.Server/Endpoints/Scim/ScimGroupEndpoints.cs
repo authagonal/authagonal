@@ -534,7 +534,9 @@ public static class ScimGroupEndpoints
 
         try
         {
-            await groupStore.UpdateAsync(group, ct);
+            // Deleted since it was read: it stays deleted.
+            if (!await groupStore.TryReplaceAsync(group, ct))
+                return ScimResults.NotFound($"Group '{id}' not found");
         }
         catch (StoreItemTooLargeException ex)
         {
@@ -641,7 +643,9 @@ public static class ScimGroupEndpoints
 
         try
         {
-            await groupStore.UpdateAsync(group, ct);
+            // Deleted since it was read: it stays deleted.
+            if (!await groupStore.TryReplaceAsync(group, ct))
+                return ScimResults.NotFound($"Group '{id}' not found");
         }
         catch (StoreItemTooLargeException ex)
         {

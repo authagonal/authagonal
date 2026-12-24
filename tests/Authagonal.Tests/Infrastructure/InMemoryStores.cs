@@ -1051,6 +1051,19 @@ public sealed class InMemoryScimGroupStore : IScimGroupStore
         return Task.CompletedTask;
     }
 
+    public Task<bool> TryReplaceAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        group.WriteId = Guid.NewGuid().ToString("N");
+        var next = Store(group);
+        while (_groups.TryGetValue(group.Id, out var current))
+        {
+            if (_groups.TryUpdate(group.Id, next, current))
+                return Task.FromResult(true);
+        }
+
+        return Task.FromResult(false);
+    }
+
     public Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
     {
         group.WriteId = Guid.NewGuid().ToString("N");

@@ -29,5 +29,23 @@ public interface IScimGroupStore
         return true;
     }
 
+    /// <summary>
+    /// Writes <paramref name="group"/> over the stored one, whatever it now says, and answers true. False, with
+    /// nothing written, when the group is not there: a group deleted since the caller read it stays deleted,
+    /// where <see cref="UpdateAsync"/> would create it. The SCIM PUT and PATCH write with this.
+    /// </summary>
+    /// <remarks>
+    /// The default reads and then calls <see cref="UpdateAsync"/>, so in a store that does not implement this a
+    /// delete landing between the two can still bring the group back.
+    /// </remarks>
+    async Task<bool> TryReplaceAsync(ScimGroup group, CancellationToken ct = default)
+    {
+        if (await GetAsync(group.Id, ct).ConfigureAwait(false) is null)
+            return false;
+
+        await UpdateAsync(group, ct).ConfigureAwait(false);
+        return true;
+    }
+
     Task DeleteAsync(string groupId, CancellationToken ct = default);
 }
