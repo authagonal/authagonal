@@ -1530,6 +1530,15 @@ public sealed class TableUserStore(
             removals.Add(removeIndexes);
             await removeIndexes();
 
+            // The directory's binding goes with the account. Left behind it names nobody, refuses a later create
+            // under that externalId, and would resolve to an account later made under the same id.
+            if (existing is { ScimProvisionedByClientId: { Length: > 0 } client, ExternalId: { Length: > 0 } externalId })
+            {
+                Func<Task> unbind = () => RemoveExternalIdAsync(userId, client, externalId, ct);
+                removals.Add(unbind);
+                await unbind();
+            }
+
             // Delete all external login entries for this user — independent row pairs, so remove them
             // concurrently instead of one blocking round-trip each.
             var logins = await GetLoginsAsync(userId, ct);

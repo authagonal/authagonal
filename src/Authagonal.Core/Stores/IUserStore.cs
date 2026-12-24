@@ -14,6 +14,12 @@ public interface IUserStore
     /// read it) an implementation throws <see cref="UserNotFoundException"/>.
     /// </summary>
     Task UpdateAsync(AuthUser user, CancellationToken ct = default);
+
+    /// <summary>
+    /// Removes the user and what points at them: the address and name indexes, the external logins, and the
+    /// externalId row a directory bound (<see cref="AuthUser.ScimProvisionedByClientId"/> with
+    /// <see cref="AuthUser.ExternalId"/>), so an account later created under the same id inherits none of them.
+    /// </summary>
     Task DeleteAsync(string userId, CancellationToken ct = default);
 
     /// <summary>

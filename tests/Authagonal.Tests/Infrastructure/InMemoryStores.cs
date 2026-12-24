@@ -116,6 +116,8 @@ public sealed class InMemoryUserStore : IUserStore
         _users.TryRemove(userId, out _);
         foreach (var key in _emailToId.Where(e => e.Value == userId).Select(e => e.Key).ToList())
             _emailToId.TryRemove(key, out _);
+        foreach (var key in _externalIds.Where(e => e.Value == userId).Select(e => e.Key).ToList())
+            _externalIds.TryRemove(key, out _);
         return Task.CompletedTask;
     }
 

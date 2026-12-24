@@ -675,6 +675,15 @@ public sealed class SqlUserStore(
             removals.Add(removeIndexes);
             await removeIndexes().ConfigureAwait(false);
 
+            // The directory's binding goes with the account. Left behind it names nobody, refuses a later create
+            // under that externalId, and would resolve to an account later made under the same id.
+            if (user is { ScimProvisionedByClientId: { Length: > 0 } client, ExternalId: { Length: > 0 } externalId })
+            {
+                Func<Task> unbind = () => RemoveExternalIdAsync(userId, client, externalId, ct);
+                removals.Add(unbind);
+                await unbind().ConfigureAwait(false);
+            }
+
             foreach (var login in await GetLoginsAsync(userId, ct).ConfigureAwait(false))
                 await RemoveLoginAsync(userId, login.Provider, login.ProviderKey, ct).ConfigureAwait(false);
 
