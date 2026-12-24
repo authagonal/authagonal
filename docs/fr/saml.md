@@ -98,6 +98,8 @@ Certains IdP ne publient pas d'URL de métadonnées (Google Workspace), ou leur 
 
 Les métadonnées collées sont validées à l'enregistrement et **condensées** (`SamlMetadataParser.Condense`) en un `EntityDescriptor` minimal et canonique ne contenant que ce que le SP utilise : entityID, certificats de signature, point de terminaison SSO, point de terminaison SLO s'il existe et indicateur `WantAuthnRequestsSigned`. Les documents des éditeurs peuvent dépasser 100 Ko (`FederationMetadata.xml` d'ADFS), au-delà de la limite de 64 Ko par propriété d'Azure Table, alors que les parties utilisées par le SP ne pèsent que quelques Ko. Un contenu collé impossible à analyser est refusé avec un 400 ; le document doit contenir un `IDPSSODescriptor` comportant un certificat de signature et un `SingleSignOnService`.
 
+Un document de métadonnées portant une signature, collé ou récupéré, est refusé à moins que la signature ne soit valide, ne comporte exactement une référence et ne déclare que les transformations de signature enveloppée et de canonicalisation qu'une signature de réponse peut utiliser.
+
 ## Format du NameID {#nameid-format}
 
 Le champ `nameIdFormat` détermine le Format de `NameIDPolicy` demandé dans l'AuthnRequest :

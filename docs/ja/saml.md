@@ -98,6 +98,8 @@ API が `connectionId` (GUID) を生成し、`Location` ヘッダーとレスポ
 
 貼り付けたメタデータは保存時に検証され、SP が使うものだけを保持した正規の最小限の `EntityDescriptor` に**圧縮**されます (`SamlMetadataParser.Condense`)。保持されるのは、entityID、署名証明書、SSO エンドポイント、SLO エンドポイント (ある場合)、`WantAuthnRequestsSigned` フラグです。ベンダーのドキュメントは 100KB を超えることがあり (ADFS の `FederationMetadata.xml`)、Azure Table のプロパティの上限である 64KB を超えますが、SP が使う部分は数 KB です。解析できない貼り付けは 400 で拒否されます。ドキュメントには、署名証明書と `SingleSignOnService` を持つ `IDPSSODescriptor` が含まれている必要があります。
 
+署名を持つメタデータ文書は、貼り付けたものでも取得したものでも、署名が検証でき、参照がちょうど 1 つで、レスポンスの署名で使える enveloped-signature と正規化の変換だけを宣言している場合を除き、拒否されます。
+
 ## NameID の形式 {#nameid-format}
 
 `nameIdFormat` フィールドは、AuthnRequest で要求する `NameIDPolicy` の Format を制御します。

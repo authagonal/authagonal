@@ -97,6 +97,8 @@ Some IdPs publish no metadata URL (Google Workspace), or their metadata endpoint
 
 Pasted metadata is validated at save time and **condensed** (`SamlMetadataParser.Condense`) to a canonical minimal `EntityDescriptor` holding exactly what the SP consumes: entityID, signing certificates, the SSO endpoint, the SLO endpoint if present, and the `WantAuthnRequestsSigned` flag. Vendor documents can exceed 100KB (ADFS `FederationMetadata.xml`), past the 64KB Azure Table property cap, while the parts the SP uses are a few KB. Unparseable pastes are rejected with a 400; the document must contain an `IDPSSODescriptor` with a signing certificate and a `SingleSignOnService`.
 
+A metadata document that carries a signature, pasted or fetched, is refused unless the signature verifies, has exactly one reference, and declares only the enveloped-signature and canonicalization transforms a signature on a response may use.
+
 ## NameID Format
 
 The `nameIdFormat` field controls the `NameIDPolicy` Format requested in the AuthnRequest:

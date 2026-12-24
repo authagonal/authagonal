@@ -98,6 +98,8 @@ API 会生成 `connectionId`（一个 GUID），并在 `Location` 响应头和�
 
 粘贴的元数据会在保存时进行校验，并被**精简**（`SamlMetadataParser.Condense`）为一个规范的最小 `EntityDescriptor`，其中恰好包含 SP 所需的内容：entityID、签名证书、SSO 端点、SLO 端点（如果存在）以及 `WantAuthnRequestsSigned` 标志。厂商提供的文档可能超过 100KB（ADFS 的 `FederationMetadata.xml`），超出了 Azure Table 64KB 的属性上限，而 SP 用到的部分只有几 KB。无法解析的粘贴内容会以 400 被拒绝；文档必须包含带有签名证书和 `SingleSignOnService` 的 `IDPSSODescriptor`。
 
+带签名的元数据文档（无论是粘贴的还是获取的），只有当签名验证通过、恰好包含一个引用，并且只声明响应签名允许使用的 enveloped-signature 和规范化转换时才会被接受。
+
 ## NameID 格式 {#nameid-format}
 
 `nameIdFormat` 字段控制 AuthnRequest 中请求的 `NameIDPolicy` Format：

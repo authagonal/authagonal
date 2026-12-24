@@ -420,6 +420,9 @@
   or removing a member still sends apps nothing.
 - **Denying consent on a pushed request returns to the client.** The browser is sent to the pushed `redirect_uri` with
   `error=access_denied`, `state` and `iss`, as for a request that was not pushed, and no longer to `/`.
+- **SAML metadata signed with more than one reference is refused.** A signed metadata document, fetched or pasted, must
+  have exactly one reference, with only the transforms a signed response may declare. This is checked before the
+  signature is verified.
 - **A token exchange reads the membership again.** The exchanged token carries `org_id`, `org_slug` and `org_name`
   only when a refresh of the subject token would at that moment: not once the person is suspended in or removed from
   the organization, or it is disabled. Roles and groups the account no longer holds are left off, with any scope open

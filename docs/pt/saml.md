@@ -98,6 +98,8 @@ Alguns IdPs não publicam nenhum URL de metadados (Google Workspace), ou o seu e
 
 Os metadados colados são validados no momento de guardar e **condensados** (`SamlMetadataParser.Condense`) num `EntityDescriptor` canónico mínimo que contém exatamente o que o SP consome: entityID, certificados de assinatura, o endpoint SSO, o endpoint SLO, se existir, e o indicador `WantAuthnRequestsSigned`. Os documentos dos fornecedores podem ultrapassar os 100 KB (o `FederationMetadata.xml` do ADFS), acima do limite de 64 KB por propriedade do Azure Table, enquanto as partes que o SP usa ocupam poucos KB. Os documentos colados que não podem ser interpretados são rejeitados com um 400; o documento tem de conter um `IDPSSODescriptor` com um certificado de assinatura e um `SingleSignOnService`.
 
+Um documento de metadados com assinatura, colado ou obtido, é recusado a menos que a assinatura seja válida, tenha exatamente uma referência e declare apenas as transformações de assinatura envolvida e de canonicalização que a assinatura de uma resposta pode usar.
+
 ## Formato de NameID {#nameid-format}
 
 O campo `nameIdFormat` controla o Format de `NameIDPolicy` pedido no AuthnRequest:

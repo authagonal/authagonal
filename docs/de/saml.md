@@ -98,6 +98,8 @@ Manche IdPs veröffentlichen keine Metadaten-URL (Google Workspace), oder ihr Me
 
 Eingefügte Metadaten werden beim Speichern validiert und auf ein kanonisches, minimales `EntityDescriptor` **verdichtet** (`SamlMetadataParser.Condense`), das genau das enthält, was der SP verwendet: entityID, Signaturzertifikate, den SSO-Endpunkt, den SLO-Endpunkt, sofern vorhanden, und das Flag `WantAuthnRequestsSigned`. Dokumente von Herstellern können über 100 KB groß sein (ADFS `FederationMetadata.xml`) und damit die Grenze von 64 KB pro Eigenschaft in Azure Table überschreiten, während die vom SP genutzten Teile nur wenige KB umfassen. Nicht auswertbare Dokumente werden mit einer 400 abgelehnt; das Dokument muss einen `IDPSSODescriptor` mit einem Signaturzertifikat und einen `SingleSignOnService` enthalten.
 
+Ein Metadatendokument mit Signatur, ob eingefügt oder abgerufen, wird abgelehnt, sofern die Signatur nicht gültig ist, genau eine Referenz hat und nur die Transformationen für die eingebettete Signatur und die Kanonisierung angibt, die auch eine Signatur auf einer Antwort verwenden darf.
+
 ## NameID-Format {#nameid-format}
 
 Das Feld `nameIdFormat` steuert das Format der `NameIDPolicy`, das im AuthnRequest angefordert wird:

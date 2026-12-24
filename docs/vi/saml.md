@@ -98,6 +98,8 @@ Một số IdP không công bố URL metadata (Google Workspace), hoặc endpoin
 
 Metadata được dán sẽ được kiểm tra lúc lưu và **rút gọn** (`SamlMetadataParser.Condense`) thành một `EntityDescriptor` tối giản chuẩn tắc chỉ chứa đúng những gì SP sử dụng: entityID, các chứng chỉ ký, SSO endpoint, SLO endpoint nếu có, và cờ `WantAuthnRequestsSigned`. Tài liệu của nhà cung cấp có thể vượt 100KB (`FederationMetadata.xml` của ADFS), quá giới hạn 64KB cho mỗi thuộc tính của Azure Table, trong khi phần SP sử dụng chỉ vài KB. Nội dung dán không phân tích được bị từ chối với 400; tài liệu phải chứa một `IDPSSODescriptor` có chứng chỉ ký và một `SingleSignOnService`.
 
+Tài liệu metadata có chữ ký, dù được dán hay được tải về, sẽ bị từ chối trừ khi chữ ký xác minh được, có đúng một reference và chỉ khai báo các transform enveloped-signature và chuẩn hóa mà chữ ký trên response được dùng.
+
 ## Định dạng NameID {#nameid-format}
 
 Trường `nameIdFormat` kiểm soát Format của `NameIDPolicy` được yêu cầu trong AuthnRequest:

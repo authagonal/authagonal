@@ -759,7 +759,7 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
     /// The only transforms a signature reference may declare. Anything else changes what gets digested
     /// (or, for XSLT, executes during verification), which defeats the reference-URI check.
     /// </summary>
-    private static readonly HashSet<string> AllowedTransforms = new(StringComparer.Ordinal)
+    internal static readonly HashSet<string> AllowedTransforms = new(StringComparer.Ordinal)
     {
         SignedXml.XmlDsigEnvelopedSignatureTransformUrl,
         SignedXml.XmlDsigC14NTransformUrl,

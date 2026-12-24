@@ -105,6 +105,8 @@ public sealed class SamlMetadataParser(
 
         if (signatures[0] is not System.Xml.XmlElement signatureElement) return;
 
+        RequireOneReference(signatureElement);
+
         var signedXml = new System.Security.Cryptography.Xml.SignedXml(doc);
         try
         {
@@ -114,6 +116,8 @@ public sealed class SamlMetadataParser(
         {
             throw new InvalidOperationException("SAML IdP metadata carries a malformed signature.", ex);
         }
+
+        RequireAllowedTransforms(signedXml);
 
         var keyInfoCert = signedXml.KeyInfo
             .OfType<System.Security.Cryptography.Xml.KeyInfoX509Data>()
@@ -127,6 +131,42 @@ public sealed class SamlMetadataParser(
         {
             if (!signedXml.CheckSignature(keyInfoCert, verifySignatureOnly: true))
                 throw new InvalidOperationException("SAML IdP metadata signature did not verify.");
+        }
+    }
+
+    /// <summary>
+    /// Each reference digests the whole document again, so there is exactly one, as on a response. Counted on the
+    /// element, since loading the signature already costs time that grows with the number of references.
+    /// </summary>
+    private static void RequireOneReference(System.Xml.XmlElement signature)
+    {
+        static IEnumerable<System.Xml.XmlElement> Children(System.Xml.XmlElement parent, string name) =>
+            parent.ChildNodes.OfType<System.Xml.XmlElement>().Where(e =>
+                e.LocalName == name && e.NamespaceURI == System.Security.Cryptography.Xml.SignedXml.XmlDsigNamespaceUrl);
+
+        var references = Children(signature, "SignedInfo").SelectMany(info => Children(info, "Reference")).Count();
+        if (references != 1)
+        {
+            throw new InvalidOperationException(
+                $"SAML IdP metadata signature must have exactly one reference; it has {references}.");
+        }
+    }
+
+    /// <summary>Only the transforms a signature on a response may declare. Checked before any is applied.</summary>
+    private static void RequireAllowedTransforms(System.Security.Cryptography.Xml.SignedXml signedXml)
+    {
+        foreach (System.Security.Cryptography.Xml.Reference reference in signedXml.SignedInfo!.References)
+        {
+            var transforms = reference.TransformChain;
+            for (var i = 0; i < transforms.Count; i++)
+            {
+                var algorithm = transforms[i].Algorithm ?? "";
+                if (!SamlResponseParser.AllowedTransforms.Contains(algorithm))
+                {
+                    throw new InvalidOperationException(
+                        $"SAML IdP metadata signature declares a transform that is not allowed: {algorithm}.");
+                }
+            }
         }
     }
 

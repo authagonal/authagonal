@@ -98,6 +98,8 @@ Algunos IdP no publican ninguna URL de metadatos (Google Workspace), o su endpoi
 
 Los metadatos pegados se validan al guardar y se **condensan** (`SamlMetadataParser.Condense`) en un `EntityDescriptor` mínimo canónico que contiene exactamente lo que consume el SP: el entityID, los certificados de firma, el endpoint de SSO, el endpoint de SLO si existe y el indicador `WantAuthnRequestsSigned`. Los documentos de los fabricantes pueden superar los 100 KB (`FederationMetadata.xml` de ADFS), por encima del límite de 64 KB por propiedad de Azure Table, mientras que las partes que usa el SP ocupan unos pocos KB. Los documentos pegados que no se pueden interpretar se rechazan con un 400; el documento debe contener un `IDPSSODescriptor` con un certificado de firma y un `SingleSignOnService`.
 
+Un documento de metadatos que lleve firma, pegado o descargado, se rechaza salvo que la firma se verifique, tenga exactamente una referencia y declare únicamente las transformaciones de firma envuelta y de canonicalización que puede usar la firma de una respuesta.
+
 ## Formato de NameID {#nameid-format}
 
 El campo `nameIdFormat` controla el Format de `NameIDPolicy` que se solicita en el AuthnRequest:
