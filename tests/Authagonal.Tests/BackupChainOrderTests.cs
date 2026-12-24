@@ -604,6 +604,9 @@ public sealed class BackupChainOrderTests(AzuriteFixture azurite) : IDisposable
         var warning = Assert.Single(warnings);
         Assert.Contains($"'{CopyOfFirstIncremental}'", warning, StringComparison.Ordinal);
         Assert.Contains($"names '{chain.I1}'", warning, StringComparison.Ordinal);
+        // Printed before the checks that can still refuse.
+        Assert.EndsWith("That alone does not stop the restore.", warning, StringComparison.Ordinal);
+        Assert.DoesNotContain("restored", warning, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -16,10 +16,17 @@ namespace Authagonal.Backup;
 /// far back its changes reach, which is the <c>BackupTimestamp</c> of the run before it, or earlier for a
 /// backstop. A missing LAST incremental leaves nothing behind to detect. A full holds only the tables it was
 /// asked to read (<c>RequestedTables</c>), so an incremental asked for another does not follow it. Nor does one
-/// asked for fewer: its watermark is its own, and it can stand where a missing incremental of the full's would.
+/// asked for fewer: it can stand where a missing incremental of the full's would. Its watermark need not be its
+/// own, so leaving it out of the list can lose changes.
 /// </remarks>
 internal static class BackupChain
 {
+    // For an incremental with fewer tables than the backups before it. Whether another chain holds its changes is
+    // not in the manifests.
+    private const string Fewer =
+        "Take a new full backup. Leave it out of the list only if it belongs to a chain with a full backup of its "
+        + "own: otherwise the changes it holds would be lost.";
+
     /// <summary>
     /// The time the data of a full backup runs to. A full that was taken holds what was there at its
     /// <c>BackupTimestamp</c>. A merged or rolled-up one was written later than its data, and records in
@@ -206,9 +213,8 @@ internal static class BackupChain
             if (full.RequestedTables is { } wanted && manifest.RequestedTables is { } given
                 && NotAskedFor(given, wanted) is { Count: > 0 } less)
                 throw Refused(id,
-                    $"it was not asked to read {string.Join(", ", less)}, which full backup '{fullId}' was, so it is "
-                    + "of a chain with fewer tables, and it can hide an incremental missing from this one. Leave it "
-                    + "out of the list, and if that leaves a gap, take a new full backup.");
+                    $"it was not asked to read {string.Join(", ", less)}, which full backup '{fullId}' was, so it can "
+                    + $"hide an incremental missing from this chain. {Fewer}");
         }
     }
 
@@ -218,17 +224,14 @@ internal static class BackupChain
 
     private static string WhyMissing(BackupManifest incremental, List<string> missing)
     {
-        const string narrower =
-            "An incremental taken with a narrower set of tables is a chain of its own: leave it out of the list, "
-            + "and if that leaves a gap, take a new full backup.";
         const string deleted = "A run leaves out a table that does not exist, so take a new full backup.";
 
         if (incremental.RequestedTables is not { } asked)
-            return $"Either it was taken with a narrower set of tables, or a table has been deleted from storage "
-                + $"since. {narrower} {deleted}";
+            return "Either it was taken with a narrower set of tables, or a table has been deleted from storage "
+                + $"since, as a run leaves out a table that does not exist. {Fewer}";
 
         var notAsked = NotAskedFor(asked, missing);
-        if (notAsked.Count == missing.Count) return narrower;
+        if (notAsked.Count == missing.Count) return $"It was taken with a narrower set of tables. {Fewer}";
         if (notAsked.Count == 0)
             return $"It was asked to read them and found no such table, so they have been deleted from storage "
                 + $"since. {deleted}";

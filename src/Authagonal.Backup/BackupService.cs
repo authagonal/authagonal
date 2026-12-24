@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -293,9 +294,9 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
     /// What to say of the tables an incremental reads, or null: that a merge will refuse it with its full backup,
     /// which was asked for more of them or for fewer. It is compared with the full backup it names as its parent.
     /// A rollup deletes the one it folded in, and nothing says which full stands for it then, so something is said
-    /// only where no full of the same table prefix fits: one that was asked for the same tables, or one that
-    /// records no list, holds nothing this incremental does not read, and holds the tables the latest was not asked
-    /// for.
+    /// only where a merge would refuse it with every full that could: those of the same table prefix, and those that
+    /// record none, as an earlier version wrote them. One that records no list either could where it holds nothing
+    /// this incremental does not read and its data does not end before the parent was taken.
     /// </summary>
     private static async Task<string?> TablesWarningAsync(
         IBackupSource source, BackupManifest incremental, CancellationToken ct)
@@ -349,31 +350,38 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
         if (incremental.ParentBackupId is { } parent && ids.Contains(parent))
             return Refusal(await ReadAsync(parent)) ?? unread;
 
+        // The parent's id is the time it was taken. One later than this run is not to be read as that.
+        DateTimeOffset? parentTaken = DateTimeOffset.TryParseExact(incremental.ParentBackupId, "yyyyMMdd-HHmmss",
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var taken)
+            && taken <= incremental.BackupTimestamp ? taken : null;
+
         BackupManifest? latest = null;
-        List<BackupManifest> unlisted = [];
+        var mayBeItsOwn = false;
         foreach (var id in ids)
         {
             if (await ReadAsync(id) is not { } full
                 || !string.Equals(full.Mode, "full", StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(full.TablePrefix, incremental.TablePrefix, StringComparison.OrdinalIgnoreCase))
+                || (full.TablePrefix is not null
+                    && !string.Equals(full.TablePrefix, incremental.TablePrefix, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            // In a directory that holds chains of different tables, this may be the one this incremental is of.
-            if (full.RequestedTables is null) unlisted.Add(full);
+            if (full.RequestedTables is null)
+            {
+                // A rollup of the parent cannot end before the parent was taken.
+                if (BackupChain.DataTime(full) < parentTaken) continue;
+
+                // A table it does not hold may not have existed, or an earlier version's rollup left it out empty, so
+                // nothing tells it from the full of this chain.
+                if (Short(full).Count == 0) mayBeItsOwn = true;
+            }
+            // In a directory that holds chains of different tables, this is the one this incremental is of.
             else if (Beyond(full).Count == 0 && Short(full).Count == 0) return null;
 
             if (latest is null || BackupChain.DataTime(full) > BackupChain.DataTime(latest))
                 latest = full;
         }
 
-        // A rollup made by an earlier version records no list. It may be of this chain where it holds nothing the
-        // incremental does not read, and does hold what the latest full was not asked for.
-        if (latest is not null
-            && unlisted.Any(full => Short(full).Count == 0
-                && Beyond(latest).All(t => full.Tables.Keys.Contains(t, StringComparer.OrdinalIgnoreCase))))
-            return unread;
-
-        return unread ?? Refusal(latest);
+        return unread ?? (mayBeItsOwn ? null : Refusal(latest));
     }
 
     // Enumerate a change-logged table's live rows that changed since the watermark, via the change-log:

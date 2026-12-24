@@ -55,6 +55,10 @@ public sealed class BackupOptions
     /// (table-stored) key source this table contains the JWT signing PRIVATE key, so a plaintext
     /// backup file would let anyone who reads it forge tokens. Only enable when the backup target is
     /// itself encrypted/access-controlled. (Vault Transit hosts keep no private key in the table.)
+    /// <para>
+    /// Not part of <see cref="WatermarkScope"/>: an incremental taken after this is switched is of the same chain
+    /// and cannot be merged with a full taken before that records its tables, so take a new full backup.
+    /// </para>
     /// </summary>
     public bool IncludeSigningKeys { get; set; }
 
@@ -86,9 +90,9 @@ public sealed class BackupOptions
     /// while advancing the watermark for every table, so the next full-set incremental skipped everything
     /// committed to the others before it.
     /// <para>
-    /// Derived from the prefix and the table set — the two things that decide what a run actually covered. A
-    /// digest rather than the values themselves because it becomes a filename, and a table list can be long
-    /// and contain characters a path will not take.
+    /// Derived from the prefix and <see cref="Tables"/>. <see cref="IncludeSigningKeys"/> is not part of it, so
+    /// switching that starts no watermark of its own. A digest rather than the values themselves because it
+    /// becomes a filename, and a table list can be long and contain characters a path will not take.
     /// </para>
     /// </remarks>
     public string? WatermarkScope()

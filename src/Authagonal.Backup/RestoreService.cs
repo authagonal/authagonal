@@ -98,8 +98,8 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
         {
             TombstoneRules.WriteWarning(options.OnWarning,
                 $"The manifest of backup '{backupId}' names '{manifest.BackupId}': it was reached through a link, a "
-                + "mount point or another spelling of its folder, or it is a copy or a renamed archive. It is "
-                + "restored as it is.");
+                + "mount point or another spelling of its folder, or it is a copy or a renamed archive. That alone "
+                + "does not stop the restore.");
         }
 
         // Envelope: unwrap the content key, and refuse a downgrade.

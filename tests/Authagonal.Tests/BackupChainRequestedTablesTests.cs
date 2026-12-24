@@ -405,6 +405,11 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
     [InlineData("a table added, the full of an earlier version", null)]
     [InlineData("signing keys turned off after a rollup of an earlier version", "SigningKeys")]
     [InlineData("a narrow chain of an earlier version beside a wide one", null)]
+    [InlineData("signing keys turned off, an earlier full rolled up since", "SigningKeys")]
+    [InlineData("signing keys turned on, a full of an earlier version left behind", "SigningKeys")]
+    [InlineData("a wide chain of an earlier version, rolled up, beside a narrow one", null)]
+    [InlineData("an earlier rollup without a table created since, beside a narrow chain", null)]
+    [InlineData("another prefix's full beside a rolled-up chain", "SigningKeys")]
     public async Task The_backup_warns_of_the_tables_exactly_when_a_merge_refuses_for_them(string chain, string? table)
     {
         await Put("Users", "u1");
@@ -528,6 +533,36 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
                 await AsAnEarlierVersionAsync(dir, old);
                 await Full(Wide);
                 await Incremental(old, Narrow);
+                break;
+            case "signing keys turned off, an earlier full rolled up since":
+                var before = await Full(tables: null, keys: true);
+                await AsAnEarlierVersionAsync(dir, before);
+                await Incremental(await RolledUp(before, "rolled"), tables: null);
+                break;
+            case "signing keys turned on, a full of an earlier version left behind":
+                await AsAnEarlierVersionAsync(dir, await Full(tables: null));
+                await Incremental(await RolledUp(await Full(tables: null), "rolled"), tables: null, keys: true);
+                break;
+            case "a wide chain of an earlier version, rolled up, beside a narrow one":
+                var earlier = await RolledUp(await Full(Wide), "rolled");
+                await AsAnEarlierVersionAsync(dir, earlier);
+                await Full(Narrow);
+                await Incremental(earlier, Wide);
+                break;
+            case "an earlier rollup without a table created since, beside a narrow chain":
+                string[] withScopes = ["Users", "Scopes"];
+                var without = await RolledUp(await Full(withScopes), "rolled");
+                await AsAnEarlierVersionAsync(dir, without);
+                await Full(Narrow);
+                await Put("Scopes", "s1");
+                await Incremental(without, withScopes);
+                break;
+            case "another prefix's full beside a rolled-up chain":
+                var mine = await RolledUp(await Full(tables: null, keys: true), "rolled");
+                var other = $"ot{_prefix[2..]}";
+                await Put("Users", "u1", other);
+                await BackUpAsync(dir, incremental: false, tables: null, prefix: other);
+                await Incremental(mine, tables: null);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(chain));
@@ -671,6 +706,96 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
         Assert.Empty((await MergeAsync(dir, later.BackupId, i2.BackupId)).Warnings);
     }
 
+    [Theory]
+    [InlineData("a table it was not asked to read")]
+    [InlineData("a table it does not list")]
+    [InlineData("a table it does not list, by an earlier version")]
+    public async Task The_refusal_of_an_incremental_with_fewer_tables_does_not_advise_dropping_its_changes(string how)
+    {
+        await Put("Users", "u1");
+        if (how != "a table it was not asked to read")
+            await Put("Roles", "r1");
+        var dir = NewDir();
+        var full = await BackUpAsync(dir, incremental: false, Wide);
+        var fewer = await BackUpAsync(dir, incremental: true, Narrow, from: full.BackupTimestamp);
+        if (how.EndsWith("by an earlier version", StringComparison.Ordinal))
+            await AsAnEarlierVersionAsync(dir, fewer.BackupId);
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => MergeAsync(dir, full.BackupId, fewer.BackupId));
+
+        Assert.Contains(
+            "Take a new full backup. Leave it out of the list only if it belongs to a chain with a full backup of its own",
+            refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("is a chain of its own", refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("is of a chain with fewer tables", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Switching <c>IncludeSigningKeys</c> does not start a watermark, so an incremental taken after it is switched
+    /// off holds changes that no other does. A merge without it shows that only where a later one follows.
+    /// </summary>
+    [Fact]
+    public async Task An_incremental_taken_with_signing_keys_turned_off_is_of_the_same_chain()
+    {
+        await Put("Users", "u1");
+        await Put("SigningKeys", "k1");
+        var dir = NewDir();
+        var full = await BackUpAsync(dir, incremental: false, tables: null, signingKeys: true);
+        var first = await BackUpAsync(dir, incremental: true, tables: null, signingKeys: true);
+        await Put("Users", "u2");
+        var without = await BackUpAsync(dir, incremental: true, tables: null);
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => MergeAsync(dir, full.BackupId, first.BackupId, without.BackupId));
+        Assert.Contains("only if it belongs to a chain with a full backup of its own", refused.Message, StringComparison.Ordinal);
+
+        var (merged, warnings) = await MergeAsync(dir, full.BackupId, first.BackupId);
+        Assert.Empty(warnings);
+        Assert.Equal(1, (await new FileSystemBackupSource(merged).ReadManifestAsync("merged"))!.Tables["Users"].EntityCount);
+
+        var later = await BackUpAsync(dir, incremental: true, tables: null, signingKeys: true);
+        var gap = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => MergeAsync(dir, full.BackupId, first.BackupId, later.BackupId));
+        Assert.Contains($"it holds changes since {without.BackupTimestamp:O} only", gap.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The tables an earlier version's incremental lists leave out any that did not exist.</summary>
+    [Fact]
+    public async Task An_earlier_incremental_is_not_refused_for_a_table_it_does_not_list_and_no_backup_held()
+    {
+        await Put("Users", "u1");
+        var dir = NewDir();
+        var full = await BackUpAsync(dir, incremental: false, Wide);
+        var incremental = await BackUpAsync(dir, incremental: true, Wide);
+        await AsAnEarlierVersionAsync(dir, incremental.BackupId);
+
+        var (_, warnings) = await MergeAsync(dir, full.BackupId, incremental.BackupId);
+
+        Assert.Contains("which tables they were asked to read", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_target_that_is_also_a_source_is_where_the_full_is_read()
+    {
+        await Put("Users", "u1");
+        var dir = NewDir();
+        var full = await BackUpAsync(dir, incremental: false, tables: null);
+        var warnings = new List<string>();
+
+        await new BackupService(_svc, new ReadableTarget(dir), new BackupOptions
+        {
+            TablePrefix = _prefix,
+            IncludeSigningKeys = true,
+            Incremental = true,
+            Gzip = false,
+            ManifestKey = _key,
+        })
+        { OnWarning = warnings.Add }.RunAsync();
+
+        Assert.Contains($"'{full.BackupId}' was not asked to read SigningKeys", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private Task AssertRefusedEverywhereAsync(string dir, string full, string[] incrementals, string table)
@@ -711,9 +836,9 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
         return (output, warnings);
     }
 
-    private async Task Put(string table, string key)
+    private async Task Put(string table, string key, string? prefix = null)
     {
-        var client = _svc.GetTableClient(_prefix + table);
+        var client = _svc.GetTableClient((prefix ?? _prefix) + table);
         await client.CreateIfNotExistsAsync();
         await client.UpsertEntityAsync(new TableEntity(key, "profile"));
     }
@@ -721,12 +846,12 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
     private async Task<BackupManifest> BackUpAsync(
         string dir, bool incremental, string[]? tables, bool signingKeys = false, List<string>? warnings = null,
         IBackupSource? chain = null, CancellationToken ct = default, string? changeLogged = null,
-        DateTimeOffset? from = null)
+        DateTimeOffset? from = null, string? prefix = null)
     {
         await Task.Delay(1050); // backup ids have one-second resolution
         var manifest = await new BackupService(_svc, new FileSystemBackupTarget(dir), new BackupOptions
         {
-            TablePrefix = _prefix,
+            TablePrefix = prefix ?? _prefix,
             Tables = tables,
             IncludeSigningKeys = signingKeys,
             Incremental = incremental,
@@ -751,17 +876,18 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
         return property.Value?.AsArray().Select(t => t!.GetValue<string>()).ToArray();
     }
 
-    /// <summary>The manifest as a version that did not record what was asked for wrote it.</summary>
-    private async Task AsAnEarlierVersionAsync(string dir, string id)
+    /// <summary>
+    /// The manifest as v0.32.0 wrote it: without <c>TablePrefix</c>, <c>Source</c> or <c>RequestedTables</c>, and,
+    /// for a full backup, which may be a rollup, without a <c>Watermark</c>.
+    /// </summary>
+    private Task AsAnEarlierVersionAsync(string dir, string id) => RewriteAsync(dir, id, m =>
     {
-        var path = Path.Combine(dir, id, "_manifest.json");
-        var json = JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
-        foreach (var name in json.Select(p => p.Key)
-                     .Where(k => k.Equals("RequestedTables", StringComparison.OrdinalIgnoreCase)).ToList())
-            json.Remove(name);
-        await File.WriteAllTextAsync(path, json.ToJsonString());
-        await RewriteAsync(dir, id, _ => { });
-    }
+        // All three are left out of the JSON when null.
+        m.TablePrefix = null;
+        m.Source = null;
+        m.RequestedTables = null;
+        if (m.Mode == "full") m.Watermark = null;
+    });
 
     private async Task RewriteAsync(string dir, string id, Action<BackupManifest> change)
     {
@@ -789,6 +915,45 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
             .Order(StringComparer.Ordinal)
             .Select(f => $"{Path.GetRelativePath(dir, f)} {Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f)))}"),
     ];
+
+    private sealed class ReadableTarget(string dir) : IBackupTarget, IBackupSource
+    {
+        private readonly FileSystemBackupTarget _target = new(dir);
+        private readonly FileSystemBackupSource _source = new(dir);
+
+        public Task<Stream> OpenWriteAsync(string backupId, string fileName, CancellationToken ct = default)
+            => _target.OpenWriteAsync(backupId, fileName, ct);
+
+        public Task WriteManifestAsync(string backupId, BackupManifest manifest, CancellationToken ct = default)
+            => _target.WriteManifestAsync(backupId, manifest, ct);
+
+        public Task<DateTimeOffset?> GetLastWatermarkAsync(CancellationToken ct = default, string? scope = null)
+            => _target.GetLastWatermarkAsync(ct, scope);
+
+        public Task SetLastWatermarkAsync(DateTimeOffset watermark, CancellationToken ct = default, string? scope = null)
+            => _target.SetLastWatermarkAsync(watermark, ct, scope);
+
+        public Task<string?> GetLastFullBackupIdAsync(CancellationToken ct = default, string? scope = null)
+            => _target.GetLastFullBackupIdAsync(ct, scope);
+
+        public Task SetLastFullBackupIdAsync(string backupId, CancellationToken ct = default, string? scope = null)
+            => _target.SetLastFullBackupIdAsync(backupId, ct, scope);
+
+        public Task<IReadOnlyList<string>> ListBackupIdsAsync(CancellationToken ct = default)
+            => _source.ListBackupIdsAsync(ct);
+
+        public Task<BackupManifest?> ReadManifestAsync(string backupId, CancellationToken ct = default)
+            => _source.ReadManifestAsync(backupId, ct);
+
+        public Task<Stream?> OpenReadAsync(string backupId, string fileName, CancellationToken ct = default)
+            => _source.OpenReadAsync(backupId, fileName, ct);
+
+        public Task<IReadOnlyList<string>> ListFilesAsync(string backupId, CancellationToken ct = default)
+            => _source.ListFilesAsync(backupId, ct);
+
+        public Task DeleteBackupAsync(string backupId, CancellationToken ct = default)
+            => _source.DeleteBackupAsync(backupId, ct);
+    }
 
     /// <summary>A source whose list of ids fails as <paramref name="fail"/> says.</summary>
     private sealed class FailingSource(Action fail) : IBackupSource
