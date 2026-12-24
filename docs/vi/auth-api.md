@@ -609,6 +609,8 @@ Trả về metadata của token:
 
 Token không còn hiệu lực hoặc không hợp lệ trả về `{ "active": false }`. Hỗ trợ cả access token JWT lẫn refresh token mờ.
 
+Server chưa đọc được khóa ký nào thì không thể đánh giá một JWT và trả về `503` `temporarily_unavailable` kèm `Retry-After: 30`, không phải `{ "active": false }`; refresh token, vốn không cần khóa, vẫn được introspect.
+
 ## Endpoint chấp thuận {#consent-endpoints}
 
 ### Thông tin chấp thuận {#consent-info}
@@ -716,6 +718,7 @@ GET /.well-known/openid-configuration/jwks
 - Các phản hồi mang `Cache-Control: public, max-age=3600`.
 - Chỉ ký bằng ES256; discovery công bố `id_token_signing_alg_values_supported: ["ES256"]`.
 - Issuer lấy từ `ITenantContext`, và các khóa lấy từ `IKeyManager`, nên một host đa tenant có key manager theo từng tenant sẽ phục vụ khóa theo từng tenant.
+- Node chưa đọc được khóa ký nào trả về `503` `temporarily_unavailable` kèm `Retry-After: 30` cho JWKS, không phải một bộ khóa rỗng.
 
 ## Hành vi của authorization endpoint {#authorization-endpoint-behaviour}
 

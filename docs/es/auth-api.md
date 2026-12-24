@@ -609,6 +609,8 @@ Devuelve los metadatos del token:
 
 Los tokens inactivos o no válidos devuelven `{ "active": false }`. Admite tanto tokens de acceso JWT como tokens de actualización opacos.
 
+Un servidor que no ha leído ninguna clave de firma no puede juzgar un JWT y responde `503` `temporarily_unavailable` con `Retry-After: 30`, no `{ "active": false }`; un token de actualización, que no necesita clave, se sigue inspeccionando.
+
 ## Endpoints de consentimiento {#consent-endpoints}
 
 ### Información del consentimiento {#consent-info}
@@ -716,6 +718,7 @@ GET /.well-known/openid-configuration/jwks
 - Las respuestas llevan `Cache-Control: public, max-age=3600`.
 - La firma es solo ES256; el descubrimiento anuncia `id_token_signing_alg_values_supported: ["ES256"]`.
 - El emisor procede de `ITenantContext` y las claves de `IKeyManager`, de modo que un host multiinquilino con un gestor de claves por inquilino sirve claves por inquilino.
+- Un nodo que no ha leído ninguna clave de firma responde a la petición del JWKS con `503` `temporarily_unavailable` y `Retry-After: 30`, no con un conjunto de claves vacío.
 
 ## Comportamiento del endpoint de autorización {#authorization-endpoint-behaviour}
 

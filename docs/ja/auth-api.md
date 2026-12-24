@@ -609,6 +609,8 @@ token=eyJhbGci...&client_id=my-app&client_secret=secret
 
 無効または不正なトークンは `{ "active": false }` を返します。JWT のアクセストークンと不透明なリフレッシュトークンの両方をサポートします。
 
+署名鍵を一つも読み込んでいないサーバーは JWT を判定できないため、`{ "active": false }` ではなく `503` `temporarily_unavailable` と `Retry-After: 30` を返します。鍵を必要としないリフレッシュトークンは、引き続きイントロスペクトされます。
+
 ## 同意のエンドポイント {#consent-endpoints}
 
 ### 同意の情報 {#consent-info}
@@ -716,6 +718,7 @@ GET /.well-known/openid-configuration/jwks
 - レスポンスには `Cache-Control: public, max-age=3600` が付きます。
 - 署名は ES256 のみです。ディスカバリーは `id_token_signing_alg_values_supported: ["ES256"]` を公開します。
 - 発行者は `ITenantContext` から、鍵は `IKeyManager` から取得されるため、テナントごとの鍵マネージャーを持つマルチテナントのホストは、テナントごとの鍵を提供します。
+- 署名鍵を一つも読み込んでいないノードは、JWKS に対して空の鍵セットではなく `503` `temporarily_unavailable` と `Retry-After: 30` を返します。
 
 ## 認可エンドポイントの動作 {#authorization-endpoint-behaviour}
 

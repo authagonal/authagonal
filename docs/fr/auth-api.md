@@ -609,6 +609,8 @@ Renvoie les métadonnées du jeton :
 
 Les jetons inactifs ou invalides renvoient `{ "active": false }`. Prend en charge à la fois les jetons d'accès JWT et les jetons de rafraîchissement opaques.
 
+Un serveur qui n'a lu aucune clé de signature ne peut pas juger un JWT et répond `503` `temporarily_unavailable` avec `Retry-After: 30`, et non `{ "active": false }` ; un jeton de rafraîchissement, qui n'a pas besoin de clé, est toujours inspecté.
+
 ## Endpoints de consentement {#consent-endpoints}
 
 ### Informations de consentement {#consent-info}
@@ -716,6 +718,7 @@ GET /.well-known/openid-configuration/jwks
 - Les réponses portent `Cache-Control: public, max-age=3600`.
 - La signature se fait uniquement en ES256 ; la découverte annonce `id_token_signing_alg_values_supported: ["ES256"]`.
 - L'émetteur provient de `ITenantContext` et les clés de `IKeyManager` : un hôte multi-locataire doté d'un gestionnaire de clés par locataire sert donc des clés par locataire.
+- Un nœud qui n'a lu aucune clé de signature répond à la demande du JWKS par `503` `temporarily_unavailable` avec `Retry-After: 30`, et non par un jeu de clés vide.
 
 ## Comportement de l'endpoint d'autorisation {#authorization-endpoint-behaviour}
 

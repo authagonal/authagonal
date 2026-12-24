@@ -242,7 +242,8 @@ internal static class TokenGrantHandlers
 
     /// <summary>
     /// The key set and userinfo answer anyone, so a node that has read no key says so at most once in 30 seconds
-    /// rather than for every request.
+    /// rather than for every request. Once for the whole host (its <see cref="ILoggerFactory"/>): where one host
+    /// serves several tenants with keys of their own, one tenant's line stands in for another's for that long.
     /// </summary>
     private static bool NoKeyReadIsDue(ILoggerFactory host)
     {

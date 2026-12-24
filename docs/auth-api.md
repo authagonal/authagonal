@@ -610,6 +610,8 @@ Returns token metadata:
 
 Inactive or invalid tokens return `{ "active": false }`. Supports both JWT access tokens and opaque refresh tokens.
 
+A server that has read no signing key cannot judge a JWT and answers `503` `temporarily_unavailable` with `Retry-After: 30`, not `{ "active": false }`; a refresh token, which needs no key, is still introspected.
+
 ## Consent Endpoints
 
 ### Consent Info
@@ -717,6 +719,7 @@ GET /.well-known/openid-configuration/jwks
 - Responses carry `Cache-Control: public, max-age=3600`.
 - Signing is ES256 only; discovery advertises `id_token_signing_alg_values_supported: ["ES256"]`.
 - The issuer comes from `ITenantContext`, and the keys from `IKeyManager`, so a multi-tenant host with a per-tenant key manager serves per-tenant keys.
+- A node that has read no signing key answers the JWKS with `503` `temporarily_unavailable` and `Retry-After: 30`, not an empty key set.
 
 ## Authorization Endpoint Behaviour
 

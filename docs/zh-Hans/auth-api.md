@@ -609,6 +609,8 @@ token=eyJhbGci...&client_id=my-app&client_secret=secret
 
 非活动或无效的令牌返回 `{ "active": false }`。同时支持 JWT 访问令牌和不透明的刷新令牌。
 
+尚未读取到任何签名密钥的服务器无法判断 JWT，会返回 `503` `temporarily_unavailable` 并附带 `Retry-After: 30`，而不是 `{ "active": false }`；不需要密钥的刷新令牌仍可内省。
+
 ## 同意端点 {#consent-endpoints}
 
 ### 同意信息 {#consent-info}
@@ -716,6 +718,7 @@ GET /.well-known/openid-configuration/jwks
 - 响应携带 `Cache-Control: public, max-age=3600`。
 - 签名仅使用 ES256；发现文档声明 `id_token_signing_alg_values_supported: ["ES256"]`。
 - 签发者来自 `ITenantContext`，密钥来自 `IKeyManager`，因此使用按租户密钥管理器的多租户宿主会提供按租户的密钥。
+- 尚未读取到任何签名密钥的节点对 JWKS 请求返回 `503` `temporarily_unavailable` 并附带 `Retry-After: 30`，而不是空的密钥集合。
 
 ## 授权端点行为 {#authorization-endpoint-behaviour}
 

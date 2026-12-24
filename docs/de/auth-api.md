@@ -609,6 +609,8 @@ Liefert die Metadaten des Tokens:
 
 Inaktive oder ungültige Tokens liefern `{ "active": false }`. Unterstützt werden sowohl JWT-Access-Tokens als auch opake Refresh Tokens.
 
+Ein Server, der keinen Signaturschlüssel gelesen hat, kann ein JWT nicht beurteilen und antwortet mit `503` `temporarily_unavailable` und `Retry-After: 30`, nicht mit `{ "active": false }`; ein Refresh Token, für das kein Schlüssel nötig ist, wird weiterhin geprüft.
+
 ## Endpunkte für die Zustimmung {#consent-endpoints}
 
 ### Informationen zur Zustimmung {#consent-info}
@@ -716,6 +718,7 @@ GET /.well-known/openid-configuration/jwks
 - Antworten tragen `Cache-Control: public, max-age=3600`.
 - Signiert wird ausschließlich mit ES256; die Discovery gibt `id_token_signing_alg_values_supported: ["ES256"]` an.
 - Der Issuer stammt aus `ITenantContext`, die Schlüssel aus `IKeyManager`; ein mandantenfähiger Host mit einem Key Manager pro Mandant liefert daher Schlüssel pro Mandant aus.
+- Ein Knoten, der keinen Signaturschlüssel gelesen hat, beantwortet die JWKS-Anfrage mit `503` `temporarily_unavailable` und `Retry-After: 30`, nicht mit einem leeren Schlüsselsatz.
 
 ## Verhalten des Autorisierungsendpunkts {#authorization-endpoint-behaviour}
 
