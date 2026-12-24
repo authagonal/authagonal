@@ -47,7 +47,7 @@ public sealed class UserInviteOperations(
     /// The custom attribute on an account whose holder has followed a link mailed to it, and so accepted any
     /// invitation in it. This server's own note: no self-service caller may set it and no app is sent it.
     /// </summary>
-    internal const string ConfirmedByLinkAttribute = "authagonal:address_confirmed_by_link";
+    internal const string ConfirmedByLinkAttribute = OwnMarks.Record + "address_confirmed_by_link";
 
     /// <summary>
     /// Invites someone by email. The account exists immediately but cannot be signed into: an unguessable

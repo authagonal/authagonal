@@ -98,6 +98,26 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
         await AssertKeptAsync(userId, hash, stamp);
     }
 
+    // Releases up to 0.32.0 stored any attribute name of up to 64 characters that a registration sent, so a row
+    // one of them wrote can carry the name a link record had before it was made longer than that.
+    [Fact]
+    public async Task ARowCarryingAShortNameARegistrationCouldWrite_IsStillResetByAnInvitation()
+    {
+        var user = await SeedAsync(confirmed: false);
+        await SetUpAsync(user.Id);
+        var stored = (await Users.GetAsync(user.Id))!;
+        stored.CustomAttributes["authagonal:address_confirmed_by_link"] = "set";
+        await Users.UpdateAsync(stored);
+
+        await ResendAsync(user.Id);
+
+        var after = (await Users.GetAsync(user.Id))!;
+        Assert.False(after.MfaEnabled);
+        Assert.Empty(await Mfa.GetCredentialsAsync(user.Id));
+        Assert.Empty(await Users.GetLoginsAsync(user.Id));
+        Assert.DoesNotContain(await Grants.GetBySubjectAsync(user.Id), g => g.Type == PersistedGrantTypes.RefreshToken);
+    }
+
     [Fact]
     public async Task AConfirmedAccount_IsNotInvitedAgain_AndKeepsWhatItHas()
     {
