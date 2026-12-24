@@ -284,7 +284,7 @@ Devolve `200` com `{ "userId": "...", "email": "ada@acme.com" }` (endereço em m
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Gera um link novo e o envia. Devolve `200` com `{ "sent": true }`. `404 user_not_found` para um usuário desconhecido, `400 already_accepted` depois que o endereço é confirmado (use uma redefinição de senha) e `502 invite_email_failed` quando o e-mail não pode ser enviado.
+Gera um link novo e o envia. Devolve `200` com `{ "sent": true }`. `404 user_not_found` para um usuário desconhecido, `400 already_accepted` depois que o endereço é confirmado (use uma redefinição de senha) e `502 invite_email_failed` quando o e-mail não pode ser enviado. Quando o endereço nunca foi confirmado e nenhum convite foi aceite na conta, são primeiro removidos a palavra-passe, os inícios de sessão externos, os segundos fatores, as sessões e os grants que ela tenha.
 
 ## Gestão de MFA {#mfa-management}
 

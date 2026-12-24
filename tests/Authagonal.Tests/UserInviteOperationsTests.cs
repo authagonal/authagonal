@@ -35,7 +35,7 @@ public sealed class UserInviteOperationsTests
     private UserInviteOperations Build(IInviteLinkBuilder links, IDictionary<string, string?>? config = null) =>
         new(_users, _orgs, _members, _grants, new PasswordHasher(), _email, links, [_hook], _audit,
             new ConfigurationBuilder().AddInMemoryCollection(config ?? new Dictionary<string, string?>()).Build(),
-            NullLogger<UserInviteOperations>.Instance);
+            NullLogger<UserInviteOperations>.Instance, new InMemoryMfaStore());
 
     private async Task<Organization> SeedOrgAsync(string slug = "acme", string name = "Acme Inc", string? branding = null)
     {

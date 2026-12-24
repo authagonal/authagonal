@@ -284,7 +284,7 @@ Devuelve `200` con `{ "userId": "...", "email": "ada@acme.com" }` (la dirección
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Genera un enlace nuevo y lo envía. Devuelve `200` con `{ "sent": true }`. `404 user_not_found` para un usuario desconocido, `400 already_accepted` una vez confirmada la dirección (use un restablecimiento de contraseña) y `502 invite_email_failed` cuando no se puede enviar el correo.
+Genera un enlace nuevo y lo envía. Devuelve `200` con `{ "sent": true }`. `404 user_not_found` para un usuario desconocido, `400 already_accepted` una vez confirmada la dirección (use un restablecimiento de contraseña) y `502 invite_email_failed` cuando no se puede enviar el correo. Cuando la dirección nunca se confirmó y en la cuenta no se ha aceptado ninguna invitación, primero se eliminan su contraseña, los inicios de sesión externos, los segundos factores, las sesiones y los grants.
 
 ## Gestión de MFA {#mfa-management}
 

@@ -1363,6 +1363,7 @@ public static class AuthEndpoints
         }
 
         confirmed.EmailConfirmed = true;
+        NoteConfirmedByLink(confirmed);
         confirmed.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         confirmed.UpdatedAt = DateTimeOffset.UtcNow;
         try
@@ -1659,7 +1660,11 @@ public static class AuthEndpoints
         // Only a token that was mailed is that proof: the gate's own token (see PasswordResetTokens.GateMarker)
         // leaves the address as it was.
         var newlyConfirmed = mailed && !user.EmailConfirmed;
-        if (mailed) user.EmailConfirmed = true;
+        if (mailed)
+        {
+            user.EmailConfirmed = true;
+            NoteConfirmedByLink(user);
+        }
         // Refresh the stored locale from the reset page's UI language (optional, no extra write).
         var resetLocale = NormalizeLocale(request.Locale);
         if (resetLocale is not null) user.Locale = resetLocale;
@@ -2272,7 +2277,11 @@ public static class AuthEndpoints
         "federated_connection", "org_id", "roles", "groups",
         "sub", "iss", "aud", "scope", "client_id", "sid", "acr", "amr",
         "email", "email_verified",
+        UserInviteOperations.ConfirmedByLinkAttribute,
     };
+
+    private static void NoteConfirmedByLink(AuthUser user) =>
+        user.CustomAttributes.TryAdd(UserInviteOperations.ConfirmedByLinkAttribute, DateTimeOffset.UtcNow.ToString("O"));
 
     /// <summary>
     /// The custom attributes a self-service caller may set: allow-listed by key, bounded in count and

@@ -284,7 +284,7 @@ Content-Type: application/json
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-生成新链接并发送。返回 `200`,内容为 `{ "sent": true }`。用户未知时为 `404 user_not_found`,地址确认后为 `400 already_accepted`(请使用密码重置),邮件无法发送时为 `502 invite_email_failed`。
+生成新链接并发送。返回 `200`,内容为 `{ "sent": true }`。用户未知时为 `404 user_not_found`,地址确认后为 `400 already_accepted`(请使用密码重置),邮件无法发送时为 `502 invite_email_failed`。如果该地址从未确认过，且账户上还没有任何邀请被接受，会先移除账户的密码、外部登录、第二因素、会话和授权。
 
 ## MFA 管理 {#mfa-management}
 

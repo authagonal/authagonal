@@ -408,6 +408,13 @@
   `PUT` or `PATCH` that would move it writes none of name, language or email, and the answer shows what is stored. The
   directory turning an invited member on or off no longer stamps `JoinedAt`: accepting the invitation, signing in
   through the organization's connection, or an administrator setting the member `active` does.
+- **An invitation sent again to an unconfirmed account removes what was set up before it.** `resend-invite`, for an
+  account whose address was never confirmed and that had not accepted an invitation before, replaces its password,
+  removes its second factors, passkeys and external sign-in links, and ends its sessions and grants before the link is
+  sent. An account that had accepted keeps them. Accounts that follow a mailed confirmation or password link now carry
+  the custom attribute `authagonal:address_confirmed_by_link`, which self-service callers cannot set and provisioning
+  apps are not sent. An invitation accepted before this release is recognised only where it was into an organization.
+  `UserInviteOperations`' public constructor now takes an `IMfaStore` and, optionally, an `IRevokedTokenStore`.
 - **A token exchange reads the membership again.** The exchanged token carries `org_id`, `org_slug` and `org_name`
   only when a refresh of the subject token would at that moment: not once the person is suspended in or removed from
   the organization, or it is disabled. Roles and groups the account no longer holds are left off, with any scope open

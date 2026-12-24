@@ -36,10 +36,18 @@ public sealed class UserInviteOperations(
     IEnumerable<IAuthHook> hooks,
     IAuditLogger audit,
     IConfiguration configuration,
-    ILogger<UserInviteOperations> logger)
+    ILogger<UserInviteOperations> logger,
+    IMfaStore mfaStore,
+    IRevokedTokenStore? revokedTokenStore = null)
 {
     /// <summary>How long an invite link stays redeemable. An invite can sit in an inbox, so it is longer than a reset.</summary>
     public static readonly TimeSpan InviteLifetime = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// The custom attribute on an account whose holder has followed a link mailed to it, and so accepted any
+    /// invitation in it. This server's own note: no self-service caller may set it and no app is sent it.
+    /// </summary>
+    internal const string ConfirmedByLinkAttribute = "authagonal:address_confirmed_by_link";
 
     /// <summary>
     /// Invites someone by email. The account exists immediately but cannot be signed into: an unguessable
@@ -92,7 +100,7 @@ public sealed class UserInviteOperations(
             Id = Guid.NewGuid().ToString(),
             Email = email.ToLowerInvariant(),
             NormalizedEmail = email.ToUpperInvariant(),
-            PasswordHash = passwordHasher.HashPassword(Convert.ToHexString(RandomNumberGenerator.GetBytes(32))),
+            PasswordHash = UnguessablePasswordHash(),
             FirstName = firstName,
             LastName = lastName,
             Locale = Locales.Normalize(locale),
@@ -161,8 +169,15 @@ public sealed class UserInviteOperations(
     /// once accepted, password reset is the right path instead.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// A mail failure IS an error here, unlike the initial invite, because sending the message is the
     /// entire point of the action and silently succeeding would tell the operator the opposite.
+    /// </para>
+    /// <para>
+    /// An account whose address was never confirmed may hold sign-in methods somebody else set up, having
+    /// registered the address first. Unless an invitation had already been accepted on it, they are removed,
+    /// with its second factors, sessions and grants, before the link is sent.
+    /// </para>
     /// </remarks>
     public async Task<OperationResult<SentResult>> ResendInviteAsync(
         string userId, string? inviterLocale, string actor, CancellationToken ct)
@@ -172,6 +187,9 @@ public sealed class UserInviteOperations(
             return OperationResult<SentResult>.NotFound("user_not_found");
         if (user.EmailConfirmed)
             return OperationResult<SentResult>.Invalid("already_accepted");
+
+        if (!await HasAcceptedAsync(user, ct))
+            user = await RemoveEarlierSignInMethodsAsync(user.Id, ct);
 
         var token = await MintSetupGrantAsync(user.Id, ct);
         var organization = await PendingInviteOrganizationAsync(user.Id, ct);
@@ -193,6 +211,30 @@ public sealed class UserInviteOperations(
 
         return OperationResult<SentResult>.Ok(new SentResult(true));
     }
+
+    /// <summary>
+    /// Whether the person has accepted before: by a mailed link, or by a membership they were invited to and
+    /// joined. The address being unconfirmed now does not say so, since a directory or an administrator can
+    /// change it afterwards.
+    /// </summary>
+    private async Task<bool> HasAcceptedAsync(AuthUser user, CancellationToken ct) =>
+        user.CustomAttributes.ContainsKey(ConfirmedByLinkAttribute)
+        || (await membershipStore.ListByUserAsync(user.Id, ct)).Any(m => m.InvitedAt is not null && m.JoinedAt is not null);
+
+    /// <summary>The account as a new invitation leaves one: nothing but the link about to be sent opens it.</summary>
+    private async Task<AuthUser> RemoveEarlierSignInMethodsAsync(string userId, CancellationToken ct)
+    {
+        var user = await FederatedAdoptionReset.RemoveEarlierSignInMethodsAsync(
+            userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: true, ct);
+        // An account with no password at all is taken for one that signs in elsewhere, and is sent no reset link.
+        user.PasswordHash = UnguessablePasswordHash();
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+        await userStore.UpdateAsync(user, ct);
+        return user;
+    }
+
+    private string UnguessablePasswordHash() =>
+        passwordHasher.HashPassword(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
 
     /// <summary>
     /// The name the invite copy gives for the thing invited to when no organisation is named: the

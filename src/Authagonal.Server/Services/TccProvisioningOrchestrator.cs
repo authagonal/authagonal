@@ -891,6 +891,17 @@ public sealed class TccProvisioningOrchestrator(
         return sent.Count > 0 ? sent : null;
     }
 
+    // The account's own value outlives a suspension or removal, and an app told it would take the person to be
+    // in that organisation still.
+    private async Task<string?> AccountOrganizationAsync(AuthUser user, CancellationToken ct)
+    {
+        if (user.OrganizationId is not { Length: > 0 } organizationId
+            || httpContextAccessor.HttpContext?.RequestServices.GetService<OrganizationSelector>() is not { } selector)
+            return user.OrganizationId;
+
+        return await selector.IsSetOutOfAsync(organizationId, user.Id, ct) ? null : organizationId;
+    }
+
     private async Task<TryResponse> TryAsync(
         AppConfig app, string transactionId, AuthUser user, Given given, Admission? admission, CancellationToken ct)
     {

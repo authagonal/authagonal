@@ -284,7 +284,7 @@ Trả về `200` với `{ "userId": "...", "email": "ada@acme.com" }` (địa ch
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Tạo một liên kết mới và gửi đi. Trả về `200` với `{ "sent": true }`. `404 user_not_found` với người dùng không rõ, `400 already_accepted` sau khi địa chỉ đã được xác nhận (hãy dùng đặt lại mật khẩu), và `502 invite_email_failed` khi không thể gửi email.
+Tạo một liên kết mới và gửi đi. Trả về `200` với `{ "sent": true }`. `404 user_not_found` với người dùng không rõ, `400 already_accepted` sau khi địa chỉ đã được xác nhận (hãy dùng đặt lại mật khẩu), và `502 invite_email_failed` khi không thể gửi email. Khi địa chỉ chưa từng được xác nhận và chưa có lời mời nào được chấp nhận trên tài khoản, mật khẩu, đăng nhập bên ngoài, yếu tố thứ hai, phiên và grant của tài khoản sẽ bị xóa trước.
 
 ## Quản lý MFA {#mfa-management}
 

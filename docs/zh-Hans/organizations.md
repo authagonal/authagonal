@@ -178,7 +178,7 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 链接携带一个一次性的 `password_reset` 授权,有效期七天,由现有的 `POST /api/auth/reset-password` 兑换;没有第二个兑换端点。设置密码会确认邮箱地址并触发 `IAuthHook.OnEmailConfirmedAsync`,库自身的激活钩子会把该用户所有 `invited` 成员关系改为 `active`(保留角色、邀请人和邀请时间,并设置 `JoinedAt`),并以新成员为操作者写入 `organization.member.joined`。`suspended` 或 `active` 的行不会被触及,存储故障只会被记录日志,绝不会让确认失败,并且该钩子是幂等的。只要库触发 `OnEmailConfirmedAsync`,它就会运行,无论你的主机注册了哪些钩子。
 
-`POST /api/v1/profile/{userId}/resend-invite` 生成新链接并发送:`404 user_not_found`;地址确认后为 `400 already_accepted`(请改用密码重置);发送抛出异常时为 `502 invite_email_failed`。首次邀请更宽容:发送失败只会记录日志,用户和链接仍然存在,因为邀请可以重新发送。当用户恰好有一条 `invited` 成员关系时,重新发送的邀请会写明组织名称。
+`POST /api/v1/profile/{userId}/resend-invite` 生成新链接并发送:`404 user_not_found`;地址确认后为 `400 already_accepted`(请改用密码重置);发送抛出异常时为 `502 invite_email_failed`。首次邀请更宽容:发送失败只会记录日志,用户和链接仍然存在,因为邀请可以重新发送。当用户恰好有一条 `invited` 成员关系时,重新发送的邀请会写明组织名称。如果该地址从未确认过，且账户上还没有任何邀请被接受，重新发送前会先移除此前可能在账户上设置的内容：密码、外部登录、第二因素、会话和授权。已经发出的邀请链接仍然可用。
 
 邮件通过 `IEmailService.SendUserInviteEmailAsync(toEmail, tenantName, acceptUrl, locale, ct, organization)` 发送,这是一个带默认实现的接口成员,其主体发送带有接受链接的密码重置邮件,因此拥有自己 `IEmailService` 的主机仍能送出可用的链接;重写它即可发送你自己的邀请。内置发送器在库支持时用发出邀请的管理员的语言撰写邀请(它识别的第一个 `Accept-Language`,否则用请求的 `locale`),否则用受邀者的语言,再否则用英语。
 
