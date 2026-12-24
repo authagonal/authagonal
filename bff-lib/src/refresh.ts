@@ -63,10 +63,11 @@ interface Flight {
   overdue: Promise<BffSession>;
 }
 
-/** A redeemed session the store would not take. `storedToken` is what the store held at the time. */
+/** A redeemed session the store would not take. `storedTokens` are the refresh tokens the store may have held
+ * at the time. */
 interface Held {
   session: BffSession;
-  storedToken: string;
+  storedTokens: string[];
   until: number;
 }
 
@@ -185,10 +186,8 @@ export class RefreshCoordinator {
     const locked = typeof this.store.acquireRefreshLock === 'function' && (await this.tryWaitForLock(sessionId));
     try {
       const stored = await this.store.get(sessionId);
-      // Taken only once the read has succeeded: a sign-out that fails there has to find it again.
       const held = this.held.get(sessionId) ?? heldAtStart;
-      this.held.delete(sessionId);
-      const refreshToken = held && (!stored || stored.refreshToken === held.storedToken)
+      const refreshToken = held && (!stored || held.storedTokens.includes(stored.refreshToken!))
         ? held.session.refreshToken
         : (stored?.refreshToken ?? session.refreshToken);
       // Best-effort and bounded: the removal below must happen whatever the identity provider does.
@@ -199,6 +198,8 @@ export class RefreshCoordinator {
         ).catch((e) => this.log('refresh-token revocation failed on sign-out', e));
       }
       await this.store.remove(sessionId);
+      // Forgotten only once the session is removed: a sign-out that fails is tried again, and must find it.
+      this.held.delete(sessionId);
     } finally {
       if (locked) await this.releaseLock(sessionId);
     }
@@ -221,8 +222,13 @@ export class RefreshCoordinator {
   }
 
   private async releaseLock(sessionId: string): Promise<void> {
-    if (typeof this.store.releaseRefreshLock === 'function')
-      await this.store.releaseRefreshLock(sessionId).catch(() => { /* the lock expires on its own */ });
+    if (typeof this.store.releaseRefreshLock !== 'function') return;
+    // Bounded: the caller is waiting, and a lock that is not released expires on its own.
+    try {
+      await within(RefreshCoordinator.SAVE_TIMEOUT_MS, this.store.releaseRefreshLock(sessionId));
+    } catch (e) {
+      this.log('the refresh lock could not be released; it expires on its own', errorText(e, sessionId));
+    }
   }
 
   private async doRefresh(sessionId: string, becomeOverdue: (asItWas: BffSession) => void): Promise<BffSession | null> {
@@ -269,21 +275,22 @@ export class RefreshCoordinator {
       return null;
     }
 
-    // What the store holds, which a write is checked against. It is behind `current` while a redeemed session
-    // is held because the store would not take it.
-    let storedToken = current.refreshToken;
+    // What the store may hold, which a write is checked against: what was just read, and, once a write of a held
+    // session has been reported as failed, that session's token too, since the write may have landed.
+    let storedTokens = [current.refreshToken!];
     const held = this.heldFor(current);
     if (held) {
-      const saved = await this.trySave(held, storedToken!);
+      const saved = await this.trySave(held, storedTokens);
       if (saved.written) {
         if (!this.isEnded(sessionId)) this.held.delete(sessionId);
         if (!saved.session) return null;
         current = saved.session;
-        storedToken = current.refreshToken;
+        storedTokens = [current.refreshToken!];
       } else {
         // Signed out during the last attempt: what is held is for the sign-out to revoke, not to be used.
         if (this.isEnded(sessionId)) return null;
         current = held;
+        storedTokens.push(held.refreshToken!);
       }
     }
 
@@ -340,10 +347,10 @@ export class RefreshCoordinator {
     };
     if (r.idToken) await this.refreshClaims(tenant, redeemed, r.idToken);
 
-    const saved = await this.trySave(redeemed, storedToken!);
+    const saved = await this.trySave(redeemed, storedTokens);
     // A sign-out during the last failing attempt is no different from one during a write that succeeds.
     if (!saved.written && !this.isEnded(sessionId)) {
-      this.hold(redeemed, storedToken!);
+      this.hold(redeemed, storedTokens);
       return redeemed;
     }
 
@@ -375,10 +382,10 @@ export class RefreshCoordinator {
 
   /** Writes a redeemed session, retrying. `written: false` means the store would not take it; otherwise
    * `session` is what the session now is, or null if it was signed out or removed meanwhile. */
-  private async trySave(redeemed: BffSession, storedToken: string): Promise<{ written: boolean; session: BffSession | null }> {
+  private async trySave(redeemed: BffSession, storedTokens: string[]): Promise<{ written: boolean; session: BffSession | null }> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const session = await within(RefreshCoordinator.SAVE_TIMEOUT_MS, this.save(redeemed, storedToken, attempt > 0));
+        const session = await within(RefreshCoordinator.SAVE_TIMEOUT_MS, this.save(redeemed, storedTokens, attempt > 0));
         return { written: true, session };
       } catch (e) {
         if (attempt >= RefreshCoordinator.SAVE_BACKOFF_MS.length) {
@@ -391,7 +398,7 @@ export class RefreshCoordinator {
     }
   }
 
-  private async save(redeemed: BffSession, storedToken: string, retrying: boolean): Promise<BffSession | null> {
+  private async save(redeemed: BffSession, storedTokens: string[], retrying: boolean): Promise<BffSession | null> {
     const sessionId = redeemed.sessionId;
     if (this.isEnded(sessionId)) {
       // A write reported as failed may have landed all the same.
@@ -402,7 +409,7 @@ export class RefreshCoordinator {
     // set() creates as well as replaces, so a session that has gone must not be written.
     const stored = await this.store.get(sessionId);
     if (!stored) return null;
-    if (stored.refreshToken !== storedToken) return stored; // moved on since it was read; newer than this
+    if (!storedTokens.includes(stored.refreshToken!)) return stored; // moved on since it was read; newer than this
 
     try {
       await this.store.set(redeemed);
@@ -416,25 +423,30 @@ export class RefreshCoordinator {
 
   private async removeDead(sessionId: string): Promise<void> {
     this.held.delete(sessionId);
-    await within(RefreshCoordinator.SAVE_TIMEOUT_MS, this.store.remove(sessionId));
+    // The session is dead whether or not the store can remove it, so the request is answered as signed out.
+    try {
+      await within(RefreshCoordinator.SAVE_TIMEOUT_MS, this.store.remove(sessionId));
+    } catch (e) {
+      this.log('a session that has ended could not be removed', errorText(e, sessionId));
+    }
   }
 
   private heldFor(stored: BffSession): BffSession | undefined {
     this.purgeHeld();
     const held = this.held.get(stored.sessionId);
     if (!held) return undefined;
-    if (stored.refreshToken === held.storedToken) return held.session;
+    if (held.storedTokens.includes(stored.refreshToken!)) return held.session;
     // The store has moved on, so what is held is older than what it has.
     this.held.delete(stored.sessionId);
     return undefined;
   }
 
-  private hold(redeemed: BffSession, storedToken: string): void {
+  private hold(redeemed: BffSession, storedTokens: string[]): void {
     this.purgeHeld();
     this.held.delete(redeemed.sessionId); // re-inserted, so that it is the newest
     this.held.set(redeemed.sessionId, {
       session: redeemed,
-      storedToken,
+      storedTokens,
       until: Math.min(Date.now() + RefreshCoordinator.HELD_LIFETIME_MS, redeemed.expiresAt),
     });
     while (this.held.size > RefreshCoordinator.MAX_HELD) this.held.delete(this.held.keys().next().value!);

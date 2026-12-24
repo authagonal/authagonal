@@ -231,12 +231,12 @@ internal sealed class BffRefreshCoordinator(
                 return null; // logged out underneath us
             }
 
-            // What the store holds, which a write is checked against. It is behind `current` while a redeemed
-            // session is held because the store would not take it.
-            var storedToken = current.RefreshToken;
+            // What the store may hold, which a write is checked against: what was just read, and, once a write of a
+            // held session has been reported as failed, that session's token too, since the write may have landed.
+            string?[] storedTokens = [current.RefreshToken];
             if (HeldFor(current) is { } held)
             {
-                var (written, result) = await TrySaveAsync(held, storedToken!);
+                var (written, result) = await TrySaveAsync(held, storedTokens);
                 if (written)
                 {
                     // Signed out during the write: left held, for the sign-out to revoke.
@@ -246,7 +246,7 @@ internal sealed class BffRefreshCoordinator(
                     if (result is null)
                         return null;
                     current = result;
-                    storedToken = current.RefreshToken;
+                    storedTokens = [current.RefreshToken];
                 }
                 else
                 {
@@ -254,6 +254,7 @@ internal sealed class BffRefreshCoordinator(
                     if (IsEnded(sessionId))
                         return null;
                     current = held;
+                    storedTokens = [.. storedTokens, held.RefreshToken];
                 }
             }
 
@@ -326,12 +327,12 @@ internal sealed class BffRefreshCoordinator(
                 await TryRefreshClaimsAsync(tenant, redeemed, tokenResult.IdToken);
             }
 
-            var (saved, outcome) = await TrySaveAsync(redeemed, storedToken!);
+            var (saved, outcome) = await TrySaveAsync(redeemed, storedTokens);
             if (!saved)
             {
                 // Held first and the sign-out looked for after: one that comes later than this finds it held. One
                 // that came during the last attempt is no different from one during a write that succeeds.
-                Hold(redeemed, storedToken!);
+                Hold(redeemed, storedTokens);
                 if (!IsEnded(sessionId))
                 {
                     // Room is made only now, so that a signed-out session does not take another's place.
@@ -405,14 +406,15 @@ internal sealed class BffRefreshCoordinator(
         try
         {
             var stored = await store.GetAsync(sessionId);
-            // Taken only once the store has answered: a sign-out that fails here is tried again.
-            var held = _held.TryRemove(sessionId, out var heldNow) ? heldNow : heldAtStart;
-            var refreshToken = held is not null && (stored is null || stored.RefreshToken == held.StoredToken)
+            var held = _held.TryGetValue(sessionId, out var heldNow) ? heldNow : heldAtStart;
+            var refreshToken = held is not null && (stored is null || held.StoredTokens.Contains(stored.RefreshToken))
                 ? held.Session.RefreshToken
                 : stored?.RefreshToken ?? session.RefreshToken;
             if (tenant is not null && refreshToken is not null)
                 await RevokeQuietlyAsync(tenant, refreshToken);
             await store.RemoveAsync(sessionId);
+            // Forgotten only once the session is removed: a sign-out that fails is tried again, and must find it.
+            _held.TryRemove(sessionId, out _);
         }
         finally
         {
@@ -423,13 +425,13 @@ internal sealed class BffRefreshCoordinator(
 
     /// <summary>Writes a redeemed session, retrying. <c>Written</c> false means the store would not take it;
     /// otherwise <c>Session</c> is what the session now is, or null if it was signed out or removed meanwhile.</summary>
-    private async Task<(bool Written, BffSession? Session)> TrySaveAsync(BffSession redeemed, string storedToken)
+    private async Task<(bool Written, BffSession? Session)> TrySaveAsync(BffSession redeemed, string?[] storedTokens)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                return (true, await BoundedAsync(SaveTimeout, t => SaveAsync(redeemed, storedToken, attempt > 0, t)));
+                return (true, await BoundedAsync(SaveTimeout, t => SaveAsync(redeemed, storedTokens, attempt > 0, t)));
             }
             catch (Exception ex) when (attempt < SaveBackoff.Length)
             {
@@ -449,7 +451,7 @@ internal sealed class BffRefreshCoordinator(
         }
     }
 
-    private async Task<BffSession?> SaveAsync(BffSession redeemed, string storedToken, bool retrying, CancellationToken ct)
+    private async Task<BffSession?> SaveAsync(BffSession redeemed, string?[] storedTokens, bool retrying, CancellationToken ct)
     {
         var sessionId = redeemed.SessionId;
         if (IsEnded(sessionId))
@@ -464,7 +466,7 @@ internal sealed class BffRefreshCoordinator(
         var stored = await store.GetAsync(sessionId, ct);
         if (stored is null)
             return null;
-        if (stored.RefreshToken != storedToken)
+        if (!storedTokens.Contains(stored.RefreshToken))
             return stored; // moved on since it was read; what is there is newer than this
 
         try
@@ -528,8 +530,18 @@ internal sealed class BffRefreshCoordinator(
     private async Task RemoveDeadAsync(string sessionId)
     {
         _held.TryRemove(sessionId, out _);
-        using var cts = new CancellationTokenSource(SaveTimeout);
-        await store.RemoveAsync(sessionId, cts.Token).WaitAsync(cts.Token);
+        // The session is dead whether or not the store can remove it, so the request is answered as signed out.
+        try
+        {
+            using var cts = new CancellationTokenSource(SaveTimeout);
+            await store.RemoveAsync(sessionId, cts.Token).WaitAsync(cts.Token);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                BffSessionRef.Scrub(ex, sessionId), "BFF refresh: session {SessionRef} has ended but could not be removed.",
+                BffSessionRef.Of(sessionId));
+        }
     }
 
     private BffSession? HeldFor(BffSession stored)
@@ -537,7 +549,7 @@ internal sealed class BffRefreshCoordinator(
         PurgeHeld();
         if (!_held.TryGetValue(stored.SessionId, out var held))
             return null;
-        if (stored.RefreshToken == held.StoredToken)
+        if (held.StoredTokens.Contains(stored.RefreshToken))
             return held.Session;
 
         // The store has moved on, so what is held is older than what it has.
@@ -545,11 +557,11 @@ internal sealed class BffRefreshCoordinator(
         return null;
     }
 
-    private void Hold(BffSession redeemed, string storedToken)
+    private void Hold(BffSession redeemed, string?[] storedTokens)
     {
         PurgeHeld();
         var until = DateTimeOffset.UtcNow + HeldLifetime;
-        _held[redeemed.SessionId] = new Held(redeemed, storedToken, until < redeemed.ExpiresAt ? until : redeemed.ExpiresAt);
+        _held[redeemed.SessionId] = new Held(redeemed, storedTokens, until < redeemed.ExpiresAt ? until : redeemed.ExpiresAt);
     }
 
     private void PurgeHeld()
@@ -616,7 +628,9 @@ internal sealed class BffRefreshCoordinator(
 
     private static string LeaseKey(BffSession session) => $"bff-refresh:{session.TenantKey}:{session.SessionId}";
 
-    private sealed record Held(BffSession Session, string StoredToken, DateTimeOffset Until);
+    /// <summary>A redeemed session the store would not take, and the refresh tokens the store may have held at the
+    /// time.</summary>
+    private sealed record Held(BffSession Session, string?[] StoredTokens, DateTimeOffset Until);
 
     private sealed class Flight
     {
@@ -741,10 +755,11 @@ internal sealed class BffRefreshCoordinator(
     {
         try
         {
-            if (leases is not null)
-                await leases.ReleaseAsync(leaseKey, holder, CancellationToken.None);
-            else
-                await _lockStore!.ReleaseRefreshLockAsync(sessionId, CancellationToken.None);
+            var release = leases is not null
+                ? leases.ReleaseAsync(leaseKey, holder, CancellationToken.None)
+                : _lockStore!.ReleaseRefreshLockAsync(sessionId, CancellationToken.None);
+            // Bounded: the caller is waiting. Not cancelled, so that a release which is only slow still happens.
+            await release.WaitAsync(SaveTimeout);
         }
         catch (Exception ex)
         {

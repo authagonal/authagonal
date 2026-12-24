@@ -866,6 +866,160 @@ public sealed class BffRefreshSaveTests
         Assert.NotNull(services.GetRequiredService<BffRefreshCoordinator>()); // resolved from the root
     }
 
+    [Fact]
+    public async Task ASignOutThatCannotRemoveTheSession_LeavesTheHeldTokenForTheNextToRevoke()
+    {
+        var store = new Store();
+        var tokens = new Tokens();
+        var coordinator = Coordinator(store, tokens);
+        var session = await SeedAsync(store);
+        store.Broken = true;
+        await coordinator.EnsureFreshAsync(session);
+        store.Broken = false;
+        store.FailingRemovals = 1;
+        tokens.Revoking = Task.FromException(new HttpRequestException("provider down"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.EndSessionAsync(session, Tenant));
+
+        tokens.Revoking = Task.CompletedTask;
+        tokens.Revoked.Clear();
+        await coordinator.EndSessionAsync(session, Tenant);
+
+        Assert.Equal(["refresh-2"], tokens.Revoked);
+        Assert.Equal(0, coordinator.HeldCount);
+    }
+
+    [Theory]
+    [InlineData("fails")]
+    [InlineData("never settles")]
+    public async Task ADeadSessionWhoseRemovalDoesNotGoThrough_IsStillAnsweredAsDead(string removal)
+    {
+        foreach (var left in new[] { 30, -1 })
+        {
+            var store = new Store();
+            var coordinator = Coordinator(store, new Tokens { GoodFor = 0 });
+            var session = await SeedAsync(store);
+            session.AccessTokenExpiresAt = DateTimeOffset.UtcNow.AddSeconds(left);
+            await store.SetAsync(session);
+            if (removal == "fails")
+                store.FailingRemovals = 1;
+            else
+                store.RemovalsHang = true;
+
+            Assert.Null(await coordinator.EnsureFreshAsync(session).WaitAsync(Patience));
+        }
+    }
+
+    [Fact]
+    public async Task ARedemptionAfterAHeldWriteThatLandedButWasReportedAsFailed_IsStored()
+    {
+        var (store, tokens, coordinator, session) = await HeldWriteReportedFailedAsync();
+
+        Assert.Equal("access-3", (await coordinator.EnsureFreshAsync(session))?.AccessToken);
+        Assert.Equal("refresh-3", (await store.GetAsync(session.SessionId))?.RefreshToken);
+        Assert.Equal(["refresh-1", "refresh-2"], tokens.Presented);
+        Assert.Equal(0, coordinator.HeldCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AResultHeldOverAHeldWriteThatLandedButWasReportedAsFailed_IsNotLost(bool signingOut)
+    {
+        var (store, tokens, coordinator, session) =
+            await HeldWriteReportedFailedAsync(_ => throw new InvalidOperationException("store down"));
+
+        Assert.Equal("access-3", (await coordinator.EnsureFreshAsync(session))?.AccessToken);
+        Assert.Equal("refresh-2", (await store.GetAsync(session.SessionId))?.RefreshToken);
+        store.Writing = null;
+
+        if (signingOut)
+        {
+            await coordinator.EndSessionAsync(session, Tenant);
+            Assert.Equal(["refresh-3"], tokens.Revoked);
+        }
+        else
+        {
+            Assert.Equal("access-4", (await coordinator.EnsureFreshAsync(session))?.AccessToken);
+            Assert.Equal("refresh-4", (await store.GetAsync(session.SessionId))?.RefreshToken);
+            Assert.Equal(["refresh-1", "refresh-2", "refresh-3"], tokens.Presented);
+        }
+        Assert.Equal(0, coordinator.HeldCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AfterAHeldWriteReportedAsFailed_ASessionChangedDuringTheRedemption_IsLeftSo(bool removed)
+    {
+        var (store, tokens, coordinator, session) = await HeldWriteReportedFailedAsync();
+        tokens.Redeeming = async () =>
+        {
+            store.Writing = null;
+            if (removed)
+            {
+                await store.RemoveAsync(session.SessionId);
+                return;
+            }
+            // Another instance has refreshed since.
+            var theirs = (await store.GetAsync(session.SessionId))!;
+            theirs.RefreshToken = "refresh-9";
+            await store.SetAsync(theirs);
+        };
+
+        var result = await coordinator.EnsureFreshAsync(session);
+
+        Assert.Equal(removed ? null : "refresh-9", result?.RefreshToken);
+        Assert.Equal(removed ? null : "refresh-9", (await store.GetAsync(session.SessionId))?.RefreshToken);
+        Assert.Equal(0, coordinator.HeldCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALockReleaseThatNeverCompletes_KeepsNeitherARefreshNorASignOutWaiting(bool lease)
+    {
+        var never = new TaskCompletionSource().Task;
+        var tokens = new Tokens();
+        var locking = new LockingStore { Releasing = never };
+        var store = lease ? new Store() : locking.Inner;
+        var coordinator = new BffRefreshCoordinator(
+            tokens, lease ? store : locking, new Resolver(Tenant), Settings(), NullLogger<BffRefreshCoordinator>.Instance,
+            lease ? new Leases { Releasing = never } : null);
+        var session = await SeedAsync(store);
+
+        Assert.Equal("access-2", (await coordinator.EnsureFreshAsync(session).WaitAsync(Patience))?.AccessToken);
+        await coordinator.EndSessionAsync(session, Tenant).WaitAsync(Patience);
+        Assert.Null(await store.GetAsync(session.SessionId));
+    }
+
+    /// <summary>A world in which refresh-2 is held, due again, and the last attempt to write it is applied but
+    /// reported as failed. <paramref name="after"/> is given the writes that follow.</summary>
+    private static async Task<(Store, Tokens, BffRefreshCoordinator, BffSession)> HeldWriteReportedFailedAsync(
+        Action<Action>? after = null)
+    {
+        var store = new Store();
+        var tokens = new Tokens { ExpiresIn = 30 }; // inside the threshold again at once
+        var coordinator = Coordinator(store, tokens);
+        var session = await SeedAsync(store);
+        store.Broken = true;
+        await coordinator.EnsureFreshAsync(session);
+        store.Broken = false;
+        var writes = 0;
+        store.Writing = (_, write) =>
+        {
+            if (++writes > 3)
+            {
+                if (after is null) write();
+                else after(write);
+                return Task.CompletedTask;
+            }
+            if (writes == 3)
+                write();
+            throw new InvalidOperationException("store down");
+        };
+        return (store, tokens, coordinator, session);
+    }
+
     private static BffTenantConfig Tenant { get; } =
         new() { Authority = "https://idp.example", ClientId = "bff", ClientSecret = "secret", Scope = ["openid", "offline_access"] };
 
@@ -949,9 +1103,12 @@ public sealed class BffRefreshSaveTests
         }
 
         public int FailingRemovals;
+        public bool RemovalsHang;
 
         public Task RemoveAsync(string id, CancellationToken ct = default)
         {
+            if (RemovalsHang)
+                return new TaskCompletionSource().Task;
             if (FailingRemovals > 0)
             {
                 FailingRemovals--;
@@ -976,7 +1133,8 @@ public sealed class BffRefreshSaveTests
         public int ExpiresIn { get; init; } = 3600;
         public string? IdToken { get; init; } = "id-2";
         public int GoodFor { get; init; } = int.MaxValue;
-        public Task Revoking { get; init; } = Task.CompletedTask;
+        public Task Revoking { get; set; } = Task.CompletedTask;
+        public Func<Task>? Redeeming { get; set; }
         public ConcurrentQueue<string> Presented { get; } = new();
         public ConcurrentQueue<string> Revoked { get; } = new();
         public int Presentations => Presented.Count;
@@ -991,6 +1149,7 @@ public sealed class BffRefreshSaveTests
             GivenToken = ct;
             Entered.TrySetResult();
             if (Hold) await _gate.Task;
+            if (Redeeming is { } redeeming) await redeeming();
             if (spent || Presented.Count > GoodFor) throw new BffTokenException("replayed", 400, "invalid_grant");
 
             var n = Interlocked.Increment(ref _issued);
@@ -1010,6 +1169,7 @@ public sealed class BffRefreshSaveTests
     private sealed class Leases : ILeaseProvider
     {
         private readonly ConcurrentDictionary<string, string> _held = new();
+        public Task? Releasing { get; init; }
 
         public Task<bool> TryAcquireOrRenewAsync(string resource, string nodeId, TimeSpan ttl, CancellationToken ct = default) =>
             Task.FromResult(_held.GetOrAdd(resource, nodeId) == nodeId);
@@ -1017,7 +1177,7 @@ public sealed class BffRefreshSaveTests
         public Task ReleaseAsync(string resource, string nodeId, CancellationToken ct = default)
         {
             _held.TryRemove(new KeyValuePair<string, string>(resource, nodeId));
-            return Task.CompletedTask;
+            return Releasing ?? Task.CompletedTask;
         }
     }
 
@@ -1068,10 +1228,12 @@ public sealed class BffRefreshSaveTests
             return Task.FromResult(_locked.TryAdd(sessionId, true));
         }
 
+        public Task? Releasing { get; init; }
+
         public Task ReleaseRefreshLockAsync(string sessionId, CancellationToken ct = default)
         {
             _locked.TryRemove(sessionId, out _);
-            return Task.CompletedTask;
+            return Releasing ?? Task.CompletedTask;
         }
         public Task<BffSession?> GetAsync(string id, CancellationToken ct = default) => Inner.GetAsync(id, ct);
         public Task SetAsync(BffSession session, CancellationToken ct = default) => Inner.SetAsync(session, ct);

@@ -708,3 +708,132 @@ test('a sign-out whose held token loses its place while the store is read still 
     assert.deepEqual([...c.held.keys()], ['b']);
   });
 });
+
+test('a sign-out that could not remove the session still has the held token to revoke the next time', async () => {
+  const store = memory();
+  const oidc = idp();
+  const c = coordinator(store, oidc);
+  const session = await seeded(store);
+  store.broken = true;
+  await c.ensureFresh(session);
+  store.broken = false;
+
+  const { remove } = store;
+  const { revoke } = oidc;
+  store.remove = async () => { throw new Error('store down'); };
+  oidc.revoke = async () => { throw new Error('provider down'); };
+  await assert.rejects(c.endSession(session, tenant), /store down/);
+  store.remove = remove;
+  oidc.revoke = revoke;
+  oidc.revoked.length = 0;
+  await c.endSession(session, tenant);
+
+  assert.deepEqual(oidc.revoked, ['rt2']);
+  assert.equal(c.held.size, 0);
+});
+
+const rejecting = { refresh: async () => { throw new BffTokenError('rejected', 400, 'invalid_grant'); } };
+
+for (const [how, remove] of [['fails', async () => { throw new Error('store down for s1'); }], ['never settles', () => new Promise(() => {})]]) {
+  test(`a dead session whose removal ${how} is still answered as dead, and the failure is logged`, async () => {
+    await withLimits({ SAVE_TIMEOUT_MS: 100 }, async () => {
+      for (const left of [30_000, -1_000]) {
+        const store = memory();
+        store.remove = remove;
+        const logged = [];
+        const session = { ...seed(), accessTokenExpiresAt: Date.now() + left };
+        await store.set(session);
+        const c = new RefreshCoordinator(tenants, () => rejecting, store, options, (...args) => logged.push(args));
+
+        assert.equal(await c.ensureFresh(session), null);
+        assert.equal(logged.length, 1);
+        assert.match(logged[0][0], /could not be removed/);
+        assert.ok(!logged[0][1].includes('s1'), logged[0][1]);
+      }
+    });
+  });
+}
+
+/** A world in which rt2 is held, due again, and the last attempt to write it is applied but reported as failed.
+ * `after` is given the writes that follow. */
+async function heldWriteReportedFailed(after = (write) => write()) {
+  const store = memory();
+  const oidc = idp({ expiresIn: 30 });
+  const c = coordinator(store, oidc);
+  const session = await seeded(store);
+  store.broken = true;
+  await c.ensureFresh(session);
+  store.broken = false;
+  const healthy = store.set;
+  onSet(store, async (n, write) => {
+    if (n > 3) return after(write);
+    if (n === 3) await write();
+    throw new Error('store down');
+  });
+  return { store, oidc, c, session, heal: () => { store.set = healthy; } };
+}
+
+test('a redemption after a held write that landed but was reported as failed is stored', async () => {
+  const { store, oidc, c, session } = await heldWriteReportedFailed();
+
+  assert.equal((await c.ensureFresh(session)).accessToken, 'at3');
+  assert.equal((await store.get('s1')).refreshToken, 'rt3');
+  assert.deepEqual(oidc.presented, ['rt1', 'rt2']);
+  assert.equal(c.held.size, 0);
+});
+
+for (const then of ['written by the next request', 'revoked by a sign-out']) {
+  test(`a result held over a held write that landed but was reported as failed is ${then}`, async () => {
+    const { store, oidc, c, session, heal } = await heldWriteReportedFailed(async () => { throw new Error('store down'); });
+
+    assert.equal((await c.ensureFresh(session)).accessToken, 'at3');
+    assert.equal((await store.get('s1')).refreshToken, 'rt2');
+    heal();
+
+    if (then === 'revoked by a sign-out') {
+      await c.endSession(session, tenant);
+      assert.deepEqual(oidc.revoked, ['rt3']);
+    } else {
+      assert.equal((await c.ensureFresh(session)).accessToken, 'at4');
+      assert.equal((await store.get('s1')).refreshToken, 'rt4');
+      assert.deepEqual(oidc.presented, ['rt1', 'rt2', 'rt3']);
+    }
+    assert.equal(c.held.size, 0);
+  });
+}
+
+for (const meanwhile of ['written by another instance', 'removed']) {
+  test(`after a held write reported as failed, a session ${meanwhile} during the redemption is left so`, async () => {
+    const { store, oidc, c, session, heal } = await heldWriteReportedFailed();
+    const { refresh } = oidc;
+    oidc.refresh = async (...args) => {
+      heal();
+      if (meanwhile === 'removed') await store.remove('s1');
+      else await store.set({ ...session, refreshToken: 'rt9', accessToken: 'at9' });
+      return refresh(...args);
+    };
+
+    const result = await c.ensureFresh(session);
+
+    assert.equal(result?.refreshToken, meanwhile === 'removed' ? undefined : 'rt9');
+    assert.equal((await store.get('s1'))?.refreshToken, meanwhile === 'removed' ? undefined : 'rt9');
+    assert.equal(c.held.size, 0);
+  });
+}
+
+test('a lock release that never settles keeps neither a refresh nor a sign-out waiting, and is logged', async () => {
+  await withLimits({ SAVE_TIMEOUT_MS: 100 }, async () => {
+    const store = memory();
+    store.acquireRefreshLock = async () => true;
+    store.releaseRefreshLock = () => new Promise(() => {});
+    const logged = [];
+    const c = new RefreshCoordinator(tenants, () => idp(), store, options, (msg) => logged.push(msg));
+    const session = await seeded(store);
+    const within = (work) => Promise.race([work, new Promise((_, no) => setTimeout(() => no(new Error('still waiting')), 2_000).unref())]);
+
+    assert.equal((await within(c.ensureFresh(session))).accessToken, 'at2');
+    await within(c.endSession(session, tenant));
+    assert.equal(await store.get('s1'), null);
+    assert.equal(logged.filter((m) => /lock could not be released/.test(m)).length, 2);
+  });
+});

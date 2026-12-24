@@ -417,6 +417,20 @@
   `/bff/logout` on the same instance (`docs/bff.md` covers other removals), and that logout revokes the newest refresh
   token. `IBffSessionStore.SetAsync` / `IBffSessionStore.set` now receives a new object after a refresh, not the one the
   store returned.
+- **BFF: a sign-out that cannot remove the session can be tried again without losing the newest refresh token.** A
+  refreshed token held in memory was forgotten before the session was removed, so when the removal then failed, the next
+  attempt revoked the spent token and left the new one valid. `Authagonal.Bff` and `@authagonal/bff` now keep it until
+  the session is removed.
+- **BFF: a session the identity provider has ended is answered as signed out when the store cannot remove it.** A
+  removal that failed gave the request an error. `Authagonal.Bff` and `@authagonal/bff` now log it and answer as for
+  any signed-out session, and treat a removal that has not finished after 3 seconds the same way.
+- **BFF: the newest refresh token is kept when a store saves a write and reports it as failed.** When a store did that
+  with a refreshed token held in memory, the token from the next refresh could be taken for older than what the store
+  had, and was then neither saved, kept nor revoked at sign-out, so the following refresh presented a spent token.
+  `Authagonal.Bff` and `@authagonal/bff` now save it, or keep it until they can.
+- **BFF: a refresh lock that is slow to release no longer keeps requests waiting.** A request or a sign-out waited for
+  as long as the release took, without limit if it never finished. `Authagonal.Bff` and `@authagonal/bff` now stop
+  waiting after 3 seconds and log it (at Debug in `Authagonal.Bff`); a lock that is not released expires on its own.
 - **BFF: an identity provider having a bad minute no longer signs users out.** Both `Authagonal.Bff` and
   `@authagonal/bff` ended the session on any error answer from the token endpoint, a 503 or a 429 included. A session
   now ends only when the answer is a 4xx whose OAuth `error` is `invalid_grant`. After anything else, `invalid_client`
