@@ -243,15 +243,17 @@ export class OidcClient {
     }, signal);
   }
 
+  /** Rejects when the provider answers 5xx or not at all, so that the caller can try again. */
   async revoke(clientId: string, clientSecret: string, refreshToken: string): Promise<void> {
     const m = await this.meta();
     if (!m.revocation_endpoint) return;
-    await fetch(m.revocation_endpoint, {
+    const res = await fetch(m.revocation_endpoint, {
       signal: AbortSignal.timeout(OidcClient.REVOKE_TIMEOUT_MS),
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId, client_secret: clientSecret }),
-    }).catch(() => { /* best-effort */ });
+    });
+    if (res.status >= 500) throw new BffTokenError(`Revocation endpoint returned ${res.status}.`, res.status);
   }
 
   private async postToken(endpoint: string, form: Record<string, string>, signal?: AbortSignal): Promise<TokenResult> {

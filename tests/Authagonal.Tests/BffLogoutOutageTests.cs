@@ -6,6 +6,7 @@ using Authagonal.Bff;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Tests;
 
@@ -49,11 +50,39 @@ public sealed class BffLogoutOutageTests
 
         var response = await host.LogoutAsync();
 
-        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(8));
+        // Two seconds for the revocation, and not the second attempt's as well.
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(4.4));
         AssertCookieCleared(response);
         Assert.Null(await host.Store.GetAsync("s1"));
         Assert.StartsWith($"{idp.Authority}/end?", response.Headers.Location!.ToString());
-        Assert.Equal(1, idp.Revocations);
+        await UntilAsync(() => idp.Revocations == 2);
+        await UntilAsync(() => host.Warnings.Count == 1);
+        Assert.DoesNotContain("refresh-1", host.Warnings.Single());
+    }
+
+    [Theory]
+    [InlineData(200, 200, 1, 0)]
+    [InlineData(503, 200, 2, 0)]
+    [InlineData(500, 503, 2, 1)]
+    public async Task ARevocationAnswered5xx_IsTriedOnceMore(int first, int second, int requests, int warnings)
+    {
+        await using var idp = Idp.Start(Discovery.Works, first, second);
+        await using var host = await Host.StartAsync(idp.Authority);
+
+        var response = await host.LogoutAsync();
+
+        AssertCookieCleared(response);
+        Assert.Null(await host.Store.GetAsync("s1"));
+        Assert.Equal(requests, idp.Revocations);
+        Assert.Equal(warnings, host.Warnings.Count);
+        Assert.DoesNotContain(host.Warnings, w => w.Contains("refresh-1", StringComparison.Ordinal));
+    }
+
+    private static async Task UntilAsync(Func<bool> met)
+    {
+        for (var i = 0; i < 100 && !met(); i++)
+            await Task.Delay(100);
+        Assert.True(met());
     }
 
     [Fact]
@@ -79,7 +108,7 @@ public sealed class BffLogoutOutageTests
 
     public enum Discovery { Works, Unreachable, Unavailable, Hangs }
 
-    /// <summary>Its revocation endpoint never answers.</summary>
+    /// <summary>Its revocation endpoint answers with the statuses given, in turn, and then never.</summary>
     private sealed class Idp : IAsyncDisposable
     {
         private readonly HttpListener _listener = new();
@@ -91,7 +120,7 @@ public sealed class BffLogoutOutageTests
         public string Authority { get; }
         public int Revocations => Volatile.Read(ref _revocations);
 
-        private Idp(Discovery discovery)
+        private Idp(Discovery discovery, int[] revocationStatuses)
         {
             var free = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
             free.Start();
@@ -114,8 +143,16 @@ public sealed class BffLogoutOutageTests
                     try { context = await _listener.GetContextAsync(); } catch { return; }
                     if (context.Request.Url!.AbsolutePath == "/revoke")
                     {
-                        Interlocked.Increment(ref _revocations);
-                        _unanswered.Enqueue(context);
+                        var attempt = Interlocked.Increment(ref _revocations);
+                        if (attempt <= revocationStatuses.Length)
+                        {
+                            context.Response.StatusCode = revocationStatuses[attempt - 1];
+                            context.Response.Close();
+                        }
+                        else
+                        {
+                            _unanswered.Enqueue(context);
+                        }
                         _revocationReceived.TrySetResult();
                     }
                     else if (discovery == Discovery.Hangs)
@@ -134,7 +171,7 @@ public sealed class BffLogoutOutageTests
             });
         }
 
-        public static Idp Start(Discovery discovery) => new(discovery);
+        public static Idp Start(Discovery discovery, params int[] revocationStatuses) => new(discovery, revocationStatuses);
 
         public async ValueTask DisposeAsync()
         {
@@ -154,8 +191,11 @@ public sealed class BffLogoutOutageTests
 
         public IBffSessionStore Store { get; }
 
-        private Host(WebApplication app)
+        public ConcurrentQueue<string> Warnings { get; }
+
+        private Host(WebApplication app, ConcurrentQueue<string> warnings)
         {
+            Warnings = warnings;
             _app = app;
             _client = app.GetTestClient();
             Store = app.Services.GetRequiredService<IBffSessionStore>();
@@ -165,6 +205,8 @@ public sealed class BffLogoutOutageTests
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseTestServer();
+            var warnings = new ConcurrentQueue<string>();
+            builder.Logging.AddProvider(new RevocationWarnings(warnings));
             builder.Services.AddSingleton<IBffSessionStore, CancellableStore>();
             builder.Services.AddAuthagonalBff(o =>
             {
@@ -176,7 +218,7 @@ public sealed class BffLogoutOutageTests
             var app = builder.Build();
             app.MapAuthagonalBff();
             await app.StartAsync();
-            var host = new Host(app);
+            var host = new Host(app, warnings);
             await host.Store.SetAsync(new BffSession
             {
                 SessionId = "s1", Subject = "u", IdToken = "i", AccessToken = "access-1", RefreshToken = "refresh-1",
@@ -227,5 +269,22 @@ public sealed class BffLogoutOutageTests
 
         public Task<int> RemoveBySidAsync(string sid, string? tenantKey = null, CancellationToken ct = default) => Task.FromResult(0);
         public Task<int> RemoveBySubjectAsync(string subject, string? tenantKey = null, CancellationToken ct = default) => Task.FromResult(0);
+    }
+
+    /// <summary>The warnings about revocation, message and exception together.</summary>
+    private sealed class RevocationWarnings(ConcurrentQueue<string> lines) : ILoggerProvider, ILogger
+    {
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            var message = formatter(state, exception);
+            if (logLevel == LogLevel.Warning && message.Contains("revocation failed", StringComparison.Ordinal))
+                lines.Enqueue($"{message}\n{exception}");
+        }
+
+        public void Dispose() { }
     }
 }

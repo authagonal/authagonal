@@ -25,7 +25,7 @@ async function signOut(idp, extra = {}) {
   globalThis.fetch = idp;
   const store = new MemorySessionStore();
   await store.set({
-    sessionId: 's1', subject: 'u1', idToken: 'id', accessToken: 'at', refreshToken: 'rt',
+    sessionId: 's1', subject: 'u1', idToken: 'id', accessToken: 'at', refreshToken: 'refresh-token-7Hq2',
     accessTokenExpiresAt: Date.now() + 3600_000, expiresAt: Date.now() + 3600_000, claims: {},
   });
   const route = createBffRoute({
@@ -94,4 +94,43 @@ test('a revocation that fails outright does not stop the sign-out', async () => 
   });
   await assertSignedOut(out);
   assert.match(out.res.headers.get('location'), /\/connect\/endsession\?/);
+});
+
+/** Signs out with a revocation endpoint that answers `answers` in turn: a status, or `null` for no answer. */
+async function revoking(answers) {
+  const real = console.warn;
+  const warnings = [];
+  const posts = [];
+  console.warn = (...args) => warnings.push(args.map(String).join(' '));
+  try {
+    const out = await signOut(async (url, init) => {
+      if (String(url).endsWith('/openid-configuration')) return json(DISCOVERY);
+      posts.push(String(url));
+      const status = answers[posts.length - 1];
+      return status === null ? hang(init) : json({}, status);
+    });
+    await assertSignedOut(out);
+    return { posts: posts.length, warnings: warnings.filter((w) => w.includes('revocation failed')), took: out.took };
+  } finally { console.warn = real; }
+}
+
+for (const [name, answers, posts, warnings] of [
+  ['answered 200 is not sent again', [200], 1, 0],
+  ['answered 503 is tried once more', [503, 200], 2, 0],
+  ['answered 5xx twice is logged without the token', [500, 503], 2, 1],
+  ['never answered is tried once more, then logged', [null, null], 2, 1],
+]) {
+  test(`a revocation ${name}`, async () => {
+    await quickly(async () => {
+      const out = await revoking(answers);
+      assert.equal(out.posts, posts);
+      assert.equal(out.warnings.length, warnings);
+      assert.doesNotMatch(out.warnings.join('\n'), /refresh-token-7Hq2/);
+    });
+  });
+}
+
+test('the sign-out waits two seconds for a revocation, and not for its second attempt', async () => {
+  const out = await revoking([null, null]);
+  assert.ok(out.took < 4_000, `sign-out took ${out.took} ms`);
 });

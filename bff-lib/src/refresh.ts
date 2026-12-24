@@ -184,6 +184,7 @@ export class RefreshCoordinator {
   private static readonly CLAIMS_TIMEOUT_MS = 2_000;
   private static readonly SAVE_TIMEOUT_MS = 3_000;
   private static readonly REVOKE_TIMEOUT_MS = 2_000;
+  private static readonly REVOKE_RETRY_DELAY_MS = 500;
   /** The waits between attempts to write a redeemed session. */
   private static readonly SAVE_BACKOFF_MS = [100, 400];
 
@@ -269,10 +270,7 @@ export class RefreshCoordinator {
         : (stored?.refreshToken ?? session.refreshToken);
       // Best-effort and bounded: the removal below must happen whatever the identity provider does.
       if (tenant && refreshToken) {
-        await within(
-          RefreshCoordinator.REVOKE_TIMEOUT_MS,
-          this.oidcFor(tenant.authority).revoke(tenant.clientId, tenant.clientSecret, refreshToken),
-        ).catch((e) => this.log('refresh-token revocation failed on sign-out', e));
+        await this.revokeQuietly(tenant, refreshToken, 'refresh-token revocation failed on sign-out');
       }
       await atStore(sessionId, () => this.store.remove(sessionId), failed);
       // Forgotten only once the session is removed: a sign-out that fails is tried again, and must find it.
@@ -280,6 +278,19 @@ export class RefreshCoordinator {
     } finally {
       if (locked) await this.releaseLock(sessionId);
     }
+  }
+
+  /** Revokes, trying once more if the first attempt fails. The caller waits at most REVOKE_TIMEOUT_MS; what is still
+   * outstanding then carries on without it. Never rejects. */
+  private async revokeQuietly(tenant: BffTenantConfig, refreshToken: string, failed: string): Promise<void> {
+    const attempt = () => within(
+      RefreshCoordinator.REVOKE_TIMEOUT_MS,
+      this.oidcFor(tenant.authority).revoke(tenant.clientId, tenant.clientSecret, refreshToken),
+    );
+    const revocation = attempt()
+      .catch(() => sleep(RefreshCoordinator.REVOKE_RETRY_DELAY_MS).then(attempt))
+      .catch((e) => this.log(failed, e));
+    await within(RefreshCoordinator.REVOKE_TIMEOUT_MS, revocation).catch(() => {});
   }
 
   /** Takes the lock within LOCK_WAIT_MS, or says no. Never fails a sign-out. */
@@ -455,10 +466,7 @@ export class RefreshCoordinator {
     this.held.delete(sessionId);
     if (!saved.session) {
       // Signed out while the redemption was in the air: nobody else knows the token it returned.
-      await within(
-        RefreshCoordinator.REVOKE_TIMEOUT_MS,
-        this.oidcFor(tenant.authority).revoke(tenant.clientId, tenant.clientSecret, redeemed.refreshToken!),
-      ).catch((e) => this.log('refresh-token revocation failed after a sign-out', e));
+      await this.revokeQuietly(tenant, redeemed.refreshToken!, 'refresh-token revocation failed after a sign-out');
     }
     return saved.session;
   }

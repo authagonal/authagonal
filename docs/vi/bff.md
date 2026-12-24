@@ -123,7 +123,7 @@ Các tùy chọn liên quan: `AllowAnonymousProxyRequests` chuyển tiếp một
 
 ## Đăng xuất {#logout}
 
-`/bff/logout` thu hồi refresh token của phiên (cố gắng hết mức), xóa phiên, xóa cookie, và chuyển hướng tới endpoint end-session của auth host kèm `id_token_hint` của phiên. Khi không có phiên thì không có gì để kết thúc tại auth host, nên nó chuyển hướng thẳng tới `PostLogoutRedirectUri`. Khi có `returnUrl`, auth host chuyển hướng về `/bff/logout-callback`, nơi đích được kiểm tra lại với `ReturnUrlAllowlist` rồi mới chuyển hướng tới đó. Hãy đăng ký callback này làm post-logout redirect URI cho client.
+`/bff/logout` thu hồi refresh token của phiên (cố gắng hết mức), xóa phiên, xóa cookie, và chuyển hướng tới endpoint end-session của auth host kèm `id_token_hint` của phiên. Khi không có phiên thì không có gì để kết thúc tại auth host, nên nó chuyển hướng thẳng tới `PostLogoutRedirectUri`. Khi có `returnUrl`, auth host chuyển hướng về `/bff/logout-callback`, nơi đích được kiểm tra lại với `ReturnUrlAllowlist` rồi mới chuyển hướng tới đó. Hãy đăng ký callback này làm post-logout redirect URI cho client. Một lần thu hồi mà auth host trả về 5xx, hoặc không trả lời, sẽ được thử thêm một lần; nếu vẫn thất bại, một cảnh báo không chứa token được ghi log. Việc đăng xuất chờ thu hồi tối đa 2 giây, nên lần thử thứ hai còn dang dở lúc đó sẽ tiếp tục sau khi đã trả lời.
 
 Back-channel logout xóa các phiên ở phía server: theo `sid` khi logout token có trường này, nếu không thì xóa mọi phiên của `sub`. Việc xóa được giới hạn trong tenant có issuer đã ký token, vì `sub` chỉ là duy nhất trong phạm vi một issuer. Logout token phải mang `iat` và phải còn mới.
 

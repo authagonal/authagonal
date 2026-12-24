@@ -398,6 +398,12 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **A failed revocation at BFF sign-out is tried again and logged.** Both BFFs ignored a 5xx answer to the refresh-token
+  revocation, so the token stayed valid with nothing to show it. A revocation answered 5xx, or not at all, is now tried
+  once more and then logged as a warning, without the token. The session still ends here whatever happens, and the
+  sign-out waits at most 2 seconds; a second attempt still outstanding then carries on after the response. A custom
+  `ITokenClient.RevokeAsync` that throws is tried twice. In `@authagonal/bff`, `OidcClient.revoke` now rejects on a 5xx
+  or no answer instead of resolving.
 - **The BFF's refresh lease no longer carries the session id.** With an `ILeaseProvider`, the lease was named
   `bff-refresh:<tenant>:<session id>`, so the session cookie's value was in the lease store (and in the debug logs
   of the SQL and DynamoDB providers). The name now ends in the SHA-256 of the id. **During a rolling upgrade** old

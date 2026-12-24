@@ -129,7 +129,7 @@ A session ends on refresh only when the token endpoint answers a 4xx whose OAuth
 | `/bff/user` | 200, `isAuthenticated: true`, the claims held on the session. No token leaves by this route. |
 | `/bff/api/**` | 503 with `Retry-After`, also with `AllowAnonymousProxyRequests`. The expired token is never forwarded. |
 | `/bff/ws-ticket`, `/bff/token` (.NET) | 503 with `Retry-After`. |
-| `/bff/logout` | Signs out as usual: the session is removed and the cookie cleared. Revocation is given 2 seconds. If the `end_session_endpoint` cannot be looked up, the answer is the one for a provider that has none, so the provider's own session stays. |
+| `/bff/logout` | Signs out as usual: the session is removed and the cookie cleared. Revocation is tried twice, and the sign-out waits at most 2 seconds for it. If the `end_session_endpoint` cannot be looked up, the answer is the one for a provider that has none, so the provider's own session stays. |
 
 Apart from logout, the session cookie is left alone in every case, and the session's own lifetime cap still applies: an expired session is signed out whether or not the provider is up. After a failure, one process does not retry the same session for 5 seconds, or, when a 429 or 503 carries `Retry-After`, until that time, up to 60 seconds.
 
@@ -152,7 +152,7 @@ A refresh token is rotated: redeeming it spends it. So once the BFF has sent one
 
 ## Logout
 
-`/bff/logout` revokes the session's refresh token (best effort), removes the session, clears the cookie, and redirects to the auth host's end-session endpoint with the session's `id_token_hint`. With no session there is nothing to end at the auth host, so it redirects straight to `PostLogoutRedirectUri`. With a `returnUrl`, the auth host redirects back to `/bff/logout-callback`, which re-validates the target against `ReturnUrlAllowlist` and redirects there. Register that callback as a post-logout redirect URI for the client.
+`/bff/logout` revokes the session's refresh token (best effort), removes the session, clears the cookie, and redirects to the auth host's end-session endpoint with the session's `id_token_hint`. With no session there is nothing to end at the auth host, so it redirects straight to `PostLogoutRedirectUri`. With a `returnUrl`, the auth host redirects back to `/bff/logout-callback`, which re-validates the target against `ReturnUrlAllowlist` and redirects there. Register that callback as a post-logout redirect URI for the client. A revocation the auth host answers with a 5xx, or does not answer, is tried once more; if that fails too, a warning without the token is logged. The sign-out waits at most 2 seconds for the revocation, so a second attempt still outstanding then carries on after the response.
 
 Back-channel logout removes sessions server-side: by `sid` when the logout token has one, otherwise every session for the `sub`. Removals are scoped to the tenant whose issuer signed the token, because `sub` is unique only within an issuer. The logout token must carry `iat` and be recent.
 

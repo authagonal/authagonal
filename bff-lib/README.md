@@ -78,8 +78,11 @@ used until it actually expires. After that:
 
 - `/bff/user` answers 200 and `isAuthenticated: true` with the claims held on the session.
 - `/bff/api/**` answers 503 with `Retry-After`. The expired token is never forwarded.
-- `/bff/logout` removes the session and clears the cookie as usual, gives revocation 2 seconds, and
-  answers as for a provider with no `end_session_endpoint` if that endpoint cannot be looked up.
+- `/bff/logout` removes the session and clears the cookie as usual, waits at most 2 seconds for
+  revocation, and answers as for a provider with no `end_session_endpoint` if that endpoint cannot be
+  looked up. A revocation answered with a 5xx, or not at all, is tried once more, then logged without
+  the token. A platform that stops the process once it has responded may drop a second attempt that is
+  still outstanding.
 
 Apart from logout, the session cookie is left alone, and `sessionLifetimeSeconds` still applies. The
 same session is not retried for 5 seconds, or for as long as a 429 or 503 asked in `Retry-After`, up

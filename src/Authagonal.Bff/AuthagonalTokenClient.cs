@@ -52,8 +52,10 @@ internal sealed class AuthagonalTokenClient(
             ["client_secret"] = tenant.ClientSecret,
         };
         var client = httpClientFactory.CreateClient("AuthagonalBff");
-        using var _ = await client.PostAsync(revocationEndpoint, new FormUrlEncodedContent(form), ct);
-        // Best-effort: revocation failure must not block logout.
+        using var response = await client.PostAsync(revocationEndpoint, new FormUrlEncodedContent(form), ct);
+        // A 5xx revoked nothing; the caller tries again. Any other answer is final.
+        if ((int)response.StatusCode >= 500)
+            throw new HttpRequestException($"Revocation endpoint returned {(int)response.StatusCode}.", null, response.StatusCode);
     }
 
     public async Task<TokenResult> ExchangeTokenAsync(

@@ -15,7 +15,9 @@ public interface ITokenClient
     /// refresh token), against the given tenant.</summary>
     Task<TokenResult> RefreshAsync(BffTenantConfig tenant, string refreshToken, CancellationToken ct = default);
 
-    /// <summary>Best-effort revoke a refresh token at the given tenant's revocation endpoint.</summary>
+    /// <summary>Revoke a refresh token at the given tenant's revocation endpoint. Throw when the provider answers
+    /// 5xx or not at all: the BFF then tries once more, and logs a warning if that fails too. Signing out does not
+    /// depend on it.</summary>
     Task RevokeAsync(BffTenantConfig tenant, string refreshToken, CancellationToken ct = default);
 
     /// <summary>RFC 8693 token exchange: present the session's access token as <c>subject_token</c>

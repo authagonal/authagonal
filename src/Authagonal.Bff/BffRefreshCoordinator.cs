@@ -107,6 +107,7 @@ internal sealed class BffRefreshCoordinator(
     private static readonly TimeSpan ClaimsTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan SaveTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan RevokeTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan RevokeRetryDelay = TimeSpan.FromMilliseconds(500);
 
     /// <summary>The waits between attempts to write a redeemed session.</summary>
     private static readonly TimeSpan[] SaveBackoff = [TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(400)];
@@ -525,18 +526,32 @@ internal sealed class BffRefreshCoordinator(
         }
     }
 
-    /// <summary>Revocation is best-effort and bounded by <see cref="RevokeTimeout"/>, whatever the token client
-    /// or the discovery fetch in front of it does.</summary>
-    private async Task RevokeQuietlyAsync(BffTenantConfig tenant, string refreshToken)
+    /// <summary>Revocation is best-effort and tried twice. The caller waits for it at most
+    /// <see cref="RevokeTimeout"/>, whatever the token client or the discovery fetch in front of it does; what is
+    /// still outstanding then carries on without it.</summary>
+    private async Task RevokeQuietlyAsync(BffTenantConfig tenant, string refreshToken) =>
+        await Task.WhenAny(RevokeWithRetryAsync(tenant, refreshToken), Task.Delay(RevokeTimeout));
+
+    /// <summary>Never faults.</summary>
+    private async Task RevokeWithRetryAsync(BffTenantConfig tenant, string refreshToken)
     {
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            using var cts = new CancellationTokenSource(RevokeTimeout);
-            await tokens.RevokeAsync(tenant, refreshToken, cts.Token).WaitAsync(cts.Token);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "BFF refresh-token revocation failed on logout.");
+            try
+            {
+                using var cts = new CancellationTokenSource(RevokeTimeout);
+                await tokens.RevokeAsync(tenant, refreshToken, cts.Token).WaitAsync(cts.Token);
+                return;
+            }
+            catch (Exception) when (attempt == 1)
+            {
+                await Task.Delay(RevokeRetryDelay);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(BffSessionRef.Scrub(ex, refreshToken), "BFF refresh-token revocation failed on logout.");
+                return;
+            }
         }
     }
 
