@@ -153,7 +153,7 @@ Thuật toán hợp nhất:
 
 Một lịch production điển hình có thể trông như thế này:
 
-- **Hàng giờ:** Sao lưu tăng dần
+- **Hàng giờ, vào phút 30:** Sao lưu tăng dần, để không bao giờ bắt đầu cùng lúc với bản đầy đủ
 - **Hàng ngày (2 giờ sáng):** Sao lưu đầy đủ
 - **Hàng tuần:** Rollup (với mỗi ngày của tuần trước, hợp nhất bản đầy đủ của ngày đó với các bản tăng dần theo sau nó, xóa các bản gốc)
 

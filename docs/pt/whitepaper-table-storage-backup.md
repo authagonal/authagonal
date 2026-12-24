@@ -153,7 +153,7 @@ O **RollupService** envolve isto com limpeza: após uma mesclagem bem-sucedida, 
 
 Um agendamento típico de produção poderia ser assim:
 
-- **A cada hora:** Backup incremental
+- **A cada hora, aos 30 minutos:** Backup incremental, para que nunca comece ao mesmo tempo que o completo
 - **Diariamente (2h):** Backup completo
 - **Semanalmente:** Rollup (para cada dia da semana anterior, mescla o backup completo desse dia com os incrementais que se lhe seguiram, elimina os originais)
 

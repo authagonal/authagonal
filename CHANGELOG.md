@@ -530,11 +530,15 @@
   them as two tables. Take a new full backup, and keep the spelling in `--tables` the same on every run.
   Every run now records the tables it was asked to read (`RequestedTables`), and an incremental asked for more
   tables than its full, or for fewer, is refused. **After an upgrade that
-  adds a table, or after `IncludeSigningKeys` is turned on or off, the next incremental cannot be merged until a new
-  full backup is taken**, nor can one taken after `Tables` changes. There a run of the file-system target normally
+  adds a table, after `Tables` changes, or after `IncludeSigningKeys` is turned on or off, take a new full backup.**
+  Where the full records its list, an incremental taken since the change cannot be merged onto it, nor onto the new
+  full, which it was taken before: only later incrementals follow that one. A full taken by an earlier version records
+  no list: onto it, an incremental with more tables is merged with a warning, and one without a table that the full
+  lists is refused. Leave a refused incremental out of the list only if it belongs to a chain with a full backup of its
+  own: otherwise its changes are lost. A run of the file-system target with a `Tables` list not run there before normally
   starts a new full by itself; see the backup docs for when it does not. `BackupService` warns when it takes an
-  incremental that reads more tables than the full, or fewer, where it can read the full's manifest. A chain made by an
-  earlier version records no list and is merged with a warning. An incremental whose manifest records no `Watermark`
+  incremental that reads more tables than the full, or fewer, where it can read the full's manifest, and says nothing
+  where the fulls of an earlier version leave that unsettled. An incremental whose manifest records no `Watermark`
   is refused.
   For archives that do not record the prefix, a merge warns when the incrementals name different full backups. A rollup
   can no longer run past a later full backup: start from that one. An output id that is the id of an input, passed or
@@ -560,9 +564,9 @@
   given, and every file hash are checked first, and on a failure the inputs stay. If the target is another store than the
   source, set `RollupService.VerifySource`, or the call fails with the new backup written and nothing deleted. Reading
   back takes time in proportion to the size of the rollup.
-- **A restore warns of a backup whose manifest names another id.** A copied or renamed backup directory is still
-  restored, and the warning (`RestoreOptions.OnWarning`, or standard error) names the id in its manifest. A link or a
-  mount point that gives a backup another name gets the same warning.
+- **A restore warns of a backup whose manifest names another id.** A copied or renamed backup directory is not
+  refused for that, and the warning (`RestoreOptions.OnWarning`, or standard error) names the id in its manifest. A
+  link or a mount point that gives a backup another name gets the same warning.
 - **A SCIM group that the store cannot hold is a `400`.** A group over the storage item limit (1 MiB on Azure Tables,
   400 KB on DynamoDB) answered a `POST`, `PUT` or `PATCH` with `500`, or `503` to an organization's directory. It is
   now `400 invalidValue` and the group is left as it was. A third-party `IScimGroupStore` may throw

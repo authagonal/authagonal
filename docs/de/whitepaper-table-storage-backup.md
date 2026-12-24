@@ -153,7 +153,7 @@ Der **RollupService** umschließt dies mit einer Bereinigung: Nach einer erfolgr
 
 Ein typischer Produktionsplan könnte so aussehen:
 
-- **Stündlich:** Inkrementelle Sicherung
+- **Stündlich, zur halben Stunde:** Inkrementelle Sicherung, damit sie nie zugleich mit der vollständigen beginnt
 - **Täglich (2 Uhr):** Vollständige Sicherung
 - **Wöchentlich:** Rollup (für jeden Tag der vorherigen Woche die vollständige Sicherung dieses Tages mit den darauf folgenden Inkrementen zusammenführen, die Originale löschen)
 

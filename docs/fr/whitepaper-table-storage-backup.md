@@ -153,7 +153,7 @@ Le **RollupService** enveloppe cela d'un nettoyage : après une fusion réussie,
 
 Un calendrier de production typique pourrait ressembler à ceci :
 
-- **Toutes les heures :** sauvegarde incrémentale
+- **Toutes les heures, à la demie :** sauvegarde incrémentale, pour qu'elle ne démarre jamais en même temps que la complète
 - **Quotidien (2 h) :** sauvegarde complète
 - **Hebdomadaire :** rollup (pour chaque jour de la semaine précédente, fusionner la sauvegarde complète de ce jour avec les incréments qui l'ont suivie, supprimer les originaux)
 

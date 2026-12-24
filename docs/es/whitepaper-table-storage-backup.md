@@ -153,7 +153,7 @@ El **RollupService** envuelve esto con una limpieza: tras una fusión exitosa, e
 
 Una programación de producción típica podría verse así:
 
-- **Cada hora:** copia de seguridad incremental
+- **Cada hora, a y media:** copia de seguridad incremental, para que nunca empiece a la vez que la completa
 - **Diariamente (2:00):** copia de seguridad completa
 - **Semanalmente:** rollup (para cada día de la semana anterior, fusionar la copia completa de ese día con las incrementales que la siguieron, eliminar los originales)
 

@@ -147,7 +147,7 @@ The **RollupService** wraps this with cleanup: after a successful merge, it dele
 
 A typical production schedule might look like:
 
-- **Hourly:** Incremental backup
+- **Hourly, at half past:** Incremental backup, so that it never starts with the full
 - **Daily (2 AM):** Full backup
 - **Weekly:** Rollup (for each day of the previous week, merge that day's full backup with the incrementals that followed it, delete originals)
 
