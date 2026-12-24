@@ -93,8 +93,7 @@ internal sealed class TableTicketStore(
     /// <remarks>
     /// The handler does not know the key of a session it was not given, so a login over one that cannot be read
     /// arrives here as a new session. The old row goes with it: kept, a copy of the old cookie would open it once
-    /// it could be read again. A removal that fails fails the login, as in <see cref="RenewAsync(string,
-    /// AuthenticationTicket, HttpContext, CancellationToken)"/>.
+    /// it could be read again. It goes without being read, and the login succeeds whether or not it goes.
     /// </remarks>
     public async Task<string> StoreAsync(
         AuthenticationTicket ticket, HttpContext httpContext, CancellationToken cancellationToken)
@@ -102,12 +101,28 @@ internal sealed class TableTicketStore(
         var key = await StoreAsync(ticket);
         if (httpContext.Items[UnopenedKeyItem] is string unopened)
         {
-            // As for a replaced session above: its upstream refresh token stays.
-            await RemoveSessionAsync(unopened, dropUpstreamToken: false);
+            await RemoveUnopenedAsync(unopened, UserIdOf(ticket.Principal));
             httpContext.Items.Remove(UnopenedKeyItem);
         }
 
         return key;
+    }
+
+    // Its upstream refresh token stays, as for any replaced session. Its index row can be named only under the
+    // user signing in; where it was another user's, the index row goes when it expires or is revoked from the list.
+    private async Task RemoveUnopenedAsync(string key, string userId)
+    {
+        try
+        {
+            // The session first: where it stays, so does its index row, and it can still be listed and revoked.
+            await DeleteIfExistsAsync(sessions, SessionPk, key);
+            if (userId.Length > 0) await DeleteIfExistsAsync(sessionsByUser, UserPk(userId), key);
+        }
+        catch (Exception ex)
+        {
+            LogFailure(ex, key,
+                "was signed in over and could not be removed; its cookie opens it again if it can be read before it expires");
+        }
     }
 
     // Renewal keeps the same key: refresh the ticket + touch last-seen, but preserve the created-at. It only
@@ -172,6 +187,9 @@ internal sealed class TableTicketStore(
 
     private static string NewKey() => Guid.NewGuid().ToString("N");
 
+    private static string UserIdOf(ClaimsPrincipal principal) =>
+        principal.FindFirst("sub")?.Value ?? principal.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "";
+
     private static string CurrentKey(HttpContext httpContext, string key) =>
         httpContext.Items[ReplacedKeysItem] is Dictionary<string, string> replaced
             && replaced.TryGetValue(key, out var current) ? current : key;
@@ -195,7 +213,7 @@ internal sealed class TableTicketStore(
     /// The cookie handler does not catch what this throws, and authentication runs ahead of every route and
     /// static file, so an exception here is a 500 on whatever was asked for, for as long as the cause lasts.
     /// No failure to read removes the row. It reads again after a cipher or storage failure, and a row this node
-    /// cannot decode may be one a newer node can; the expiry sweep takes it otherwise.
+    /// cannot decode may be one a newer node can; a login over it removes it, and the expiry sweep takes it otherwise.
     /// </remarks>
     private async Task<AuthenticationTicket?> ReadAsync(
         string key, HttpContext? httpContext, CancellationToken cancellationToken)
@@ -356,9 +374,7 @@ internal sealed class TableTicketStore(
     {
         // Taken off before the ticket is serialised: it describes this write, not the session.
         var completedLogin = CookieSignInHelper.TakeCompletedLogin(ticket.Properties);
-        var userId = ticket.Principal.FindFirst("sub")?.Value
-            ?? ticket.Principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? "";
+        var userId = UserIdOf(ticket.Principal);
         var now = DateTimeOffset.UtcNow;
 
         var session = new SessionEntity
@@ -496,7 +512,7 @@ internal sealed class TableTicketStore(
         // Verify the session belongs to this user (via the index) before killing it.
         try { _ = await sessionsByUser.GetEntityAsync<SessionIndexEntity>(UserPk(userId), sessionId, cancellationToken: ct); }
         catch (RequestFailedException ex) when (ex.Status == 404) { return false; }
-        await RemoveAsync(sessionId);
+        await RevokeListedAsync(userId, sessionId);
         return true;
     }
 
@@ -506,8 +522,15 @@ internal sealed class TableTicketStore(
         var toRemove = new List<string>();
         await foreach (var e in sessionsByUser.QueryAsync<SessionIndexEntity>(x => x.PartitionKey == pk, cancellationToken: ct))
             if (e.RowKey != keepSessionId) toRemove.Add(e.RowKey);
-        foreach (var sid in toRemove) await RemoveAsync(sid);
+        foreach (var sid in toRemove) await RevokeListedAsync(userId, sid);
         return toRemove.Count;
+    }
+
+    // An index row can outlive its session row, and RemoveAsync then has no user id to find it by.
+    private async Task RevokeListedAsync(string userId, string sessionId)
+    {
+        await RemoveAsync(sessionId);
+        await DeleteIfExistsAsync(sessionsByUser, UserPk(userId), sessionId);
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];

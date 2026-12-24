@@ -213,7 +213,7 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
         Assert.Equal(next, Assert.Single(await RowsAsync(f.Sessions)).RowKey);
     }
 
-    /// <summary>The same cookie jar signs in again, and the row it named is left where it is.</summary>
+    /// <summary>The row stays until the same cookie jar signs in again, and the sign-in removes it.</summary>
     [Fact]
     public async Task Host_UndecodableRow_SignsTheUserOut_AndSigningInAgainWorks()
     {
@@ -224,12 +224,12 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
         var row = Assert.Single(await RowsAsync(sessions));
 
         Assert.Equal(HttpStatusCode.Found, (await client.GetAsync("/api/auth/session")).StatusCode);
+        Assert.Equal(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
         await SignInAsync(client);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
 
-        var rows = await RowsAsync(sessions);
-        Assert.Equal(2, rows.Count);
-        Assert.Equal(row.ETag, rows.Single(r => r.RowKey == row.RowKey).ETag);
+        Assert.NotEqual(row.RowKey, Assert.Single(await RowsAsync(sessions)).RowKey);
+        Assert.Single(await byUser.QueryAsync<SessionIndexEntity>().ToListAsync());
     }
 
     [Fact]
@@ -325,7 +325,7 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
 
     /// <summary>
     /// A read that returns null must not lead the cookie handler to remove or overwrite the row: the cookie
-    /// presented during the outage works again once the cipher does.
+    /// presented during the outage works again once the cipher does. A sign-in over the session does remove it.
     /// </summary>
     [Fact]
     public async Task Host_CipherOutage_SignsTheUserOutOnlyUntilItEnds()
@@ -340,17 +340,17 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
         // Signed out: the cookie scheme challenges.
         Assert.Equal(HttpStatusCode.Found, (await client.GetAsync("/api/auth/session")).StatusCode);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.PostAsync("/api/auth/logout", null)).StatusCode);
-        await SignInAsync(client); // still carrying the unreadable session's cookie: a second session, not an overwrite
-
-        var rows = await RowsAsync(sessions);
-        Assert.Equal(2, rows.Count);
-        Assert.Equal(row.ETag, rows.Single(r => r.RowKey == row.RowKey).ETag);
+        Assert.Equal(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
 
         cipher.DecryptDown = false;
-        var again = factory.CreateClient(new() { AllowAutoRedirect = false });
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/session");
-        request.Headers.Add("Cookie", cookie);
-        Assert.Equal(HttpStatusCode.OK, (await again.SendAsync(request)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, await SessionWithAsync(factory, cookie));
+
+        cipher.DecryptDown = true;
+        await SignInAsync(client); // still carrying the unreadable session's cookie
+        Assert.NotEqual(row.RowKey, Assert.Single(await RowsAsync(sessions)).RowKey);
+
+        cipher.DecryptDown = false;
+        Assert.Equal(HttpStatusCode.Found, await SessionWithAsync(factory, cookie));
     }
 
     [Theory]
@@ -458,19 +458,88 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
     }
 
     [Fact]
-    public async Task Host_SessionReadsFailing_SigningInAgainStartsANewSessionAndKeepsTheOld()
+    public async Task Host_SessionReadsFailing_SigningInAgainReplacesTheOldSession()
     {
         var (sessions, byUser) = NewTables();
-        var (factory, client, _) = await SignedInHostAsync(sessions, byUser);
+        var (factory, client, cookie) = await SignedInHostAsync(sessions, byUser);
         await using var _f = factory;
         var row = Assert.Single(await RowsAsync(sessions));
         sessions.ReadFault = Unreachable;
 
         await SignInAsync(client);
 
+        var replacement = Assert.Single(await RowsAsync(sessions)).RowKey;
+        Assert.NotEqual(row.RowKey, replacement);
+        Assert.Equal(replacement, Assert.Single(await byUser.QueryAsync<SessionIndexEntity>().ToListAsync()).RowKey);
+        sessions.ReadFault = null;
+        Assert.Equal(HttpStatusCode.Found, await SessionWithAsync(factory, cookie));
+    }
+
+    [Fact]
+    public async Task Host_SessionReadsAndDeletesFailing_SigningInAgainStillSucceeds()
+    {
+        var (sessions, byUser) = NewTables();
+        var (factory, client, cookie) = await SignedInHostAsync(sessions, byUser);
+        await using var _f = factory;
+        var row = Assert.Single(await RowsAsync(sessions));
+        sessions.ReadFault = Unreachable;
+        sessions.DeleteFault = Unreachable;
+
+        await SignInAsync(client);
+
         var rows = await RowsAsync(sessions);
         Assert.Equal(2, rows.Count);
         Assert.Equal(row.ETag, rows.Single(r => r.RowKey == row.RowKey).ETag);
+        // Still listed, so the user can revoke it; until then its cookie opens it once it can be read.
+        Assert.Equal(2, (await byUser.QueryAsync<SessionIndexEntity>().ToListAsync()).Count);
+        sessions.ReadFault = null;
+        sessions.DeleteFault = null;
+        Assert.Equal(HttpStatusCode.OK, await SessionWithAsync(factory, cookie));
+    }
+
+    [Fact]
+    public async Task SigningInOverAnUnreadableSession_WhenItCannotBeRemoved_SucceedsAndWarns()
+    {
+        var f = NewStore();
+        var key = await f.Store.StoreAsync(Ticket("u-stays"));
+        var context = new DefaultHttpContext();
+        f.Sessions.ReadFault = Unreachable;
+        f.Sessions.DeleteFault = Unreachable;
+        Assert.Null(await f.Store.RetrieveAsync(key, context, default));
+
+        var next = await ((ITicketStore)f.Store).StoreAsync(Login("u-stays"), context, default);
+
+        Assert.NotEqual(key, next);
+        Assert.Contains(f.Warnings.Lines, l => l.Contains("could not be removed"));
+        Assert.DoesNotContain(f.Warnings.Lines, l => l.Contains(key));
+        Assert.Equal(2, (await RowsAsync(f.Sessions)).Count);
+    }
+
+    /// <summary>
+    /// The old session is not read, so its index row under another user is not found by the sign-in. That user
+    /// can still clear it from their list.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SigningInAsAnotherUserOverAnUnreadableSession_RemovesIt_AndItsListEntryCanBeRevoked(bool others)
+    {
+        var f = NewStore();
+        var key = await f.Store.StoreAsync(Ticket("u-first"));
+        var context = new DefaultHttpContext();
+        f.Sessions.ReadFault = Unreachable;
+        Assert.Null(await f.Store.RetrieveAsync(key, context, default));
+
+        var next = await ((ITicketStore)f.Store).StoreAsync(Login("u-second"), context, default);
+
+        f.Sessions.ReadFault = null;
+        Assert.Equal(next, Assert.Single(await RowsAsync(f.Sessions)).RowKey);
+        Assert.Equal(key, Assert.Single(await f.Store.ListAsync("u-first", null)).SessionId);
+
+        if (others) Assert.Equal(1, await f.Store.RevokeOthersAsync("u-first", null));
+        else Assert.True(await f.Store.RevokeAsync("u-first", key));
+
+        Assert.Empty(await f.Store.ListAsync("u-first", null));
     }
 
     // ---------------- writes failing ----------------

@@ -414,7 +414,9 @@
   deleted afterwards. See [BFF](docs/bff.md#sessions-and-running-more-than-one-instance).
 - **A login over a server-side session that cannot be read removes it.** The cookie handler treats such a login as a new
   session, so the old row stayed, and a copy of the old cookie opened it again once it could be read. The row is now
-  removed by the login.
+  removed by the login, without being read. The login succeeds even where the removal fails: a warning is logged, and
+  the old cookie opens the old session once it can be read, until it expires. Where the old session was another
+  user's, its entry stays in that user's session list until it expires or is revoked.
 - **A new Production deployment with an unencrypted key ring is now refused at startup, as documented.** ASP.NET Core
   writes the first DataProtection key from a hosted service registered ahead of the check, so a new ring always looked
   like one already in service and the host started, leaving an unencrypted key behind. The check now runs before any

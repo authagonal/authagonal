@@ -242,7 +242,7 @@ DELETE /api/auth/sessions/{sessionId}
 POST   /api/auth/sessions/revoke-others
 ```
 
-認証されたユーザー自身の SSO セッションを一覧表示し、終了します。これにはサーバー側セッションが必要で、これはオプトインです。`AddAuthagonal` の後に `AddAuthagonalServerSideSessions(configuration)` を呼び出す (Azure Table Storage を使い、`Storage:ConnectionString` または `Storage:TableServiceUri` を読み取ります) か、独自の `ITicketStore` と `IUserSessionRegistry` を登録してください。レジストリがない場合、`GET` は空のリストを、`revoke-others` は `{ "revoked": 0 }` を、`DELETE` は `404 not_supported` を返します。`DELETE` と `POST` のルートには同一オリジンのリクエストが必要です。読み取りまたはデコードができないセッションを Cookie が指しているブラウザーがサインインすると、そのセッションは削除されるため、古い Cookie のコピーで何かが開くことはなくなります。
+認証されたユーザー自身の SSO セッションを一覧表示し、終了します。これにはサーバー側セッションが必要で、これはオプトインです。`AddAuthagonal` の後に `AddAuthagonalServerSideSessions(configuration)` を呼び出す (Azure Table Storage を使い、`Storage:ConnectionString` または `Storage:TableServiceUri` を読み取ります) か、独自の `ITicketStore` と `IUserSessionRegistry` を登録してください。レジストリがない場合、`GET` は空のリストを、`revoke-others` は `{ "revoked": 0 }` を、`DELETE` は `404 not_supported` を返します。`DELETE` と `POST` のルートには同一オリジンのリクエストが必要です。読み取りまたはデコードができないセッションを Cookie が指しているブラウザーがサインインすると、そのセッションは削除されるため、古い Cookie のコピーで何かが開くことはなくなります。サインインは古いセッションを読み取りません。削除に失敗した場合でもサインインは成功し、警告がログに記録されます。古い Cookie は、古いセッションが読み取れるようになれば、有効期限が切れるまでそのセッションを開きます。古いセッションが別のユーザーのものだった場合、その項目は期限切れになるか失効されるまで、そのユーザーの一覧に残ります。
 
 `GET` は、最近のアクティビティが新しい順にセッションを返します。
 
