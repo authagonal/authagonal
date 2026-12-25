@@ -518,6 +518,10 @@
   the provider fills in, and the note that a trusted provider accepted an invitation, are now written on the account as
   stored. A sign-in during which the account is deactivated answers `account_disabled`; one during which its address
   changes, or which keeps finding it changed, is sent back with `oidc_error` or `saml_error` to sign in again.
+- **A login over a server-side session waits at most 2 seconds for its removal.** A store that did not answer the
+  delete held the login. The removal carries on and the login goes ahead; until it is done the old cookie still opens
+  the old session, and where it then fails, it does so until the session expires or is revoked. A removal that fails
+  within the 2 seconds still fails the login.
 - **The sign-out confirmation works under a path base.** The form on `/connect/endsession` posted to the root of the
   origin, so for a server mounted under a path the Sign out button did not reach it.
 - **A failed revocation at BFF sign-out is tried again and logged.** Both BFFs ignored a 5xx answer to the refresh-token
@@ -1202,7 +1206,9 @@
   sign-in's, and a later request renews it. Where the session was written and only its entry in the user's session
   list was not, the cookie is sent, whether or not the list already held the entry. A sign-in whose write fails still fails, a host's own `SignInAsync` over a live
   session included. A host that gives the cookie scheme an events class of its own, or sets `EventsType`, keeps the
-  failing renewal.
+  failing renewal. Where the entry could not be written and the store then does not answer whether the session has been
+  removed meanwhile, the cookie is sent: it opens nothing if the session is gone, but where a sign-in in the same
+  browser removed it, it replaces that sign-in's cookie.
 - **A pushed authorization request is resumed only under the issuer it was pushed to, and under the resuming host's
   organization pin.** Another issuer answers `invalid_request`. A host with an authoritative organization pin
   (`ITenantContext.OrganizationIdIsAuthoritative`, `Organizations:PinnedHosts`) now supplies the pinned organization to

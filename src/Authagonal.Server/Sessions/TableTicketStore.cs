@@ -94,7 +94,7 @@ internal sealed class TableTicketStore(
     /// The handler does not know the key of a session it was not given, so a login over one that cannot be read
     /// arrives here as a new session. The old row goes with it: kept, a copy of the old cookie would open it once
     /// it could be read again. It goes without being read, and the login succeeds whether or not it goes: it waits
-    /// <see cref="UnopenedRemovalLimit"/> for it and no longer.
+    /// <see cref="SignedOverRemovalLimit"/> for it and no longer.
     /// </remarks>
     public async Task<string> StoreAsync(
         AuthenticationTicket ticket, HttpContext httpContext, CancellationToken cancellationToken)
@@ -114,7 +114,7 @@ internal sealed class TableTicketStore(
     private async Task RemoveUnopenedAsync(string key, string userId, CancellationToken cancellationToken)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(UnopenedRemovalLimit);
+        limit.CancelAfter(SignedOverRemovalLimit);
         try
         {
             // The wait is bounded as well as the calls: one that does not return on cancellation would hold the
@@ -135,7 +135,7 @@ internal sealed class TableTicketStore(
         }
     }
 
-    private static readonly TimeSpan UnopenedRemovalLimit = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SignedOverRemovalLimit = TimeSpan.FromSeconds(2);
 
     // Renewal keeps the same key: refresh the ticket + touch last-seen, but preserve the created-at. It only
     // updates a session that still exists, so one revoked while the request was running stays revoked. A ticket
@@ -187,14 +187,33 @@ internal sealed class TableTicketStore(
         // Written before the old one goes, so a write that fails leaves the old session as it was. A removal that
         // fails fails the login: its cookie is not sent, and signing in again works.
         await WriteAsync(replacement, ticket, isNew: true);
-        // Its upstream refresh token stays: relying parties' refresh grants from it still read and rotate that token.
-        await RemoveSessionAsync(current, dropUpstreamToken: false);
+        await RemoveReplacedAsync(current);
 
         if (httpContext.Items[ReplacedKeysItem] is not Dictionary<string, string> replaced)
             httpContext.Items[ReplacedKeysItem] = replaced = [];
         replaced[key] = replacement;
         if (httpContext.Items.ContainsKey(IUserSessionRegistry.CurrentSessionItem))
             httpContext.Items[IUserSessionRegistry.CurrentSessionItem] = replacement;
+    }
+
+    // A removal still running at the limit is left to finish and the login goes ahead, as over a session that cannot
+    // be read. Where it then fails, the old cookie opens the old session until it expires or is revoked from the list.
+    private async Task RemoveReplacedAsync(string key)
+    {
+        // Its upstream refresh token stays: relying parties' refresh grants from it still read and rotate that token.
+        var removal = RemoveSessionAsync(key, dropUpstreamToken: false);
+        try
+        {
+            await removal.WaitAsync(SignedOverRemovalLimit);
+        }
+        catch (TimeoutException ex) when (!removal.IsFaulted)
+        {
+            LogFailure(ex, key, "was signed in over and is still being removed; its cookie opens it until that is done");
+            _ = removal.ContinueWith(
+                failed => LogFailure(failed.Exception!.GetBaseException(), key,
+                    "was signed in over and could not be removed; its cookie opens it until it expires or is revoked"),
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        }
     }
 
     // Only the cookie handler calls this overload. A revocation from the session list calls RemoveAsync(key),

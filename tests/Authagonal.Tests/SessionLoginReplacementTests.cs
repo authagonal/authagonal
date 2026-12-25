@@ -5,6 +5,8 @@ using Authagonal.Core.Services;
 using Authagonal.Server;
 using Authagonal.Tests.Infrastructure;
 using Azure;
+using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Data.Tables;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http;
@@ -12,7 +14,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Authagonal.Tests;
 
-/// <summary>A login over a session that cannot be read replaces it: the old row does not stay behind.</summary>
+/// <summary>
+/// A login over a session replaces it. The old row does not stay behind where it cannot be read, and a removal that
+/// does not return does not hold the login.
+/// </summary>
 [Collection("Azurite")]
 public sealed class SessionLoginReplacementTests(AzuriteFixture azurite) : IAsyncLifetime
 {
@@ -29,7 +34,28 @@ public sealed class SessionLoginReplacementTests(AzuriteFixture azurite) : IAsyn
                 : Task.FromResult(stored.StartsWith("enc:", StringComparison.Ordinal) ? stored[4..] : stored);
     }
 
+    /// <summary>Holds every delete until <see cref="Release"/> once armed, whatever the caller's token says.</summary>
+    private sealed class HeldDeletes : HttpPipelinePolicy
+    {
+        private volatile TaskCompletionSource? _held;
+
+        public void Arm() => _held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _held?.TrySetResult();
+
+        public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
+        {
+            if (_held is { } held && message.Request.Method == RequestMethod.Delete)
+                await held.Task;
+            await ProcessNextAsync(message, pipeline);
+        }
+
+        public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline) =>
+            ProcessNext(message, pipeline);
+    }
+
     private readonly AuthagonalTestFactory _factory = new();
+    private readonly HeldDeletes _deletes = new();
     private readonly SwitchableCipher _cipher = new();
     private TableClient _sessions = null!;
     private TableClient _byUser = null!;
@@ -37,7 +63,9 @@ public sealed class SessionLoginReplacementTests(AzuriteFixture azurite) : IAsyn
 
     public async Task InitializeAsync()
     {
-        var service = new TableServiceClient(azurite.ConnectionString);
+        var options = new TableClientOptions();
+        options.AddPolicy(_deletes, HttpPipelinePosition.PerCall);
+        var service = new TableServiceClient(azurite.ConnectionString, options);
         _sessions = service.GetTableClient($"sess{Guid.NewGuid():N}");
         _byUser = service.GetTableClient($"sessu{Guid.NewGuid():N}");
         await _sessions.CreateIfNotExistsAsync();
@@ -65,6 +93,31 @@ public sealed class SessionLoginReplacementTests(AzuriteFixture azurite) : IAsyn
     }
 
     private async Task<List<SessionEntity>> RowsAsync() => await _sessions.QueryAsync<SessionEntity>().ToListAsync();
+
+    [Fact]
+    public async Task ALoginOverASessionWhoseRemovalDoesNotReturn_IsNotHeld_AndTheRemovalCarriesOn()
+    {
+        await LoginAsync();
+        var old = Assert.Single(await RowsAsync());
+        _deletes.Arm();
+        try
+        {
+            var login = LoginAsync();
+            Assert.Same(login, await Task.WhenAny(login, Task.Delay(TimeSpan.FromSeconds(10))));
+            await login;
+            // Still there: the delete has not been made.
+            Assert.Contains(await RowsAsync(), row => row.RowKey == old.RowKey);
+        }
+        finally
+        {
+            _deletes.Release();
+        }
+
+        for (var i = 0; i < 100 && (await _byUser.QueryAsync<SessionIndexEntity>().ToListAsync()).Count > 1; i++)
+            await Task.Delay(50);
+        Assert.NotEqual(old.RowKey, Assert.Single(await RowsAsync()).RowKey);
+        Assert.Single(await _byUser.QueryAsync<SessionIndexEntity>().ToListAsync());
+    }
 
     [Theory]
     [InlineData("undecodable")]
