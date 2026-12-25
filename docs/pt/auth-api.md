@@ -232,7 +232,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-O utilizador autenticado lê/atualiza os seus próprios campos de perfil não sensíveis: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Os campos null ficam inalterados; o email, a palavra-passe, as funções, o estado de ativação e a organização **não** são editáveis aqui. Ambos devolvem o perfil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`.
+O utilizador autenticado lê/atualiza os seus próprios campos de perfil não sensíveis: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Os campos null ficam inalterados; o email, a palavra-passe, as funções, o estado de ativação e a organização **não** são editáveis aqui. Ambos devolvem o perfil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Um `PATCH` que coincide com outra alteração da conta é aplicado de novo sobre ela; se a conta continuar a mudar, a resposta é `409 concurrent_update` e nada é escrito.
 
 ### Sessões (self-service) {#sessions-self-service}
 

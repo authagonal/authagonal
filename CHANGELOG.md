@@ -521,6 +521,10 @@
   instead of refusing the next create.
 - On DynamoDB and Azure Table, a SCIM group write refused as too large leaves nothing behind in storage, and the next
   good write or the delete of the group removes what earlier refusals left.
+- **A profile change that meets another write to the account no longer answers `500`.** `PATCH /api/auth/profile`
+  read the account once, so a write in between (a first enrolment being confirmed, say) made the store refuse it. It
+  now reads again and applies the request's fields to what it finds, and answers `409 concurrent_update` if the account
+  keeps changing.
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
   writes, so a corrupt later file left earlier tables already cleaned and partly written. Every file in scope,
   tombstones included, is now hash-checked, decrypted, decompressed and parsed first, and any failure refuses the

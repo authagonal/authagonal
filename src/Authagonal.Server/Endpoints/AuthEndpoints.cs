@@ -1800,30 +1800,57 @@ public static class AuthEndpoints
     private static async Task<IResult> UpdateProfileAsync(ProfileUpdateRequest request, HttpContext httpContext, IUserStore userStore, IEnumerable<IAuthHook> authHooks, CancellationToken ct)
     {
         var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? httpContext.User.FindFirstValue("sub");
-        var user = userId is null ? null : await userStore.GetAsync(userId, ct);
-        if (user is null)
-            return JsonResults.Error("user_not_found", 404);
 
-        if (request.FirstName is not null) user.FirstName = request.FirstName.Trim();
-        if (request.LastName is not null) user.LastName = request.LastName.Trim();
-        if (request.CompanyName is not null) user.CompanyName = request.CompanyName.Trim();
-        if (request.Phone is not null)
+        // The account is written by other things too (a first enrolment being confirmed, a sign-in). The store
+        // refuses a write made on a copy that has since changed, so read again and put the request's fields on that.
+        AuthUser user;
+        for (var attempt = 1; ; attempt++)
         {
-            var phone = request.Phone.Trim();
-            // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
-            if (!string.Equals(user.Phone, phone, StringComparison.Ordinal)) user.PhoneNumberConfirmed = false;
-            user.Phone = phone;
+            var read = userId is null ? null : await userStore.GetAsync(userId, ct);
+            if (read is null)
+                return JsonResults.Error("user_not_found", 404);
+
+            user = read;
+            Apply(request, user);
+            try
+            {
+                await userStore.UpdateAsync(user, ct);
+                break;
+            }
+            catch (UserNotFoundException)
+            {
+                return JsonResults.Error("user_not_found", 404);
+            }
+            catch (InvalidOperationException)
+            {
+                if (attempt >= 5)
+                    return JsonResults.Error("concurrent_update", 409);
+            }
         }
-        if (request.Locale is not null)
-        {
-            var loc = NormalizeLocale(request.Locale);
-            if (loc is not null) user.Locale = loc;
-        }
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
+
         await authHooks.RunOnUserUpdatedAsync(user.Id, user.Email, "self", ct);
 
         return TypedResults.Json(ProfileOf(user), AuthagonalJsonContext.Default.ProfileResponse);
+
+        static void Apply(ProfileUpdateRequest request, AuthUser user)
+        {
+            if (request.FirstName is not null) user.FirstName = request.FirstName.Trim();
+            if (request.LastName is not null) user.LastName = request.LastName.Trim();
+            if (request.CompanyName is not null) user.CompanyName = request.CompanyName.Trim();
+            if (request.Phone is not null)
+            {
+                var phone = request.Phone.Trim();
+                // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
+                if (!string.Equals(user.Phone, phone, StringComparison.Ordinal)) user.PhoneNumberConfirmed = false;
+                user.Phone = phone;
+            }
+            if (request.Locale is not null)
+            {
+                var loc = NormalizeLocale(request.Locale);
+                if (loc is not null) user.Locale = loc;
+            }
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+        }
     }
 
     private static async Task<IResult> GetSessionsAsync(HttpContext httpContext, IUserSessionRegistry? registry, CancellationToken ct)

@@ -232,7 +232,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-Người dùng đã xác thực đọc/cập nhật các trường hồ sơ không nhạy cảm của chính mình: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Các trường null được giữ nguyên; email, mật khẩu, vai trò, trạng thái hoạt động và tổ chức **không** chỉnh sửa được ở đây. Cả hai đều trả về hồ sơ `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`.
+Người dùng đã xác thực đọc/cập nhật các trường hồ sơ không nhạy cảm của chính mình: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Các trường null được giữ nguyên; email, mật khẩu, vai trò, trạng thái hoạt động và tổ chức **không** chỉnh sửa được ở đây. Cả hai đều trả về hồ sơ `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Một `PATCH` trùng với một thay đổi khác của tài khoản sẽ được áp dụng lại lên trên thay đổi đó; nếu tài khoản cứ thay đổi liên tục, phản hồi là `409 concurrent_update` và không có gì được ghi.
 
 ### Các phiên (tự phục vụ) {#sessions-self-service}
 

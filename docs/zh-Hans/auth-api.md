@@ -232,7 +232,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-已通过身份验证的用户读取/更新自己的非敏感个人资料字段：`firstName`、`lastName`、`companyName`、`phone`、`locale`。值为 null 的字段保持不变；邮箱、密码、角色、活跃状态和组织在这里**不可**编辑。两者都返回个人资料 `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`。
+已通过身份验证的用户读取/更新自己的非敏感个人资料字段：`firstName`、`lastName`、`companyName`、`phone`、`locale`。值为 null 的字段保持不变；邮箱、密码、角色、活跃状态和组织在这里**不可**编辑。两者都返回个人资料 `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`。如果 `PATCH` 与对账户的另一项更改相遇，它会在该更改之上重新应用；如果账户一直在变化，则返回 `409 concurrent_update`，且不写入任何内容。
 
 ### 会话管理（自助服务） {#sessions-self-service}
 

@@ -254,6 +254,42 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
         Assert.Single(await CredentialsAsync(), c => c.Type == MfaCredentialType.Totp && MfaSetupEndpoints.IsConfirmed(c));
     }
 
+    // ----- A profile change beside another write -----
+
+    [Fact]
+    public async Task AProfileChangeThatAFirstEnrolmentLandsInside_KeepsBoth()
+    {
+        var confirm = await BeginFirstFactorAsync("totp");
+        var client = await PasswordSessionAsync();
+        Before(nameof(IUserStore.UpdateAsync), async () => (await confirm()).EnsureSuccessStatusCode());
+
+        var response = await client.PatchAsJsonAsync("/api/auth/profile", new { firstName = "Ada" });
+
+        Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+        var stored = await StoredUserAsync();
+        Assert.Equal("Ada", stored.FirstName);
+        Assert.True(stored.MfaEnabled);
+    }
+
+    [Fact]
+    public async Task AProfileChangeTheAccountNeverStandsStillFor_IsAConflict()
+    {
+        var client = await PasswordSessionAsync();
+        void Arm() => Before(nameof(IUserStore.UpdateAsync), async () =>
+        {
+            await MoveStampAsync();
+            Arm();
+        });
+        Arm();
+
+        var response = await client.PatchAsJsonAsync("/api/auth/profile", new { firstName = "Ada" });
+
+        _moment = null;
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("concurrent_update", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        Assert.Null((await StoredUserAsync()).FirstName);
+    }
+
     // ----- Recovery codes -----
 
     [Fact]
