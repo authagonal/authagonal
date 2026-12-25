@@ -498,28 +498,48 @@ public static class UserEndpoints
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = localizer["Admin_UserIdRequired"].Value }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
         var endsAccess = false;
+        // The account as the request first read it, which is what a field it sends is compared with.
+        (string? FirstName, string? LastName, string? CompanyName, string? Phone, string? Locale, string? OrganizationId,
+            string Email, bool EmailConfirmed, bool IsActive)? firstRead = null;
         var (outcome, user) = await AccountWrite.ApplyAsync(userStore, request.UserId, async account =>
         {
-            var orgChanged = request.OrganizationId is not null &&
+            var then = firstRead ??= (account.FirstName, account.LastName, account.CompanyName, account.Phone,
+                account.Locale, account.OrganizationId, account.Email, account.EmailConfirmed, account.IsActive);
+
+            var writesOrganization = request.OrganizationId is not null
+                && AccountWrite.Writes(request.OrganizationId, then.OrganizationId, account.OrganizationId);
+            var orgChanged = writesOrganization &&
                 !string.Equals(account.OrganizationId, request.OrganizationId, StringComparison.Ordinal);
 
-            if (request.FirstName is not null) account.FirstName = request.FirstName;
-            if (request.LastName is not null) account.LastName = request.LastName;
-            if (request.CompanyName is not null) account.CompanyName = request.CompanyName;
-            if (request.Phone is not null)
+            if (request.FirstName is not null && AccountWrite.Writes(request.FirstName, then.FirstName, account.FirstName))
+                account.FirstName = request.FirstName;
+            if (request.LastName is not null && AccountWrite.Writes(request.LastName, then.LastName, account.LastName))
+                account.LastName = request.LastName;
+            if (request.CompanyName is not null && AccountWrite.Writes(request.CompanyName, then.CompanyName, account.CompanyName))
+                account.CompanyName = request.CompanyName;
+            if (request.Phone is not null && AccountWrite.Writes(request.Phone, then.Phone, account.Phone))
             {
                 // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
                 if (!string.Equals(account.Phone, request.Phone, StringComparison.Ordinal)) account.PhoneNumberConfirmed = false;
                 account.Phone = request.Phone;
             }
-            if (request.Locale is not null) account.Locale = request.Locale;
-            if (request.OrganizationId is not null) account.OrganizationId = request.OrganizationId;
+            if (request.Locale is not null && AccountWrite.Writes(request.Locale, then.Locale, account.Locale))
+                account.Locale = request.Locale;
+            if (writesOrganization) account.OrganizationId = request.OrganizationId;
 
             var emailConfirmed = request.EmailConfirmed ?? request.EmailVerified;
-            if (emailConfirmed is not null) account.EmailConfirmed = emailConfirmed.Value;
+            if (emailConfirmed is { } confirmed
+                && AccountWrite.Writes(confirmed, then.EmailConfirmed, account.EmailConfirmed)
+                // A confirmation is of the address the request read, not of one the account was moved to since.
+                && (!confirmed || string.Equals(account.Email, then.Email, StringComparison.OrdinalIgnoreCase)))
+                account.EmailConfirmed = confirmed;
 
-            var deactivated = request.IsActive is false && account.IsActive;
-            if (request.IsActive is not null) account.IsActive = request.IsActive.Value;
+            var deactivated = false;
+            if (request.IsActive is { } active && AccountWrite.Writes(active, then.IsActive, account.IsActive))
+            {
+                deactivated = !active && account.IsActive;
+                account.IsActive = active;
+            }
 
             account.UpdatedAt = DateTimeOffset.UtcNow;
 

@@ -23,6 +23,20 @@ internal static class AccountWrite
 {
     private const int Attempts = 5;
 
+    /// <summary>
+    /// Whether a value a request sends is one to write over the account as now read. A form sends back every field
+    /// it shows: one sent as the account had it when the request first read it was not a change the request asked
+    /// for, so where somebody else has changed it since, theirs stays. Null and empty are the same value here, as a
+    /// form has no way to send the first.
+    /// </summary>
+    public static bool Writes(string? sent, string? atFirstRead, string? now) =>
+        !Same(sent, atFirstRead) || Same(atFirstRead, now);
+
+    /// <inheritdoc cref="Writes(string?, string?, string?)"/>
+    public static bool Writes(bool sent, bool atFirstRead, bool now) => sent != atFirstRead || atFirstRead == now;
+
+    private static bool Same(string? a, string? b) => string.Equals(a ?? "", b ?? "", StringComparison.Ordinal);
+
     /// <param name="change">Puts the change on the account as just read; false leaves it unwritten.</param>
     /// <returns>The account is the one written, and null for every other outcome.</returns>
     public static async Task<(AccountWriteOutcome Outcome, AuthUser? Account)> ApplyAsync(

@@ -233,7 +233,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-L'utilisateur authentifié lit et met à jour ses propres champs de profil non sensibles : `firstName`, `lastName`, `companyName`, `phone`, `locale`. Les champs null restent inchangés ; l'adresse e-mail, le mot de passe, les rôles, l'état d'activation et l'organisation ne sont **pas** modifiables ici. Les deux renvoient le profil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Un `PATCH` qui croise une autre modification du compte est réappliqué par-dessus ; si le compte ne cesse de changer, la réponse est `409 concurrent_update` et rien n'est écrit.
+L'utilisateur authentifié lit et met à jour ses propres champs de profil non sensibles : `firstName`, `lastName`, `companyName`, `phone`, `locale`. Les champs null restent inchangés ; l'adresse e-mail, le mot de passe, les rôles, l'état d'activation et l'organisation ne sont **pas** modifiables ici. Les deux renvoient le profil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Un `PATCH` qui croise une autre modification du compte est réappliqué par-dessus ; si le compte ne cesse de changer, la réponse est `409 concurrent_update` et rien n'est écrit. Un champ envoyé avec la valeur que le compte avait lorsque la requête l'a lu reste tel que cette autre modification l'a laissé.
 
 ### Sessions (libre-service) {#sessions-self-service}
 

@@ -233,7 +233,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-Der authentifizierte Benutzer liest bzw. aktualisiert seine eigenen, nicht sensiblen Profilfelder: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Felder mit null bleiben unverändert; E-Mail-Adresse, Passwort, Rollen, Aktivstatus und Organisation sind hier **nicht** bearbeitbar. Beide liefern das Profil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Trifft ein `PATCH` auf eine andere Änderung des Kontos, wird er auf dieser erneut angewendet; ändert sich das Konto fortlaufend, lautet die Antwort `409 concurrent_update` und es wird nichts geschrieben.
+Der authentifizierte Benutzer liest bzw. aktualisiert seine eigenen, nicht sensiblen Profilfelder: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Felder mit null bleiben unverändert; E-Mail-Adresse, Passwort, Rollen, Aktivstatus und Organisation sind hier **nicht** bearbeitbar. Beide liefern das Profil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Trifft ein `PATCH` auf eine andere Änderung des Kontos, wird er auf dieser erneut angewendet; ändert sich das Konto fortlaufend, lautet die Antwort `409 concurrent_update` und es wird nichts geschrieben. Ein Feld, das mit dem Wert gesendet wird, den das Konto beim Lesen durch die Anfrage hatte, bleibt so, wie die andere Änderung es gesetzt hat.
 
 ### Sitzungen (Self-Service) {#sessions-self-service}
 

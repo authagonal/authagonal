@@ -234,7 +234,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-The authenticated user reads/updates their own non-sensitive profile fields: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Null fields are unchanged; email, password, roles, active state and organization are **not** editable here. Both return the profile `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. `GET` also returns `accountExport` and `accountErasure`, which say whether the account page offers the data export and account deletion (see [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication)). A `PATCH` that meets another change to the account is applied again on top of it; if the account keeps changing, the answer is `409 concurrent_update` and nothing is written.
+The authenticated user reads/updates their own non-sensitive profile fields: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Null fields are unchanged; email, password, roles, active state and organization are **not** editable here. Both return the profile `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. `GET` also returns `accountExport` and `accountErasure`, which say whether the account page offers the data export and account deletion (see [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication)). A `PATCH` that meets another change to the account is applied again on top of it; if the account keeps changing, the answer is `409 concurrent_update` and nothing is written. A field sent with the value the account had when the request read it is left as that other change made it.
 
 ### Sessions (self-service)
 

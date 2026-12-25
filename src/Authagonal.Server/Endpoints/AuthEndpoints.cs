@@ -1898,11 +1898,14 @@ public static class AuthEndpoints
     {
         var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? httpContext.User.FindFirstValue("sub");
 
+        // The account as the request first read it: the account page sends every field it shows, changed or not.
+        (string? FirstName, string? LastName, string? CompanyName, string? Phone, string? Locale)? firstRead = null;
         var (outcome, user) = userId is null
             ? (AccountWriteOutcome.NotFound, null)
             : await AccountWrite.ApplyAsync(userStore, userId, account =>
             {
-                Apply(request, account);
+                firstRead ??= (account.FirstName, account.LastName, account.CompanyName, account.Phone, account.Locale);
+                Apply(request, account, firstRead.Value);
                 return Task.FromResult(true);
             }, ct);
         if (user is null)
@@ -1916,23 +1919,24 @@ public static class AuthEndpoints
 
         return TypedResults.Json(ProfileOf(user), AuthagonalJsonContext.Default.ProfileResponse);
 
-        static void Apply(ProfileUpdateRequest request, AuthUser user)
+        static void Apply(ProfileUpdateRequest request, AuthUser user,
+            (string? FirstName, string? LastName, string? CompanyName, string? Phone, string? Locale) then)
         {
-            if (request.FirstName is not null) user.FirstName = request.FirstName.Trim();
-            if (request.LastName is not null) user.LastName = request.LastName.Trim();
-            if (request.CompanyName is not null) user.CompanyName = request.CompanyName.Trim();
-            if (request.Phone is not null)
+            if (request.FirstName?.Trim() is { } firstName && AccountWrite.Writes(firstName, then.FirstName, user.FirstName))
+                user.FirstName = firstName;
+            if (request.LastName?.Trim() is { } lastName && AccountWrite.Writes(lastName, then.LastName, user.LastName))
+                user.LastName = lastName;
+            if (request.CompanyName?.Trim() is { } company && AccountWrite.Writes(company, then.CompanyName, user.CompanyName))
+                user.CompanyName = company;
+            if (request.Phone?.Trim() is { } phone && AccountWrite.Writes(phone, then.Phone, user.Phone))
             {
-                var phone = request.Phone.Trim();
                 // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
                 if (!string.Equals(user.Phone, phone, StringComparison.Ordinal)) user.PhoneNumberConfirmed = false;
                 user.Phone = phone;
             }
-            if (request.Locale is not null)
-            {
-                var loc = NormalizeLocale(request.Locale);
-                if (loc is not null) user.Locale = loc;
-            }
+            if (request.Locale is not null && NormalizeLocale(request.Locale) is { } locale
+                && AccountWrite.Writes(locale, then.Locale, user.Locale))
+                user.Locale = locale;
             user.UpdatedAt = DateTimeOffset.UtcNow;
         }
     }

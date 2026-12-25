@@ -269,34 +269,45 @@ public static class MfaSetupEndpoints
     /// <summary>
     /// Switches multi-factor on for an account that has just enrolled its first factor. The security stamp
     /// changes again, which ends a sign-in made while the factor was being activated. Returns the account as
-    /// written, or null when there is none, and whether the factor is still there: such a sign-in may have
-    /// deleted it, and then multi-factor is switched off again, as the delete would have done a moment later.
+    /// written, or null when there is none; whether the factor is still there: such a sign-in may have deleted it,
+    /// and then multi-factor is switched off again, as the delete would have done a moment later; and whether
+    /// somebody else ended the account's sessions since <paramref name="rotated"/> was written (a password set, a
+    /// reset of the factors) or deactivated it, in which case the enrolling session is not to be carried on.
     /// </summary>
-    private static async Task<(AuthUser? User, bool Kept)> RequireSecondFactorFromNowOnAsync(
-        IUserStore userStore, IMfaStore mfaStore, string userId, string credentialId, CancellationToken ct)
+    private static async Task<(AuthUser? User, bool Kept, bool Overtaken)> RequireSecondFactorFromNowOnAsync(
+        IUserStore userStore, IMfaStore mfaStore, string userId, string credentialId, AuthUser rotated,
+        CancellationToken ct)
     {
-        var user = await SetMultiFactorAsync(userStore, userId, true, ct);
-        // Read after the write. A delete later than this read finds multi-factor on and switches it off itself.
-        if (user is null || await mfaStore.GetCredentialAsync(userId, credentialId, ct) is not null)
-            return (user, true);
+        var (user, replaced) = await SetMultiFactorAsync(userStore, userId, true, ct);
+        if (user is null)
+            return (null, true, false);
+        var overtaken = !user.IsActive || !string.Equals(replaced, rotated.SecurityStamp, StringComparison.Ordinal);
 
-        return (await SetMultiFactorAsync(userStore, userId, false, ct), false);
+        // Read after the write. A delete later than this read finds multi-factor on and switches it off itself.
+        if (await mfaStore.GetCredentialAsync(userId, credentialId, ct) is not null)
+            return (user, true, overtaken);
+
+        var (off, replacedThen) = await SetMultiFactorAsync(userStore, userId, false, ct);
+        overtaken |= !string.Equals(replacedThen, user.SecurityStamp, StringComparison.Ordinal);
+        return (off, false, overtaken);
     }
 
-    private static async Task<AuthUser?> SetMultiFactorAsync(
+    /// <summary>The account as written, and the security stamp the write replaced.</summary>
+    private static async Task<(AuthUser? User, string? Replaced)> SetMultiFactorAsync(
         IUserStore userStore, string userId, bool enabled, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
             var user = await userStore.GetAsync(userId, ct);
-            if (user is null) return null;
+            if (user is null) return (null, null);
 
+            var replaced = user.SecurityStamp;
             user.MfaEnabled = enabled;
             RotateSecurityStamp(user);
             try
             {
                 await userStore.UpdateAsync(user, ct);
-                return user;
+                return (user, replaced);
             }
             catch (InvalidOperationException) when (attempt < AccountWriteAttempts)
             {
@@ -630,6 +641,7 @@ public static class MfaSetupEndpoints
         }
 
         var user = await userStore.GetAsync(userId, ct);
+        var overtaken = false;
         if (user is not null && firstFactor)
         {
             // A sign-in made while the factor was being activated may have deleted it.
@@ -639,11 +651,12 @@ public static class MfaSetupEndpoints
                 return JsonResults.Error("setup_expired");
             }
 
-            (user, var kept) = await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, cred.Id, ct);
+            (user, var kept, overtaken) =
+                await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, cred.Id, rotated!, ct);
             await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, cred.Id, ct);
             if (!kept)
             {
-                await KeepEnrollingSessionAsync(httpContext, user, setupChallenge);
+                await KeepEnrollingSessionAsync(httpContext, overtaken ? null : user, setupChallenge);
                 return JsonResults.Error("setup_expired");
             }
         }
@@ -652,6 +665,11 @@ public static class MfaSetupEndpoints
 
         if (user is not null)
             await authHooks.RunOnMfaEnrolledAsync(user.Id, user.Email, "totp", ct);
+
+        // The factor is enrolled. But somebody else ended the account's sessions while it was being turned on, so
+        // no session is handed out or carried over to the new security stamp.
+        if (overtaken)
+            return Results.Unauthorized();
 
         // If authenticated via setup token, sign the cookie now (user proved password + TOTP).
         // Run the onUserAuthenticated hook BEFORE signing in, so an enforced hook that rejects the
@@ -903,6 +921,7 @@ public static class MfaSetupEndpoints
         }
 
         var user = await userStore.GetAsync(userId, ct);
+        var overtaken = false;
         if (user is not null && firstFactor)
         {
             // As in TotpConfirmAsync.
@@ -912,17 +931,23 @@ public static class MfaSetupEndpoints
                 return JsonResults.Error("setup_expired");
             }
 
-            (user, var kept) = await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, credential.Id, ct);
+            (user, var kept, overtaken) =
+                await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, credential.Id, rotated!, ct);
             await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, credential.Id, ct);
             if (!kept)
             {
-                await KeepEnrollingSessionAsync(httpContext, user, setupChallenge);
+                await KeepEnrollingSessionAsync(httpContext, overtaken ? null : user, setupChallenge);
                 return JsonResults.Error("setup_expired");
             }
         }
 
         if (user is not null)
             await authHooks.RunOnMfaEnrolledAsync(user.Id, user.Email, "webauthn", ct);
+
+        // The factor is enrolled. But somebody else ended the account's sessions while it was being turned on, so
+        // no session is handed out or carried over to the new security stamp.
+        if (overtaken)
+            return Results.Unauthorized();
 
         // If authenticated via setup token, sign the cookie now. Run the onUserAuthenticated hook
         // BEFORE signing in, so an enforced hook that rejects the login prevents the cookie issue.

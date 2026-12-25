@@ -604,6 +604,14 @@
   password being written, that change now stands: the reset answers `400 invalid_token` and the link is spent. A link
   followed for a deactivated account is answered the same way and sets no password. A first MFA enrolment that lands in
   between does not stop a reset.
+- **A profile change made again after another write leaves alone what it did not change.** `PATCH /api/auth/profile`
+  and `PUT /api/v1/profile` take forms that send back every field. A field sent with the value the account had when the
+  request read it is no longer written over a change made meanwhile, so a deactivation, an organization or address
+  change, or a name or number somebody else has just set stays. An `emailConfirmed: true` is not applied to an address
+  the account was moved to during the request.
+- **A first MFA enrolment no longer hands out a session on an account whose sessions were ended while it ran.** Where
+  an administrator set a password or reset the second factors during the confirm, or the account was deactivated, the
+  confirm does not succeed and no cookie carries the new security stamp.
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
   writes, so a corrupt later file left earlier tables already cleaned and partly written. Every file in scope,
   tombstones included, is now hash-checked, decrypted, decompressed and parsed first, and any failure refuses the

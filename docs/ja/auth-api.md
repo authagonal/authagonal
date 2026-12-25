@@ -233,7 +233,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-認証されたユーザーが、自分の機密性の低いプロファイルフィールド (`firstName`、`lastName`、`companyName`、`phone`、`locale`) を読み取り、更新します。null のフィールドは変更されません。メールアドレス、パスワード、ロール、有効状態、組織はここでは編集**できません**。どちらもプロファイル `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }` を返します。`PATCH` がアカウントへの別の変更と重なった場合は、その変更の上に改めて適用されます。アカウントが変わり続ける場合は `409 concurrent_update` が返り、何も書き込まれません。
+認証されたユーザーが、自分の機密性の低いプロファイルフィールド (`firstName`、`lastName`、`companyName`、`phone`、`locale`) を読み取り、更新します。null のフィールドは変更されません。メールアドレス、パスワード、ロール、有効状態、組織はここでは編集**できません**。どちらもプロファイル `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }` を返します。`PATCH` がアカウントへの別の変更と重なった場合は、その変更の上に改めて適用されます。アカウントが変わり続ける場合は `409 concurrent_update` が返り、何も書き込まれません。リクエストがアカウントを読み取った時点の値のまま送られたフィールドは、その別の変更が設定した値のままになります。
 
 ### セッション一覧 (セルフサービス) {#sessions-self-service}
 

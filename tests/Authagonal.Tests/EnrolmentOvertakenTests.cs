@@ -430,11 +430,17 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
         Assert.True(await PasswordIsAsync(NewPassword));
     }
 
-    private async Task<Func<Task<HttpResponseMessage>>> AdminAsync(string operation)
+    private async Task<HttpClient> AdminClientAsync()
     {
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", await _factory.GetAdminTokenAsync(client));
+        return client;
+    }
+
+    private async Task<Func<Task<HttpResponseMessage>>> AdminAsync(string operation)
+    {
+        var client = await AdminClientAsync();
         return operation switch
         {
             "password" => () => client.PostAsJsonAsync($"/api/v1/profile/{_user.Id}/set-password", new { password = NewPassword }),
@@ -477,6 +483,167 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
         await AssertConcurrentUpdateAsync(response);
         Assert.True(await PasswordIsAsync(Password));
         Assert.Null((await StoredUserAsync()).FirstName);
+    }
+
+    // ----- A form that sends back what it read -----
+
+    // Somebody else's change to one field, made between the read of the account and its write.
+    private static void TheirChange(string what, AuthUser account)
+    {
+        switch (what)
+        {
+            case "deactivated": account.IsActive = false; break;
+            case "organisation": account.OrganizationId = "org-theirs"; break;
+            case "company": account.CompanyName = "Theirs"; break;
+            case "phone": (account.Phone, account.PhoneNumberConfirmed) = ("+15550199", true); break;
+            case "address":
+                (account.Email, account.NormalizedEmail, account.EmailConfirmed) =
+                    ("moved@example.com", "MOVED@EXAMPLE.COM", false);
+                break;
+        }
+    }
+
+    private async Task FillInTheProfileAsync()
+    {
+        var account = await StoredUserAsync();
+        (account.FirstName, account.LastName, account.CompanyName) = ("Grace", "Hopper", "Initech");
+        (account.Phone, account.PhoneNumberConfirmed, account.OrganizationId) = ("+15550100", true, "org-a");
+        await _users.UpdateAsync(account);
+    }
+
+    private void MeanwhileTheirs(string what) => Before(nameof(IUserStore.UpdateAsync), async () =>
+    {
+        var account = await StoredUserAsync();
+        TheirChange(what, account);
+        await _users.UpdateAsync(account);
+    });
+
+    private static void AssertTheirsStands(string what, AuthUser stored)
+    {
+        Assert.Equal(what != "deactivated", stored.IsActive);
+        Assert.Equal(what == "organisation" ? "org-theirs" : "org-a", stored.OrganizationId);
+        Assert.Equal(what == "company" ? "Theirs" : "Initech", stored.CompanyName);
+        Assert.Equal(what == "phone" ? "+15550199" : "+15550100", stored.Phone);
+        Assert.True(what == "address" ? !stored.EmailConfirmed : stored.EmailConfirmed);
+    }
+
+    [Theory]
+    [InlineData("deactivated")]
+    [InlineData("organisation")]
+    [InlineData("company")]
+    [InlineData("phone")]
+    [InlineData("address")]
+    public async Task AnAdministratorsChange_LeavesTheNewerValueOfAFieldItDidNotChange(string theirs)
+    {
+        await FillInTheProfileAsync();
+        var admin = await AdminClientAsync();
+        MeanwhileTheirs(theirs);
+
+        var response = await admin.PutAsJsonAsync("/api/v1/profile", new
+        {
+            userId = _user.Id,
+            firstName = "Ada",
+            lastName = "Hopper",
+            companyName = "Initech",
+            phone = "+15550100",
+            organizationId = "org-a",
+            isActive = true,
+            emailConfirmed = true,
+        });
+
+        Assert.True(response.IsSuccessStatusCode, await BodyAsync(response));
+        var stored = await StoredUserAsync();
+        Assert.Equal("Ada", stored.FirstName);
+        AssertTheirsStands(theirs, stored);
+    }
+
+    [Fact]
+    public async Task AnAdministratorsConfirmationOfAnAddress_IsNotGivenToOneMovedToMeanwhile()
+    {
+        await FillInTheProfileAsync();
+        var account = await StoredUserAsync();
+        account.EmailConfirmed = false;
+        await _users.UpdateAsync(account);
+        var admin = await AdminClientAsync();
+        MeanwhileTheirs("address");
+
+        var response = await admin.PutAsJsonAsync("/api/v1/profile", new { userId = _user.Id, emailConfirmed = true });
+
+        Assert.True(response.IsSuccessStatusCode, await BodyAsync(response));
+        var stored = await StoredUserAsync();
+        Assert.Equal("moved@example.com", stored.Email);
+        Assert.False(stored.EmailConfirmed);
+    }
+
+    [Theory]
+    [InlineData("company")]
+    [InlineData("phone")]
+    public async Task AProfileChange_LeavesTheNewerValueOfAFieldItDidNotChange(string theirs)
+    {
+        await FillInTheProfileAsync();
+        var client = await PasswordSessionAsync();
+        MeanwhileTheirs(theirs);
+
+        // The account page sends every field it shows.
+        var response = await client.PatchAsJsonAsync("/api/auth/profile", new
+        {
+            firstName = "Ada",
+            lastName = "Hopper",
+            companyName = "Initech",
+            phone = "+15550100",
+            locale = "",
+        });
+
+        Assert.True(response.IsSuccessStatusCode, await BodyAsync(response));
+        var stored = await StoredUserAsync();
+        Assert.Equal("Ada", stored.FirstName);
+        AssertTheirsStands(theirs, stored);
+        Assert.True(stored.PhoneNumberConfirmed);
+    }
+
+    // ----- What is done to an account while its first factor is being turned on -----
+
+    [Theory]
+    [InlineData("totp", "password", false)]
+    [InlineData("webauthn", "password", false)]
+    [InlineData("totp", "password", true)]
+    [InlineData("webauthn", "password", true)]
+    [InlineData("totp", "reset the factors", false)]
+    [InlineData("webauthn", "reset the factors", false)]
+    [InlineData("totp", "reset the factors", true)]
+    [InlineData("webauthn", "reset the factors", true)]
+    public async Task AFirstEnrolmentAnAdministratorActsInTheMiddleOf_KeepsNoSession(
+        string method, string act, bool atTheLastWrite)
+    {
+        var confirm = await BeginFirstFactorAsync(method);
+        var admin = await AdminClientAsync();
+        async Task Act() => (act == "password"
+            ? await admin.PostAsJsonAsync($"/api/v1/profile/{_user.Id}/set-password", new { password = NewPassword })
+            : await admin.DeleteAsync($"/api/v1/profile/{_user.Id}/mfa")).EnsureSuccessStatusCode();
+        // Both after the change of the stamp that ends earlier sessions: while the factor is being written, or
+        // before the write that turns multi-factor on.
+        var write = method == "totp"
+            ? nameof(IMfaStore.TryActivateCredentialAsync)
+            : nameof(IMfaStore.CreateCredentialAsync);
+        _moment = atTheLastWrite
+            ? new((name, args) => name == nameof(IUserStore.UpdateAsync) && args[0] is AuthUser { MfaEnabled: true },
+                false, Act)
+            : new((name, _) => name == write, true, Act);
+
+        var response = await confirm();
+
+        Assert.Null(_moment);
+        Assert.False(response.IsSuccessStatusCode, await BodyAsync(response));
+        var stored = await StoredUserAsync();
+        // No cookie on the account's stamp as it now is: one on an earlier stamp is refused when next checked.
+        Assert.NotEqual(stored.SecurityStamp,
+            SessionTickets.Read(_factory, response)?.Principal.FindFirst("security_stamp")?.Value);
+        Assert.Equal(act == "password", stored.MfaEnabled);
+        if (act == "password")
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            Assert.True(await PasswordIsAsync(NewPassword));
+        }
     }
 
     // ----- Recovery codes -----
