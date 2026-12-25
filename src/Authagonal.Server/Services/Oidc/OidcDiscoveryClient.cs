@@ -290,13 +290,14 @@ public sealed class OidcDiscoveryClient(
             throw new JsonException(notAKeySet, ex);
         }
 
-        // {} or an error object parses as an empty set, which would be cached over the last good keys. An empty
-        // keys array is accepted: that is the upstream saying it has none.
+        // {} or an error object parses as an empty set, and so does a keys array with no object in it: either would
+        // be cached over the last good keys. An empty keys array is accepted: that is the upstream saying it has none.
         using (var jwksDoc = JsonDocument.Parse(jwksJson))
         {
             if (jwksDoc.RootElement.ValueKind != JsonValueKind.Object
                 || !jwksDoc.RootElement.TryGetProperty("keys", out var keys)
-                || keys.ValueKind != JsonValueKind.Array)
+                || keys.ValueKind != JsonValueKind.Array
+                || (jwks.Keys.Count == 0 && keys.GetArrayLength() > 0))
                 throw new JsonException(notAKeySet);
         }
 

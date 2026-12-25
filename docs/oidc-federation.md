@@ -110,7 +110,7 @@ When `AllowedDomains` is specified (in config or via the create API), SSO domain
 The discovery document and JWKS of a connection are cached for `Cache:OidcDiscoveryCacheMinutes` (default 60), and logins that arrive while a fetch is running share it.
 
 - **Key rotation:** when an id_token is not verified by any cached key, both are fetched again and the token is validated once more, at most once every 5 minutes per metadata URL. A refetched document passes the same checks as the first one.
-- **IdP outage:** when a fetch fails, the last document read keeps being used, for up to 24 hours past its cache expiry, and a Warning is logged. A JWKS answer without a `keys` array, such as a maintenance page or a JSON error, counts as a failed fetch. A failed fetch is not retried for 10 seconds. On a node that has no earlier copy the login fails: `/oidc/{connectionId}/login` redirects to `returnUrl` with `error=oidc_error`, as the callback does when it cannot fetch the document.
+- **IdP outage:** when a fetch fails, the last document read keeps being used, for up to 24 hours past its cache expiry, and a Warning is logged. A JWKS answer without a `keys` array, such as a maintenance page or a JSON error, or whose `keys` array has entries none of which is a key, such as `[null]`, counts as a failed fetch; an empty `keys` array is taken as given. A failed fetch is not retried for 10 seconds. On a node that has no earlier copy the login fails: `/oidc/{connectionId}/login` redirects to `returnUrl` with `error=oidc_error`, as the callback does when it cannot fetch the document.
 
 ## Scope and claim flow-through
 

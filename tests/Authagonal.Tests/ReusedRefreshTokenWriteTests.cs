@@ -88,6 +88,21 @@ public sealed class ReusedRefreshTokenWriteTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await CallUserinfoAsync(accessToken)).StatusCode);
     }
 
+    [Fact]
+    public async Task AWriteLostOnAGrantThatNoLongerDeserialises_IsRefused()
+    {
+        var token = await SignInAsync();
+        _grants.ConditionalUpdatesToLose = 1;
+        _grants.WhenWriteLost = () => _grants.SpoilDataAsync(token);
+
+        var response = await PostRefreshAsync(token);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("invalid_grant", body.GetProperty("error").GetString());
+        Assert.Equal("Failed to deserialize refresh token data", body.GetProperty("error_description").GetString());
+    }
+
     /// <summary>Two refreshes of one token that overlap each record their access token.</summary>
     [Fact]
     public async Task TwoOverlappingRefreshes_BothAccessTokensAreRevocable()

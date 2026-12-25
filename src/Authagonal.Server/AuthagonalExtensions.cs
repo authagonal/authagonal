@@ -776,8 +776,30 @@ public static class AuthagonalExtensions
         services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
             .PostConfigure<IServiceProvider>((options, sp) =>
             {
-                if (sp.GetService<ITicketStore>() is { } ticketStore)
-                    options.SessionStore = ticketStore;
+                if (sp.GetService<ITicketStore>() is not { } ticketStore)
+                    return;
+
+                options.SessionStore = ticketStore;
+
+                // TableTicketStore lets a failed write pass for the handler's own renewal only. These two marks
+                // tell it from a sign-in: every SignInAsync raises SigningIn before it writes, a renewal does not.
+                // An events class of the host's own might not call these, so it gets neither mark.
+                if (options.EventsType is not null || options.Events.GetType() != typeof(CookieAuthenticationEvents))
+                    return;
+
+                var validatePrincipal = options.Events.OnValidatePrincipal;
+                options.Events.OnValidatePrincipal = context =>
+                {
+                    context.HttpContext.Items[TableTicketStore.AuthenticatedItem] = true;
+                    return validatePrincipal(context);
+                };
+
+                var signingIn = options.Events.OnSigningIn;
+                options.Events.OnSigningIn = context =>
+                {
+                    context.HttpContext.Items[TableTicketStore.SigningInItem] = true;
+                    return signingIn(context);
+                };
             });
 
         services.AddAuthentication(options =>
@@ -878,7 +900,18 @@ public static class AuthagonalExtensions
                     }
 
                     if (SessionReadState.UndecodableKey(http) is not null && InteractiveOriginGuard.Check(http) is null)
+                    {
+                        // The handler does not run, so the relying parties are told here. A redirect has nowhere to
+                        // put the front-channel URIs.
+                        var services = http.RequestServices;
+                        await SessionTermination.NotifyAndRevokeAsync(
+                            http, subjectId: null, sessionId: null,
+                            services.GetRequiredService<IClientStore>(), services.GetRequiredService<IGrantStore>(),
+                            services.GetRequiredService<Authagonal.Core.Services.IKeyManager>(),
+                            services.GetRequiredService<Authagonal.Core.Services.ITenantContext>(),
+                            services.GetRequiredService<IHttpClientFactory>(), http.RequestAborted);
                         await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    }
                 }
 
                 await redirectToLogin(context);

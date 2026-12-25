@@ -40,6 +40,12 @@ internal sealed class TableTicketStore(
     /// cookie handler holds to the id the session has now.</summary>
     internal const string ReplacedKeysItem = "Authagonal.Sessions.ReplacedKeys";
 
+    /// <summary><c>HttpContext.Items</c> key set when the cookie handler authenticates a session on this request.</summary>
+    internal const string AuthenticatedItem = "Authagonal.Sessions.Authenticated";
+
+    /// <summary><c>HttpContext.Items</c> key set when a sign-in on this request raises <c>SigningIn</c>.</summary>
+    internal const string SigningInItem = "Authagonal.Sessions.SigningIn";
+
     /// <summary>
     /// At-rest protection for the serialized ticket. Passthrough when no <see cref="IFieldCipher"/> is
     /// registered, which is the historical layout and keeps an existing deployment reading its own rows.
@@ -91,7 +97,19 @@ internal sealed class TableTicketStore(
         var current = CurrentKey(httpContext, key);
         if (httpContext.Items[SignedOutItem] as string != key && !CookieSignInHelper.IsCompletedLogin(ticket.Properties))
         {
-            await RenewAsync(current, ticket);
+            try
+            {
+                await RenewAsync(current, ticket);
+            }
+            // The handler renews a session it authenticated as the response starts, so a throw here answers 500 to
+            // every request with this cookie for as long as writes fail. A SignInAsync has something to report, and
+            // still throws.
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+                && httpContext.Items.ContainsKey(AuthenticatedItem) && !httpContext.Items.ContainsKey(SigningInItem))
+            {
+                LogFailure(ex, current, "could not be renewed; a later request tries again");
+            }
+
             return;
         }
 
@@ -169,7 +187,9 @@ internal sealed class TableTicketStore(
                 Logger.LogWarning(
                     "Session {Session} is encrypted and no registered IFieldCipher recognises it; treated as signed out",
                     LogHash(key));
-                if (httpContext is not null) SessionReadState.MarkUndecodable(httpContext, key);
+                // Past its expiry it is an ended session, and signing out of it ends nothing else.
+                if (httpContext is not null && !(row.ExpiresUtc < DateTimeOffset.UtcNow))
+                    SessionReadState.MarkUndecodable(httpContext, key, row.UserId);
                 return null;
             }
 
@@ -179,7 +199,9 @@ internal sealed class TableTicketStore(
                 Logger.LogWarning(
                     "Session {Session} holds a ticket that cannot be decoded; treated as signed out and the row is kept",
                     LogHash(key));
-                if (httpContext is not null) SessionReadState.MarkUndecodable(httpContext, key);
+                // Past its expiry it is an ended session, and signing out of it ends nothing else.
+                if (httpContext is not null && !(row.ExpiresUtc < DateTimeOffset.UtcNow))
+                    SessionReadState.MarkUndecodable(httpContext, key, row.UserId);
                 return null;
             }
 

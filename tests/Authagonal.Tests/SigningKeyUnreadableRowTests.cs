@@ -365,31 +365,36 @@ public sealed class SigningKeyUnreadableRowTests(AzuriteFixture azurite)
         Assert.Contains(published.KeyId, node.Kids());
     }
 
-    [Fact]
-    public async Task WhenTheKeyThatSignedExpires_ItsSuccessorTakesOver_BesideAnUnreadableActiveKey()
+    /// <summary>The ids of the unreadable row and the expired one, in both orders: the store hands out the first.</summary>
+    public static TheoryData<string, string> TakeOverIds => new()
     {
-        var expired = Key(ageDays: 90);
-        expired.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
-        using var node = await StoredAsync(await NewAsync(),
-            Named("a-unreadable", Key(ageDays: 30, material: Poison)),
-            Named("b-expired", expired),
-            Named("c-successor", Key(ageDays: 1, active: false)));
+        { "a-unreadable", "b-expired" },
+        { "b-unreadable", "a-expired" },
+    };
+
+    [Theory]
+    [MemberData(nameof(TakeOverIds))]
+    public async Task WhenTheKeyThatSignedExpires_ItsSuccessorTakesOver_BesideAnUnreadableActiveKey(
+        string unreadableId, string expiredId)
+    {
+        using var node = await AwaitingTakeOverAsync(unreadableId, expiredId);
 
         await node.Manager.StartAsync(CancellationToken.None); // a restarted node, with nothing cached
 
         Assert.Equal("c-successor", node.Manager.GetSigningCredentials().Key.KeyId);
         var keys = await node.Store.GetAllAsync();
         Assert.True(keys.Single(k => k.KeyId == "c-successor").IsActive);
-        Assert.False(keys.Single(k => k.KeyId == "b-expired").IsActive);
+        Assert.False(keys.Single(k => k.KeyId == expiredId).IsActive);
         Assert.Equal(3, keys.Count);
     }
 
-    /// <summary>Fails one write, once. The table store behind it hands out copies, so a write that failed leaves no
-    /// trace on a key read back.</summary>
+    /// <summary>Fails one write, once, or refuses every deactivation. The table store behind it hands out copies, so a
+    /// write that failed leaves no trace on a key read back.</summary>
     private sealed class FailingOnce(ISigningKeyStore inner) : ISigningKeyStore
     {
         public bool FailStore { get; set; }
         public bool FailDeactivate { get; set; }
+        public bool RefuseDeactivations { get; set; }
 
         public Task<SigningKeyInfo?> GetActiveKeyAsync(CancellationToken ct = default) => inner.GetActiveKeyAsync(ct);
         public Task<IReadOnlyList<SigningKeyInfo>> GetAllAsync(CancellationToken ct = default) => inner.GetAllAsync(ct);
@@ -404,48 +409,237 @@ public sealed class SigningKeyUnreadableRowTests(AzuriteFixture azurite)
 
         public Task DeactivateKeyAsync(string keyId, CancellationToken ct = default)
         {
-            if (!FailDeactivate) return inner.DeactivateKeyAsync(keyId, ct);
+            if (!FailDeactivate && !RefuseDeactivations) return inner.DeactivateKeyAsync(keyId, ct);
             FailDeactivate = false;
             throw new IOException("the store refused the write");
         }
     }
 
+    private static SigningKeyInfo Expired(string kid)
+    {
+        var key = Named(kid, Key(ageDays: 90));
+        key.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        return key;
+    }
+
+    /// <summary>A key left from before ES256: unexpired, and never to be signed with.</summary>
+    private static SigningKeyInfo Unsupported(string kid)
+    {
+        var key = Named(kid, Key(ageDays: 30));
+        key.Algorithm = "RS256";
+        return key;
+    }
+
+    /// <summary>A key that has just expired, with its successor published, beside an unreadable active key when one is
+    /// named.</summary>
+    private async Task<Node> AwaitingTakeOverAsync(string? unreadableId, string expiredId)
+    {
+        var node = await StoredAsync(
+            await NewAsync(), Expired(expiredId), Named("c-successor", Key(ageDays: 1, active: false)));
+        if (unreadableId is not null)
+            await StoredAsync(node, Named(unreadableId, Key(ageDays: 30, material: Poison)));
+        return node;
+    }
+
     private static Task<SigningKeyInfo> EnsureAsync(ISigningKeyStore store) =>
         ProtocolSigningKeyOps.EnsureActiveKeyAsync(store, 90, new RecordingLogger<ProtocolKeyManager>());
 
+    private static async Task<List<string>> ActiveKidsAsync(Node node) =>
+        (await node.Store.GetAllAsync()).Where(k => k.IsActive).Select(k => k.KeyId).Order().ToList();
+
+    private static List<string> Sorted(params string[] kids) => kids.Order().ToList();
+
     [Theory]
+    [InlineData(null, "a-expired")]
     [InlineData("a-unreadable", "b-expired")]
     [InlineData("b-unreadable", "a-expired")] // the store hands out the expired row first
-    public async Task APromotionWhoseStoreFails_IsTriedAgain_BesideAnUnreadableActiveKey(
-        string unreadableKid, string expiredKid)
+    public async Task APromotionWhoseStoreFails_IsTriedAgain(string? unreadableId, string expiredId)
     {
-        var expired = Key(ageDays: 90);
-        expired.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
-        using var node = await StoredAsync(await NewAsync(),
-            Named(unreadableKid, Key(ageDays: 30, material: Poison)),
-            Named(expiredKid, expired),
-            Named("c-successor", Key(ageDays: 1, active: false)));
+        using var node = await AwaitingTakeOverAsync(unreadableId, expiredId);
         var store = new FailingOnce(node.Store) { FailStore = true };
 
         await Assert.ThrowsAsync<IOException>(() => EnsureAsync(store));
 
         Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
+        Assert.Equal(
+            unreadableId is null ? Sorted("c-successor") : Sorted(unreadableId, "c-successor"),
+            await ActiveKidsAsync(node));
     }
 
     [Fact]
     public async Task APromotionWhoseDeactivationFails_LeavesTheSuccessorSigning()
     {
-        var expired = Key(ageDays: 90);
-        expired.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
         using var node = await StoredAsync(await NewAsync(),
-            Named("a-expired", expired), Named("c-successor", Key(ageDays: 1, active: false)));
+            Expired("a-expired"), Named("c-successor", Key(ageDays: 1, active: false)));
         var store = new FailingOnce(node.Store) { FailDeactivate = true };
 
-        await Assert.ThrowsAsync<IOException>(() => EnsureAsync(store));
-
+        Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
         Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
         Assert.Equal(2, await node.RowCountAsync());
         Assert.False((await node.Store.GetAllAsync()).Single(k => k.KeyId == "a-expired").IsActive);
+    }
+
+    [Theory]
+    [InlineData(null, "a-expired")]
+    [InlineData("a-unreadable", "b-expired")]
+    [InlineData("b-unreadable", "a-expired")]
+    public async Task ATakeOverWhoseDeactivationIsAlwaysRefused_KeepsSigning(string? unreadableId, string expiredId)
+    {
+        using var node = await AwaitingTakeOverAsync(unreadableId, expiredId);
+        var store = new FailingOnce(node.Store) { RefuseDeactivations = true };
+
+        for (var pass = 0; pass < 3; pass++)
+            Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
+    }
+
+    [Theory]
+    [MemberData(nameof(TakeOverIds))]
+    public async Task ATakeOverWhoseDeactivationFailsOnce_StillSigns_AndDeactivatesAtTheNextCall(
+        string unreadableId, string expiredId)
+    {
+        using var node = await AwaitingTakeOverAsync(unreadableId, expiredId);
+        var store = new FailingOnce(node.Store) { FailDeactivate = true };
+
+        Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
+
+        // What is read between the two writes. The health check looks at the first active row only.
+        Assert.Equal(Sorted(unreadableId, expiredId, "c-successor"), await ActiveKidsAsync(node));
+        Assert.Equal(
+            string.CompareOrdinal(unreadableId, expiredId) < 0 ? HealthStatus.Degraded : HealthStatus.Healthy,
+            (await ProbeAsync(node)).Status);
+
+        Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
+        Assert.Equal(Sorted(unreadableId, "c-successor"), await ActiveKidsAsync(node));
+
+        await node.Manager.StartAsync(CancellationToken.None); // another node
+
+        Assert.Equal("c-successor", node.Manager.GetSigningCredentials().Key.KeyId);
+        Assert.Equal(Sorted(expiredId, "c-successor"), node.Kids().Order());
+    }
+
+    /// <summary>Two active rows: an expired one and the key that signs, read in either order.</summary>
+    [Theory]
+    [InlineData("a-expired", "b-signing")]
+    [InlineData("b-expired", "a-signing")]
+    public async Task AnExpiredRowBesideTheKeyThatSigns_DoesNotStopItSigning(string expiredId, string signingId)
+    {
+        using var node = await StoredAsync(await NewAsync(),
+            Expired(expiredId), Named(signingId, Key()), Named("c-successor", Key(ageDays: 1, active: false)));
+        var store = new FailingOnce(node.Store) { FailStore = true, RefuseDeactivations = true };
+
+        for (var pass = 0; pass < 3; pass++)
+            Assert.Equal(signingId, (await EnsureAsync(store)).KeyId);
+
+        Assert.Equal(Sorted(expiredId, signingId), await ActiveKidsAsync(node));
+    }
+
+    [Theory]
+    [InlineData("a-expired", "b-successor")]
+    [InlineData("b-expired", "a-successor")]
+    public async Task AnExpiredKey_WithNothingUnreadable_IsReplacedByItsSuccessor_AndStaysInTheJwks(
+        string expiredId, string successorId)
+    {
+        using var node = await StoredAsync(
+            await NewAsync(), Expired(expiredId), Named(successorId, Key(ageDays: 1, active: false)));
+
+        await node.Manager.StartAsync(CancellationToken.None);
+
+        Assert.Equal(successorId, node.Manager.GetSigningCredentials().Key.KeyId);
+        Assert.Equal(Sorted(expiredId, successorId), node.Kids().Order());
+        Assert.Equal([successorId], await ActiveKidsAsync(node));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task AnActiveKeyOfAnUnsupportedAlgorithm_IsReplacedByTheSuccessor_ThroughAFailedWrite(
+        bool besideAnUnreadableKey, bool failStore, bool failDeactivate)
+    {
+        using var node = await StoredAsync(
+            await NewAsync(), Unsupported("a-legacy"), Named("c-successor", Key(ageDays: 1, active: false)));
+        if (besideAnUnreadableKey)
+            await StoredAsync(node, Named("b-unreadable", Key(ageDays: 30, material: Poison)));
+        var store = new FailingOnce(node.Store) { FailStore = failStore, FailDeactivate = failDeactivate };
+
+        if (failStore)
+            await Assert.ThrowsAsync<IOException>(() => EnsureAsync(store));
+        Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
+        Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
+
+        var expected = besideAnUnreadableKey ? Sorted("b-unreadable", "c-successor") : Sorted("c-successor");
+        Assert.Equal(expected, await ActiveKidsAsync(node));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AKeyThatMustBeReplaced_BesideAnotherThatSigns_GivesWayToThatOne(
+        bool unsupported, bool failDeactivate)
+    {
+        var first = unsupported ? Unsupported("a-passed-over") : Expired("a-passed-over");
+        using var node = await StoredAsync(await NewAsync(),
+            first,
+            Named("b-unreadable", Key(ageDays: 30, material: Poison)),
+            Named("c-signing", Key()),
+            Named("d-successor", Key(ageDays: 1, active: false)),
+            Expired("e-expired"));
+        var store = new FailingOnce(node.Store) { FailDeactivate = failDeactivate };
+
+        Assert.Equal("c-signing", (await EnsureAsync(store)).KeyId);
+        Assert.Equal("c-signing", (await EnsureAsync(store)).KeyId);
+
+        Assert.Equal(Sorted("b-unreadable", "c-signing"), await ActiveKidsAsync(node));
+    }
+
+    /// <summary>With no successor the old key is deactivated first, and the next call still mints.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AMintWhoseWriteFailsOnce_SucceedsAtTheNextCall(bool failStore, bool failDeactivate)
+    {
+        using var node = await StoredAsync(await NewAsync(), Expired("a-expired"));
+        var store = new FailingOnce(node.Store) { FailStore = failStore, FailDeactivate = failDeactivate };
+
+        await Assert.ThrowsAsync<IOException>(() => EnsureAsync(store));
+        var minted = await EnsureAsync(store);
+
+        Assert.NotEqual("a-expired", minted.KeyId);
+        Assert.Equal([minted.KeyId], await ActiveKidsAsync(node));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithNoActiveRow_AFailedWriteIsTriedAgain(bool successorPublished)
+    {
+        using var node = await NewAsync();
+        if (successorPublished)
+            await StoredAsync(node, Named("a-successor", Key(ageDays: 1, active: false)));
+        var store = new FailingOnce(node.Store) { FailStore = true };
+
+        await Assert.ThrowsAsync<IOException>(() => EnsureAsync(store));
+        var key = await EnsureAsync(store);
+
+        Assert.Equal(successorPublished, key.KeyId == "a-successor");
+        Assert.Equal([key.KeyId], await ActiveKidsAsync(node));
+    }
+
+    /// <summary>Between a take-over's two writes the expired row can be the one read first.</summary>
+    [Fact]
+    public async Task NoSuccessorIsPublished_ForAnExpiredRowStillMarkedActive()
+    {
+        using var node = await StoredAsync(await NewAsync(), Expired("a-expired"), Named("b-signing", Key()));
+
+        Assert.False(await ProtocolSigningKeyOps.PublishSuccessorIfDueAsync(
+            node.Store, 90, new RecordingLogger<ProtocolKeyManager>()));
+
+        Assert.Equal(2, await node.RowCountAsync());
     }
 
     [Fact]

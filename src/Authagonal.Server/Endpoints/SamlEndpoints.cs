@@ -1376,12 +1376,17 @@ public static class SamlEndpoints
 
         // Same shared termination as the SP-initiated leg above — see the note there. An IdP-initiated
         // LogoutRequest is an offboarding signal, so revoking the grants is the point of honouring it.
-        await SessionTermination.NotifyAndRevokeAsync(
-            httpContext,
-            sloAuth.Principal?.FindFirst("sub")?.Value
-                ?? sloAuth.Principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
-            sloAuth.Principal?.FindFirst("sid")?.Value,
-            clientStore, grantStore, keyManager, tenantContext, httpClientFactory, ct);
+        // Only for a session the checks above could read: nothing ties this request to one that cannot be decoded,
+        // so its row's user is not to be taken as the subject.
+        if (sloAuth.Succeeded)
+        {
+            await SessionTermination.NotifyAndRevokeAsync(
+                httpContext,
+                sloAuth.Principal?.FindFirst("sub")?.Value
+                    ?? sloAuth.Principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+                sloAuth.Principal?.FindFirst("sid")?.Value,
+                clientStore, grantStore, keyManager, tenantContext, httpClientFactory, ct);
+        }
 
         await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         logger.LogInformation("SAML IdP-initiated logout for connection {ConnectionId}", connectionId);

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
@@ -90,11 +91,15 @@ public static class EndSessionEndpoint
             && !string.IsNullOrEmpty(subjectId)
             && string.Equals(hint.Subject, subjectId, StringComparison.Ordinal);
 
-        if (!hintMatchesSession && !string.IsNullOrEmpty(subjectId) && !HasLogoutConfirmation(request, hasForm))
+        // Null when there is no session to end. A session that cannot be decoded names no subject for a hint to
+        // match, and is still a session.
+        var confirmation = ConfirmationPayload(httpContext);
+        if (!hintMatchesSession && confirmation is not null && !HasLogoutConfirmation(request, hasForm, confirmation))
         {
             // No side effects on this branch — that is the whole point. Render a page whose only action is
             // a same-origin POST back here carrying the confirmation marker.
-            return RenderConfirmation(httpContext, idTokenHint, postLogoutRedirectUri, state, localizer);
+            return RenderConfirmation(
+                httpContext, confirmation, idTokenHint, postLogoutRedirectUri, state, localizer);
         }
 
         // Notify the relying parties and drop the session-bound grants — BEFORE the cookie goes, because the
@@ -307,7 +312,7 @@ public static class EndSessionEndpoint
     /// <see cref="RenderConfirmation"/>, which is reached only by a request that already carried the
     /// session cookie.
     /// </remarks>
-    private static bool HasLogoutConfirmation(HttpRequest request, bool hasForm)
+    private static bool HasLogoutConfirmation(HttpRequest request, bool hasForm, string expected)
     {
         if (!HttpMethods.IsPost(request.Method)) return false;
 
@@ -315,14 +320,10 @@ public static class EndSessionEndpoint
             ?? request.Query["logout_confirm"].FirstOrDefault();
         if (string.IsNullOrEmpty(supplied)) return false;
 
-        var subjectId = request.HttpContext.User.FindFirst("sub")?.Value
-            ?? request.HttpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (string.IsNullOrEmpty(subjectId)) return false;
-
         try
         {
             var payload = ConfirmationProtector(request.HttpContext).Unprotect(supplied);
-            return string.Equals(payload, ConfirmationPayload(request.HttpContext, subjectId), StringComparison.Ordinal);
+            return string.Equals(payload, expected, StringComparison.Ordinal);
         }
         catch (CryptographicException)
         {
@@ -331,8 +332,21 @@ public static class EndSessionEndpoint
         }
     }
 
-    private static string ConfirmationPayload(HttpContext httpContext, string subjectId) =>
-        $"{subjectId}|{httpContext.User.FindFirst("sid")?.Value}";
+    /// <summary>
+    /// What a confirmation token is bound to: the session's subject and sid, or for a session that cannot be decoded
+    /// a hash of the key the cookie carries. Null without either.
+    /// </summary>
+    private static string? ConfirmationPayload(HttpContext httpContext)
+    {
+        var subjectId = httpContext.User.FindFirst("sub")?.Value
+            ?? httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (!string.IsNullOrEmpty(subjectId))
+            return $"{subjectId}|{httpContext.User.FindFirst("sid")?.Value}";
+
+        return SessionReadState.UndecodableKey(httpContext) is { } key
+            ? $"|undecodable|{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))}"
+            : null;
+    }
 
     /// <summary>
     /// The confirmation interstitial. Renders no-side-effect HTML whose only action is a same-origin POST
@@ -340,17 +354,13 @@ public static class EndSessionEndpoint
     /// </summary>
     private static IResult RenderConfirmation(
         HttpContext httpContext,
+        string confirmation,
         string? idTokenHint,
         string? postLogoutRedirectUri,
         string? state,
         IStringLocalizer<SharedMessages> localizer)
     {
-        var subjectId = httpContext.User.FindFirst("sub")?.Value
-            ?? httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-            ?? string.Empty;
-
-        var token = ConfirmationProtector(httpContext)
-            .Protect(ConfirmationPayload(httpContext, subjectId), ConfirmationLifetime);
+        var token = ConfirmationProtector(httpContext).Protect(confirmation, ConfirmationLifetime);
 
         static string Enc(string? v) => System.Net.WebUtility.HtmlEncode(v ?? string.Empty);
 

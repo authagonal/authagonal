@@ -511,7 +511,8 @@
 - **An upstream IdP outage no longer breaks logins as soon as the discovery cache expires.** The last document read is
   served for up to 24 hours past its expiry, with a Warning, and a failed fetch is not retried for 10 seconds. Logins
   that arrive while a fetch is running share it, and each fetch is bounded to 30 seconds. Upstream token refresh uses
-  the same cache. A `jwks_uri` answer without a `keys` array, such as `{}` or a JSON error, counts as a failed fetch.
+  the same cache. A `jwks_uri` answer without a `keys` array, such as `{}` or a JSON error, or with one that has entries
+  none of which is a key, such as `[null]`, counts as a failed fetch; an empty `keys` array is still taken as given.
 - **A session that cannot be read no longer returns 500 on every page.** With server-side sessions, a storage error, a
   failing at-rest cipher or a corrupt session row made every request carrying that cookie fail, the login page and
   discovery included. Such a request is now handled as signed out and logged at Warning with a hash of the session id.
@@ -519,9 +520,14 @@
   cannot be decoded is left for the expiry sweep, since a newer node may be able to read it. Signing out is the
   exception. While the session cannot be read, `/connect/endsession`, `/api/auth/logout` and the SAML logout endpoints
   answer 503 `temporarily_unavailable` with `Retry-After: 30` and keep the cookie, rather than report a sign-out that
-  left the session alive. Signing out of a session that cannot be decoded removes its row. A host's own `ITicketStore`
-  is unchanged. The login app's Sign out button now stays signed in and shows an error when the sign-out fails, instead
-  of showing the user as signed out.
+  left the session alive. Signing out of a session that cannot be decoded removes its row, and `/connect/endsession`
+  asks for confirmation first. Signing out of it through `/connect/endsession`, `/api/auth/logout` or
+  `/saml/{connectionId}/logout` also revokes the user's session-bound grants and notifies the relying parties, using the
+  user id stored on the row. Those notifications carry no `sid`, which cannot be read, and from `/api/auth/logout` and
+  `/saml/{connectionId}/logout` they go over the back channel only. A session past the expiry stored on its row counts
+  as expired instead: signing out with its cookie revokes and notifies nothing, and the row is left for the expiry
+  sweep. A host's own `ITicketStore` is unchanged. The login app's Sign out button now stays signed in and shows an
+  error when the sign-out fails, instead of showing the user as signed out.
 - **A node no longer stops issuing tokens when its cached signing key expires.** It could not sign from the expiry
   until its next cache refresh, up to an hour later, although the successor was already published. The successor read at
   the last refresh now takes over at the expiry instant, and a refresh also runs shortly before the expiry and again at
@@ -537,8 +543,12 @@
 - **One signing key that cannot be read no longer stops the host from starting.** A key the at-rest cipher refuses, or
   whose material does not parse, is logged at Error with its id and, on a node that has not published it before, left
   out of the JWKS while another active, unexpired key can sign. The successor's due time is then measured on the key
-  that does sign, and when that key expires its published successor takes over. When no active key can sign and no
-  successor can take over, start and refresh fail with an error naming the key ids and no replacement is generated;
+  that does sign, and when that key expires its published successor takes over. In every take-over, beside an unreadable
+  key or not and whichever row the store reads first, the successor is stored before the expired key is deactivated, so
+  a take-over whose write fails is tried again, and a deactivation that fails is logged at Warning and does not fail the
+  call. A key due for replacement that has another active key able to sign beside it gives way to that one, and no
+  successor is promoted yet. When no active key can sign and no successor can take over, start and refresh fail with an
+  error naming the key ids and no replacement is generated;
   restore the cipher, or delete the row if its key is lost for good. A published successor that cannot be read is
   replaced at most once, after it is an hour old; with two or more unreadable, unexpired successors nothing more is
   published and an Error names them. `/health` answers Degraded, which keeps its status 200, while the key it reads
@@ -705,6 +715,12 @@
   `CookieSignInHelper.MarkCompletedLogin`; without the mark, a sign-in over a live session is treated as a renewal and
   keeps the id. A host that sets the cookie scheme's `TicketDataFormat` does so with `Configure`, not `PostConfigure`,
   which would replace the format that writes the new id.
+- **A server-side session that cannot be renewed no longer fails the request.** With storage readable but refusing
+  writes, a session due for renewal (past half its lifetime, or for security stamp revalidation) answered `500` on every
+  page requested with its cookie. The cookie handler's own renewal is now logged at Warning with a hash of the session
+  id, the request is answered with the session as it was, and a later request renews it. A sign-in whose write fails
+  still fails, a host's own `SignInAsync` over a live session included. A host that gives the cookie scheme an events
+  class of its own, or sets `EventsType`, keeps the failing renewal.
 - **A pushed authorization request is resumed only under the issuer it was pushed to, and under the resuming host's
   organization pin.** Another issuer answers `invalid_request`. A host with an authoritative organization pin
   (`ITenantContext.OrganizationIdIsAuthoritative`, `Organizations:PinnedHosts`) now supplies the pinned organization to

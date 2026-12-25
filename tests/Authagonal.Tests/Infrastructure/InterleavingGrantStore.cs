@@ -17,6 +17,9 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
     /// </summary>
     public int ConditionalUpdatesToLose { get; set; }
 
+    /// <summary>Runs before a write lost that way is reported.</summary>
+    public Func<Task>? WhenWriteLost { get; set; }
+
     /// <summary>Runs <paramref name="writer"/> once, straight after the next read of <paramref name="key"/>.</summary>
     public void AfterNextRead(string key, Func<Task> writer) => _pending = (key, writer);
 
@@ -76,13 +79,24 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
     public Task StoreAsync(PersistedGrant grant, CancellationToken ct = default) => inner.StoreAsync(grant, ct);
     public Task ConsumeAsync(string key, CancellationToken ct = default) => inner.ConsumeAsync(key, ct);
     public Task<bool> TryConsumeAsync(string key, CancellationToken ct = default) => inner.TryConsumeAsync(key, ct);
-    public Task<bool> TryUpdateDataIfUnconsumedAsync(PersistedGrant grant, CancellationToken ct = default)
+    public async Task<bool> TryUpdateDataIfUnconsumedAsync(PersistedGrant grant, CancellationToken ct = default)
     {
         if (ConditionalUpdatesToLose <= 0)
-            return inner.TryUpdateDataIfUnconsumedAsync(grant, ct);
+            return await inner.TryUpdateDataIfUnconsumedAsync(grant, ct);
 
         ConditionalUpdatesToLose--;
-        return Task.FromResult(false);
+        if (WhenWriteLost is { } writer)
+            await writer();
+        return false;
+    }
+
+    /// <summary>Leaves the grant live with data that deserialises to nothing.</summary>
+    public async Task SpoilDataAsync(string key)
+    {
+        var grant = (await inner.GetAsync(key))!;
+        grant.Key = key;
+        grant.Data = "null";
+        await inner.StoreAsync(grant);
     }
     public async Task<bool> TryMarkConsumedAsync(PersistedGrant grant, CancellationToken ct = default)
     {

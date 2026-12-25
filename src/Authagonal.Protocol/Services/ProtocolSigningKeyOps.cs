@@ -102,15 +102,15 @@ public static class ProtocolSigningKeyOps
                     return await ReadableActiveKeyAsync(keyStore, activeKey!, successorFloor, logger, ct);
             }
 
-            // A promotion that failed after storing the successor leaves it active beside the key it replaces, and the
-            // store may hand out either. The one that can sign is used and the other retired.
-            var signing = OtherSigningKey(await keyStore.GetAllAsync(ct), DateTimeOffset.UtcNow);
-            if (signing is not null)
-            {
-                if (activeKey is not null)
-                    await keyStore.DeactivateKeyAsync(activeKey.KeyId, ct);
+            var all = await keyStore.GetAllAsync(ct);
+            var current = DateTimeOffset.UtcNow;
 
-                return signing;
+            // The first active row cannot sign, but another active one may: a successor already stored by a
+            // take-over whose deactivation did not happen, or a second key beside this one.
+            if (OtherSigningKey(all, current) is { } other)
+            {
+                await DeactivatePassedOverAsync(keyStore, all, activeKey, current, logger, ct);
+                return other;
             }
 
             // Promote the successor that was published ahead, if there is one.
@@ -128,26 +128,23 @@ public static class ProtocolSigningKeyOps
             // PublishSuccessorIfDueAsync puts the successor in the store INACTIVE well before this point, and
             // BuildJwksAsync publishes every unexpired key regardless of IsActive — so by the time it is
             // promoted here, every peer and every cache has already seen it.
-            var successor = await FindPublishedSuccessorAsync(keyStore, DateTimeOffset.UtcNow, successorFloor, ct);
+            var successor = FindPublishedSuccessor(all, current, successorFloor);
             if (successor is not null)
             {
                 logger.LogInformation(
                     "Promoting pre-published signing key {KeyId} (published {Age:F0}h ago) to active",
                     successor.KeyId, (DateTimeOffset.UtcNow - successor.CreatedAt).TotalHours);
 
-                // The successor is stored first: a failure between the two writes then leaves a key that signs.
+                // Stored first: should the write fail, the old row is still the active one and the next call tries again.
                 successor.IsActive = true;
                 await keyStore.StoreAsync(successor, ct);
-                if (activeKey is not null)
-                    await keyStore.DeactivateKeyAsync(activeKey.KeyId, ct);
-
+                await DeactivatePassedOverAsync(keyStore, all, activeKey, current, logger, ct);
                 return successor;
             }
 
             // An unexpired key that cannot be read is not a missing key. Generating over it would have every node
             // mint a new key for as long as the cipher is unavailable.
-            var all = await keyStore.GetAllAsync(ct);
-            var unreadable = UnreadableUnexpired(all, DateTimeOffset.UtcNow);
+            var unreadable = UnreadableUnexpired(all, current);
             if (unreadable.Count > 0)
                 throw UnreadableKeys(unreadable, logger);
 
@@ -256,19 +253,16 @@ public static class ProtocolSigningKeyOps
     /// (see <c>JwksRetentionGrace</c>) but must never be promoted to signer.
     /// </para>
     /// </remarks>
-    private static async Task<SigningKeyInfo?> FindPublishedSuccessorAsync(
-        ISigningKeyStore keyStore, DateTimeOffset now, TimeSpan successorFloor, CancellationToken ct)
-    {
-        var all = await keyStore.GetAllAsync(ct);
-        return SuccessorCandidates(all, now, successorFloor).FirstOrDefault(k => ReadFailure(k) is null);
-    }
+    private static SigningKeyInfo? FindPublishedSuccessor(
+        IReadOnlyList<SigningKeyInfo> all, DateTimeOffset now, TimeSpan successorFloor) =>
+        SuccessorCandidates(all, now, successorFloor).FirstOrDefault(k => ReadFailure(k) is null);
 
     /// <summary>The published successor that can take over at <paramref name="at"/>, by the rule that promotes it.</summary>
     internal static SigningKeyInfo? FindSuccessor(
         IReadOnlyList<SigningKeyInfo> keys, DateTimeOffset at, int keyLifetimeDays, int rotationLeadTimeDays)
     {
         var (_, successorFloor) = PublishAheadThresholds(keyLifetimeDays, rotationLeadTimeDays, NullLogger.Instance);
-        return SuccessorCandidates(keys, at, successorFloor).FirstOrDefault(k => ReadFailure(k) is null);
+        return FindPublishedSuccessor(keys, at, successorFloor);
     }
 
     private static IEnumerable<SigningKeyInfo> SuccessorCandidates(
@@ -339,21 +333,21 @@ public static class ProtocolSigningKeyOps
         var all = await keyStore.GetAllAsync(ct);
         var other = OtherSigningKey(all, now);
         if (other is not null)
+        {
+            await DeactivatePassedOverAsync(keyStore, all, passedOver: null, now, logger, ct);
             return other;
+        }
 
-        // The key that signed beside the unreadable one has expired: its published successor takes over. The expired
-        // row is deactivated, or it could later be read as the active key ahead of the successor.
+        // The key that signed beside the unreadable one has expired: its published successor takes over. Stored first:
+        // only the expired row, still active, says that a take-over is due, so a failed write can be tried again.
         var expired = all.Where(k => k.IsActive && k.ExpiresAt <= now).ToList();
         if (expired.Count > 0
             && SuccessorCandidates(all, now, successorFloor).FirstOrDefault(k => ReadFailure(k) is null) is { } successor)
         {
             logger.LogInformation("Promoting pre-published signing key {KeyId} to active", successor.KeyId);
-            // Stored before the expired rows are retired, so a failure in between leaves a key that signs.
             successor.IsActive = true;
             await keyStore.StoreAsync(successor, ct);
-            foreach (var key in expired)
-                await keyStore.DeactivateKeyAsync(key.KeyId, ct);
-
+            await DeactivatePassedOverAsync(keyStore, all, passedOver: null, now, logger, ct);
             return successor;
         }
 
@@ -361,6 +355,29 @@ public static class ProtocolSigningKeyOps
         if (unreadable.All(k => k.Key.KeyId != activeKey.KeyId))
             unreadable.Insert(0, (activeKey, error));
         throw UnreadableKeys(unreadable, logger);
+    }
+
+    /// <summary>
+    /// Deactivates expired rows left active beside the key that signs, and the row it takes over from, or one could
+    /// later be read as the active key ahead of it. A failure is logged and does not fail a call that has a key to
+    /// sign with.
+    /// </summary>
+    /// <param name="passedOver">The row that was read as active and cannot sign, expired or not.</param>
+    private static async Task DeactivatePassedOverAsync(
+        ISigningKeyStore keyStore, IReadOnlyList<SigningKeyInfo> all, SigningKeyInfo? passedOver, DateTimeOffset now,
+        ILogger logger, CancellationToken ct)
+    {
+        foreach (var key in all.Where(k => k.IsActive && (k.ExpiresAt <= now || k.KeyId == passedOver?.KeyId)))
+        {
+            try
+            {
+                await keyStore.DeactivateKeyAsync(key.KeyId, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Signing key {KeyId} could not be deactivated", key.KeyId);
+            }
+        }
     }
 
     /// <summary>
@@ -398,8 +415,8 @@ public static class ProtocolSigningKeyOps
         if (activeKey is null)
             return false;
 
-        // What falls due is the key that signs, which is another active one when the first cannot be read.
-        if (ReadFailure(activeKey) is not null)
+        // What falls due is the key that signs, which is another active one when the first cannot sign.
+        if (!CanSign(activeKey, now))
             activeKey = OtherSigningKey(await keyStore.GetAllAsync(ct), now) ?? activeKey;
 
         if (activeKey.ExpiresAt - now > publishWhenRemaining)

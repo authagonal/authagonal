@@ -492,6 +492,52 @@ public sealed class OidcDiscoveryCacheTests
         await Assert.ThrowsAnyAsync<Exception>(() => client.GetDiscoveryAsync(Url));
     }
 
+    [Theory]
+    [InlineData("""{"keys":["x"]}""")]
+    [InlineData("""{"keys":[null]}""")]
+    [InlineData("""{"keys":[1,true,[]]}""")]
+    public async Task AKeysArrayWithNoKeyInIt_KeepsTheLastDocument(string body)
+    {
+        var client = Client();
+        var first = await client.GetDiscoveryAsync(Url);
+        _idp.JwksBody = body;
+
+        Advance(TimeSpan.FromMinutes(61));
+
+        Assert.Same(first, await client.GetDiscoveryAsync(Url));
+        Assert.Equal(2, _idp.JwksFetches);
+    }
+
+    [Fact]
+    public async Task AnEmptyKeySet_IsTakenAsTheUpstreamHavingNoKeys()
+    {
+        var client = Client();
+        await client.GetDiscoveryAsync(Url);
+        _idp.JwksBody = """{"keys":[]}""";
+
+        Advance(TimeSpan.FromMinutes(61));
+
+        Assert.Empty((await client.GetDiscoveryAsync(Url)).SigningKeys);
+    }
+
+    /// <summary>An object in the array is a key to the library, usable or not.</summary>
+    [Theory]
+    [InlineData("""{"keys":[{"kty":"unknown","kid":"u1"}]}""")]
+    [InlineData("""{"keys":[{}]}""")]
+    [InlineData("""{"keys":["x",{"kty":"unknown","kid":"u1"}]}""")]
+    public async Task AKeySetWithAnUnusableKey_IsTakenAsGiven(string body)
+    {
+        var client = Client();
+        var first = await client.GetDiscoveryAsync(Url);
+        _idp.JwksBody = body;
+
+        Advance(TimeSpan.FromMinutes(61));
+        var second = await client.GetDiscoveryAsync(Url);
+
+        Assert.NotSame(first, second);
+        Assert.Single(second.SigningKeys);
+    }
+
     [Fact]
     public async Task AFailedFetchIsNotRepeatedStraightAway()
     {

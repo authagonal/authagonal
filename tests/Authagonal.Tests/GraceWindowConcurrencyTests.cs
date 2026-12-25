@@ -281,6 +281,18 @@ public sealed class GraceWindowConcurrencyTests
             () => tokens.HandleRefreshTokenAsync(first.RefreshToken!, AuthagonalTestFactory.TestClientId));
     }
 
+    [Fact]
+    public async Task ARetryWhoseSuccessorNoLongerDeserialisesWhenReadAgain_IsRefused()
+    {
+        await using var chain = await RotatedChain.CreateAsync();
+        chain.Grants.ConditionalUpdatesToLose = 1;
+        chain.Grants.WhenWriteLost = () => chain.Grants.SpoilDataAsync(chain.Successor);
+
+        var refused = await Assert.ThrowsAsync<TokenRefusedException>(() => chain.RefreshAsync(chain.Rotated));
+
+        Assert.Equal("Failed to deserialize successor refresh token data", refused.Message);
+    }
+
     /// <summary>
     /// One refresh token rotated once with the grace window on, beside a second session of the same user.
     /// </summary>

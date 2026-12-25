@@ -9,6 +9,8 @@ using Authagonal.Tests.Infrastructure;
 using Azure.Data.Tables;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -272,10 +274,12 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
     // ---------------- host level ----------------
 
     private static async Task<(AuthagonalTestFactory Factory, HttpClient Client, string Cookie)> SignedInHostAsync(
-        TableClient sessions, TableClient byUser, IFieldCipher? cipher = null, string? stateConnection = null)
+        TableClient sessions, TableClient byUser, IFieldCipher? cipher = null, string? stateConnection = null,
+        HttpMessageHandler? backChannel = null, Action<IServiceCollection>? services = null)
     {
         var factory = new AuthagonalTestFactory
         {
+            BackChannelLogoutHttpHandler = backChannel,
             // Where the SAML replay record is written, for a test that gets as far as writing one.
             AzuriteConnectionString = stateConnection,
             ConfigureServicesBeforeCore = s =>
@@ -285,6 +289,7 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
                 s.AddSingleton(sp => new TableTicketStore(sessions, byUser, EnvPartitioner.Live,
                     sp.GetRequiredService<IHttpContextAccessor>(), sp));
                 s.AddSingleton<ITicketStore>(sp => sp.GetRequiredService<TableTicketStore>());
+                services?.Invoke(s);
             },
         };
         var client = factory.CreateClient(new() { AllowAutoRedirect = false });
@@ -438,7 +443,7 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
     }
 
     [Fact]
-    public async Task Renew_WhenTheStoreCannotBeWritten_ThrowsAndLeavesTheRow()
+    public async Task Renew_ThatIsNotTheCookieHandlersOwn_ThrowsAndLeavesTheRow()
     {
         var f = NewStore();
         var key = await f.Store.StoreAsync(Ticket("u-renew"));
@@ -466,6 +471,101 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
         var rows = await RowsAsync(sessions);
         Assert.Equal(2, rows.Count);
         Assert.Equal(row.ETag, rows.Single(r => r.RowKey == row.RowKey).ETag);
+    }
+
+    // ---------------- writes failing ----------------
+
+    /// <summary>Rewrites the properties of the stored ticket.</summary>
+    private static async Task EditPropertiesAsync(TableClient sessions, Action<AuthenticationProperties> edit)
+    {
+        foreach (var row in await RowsAsync(sessions))
+        {
+            var ticket = TicketSerializer.Default.Deserialize(Convert.FromBase64String(row.Data))!;
+            edit(ticket.Properties);
+            row.Data = Convert.ToBase64String(TicketSerializer.Default.Serialize(ticket));
+            await sessions.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)] // past half its lifetime
+    [InlineData(false)] // due for security stamp revalidation
+    public async Task Host_SessionWritesFailing_ARenewalDoesNotFailTheRequest(bool pastHalfLife)
+    {
+        var (sessions, byUser) = NewTables();
+        var warnings = new Warnings();
+        var (factory, client, _) = await SignedInHostAsync(sessions, byUser,
+            services: s => s.AddLogging(b => b.AddProvider(warnings)));
+        await using var _f = factory;
+        var now = DateTimeOffset.UtcNow;
+        await EditPropertiesAsync(sessions, p =>
+        {
+            p.IssuedUtc = pastHalfLife ? now.AddHours(-30) : now;
+            p.ExpiresUtc = p.IssuedUtc.Value.AddHours(48);
+            p.SetString("stamp_validated", (pastHalfLife ? now : now.AddDays(-1)).ToString("O"));
+        });
+        var row = Assert.Single(await RowsAsync(sessions));
+        sessions.WriteFault = Unreachable;
+
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+
+        Assert.Equal(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
+        var line = Assert.Single(warnings.Lines, l => l.Contains("could not be renewed", StringComparison.Ordinal));
+        Assert.DoesNotContain(row.RowKey, line);
+
+        sessions.WriteFault = null;
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+        Assert.NotEqual(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
+    }
+
+    /// <summary>A host's own sign-in over the session, not marked as a completed login.</summary>
+    private sealed class SignInAgain : IStartupFilter
+    {
+        public const string Path = "/test/sign-in-again";
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, following) =>
+            {
+                if (context.Request.Path != Path)
+                {
+                    await following(context);
+                    return;
+                }
+
+                var session = await context.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                await context.SignInAsync(
+                    CookieAuthenticationDefaults.AuthenticationScheme, session.Principal!, session.Properties);
+            });
+            next(app);
+        };
+    }
+
+    private sealed class OwnSigningIn : CookieAuthenticationEvents
+    {
+        public override Task SigningIn(CookieSigningInContext context) => Task.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // a host's events class that overrides SigningIn
+    public async Task Host_SessionWritesFailing_AHostsOwnSignInStillFails(bool ownEvents)
+    {
+        var (sessions, byUser) = NewTables();
+        var (factory, client, _) = await SignedInHostAsync(sessions, byUser, services: s =>
+        {
+            s.AddSingleton<IStartupFilter, SignInAgain>();
+            if (ownEvents)
+                s.Configure<CookieAuthenticationOptions>(
+                    CookieAuthenticationDefaults.AuthenticationScheme, o => o.Events = new OwnSigningIn());
+        });
+        await using var _f = factory;
+        var row = Assert.Single(await RowsAsync(sessions));
+        sessions.WriteFault = Unreachable;
+
+        await Assert.ThrowsAsync<RequestFailedException>(() => client.GetAsync(SignInAgain.Path));
+
+        Assert.Equal(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
     }
 
     // ---------------- sign-out ----------------
@@ -564,8 +664,6 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
     }
 
     [Theory]
-    [InlineData("GET", "/connect/endsession", HttpStatusCode.OK)]
-    [InlineData("POST", "/connect/endsession", HttpStatusCode.OK)]
     [InlineData("POST", "/api/auth/logout", HttpStatusCode.Found)]
     [InlineData("GET", "/saml/acme/logout", HttpStatusCode.Found)]
     public async Task Host_UndecodableRow_SigningOutRemovesItAndClearsTheCookie(
@@ -584,6 +682,162 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
             v => v.StartsWith(".AspNetCore.Cookies=;", StringComparison.Ordinal));
         Assert.Empty(await RowsAsync(sessions));
         Assert.Empty(await byUser.QueryAsync<SessionIndexEntity>().ToListAsync());
+    }
+
+    private static Task<HttpResponseMessage> ConfirmAsync(HttpClient client, string token) =>
+        client.PostAsync("/connect/endsession", new FormUrlEncodedContent(
+            new Dictionary<string, string> { ["logout_confirm"] = token }));
+
+    private static async Task<string> ConfirmationTokenAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        var html = await response.Content.ReadAsStringAsync();
+        var token = System.Text.RegularExpressions.Regex.Match(html, "name=\"logout_confirm\" value=\"([^\"]+)\"");
+        Assert.True(token.Success, "no confirmation page: " + html);
+        return WebUtility.HtmlDecode(token.Groups[1].Value);
+    }
+
+    private static void AssertCookieCleared(HttpResponseMessage response) =>
+        Assert.Contains(response.Headers.GetValues("Set-Cookie"),
+            v => v.StartsWith(".AspNetCore.Cookies=;", StringComparison.Ordinal));
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("POST")]
+    public async Task Host_UndecodableRow_EndSessionAsksFirst_AndConfirmingSignsOut(string method)
+    {
+        var (sessions, byUser) = NewTables();
+        var (factory, client, _) = await SignedInHostAsync(sessions, byUser);
+        await using var _f = factory;
+        await SetDataAsync(sessions, "AQIDBAU=");
+        var row = Assert.Single(await RowsAsync(sessions));
+
+        var token = await ConfirmationTokenAsync(await SendAsync(client, method, "/connect/endsession"));
+        await ConfirmationTokenAsync(await ConfirmAsync(client, "not-a-token")); // asked again, nothing ended
+        Assert.Equal(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
+
+        var done = await ConfirmAsync(client, token);
+
+        Assert.Equal(HttpStatusCode.OK, done.StatusCode);
+        AssertCookieCleared(done);
+        Assert.Empty(await RowsAsync(sessions));
+        Assert.Empty(await byUser.QueryAsync<SessionIndexEntity>().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Host_UndecodableRow_AConfirmationForAnotherSessionDoesNotEndThisOne()
+    {
+        var (sessions, byUser) = NewTables();
+        var (factory, client, _) = await SignedInHostAsync(sessions, byUser);
+        await using var _f = factory;
+        var other = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await SignInAsync(other);
+        await SetDataAsync(sessions, "AQIDBAU=");
+        var token = await ConfirmationTokenAsync(await client.GetAsync("/connect/endsession"));
+
+        await ConfirmationTokenAsync(await ConfirmAsync(other, token));
+
+        Assert.Equal(2, (await RowsAsync(sessions)).Count);
+    }
+
+    /// <summary>A host with a back-channel client the signed-in user holds a refresh token of, the row corrupted.</summary>
+    private async Task<(AuthagonalTestFactory Factory, HttpClient Client, BackChannelLogoutRecorder Sent, string UserId)>
+        UndecodableSessionWithRelyingPartyAsync(
+            string? stateConnection = null, (FaultyTableClient Sessions, FaultyTableClient ByUser)? tables = null)
+    {
+        var (sessions, byUser) = tables ?? NewTables();
+        var sent = new BackChannelLogoutRecorder();
+        var (factory, client, _) = await SignedInHostAsync(
+            sessions, byUser, stateConnection: stateConnection, backChannel: sent);
+        await UpsertSamlConnectionAsync(factory);
+        await factory.ClientStore.UpsertAsync(new Core.Models.OAuthClient
+        {
+            ClientId = "rp",
+            ClientName = "Relying party",
+            BackChannelLogoutUri = "https://rp.example/logout",
+        });
+        var userId = Assert.Single(await RowsAsync(sessions)).UserId;
+        await factory.GrantStore.StoreAsync(new Core.Models.PersistedGrant
+        {
+            Key = Guid.NewGuid().ToString("N"),
+            Type = "refresh_token",
+            SubjectId = userId,
+            ClientId = "rp",
+            Data = "{}",
+            CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddDays(1),
+        });
+        await SetDataAsync(sessions, "AQIDBAU=");
+        return (factory, client, sent, userId);
+    }
+
+    [Theory]
+    [InlineData("/connect/endsession")]
+    [InlineData("/api/auth/logout")]
+    [InlineData("/saml/acme/logout")]
+    public async Task Host_UndecodableRow_SigningOutNotifiesAndRevokesForTheRowsUser(string path)
+    {
+        var (factory, client, sent, userId) = await UndecodableSessionWithRelyingPartyAsync();
+        await using var _f = factory;
+
+        if (path == "/connect/endsession")
+            await ConfirmAsync(client, await ConfirmationTokenAsync(await client.GetAsync(path)));
+        else
+            await SendAsync(client, path == "/api/auth/logout" ? "POST" : "GET", path);
+
+        Assert.Empty(await factory.GrantStore.GetBySubjectAsync(userId));
+        // The logout token is POSTed after the response.
+        for (var i = 0; i < 100 && sent.Requests.Count == 0; i++) await Task.Delay(50);
+        Assert.Equal("https://rp.example/logout", Assert.Single(sent.Requests).Uri);
+    }
+
+    /// <summary>A row past its expiry is an ended session, whether or not it can be decoded.</summary>
+    [Theory]
+    [InlineData("/connect/endsession", "AQIDBAU=")]
+    [InlineData("/api/auth/logout", "AQIDBAU=")]
+    [InlineData("/saml/acme/logout", "AQIDBAU=")]
+    [InlineData("/connect/endsession", "vault:v1:c29tZSBjaXBoZXJ0ZXh0")]
+    public async Task Host_ExpiredUndecodableRow_SigningOutLeavesTheUsersLiveSessionItsGrants(string path, string data)
+    {
+        var tables = NewTables();
+        var sessions = tables.Sessions;
+        var (factory, client, sent, userId) = await UndecodableSessionWithRelyingPartyAsync(tables: tables);
+        await using var _f = factory;
+        var ended = Assert.Single(await RowsAsync(sessions));
+        var live = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await SignInAsync(live);
+        ended.Data = data;
+        ended.ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await sessions.UpdateEntityAsync(ended, ETag.All, TableUpdateMode.Replace);
+
+        var response = await SendAsync(client, path == "/api/auth/logout" ? "POST" : "GET", path);
+        // Were a confirmation asked for, the sign-out would only be done once confirmed.
+        var confirm = System.Text.RegularExpressions.Regex.Match(
+            await response.Content.ReadAsStringAsync(), "name=\"logout_confirm\" value=\"([^\"]+)\"");
+        if (confirm.Success)
+            await ConfirmAsync(client, WebUtility.HtmlDecode(confirm.Groups[1].Value));
+
+        Assert.Single(await factory.GrantStore.GetBySubjectAsync(userId));
+        // The logout token would be POSTed after the response.
+        await Task.Delay(500);
+        Assert.Empty(sent.Requests);
+        Assert.Equal(HttpStatusCode.OK, (await live.GetAsync("/api/auth/session")).StatusCode);
+    }
+
+    /// <summary>Nothing ties an IdP's LogoutRequest to a session that cannot be decoded, so it revokes nothing.</summary>
+    [Fact]
+    public async Task Host_UndecodableRow_IdpLogoutRequestRevokesNothing()
+    {
+        var (factory, client, sent, userId) = await UndecodableSessionWithRelyingPartyAsync(azurite.ConnectionString);
+        await using var _f = factory;
+
+        var response = await client.GetAsync(SamlSpKeySloEndpointTests.SignedSloPath(
+            "acme", SamlSpKeySloEndpointTests.LogoutRequestXml("acme", "someone-else@example.com")));
+
+        Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+        Assert.Single(await factory.GrantStore.GetBySubjectAsync(userId));
+        Assert.Empty(sent.Requests);
     }
 
     [Fact]

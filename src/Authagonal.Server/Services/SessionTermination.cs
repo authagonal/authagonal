@@ -74,6 +74,8 @@ public static class SessionTermination
         IRevokedTokenStore? revokedTokenStore = null)
     {
         var frontChannelUris = new List<string>();
+        // A session that cannot be decoded has no principal to read a subject from; its stored row still names one.
+        if (string.IsNullOrEmpty(subjectId)) subjectId = SessionReadState.UndecodableUserId(httpContext);
         if (string.IsNullOrEmpty(subjectId)) return new Result(frontChannelUris);
 
         var logger = httpContext.RequestServices
