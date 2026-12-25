@@ -1574,6 +1574,7 @@ public static class AuthEndpoints
         IGrantStore grantStore,
         IRevokedTokenStore? revokedTokenStore,
         IClientStore clientStore,
+        IMfaStore? mfaStore,
         PasswordHasher passwordHasher,
         PasswordValidator passwordValidator,
         PasswordPolicy passwordPolicy,
@@ -1649,17 +1650,37 @@ public static class AuthEndpoints
         if (!await grantStore.TryConsumeAsync(tokenHash, ct))
             return JsonResults.Error("token_expired", localizer["Auth_TokenUsedOrExpired"].Value);
 
-        var email = user.Email;
+        // The account as the link is being redeemed for it. Read before the link was claimed, and an administrator's
+        // password change ends the account's links before it writes, so a claim that succeeded read it from before.
+        var (email, stampThen, hashThen, organizationThen, multiFactorThen) =
+            (user.Email, user.SecurityStamp, user.PasswordHash, user.OrganizationId, user.MfaEnabled);
+        // Deactivation is asked for by itself: a directory's does not change the security stamp.
+        bool SameAddressAndActive(AuthUser account) =>
+            account.IsActive && string.Equals(account.Email, email, StringComparison.OrdinalIgnoreCase);
+        bool AsTheLinkWasMadeFor(AuthUser account) =>
+            SameAddressAndActive(account) && string.Equals(account.SecurityStamp, stampThen, StringComparison.Ordinal);
+
+        // A first enrolment changes the security stamp too, and takes nothing from a reset: a factor on file for an
+        // account that had multi-factor off, with its password, address and organisation as they were. A password
+        // set, a deactivation or a move shows in one of those, and an administrator's reset of the second factors
+        // leaves none on file.
+        async Task<bool> OnlyEnrolledSinceAsync(AuthUser account) =>
+            mfaStore is not null && !multiFactorThen && SameAddressAndActive(account)
+            && string.Equals(account.PasswordHash, hashThen, StringComparison.Ordinal)
+            && string.Equals(account.OrganizationId, organizationThen, StringComparison.Ordinal)
+            && (await mfaStore.GetCredentialsAsync(account.Id, ct))
+                .Any(c => c.Type is MfaCredentialType.Totp or MfaCredentialType.WebAuthn);
+
         var passwordHash = passwordHasher.HashPassword(request.NewPassword);
         var securityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var resetLocale = NormalizeLocale(request.Locale);
         var newlyConfirmed = false;
-        Task<bool> Reset(AuthUser account)
+        async Task<bool> Reset(AuthUser account)
         {
-            // Moved to another address while this request ran: the sign-in rule above and the proof the link
-            // gives are both about the address it had.
-            if (!string.Equals(account.Email, email, StringComparison.OrdinalIgnoreCase))
-                return Task.FromResult(false);
+            // Changed by somebody else since: their change stands. That covers a move to another address too: the
+            // sign-in rule above and the proof the link gives are both about the address it had.
+            if (!AsTheLinkWasMadeFor(account) && !await OnlyEnrolledSinceAsync(account))
+                return false;
 
             // Reset password and rotate security stamp (invalidates all existing sessions)
             account.PasswordHash = passwordHash;
@@ -1682,7 +1703,7 @@ public static class AuthEndpoints
             // Refresh the stored locale from the reset page's UI language (optional, no extra write).
             if (resetLocale is not null) account.Locale = resetLocale;
             account.UpdatedAt = DateTimeOffset.UtcNow;
-            return Task.FromResult(true);
+            return true;
         }
 
         AccountWriteOutcome outcome;
@@ -1693,17 +1714,17 @@ public static class AuthEndpoints
         }
         catch
         {
-            await RestoreResetLinkAsync(grantStore, grant, tokenHash, logger);
+            await RestoreResetLinkAsync(userStore, userId, AsTheLinkWasMadeFor, grantStore, grant, tokenHash, logger);
             throw;
         }
 
-        if (outcome == AccountWriteOutcome.NotFound)
-            return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
-        if (written is null)
-        {
-            await RestoreResetLinkAsync(grantStore, grant, tokenHash, logger);
+        // Kept changing under the write, and the link still good: it is put back to be followed again. Anything else
+        // that left the password unwritten ends the link.
+        if (outcome == AccountWriteOutcome.KeptChanging
+            && await RestoreResetLinkAsync(userStore, userId, AsTheLinkWasMadeFor, grantStore, grant, tokenHash, logger))
             return JsonResults.Error("concurrent_update", 409);
-        }
+        if (written is null)
+            return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
         user = written;
 
         // Invalidate all refresh tokens for this user — and the access tokens they minted. Removing only
@@ -1727,19 +1748,44 @@ public static class AuthEndpoints
             AuthagonalJsonContext.Default.ResetPasswordResponse);
     }
 
-    // Not cancellable: a request given up after its write failed must still leave the link to be used.
-    private static async Task RestoreResetLinkAsync(
+    /// <summary>
+    /// Puts a claimed link back while the account is still the one it was made for, and says whether it stands. The
+    /// account is read again afterwards: a change made between the first read and the write of the link may have
+    /// ended the account's links before this one was back, and then it is removed again. A change made after the
+    /// second read ends its links after this one is back. Not cancellable: a request given up after its write failed
+    /// must still leave the link to be used.
+    /// </summary>
+    private static async Task<bool> RestoreResetLinkAsync(
+        IUserStore userStore, string userId, Func<AuthUser, bool> asTheLinkWasMadeFor,
         IGrantStore grantStore, PersistedGrant grant, string tokenHash, ILogger logger)
     {
+        async Task<bool> StillGoodAsync() =>
+            await userStore.GetAsync(userId, CancellationToken.None) is { } account && asTheLinkWasMadeFor(account);
+
         try
         {
+            if (!await StillGoodAsync()) return false;
+
             grant.Key = tokenHash;
             await grantStore.StoreAsync(grant, CancellationToken.None);
+
+            var good = false;
+            try
+            {
+                good = await StillGoodAsync();
+            }
+            finally
+            {
+                // Also where the account cannot be read: a link nothing vouches for is not left behind.
+                if (!good) await grantStore.RemoveAsync(tokenHash, CancellationToken.None);
+            }
+
+            return good;
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Could not put back the reset link of user {UserId}; a new one is needed",
-                grant.SubjectId);
+            logger.LogWarning(ex, "Could not put back the reset link of user {UserId}; a new one is needed", userId);
+            return false;
         }
     }
 

@@ -190,13 +190,16 @@ public static class UserEndpoints
 
         var passwordHash = passwordHasher.HashPassword(request.Password);
         var securityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        var (outcome, user) = await AccountWrite.ApplyAsync(userStore, userId, account =>
+        var (outcome, user) = await AccountWrite.ApplyAsync(userStore, userId, async account =>
         {
+            // Before the write as well as after it (below): a reset link followed between the two would take the
+            // password just set for the one it was made to replace.
+            await EndResetLinksAsync(grantStore, account.Id, ct);
             account.PasswordHash = passwordHash;
             account.PendingPasswordHash = null;
             account.SecurityStamp = securityStamp;
             account.UpdatedAt = DateTimeOffset.UtcNow;
-            return Task.FromResult(true);
+            return true;
         }, ct);
         if (user is null)
             return NotWritten(outcome, userId, localizer);
@@ -238,6 +241,9 @@ public static class UserEndpoints
         await audit.LogAsync(AdminActor.Of(httpContext), "user.unlocked", "user", userId, null, ct);
         return Results.NoContent();
     }
+
+    private static Task EndResetLinksAsync(IGrantStore grantStore, string userId, CancellationToken ct) =>
+        grantStore.RemoveBySubjectAsync(userId, [PasswordResetTokens.GrantType], null, ct);
 
     // The two ways an administrator's change to an account goes unwritten.
     private static IResult NotWritten(
@@ -491,6 +497,7 @@ public static class UserEndpoints
         if (string.IsNullOrWhiteSpace(request.UserId))
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = localizer["Admin_UserIdRequired"].Value }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
+        var endsAccess = false;
         var (outcome, user) = await AccountWrite.ApplyAsync(userStore, request.UserId, async account =>
         {
             var orgChanged = request.OrganizationId is not null &&
@@ -521,6 +528,7 @@ public static class UserEndpoints
             // working until its token expires has not been disabled.
             if (orgChanged || deactivated)
             {
+                endsAccess = true;
                 account.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
                 // Through GrantRevocation: the comment above is only true if the access tokens go too. Rotating
@@ -536,6 +544,11 @@ public static class UserEndpoints
         }, ct);
         if (user is null)
             return NotWritten(outcome, request.UserId, localizer);
+
+        // Again, after the write: a reset that had claimed a link before the revocation above may have put it back
+        // while the change was still unwritten.
+        if (endsAccess)
+            await EndResetLinksAsync(grantStore, user.Id, ct);
 
         await authHooks.RunOnUserUpdatedAsync(user.Id, user.Email, "admin", ct);
 

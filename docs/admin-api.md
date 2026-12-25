@@ -202,7 +202,7 @@ POST /api/v1/profile/{userId}/unlock
 Clears the lockout and its failed-attempt count, letting someone back in now rather than when the
 lockout happens to expire.
 
-Set password, unlock and update: a change that meets another write to the account is made again on the account as it then is, and answers `409` `concurrent_update` if the account keeps changing. An organization change or deactivation that answers it has already revoked the refresh tokens.
+Set password, unlock and update: a change that meets another write to the account is made again on the account as it then is, and answers `409` `concurrent_update` if the account keeps changing. An organization change or deactivation that answers it has already revoked the refresh tokens. A set password that answers it has likewise already ended the account's password-reset links: it ends them before it writes, so that a link followed meanwhile cannot replace the password.
 
 ### Delete User
 

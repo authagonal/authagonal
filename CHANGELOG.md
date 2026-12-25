@@ -596,8 +596,14 @@
   keeps changing.
 - **A password reset and an administrator's password, unlock and user changes that meet another write no longer answer
   `500`.** Each is made again on the account as read again, and answers `409 concurrent_update` if it keeps changing.
-  A password reset spent its link before the write that failed: the link is now kept unless the password was changed.
-  An organization change or a deactivation that answers `409` has already ended the account's grants.
+  A password reset spent its link before the write that failed: the link is now kept if the account is still as the
+  reset found it. An organization change or a deactivation that answers `409` has already ended the account's grants,
+  and a set password that answers it has already ended the account's password-reset links.
+- **A password reset no longer writes over a change made while it ran.** Where an administrator set a password or
+  reset the second factors, the account was deactivated, or the address moved, between the link being followed and the
+  password being written, that change now stands: the reset answers `400 invalid_token` and the link is spent. A link
+  followed for a deactivated account is answered the same way and sets no password. A first MFA enrolment that lands in
+  between does not stop a reset.
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
   writes, so a corrupt later file left earlier tables already cleaned and partly written. Every file in scope,
   tombstones included, is now hash-checked, decrypted, decompressed and parsed first, and any failure refuses the

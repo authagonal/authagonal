@@ -192,7 +192,7 @@ Content-Type: application/json
 | `error` | Mô tả |
 |---|---|
 | `weak_password` | Không đáp ứng yêu cầu về độ mạnh |
-| `invalid_token` | Token sai định dạng |
+| `invalid_token` | Token sai định dạng. Hoặc token không còn hiệu lực. Trường hợp này gồm tài khoản đã bị vô hiệu hóa, và tài khoản mà mật khẩu, địa chỉ hoặc yếu tố thứ hai bị người khác thay đổi trong lúc đang đặt lại: thay đổi của họ được giữ nguyên và cần một liên kết mới. |
 | `token_expired` | Token đã hết hạn (mặc định có hiệu lực 60 phút, có thể cấu hình qua `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | Tài khoản thay đổi liên tục trong khi mật khẩu đang được ghi (`409`). Không có gì bị thay đổi và liên kết vẫn dùng được. |
 | `sign_in_method_not_allowed` | Tổ chức của người dùng đã lưu không cho phép mật khẩu (`403`, kèm `allowedMethods`). Được kiểm tra khi dùng token, nên cũng bao phủ liên kết gửi trước quy tắc, và token không bị tiêu hao. |

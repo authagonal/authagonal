@@ -192,7 +192,7 @@ Content-Type: application/json
 | `error` | Beschreibung |
 |---|---|
 | `weak_password` | Erfüllt die Anforderungen an die Passwortstärke nicht |
-| `invalid_token` | Das Token ist fehlerhaft |
+| `invalid_token` | Das Token ist fehlerhaft. Oder das Token ist nicht mehr gültig. Dazu zählen ein deaktiviertes Konto und ein Konto, dessen Passwort, Adresse oder zweite Faktoren während des Zurücksetzens von anderer Seite geändert wurden: Diese Änderung bleibt bestehen, und ein neuer Link ist nötig. |
 | `token_expired` | Das Token ist abgelaufen (standardmäßig 60 Minuten gültig, konfigurierbar über `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | Das Konto hat sich während des Schreibens des Passworts fortlaufend geändert (`409`). Es wurde nichts geändert, und der Link kann weiterhin verwendet werden. |
 | `sign_in_method_not_allowed` | Die Organisation des gespeicherten Benutzers erlaubt kein Passwort (`403`, mit `allowedMethods`). Wird bei der Einlösung des Tokens geprüft, daher gilt es auch für einen Link, der vor der Regel verschickt wurde, und das Token wird nicht verbraucht. |

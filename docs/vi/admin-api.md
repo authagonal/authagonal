@@ -203,7 +203,7 @@ POST /api/v1/profile/{userId}/unlock
 Xóa trạng thái khóa và bộ đếm số lần thất bại, cho phép người đó vào lại ngay thay vì đợi tới khi
 thời hạn khóa tình cờ hết.
 
-Đặt mật khẩu, mở khóa và cập nhật: một thay đổi trùng với một lần ghi khác vào tài khoản sẽ được áp dụng lại lên tài khoản ở trạng thái lúc đó, và trả về `409` `concurrent_update` nếu tài khoản cứ thay đổi liên tục. Việc đổi tổ chức hoặc vô hiệu hóa nhận phản hồi này thì các refresh token đã bị thu hồi rồi.
+Đặt mật khẩu, mở khóa và cập nhật: một thay đổi trùng với một lần ghi khác vào tài khoản sẽ được áp dụng lại lên tài khoản ở trạng thái lúc đó, và trả về `409` `concurrent_update` nếu tài khoản cứ thay đổi liên tục. Việc đổi tổ chức hoặc vô hiệu hóa nhận phản hồi này thì các refresh token đã bị thu hồi rồi. Tương tự, việc đặt mật khẩu nhận phản hồi này thì các liên kết đặt lại mật khẩu của tài khoản đã bị hủy rồi: chúng bị hủy trước khi ghi, để một liên kết được mở trong lúc đó không thể thay mật khẩu.
 
 ### Xóa người dùng {#delete-user}
 

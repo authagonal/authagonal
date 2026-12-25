@@ -203,7 +203,7 @@ POST /api/v1/profile/{userId}/unlock
 Limpa o bloqueio e a respetiva contagem de tentativas falhadas, deixando a pessoa voltar a entrar já, em vez de quando o
 bloqueio acabar por expirar.
 
-Definir palavra-passe, desbloquear e atualizar: uma alteração que coincide com outra escrita na conta é aplicada de novo sobre a conta tal como esta então se encontra, e responde `409` `concurrent_update` se a conta continuar a mudar. Uma mudança de organização ou uma desativação que receba esta resposta já revogou os tokens de atualização.
+Definir palavra-passe, desbloquear e atualizar: uma alteração que coincide com outra escrita na conta é aplicada de novo sobre a conta tal como esta então se encontra, e responde `409` `concurrent_update` se a conta continuar a mudar. Uma mudança de organização ou uma desativação que receba esta resposta já revogou os tokens de atualização. Do mesmo modo, uma definição de palavra-passe que receba esta resposta já terminou as ligações de reposição da conta: termina-as antes de escrever, para que uma ligação seguida entretanto não possa substituir a palavra-passe.
 
 ### Eliminar utilizador {#delete-user}
 

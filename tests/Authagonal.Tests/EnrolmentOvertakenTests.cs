@@ -396,7 +396,16 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
     public async Task APasswordResetTheAccountNeverStandsStillFor_IsAConflict_AndKeepsTheLink()
     {
         var token = await ResetLinkAsync();
-        Rearm();
+        // A rival that leaves the security stamp alone: a reset whose stamp moved ends the link instead.
+        void Rival() => Before(nameof(IUserStore.UpdateAsync), async () =>
+        {
+            var users = _factory.Services.GetRequiredService<IUserStore>();
+            var account = (await users.GetAsync(_user.Id))!;
+            account.CompanyName = Guid.NewGuid().ToString("N");
+            await users.UpdateAsync(account);
+            Rival();
+        });
+        Rival();
 
         var response = await ResetAsync(token);
 

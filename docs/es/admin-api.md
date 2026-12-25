@@ -203,7 +203,7 @@ POST /api/v1/profile/{userId}/unlock
 Elimina el bloqueo y su recuento de intentos fallidos, de modo que la persona puede volver a entrar ahora y no cuando
 el bloqueo caduque.
 
-Establecer contraseña, desbloquear y actualizar: un cambio que coincide con otra escritura en la cuenta se vuelve a aplicar sobre la cuenta tal como esté entonces, y responde `409` `concurrent_update` si la cuenta no deja de cambiar. Un cambio de organización o una desactivación que responda así ya ha revocado los tokens de actualización.
+Establecer contraseña, desbloquear y actualizar: un cambio que coincide con otra escritura en la cuenta se vuelve a aplicar sobre la cuenta tal como esté entonces, y responde `409` `concurrent_update` si la cuenta no deja de cambiar. Un cambio de organización o una desactivación que responda así ya ha revocado los tokens de actualización. Del mismo modo, un establecimiento de contraseña que responda así ya ha anulado los enlaces de restablecimiento de la cuenta: los anula antes de escribir, para que un enlace abierto entretanto no pueda sustituir la contraseña.
 
 ### Eliminar un usuario {#delete-user}
 

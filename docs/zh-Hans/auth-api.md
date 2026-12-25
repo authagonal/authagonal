@@ -192,7 +192,7 @@ Content-Type: application/json
 | `error` | 说明 |
 |---|---|
 | `weak_password` | 不满足强度要求 |
-| `invalid_token` | 令牌格式错误 |
+| `invalid_token` | 令牌格式错误。或令牌已失效。这包括已停用的账户，以及在重置过程中密码、邮箱地址或第二因素被他人更改的账户：对方的更改保持有效，需要新的链接。 |
 | `token_expired` | 令牌已过期（默认有效期 60 分钟，可通过 `Auth:PasswordResetExpiryMinutes` 配置） |
 | `concurrent_update` | 写入密码期间账户一直在变化（`409`）。未做任何更改，该链接仍可使用。 |
 | `sign_in_method_not_allowed` | 已存储用户所在的组织不允许密码(`403`,带 `allowedMethods`)。它在兑换令牌时检查,因此也覆盖规则之前发出的链接,并且令牌不会被消耗。 |
