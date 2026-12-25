@@ -41,6 +41,13 @@ internal sealed class OrganizationScimWrite
     /// <summary>Whether the credential's own domain bound lets it give a person this address.</summary>
     internal Func<string, bool> MayUseAddress { get; init; } = _ => true;
 
+    /// <summary>
+    /// Whether the request gives, as userName, an address the account was not moved to, where the userName until now
+    /// was the account's address. The link then keeps the earlier userName: the answer says what is stored, and the
+    /// same request still moves the address once it may.
+    /// </summary>
+    internal bool KeepsUserName { get; set; }
+
     /// <summary>The account; for one being made, the row to create.</summary>
     internal required AuthUser Account { get; set; }
 
@@ -913,7 +920,10 @@ internal sealed class OrganizationScimWriter(
         var givenName = Name(request.GivenName, request.WholeGivenName, account.FirstName, replaces);
         var familyName = Name(request.FamilyName, request.WholeFamilyName, account.LastName, replaces);
         var locale = request.Language.Given || replaces ? Locales.Normalize(request.Language.Value) : account.Locale;
-        var email = NewAddress(write, account);
+        var (asked, follows) = AskedAddress(write, account);
+        // Until the address is moved below.
+        write.KeepsUserName = follows && asked is not null && string.Equals(request.UserName, asked, StringComparison.OrdinalIgnoreCase);
+        var email = asked is not null && write.MayUseAddress(asked) ? asked : null;
         if (!Changes())
             return;
 
@@ -947,6 +957,7 @@ internal sealed class OrganizationScimWriter(
         write.Undo.Add(a => (a.Email, a.NormalizedEmail, a.EmailConfirmed) = (oldEmail, oldNormalized, oldConfirmed));
         account.Email = email;
         account.NormalizedEmail = email.ToUpperInvariant();
+        write.KeepsUserName = false;
         // The organisation vouches for addresses in its own domain, while that has not lapsed, and for no others.
         account.EmailConfirmed = await AdmitsAddressAsync(write.Organization, email, ct);
 
@@ -964,20 +975,19 @@ internal sealed class OrganizationScimWriter(
     }
 
     /// <summary>
-    /// The address the request would move the account to, unchecked, or null when it moves it nowhere: the one it
-    /// sends, else the new userName where the old one was the address.
+    /// The address the request would move the account to, unchecked, or null when it names none but the present
+    /// one: the one it sends, else the new userName where the old one was the address. <c>Follows</c> is whether the
+    /// old userName was the address.
     /// </summary>
-    private static string? NewAddress(OrganizationScimWrite write, AuthUser account)
+    private static (string? Address, bool Follows) AskedAddress(OrganizationScimWrite write, AuthUser account)
     {
         // A create found the account by its address.
         if (write.Verb == OrganizationScimVerb.Create)
-            return null;
+            return (null, false);
 
         var follows = string.Equals(write.Membership?.Scim?.UserName ?? account.Email, account.Email, StringComparison.OrdinalIgnoreCase);
         var email = (write.Request.Email ?? (follows ? write.Request.UserName : null))?.ToLowerInvariant();
-        return string.Equals(email, account.Email, StringComparison.OrdinalIgnoreCase) || (email is not null && !write.MayUseAddress(email))
-            ? null
-            : email;
+        return (string.Equals(email, account.Email, StringComparison.OrdinalIgnoreCase) ? null : email, follows);
     }
 
     /// <summary>The membership after the write, or null when it stays as it is.</summary>
@@ -1042,7 +1052,7 @@ internal sealed class OrganizationScimWriter(
 
         return new OrganizationMembershipScim
         {
-            UserName = request.UserName ?? held?.UserName,
+            UserName = write.KeepsUserName ? held?.UserName : request.UserName ?? held?.UserName,
             ExternalId = request.ExternalId.Given || write.Verb == OrganizationScimVerb.Replace
                 ? request.ExternalId.Value
                 : held?.ExternalId,

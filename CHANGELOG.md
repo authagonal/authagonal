@@ -434,6 +434,11 @@
   `PUT` or `PATCH` that would move it writes none of name, language or email, and the answer shows what is stored. The
   directory turning an invited member on or off no longer stamps `JoinedAt`: accepting the invitation, signing in
   through the organization's connection, or an administrator setting the member `active` does.
+- **A `userName` whose address is not moved is not stored.** Where the `userName` was the account's email and a `PUT`
+  or `PATCH` gives a new one that is then refused (an unaccepted invitation, a lapsed domain, another organization's
+  person or domain, the token's own domains), the answer shows the earlier `userName`, and the same request moves the
+  address once the refusal has passed. A `userName eq` filter keeps matching the earlier one meanwhile. A `userName`
+  that was not the email is stored as before.
 - **An invitation sent again to an unconfirmed account removes what was set up before it.** `resend-invite`, for an
   account whose address was never confirmed and that had not accepted an invitation before, replaces its password,
   removes its second factors, passkeys and external sign-in links, and ends its sessions and grants before the link is

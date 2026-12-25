@@ -109,7 +109,55 @@ public sealed class OrganizationScimLapsedAddressTests : IAsyncLifetime
         Assert.Equal(Lapsed, user.Email);
     }
 
+    [Theory]
+    [InlineData("put")]
+    [InlineData("patch")]
+    public async Task AUserNameRefusedForALapsedDomain_IsAppliedByTheSameRequestOnceTheDomainIsBack(string verb)
+    {
+        var userId = await AddMemberAsync(Lapsed);
+
+        var refused = await OkAsync(RenameAsync(userId, verb));
+
+        await AssertNotMovedAsync(userId, Lapsed, refused);
+        Assert.Equal(Lapsed, refused.GetProperty("userName").GetString());
+
+        await SetLapsedAsync("old.test", lapsed: false);
+        // Saved through the API too, so that the server reads the organization's domains again.
+        await OkAsync(_admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}", new { name = Acme }));
+        var applied = await OkAsync(RenameAsync(userId, verb));
+
+        await AssertMovedAsync(userId);
+        Assert.Equal(Moved, applied.GetProperty("userName").GetString());
+    }
+
+    // The credential's own domain bound refuses the address the same way, and leaves the userName the same way.
+    [Theory]
+    [InlineData("put")]
+    [InlineData("patch")]
+    public async Task AUserNameOutsideTheTokensDomains_IsNotStoredAsTheNewOne(string verb)
+    {
+        var userId = await AddMemberAsync(Current);
+        var (_, token) = await _factory.SeedScimClientAsync(
+            "directory-acme-bound", Acme, allowedEmailDomains: ["acme.test"], organizationScoped: true);
+        var unbound = _directory;
+        _directory = Bearer(token);
+
+        var refused = await OkAsync(RenameAsync(userId, verb));
+
+        Assert.Equal(Current, (await _factory.UserStore.GetAsync(userId))!.Email);
+        Assert.Equal(Current, refused.GetProperty("userName").GetString());
+
+        _directory = unbound;
+        await OkAsync(RenameAsync(userId, verb));
+
+        await AssertMovedAsync(userId);
+    }
+
     // ----- helpers -----
+
+    private Task<HttpResponseMessage> RenameAsync(string id, string verb) => verb == "patch"
+        ? PatchAsync(id, Replace("name.givenName", "Renamed"), Replace("userName", Moved))
+        : _directory.PutAsJsonAsync($"{Users}/{id}", new { userName = Moved, name = new { givenName = "Renamed" } });
 
     private static OrganizationDomain Domain(string domain, bool lapsed) => new()
     {

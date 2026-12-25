@@ -138,7 +138,57 @@ public sealed class OrganizationScimInvitedAddressTests : IAsyncLifetime
         await AssertMovedAsync(userId);
     }
 
+    // A directory that sends userName alone. What it is told is what is stored, so the request it sends again
+    // after the acceptance still says something new and applies.
+    [Theory]
+    [InlineData("put", false)]
+    [InlineData("put", true)]
+    [InlineData("patch", false)]
+    [InlineData("patch", true)]
+    public async Task AUserNameRefusedWhileInvited_IsAppliedByTheSameRequestOnceTheyAccept(string verb, bool takenUpFirst)
+    {
+        var (userId, token) = await InviteAsync(Invited, Acme);
+        if (takenUpFirst)
+            await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created);
+
+        var refused = await OkAsync(RenameAsync(userId, verb));
+
+        await AssertNotMovedAsync(userId, confirmed: false, refused);
+        Assert.Equal(Invited, refused.GetProperty("userName").GetString());
+        var read = await OkAsync(_directory.GetAsync($"{Users}/{userId}"));
+        Assert.Equal(Invited, read.GetProperty("userName").GetString());
+
+        await OkAsync(_client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = Password }));
+        var applied = await OkAsync(RenameAsync(userId, verb));
+
+        await AssertMovedAsync(userId);
+        Assert.Equal(Moved, applied.GetProperty("userName").GetString());
+        Assert.Equal(Moved, applied.GetProperty("emails")[0].GetProperty("value").GetString());
+    }
+
+    // A userName that never stood for the address is the directory's own, and is stored as before.
+    [Fact]
+    public async Task AUserNameThatIsNotTheAddress_StillChangesWhileInvited()
+    {
+        var (userId, _) = await InviteAsync(Invited, Acme);
+        var put = (string userName) => _directory.PutAsJsonAsync($"{Users}/{userId}", new
+        {
+            userName,
+            emails = new[] { new { value = Invited, type = "work", primary = true } },
+        });
+        await OkAsync(put("jdoe@acme.test"));
+
+        var answer = await OkAsync(put("jane.doe@acme.test"));
+
+        Assert.Equal("jane.doe@acme.test", answer.GetProperty("userName").GetString());
+        Assert.Equal(Invited, (await _factory.UserStore.GetAsync(userId))!.Email);
+    }
+
     // ----- helpers -----
+
+    private Task<HttpResponseMessage> RenameAsync(string id, string verb) => verb == "patch"
+        ? PatchAsync(id, Replace("name.givenName", "Renamed"), Replace("userName", Moved))
+        : _directory.PutAsJsonAsync($"{Users}/{id}", new { userName = Moved, name = new { givenName = "Renamed" } });
 
     private Task SeedOrganizationAsync(string id, params string[] domains) => _factory.OrganizationStore.UpsertAsync(
         new Organization
