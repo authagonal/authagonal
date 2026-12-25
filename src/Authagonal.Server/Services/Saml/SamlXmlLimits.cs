@@ -22,8 +22,27 @@ internal static class SamlXmlLimits
     /// </summary>
     public const int MaxLength = 1024 * 1024;
 
+    /// <summary>
+    /// Most comments, CDATA sections and processing instructions accepted, counted together. The text around each
+    /// stays a separate node in a DOM, and verifying a signature over many adjacent nodes takes time that grows
+    /// much faster than their number. A SAML message has none.
+    /// </summary>
+    public const int MaxCommentsAndSections = 256;
+
+    /// <summary>
+    /// Most distinct namespace declarations accepted, a declaration repeated with the same prefix and name
+    /// counting once: canonicalization takes time that grows with the namespaces in scope on each element.
+    /// </summary>
+    public const int MaxNamespaces = 64;
+
+    /// <summary>
+    /// Longest attribute value accepted, in characters. Canonicalization escapes a value in time that grows with
+    /// the square of the number of characters it escapes.
+    /// </summary>
+    public const int MaxAttributeLength = 8 * 1024;
+
     /// <summary>Throws unless <paramref name="xml"/> is a well-formed, DTD-free document within the limits.</summary>
-    /// <exception cref="SamlXmlLimitException">The document is too large or too deeply nested.</exception>
+    /// <exception cref="SamlXmlLimitException">The document is outside one of the limits.</exception>
     /// <exception cref="XmlException">The document is not well-formed or declares a DTD.</exception>
     public static void Require(string xml)
     {
@@ -34,7 +53,7 @@ internal static class SamlXmlLimits
             XmlResolver = null,
             MaxCharactersFromEntities = 0,
         });
-        RequireDepth(reader, depthAbove: 0);
+        RequireShape(reader, depthAbove: 0);
     }
 
     /// <summary>
@@ -62,7 +81,7 @@ internal static class SamlXmlLimits
             DtdProcessing = DtdProcessing.Prohibit,
             XmlResolver = null,
         };
-        RequireDepth(reader, depthAbove);
+        RequireShape(reader, depthAbove);
     }
 
     private static void RequireLength(string xml)
@@ -71,13 +90,36 @@ internal static class SamlXmlLimits
             throw new SamlXmlLimitException($"XML document exceeds {MaxLength} characters.");
     }
 
-    private static void RequireDepth(XmlReader reader, int depthAbove)
+    private static void RequireShape(XmlReader reader, int depthAbove)
     {
+        var commentsAndSections = 0;
+        var namespaces = new HashSet<(string Prefix, string Name)>();
         while (reader.Read())
         {
+            if (reader.NodeType is XmlNodeType.Comment or XmlNodeType.CDATA or XmlNodeType.ProcessingInstruction
+                && ++commentsAndSections > MaxCommentsAndSections)
+            {
+                throw new SamlXmlLimitException(
+                    $"XML has more than {MaxCommentsAndSections} comments, CDATA sections and processing instructions.");
+            }
+
+            if (reader.NodeType != XmlNodeType.Element) continue;
+
             // Depth is zero-based: an element with nothing above it is at reader.Depth 0, level 1.
-            if (reader.NodeType == XmlNodeType.Element && depthAbove + reader.Depth >= MaxDepth)
+            if (depthAbove + reader.Depth >= MaxDepth)
                 throw new SamlXmlLimitException($"XML elements are nested more than {MaxDepth} deep.");
+
+            while (reader.MoveToNextAttribute())
+            {
+                if (reader.Value.Length > MaxAttributeLength)
+                    throw new SamlXmlLimitException($"An XML attribute is longer than {MaxAttributeLength} characters.");
+
+                if ((reader.Prefix == "xmlns" || reader.Name == "xmlns")
+                    && namespaces.Add((reader.LocalName, reader.Value)) && namespaces.Count > MaxNamespaces)
+                {
+                    throw new SamlXmlLimitException($"XML declares more than {MaxNamespaces} namespaces.");
+                }
+            }
         }
     }
 }

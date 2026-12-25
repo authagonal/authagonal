@@ -98,7 +98,7 @@ Một số IdP không công bố URL metadata (Google Workspace), hoặc endpoin
 
 Metadata được dán sẽ được kiểm tra lúc lưu và **rút gọn** (`SamlMetadataParser.Condense`) thành một `EntityDescriptor` tối giản chuẩn tắc chỉ chứa đúng những gì SP sử dụng: entityID, các chứng chỉ ký, SSO endpoint, SLO endpoint nếu có, và cờ `WantAuthnRequestsSigned`. Tài liệu của nhà cung cấp có thể vượt 100KB (`FederationMetadata.xml` của ADFS), quá giới hạn 64KB cho mỗi thuộc tính của Azure Table, trong khi phần SP sử dụng chỉ vài KB. Nội dung dán không phân tích được bị từ chối với 400; tài liệu phải chứa một `IDPSSODescriptor` có chứng chỉ ký và một `SingleSignOnService`.
 
-Tài liệu metadata có chữ ký, dù được dán hay được tải về, sẽ bị từ chối trừ khi chữ ký xác minh được, có đúng một reference và chỉ khai báo các transform enveloped-signature và chuẩn hóa mà chữ ký trên response được dùng.
+Tài liệu metadata có chữ ký, dù được dán hay được tải về, sẽ bị từ chối trừ khi chữ ký xác minh được, có đúng một reference và khai báo tối đa hai transform, mỗi cái là enveloped-signature hoặc một phép chuẩn hóa mà chữ ký trên response được dùng.
 
 ## Định dạng NameID {#nameid-format}
 
@@ -127,6 +127,8 @@ URL quay về sau đăng nhập được mang ở phía server trên AuthnReques
 ## Giới hạn thông điệp {#message-limits}
 
 Mọi tài liệu SAML đến từ bên ngoài (response, assertion đã giải mã, thông điệp logout và metadata IdP dù được tải về hay dán vào) đều được kiểm tra trước khi nạp: không có DTD, các phần tử lồng nhau sâu tối đa 64 cấp (phần tử gốc tính là một), và tối đa 1.048.576 ký tự. Response còn bị giới hạn ở 512 KiB và thông điệp logout ở 256 KiB. SAML thực tế nằm rất xa dưới các mức này. Response hoặc thông điệp logout vượt giới hạn được trả lời như mọi thông điệp không đọc được khác; metadata dán vào bị từ chối với mã 400.
+
+Cũng bước kiểm tra đó từ chối tài liệu có tổng cộng hơn 256 chú thích, phần CDATA và chỉ thị xử lý, hơn 64 khai báo namespace khác nhau (cùng tiền tố và tên được khai báo lại chỉ tính một lần), hoặc một giá trị thuộc tính dài hơn 8.192 ký tự. Chữ ký trên response, assertion hoặc thông điệp logout chỉ được đọc khi phần tử của nó không mang chữ ký nào khác, nó có đúng một reference và reference đó khai báo tối đa hai transform, mỗi cái là enveloped-signature hoặc một phép chuẩn hóa; mọi chữ ký khác được coi là chữ ký không xác minh được.
 
 ## Cặp khóa SP và assertion được mã hóa {#sp-keypair--encrypted-assertions}
 

@@ -98,7 +98,7 @@ Certains IdP ne publient pas d'URL de métadonnées (Google Workspace), ou leur 
 
 Les métadonnées collées sont validées à l'enregistrement et **condensées** (`SamlMetadataParser.Condense`) en un `EntityDescriptor` minimal et canonique ne contenant que ce que le SP utilise : entityID, certificats de signature, point de terminaison SSO, point de terminaison SLO s'il existe et indicateur `WantAuthnRequestsSigned`. Les documents des éditeurs peuvent dépasser 100 Ko (`FederationMetadata.xml` d'ADFS), au-delà de la limite de 64 Ko par propriété d'Azure Table, alors que les parties utilisées par le SP ne pèsent que quelques Ko. Un contenu collé impossible à analyser est refusé avec un 400 ; le document doit contenir un `IDPSSODescriptor` comportant un certificat de signature et un `SingleSignOnService`.
 
-Un document de métadonnées portant une signature, collé ou récupéré, est refusé à moins que la signature ne soit valide, ne comporte exactement une référence et ne déclare que les transformations de signature enveloppée et de canonicalisation qu'une signature de réponse peut utiliser.
+Un document de métadonnées portant une signature, collé ou récupéré, est refusé à moins que la signature ne soit valide, ne comporte exactement une référence et ne déclare au plus deux transformations, chacune étant celle de signature enveloppée ou une canonicalisation qu'une signature de réponse peut utiliser.
 
 ## Format du NameID {#nameid-format}
 
@@ -127,6 +127,8 @@ L'URL de retour après connexion est conservée côté serveur, sur l'AuthnReque
 ## Limites des messages {#message-limits}
 
 Tout document SAML venant de l'extérieur (réponses, assertions déchiffrées, messages de déconnexion et métadonnées d'IdP, qu'elles soient récupérées ou collées) est contrôlé avant d'être chargé : pas de DTD, des éléments imbriqués sur 64 niveaux au plus (la racine compte pour un) et 1 048 576 caractères au plus. Une réponse est en outre limitée à 512 KiB et un message de déconnexion à 256 KiB. Le SAML réel reste très en deçà de ces limites. Une réponse ou un message de déconnexion dépassant une limite reçoit la même réponse que tout autre message illisible ; des métadonnées collées sont rejetées avec un 400.
+
+Le même contrôle refuse un document comportant plus de 256 commentaires, sections CDATA et instructions de traitement au total, plus de 64 déclarations d'espace de noms distinctes (le même préfixe et le même nom déclarés de nouveau comptent une fois) ou une valeur d'attribut de plus de 8 192 caractères. La signature d'une réponse, d'une assertion ou d'un message de déconnexion n'est lue que si son élément n'en porte aucune autre, si elle comporte exactement une référence et si cette référence déclare au plus deux transformations, chacune étant celle de signature enveloppée ou une canonicalisation ; toute autre est traitée comme une signature non valide.
 
 ## Paire de clés SP et assertions chiffrées {#sp-keypair--encrypted-assertions}
 

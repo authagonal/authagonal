@@ -43,13 +43,17 @@ public sealed class SamlMetadataSignatureLimitTests
         Assert.Contains("transform", refused.Message);
     }
 
-    // The number of transforms in one chain is the XML signature library's own bound.
-    [Fact]
-    public void ASignatureWithALongTransformChain_IsRefused()
+    // Two transforms are what a signature declares: enveloped-signature and one canonicalization.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public void ASignatureWithALongerTransformChain_IsRefused(int extraTransforms)
     {
-        var metadata = Signed(references: 1, extraTransforms: 50);
+        var metadata = Signed(references: 1, extraTransforms);
 
-        Assert.Throws<InvalidOperationException>(() => SamlMetadataParser.Condense(metadata));
+        var refused = Assert.Throws<InvalidOperationException>(() => SamlMetadataParser.Condense(metadata));
+
+        Assert.Contains("transforms", refused.Message);
     }
 
     private sealed class IdSignedXml(XmlDocument document) : SignedXml(document)

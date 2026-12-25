@@ -755,19 +755,6 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
         };
     }
 
-    /// <summary>
-    /// The only transforms a signature reference may declare. Anything else changes what gets digested
-    /// (or, for XSLT, executes during verification), which defeats the reference-URI check.
-    /// </summary>
-    internal static readonly HashSet<string> AllowedTransforms = new(StringComparer.Ordinal)
-    {
-        SignedXml.XmlDsigEnvelopedSignatureTransformUrl,
-        SignedXml.XmlDsigC14NTransformUrl,
-        SignedXml.XmlDsigC14NWithCommentsTransformUrl,
-        SignedXml.XmlDsigExcC14NTransformUrl,
-        SignedXml.XmlDsigExcC14NWithCommentsTransformUrl,
-    };
-
     private static readonly HashSet<string> AllowedCanonicalizationMethods = new(StringComparer.Ordinal)
     {
         SignedXml.XmlDsigC14NTransformUrl,
@@ -843,8 +830,13 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
                 el.LocalName == "Signature" &&
                 el.NamespaceURI == SamlConstants.XmlDSig)
             {
+                // The schema allows one.
+                if (signatureElement is not null)
+                {
+                    logger.LogWarning("Element carries more than one signature; at most one is accepted");
+                    return false;
+                }
                 signatureElement = el;
-                break;
             }
         }
 
@@ -859,6 +851,12 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
         if (element.OwnerDocument is { } ownerDoc && HasDuplicateIds(ownerDoc, out var duplicateId))
         {
             logger.LogWarning("SAML document contains a duplicate ID '{Id}' — refusing to validate", duplicateId);
+            return false;
+        }
+
+        if (SamlSignatureLimits.Refusal(signatureElement) is { } refusal)
+        {
+            logger.LogWarning("Signature not loaded: it {Refusal}", refusal);
             return false;
         }
 
@@ -883,34 +881,8 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
         // This prevents signature wrapping attacks
         if (signedXml.SignedInfo?.References is { Count: > 0 })
         {
-            // Exactly one reference. No IdP emits more, and validating the first while letting the rest
-            // through unchecked is the sort of gap wrapping attacks are built out of.
-            if (signedXml.SignedInfo.References.Count != 1)
-            {
-                logger.LogWarning("Signature carries {Count} references; exactly one is expected",
-                    signedXml.SignedInfo.References.Count);
-                return false;
-            }
-
             var reference = (Reference)signedXml.SignedInfo.References[0]!;
             var referenceUri = reference.Uri;
-
-            // Allowlist the transform chain. Transforms decide WHICH BYTES get digested, so an
-            // unrestricted chain is what would undo the URI check below: an XPath transform can aim the
-            // digest at content other than the element the URI names, and XmlDsigXsltTransform would run
-            // attacker-supplied XSLT inside the verifier.
-            // MEASURED: .NET already refuses the XSLT and XPath chains we could construct, so this is
-            // policy made explicit rather than a hole being closed. It stops the guarantee resting on
-            // runtime behaviour we do not control, and fails closed if a future runtime relaxes.
-            // Enveloped-signature plus canonicalization is everything a real IdP sends.
-            foreach (Transform transform in reference.TransformChain)
-            {
-                if (!AllowedTransforms.Contains(transform.Algorithm ?? ""))
-                {
-                    logger.LogWarning("Signature uses a disallowed transform: {Algorithm}", transform.Algorithm);
-                    return false;
-                }
-            }
 
             // Algorithm confusion: pin the signature and digest algorithms to public-key primitives we
             // actually intend to accept, rather than verifying whatever the document asks for. An HMAC

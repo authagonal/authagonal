@@ -98,7 +98,7 @@ Manche IdPs veröffentlichen keine Metadaten-URL (Google Workspace), oder ihr Me
 
 Eingefügte Metadaten werden beim Speichern validiert und auf ein kanonisches, minimales `EntityDescriptor` **verdichtet** (`SamlMetadataParser.Condense`), das genau das enthält, was der SP verwendet: entityID, Signaturzertifikate, den SSO-Endpunkt, den SLO-Endpunkt, sofern vorhanden, und das Flag `WantAuthnRequestsSigned`. Dokumente von Herstellern können über 100 KB groß sein (ADFS `FederationMetadata.xml`) und damit die Grenze von 64 KB pro Eigenschaft in Azure Table überschreiten, während die vom SP genutzten Teile nur wenige KB umfassen. Nicht auswertbare Dokumente werden mit einer 400 abgelehnt; das Dokument muss einen `IDPSSODescriptor` mit einem Signaturzertifikat und einen `SingleSignOnService` enthalten.
 
-Ein Metadatendokument mit Signatur, ob eingefügt oder abgerufen, wird abgelehnt, sofern die Signatur nicht gültig ist, genau eine Referenz hat und nur die Transformationen für die eingebettete Signatur und die Kanonisierung angibt, die auch eine Signatur auf einer Antwort verwenden darf.
+Ein Metadatendokument mit Signatur, ob eingefügt oder abgerufen, wird abgelehnt, sofern die Signatur nicht gültig ist, genau eine Referenz hat und höchstens zwei Transformationen angibt, jede davon die für die eingebettete Signatur oder eine Kanonisierung, die auch eine Signatur auf einer Antwort verwenden darf.
 
 ## NameID-Format {#nameid-format}
 
@@ -127,6 +127,8 @@ Die Rücksprung-URL nach der Anmeldung wird serverseitig mit dem gespeicherten A
 ## Grenzwerte für Nachrichten {#message-limits}
 
 Jedes SAML-Dokument, das von außen eintrifft (Responses, entschlüsselte Assertions, Logout-Nachrichten und IdP-Metadaten, ob abgerufen oder eingefügt), wird vor dem Laden geprüft: keine DTD, Elemente höchstens 64 Ebenen tief verschachtelt (die Wurzel zählt als eine) und höchstens 1.048.576 Zeichen. Eine Response ist zusätzlich auf 512 KiB und eine Logout-Nachricht auf 256 KiB begrenzt. Echtes SAML bleibt weit innerhalb dieser Grenzen. Eine Response oder Logout-Nachricht, die eine Grenze überschreitet, wird wie jede andere unlesbare beantwortet; eingefügte Metadaten werden mit 400 abgelehnt.
+
+Dieselbe Prüfung lehnt ein Dokument ab, das mehr als 256 Kommentare, CDATA-Abschnitte und Verarbeitungsanweisungen zusammen, mehr als 64 verschiedene Namensraumdeklarationen (dasselbe Präfix mit demselben Namen erneut deklariert zählt einmal) oder einen Attributwert mit mehr als 8.192 Zeichen enthält. Eine Signatur auf einer Antwort, einer Assertion oder einer Logout-Nachricht wird nur gelesen, wenn ihr Element keine weitere trägt, sie genau eine Referenz hat und diese Referenz höchstens zwei Transformationen angibt, jede davon die für die eingebettete Signatur oder eine Kanonisierung; jede andere gilt als Signatur, die nicht gültig ist.
 
 ## SP-Schlüsselpaar und verschlüsselte Assertions {#sp-keypair--encrypted-assertions}
 

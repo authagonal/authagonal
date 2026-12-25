@@ -98,7 +98,7 @@ Algunos IdP no publican ninguna URL de metadatos (Google Workspace), o su endpoi
 
 Los metadatos pegados se validan al guardar y se **condensan** (`SamlMetadataParser.Condense`) en un `EntityDescriptor` mínimo canónico que contiene exactamente lo que consume el SP: el entityID, los certificados de firma, el endpoint de SSO, el endpoint de SLO si existe y el indicador `WantAuthnRequestsSigned`. Los documentos de los fabricantes pueden superar los 100 KB (`FederationMetadata.xml` de ADFS), por encima del límite de 64 KB por propiedad de Azure Table, mientras que las partes que usa el SP ocupan unos pocos KB. Los documentos pegados que no se pueden interpretar se rechazan con un 400; el documento debe contener un `IDPSSODescriptor` con un certificado de firma y un `SingleSignOnService`.
 
-Un documento de metadatos que lleve firma, pegado o descargado, se rechaza salvo que la firma se verifique, tenga exactamente una referencia y declare únicamente las transformaciones de firma envuelta y de canonicalización que puede usar la firma de una respuesta.
+Un documento de metadatos que lleve firma, pegado o descargado, se rechaza salvo que la firma se verifique, tenga exactamente una referencia y declare como máximo dos transformaciones, cada una la de firma envuelta o una canonicalización que pueda usar la firma de una respuesta.
 
 ## Formato de NameID {#nameid-format}
 
@@ -127,6 +127,8 @@ La URL de retorno tras el inicio de sesión se guarda en el servidor junto con e
 ## Límites de los mensajes {#message-limits}
 
 Todo documento SAML que llega desde fuera (respuestas, aserciones descifradas, mensajes de cierre de sesión y metadatos del IdP, tanto obtenidos como pegados) se comprueba antes de cargarlo: sin DTD, elementos anidados como máximo a 64 niveles (la raíz cuenta como uno) y como máximo 1.048.576 caracteres. Una respuesta se limita además a 512 KiB y un mensaje de cierre de sesión a 256 KiB. El SAML real se mantiene muy por debajo de estos límites. Una respuesta o un mensaje de cierre de sesión que supere un límite se contesta como cualquier otro ilegible; los metadatos pegados se rechazan con un 400.
+
+La misma comprobación rechaza un documento con más de 256 comentarios, secciones CDATA e instrucciones de procesamiento en total, más de 64 declaraciones de espacio de nombres distintas (el mismo prefijo y nombre declarados de nuevo cuentan una vez) o un valor de atributo de más de 8.192 caracteres. La firma de una respuesta, de una aserción o de un mensaje de cierre de sesión solo se lee cuando su elemento no lleva otra, tiene exactamente una referencia y esa referencia declara como máximo dos transformaciones, cada una la de firma envuelta o una canonicalización; cualquier otra se trata como una firma que no se verifica.
 
 ## Par de claves del SP y aserciones cifradas {#sp-keypair--encrypted-assertions}
 

@@ -98,7 +98,7 @@ API 会生成 `connectionId`（一个 GUID），并在 `Location` 响应头和�
 
 粘贴的元数据会在保存时进行校验，并被**精简**（`SamlMetadataParser.Condense`）为一个规范的最小 `EntityDescriptor`，其中恰好包含 SP 所需的内容：entityID、签名证书、SSO 端点、SLO 端点（如果存在）以及 `WantAuthnRequestsSigned` 标志。厂商提供的文档可能超过 100KB（ADFS 的 `FederationMetadata.xml`），超出了 Azure Table 64KB 的属性上限，而 SP 用到的部分只有几 KB。无法解析的粘贴内容会以 400 被拒绝；文档必须包含带有签名证书和 `SingleSignOnService` 的 `IDPSSODescriptor`。
 
-带签名的元数据文档（无论是粘贴的还是获取的），只有当签名验证通过、恰好包含一个引用，并且只声明响应签名允许使用的 enveloped-signature 和规范化转换时才会被接受。
+带签名的元数据文档（无论是粘贴的还是获取的），只有当签名验证通过、恰好包含一个引用，并且声明的转换不超过两个、每个都是 enveloped-signature 或响应签名允许使用的规范化转换时才会被接受。
 
 ## NameID 格式 {#nameid-format}
 
@@ -127,6 +127,8 @@ API 会生成 `connectionId`（一个 GUID），并在 `Location` 响应头和�
 ## 消息限制 {#message-limits}
 
 来自外部的每个 SAML 文档（响应、解密后的断言、注销消息，以及获取或粘贴的 IdP 元数据）在加载前都会接受检查：不含 DTD，元素嵌套最多 64 层（根元素算一层），且最多 1,048,576 个字符。响应进一步限制为 512 KiB，注销消息限制为 256 KiB。实际的 SAML 远低于这些限制。超过限制的响应或注销消息，会按其他任何无法读取的消息一样应答；粘贴的元数据会以 400 拒绝。
+
+同一检查还会拒绝以下文档：注释、CDATA 节和处理指令合计超过 256 个；不同的命名空间声明超过 64 个（重复声明同一前缀和名称只算一次）；或某个属性值超过 8,192 个字符。响应、断言或注销消息上的签名，只有当其所在元素没有其他签名、恰好包含一个引用，并且该引用声明的转换不超过两个（每个都是 enveloped-signature 或规范化转换）时才会被读取；其他情况一律视为无法通过验证的签名。
 
 ## SP 密钥对与加密断言 {#sp-keypair--encrypted-assertions}
 

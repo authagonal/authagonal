@@ -423,8 +423,15 @@
 - **Denying consent on a pushed request returns to the client.** The browser is sent to the pushed `redirect_uri` with
   `error=access_denied`, `state` and `iss`, as for a request that was not pushed, and no longer to `/`.
 - **SAML metadata signed with more than one reference is refused.** A signed metadata document, fetched or pasted, must
-  have exactly one reference, with only the transforms a signed response may declare. This is checked before the
-  signature is verified.
+  have exactly one reference, with at most two transforms, each one a signed response may declare. This is checked
+  before the signature is read.
+- **The same is checked on a signed response, assertion or logout message before its signature is read**, and an
+  element carrying two signatures has none that counts. A signature that does not fit is treated as one that does not
+  verify. Identity providers send one signature on an element, with one reference and two transforms.
+- **SAML documents from outside have three more limits**, checked with depth and size before they are loaded: 256
+  comments, CDATA sections and processing instructions together; 64 distinct namespace declarations; and 8,192
+  characters in an attribute value. A response or logout message over one is answered as unreadable, and pasted
+  metadata is refused with a 400. Metadata a provider publishes with more than these stops being accepted.
 - **A token exchange reads the membership again.** The exchanged token carries `org_id`, `org_slug` and `org_name`
   only when a refresh of the subject token would at that moment: not once the person is suspended in or removed from
   the organization, or it is disabled. Roles and groups the account no longer holds are left off, with any scope open

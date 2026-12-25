@@ -12,7 +12,8 @@ using Microsoft.Extensions.Logging;
 namespace Authagonal.Tests;
 
 /// <summary>
-/// XML from outside is held to a maximum element depth and a maximum size before it is loaded.
+/// XML from outside is held to a maximum element depth and size, and to a maximum number of comments and the like,
+/// of namespaces and of characters in an attribute, before it is loaded.
 /// </summary>
 /// <remarks>
 /// Each surface is exercised with a document at the limit, which is accepted, and one a little past it,
@@ -21,6 +22,9 @@ namespace Authagonal.Tests;
 public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifetime, IClassFixture<AzuriteFixture>
 {
     private const int MaxDepth = 64;
+    private const int MaxCommentsAndSections = 256;
+    private const int MaxNamespaces = 64;
+    private const int MaxAttributeLength = 8192;
     private const string SpEntityId = "https://sp.test/limits";
 
     private readonly AuthagonalTestFactory _factory = new();
@@ -101,6 +105,76 @@ public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifet
         Assert.Contains("invalid_metadata", body);
     }
 
+    [Theory]
+    [InlineData("<!--c-->")]
+    [InlineData("<![CDATA[c]]>")]
+    [InlineData("<?c?>")]
+    public async Task AResponseWithTooManyCommentsOrSectionsIsRefusedAtTheAcs(string one)
+    {
+        var connectionId = await CreateConnectionAsync();
+
+        var atLimit = await SignInWithAsync(connectionId, Repeat(one, MaxCommentsAndSections));
+        Assert.DoesNotContain("error=", atLimit, StringComparison.Ordinal);
+
+        var past = await SignInWithAsync(connectionId, Repeat(one, MaxCommentsAndSections + 1));
+        Assert.Contains("error=saml_error", past, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AResponseWithTooManyNamespacesIsRefusedAtTheAcs()
+    {
+        var connectionId = await CreateConnectionAsync();
+
+        // The response declares three of its own: the protocol, the assertion and the signature namespace.
+        var atLimit = await SignInWithAsync(connectionId, Namespaces(MaxNamespaces - 3));
+        Assert.DoesNotContain("error=", atLimit, StringComparison.Ordinal);
+
+        var past = await SignInWithAsync(connectionId, Namespaces(MaxNamespaces - 2));
+        Assert.Contains("error=saml_error", past, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AResponseWithAnAttributeLongerThanTheLimitIsRefusedAtTheAcs()
+    {
+        var connectionId = await CreateConnectionAsync();
+
+        var atLimit = await SignInWithAsync(connectionId, $"<n a=\"{new string('a', MaxAttributeLength)}\"/>");
+        Assert.DoesNotContain("error=", atLimit, StringComparison.Ordinal);
+
+        var past = await SignInWithAsync(connectionId, $"<n a=\"{new string('a', MaxAttributeLength + 1)}\"/>");
+        Assert.Contains("error=saml_error", past, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ALogoutRequestOutsideTheLimitsIsNotRead()
+    {
+        var connectionId = await CreateConnectionAsync();
+
+        foreach (var (within, past) in new[]
+        {
+            (Repeat("<!--c-->", MaxCommentsAndSections), Repeat("<!--c-->", MaxCommentsAndSections + 1)),
+            // Two of its own: the protocol and the assertion namespace.
+            (Namespaces(MaxNamespaces - 2), Namespaces(MaxNamespaces - 1)),
+        })
+        {
+            Assert.Contains("not signed", await PostLogoutAsync(connectionId, LogoutRequest(within)));
+            Assert.Contains("Expected a LogoutRequest", await PostLogoutAsync(connectionId, LogoutRequest(past)));
+            Assert.Contains("Expected a LogoutRequest", await GetLogoutAsync(connectionId, LogoutRequest(past)));
+        }
+    }
+
+    // Some providers declare the schema namespaces again on every attribute value.
+    [Fact]
+    public async Task ANamespaceDeclaredAgainAndAgainCountsOnce()
+    {
+        var connectionId = await CreateConnectionAsync();
+
+        var result = await SignInWithAsync(connectionId, Repeat(
+            "<a xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"/>", 500));
+
+        Assert.DoesNotContain("error=", result, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ADecryptedAssertionIsHeldToTheDepthLimitWhereItIsInserted()
     {
@@ -141,6 +215,11 @@ public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifet
 
     private static string Padding(int length) => "<!--" + new string('a', length) + "-->";
 
+    private static string Repeat(string one, int count) => string.Concat(Enumerable.Repeat(one, count));
+
+    private static string Namespaces(int count) =>
+        string.Concat(Enumerable.Range(0, count).Select(i => $"<p{i}:n xmlns:p{i}=\"urn:example:{i}\"/>"));
+
     private async Task<string> CreateConnectionAsync()
     {
         var (status, body) = await CreateWithMetadataAsync(
@@ -175,8 +254,10 @@ public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifet
         return metadata.Insert(at, $"<Extensions>{extensionContent}</Extensions>");
     }
 
+    private Task<string> SignInAsync(string connectionId, int nesting) => SignInWithAsync(connectionId, Nested(nesting));
+
     /// <summary>Runs the SP-initiated flow and returns where the ACS sent the browser.</summary>
-    private async Task<string> SignInAsync(string connectionId, int nesting)
+    private async Task<string> SignInWithAsync(string connectionId, string extensions)
     {
         var browser = _factory.CreateClient(new() { AllowAutoRedirect = false });
         var login = await browser.GetAsync($"/saml/{connectionId}/login");
@@ -192,7 +273,7 @@ public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifet
         // Outside the signed assertion, in the place the schema gives a Response for extensions.
         var xml = Encoding.UTF8.GetString(Convert.FromBase64String(response));
         xml = xml.Insert(xml.IndexOf("<samlp:Status", StringComparison.Ordinal),
-            $"<samlp:Extensions>{Nested(nesting)}</samlp:Extensions>");
+            $"<samlp:Extensions>{extensions}</samlp:Extensions>");
 
         var acs = await browser.PostAsync($"/saml/{connectionId}/acs", new FormUrlEncodedContent(
             new Dictionary<string, string> { ["SAMLResponse"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(xml)) }));

@@ -98,7 +98,7 @@ Alguns IdPs não publicam nenhum URL de metadados (Google Workspace), ou o seu e
 
 Os metadados colados são validados no momento de guardar e **condensados** (`SamlMetadataParser.Condense`) num `EntityDescriptor` canónico mínimo que contém exatamente o que o SP consome: entityID, certificados de assinatura, o endpoint SSO, o endpoint SLO, se existir, e o indicador `WantAuthnRequestsSigned`. Os documentos dos fornecedores podem ultrapassar os 100 KB (o `FederationMetadata.xml` do ADFS), acima do limite de 64 KB por propriedade do Azure Table, enquanto as partes que o SP usa ocupam poucos KB. Os documentos colados que não podem ser interpretados são rejeitados com um 400; o documento tem de conter um `IDPSSODescriptor` com um certificado de assinatura e um `SingleSignOnService`.
 
-Um documento de metadados com assinatura, colado ou obtido, é recusado a menos que a assinatura seja válida, tenha exatamente uma referência e declare apenas as transformações de assinatura envolvida e de canonicalização que a assinatura de uma resposta pode usar.
+Um documento de metadados com assinatura, colado ou obtido, é recusado a menos que a assinatura seja válida, tenha exatamente uma referência e declare no máximo duas transformações, cada uma delas a de assinatura envolvida ou uma canonicalização que a assinatura de uma resposta pode usar.
 
 ## Formato de NameID {#nameid-format}
 
@@ -127,6 +127,8 @@ O URL de retorno após o início de sessão é transportado do lado do servidor 
 ## Limites das mensagens {#message-limits}
 
 Todos os documentos SAML que chegam do exterior (respostas, asserções decifradas, mensagens de fim de sessão e metadados do IdP, obtidos ou colados) são verificados antes de serem carregados: sem DTD, elementos aninhados no máximo a 64 níveis (a raiz conta como um) e no máximo 1 048 576 caracteres. Uma resposta está ainda limitada a 512 KiB e uma mensagem de fim de sessão a 256 KiB. O SAML real fica muito aquém destes limites. Uma resposta ou mensagem de fim de sessão que exceda um limite é respondida como qualquer outra ilegível; os metadados colados são rejeitados com um 400.
+
+A mesma verificação recusa um documento com mais de 256 comentários, secções CDATA e instruções de processamento no total, mais de 64 declarações de espaço de nomes distintas (o mesmo prefixo e nome declarados de novo contam uma vez) ou um valor de atributo com mais de 8 192 caracteres. A assinatura de uma resposta, de uma asserção ou de uma mensagem de fim de sessão só é lida quando o seu elemento não tem outra, tem exatamente uma referência e essa referência declara no máximo duas transformações, cada uma delas a de assinatura envolvida ou uma canonicalização; qualquer outra é tratada como uma assinatura que não é válida.
 
 ## Par de chaves do SP e asserções cifradas {#sp-keypair--encrypted-assertions}
 
