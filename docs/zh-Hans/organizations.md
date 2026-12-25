@@ -140,7 +140,7 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 域名失效后，不再有人仅凭邮箱地址自动加入，组织的目录也不会据此添加任何新人。无论登录规则是否将它们固定到某个租户或托管域名，组织自己的 OIDC 和 SAML 连接都照常添加成员。组织原有的内容保持不变：组织仍持有该域名，因此其他组织无法申领；`VerifiedAt` 保留；现有成员及其会话和成员资格不受影响（唯一的限制见下一段）。重新发布记录后，下一次检查会解除失效；调用 `POST /api/v1/organizations/{id}/domains/{domain}/verify` 可立即解除。如果用户的 `userName` 属于该域名且该用户尚不是活动或已停用的成员，组织的 SCIM 令牌会拒绝添加；它也不会凭该域名下的地址把别处的账户纳入，也不会确认这样的地址。目录尚未指明的成员会与目录建立关联。该域名上的[登录规则](#sign-in-rules)仍然适用。
 
-组织自己的 SSO 连接不再凭已失效的域名接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。来自其目录、用于启用某个从未创建完成的人员的 `PUT` 或 `PATCH`，会像创建一样以 `400 invalidValue` 拒绝。
+组织自己的 SSO 连接不再凭已失效的域名接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。因此，同时属于两个组织的成员如果 SAML NameID 发生变化，在域名失效期间会被本组织的连接拒绝，在域名已验证时则可以登录。来自其目录、用于启用某个从未创建完成的人员的 `PUT` 或 `PATCH`，会像创建一样以 `400 invalidValue` 拒绝。
 
 **已知限制。** 在 DynamoDB 和 Azure Table 存储中，一个组织是一个有大小上限的单一项。如果存储的组织已接近该上限、放不下复查所需的字段，则不会记录任何缺失，域名也不会失效：每次运行都会记录一条检查未完成的警告。缩小该组织后，之后的运行即可记录。
 

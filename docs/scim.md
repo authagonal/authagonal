@@ -517,3 +517,8 @@ The audit actor is `scim:{clientId}/token/{tokenId}` for a library token and `sc
 - **Tombstone, not erasure:** `DELETE` deactivates and tombstones the resource (a later `GET` is a 404, per RFC 7644 §3.6) rather than permanently removing the local user record. For erasure, use the admin API.
 - **Client ids:** do not begin a client id with `organization:`. Organizations' groups are stored under that prefix.
 - **Concurrent creates:** two `POST`s at the same moment can give two members of an organization one `externalId`.
+- **A delete during an administrator's removal:** an organization directory's `DELETE` running at the same moment as an administrator's removal of the same person can write a `removed` membership row back after it. An administrator's `DELETE` of that member clears it.
+- **An add during an organization's deletion:** a person added at the same moment the organization is deleted can be left with an `active` membership of an organization that no longer exists.
+- **Concurrent group member adds:** two `PATCH` requests adding members to one group at the same moment can keep only one of the two additions, with no error. Sending the missing one again adds it.
+- **An `externalId` taken during a create:** a `POST` to `/scim/v2/Users` whose `externalId` another account takes while it is being written answers `500`, and leaves the account it created without the `externalId` index and not provisioned to apps.
+- **A change refused twice over:** a `PUT` or `PATCH` that loses an `externalId` to another account, and finds its own account written again before it can put it back, answers `500` with the rest of its change still applied.

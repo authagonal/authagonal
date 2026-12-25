@@ -14,9 +14,9 @@ internal static class OwnMarks
     public const string Prefix = "authagonal:";
 
     /// <summary>
-    /// How a record that decides what a sign-in may remove or restore begins. An earlier release stores any
-    /// attribute a registration names, up to 64 characters, so these names are longer than that: none can have
-    /// been put on an account before the upgrade by whoever registered it.
+    /// How a record that decides what a sign-in may remove or restore begins. Since v0.22.0 a registration's
+    /// attribute names have been limited to 64 characters, and these names are longer than that: none was put on an
+    /// account by whoever registered it on such a release. Releases up to v0.21.0 had no limit.
     /// </summary>
     public const string Record = Prefix + "server_record_no_registration_can_write:";
 

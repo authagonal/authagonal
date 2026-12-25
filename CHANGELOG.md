@@ -389,17 +389,21 @@
   failure should throw `FailedLoginNotRecordedException` rather than return false.
 - **Verified organization domains are re-checked, on by default.** About once a day the leader looks up the TXT record
   of every verified domain again. A domain whose record has been missing for seven days, over at least three checks,
-  lapses: it no longer admits anyone automatically, the organization's SCIM token adds nobody new in it (turning on
+  lapses: nobody joins automatically by an address in it, the organization's SCIM token adds nobody new in it (turning on
   somebody a create left unfinished is refused as a create is), and the
-  organization's own SSO connection no longer adopts another organization's account on the strength of it. Only checks
+  organization's own SSO connection no longer adopts another organization's account on the strength of it. That connection still creates accounts at the domain,
+  with an active membership, as for a domain never verified. Only checks
   no further apart than the grace period count towards it: after a longer gap the count and the start begin again, so
   where checks of a domain come further apart than that (too low a `MaxLookupsPerRun` for the number of domains, or an
   `IntervalHours` longer than the grace period) nothing lapses. The
-  organization still holds the domain, existing members and
-  sessions are untouched, and the next check that finds the record, or `verify`, lifts the lapse. A lookup that fails
+  organization still holds the domain and existing
+  members and sessions are untouched, except that a member of two organizations whose SAML NameID changes is refused
+  by its connection while the domain is lapsed and let in while it is verified. The next check that finds the record,
+  or `verify`, lifts the lapse. A lookup that fails
   counts as a miss when a control name (`Organizations:DomainRecheck:ControlName`, default `example.com`) is answered.
   When the control lookup fails too, nothing changes and the domain stays due, so a later run checks it again. **After
-  upgrading, a verified domain whose record has since been deleted stops admitting new members about a week later.**
+  upgrading, a verified domain whose record has since been deleted stops letting people join by their address about a
+  week later.**
   Publish the record again, or set `Organizations:DomainRecheck:Enabled=false` before it lapses: turning the re-check
   off does not lift a lapse. A run takes about 500 lookups (`MaxLookupsPerRun`) and there is one an hour, so about
   12,000 domains are looked up a day: raise the limit where there are more. Where a run got to is lost on a restart. **After a rollback to an earlier version, lapsed domains admit again at once**: that
@@ -453,8 +457,10 @@
   removes its second factors, passkeys and external sign-in links, and ends its sessions and grants before the link is
   sent. An account that had accepted keeps them. Accounts that follow a mailed confirmation or password link now carry
   the custom attribute `authagonal:server_record_no_registration_can_write:address_confirmed_by_link`, which
-  self-service callers cannot set and provisioning apps are not sent. The name is longer than the 64 characters an
-  earlier release accepted from a registration, so no account can carry it from before the upgrade. An
+  self-service callers cannot set and provisioning apps are not sent. A registration's attribute names have been
+  limited to 64 characters since v0.22.0 and this name is longer, so no account registered on v0.22.0 or later can
+  carry it from before the upgrade. Releases up to v0.21.0 stored names of any length: if the deployment ran one, look
+  for accounts with attributes beginning `authagonal:server_record_no_registration_can_write:` before upgrading. An
   administrator's `POST /api/v1/profile/confirm-email`, and a first sign-in through a connection trusted for the
   address that takes over an unconfirmed account, record it too. An invitation accepted before this release is
   recognised only where it was into an organization. **Before pressing resend:** it still removes all of the above from

@@ -42,8 +42,8 @@ public sealed class OwnMarksTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _factory.DisposeAsync();
 
-    // An earlier release stores any attribute a registration names, up to this length, so a longer name is one
-    // that nobody can have put on an account before upgrading.
+    // Since v0.22.0 a registration's attribute names have been limited to this length, so a longer name is one that
+    // nobody registering on such a release can have put on an account.
     [Fact]
     public void EveryMarkIsLongerThanARegistrationCouldWrite() =>
         Assert.All(

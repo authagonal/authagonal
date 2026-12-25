@@ -518,3 +518,8 @@ Tác nhân kiểm toán là `scim:{clientId}/token/{tokenId}` với token thư v
 - **Tombstone, không xóa hẳn:** `DELETE` vô hiệu hóa và đánh dấu tombstone cho tài nguyên (một `GET` sau đó trả 404, theo RFC 7644 §3.6) thay vì xóa vĩnh viễn bản ghi người dùng cục bộ. Để xóa hẳn, hãy dùng admin API.
 - **Client id:** đừng bắt đầu một client id bằng `organization:`. Các nhóm của tổ chức được lưu dưới tiền tố đó.
 - **Tạo đồng thời:** hai `POST` cùng một lúc có thể cho hai thành viên của một tổ chức cùng một `externalId`.
+- **Xóa trong lúc quản trị viên đang gỡ:** một `DELETE` từ thư mục của tổ chức chạy cùng lúc với việc quản trị viên gỡ chính người đó có thể ghi lại một dòng tư cách thành viên `removed` sau đó. Quản trị viên `DELETE` thành viên đó sẽ xóa dòng này.
+- **Thêm trong lúc tổ chức đang bị xóa:** người được thêm đúng lúc tổ chức bị xóa có thể còn lại tư cách thành viên `active` của một tổ chức không còn tồn tại.
+- **Thêm đồng thời vào một nhóm:** hai yêu cầu `PATCH` thêm thành viên vào cùng một nhóm cùng lúc có thể chỉ giữ lại một trong hai, không báo lỗi. Gửi lại phần còn thiếu sẽ thêm được.
+- **`externalId` bị chiếm trong lúc tạo:** một `POST` tới `/scim/v2/Users` mà `externalId` bị tài khoản khác chiếm trong lúc đang ghi sẽ trả `500`, và để lại tài khoản vừa tạo không có chỉ mục `externalId` và không được cấp phát tới các ứng dụng.
+- **Thay đổi bị từ chối hai lần:** một `PUT` hoặc `PATCH` mất `externalId` vào tay tài khoản khác, rồi thấy tài khoản của mình lại bị ghi đè trước khi kịp khôi phục, sẽ trả `500` trong khi phần còn lại của thay đổi vẫn được áp dụng.
