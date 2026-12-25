@@ -405,7 +405,7 @@
   where checks of a domain come further apart than that (too low a `MaxLookupsPerRun` for the number of domains, or an
   `IntervalHours` longer than the grace period) nothing lapses. The
   organization still holds the domain and existing
-  members and sessions are untouched, except that a member of two organizations whose SAML NameID changes is refused
+  members and sessions are untouched, except that a member of two organizations whose OIDC subject or SAML NameID changes is refused
   by its connection while the domain is lapsed and let in while it is verified. The next check that finds the record,
   or `verify`, lifts the lapse. A lookup that fails
   counts as a miss when a control name (`Organizations:DomainRecheck:ControlName`, default `example.com`) is answered.

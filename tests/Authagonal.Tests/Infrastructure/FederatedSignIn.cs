@@ -9,9 +9,10 @@ namespace Authagonal.Tests.Infrastructure;
 /// <summary>One federated sign-in in a new browser, through an OIDC or a SAML connection.</summary>
 public static class FederatedSignIn
 {
-    /// <summary>Returns where the callback sent the browser.</summary>
+    /// <summary>Returns where the callback sent the browser. A SAML NameID is the email where none is given.</summary>
     public static async Task<string> RunAsync(
-        AuthagonalTestFactory factory, OidcMockHandler upstream, string kind, string connectionId, string samlEntityId)
+        AuthagonalTestFactory factory, OidcMockHandler upstream, string kind, string connectionId, string samlEntityId,
+        string? nameId = null)
     {
         var client = factory.CreateClient(new() { AllowAutoRedirect = false });
 
@@ -37,7 +38,7 @@ public static class FederatedSignIn
         var doc = new XmlDocument();
         doc.LoadXml(await reader.ReadToEndAsync());
         var response = SamlTestHelper.BuildSignedResponse(
-            $"{AuthagonalTestFactory.TestIssuer}/saml/{connectionId}/acs", samlEntityId, upstream.Email,
+            $"{AuthagonalTestFactory.TestIssuer}/saml/{connectionId}/acs", samlEntityId, nameId ?? upstream.Email,
             inResponseTo: doc.DocumentElement!.GetAttribute("ID"), email: upstream.Email);
         var acs = await client.PostAsync($"/saml/{connectionId}/acs",
             new FormUrlEncodedContent(new Dictionary<string, string> { ["SAMLResponse"] = response }));
