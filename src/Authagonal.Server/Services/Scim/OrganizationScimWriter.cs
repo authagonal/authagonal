@@ -42,9 +42,9 @@ internal sealed class OrganizationScimWrite
     internal Func<string, bool> MayUseAddress { get; init; } = _ => true;
 
     /// <summary>
-    /// Whether the request gives, as userName, an address the account was not moved to, where the userName until now
-    /// was the account's address. The link then keeps the earlier userName and remembers this one: the answer says
-    /// what is stored, and the same request still moves the address once it may.
+    /// Whether the request gives a new userName while the address it asks for is not taken up, where the userName
+    /// until now was the account's address. The link then keeps the earlier userName and remembers this one: the
+    /// answer says what is stored, and the same request still moves the address once it may.
     /// </summary>
     internal bool KeepsUserName { get; set; }
 
@@ -909,8 +909,10 @@ internal sealed class OrganizationScimWriter(
         var familyName = Name(request.FamilyName, request.WholeFamilyName, account.LastName, replaces);
         var locale = request.Language.Given || replaces ? Locales.Normalize(request.Language.Value) : account.Locale;
         var (asked, follows) = AskedAddress(write, account);
-        // Until the address is moved below.
-        write.KeepsUserName = follows && asked is not null && string.Equals(request.UserName, asked, StringComparison.OrdinalIgnoreCase);
+        // Until the address is moved below: a new userName goes with the address, whether it is that address or came
+        // with another one.
+        write.KeepsUserName = follows && asked is not null && request.UserName is not null
+            && !string.Equals(request.UserName, account.Email, StringComparison.OrdinalIgnoreCase);
         var email = asked is not null && write.MayUseAddress(asked) ? asked : null;
         if (!Changes())
             return;

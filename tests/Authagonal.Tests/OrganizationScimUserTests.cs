@@ -760,7 +760,9 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         var row = (await RowAsync(person.Id))!;
         Assert.Equal(MembershipStatus.Suspended, row.Status);
         Assert.Equal(["Administrator"], row.Roles);
-        Assert.Equal("ada.new@acme.test", row.Scim!.UserName);
+        // The userName goes with the address.
+        Assert.Equal(written ? "ada.new@acme.test" : "ada@acme.test", row.Scim!.UserName);
+        Assert.Equal(written ? null : "ada.new@acme.test", row.Scim.RefusedUserName);
         Assert.Equal("ext-1", row.Scim.ExternalId);
     }
 
@@ -1145,7 +1147,8 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         var account = await AccountAsync(guest.Id);
         Assert.Equal(("Given", "lin@labs.acme.test"), (account.FirstName, account.Email));
         var row = (await RowAsync(guest.Id))!;
-        Assert.Equal(("lin@acme.test", "ext-1"), (row.Scim!.UserName, row.Scim.ExternalId));
+        // The userName goes with the address, which stayed: it is remembered and not stored.
+        Assert.Equal((null, "lin@acme.test", "ext-1"), (row.Scim!.UserName, row.Scim.RefusedUserName, row.Scim.ExternalId));
         Assert.Equal((MembershipStatus.Suspended, "Administrator"), (row.Status, Assert.Single(row.Roles)));
         Assert.Empty(_factory.AuthHook.UserUpdates);
     }

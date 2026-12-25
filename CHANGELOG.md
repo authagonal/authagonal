@@ -463,8 +463,8 @@
   drops it. Known limit: where the account has no room left for the note and no removed
   membership is kept, the record goes with the membership.
 - **A `userName` whose address is not moved is not stored.** Where the `userName` was the account's email and a `PUT`
-  or `PATCH` gives a new one that is then refused (an unaccepted invitation, a lapsed domain, another organization's
-  person or domain, the token's own domains), the answer shows the earlier `userName`, and the same request moves the
+  or `PATCH` gives a new one, alone or with a different new `emails` value, and the address is then refused (an
+  unaccepted invitation, a lapsed domain, another organization's person or domain, the token's own domains), the answer shows the earlier `userName`, and the same request moves the
   address once the refusal has passed. The membership remembers the refused name (`scim.refusedUserName`, also in the
   members API; new property `OrganizationMembershipScim.RefusedUserName`, stored inside the existing record, no schema
   change): a `userName eq` filter matches it as well as the earlier one, and a `POST` of it answers `409`. It is
