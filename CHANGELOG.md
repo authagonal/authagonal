@@ -498,9 +498,11 @@
   deleted afterwards. See [BFF](docs/bff.md#sessions-and-running-more-than-one-instance).
 - **A login over a server-side session that cannot be read removes it.** The cookie handler treats such a login as a new
   session, so the old row stayed, and a copy of the old cookie opened it again once it could be read. The row is now
-  removed by the login, without being read. The login succeeds even where the removal fails: a warning is logged, and
-  the old cookie opens the old session once it can be read, until it expires. Where the old session was another
-  user's, its entry stays in that user's session list until it expires or is revoked.
+  removed by the login, without being read. The login waits at most 2 seconds for the removal and succeeds even where
+  it fails or takes longer: a warning is logged, and the old cookie opens the old session once it can be read, until it
+  expires. Where the old session was another user's, its entry stays in that user's session list until it expires or is
+  revoked. Removing the old session takes its entry out of the list but leaves its grants: they last until they expire,
+  "sign out other devices" ends them, and so does removing the application's consent.
 - **A new Production deployment with an unencrypted key ring is now refused at startup, as documented.** ASP.NET Core
   writes the first DataProtection key from a hosted service registered ahead of the check, so a new ring always looked
   like one already in service and the host started, leaving an unencrypted key behind. The check now runs before any
@@ -1127,7 +1129,7 @@
   page requested with its cookie. The cookie handler's own renewal is now logged at Warning with a hash of the session
   id, the request is answered with the session as it was and sends no session cookie, so that it cannot replace a newer
   sign-in's, and a later request renews it. Where the session was written and only its entry in the user's session
-  list was not, the cookie is sent. A sign-in whose write fails still fails, a host's own `SignInAsync` over a live
+  list was not, the cookie is sent, whether or not the list already held the entry. A sign-in whose write fails still fails, a host's own `SignInAsync` over a live
   session included. A host that gives the cookie scheme an events class of its own, or sets `EventsType`, keeps the
   failing renewal.
 - **A pushed authorization request is resumed only under the issuer it was pushed to, and under the resuming host's

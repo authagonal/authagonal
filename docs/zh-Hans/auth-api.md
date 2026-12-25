@@ -242,7 +242,7 @@ DELETE /api/auth/sessions/{sessionId}
 POST   /api/auth/sessions/revoke-others
 ```
 
-列出并结束已通过身份验证的用户自己的 SSO 会话。这些功能需要服务器端会话，而服务器端会话需要显式启用：在 `AddAuthagonal` 之后调用 `AddAuthagonalServerSideSessions(configuration)`（Azure Table Storage，读取 `Storage:ConnectionString` 或 `Storage:TableServiceUri`），或者注册你自己的 `ITicketStore` 和 `IUserSessionRegistry`。没有注册表时，`GET` 返回空列表，`revoke-others` 返回 `{ "revoked": 0 }`，`DELETE` 返回 `404 not_supported`。`DELETE` 和 `POST` 路由要求同源请求。如果浏览器的 Cookie 指向一个无法读取或解码的会话，该浏览器登录时会删除这个会话，因此旧 Cookie 的副本之后什么也打不开。登录过程不读取旧会话。即使删除失败，登录仍会成功：会记录一条警告，旧会话一旦可以读取，旧 Cookie 仍能打开它，直到它过期。如果旧会话属于另一个用户，其条目会保留在该用户的列表中，直到过期或被吊销。
+列出并结束已通过身份验证的用户自己的 SSO 会话。这些功能需要服务器端会话，而服务器端会话需要显式启用：在 `AddAuthagonal` 之后调用 `AddAuthagonalServerSideSessions(configuration)`（Azure Table Storage，读取 `Storage:ConnectionString` 或 `Storage:TableServiceUri`），或者注册你自己的 `ITicketStore` 和 `IUserSessionRegistry`。没有注册表时，`GET` 返回空列表，`revoke-others` 返回 `{ "revoked": 0 }`，`DELETE` 返回 `404 not_supported`。`DELETE` 和 `POST` 路由要求同源请求。如果浏览器的 Cookie 指向一个无法读取或解码的会话，该浏览器登录时会删除这个会话，因此旧 Cookie 的副本之后什么也打不开。登录过程不读取旧会话，并且最多等待删除 2 秒。即使删除失败或耗时更长，登录仍会成功：会记录一条警告，旧会话一旦可以读取，旧 Cookie 仍能打开它，直到它过期。如果旧会话属于另一个用户，其条目会保留在该用户的列表中，直到过期或被吊销。删除旧会话会把它的条目从列表中移除，但会保留它的授权：这些授权在过期之前一直有效，`POST /revoke-others` 或移除对应用的同意会结束它们。
 
 `GET` 返回会话，按最近活动时间倒序排列：
 

@@ -93,7 +93,8 @@ internal sealed class TableTicketStore(
     /// <remarks>
     /// The handler does not know the key of a session it was not given, so a login over one that cannot be read
     /// arrives here as a new session. The old row goes with it: kept, a copy of the old cookie would open it once
-    /// it could be read again. It goes without being read, and the login succeeds whether or not it goes.
+    /// it could be read again. It goes without being read, and the login succeeds whether or not it goes: it waits
+    /// <see cref="UnopenedRemovalLimit"/> for it and no longer.
     /// </remarks>
     public async Task<string> StoreAsync(
         AuthenticationTicket ticket, HttpContext httpContext, CancellationToken cancellationToken)
@@ -101,7 +102,7 @@ internal sealed class TableTicketStore(
         var key = await StoreAsync(ticket);
         if (httpContext.Items[UnopenedKeyItem] is string unopened)
         {
-            await RemoveUnopenedAsync(unopened, UserIdOf(ticket.Principal));
+            await RemoveUnopenedAsync(unopened, UserIdOf(ticket.Principal), cancellationToken);
             httpContext.Items.Remove(UnopenedKeyItem);
         }
 
@@ -110,20 +111,31 @@ internal sealed class TableTicketStore(
 
     // Its upstream refresh token stays, as for any replaced session. Its index row can be named only under the
     // user signing in; where it was another user's, the index row goes when it expires or is revoked from the list.
-    private async Task RemoveUnopenedAsync(string key, string userId)
+    private async Task RemoveUnopenedAsync(string key, string userId, CancellationToken cancellationToken)
     {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(UnopenedRemovalLimit);
         try
         {
-            // The session first: where it stays, so does its index row, and it can still be listed and revoked.
-            await DeleteIfExistsAsync(sessions, SessionPk, key);
-            if (userId.Length > 0) await DeleteIfExistsAsync(sessionsByUser, UserPk(userId), key);
+            // The wait is bounded as well as the calls: one that does not return on cancellation would hold the
+            // login all the same.
+            await DeleteRowsAsync(limit.Token).WaitAsync(limit.Token);
         }
         catch (Exception ex)
         {
             LogFailure(ex, key,
                 "was signed in over and could not be removed; its cookie opens it again if it can be read before it expires");
         }
+
+        async Task DeleteRowsAsync(CancellationToken ct)
+        {
+            // The session first: where it stays, so does its index row, and it can still be listed and revoked.
+            await DeleteIfExistsAsync(sessions, SessionPk, key, ct);
+            if (userId.Length > 0) await DeleteIfExistsAsync(sessionsByUser, UserPk(userId), key, ct);
+        }
     }
+
+    private static readonly TimeSpan UnopenedRemovalLimit = TimeSpan.FromSeconds(2);
 
     // Renewal keeps the same key: refresh the ticket + touch last-seen, but preserve the created-at. It only
     // updates a session that still exists, so one revoked while the request was running stays revoked. A ticket
@@ -371,9 +383,10 @@ internal sealed class TableTicketStore(
         catch (Exception) { /* the row expires on its own; revoking the session is what matters */ }
     }
 
-    private static async Task DeleteIfExistsAsync(TableClient table, string pk, string rowKey)
+    private static async Task DeleteIfExistsAsync(
+        TableClient table, string pk, string rowKey, CancellationToken ct = default)
     {
-        try { await table.DeleteEntityAsync(pk, rowKey, ETag.All); }
+        try { await table.DeleteEntityAsync(pk, rowKey, ETag.All, ct); }
         catch (RequestFailedException ex) when (ex.Status == 404) { /* already gone */ }
     }
 
@@ -426,12 +439,26 @@ internal sealed class TableTicketStore(
         {
             // No row for this user: the session was revoked a moment ago, or this renewal is a sign-in as a
             // different user over a live session. Write it, then take it back out if the session has gone.
-            sessionStands?.Invoke(false);
             indexEntity.CreatedAt = now;
-            await sessionsByUser.UpsertEntityAsync(indexEntity, TableUpdateMode.Replace);
+            try
+            {
+                await sessionsByUser.UpsertEntityAsync(indexEntity, TableUpdateMode.Replace);
+            }
+            catch (Exception)
+            {
+                // Written but not listed is still renewed, unless the session has gone meanwhile.
+                if ((await sessions.GetEntityIfExistsAsync<SessionEntity>(SessionPk, key)).HasValue) throw;
+                return false;
+            }
+
             if (!(await sessions.GetEntityIfExistsAsync<SessionEntity>(SessionPk, key)).HasValue)
             {
-                await DeleteIfExistsAsync(sessionsByUser, indexEntity.PartitionKey, key);
+                try { await DeleteIfExistsAsync(sessionsByUser, indexEntity.PartitionKey, key); }
+                catch (Exception ex)
+                {
+                    LogFailure(ex, key, "is gone, but its entry in the user's session list could not be removed");
+                }
+
                 return false;
             }
         }
