@@ -194,6 +194,7 @@ Content-Type: application/json
 | `weak_password` | Não cumpre os requisitos de robustez |
 | `invalid_token` | O token está malformado |
 | `token_expired` | O token expirou (validade predefinida de 60 minutos, configurável através de `Auth:PasswordResetExpiryMinutes`) |
+| `concurrent_update` | A conta continuou a mudar enquanto a palavra-passe era escrita (`409`). Nada foi alterado e a ligação continua a poder ser usada. |
 | `sign_in_method_not_allowed` | A organização do usuário armazenado não permite senha (`403`, com `allowedMethods`). É verificado no resgate do token, então também cobre um link enviado antes da regra, e o token não é gasto. |
 
 Uma reposição bem-sucedida também limpa o indicador `password_change_required` do utilizador.

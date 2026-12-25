@@ -203,6 +203,8 @@ POST /api/v1/profile/{userId}/unlock
 Lève le verrouillage et remet à zéro son compteur de tentatives échouées, pour laisser la personne revenir tout de suite plutôt qu'au moment où
 le verrouillage finit par expirer.
 
+Définir un mot de passe, déverrouiller et modifier : un changement qui croise une autre écriture sur le compte est réappliqué au compte tel qu'il est alors, et répond `409` `concurrent_update` si le compte ne cesse de changer. Un changement d'organisation ou une désactivation qui reçoit cette réponse a déjà révoqué les jetons d'actualisation.
+
 ### Supprimer un utilisateur {#delete-user}
 
 ```

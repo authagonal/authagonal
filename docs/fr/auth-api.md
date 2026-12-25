@@ -194,6 +194,7 @@ Content-Type: application/json
 | `weak_password` | Ne satisfait pas les exigences de robustesse |
 | `invalid_token` | Le jeton est mal formé |
 | `token_expired` | Le jeton a expiré (validité de 60 minutes par défaut, configurable via `Auth:PasswordResetExpiryMinutes`) |
+| `concurrent_update` | Le compte n'a cessé de changer pendant l'écriture du mot de passe (`409`). Rien n'a été modifié et le lien reste utilisable. |
 | `sign_in_method_not_allowed` | L'organisation de l'utilisateur enregistré n'autorise pas le mot de passe (`403`, avec `allowedMethods`). Contrôlé à l'utilisation du jeton, il couvre donc aussi un lien envoyé avant la règle, et le jeton n'est pas consommé. |
 
 Une réinitialisation réussie efface aussi un indicateur `password_change_required` sur l'utilisateur.

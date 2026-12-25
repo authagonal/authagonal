@@ -194,6 +194,7 @@ Content-Type: application/json
 | `weak_password` | No cumple los requisitos de seguridad |
 | `invalid_token` | El token está mal formado |
 | `token_expired` | El token ha caducado (validez predeterminada de 60 minutos, configurable mediante `Auth:PasswordResetExpiryMinutes`) |
+| `concurrent_update` | La cuenta no dejó de cambiar mientras se escribía la contraseña (`409`). No se cambió nada y el enlace todavía se puede usar. |
 | `sign_in_method_not_allowed` | La organización del usuario almacenado no permite la contraseña (`403`, con `allowedMethods`). Se comprueba al canjear el token, así que también cubre un enlace enviado antes de la regla, y el token no se gasta. |
 
 Un restablecimiento correcto también borra la marca `password_change_required` del usuario.

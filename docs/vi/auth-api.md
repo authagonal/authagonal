@@ -194,6 +194,7 @@ Content-Type: application/json
 | `weak_password` | Không đáp ứng yêu cầu về độ mạnh |
 | `invalid_token` | Token sai định dạng |
 | `token_expired` | Token đã hết hạn (mặc định có hiệu lực 60 phút, có thể cấu hình qua `Auth:PasswordResetExpiryMinutes`) |
+| `concurrent_update` | Tài khoản thay đổi liên tục trong khi mật khẩu đang được ghi (`409`). Không có gì bị thay đổi và liên kết vẫn dùng được. |
 | `sign_in_method_not_allowed` | Tổ chức của người dùng đã lưu không cho phép mật khẩu (`403`, kèm `allowedMethods`). Được kiểm tra khi dùng token, nên cũng bao phủ liên kết gửi trước quy tắc, và token không bị tiêu hao. |
 
 Đặt lại thành công cũng xóa cờ `password_change_required` trên người dùng.

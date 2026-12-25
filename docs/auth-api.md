@@ -195,6 +195,7 @@ Content-Type: application/json
 | `weak_password` | Doesn't meet strength requirements |
 | `invalid_token` | Token is malformed |
 | `token_expired` | Token has expired (default 60-minute validity, configurable via `Auth:PasswordResetExpiryMinutes`) |
+| `concurrent_update` | The account kept changing while the password was being written (`409`). Nothing was changed and the link can still be used. |
 | `sign_in_method_not_allowed` | The stored user's organization does not allow a password (`403`, with `allowedMethods`). Asked when the token is redeemed, so a link sent before the rule existed is held too, and the token is not spent. |
 
 A successful reset also clears a `password_change_required` flag on the user.

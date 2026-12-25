@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -10,6 +11,7 @@ using Authagonal.AzureProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server;
 using Authagonal.Server.Endpoints;
 using Authagonal.Server.Services;
 using Authagonal.SqlProvider.Sql;
@@ -343,6 +345,128 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
         _moment = null;
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal("concurrent_update", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        Assert.Null((await StoredUserAsync()).FirstName);
+    }
+
+    // ----- A password reset and an administrator's writes beside an enrolment -----
+
+    private const string NewPassword = "Changed-Passw0rd!";
+
+    private Task<string> ResetLinkAsync() => PasswordResetTokens.MintAsync(
+        _factory.Services.GetRequiredService<IGrantStore>(), _user, null, new AuthOptions(), CancellationToken.None);
+
+    private Task<HttpResponseMessage> ResetAsync(string token) => _factory.CreateClient().PostAsJsonAsync(
+        "/api/auth/reset-password", new { token, newPassword = NewPassword });
+
+    private async Task<bool> PasswordIsAsync(string password) => _factory.Services.GetRequiredService<PasswordHasher>()
+        .VerifyPassword(password, (await StoredUserAsync()).PasswordHash!) != PasswordVerifyResult.Failed;
+
+    private static async Task<string> BodyAsync(HttpResponseMessage response) =>
+        $"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}";
+
+    private void Rearm() => Before(nameof(IUserStore.UpdateAsync), async () =>
+    {
+        await MoveStampAsync();
+        Rearm();
+    });
+
+    private static async Task AssertConcurrentUpdateAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("concurrent_update",
+            (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task APasswordResetThatAFirstEnrolmentLandsInside_ChangesThePassword()
+    {
+        var confirm = await BeginFirstFactorAsync("totp");
+        var token = await ResetLinkAsync();
+        Before(nameof(IUserStore.UpdateAsync), async () => (await confirm()).EnsureSuccessStatusCode());
+
+        var response = await ResetAsync(token);
+
+        Assert.True(response.IsSuccessStatusCode, await BodyAsync(response));
+        Assert.True(await PasswordIsAsync(NewPassword));
+        Assert.True((await StoredUserAsync()).MfaEnabled);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ResetAsync(token)).StatusCode);
+    }
+
+    [Fact]
+    public async Task APasswordResetTheAccountNeverStandsStillFor_IsAConflict_AndKeepsTheLink()
+    {
+        var token = await ResetLinkAsync();
+        Rearm();
+
+        var response = await ResetAsync(token);
+
+        _moment = null;
+        await AssertConcurrentUpdateAsync(response);
+        Assert.True(await PasswordIsAsync(Password));
+        var again = await ResetAsync(token);
+        Assert.True(again.IsSuccessStatusCode, await BodyAsync(again));
+        Assert.True(await PasswordIsAsync(NewPassword));
+    }
+
+    [Fact]
+    public async Task APasswordResetWhoseWriteFails_KeepsTheLink()
+    {
+        var token = await ResetLinkAsync();
+        Before(nameof(IUserStore.UpdateAsync), () => throw new IOException("The store stopped answering."));
+
+        var failed = await Record.ExceptionAsync(() => ResetAsync(token));
+
+        var again = await ResetAsync(token);
+        Assert.True(again.IsSuccessStatusCode, $"{await BodyAsync(again)} (first: {failed?.Message})");
+        Assert.True(await PasswordIsAsync(NewPassword));
+    }
+
+    private async Task<Func<Task<HttpResponseMessage>>> AdminAsync(string operation)
+    {
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await _factory.GetAdminTokenAsync(client));
+        return operation switch
+        {
+            "password" => () => client.PostAsJsonAsync($"/api/v1/profile/{_user.Id}/set-password", new { password = NewPassword }),
+            "unlock" => () => client.PostAsync($"/api/v1/profile/{_user.Id}/unlock", null),
+            _ => () => client.PutAsJsonAsync("/api/v1/profile", new { userId = _user.Id, firstName = "Ada" }),
+        };
+    }
+
+    [Theory]
+    [InlineData("password")]
+    [InlineData("unlock")]
+    [InlineData("profile")]
+    public async Task AnAdministratorsWriteThatAFirstEnrolmentLandsInside_KeepsBoth(string operation)
+    {
+        var confirm = await BeginFirstFactorAsync("totp");
+        var write = await AdminAsync(operation);
+        Before(nameof(IUserStore.UpdateAsync), async () => (await confirm()).EnsureSuccessStatusCode());
+
+        var response = await write();
+
+        Assert.True(response.IsSuccessStatusCode, await BodyAsync(response));
+        var stored = await StoredUserAsync();
+        Assert.True(stored.MfaEnabled);
+        if (operation == "password") Assert.True(await PasswordIsAsync(NewPassword));
+        if (operation == "profile") Assert.Equal("Ada", stored.FirstName);
+    }
+
+    [Theory]
+    [InlineData("password")]
+    [InlineData("unlock")]
+    [InlineData("profile")]
+    public async Task AnAdministratorsWriteTheAccountNeverStandsStillFor_IsAConflict(string operation)
+    {
+        var write = await AdminAsync(operation);
+        Rearm();
+
+        var response = await write();
+
+        _moment = null;
+        await AssertConcurrentUpdateAsync(response);
+        Assert.True(await PasswordIsAsync(Password));
         Assert.Null((await StoredUserAsync()).FirstName);
     }
 

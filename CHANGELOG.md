@@ -558,6 +558,10 @@
   read the account once, so a write in between (a first enrolment being confirmed, say) made the store refuse it. It
   now reads again and applies the request's fields to what it finds, and answers `409 concurrent_update` if the account
   keeps changing.
+- **A password reset and an administrator's password, unlock and user changes that meet another write no longer answer
+  `500`.** Each is made again on the account as read again, and answers `409 concurrent_update` if it keeps changing.
+  A password reset spent its link before the write that failed: the link is now kept unless the password was changed.
+  An organization change or a deactivation that answers `409` has already ended the account's grants.
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
   writes, so a corrupt later file left earlier tables already cleaned and partly written. Every file in scope,
   tombstones included, is now hash-checked, decrypted, decompressed and parsed first, and any failure refuses the

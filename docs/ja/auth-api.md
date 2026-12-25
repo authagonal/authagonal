@@ -194,6 +194,7 @@ Content-Type: application/json
 | `weak_password` | 強度の要件を満たしていません |
 | `invalid_token` | トークンの形式が不正です |
 | `token_expired` | トークンの有効期限が切れています (既定の有効期間は 60 分で、`Auth:PasswordResetExpiryMinutes` で構成できます) |
+| `concurrent_update` | パスワードの書き込み中にアカウントが変わり続けました (`409`)。何も変更されておらず、リンクは引き続き使用できます。 |
 | `sign_in_method_not_allowed` | 保存されたユーザーの組織がパスワードを許可していません(`403`、`allowedMethods` 付き)。トークンの使用時に確認されるので、ルールより前に送られたリンクにも及び、トークンは消費されません。 |
 
 リセットに成功すると、ユーザーの `password_change_required` フラグも解除されます。

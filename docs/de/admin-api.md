@@ -203,6 +203,8 @@ POST /api/v1/profile/{userId}/unlock
 Hebt die Sperre auf und setzt den Zähler fehlgeschlagener Versuche zurück, sodass die Person jetzt wieder hineinkommt und nicht erst,
 wenn die Sperre irgendwann abläuft.
 
+Passwort setzen, Entsperren und Aktualisieren: Eine Änderung, die auf einen anderen Schreibvorgang am Konto trifft, wird auf dem dann vorliegenden Konto erneut vorgenommen und antwortet mit `409` `concurrent_update`, wenn sich das Konto fortlaufend ändert. Ein Organisationswechsel oder eine Deaktivierung, die so beantwortet wird, hat die Refresh-Tokens bereits widerrufen.
+
 ### Benutzer löschen {#delete-user}
 
 ```

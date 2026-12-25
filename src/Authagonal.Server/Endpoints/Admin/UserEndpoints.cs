@@ -188,15 +188,19 @@ public static class UserEndpoints
         if (!isValid)
             return TypedResults.Json(new ErrorInfoResponse { Error = "weak_password", ErrorDescription = validationError }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
-        var user = await userStore.GetAsync(userId, ct);
+        var passwordHash = passwordHasher.HashPassword(request.Password);
+        var securityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var (outcome, user) = await AccountWrite.ApplyAsync(userStore, userId, account =>
+        {
+            account.PasswordHash = passwordHash;
+            account.PendingPasswordHash = null;
+            account.SecurityStamp = securityStamp;
+            account.UpdatedAt = DateTimeOffset.UtcNow;
+            return Task.FromResult(true);
+        }, ct);
         if (user is null)
-            return TypedResults.Json(new ErrorInfoResponse { Error = "user_not_found", ErrorDescription = string.Format(localizer["Admin_UserNotFound"].Value, userId) }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 404);
+            return NotWritten(outcome, userId, localizer);
 
-        user.PasswordHash = passwordHasher.HashPassword(request.Password);
-        user.PendingPasswordHash = null;
-        user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
         // Both halves: the grant rows AND the access tokens they minted. Removing the rows alone left the
         // old password's tokens working for up to AccessTokenLifetimeSeconds after the reset.
         await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, user.Id, null, ct);
@@ -218,20 +222,29 @@ public static class UserEndpoints
         HttpContext httpContext,
         CancellationToken ct)
     {
-        var user = await userStore.GetAsync(userId, ct);
+        var (outcome, user) = await AccountWrite.ApplyAsync(userStore, userId, account =>
+        {
+            account.LockoutEnd = null;
+            account.AccessFailedCount = 0;
+            account.UpdatedAt = DateTimeOffset.UtcNow;
+            return Task.FromResult(true);
+        }, ct);
         if (user is null)
-            return TypedResults.Json(new ErrorInfoResponse { Error = "user_not_found", ErrorDescription = string.Format(localizer["Admin_UserNotFound"].Value, userId) }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 404);
+            return NotWritten(outcome, userId, localizer);
 
-        user.LockoutEnd = null;
-        user.AccessFailedCount = 0;
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
         await authHooks.RunOnUserUpdatedAsync(user.Id, user.Email, "admin", ct);
 
         // Audited: an admin write on someone else's account, and this group produced no trail at all.
         await audit.LogAsync(AdminActor.Of(httpContext), "user.unlocked", "user", userId, null, ct);
         return Results.NoContent();
     }
+
+    // The two ways an administrator's change to an account goes unwritten.
+    private static IResult NotWritten(
+        AccountWriteOutcome outcome, string userId, IStringLocalizer<SharedMessages> localizer) =>
+        outcome == AccountWriteOutcome.NotFound
+            ? TypedResults.Json(new ErrorInfoResponse { Error = "user_not_found", ErrorDescription = string.Format(localizer["Admin_UserNotFound"].Value, userId) }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 404)
+            : JsonResults.Error("concurrent_update", 409);
 
     private static UserSummary Summarize(AuthUser user) => new()
     {
@@ -478,50 +491,52 @@ public static class UserEndpoints
         if (string.IsNullOrWhiteSpace(request.UserId))
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = localizer["Admin_UserIdRequired"].Value }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
-        var user = await userStore.GetAsync(request.UserId, ct);
+        var (outcome, user) = await AccountWrite.ApplyAsync(userStore, request.UserId, async account =>
+        {
+            var orgChanged = request.OrganizationId is not null &&
+                !string.Equals(account.OrganizationId, request.OrganizationId, StringComparison.Ordinal);
+
+            if (request.FirstName is not null) account.FirstName = request.FirstName;
+            if (request.LastName is not null) account.LastName = request.LastName;
+            if (request.CompanyName is not null) account.CompanyName = request.CompanyName;
+            if (request.Phone is not null)
+            {
+                // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
+                if (!string.Equals(account.Phone, request.Phone, StringComparison.Ordinal)) account.PhoneNumberConfirmed = false;
+                account.Phone = request.Phone;
+            }
+            if (request.Locale is not null) account.Locale = request.Locale;
+            if (request.OrganizationId is not null) account.OrganizationId = request.OrganizationId;
+
+            var emailConfirmed = request.EmailConfirmed ?? request.EmailVerified;
+            if (emailConfirmed is not null) account.EmailConfirmed = emailConfirmed.Value;
+
+            var deactivated = request.IsActive is false && account.IsActive;
+            if (request.IsActive is not null) account.IsActive = request.IsActive.Value;
+
+            account.UpdatedAt = DateTimeOffset.UtcNow;
+
+            // Org change: rotate security stamp (invalidates cookies) and revoke all refresh tokens.
+            // Deactivation gets the same treatment for a stronger reason: a disabled account that keeps
+            // working until its token expires has not been disabled.
+            if (orgChanged || deactivated)
+            {
+                account.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+
+                // Through GrantRevocation: the comment above is only true if the access tokens go too. Rotating
+                // the stamp kills the cookie and removing the rows kills the refresh token, but the access token
+                // already issued is a self-contained JWT — it kept passing the JwtBearer scheme, kept returning
+                // the user's claims from /connect/userinfo and kept reporting active:true from /connect/introspect
+                // for its full lifetime. A disabled account that keeps working until its token expires has not
+                // been disabled.
+                await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, account.Id, null, ct);
+            }
+
+            return true;
+        }, ct);
         if (user is null)
-            return TypedResults.Json(new ErrorInfoResponse { Error = "user_not_found", ErrorDescription = string.Format(localizer["Admin_UserNotFound"].Value, request.UserId) }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 404);
+            return NotWritten(outcome, request.UserId, localizer);
 
-        var orgChanged = request.OrganizationId is not null &&
-            !string.Equals(user.OrganizationId, request.OrganizationId, StringComparison.Ordinal);
-
-        if (request.FirstName is not null) user.FirstName = request.FirstName;
-        if (request.LastName is not null) user.LastName = request.LastName;
-        if (request.CompanyName is not null) user.CompanyName = request.CompanyName;
-        if (request.Phone is not null)
-        {
-            // A confirmation belongs to the number that was confirmed: a different number is unconfirmed.
-            if (!string.Equals(user.Phone, request.Phone, StringComparison.Ordinal)) user.PhoneNumberConfirmed = false;
-            user.Phone = request.Phone;
-        }
-        if (request.Locale is not null) user.Locale = request.Locale;
-        if (request.OrganizationId is not null) user.OrganizationId = request.OrganizationId;
-
-        var emailConfirmed = request.EmailConfirmed ?? request.EmailVerified;
-        if (emailConfirmed is not null) user.EmailConfirmed = emailConfirmed.Value;
-
-        var deactivated = request.IsActive is false && user.IsActive;
-        if (request.IsActive is not null) user.IsActive = request.IsActive.Value;
-
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-
-        // Org change: rotate security stamp (invalidates cookies) and revoke all refresh tokens.
-        // Deactivation gets the same treatment for a stronger reason: a disabled account that keeps
-        // working until its token expires has not been disabled.
-        if (orgChanged || deactivated)
-        {
-            user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-
-            // Through GrantRevocation: the comment above is only true if the access tokens go too. Rotating
-            // the stamp kills the cookie and removing the rows kills the refresh token, but the access token
-            // already issued is a self-contained JWT — it kept passing the JwtBearer scheme, kept returning
-            // the user's claims from /connect/userinfo and kept reporting active:true from /connect/introspect
-            // for its full lifetime. A disabled account that keeps working until its token expires has not
-            // been disabled.
-            await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, user.Id, null, ct);
-        }
-
-        await userStore.UpdateAsync(user, ct);
         await authHooks.RunOnUserUpdatedAsync(user.Id, user.Email, "admin", ct);
 
         // Audited: an admin write on someone else's account, and this group produced no trail at all.

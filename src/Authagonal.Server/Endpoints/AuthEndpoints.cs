@@ -1644,32 +1644,67 @@ public static class AuthEndpoints
             return SignInRuleResults.Refused(signInRule);
         }
 
-        // Delete the grant immediately (single-use)
-        await grantStore.RemoveAsync(tokenHash, ct);
+        // The link is claimed before the password is written, so one redemption at a time changes it, and is put
+        // back where the password was not changed.
+        if (!await grantStore.TryConsumeAsync(tokenHash, ct))
+            return JsonResults.Error("token_expired", localizer["Auth_TokenUsedOrExpired"].Value);
 
-        // Reset password and rotate security stamp (invalidates all existing sessions)
-        user.PasswordHash = passwordHasher.HashPassword(request.NewPassword);
-        user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        user.AccessFailedCount = 0;
-        user.LockoutEnd = null;
-        // A reset IS the password change a flagged user (PasswordChangeRequired) was told to make.
-        user.PasswordChangeRequired = false;
-        // Completing a reset proves control of the email, so it also confirms an unverified account:
-        // the reset link IS a proof-of-control challenge, and we shouldn't dead-end a user who never
-        // verified and then forgot their password.
-        // Only a token that was mailed is that proof: the gate's own token (see PasswordResetTokens.GateMarker)
-        // leaves the address as it was.
-        var newlyConfirmed = mailed && !user.EmailConfirmed;
-        if (mailed)
-        {
-            user.EmailConfirmed = true;
-            NoteConfirmedByLink(user, logger);
-        }
-        // Refresh the stored locale from the reset page's UI language (optional, no extra write).
+        var email = user.Email;
+        var passwordHash = passwordHasher.HashPassword(request.NewPassword);
+        var securityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var resetLocale = NormalizeLocale(request.Locale);
-        if (resetLocale is not null) user.Locale = resetLocale;
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
+        var newlyConfirmed = false;
+        Task<bool> Reset(AuthUser account)
+        {
+            // Moved to another address while this request ran: the sign-in rule above and the proof the link
+            // gives are both about the address it had.
+            if (!string.Equals(account.Email, email, StringComparison.OrdinalIgnoreCase))
+                return Task.FromResult(false);
+
+            // Reset password and rotate security stamp (invalidates all existing sessions)
+            account.PasswordHash = passwordHash;
+            account.SecurityStamp = securityStamp;
+            account.AccessFailedCount = 0;
+            account.LockoutEnd = null;
+            // A reset IS the password change a flagged user (PasswordChangeRequired) was told to make.
+            account.PasswordChangeRequired = false;
+            // Completing a reset proves control of the email, so it also confirms an unverified account:
+            // the reset link IS a proof-of-control challenge, and we shouldn't dead-end a user who never
+            // verified and then forgot their password.
+            // Only a token that was mailed is that proof: the gate's own token (see PasswordResetTokens.GateMarker)
+            // leaves the address as it was.
+            newlyConfirmed = mailed && !account.EmailConfirmed;
+            if (mailed)
+            {
+                account.EmailConfirmed = true;
+                NoteConfirmedByLink(account, logger);
+            }
+            // Refresh the stored locale from the reset page's UI language (optional, no extra write).
+            if (resetLocale is not null) account.Locale = resetLocale;
+            account.UpdatedAt = DateTimeOffset.UtcNow;
+            return Task.FromResult(true);
+        }
+
+        AccountWriteOutcome outcome;
+        AuthUser? written;
+        try
+        {
+            (outcome, written) = await AccountWrite.ApplyAsync(userStore, userId, Reset, ct);
+        }
+        catch
+        {
+            await RestoreResetLinkAsync(grantStore, grant, tokenHash, logger);
+            throw;
+        }
+
+        if (outcome == AccountWriteOutcome.NotFound)
+            return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
+        if (written is null)
+        {
+            await RestoreResetLinkAsync(grantStore, grant, tokenHash, logger);
+            return JsonResults.Error("concurrent_update", 409);
+        }
+        user = written;
 
         // Invalidate all refresh tokens for this user — and the access tokens they minted. Removing only
         // the rows left tokens issued under the OLD password valid for up to AccessTokenLifetimeSeconds,
@@ -1690,6 +1725,22 @@ public static class AuthEndpoints
         return TypedResults.Json(
             new ResetPasswordResponse { Success = true, AppLink = appLink },
             AuthagonalJsonContext.Default.ResetPasswordResponse);
+    }
+
+    // Not cancellable: a request given up after its write failed must still leave the link to be used.
+    private static async Task RestoreResetLinkAsync(
+        IGrantStore grantStore, PersistedGrant grant, string tokenHash, ILogger logger)
+    {
+        try
+        {
+            grant.Key = tokenHash;
+            await grantStore.StoreAsync(grant, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not put back the reset link of user {UserId}; a new one is needed",
+                grant.SubjectId);
+        }
     }
 
     private static IResult GetSessionAsync(HttpContext httpContext, CancellationToken ct)
@@ -1801,31 +1852,18 @@ public static class AuthEndpoints
     {
         var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? httpContext.User.FindFirstValue("sub");
 
-        // The account is written by other things too (a first enrolment being confirmed, a sign-in). The store
-        // refuses a write made on a copy that has since changed, so read again and put the request's fields on that.
-        AuthUser user;
-        for (var attempt = 1; ; attempt++)
+        var (outcome, user) = userId is null
+            ? (AccountWriteOutcome.NotFound, null)
+            : await AccountWrite.ApplyAsync(userStore, userId, account =>
+            {
+                Apply(request, account);
+                return Task.FromResult(true);
+            }, ct);
+        if (user is null)
         {
-            var read = userId is null ? null : await userStore.GetAsync(userId, ct);
-            if (read is null)
-                return JsonResults.Error("user_not_found", 404);
-
-            user = read;
-            Apply(request, user);
-            try
-            {
-                await userStore.UpdateAsync(user, ct);
-                break;
-            }
-            catch (UserNotFoundException)
-            {
-                return JsonResults.Error("user_not_found", 404);
-            }
-            catch (InvalidOperationException)
-            {
-                if (attempt >= 5)
-                    return JsonResults.Error("concurrent_update", 409);
-            }
+            return outcome == AccountWriteOutcome.NotFound
+                ? JsonResults.Error("user_not_found", 404)
+                : JsonResults.Error("concurrent_update", 409);
         }
 
         await authHooks.RunOnUserUpdatedAsync(user.Id, user.Email, "self", ct);
