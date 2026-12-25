@@ -19,6 +19,14 @@ internal sealed class RefreshTokenData
     public DateTimeOffset? OriginalCreatedAt { get; set; }
 
     /// <summary>
+    /// Whether the chain was issued to a device through the device flow, carried across rotations. Its grants hold
+    /// the session of the browser that approved it, so this is what tells the two apart. Null on a chain issued
+    /// before it was recorded.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FromDeviceFlow { get; set; }
+
+    /// <summary>
     /// Handle of the successor grant, set at rotation so a retry inside the grace window can be served
     /// idempotently, and so revoking this token can reach the live end of its chain.
     /// </summary>

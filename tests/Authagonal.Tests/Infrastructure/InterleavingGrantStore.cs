@@ -23,6 +23,9 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
     /// <summary>Runs as each of those writes is lost, as for a store that takes time to report it.</summary>
     public Action? OnUpdateLost { get; set; }
 
+    /// <summary>Runs once, before the next conditional data write that reaches the store.</summary>
+    public Func<Task>? BeforeNextConditionalUpdate { get; set; }
+
     /// <summary>How many of the next claims of a grant report a lost race without writing.</summary>
     public int ClaimsToLose { get; set; }
 
@@ -96,7 +99,15 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
     public async Task<bool> TryUpdateDataIfUnconsumedAsync(PersistedGrant grant, CancellationToken ct = default)
     {
         if (ConditionalUpdatesToLose <= 0)
+        {
+            if (BeforeNextConditionalUpdate is { } earlier)
+            {
+                BeforeNextConditionalUpdate = null;
+                await earlier();
+            }
+
             return await inner.TryUpdateDataIfUnconsumedAsync(grant, ct);
+        }
 
         ConditionalUpdatesToLose--;
         OnUpdateLost?.Invoke();
@@ -161,6 +172,8 @@ public sealed class InterleavingGrantStore(IGrantStore inner) : IGrantStore
         => inner.RemoveBySubjectAsync(subjectId, types, clientId, ct);
     public Task<int> RemoveBySessionAsync(string subjectId, IReadOnlyCollection<string> types, string sessionId, bool invert = false, CancellationToken ct = default)
         => inner.RemoveBySessionAsync(subjectId, types, sessionId, invert, ct);
+    public Task<int> RemoveWithinSessionAsync(string subjectId, IReadOnlyCollection<string> types, string sessionId, Func<PersistedGrant, bool> match, CancellationToken ct = default)
+        => inner.RemoveWithinSessionAsync(subjectId, types, sessionId, match, ct);
     public Task<IReadOnlyList<PersistedGrant>> GetBySubjectAsync(string subjectId, CancellationToken ct = default)
         => inner.GetBySubjectAsync(subjectId, ct);
     public Task RemoveExpiredAsync(DateTimeOffset cutoff, CancellationToken ct = default)

@@ -518,6 +518,15 @@
   removed every session's grants, the current one's included. Both now match on the `sid`, and relying parties are told
   the same one. A custom `IUserSessionRegistry` whose `SessionId` is not the `sid` sets the new
   `SessionDescriptor.GrantSessionId`. The grants of a session whose `sid` cannot be known are left in place.
+- **"Sign out other devices" ends a device approved from this browser.** A device signed in through the device flow
+  carries the `sid` of the browser that approved it, so it was taken for the current session and kept. Its refresh
+  grants now record that they came from the device flow, across rotations, and
+  `POST /api/auth/sessions/revoke-others` ends them and revokes their access tokens. **Refresh grants issued before the
+  upgrade do not say how they were issued:** those of the current session are ended too, so a relying party signed in
+  from that browser before the upgrade signs in again. `IGrantStore` gains
+  `RemoveWithinSessionAsync(subjectId, types, sessionId, match)`. Its default implementation cannot keep some of a
+  session's grants while removing others: where one matches it removes all of that session's refresh grants. A custom
+  store should override it.
 - **A deactivated signing key never signs again.** A key deactivated while it had long enough left counted as the
   published successor, so it could be made the signing key again. `DeactivateKeyAsync` now records
   `SigningKeyInfo.Deactivated`; such a key is neither promoted nor counted as a successor, a node stops signing with

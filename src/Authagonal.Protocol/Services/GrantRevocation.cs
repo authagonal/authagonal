@@ -101,7 +101,7 @@ public static class GrantRevocation
     /// <param name="sessionId">The session to match on <see cref="PersistedGrant.SessionId"/>.</param>
     /// <param name="invert">
     /// False: end the named session ("log this device out"). True: end every OTHER session ("log my other
-    /// devices out"), leaving the named one intact.
+    /// devices out"), leaving the named one intact but for the devices approved from its browser.
     /// </param>
     /// <remarks>
     /// What the account page's session list needs. Revoking a session used to mean deleting its
@@ -114,6 +114,11 @@ public static class GrantRevocation
     /// A grant with no <see cref="PersistedGrant.SessionId"/> is left alone in both directions — it cannot be
     /// attributed to the session being ended. That is also what makes this safe for grants written before the
     /// field existed, and for <c>client_credentials</c> and token-exchange grants, which have no session.
+    /// </para>
+    /// <para>
+    /// A device approved through the device flow holds the session of the browser that approved it, and is one of
+    /// the other devices all the same: with <paramref name="invert"/> its refresh grants are ended too. So are the
+    /// named session's refresh grants that do not record how they were issued, which may be a device's.
     /// </para>
     /// </remarks>
     public static async Task<int> RevokeSessionGrantsAsync(
@@ -135,13 +140,34 @@ public static class GrantRevocation
         {
             if (grant.Type != PersistedGrantTypes.RefreshToken) continue;
             if (string.IsNullOrEmpty(grant.SessionId)) continue;
-            if (string.Equals(grant.SessionId, sessionId, StringComparison.Ordinal) == invert) continue;
+            var named = string.Equals(grant.SessionId, sessionId, StringComparison.Ordinal);
+            if (named == invert && !(invert && MayBeADevices(grant))) continue;
 
             await RevokeTrackedAccessTokensAsync(revokedTokenStore, grant, logger, ct);
         }
 
-        return await grantStore.RemoveBySessionAsync(
+        var removed = await grantStore.RemoveBySessionAsync(
             subjectId, PersistedGrantTypes.SessionBound, sessionId, invert, ct);
+        if (invert)
+        {
+            removed += await grantStore.RemoveWithinSessionAsync(
+                subjectId, [PersistedGrantTypes.RefreshToken], sessionId, MayBeADevices, ct);
+        }
+
+        return removed;
+    }
+
+    /// <summary>Only a refresh grant that says it was not issued through the device flow is taken not to have been.</summary>
+    private static bool MayBeADevices(PersistedGrant grant)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.RefreshTokenData)?.FromDeviceFlow != false;
+        }
+        catch (JsonException)
+        {
+            return true;
+        }
     }
 
     /// <summary>

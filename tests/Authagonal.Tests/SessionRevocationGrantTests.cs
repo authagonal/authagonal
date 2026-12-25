@@ -77,7 +77,8 @@ public sealed class SessionRevocationGrantTests(AzuriteFixture azurite) : IAsync
             SubjectId = _userId,
             SessionId = _lastSid,
             ClientId = "test-client",
-            Data = "{}",
+            // As issued to a relying party the browser signed in to, so that "sign out other devices" keeps it.
+            Data = $$$"""{"Scopes":["openid"],"SubjectId":"{{{_userId}}}","ClientId":"test-client","Subject":{"SubjectId":"{{{_userId}}}"},"FromDeviceFlow":false}""",
             CreatedAt = DateTimeOffset.UtcNow,
             ExpiresAt = DateTimeOffset.UtcNow.AddDays(1),
         });

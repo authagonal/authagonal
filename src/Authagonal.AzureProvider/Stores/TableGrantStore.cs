@@ -536,6 +536,35 @@ public sealed class TableGrantStore(
         }
     }
 
+    public async Task<int> RemoveWithinSessionAsync(
+        string subjectId,
+        IReadOnlyCollection<string> types,
+        string sessionId,
+        Func<PersistedGrant, bool> match,
+        CancellationToken ct = default)
+    {
+        if (types.Count == 0 || string.IsNullOrEmpty(sessionId)) return 0;
+
+        var subjectPk = partitioner.PK(subjectId);
+        var entities = new List<GrantBySubjectEntity>();
+        var query = grantsBySubjectTable.QueryAsync<GrantBySubjectEntity>(
+            e => e.PartitionKey == subjectPk, cancellationToken: ct);
+
+        await foreach (var entity in query)
+        {
+            if (!types.Contains(entity.Type) || !string.Equals(entity.SessionId, sessionId, StringComparison.Ordinal))
+                continue;
+
+            var model = entity.ToModel(partitioner);
+            model.Data = await ResolveAsync(model.Data, ct);
+            if (match(model))
+                entities.Add(entity);
+        }
+
+        await DeleteIndexedGrantsAsync(entities, ct);
+        return entities.Count;
+    }
+
     public async Task<IReadOnlyList<PersistedGrant>> GetBySubjectAsync(string subjectId, CancellationToken ct = default)
     {
         var subjectPk = partitioner.PK(subjectId);

@@ -301,6 +301,18 @@ public sealed class SqlGrantStore(
                 subjectId, clientId: null, new HashSet<string>(types, StringComparer.Ordinal), ct,
                 (sessionId, invert));
 
+    public Task<int> RemoveWithinSessionAsync(
+        string subjectId,
+        IReadOnlyCollection<string> types,
+        string sessionId,
+        Func<PersistedGrant, bool> match,
+        CancellationToken ct = default)
+        => types.Count == 0 || string.IsNullOrEmpty(sessionId)
+            ? Task.FromResult(0)
+            : RemoveBySubjectCoreAsync(
+                subjectId, clientId: null, new HashSet<string>(types, StringComparer.Ordinal), ct,
+                (sessionId, false), match);
+
     public async Task<IReadOnlyList<PersistedGrant>> GetBySubjectAsync(string subjectId, CancellationToken ct = default)
     {
         var results = new List<PersistedGrant>();
@@ -355,7 +367,7 @@ public sealed class SqlGrantStore(
     /// </summary>
     private async Task<int> RemoveBySubjectCoreAsync(
         string subjectId, string? clientId, HashSet<string>? types, CancellationToken ct,
-        (string SessionId, bool Invert)? session = null)
+        (string SessionId, bool Invert)? session = null, Func<PersistedGrant, bool>? match = null)
     {
         var spk = partitioner.PK(subjectId);
         var filter = SqlKeyFilter.Partition(spk);
@@ -382,6 +394,8 @@ public sealed class SqlGrantStore(
                 if (string.IsNullOrEmpty(grant.SessionId)) continue;
                 if (string.Equals(grant.SessionId, s.SessionId, StringComparison.Ordinal) == s.Invert) continue;
             }
+
+            if (match is not null && !match(grant)) continue;
 
             // Taken from the index row's sort key ("{type}|{hashedKey}"), not by re-hashing
             // grant.Key — the raw handle is deliberately not persisted, so it is empty here.

@@ -265,6 +265,8 @@ List and end the authenticated user's own SSO sessions. These need server-side s
 
 `DELETE` ends one session and returns `{ "revoked": 1 }`, or `404 session_not_found`. `POST /revoke-others` ends every session except the caller's and returns `{ "revoked": <count> }`. Both also notify the relying parties of each ended session (back-channel and front-channel logout) and revoke the grants bound to it, so refresh tokens held on that device stop working. The account page in the login UI shows this list when a registry is registered.
 
+`POST /revoke-others` also ends the devices approved from this browser through the [device flow](#device-authorization-rfc-8628). Such a device holds this browser's `sid`, and its refresh grants record that they came from the device flow, across rotations; they are revoked, with the access tokens issued under them. A refresh grant of the current session that does not record how it was issued, one written by an earlier release, is ended too, because it may be a device's: a relying party signed in from this browser before the upgrade signs in again. No back-channel logout is sent for the current session, and a device approved but not yet given its tokens still receives them.
+
 The grants are matched on the `sid` they carry. The grants of a session whose `sid` cannot be known (an entry written by an earlier release whose ticket this node cannot read, or a sign-in with no `sid` claim) are left in place. A registry of your own whose `SessionId` is not that `sid` sets `SessionDescriptor.GrantSessionId`. The library has no admin route that ends a single session: a host that ends one through `IUserSessionRegistry.RevokeAsync` removes its grants with `GrantRevocation.RevokeSessionGrantsAsync` and that value.
 
 ### SSO Check

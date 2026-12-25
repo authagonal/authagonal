@@ -422,6 +422,25 @@ public sealed class InMemoryGrantStore : IGrantStore
         return Task.CompletedTask;
     }
 
+    public Task<int> RemoveWithinSessionAsync(
+        string subjectId,
+        IReadOnlyCollection<string> types,
+        string sessionId,
+        Func<PersistedGrant, bool> match,
+        CancellationToken ct = default)
+    {
+        var keys = _grants
+            .Where(kvp => kvp.Value.SubjectId == subjectId && types.Contains(kvp.Value.Type)
+                          && kvp.Value.SessionId == sessionId && match(kvp.Value))
+            .Select(kvp => kvp.Key)
+            .ToList();
+
+        foreach (var key in keys)
+            _grants.TryRemove(key, out _);
+
+        return Task.FromResult(keys.Count);
+    }
+
     public Task<int> RemoveBySessionAsync(
         string subjectId,
         IReadOnlyCollection<string> types,

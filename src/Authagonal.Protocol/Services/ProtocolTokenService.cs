@@ -503,7 +503,7 @@ public sealed class ProtocolTokenService(
         IEnumerable<string>? resources = null,
         DateTimeOffset? originalCreatedAt = null,
         CancellationToken ct = default) =>
-        CreateRefreshTokenAsync(subject, client, scopes, resources, originalCreatedAt, null, ct);
+        CreateRefreshTokenAsync(subject, client, scopes, resources, originalCreatedAt, null, fromDeviceFlow: false, ct);
 
     /// <inheritdoc />
     public async Task<(string AccessToken, string RefreshToken)> CreateTrackedTokenPairAsync(
@@ -517,7 +517,7 @@ public sealed class ProtocolTokenService(
         var accessToken = await MintAccessTokenAsync(subject, client, scopeList, resources, ct: ct);
         var refreshToken = await CreateRefreshTokenAsync(
             subject, client, scopeList, resources, originalCreatedAt: null,
-            [new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }], ct);
+            [new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }], fromDeviceFlow: false, ct);
         return (accessToken.Token, refreshToken);
     }
 
@@ -527,6 +527,8 @@ public sealed class ProtocolTokenService(
     /// <param name="inheritedAccessTokens">The still-live access tokens this family has minted —
     /// the predecessor's surviving set on a rotation, plus the token being issued alongside this
     /// one. Pruned and capped here rather than at the call sites so no caller can forget.</param>
+    /// <param name="fromDeviceFlow">See <see cref="RefreshTokenData.FromDeviceFlow"/>. A rotation passes on what
+    /// its predecessor says, null included.</param>
     private async Task<string> CreateRefreshTokenAsync(
         OidcSubject subject,
         OAuthClient client,
@@ -534,6 +536,7 @@ public sealed class ProtocolTokenService(
         IEnumerable<string>? resources,
         DateTimeOffset? originalCreatedAt,
         IEnumerable<IssuedAccessToken>? inheritedAccessTokens,
+        bool? fromDeviceFlow,
         CancellationToken ct)
     {
         var handle = GenerateRefreshTokenHandle();
@@ -579,6 +582,7 @@ public sealed class ProtocolTokenService(
                 SessionMaxExpiresAt = subject.SessionMaxExpiresAt,
                 Subject = subject,
                 AccessTokens = PruneAccessTokens(inheritedAccessTokens, now),
+                FromDeviceFlow = fromDeviceFlow,
             }, ProtocolJsonContext.Default.RefreshTokenData),
             CreatedAt = now,
             ExpiresAt = expiresAt,
@@ -687,7 +691,7 @@ public sealed class ProtocolTokenService(
             // token revokes it too rather than leaving it live for its full lifetime.
             refreshToken = await CreateRefreshTokenAsync(
                 subject, client, authCode.Scopes, authCode.Resources, null,
-                [new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }], ct);
+                [new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }], fromDeviceFlow: false, ct);
         }
 
         logger.LogInformation(
@@ -941,7 +945,7 @@ public sealed class ProtocolTokenService(
             // The predecessor's surviving access tokens carry forward, so a revocation after several
             // rotations still reaches every token of this family that is genuinely still live.
             [.. data.AccessTokens ?? [], new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }],
-            ct);
+            data.FromDeviceFlow, ct);
 
         data.SuccessorKey = newRefreshToken;
         // GetAsync returns Key empty (the raw handle is never persisted — only its hash is the
@@ -2399,7 +2403,7 @@ public sealed class ProtocolTokenService(
         {
             refreshToken = await CreateRefreshTokenAsync(
                 subject, client, scopeList, null, null,
-                [new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }], ct);
+                [new IssuedAccessToken { Jti = accessToken.Jti, ExpiresAt = accessToken.ExpiresAt }], fromDeviceFlow: true, ct);
         }
 
         string? idToken = null;

@@ -109,6 +109,27 @@ public interface IGrantStore
         bool invert = false,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Removes those of one sign-in session's grants of the given <paramref name="types"/> that
+    /// <paramref name="match"/> picks out. Returns the number of grant rows removed.
+    /// </summary>
+    /// <param name="match">Sees each grant as <see cref="GetBySubjectAsync"/> returns it.</param>
+    /// <remarks>
+    /// The default cannot remove one grant and keep another of the same session: where any matches, it removes all
+    /// of the session's grants of those types. The built-in stores remove the matching ones only.
+    /// </remarks>
+    async Task<int> RemoveWithinSessionAsync(
+        string subjectId,
+        IReadOnlyCollection<string> types,
+        string sessionId,
+        Func<PersistedGrant, bool> match,
+        CancellationToken ct = default)
+    {
+        var grants = await GetBySubjectAsync(subjectId, ct);
+        if (!grants.Any(g => types.Contains(g.Type) && g.SessionId == sessionId && match(g))) return 0;
+        return await RemoveBySessionAsync(subjectId, types, sessionId, invert: false, ct);
+    }
+
     Task<IReadOnlyList<PersistedGrant>> GetBySubjectAsync(string subjectId, CancellationToken ct = default);
     Task RemoveExpiredAsync(DateTimeOffset cutoff, CancellationToken ct = default);
 }
