@@ -383,6 +383,7 @@ public static class MfaSetupEndpoints
         TotpService totpService,
         ISecretProvider secretProvider,
         Authagonal.Core.Services.ITenantContext tenantContext,
+        IRateLimiter rateLimiter,
         CancellationToken ct)
     {
         var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, userStore, ct);
@@ -419,6 +420,10 @@ public static class MfaSetupEndpoints
 
         if (credentials.Any(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c)))
             return JsonResults.Error("totp_already_enrolled", 409);
+
+        // An unfinished set-up stays until it expires, so this bounds how many an account can hold.
+        if (await rateLimiter.IsRateLimitedAsync($"mfa-totp-setup|{userId}", 10, TimeSpan.FromMinutes(30), ct))
+            return JsonResults.Error("too_many_attempts", 429);
 
         // Generate secret
         var secret = totpService.GenerateSecret();

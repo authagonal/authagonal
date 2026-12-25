@@ -44,6 +44,32 @@ public class MfaSetupEndpointTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TotpSetup_IsLimitedPerAccount_AsConfirmIs()
+    {
+        await _factory.SeedTestDataAsync();
+        var user = await _factory.SeedTestUserAsync();
+        await _factory.SeedTestUserAsync("other@example.com", "Test1234!");
+        var client = await LoginAndGetAuthenticatedClient();
+
+        for (var i = 0; i < 10; i++)
+            (await client.PostAsync("/api/auth/mfa/totp/setup", null)).EnsureSuccessStatusCode();
+        var refused = await client.PostAsync("/api/auth/mfa/totp/setup", null);
+
+        Assert.Equal(System.Net.HttpStatusCode.TooManyRequests, refused.StatusCode);
+        var json = await refused.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("too_many_attempts", json.GetProperty("error").GetString());
+        Assert.Equal(10, (await _factory.MfaStore.GetCredentialsAsync(user.Id)).Count);
+
+        // Signing in again does not give the account a new allowance; another account has its own.
+        var again = await LoginAndGetAuthenticatedClient();
+        Assert.Equal(System.Net.HttpStatusCode.TooManyRequests,
+            (await again.PostAsync("/api/auth/mfa/totp/setup", null)).StatusCode);
+        var other = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await other.PostAsJsonAsync("/api/auth/login", new { email = "other@example.com", password = "Test1234!" });
+        (await other.PostAsync("/api/auth/mfa/totp/setup", null)).EnsureSuccessStatusCode();
+    }
+
+    [Fact]
     public async Task TotpConfirm_ValidCode_Succeeds()
     {
         await _factory.SeedTestDataAsync();

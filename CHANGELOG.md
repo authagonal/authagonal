@@ -343,7 +343,8 @@
   session or with a setup token, so a set-up started elsewhere cannot take away the authenticator being confirmed. An
   unfinished one stays until it expires (30 minutes), and any of the set-ups begun beside each other can be the one
   confirmed. With a setup token on an account already marked for multi-factor with no factor on file, starting again
-  still replaces it.
+  still replaces it. Starting one is limited to 10 in 30 minutes for each account; past that
+  `POST /api/auth/mfa/totp/setup` answers `429` `too_many_attempts`, as the confirm limit does.
 - **An account keeps one authenticator app.** Confirming one when another is already confirmed answers `409`
   `totp_already_enrolled`, as starting a set-up does, and the login app says so. Of two confirmed at the same moment at
   most one is kept. An account that already holds two keeps both.
