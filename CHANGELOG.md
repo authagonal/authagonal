@@ -521,7 +521,7 @@
 - **Denying consent answers the same redirect URIs that approving does.** A loopback address on another port, an explicit
   default port or a different host case was accepted by `/connect/authorize` and sent to `/` on Deny. An unregistered
   `redirect_uri` still goes to `/`.
-- **A federated sign-in is no longer answered 500 when the account is written from elsewhere during it.** The names
+- **A federated sign-in is no longer answered 500 when the account is written from elsewhere while it writes it.** The names
   the provider fills in, and the note that a trusted provider accepted an invitation, are now written on the account as
   stored. A sign-in during which the account is deactivated answers `account_disabled`; one during which its address
   changes, or which keeps finding it changed, is sent back with `oidc_error` or `saml_error` to sign in again.
