@@ -46,8 +46,8 @@ internal sealed class TableTicketStore(
     /// <summary><c>HttpContext.Items</c> key set when a sign-in on this request raises <c>SigningIn</c>.</summary>
     internal const string SigningInItem = "Authagonal.Sessions.SigningIn";
 
-    /// <summary><c>HttpContext.Items</c> key set when the cookie handler's renewal found no session to renew, so
-    /// that <see cref="SessionCookieManager"/> sends no cookie for it.</summary>
+    /// <summary><c>HttpContext.Items</c> key set when the cookie handler's renewal found no session to renew, or could
+    /// not write it, so that <see cref="SessionCookieManager"/> sends no cookie for it.</summary>
     internal const string SessionGoneItem = "Authagonal.Sessions.Gone";
 
     /// <summary>
@@ -142,12 +142,13 @@ internal sealed class TableTicketStore(
         httpContext.Items.Remove(SessionGoneItem);
         if (httpContext.Items[SignedOutItem] as string != key && !CookieSignInHelper.IsCompletedLogin(ticket.Properties))
         {
+            var written = false;
             try
             {
                 // Removed while this request was running: a sign-in elsewhere in the browser gave the session a new
                 // id, or it was revoked. The handler goes on to send the cookie of the old id, which would replace
                 // whatever cookie the browser holds by now.
-                if (!await WriteAsync(current, ticket, isNew: false))
+                if (!await WriteAsync(current, ticket, isNew: false, stands => written = stands))
                     httpContext.Items[SessionGoneItem] = true;
             }
             // The handler renews a session it authenticated as the response starts, so a throw here answers 500 to
@@ -156,7 +157,14 @@ internal sealed class TableTicketStore(
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested
                 && httpContext.Items.ContainsKey(AuthenticatedItem) && !httpContext.Items.ContainsKey(SigningInItem))
             {
-                LogFailure(ex, current, "could not be renewed; a later request tries again");
+                // No cookie: a newer sign-in may have replaced this session, and the old cookie would replace that
+                // one's. The browser keeps what it has. Where the session itself was written and only its entry in
+                // the user's list was not, the renewal happened and no later request would send it, so this one does.
+                if (!written)
+                    httpContext.Items[SessionGoneItem] = true;
+                LogFailure(ex, current, written
+                    ? "was renewed, but its entry in the user's session list could not be written"
+                    : "could not be renewed; a later request tries again");
             }
 
             return;
@@ -370,7 +378,8 @@ internal sealed class TableTicketStore(
     }
 
     /// <returns>False when a renewal found the session gone.</returns>
-    private async Task<bool> WriteAsync(string key, AuthenticationTicket ticket, bool isNew)
+    private async Task<bool> WriteAsync(
+        string key, AuthenticationTicket ticket, bool isNew, Action<bool>? sessionStands = null)
     {
         // Taken off before the ticket is serialised: it describes this write, not the session.
         var completedLogin = CookieSignInHelper.TakeCompletedLogin(ticket.Properties);
@@ -393,6 +402,7 @@ internal sealed class TableTicketStore(
         else if (!await UpdateIfExistsAsync(sessions, session, TableUpdateMode.Replace))
             return false;
 
+        sessionStands?.Invoke(true);
         if (string.IsNullOrEmpty(userId)) return true;
 
         var ctx = httpContextAccessor.HttpContext;
@@ -416,6 +426,7 @@ internal sealed class TableTicketStore(
         {
             // No row for this user: the session was revoked a moment ago, or this renewal is a sign-in as a
             // different user over a live session. Write it, then take it back out if the session has gone.
+            sessionStands?.Invoke(false);
             indexEntity.CreatedAt = now;
             await sessionsByUser.UpsertEntityAsync(indexEntity, TableUpdateMode.Replace);
             if (!(await sessions.GetEntityIfExistsAsync<SessionEntity>(SessionPk, key)).HasValue)

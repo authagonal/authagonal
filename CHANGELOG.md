@@ -1016,9 +1016,11 @@
 - **A server-side session that cannot be renewed no longer fails the request.** With storage readable but refusing
   writes, a session due for renewal (past half its lifetime, or for security stamp revalidation) answered `500` on every
   page requested with its cookie. The cookie handler's own renewal is now logged at Warning with a hash of the session
-  id, the request is answered with the session as it was, and a later request renews it. A sign-in whose write fails
-  still fails, a host's own `SignInAsync` over a live session included. A host that gives the cookie scheme an events
-  class of its own, or sets `EventsType`, keeps the failing renewal.
+  id, the request is answered with the session as it was and sends no session cookie, so that it cannot replace a newer
+  sign-in's, and a later request renews it. Where the session was written and only its entry in the user's session
+  list was not, the cookie is sent. A sign-in whose write fails still fails, a host's own `SignInAsync` over a live
+  session included. A host that gives the cookie scheme an events class of its own, or sets `EventsType`, keeps the
+  failing renewal.
 - **A pushed authorization request is resumed only under the issuer it was pushed to, and under the resuming host's
   organization pin.** Another issuer answers `invalid_request`. A host with an authoritative organization pin
   (`ITenantContext.OrganizationIdIsAuthoritative`, `Organizations:PinnedHosts`) now supplies the pinned organization to

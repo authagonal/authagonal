@@ -576,16 +576,97 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
         var row = Assert.Single(await RowsAsync(sessions));
         sessions.WriteFault = Unreachable;
 
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+        var failed = await client.GetAsync("/api/auth/session");
 
+        Assert.Equal(HttpStatusCode.OK, failed.StatusCode);
+        // The browser keeps the cookie it has.
+        Assert.Empty(SessionCookies(failed));
         Assert.Equal(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
         var line = Assert.Single(warnings.Lines, l => l.Contains("could not be renewed", StringComparison.Ordinal));
         Assert.DoesNotContain(row.RowKey, line);
 
         sessions.WriteFault = null;
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+        var next = await client.GetAsync("/api/auth/session");
+
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        Assert.NotEmpty(SessionCookies(next));
         Assert.NotEqual(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
     }
+
+    /// <summary>
+    /// The session itself is written and only its entry in the user's session list is not: the renewal happened, and
+    /// no later request would send its cookie, so this one does.
+    /// </summary>
+    [Fact]
+    public async Task Host_SessionListWritesFailing_ARenewalStillSendsItsCookie()
+    {
+        var (sessions, byUser) = NewTables();
+        var (factory, client, _) = await SignedInHostAsync(sessions, byUser);
+        await using var _f = factory;
+        await EditPropertiesAsync(sessions, p =>
+        {
+            p.IssuedUtc = DateTimeOffset.UtcNow.AddHours(-30);
+            p.ExpiresUtc = p.IssuedUtc.Value.AddHours(48);
+        });
+        var row = Assert.Single(await RowsAsync(sessions));
+        byUser.WriteFault = Unreachable;
+
+        var response = await client.GetAsync("/api/auth/session");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.NotEqual(row.ETag, Assert.Single(await RowsAsync(sessions)).ETag);
+        Assert.NotEmpty(SessionCookies(response));
+    }
+
+    /// <summary>
+    /// A request authenticated before the user signed in again, whose renewal then cannot be written, leaves the
+    /// browser with the newer sign-in's cookie.
+    /// </summary>
+    [Fact]
+    public async Task Host_ARequestThatOutlivesASignIn_AndCannotBeRenewed_SendsNoSessionCookie()
+    {
+        const string hold = "X-Hold";
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (sessions, byUser) = NewTables();
+        var (factory, client, _) = await SignedInHostAsync(sessions, byUser, services: s =>
+            s.PostConfigure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o =>
+            {
+                var validate = o.Events.OnValidatePrincipal;
+                o.Events.OnValidatePrincipal = async context =>
+                {
+                    await validate(context);
+                    if (!context.Request.Headers.ContainsKey(hold)) return;
+                    held.TrySetResult();
+                    await release.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                };
+            }));
+        await using var _f = factory;
+        await EditPropertiesAsync(sessions, p =>
+        {
+            p.IssuedUtc = DateTimeOffset.UtcNow.AddHours(-30);
+            p.ExpiresUtc = p.IssuedUtc.Value.AddHours(48);
+        });
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/session");
+        request.Headers.Add(hold, "1");
+        var pending = client.SendAsync(request);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        await SignInAsync(client);
+        sessions.WriteFault = Unreachable;
+
+        release.SetResult();
+        var late = await pending;
+
+        Assert.Equal(HttpStatusCode.OK, late.StatusCode);
+        Assert.Empty(SessionCookies(late));
+        sessions.WriteFault = null;
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/session")).StatusCode);
+    }
+
+    private static IEnumerable<string> SessionCookies(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Set-Cookie", out var values)
+            ? values.Where(v => v.StartsWith(".AspNetCore.Cookies", StringComparison.Ordinal))
+            : [];
 
     /// <summary>A host's own sign-in over the session, not marked as a completed login.</summary>
     private sealed class SignInAgain : IStartupFilter
