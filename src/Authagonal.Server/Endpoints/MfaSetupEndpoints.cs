@@ -234,6 +234,28 @@ public static class MfaSetupEndpoints
     }
 
     /// <summary>
+    /// Whether the authenticator just confirmed is the only confirmed one. Each of two confirmed at once sees the
+    /// other: the one with the later id steps back at once, and the other waits a moment for it to have gone. At
+    /// most one of them is kept, whatever the timing; neither is where the wait runs out. Not cancellable, since a
+    /// request given up here would leave both.
+    /// </summary>
+    private static async Task<bool> IsTheOnlyAuthenticatorAsync(IMfaStore mfaStore, string userId, string credentialId)
+    {
+        for (var look = 1; ; look++)
+        {
+            var others = (await mfaStore.GetCredentialsAsync(userId, CancellationToken.None))
+                .Where(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c) && c.Id != credentialId)
+                .ToList();
+            if (others.Count == 0)
+                return true;
+            if (look == 10 || others.Any(c => string.CompareOrdinal(c.Id, credentialId) < 0))
+                return false;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
+        }
+    }
+
+    /// <summary>
     /// Keeps the session that was enrolling when its first factor could not be activated after
     /// <see cref="EndEarlierSessionsAsync"/>: it moves to the new stamp, with no factor marked as proved.
     /// </summary>
@@ -485,6 +507,10 @@ public static class MfaSetupEndpoints
             return JsonResults.Error("setup_expired");
         }
 
+        // One authenticator app to an account, answered as starting a set-up answers it.
+        if (existing.Any(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c)))
+            return JsonResults.Error("totp_already_enrolled", 409);
+
         // Throttle. This endpoint accepts a 6-digit code and issues a cookie, so without a bound it is a
         // brute-force oracle against a 10^6 space. Keyed on the subject, matching the budget /verify
         // applies per challenge.
@@ -553,6 +579,14 @@ public static class MfaSetupEndpoints
         }
         if (!activated)
             return JsonResults.Error("setup_expired");
+
+        // Another confirmation may have passed the look above too, so look again now that this one is written.
+        if (!await IsTheOnlyAuthenticatorAsync(mfaStore, userId, cred.Id))
+        {
+            await mfaStore.DeleteCredentialAsync(userId, cred.Id, CancellationToken.None);
+            await KeepEnrollingSessionAsync(httpContext, rotated, setupChallenge);
+            return JsonResults.Error("totp_already_enrolled", 409);
+        }
 
         var user = await userStore.GetAsync(userId, ct);
         if (user is not null && firstFactor)

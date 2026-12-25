@@ -154,7 +154,9 @@ export default function MfaSetupPage() {
       await loadStatus();
     } catch (err) {
       if (goToPasswordReset(err)) return;
-      showError(err, t(err instanceof ApiRequestError && err.error === 'invalid_code' ? 'mfaInvalidCode' : 'errorUnexpected'));
+      const code = err instanceof ApiRequestError ? err.error : '';
+      showError(err, t(code === 'invalid_code' ? 'mfaInvalidCode'
+        : code === 'totp_already_enrolled' ? 'mfaTotpAlreadyEnrolled' : 'errorUnexpected'));
     } finally {
       setTotpLoading(false);
     }

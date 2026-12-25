@@ -42,6 +42,7 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
     private IMfaStore _mfa = null!;
     private AuthUser _user = null!;
     private Moment? _moment;
+    private Barrier? _activations;
 
     private sealed record Moment(Func<string, object?[], bool> When, bool After, Func<Task> Act);
 
@@ -75,6 +76,16 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
     /// <summary>Runs the armed act once, around the first store call it matches.</summary>
     private object? Run(MethodInfo method, object?[] args, Func<object?> call)
     {
+        // Two confirmations held together: both at the write of their credential, and both past it.
+        if (_activations is { } both && method.Name == nameof(IMfaStore.TryActivateCredentialAsync))
+        {
+            Assert.True(both.SignalAndWait(TimeSpan.FromSeconds(30)));
+            var written = call();
+            ((Task)written!).GetAwaiter().GetResult();
+            Assert.True(both.SignalAndWait(TimeSpan.FromSeconds(30)));
+            return written;
+        }
+
         if (_moment is not { } moment || !moment.When(method.Name, args))
             return call();
 
@@ -252,6 +263,51 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
         Assert.Equal(2, reads);
         Assert.True((await StoredUserAsync()).MfaEnabled);
         Assert.Single(await CredentialsAsync(), c => c.Type == MfaCredentialType.Totp && MfaSetupEndpoints.IsConfirmed(c));
+    }
+
+    // A session that has proved a factor, on an account that holds a passkey and no authenticator, and two
+    // authenticator set-ups begun from it.
+    private async Task<(Func<Task<HttpResponseMessage>> One, Func<Task<HttpResponseMessage>> Other)> TwoSetUpsAsync()
+    {
+        var client = await PasswordSessionAsync();
+        (await (await BeginAsync("totp", client))()).EnsureSuccessStatusCode();
+        await AddCredentialAsync(MfaCredentialType.WebAuthn, "Passkey");
+        foreach (var authenticator in (await CredentialsAsync()).Where(c => c.Type == MfaCredentialType.Totp))
+            await _mfa.DeleteCredentialAsync(_user.Id, authenticator.Id);
+        return (await BeginAsync("totp", client), await BeginAsync("totp", client));
+    }
+
+    private async Task AssertOneAuthenticatorAsync() =>
+        Assert.Single(await CredentialsAsync(), c => c.Type == MfaCredentialType.Totp && MfaSetupEndpoints.IsConfirmed(c));
+
+    private static async Task AssertAlreadyEnrolledAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("totp_already_enrolled",
+            (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ASecondAuthenticator_IsNotConfirmed()
+    {
+        var (one, other) = await TwoSetUpsAsync();
+        (await one()).EnsureSuccessStatusCode();
+
+        await AssertAlreadyEnrolledAsync(await other());
+
+        await AssertOneAuthenticatorAsync();
+    }
+
+    [Fact]
+    public async Task OfTwoAuthenticatorsConfirmedAtOnce_OneIsKept()
+    {
+        var (one, other) = await TwoSetUpsAsync();
+        _activations = new Barrier(2);
+
+        var answers = await Task.WhenAll(Task.Run(one), Task.Run(other));
+
+        await AssertAlreadyEnrolledAsync(Assert.Single(answers, a => !a.IsSuccessStatusCode));
+        await AssertOneAuthenticatorAsync();
     }
 
     // ----- A profile change beside another write -----

@@ -341,8 +341,12 @@
 - **A setup token is refused for a deactivated account.**
 - **Starting an authenticator app set-up no longer removes an unfinished one that can still be confirmed,** from a
   session or with a setup token, so a set-up started elsewhere cannot take away the authenticator being confirmed. An
-  unfinished one stays until it expires (30 minutes), and set-ups begun beside each other can each be confirmed. With
-  a setup token on an account already marked for multi-factor with no factor on file, starting again still replaces it.
+  unfinished one stays until it expires (30 minutes), and any of the set-ups begun beside each other can be the one
+  confirmed. With a setup token on an account already marked for multi-factor with no factor on file, starting again
+  still replaces it.
+- **An account keeps one authenticator app.** Confirming one when another is already confirmed answers `409`
+  `totp_already_enrolled`, as starting a set-up does, and the login app says so. Of two confirmed at the same moment at
+  most one is kept. An account that already holds two keeps both.
 - **For an account with a second factor, the failed sign-in count is cleared when the sign-in completes,** not at the
   password step, so wrong second factors add up across sign-ins towards the lockout. Completing a first enrolment with
   a setup token clears the count too, except on an account already marked for multi-factor with no factor on file, whose

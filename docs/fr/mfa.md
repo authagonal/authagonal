@@ -145,7 +145,7 @@ Les jetons de configuration et les défis MFA sont liés au tampon sous lequel i
 2. L'utilisateur scanne le code QR avec son application d'authentification
 3. L'utilisateur saisit le code à 6 chiffres pour confirmer : `POST /api/auth/mfa/totp/confirm`
 
-L'étape de confirmation est limitée comme la vérification : au-delà de 10 tentatives par minute pour un même utilisateur, la réponse est `too_many_attempts` (429), et avec un jeton de configuration, le cinquième code erroné consomme le défi de configuration. Un enrôlement non confirmé expire au bout de 30 minutes (`setup_expired`). Appeler de nouveau setup laisse en place une configuration antérieure inachevée jusqu'à son expiration ; des configurations commencées en parallèle peuvent donc chacune être confirmées.
+L'étape de confirmation est limitée comme la vérification : au-delà de 10 tentatives par minute pour un même utilisateur, la réponse est `too_many_attempts` (429), et avec un jeton de configuration, le cinquième code erroné consomme le défi de configuration. Un enrôlement non confirmé expire au bout de 30 minutes (`setup_expired`). Appeler de nouveau setup laisse en place une configuration antérieure inachevée jusqu'à son expiration ; n'importe laquelle des configurations commencées en parallèle peut donc être celle que l'on confirme. Un compte n'a qu'une application d'authentification : une fois l'une confirmée, en confirmer une autre répond `409` `totp_already_enrolled`, comme setup. De deux confirmées au même instant, une au plus est conservée ; si aucune ne l'est, recommencez la configuration.
 
 ### Configuration WebAuthn / passkey {#webauthn--passkey-setup}
 

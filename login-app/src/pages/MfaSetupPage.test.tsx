@@ -142,6 +142,23 @@ describe('MFA setup: the account already has a sign-in method', () => {
   });
 });
 
+describe('MFA setup: another authenticator was confirmed first', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('says so when confirming the code, as when starting a set-up', async () => {
+    vi.mocked(api.mfaTotpSetup).mockResolvedValue({ setupToken: 's', qrCodeDataUri: 'data:,', manualKey: 'K' });
+    vi.mocked(api.mfaTotpConfirm).mockRejectedValue(new api.ApiRequestError({ error: 'totp_already_enrolled' }));
+    open([]);
+
+    fireEvent.click(await screen.findByText('mfaSetupTotp'));
+    fireEvent.change(await screen.findByLabelText('mfaEnterCode'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByText('mfaConfirm'));
+
+    expect(await screen.findByText('mfaTotpAlreadyEnrolled')).toBeTruthy();
+    expect(screen.queryByText('errorUnexpected')).toBeNull();
+  });
+});
+
 describe('MFA setup: the account is locked', () => {
   beforeEach(() => {
     vi.resetAllMocks();
