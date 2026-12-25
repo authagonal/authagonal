@@ -252,7 +252,7 @@ PATCH 都是如此。Entra 和 Okta 的默认属性映射中包含其中几项�
 - `ScimProvisionedByClientId` 字段记录是哪个 SCIM 客户端创建了该用户。
 - 如果客户端配置了 `ProvisioningApps`，会自动触发 TCC 预配。如果预配拒绝了该用户，SCIM 创建会被回滚，响应为 SCIM `400`，带有 `scimType: invalidValue` 和一条固定消息（有意不把下游应用自己的文本回显给 SCIM 客户端）。
 - 创建一个 `userName` 或 `externalId` 已存在的用户会返回 SCIM `409` 冲突。通过 PUT 或 PATCH 修改邮箱时，也以同样的方式检查冲突。
-- `externalId` 索引在账户之后写入。中途停止的请求重新发送即可完成：`PUT` 或 `PATCH` 照常完成，`POST` 虽然仍对 `userName` 返回 `409`，但同样会完成。
+- `externalId` 索引在账户之后写入。中途停止的请求重新发送即可完成：`PUT` 或 `PATCH` 照常完成，`POST` 虽然仍对 `userName` 返回 `409`，但同样会完成。如果在检查与该写入之间另一个账户占用了这个 `externalId`，响应为 `409`，账户会在任何授权被撤销、任何钩子运行或任何审计条目写入之前恢复原状。使账户处于停用状态的 `PUT` 或 `PATCH` 会撤销其授权，即使该账户此前已经停用。
 
 ### 用户停用 {#user-deactivation}
 - `DELETE /scim/v2/Users/{id}` 会为资源**写入墓碑**：停用该用户，保留本地记录，并标记 `ScimDeletedAt`。之后的 `GET /scim/v2/Users/{id}` 会返回 **404**，这是 RFC 7644 §3.6 的要求（“the service provider MUST return a 404 for all operations associated with the previously deleted resource”）。不要通过回读资源并期望得到 `active: false` 来确认取消预配。读取返回 404，这本身就代表成功。

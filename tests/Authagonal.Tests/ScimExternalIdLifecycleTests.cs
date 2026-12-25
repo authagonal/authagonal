@@ -274,11 +274,13 @@ public abstract class ExternalIdLifecycleScenarios : IAsyncLifetime
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnExternalIdTakenWhileTheChangeWasBeingWritten_IsAConflict_AndTheOldOneStays(bool patch)
+    public async Task AnExternalIdTakenWhileTheChangeWasBeingWritten_IsAConflict_AndNothingChanges(bool patch)
     {
         await using var host = await HostAsync();
         var (userName, before, wanted) = (NewName(), NewExternalId(), NewExternalId());
         var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        await SeedGrantAsync(host, id);
+        var earlier = (await host.Store.GetAsync(id))!;
         var other = NewUser(Guid.NewGuid().ToString("N"), wanted);
         host.Faults.BeforeUpdate = async () =>
         {
@@ -286,12 +288,104 @@ public abstract class ExternalIdLifecycleScenarios : IAsyncLifetime
             await host.Store.SetExternalIdAsync(other.Id, ScimClient, wanted);
         };
 
-        var response = await ChangeExternalIdAsync(host, patch, id, userName, wanted);
+        var response = await ChangeEverythingAsync(host, patch, id, $"moved-{userName}", wanted);
 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Equal(before, (await host.Store.GetAsync(id))!.ExternalId);
+        var account = (await host.Store.GetAsync(id))!;
+        Assert.Equal(
+            (before, earlier.Email, earlier.FirstName, earlier.LastName, earlier.Locale, true),
+            (account.ExternalId, account.Email, account.FirstName, account.LastName, account.Locale, account.IsActive));
+        Assert.Equal(id, (await host.Store.FindByEmailAsync(userName))?.Id);
+        Assert.Null(await host.Store.FindByEmailAsync($"moved-{userName}"));
         Assert.Equal([id], await FilterByExternalIdAsync(host, before));
+        Assert.NotEmpty(await host.Factory.GrantStore.GetBySubjectAsync(id));
+        Assert.DoesNotContain(host.Factory.AuthHook.UserUpdates, u => u.UserId == id);
+        Assert.DoesNotContain(host.Factory.AuditLog.Entries,
+            e => e.EntityId == id && e.Action is "scim.user_replaced" or "scim.user_patched");
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADeactivationStoppedBeforeTheNewRow_IsFinishedByTheSameRequestAgain(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, before, after) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        await SeedGrantAsync(host, id);
+        host.Faults.Fail = nameof(IUserStore.SetExternalIdAsync);
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+            (await ChangeEverythingAsync(host, patch, id, userName, after)).EnsureSuccessStatusCode());
+
+        var again = await ChangeEverythingAsync(host, patch, id, userName, after);
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal([id], await FilterByExternalIdAsync(host, after));
+        Assert.Empty(await host.Factory.GrantStore.GetBySubjectAsync(id));
+        Assert.Contains(host.Factory.AuthHook.UserUpdates, u => u.UserId == id);
+    }
+
+    // What a replace or patch that stopped before it could put the record back leaves behind.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAccountLeftNamingAnExternalIdAnotherHolds_CanStillBeChanged(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, before, held) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        var other = await CreateByScimAsync(host.Client, host.Scim, NewName(), held);
+        var account = (await host.Store.GetAsync(id))!;
+        account.ExternalId = held;
+        await host.Store.UpdateAsync(account);
+
+        var response = patch
+            ? await SendAsync(host.Client, host.Scim, HttpMethod.Patch, $"/scim/v2/Users/{id}", new
+            {
+                schemas = new[] { "urn:ietf:params:scim:api:messages:2.0:PatchOp" },
+                Operations = new[] { new { op = "replace", path = "active", value = false } },
+            })
+            : await SendAsync(host.Client, host.Scim, HttpMethod.Put, $"/scim/v2/Users/{id}",
+                new { userName, externalId = held, active = false });
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        Assert.False((await host.Store.GetAsync(id))!.IsActive);
+        Assert.Equal([other], await FilterByExternalIdAsync(host, held));
+    }
+
+    private static Task SeedGrantAsync(Host host, string userId)
+        => host.Factory.GrantStore.StoreAsync(new PersistedGrant
+        {
+            Key = $"rt:{Guid.NewGuid():N}",
+            Type = "refresh_token",
+            SubjectId = userId,
+            ClientId = AuthagonalTestFactory.TestClientId,
+            Data = "{}",
+            CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddDays(30),
+        });
+
+    /// <summary>A change of address, name, language and externalId that also deactivates.</summary>
+    private static Task<HttpResponseMessage> ChangeEverythingAsync(
+        Host host, bool patch, string id, string userName, string externalId)
+        => patch
+            ? SendAsync(host.Client, host.Scim, HttpMethod.Patch, $"/scim/v2/Users/{id}", new
+            {
+                schemas = new[] { "urn:ietf:params:scim:api:messages:2.0:PatchOp" },
+                Operations = new object[]
+                {
+                    new { op = "replace", path = "userName", value = userName },
+                    new { op = "replace", path = "name.givenName", value = "Changed" },
+                    new { op = "replace", path = "preferredLanguage", value = "fr" },
+                    new { op = "replace", path = "externalId", value = externalId },
+                    new { op = "replace", path = "active", value = false },
+                },
+            })
+            : SendAsync(host.Client, host.Scim, HttpMethod.Put, $"/scim/v2/Users/{id}", new
+            {
+                userName, externalId, active = false, preferredLanguage = "fr",
+                name = new { givenName = "Changed" },
+            });
 }
 
 /// <summary>A user store that fails one call by name, or runs something just before the next update.</summary>
