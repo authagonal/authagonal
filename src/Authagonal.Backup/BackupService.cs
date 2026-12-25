@@ -297,6 +297,8 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
     /// only where a merge would refuse it with every full that could: those of the same table prefix, and those that
     /// record none, as an earlier version wrote them. One that records no list either could where it holds nothing
     /// this incremental does not read and its data does not end before the parent was taken.
+    /// A directory can hold other hosts' chains, so a full is named only where it records this run's table prefix
+    /// and storage account.
     /// </summary>
     private static async Task<string?> TablesWarningAsync(
         IBackupSource source, BackupManifest incremental, CancellationToken ct)
@@ -327,6 +329,15 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
         List<string> Short(BackupManifest full)
             => BackupChain.NotAskedFor(reads, full.RequestedTables ?? (IEnumerable<string>)full.Tables.Keys);
 
+        // Source is a digest of the storage account and the table prefix. An earlier version recorded neither.
+        bool OfThisRun(BackupManifest full)
+            => full.Source is not null && string.Equals(full.Source, incremental.Source, StringComparison.Ordinal);
+
+        bool OfAnother(BackupManifest full)
+            => (full.TablePrefix is not null
+                    && !string.Equals(full.TablePrefix, incremental.TablePrefix, StringComparison.OrdinalIgnoreCase))
+                || (full.Source is not null && incremental.Source is not null && !OfThisRun(full));
+
         string? Refusal(BackupManifest? full)
         {
             if (full is null) return null;
@@ -340,10 +351,22 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
                 differs.Add($"{(full.RequestedTables is null ? "holds" : "was asked to read")} "
                     + $"{string.Join(", ", less)}, which this incremental does not read");
 
-            return differs.Count == 0
-                ? null
-                : $"Full backup '{full.BackupId}' {string.Join(", and ", differs)}, so a merge or rollup will "
-                  + "refuse the two together. Take a new full backup.";
+            if (differs.Count == 0) return null;
+
+            var how = string.Join(", and ", differs);
+            if (OfThisRun(full))
+                return $"Full backup '{full.BackupId}' {how}, so a merge or rollup will refuse the two together. "
+                    + "Take a new full backup.";
+
+            // Only the one recorded as the parent gets here: the search below passes these over.
+            if (OfAnother(full))
+                return "The full backup recorded as the one this incremental follows was taken with another table "
+                    + "prefix or from another storage account, so this incremental cannot be merged onto it. Take a "
+                    + "new full backup.";
+
+            return $"A full backup that does not record its table prefix or storage account {how}. Whether it is "
+                + "the one this incremental follows cannot be told, so it is not named. If it is, a merge or rollup "
+                + "will refuse the two together. Take a new full backup.";
         }
 
         var ids = await source.ListBackupIdsAsync(ct);
@@ -361,8 +384,7 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
         {
             if (await ReadAsync(id) is not { } full
                 || !string.Equals(full.Mode, "full", StringComparison.OrdinalIgnoreCase)
-                || (full.TablePrefix is not null
-                    && !string.Equals(full.TablePrefix, incremental.TablePrefix, StringComparison.OrdinalIgnoreCase)))
+                || OfAnother(full))
                 continue;
 
             if (full.RequestedTables is null)
@@ -377,7 +399,11 @@ public sealed class BackupService(TableServiceClient serviceClient, IBackupTarge
             // In a directory that holds chains of different tables, this is the one this incremental is of.
             else if (Beyond(full).Count == 0 && Short(full).Count == 0) return null;
 
-            if (latest is null || BackupChain.DataTime(full) > BackupChain.DataTime(latest))
+            // One known to be this run's before one that only may be, then the later.
+            if (latest is null
+                || (OfThisRun(full) == OfThisRun(latest)
+                    ? BackupChain.DataTime(full) > BackupChain.DataTime(latest)
+                    : OfThisRun(full)))
                 latest = full;
         }
 

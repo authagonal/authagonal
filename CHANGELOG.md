@@ -634,8 +634,9 @@
   own: otherwise its changes are lost. A run of the file-system target with a `Tables` list not run there before normally
   starts a new full by itself; see the backup docs for when it does not. `BackupService` warns when it takes an
   incremental that reads more tables than the full, or fewer, where it can read the full's manifest, and says nothing
-  where the fulls of an earlier version leave that unsettled. An incremental whose manifest records no `Watermark`
-  is refused.
+  where the fulls of an earlier version leave that unsettled. It names a full only where that full records the run's
+  table prefix and storage account, and otherwise says why it gives no name. An incremental whose manifest records no
+  `Watermark` is refused.
   For archives that do not record the prefix, a merge warns when the incrementals name different full backups. A rollup
   can no longer run past a later full backup: start from that one. An output id that is the id of an input, passed or
   derived from the time, is refused. `MergeToCallbackAsync` holds its inputs to the same chain checks. For a chain

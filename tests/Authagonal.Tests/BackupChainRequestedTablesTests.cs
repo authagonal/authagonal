@@ -440,9 +440,99 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
                 || refused.Contains("does not include", StringComparison.Ordinal), refused);
             var warning = Assert.Single(warnings);
             Assert.Contains(table, warning, StringComparison.Ordinal);
-            Assert.Contains($"'{full}'", warning, StringComparison.Ordinal);
             Assert.Contains("Take a new full backup.", warning, StringComparison.Ordinal);
+            // A full of an earlier version records no table prefix and no storage account, so it may be another's.
+            if ((await new FileSystemBackupSource(dir).ReadManifestAsync(full))!.TablePrefix is null)
+            {
+                Assert.DoesNotContain($"'{full}'", warning, StringComparison.Ordinal);
+                Assert.Contains("so it is not named", warning, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Contains($"'{full}'", warning, StringComparison.Ordinal);
+            }
         }
+    }
+
+    /// <summary>
+    /// The warning names no full of another table prefix or storage account as the one an incremental would be merged
+    /// onto, whether the run records it as the one it follows or the warning has to look for one.
+    /// </summary>
+    [Theory]
+    [InlineData("an earlier host's wider full beside this run's rolled-up one", true)]
+    [InlineData("another account's wider full beside this run's rolled-up one", true)]
+    [InlineData("another account's full that fits, beside this run's rolled-up one", true)]
+    [InlineData("the run falls back to another prefix's full", false)]
+    [InlineData("the run falls back to another account's full", false)]
+    [InlineData("the run falls back to an earlier host's full", false)]
+    public async Task The_warning_names_no_full_of_another_table_prefix_or_storage_account(string how, bool namesItsOwn)
+    {
+        await Put("Users", "u1");
+        await Put("Roles", "r1");
+        await Put("SigningKeys", "k1");
+        var dir = NewDir();
+        var otherPrefix = $"ot{_prefix[2..]}";
+        await Put("Users", "u1", otherPrefix);
+        var warnings = new List<string>();
+        string? own = null;
+        string other;
+
+        async Task RolledUpOwnAsync()
+        {
+            var full = await BackUpAsync(dir, incremental: false, tables: null, signingKeys: true);
+            await Rollup(dir).RollupAndCleanAsync(
+                full.BackupId, [], gzip: false, newBackupId: "rolled", manifestKey: _key);
+            own = "rolled";
+        }
+        // The digest a manifest records of the account and prefix it was taken from.
+        Task FromAnotherAccountAsync(string id) => RewriteAsync(dir, id, m => m.Source = new string('0', 64));
+        // What a run with neither a table prefix nor a list leaves, for a run with no watermark of its own to read.
+        async Task AsTheUnscopedRunsLastFullAsync(BackupManifest full)
+        {
+            var target = new FileSystemBackupTarget(dir);
+            await target.SetLastWatermarkAsync(full.BackupTimestamp);
+            await target.SetLastFullBackupIdAsync(full.BackupId);
+        }
+
+        switch (how)
+        {
+            case "an earlier host's wider full beside this run's rolled-up one":
+                await RolledUpOwnAsync();
+                var elsewhere = NewDir();
+                other = (await BackUpAsync(elsewhere, incremental: false, tables: null, signingKeys: true)).BackupId;
+                Directory.Move(Path.Combine(elsewhere, other), Path.Combine(dir, other));
+                await AsAnEarlierVersionAsync(dir, other);
+                break;
+            case "another account's wider full beside this run's rolled-up one":
+            case "another account's full that fits, beside this run's rolled-up one":
+                await RolledUpOwnAsync();
+                var elsewhereToo = NewDir();
+                other = (await BackUpAsync(elsewhereToo, incremental: false, tables: null,
+                    signingKeys: how.Contains("wider", StringComparison.Ordinal))).BackupId;
+                Directory.Move(Path.Combine(elsewhereToo, other), Path.Combine(dir, other));
+                await FromAnotherAccountAsync(other);
+                break;
+            default:
+                var theirs = await BackUpAsync(dir, incremental: false, tables: null, signingKeys: true,
+                    prefix: how.Contains("another prefix", StringComparison.Ordinal) ? otherPrefix : null);
+                other = theirs.BackupId;
+                // The list this run is scoped by has no watermark here, so it takes theirs.
+                File.Delete(Assert.Single(Directory.GetFiles(dir, ".lastfull-*")));
+                File.Delete(Assert.Single(Directory.GetFiles(dir, ".lastbackup-*")));
+                await AsTheUnscopedRunsLastFullAsync(theirs);
+                if (how.Contains("another account", StringComparison.Ordinal)) await FromAnotherAccountAsync(other);
+                if (how.Contains("earlier host", StringComparison.Ordinal)) await AsAnEarlierVersionAsync(dir, other);
+                break;
+        }
+
+        var incremental = await BackUpAsync(dir, incremental: true, tables: null, warnings: warnings);
+
+        Assert.Equal("incremental", incremental.Mode);
+        var warning = Assert.Single(warnings);
+        Assert.DoesNotContain($"'{other}'", warning, StringComparison.Ordinal);
+        Assert.Contains("Take a new full backup.", warning, StringComparison.Ordinal);
+        if (namesItsOwn) Assert.Contains($"'{own}' was asked to read SigningKeys", warning, StringComparison.Ordinal);
+        else Assert.DoesNotContain("Full backup '", warning, StringComparison.Ordinal);
     }
 
     /// <summary>The incrementals to look at, each with the full to merge it onto and what its run warned of.</summary>
