@@ -143,7 +143,7 @@ Setup-Tokens und MFA-Abfragen sind an den Stamp gebunden, unter dem sie ausgeste
 2. Der Benutzer scannt den QR-Code mit seiner Authenticator-App
 3. Der Benutzer gibt den 6-stelligen Code zur Bestätigung ein: `POST /api/auth/mfa/totp/confirm`
 
-Der Bestätigungsschritt wird wie die Verifizierung gedrosselt: Mehr als 10 Versuche pro Minute für einen Benutzer ergeben `too_many_attempts` (429), und mit einem Setup-Token verbraucht der fünfte falsche Code die Einrichtungsabfrage. Eine nicht bestätigte Einrichtung läuft nach 30 Minuten ab (`setup_expired`).
+Der Bestätigungsschritt wird wie die Verifizierung gedrosselt: Mehr als 10 Versuche pro Minute für einen Benutzer ergeben `too_many_attempts` (429), und mit einem Setup-Token verbraucht der fünfte falsche Code die Einrichtungsabfrage. Eine nicht bestätigte Einrichtung läuft nach 30 Minuten ab (`setup_expired`). Ein erneuter Aufruf von setup lässt eine frühere, noch offene Einrichtung bis zu ihrem Ablauf bestehen, sodass nebeneinander begonnene Einrichtungen jeweils bestätigt werden können.
 
 ### WebAuthn / Passkey einrichten {#webauthn--passkey-setup}
 

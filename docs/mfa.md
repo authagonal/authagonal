@@ -145,7 +145,7 @@ Setup tokens and MFA challenges are tied to the stamp they were issued under. If
 2. User scans the QR code with their authenticator app
 3. User enters the 6-digit code to confirm: `POST /api/auth/mfa/totp/confirm`
 
-The confirm step is throttled like verify: more than 10 attempts per minute for one user returns `too_many_attempts` (429), and with a setup token the fifth wrong code consumes the setup challenge. An unconfirmed enrolment expires after 30 minutes (`setup_expired`).
+The confirm step is throttled like verify: more than 10 attempts per minute for one user returns `too_many_attempts` (429), and with a setup token the fifth wrong code consumes the setup challenge. An unconfirmed enrolment expires after 30 minutes (`setup_expired`). Calling setup again leaves an earlier unfinished set-up in place until it expires, so set-ups begun beside each other can each be confirmed.
 
 ### WebAuthn / Passkey Setup
 

@@ -223,6 +223,37 @@ public abstract class EnrolmentOvertakenScenarios : IAsyncLifetime
         Assert.Contains(await CredentialsAsync(), c => c.Type == TypeOf(method) && MfaSetupEndpoints.IsConfirmed(c));
     }
 
+    // ----- Two sessions of one account -----
+
+    [Fact]
+    public async Task SettingUpFromAnOlderSession_LeavesTheAuthenticatorAnotherSessionIsConfirming()
+    {
+        var older = await PasswordSessionAsync();
+        var confirm = await BeginAsync("totp", await PasswordSessionAsync());
+
+        await older.PostAsync("/api/auth/mfa/totp/setup", null);
+
+        (await confirm()).EnsureSuccessStatusCode();
+        Assert.Single(await CredentialsAsync(), c => c.Type == MfaCredentialType.Totp && MfaSetupEndpoints.IsConfirmed(c));
+    }
+
+    [Fact]
+    public async Task SettingUpFromAnOlderSession_LeavesTheAuthenticatorAnotherSessionHasJustConfirmed()
+    {
+        var older = await PasswordSessionAsync();
+        var confirm = await BeginAsync("totp", await PasswordSessionAsync());
+        var reads = 0;
+        // The older request reads the credentials twice; the confirmation lands right after the second.
+        _moment = new((name, _) => name == nameof(IMfaStore.GetCredentialsAsync) && ++reads == 2, true,
+            async () => (await confirm()).EnsureSuccessStatusCode());
+
+        await older.PostAsync("/api/auth/mfa/totp/setup", null);
+
+        Assert.Equal(2, reads);
+        Assert.True((await StoredUserAsync()).MfaEnabled);
+        Assert.Single(await CredentialsAsync(), c => c.Type == MfaCredentialType.Totp && MfaSetupEndpoints.IsConfirmed(c));
+    }
+
     // ----- Recovery codes -----
 
     [Fact]

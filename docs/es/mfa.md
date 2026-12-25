@@ -143,7 +143,7 @@ Los tokens de configuración inicial y los desafíos MFA están ligados al sello
 2. El usuario escanea el código QR con su aplicación de autenticación
 3. El usuario introduce el código de 6 dígitos para confirmar: `POST /api/auth/mfa/totp/confirm`
 
-El paso de confirmación se limita igual que la verificación: más de 10 intentos por minuto para un mismo usuario devuelven `too_many_attempts` (429) y, con un token de configuración inicial, el quinto código erróneo consume el desafío de configuración inicial. Una inscripción sin confirmar caduca a los 30 minutos (`setup_expired`).
+El paso de confirmación se limita igual que la verificación: más de 10 intentos por minuto para un mismo usuario devuelven `too_many_attempts` (429) y, con un token de configuración inicial, el quinto código erróneo consume el desafío de configuración inicial. Una inscripción sin confirmar caduca a los 30 minutos (`setup_expired`). Volver a llamar a setup deja en su sitio una configuración anterior sin terminar hasta que caduque, de modo que las configuraciones iniciadas a la vez se pueden confirmar cada una.
 
 ### Configuración inicial de WebAuthn / passkeys {#webauthn--passkey-setup}
 

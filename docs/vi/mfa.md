@@ -143,7 +143,7 @@ Setup token và thử thách MFA gắn với stamp mà chúng được cấp dư
 2. Người dùng quét mã QR bằng ứng dụng xác thực
 3. Người dùng nhập mã 6 chữ số để xác nhận: `POST /api/auth/mfa/totp/confirm`
 
-Bước xác nhận bị giới hạn giống như bước xác minh: hơn 10 lần thử mỗi phút cho một người dùng sẽ trả về `too_many_attempts` (429), và khi dùng setup token thì mã sai thứ năm sẽ tiêu thụ thử thách thiết lập. Một lần đăng ký chưa được xác nhận hết hạn sau 30 phút (`setup_expired`).
+Bước xác nhận bị giới hạn giống như bước xác minh: hơn 10 lần thử mỗi phút cho một người dùng sẽ trả về `too_many_attempts` (429), và khi dùng setup token thì mã sai thứ năm sẽ tiêu thụ thử thách thiết lập. Một lần đăng ký chưa được xác nhận hết hạn sau 30 phút (`setup_expired`). Gọi setup lại vẫn giữ nguyên một lần thiết lập chưa hoàn tất trước đó cho đến khi hết hạn, nên các lần thiết lập bắt đầu song song đều có thể được xác nhận.
 
 ### Thiết lập WebAuthn / Passkey {#webauthn--passkey-setup}
 

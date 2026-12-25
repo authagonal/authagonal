@@ -383,13 +383,14 @@ public static class MfaSetupEndpoints
         // Check if TOTP already enrolled (exclude pending setups)
         var credentials = await mfaStore.GetCredentialsAsync(userId, ct);
 
-        // Clean up any orphaned pending TOTP setup credentials. A setup token removes only the ones too old to be
-        // confirmed: another enrolment of the account may have read a newer one and be about to activate it. On an
-        // account already marked for multi-factor with nothing on file, starting over replaces what was left.
+        // Clean up orphaned pending TOTP setup credentials, but only those too old to be confirmed, whether this
+        // caller holds a setup token or a session: another enrolment of the account may have read a newer one and be
+        // about to activate it, or just have done so. On an account already marked for multi-factor with nothing on
+        // file, a setup token starting over replaces what was left.
         var markedWithoutFactor = named is { MfaEnabled: true } && !credentials.Any(IsConfirmed);
         var pendingTotp = credentials
             .Where(c => c.Type == MfaCredentialType.Totp && c.Name == PendingTotpName
-                && (setupChallenge is null || markedWithoutFactor || IsPendingExpired(c)))
+                && (markedWithoutFactor || IsPendingExpired(c)))
             .ToList();
         foreach (var pending in pendingTotp)
             await mfaStore.DeleteCredentialAsync(userId, pending.Id, ct);

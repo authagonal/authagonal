@@ -335,9 +335,11 @@
   a new verification email (`POST /api/v1/profile/{userId}/send-verification-email`). Tokens already issued are not
   revoked. Setup and verify challenges are refused once the stamp changes, which a custom `IMfaStore` supports by
   persisting `MfaChallenge.SecurityStamp`.
-- **A setup token is refused for a deactivated account,** and starting an authenticator app with one no longer removes
-  an unfinished one that can still be confirmed, except on an account already marked for multi-factor with no factor on
-  file, where starting again replaces it.
+- **A setup token is refused for a deactivated account.**
+- **Starting an authenticator app set-up no longer removes an unfinished one that can still be confirmed,** from a
+  session or with a setup token, so a set-up started elsewhere cannot take away the authenticator being confirmed. An
+  unfinished one stays until it expires (30 minutes), and set-ups begun beside each other can each be confirmed. With
+  a setup token on an account already marked for multi-factor with no factor on file, starting again still replaces it.
 - **For an account with a second factor, the failed sign-in count is cleared when the sign-in completes,** not at the
   password step, so wrong second factors add up across sign-ins towards the lockout. Completing a first enrolment with
   a setup token clears the count too, except on an account already marked for multi-factor with no factor on file, whose

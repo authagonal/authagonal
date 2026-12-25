@@ -143,7 +143,7 @@ Os tokens de configuração e os desafios MFA estão ligados ao carimbo com que 
 2. O utilizador lê o código QR com a sua aplicação de autenticação
 3. O utilizador introduz o código de 6 dígitos para confirmar: `POST /api/auth/mfa/totp/confirm`
 
-O passo de confirmação é limitado tal como a verificação: mais de 10 tentativas por minuto para o mesmo utilizador devolvem `too_many_attempts` (429) e, com um token de configuração, o quinto código errado consome o desafio de configuração. Uma inscrição não confirmada expira ao fim de 30 minutos (`setup_expired`).
+O passo de confirmação é limitado tal como a verificação: mais de 10 tentativas por minuto para o mesmo utilizador devolvem `too_many_attempts` (429) e, com um token de configuração, o quinto código errado consome o desafio de configuração. Uma inscrição não confirmada expira ao fim de 30 minutos (`setup_expired`). Chamar setup de novo mantém uma configuração anterior por concluir até expirar, pelo que configurações iniciadas em paralelo podem ser confirmadas cada uma.
 
 ### Configuração de WebAuthn / chave de acesso {#webauthn--passkey-setup}
 
