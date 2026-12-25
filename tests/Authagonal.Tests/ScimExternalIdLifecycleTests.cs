@@ -304,6 +304,45 @@ public abstract class ExternalIdLifecycleScenarios : IAsyncLifetime
             e => e.EntityId == id && e.Action is "scim.user_replaced" or "scim.user_patched");
     }
 
+    // Documented limit (docs/scim.md): the change cannot be taken back once its old address is somebody else's.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeThatCannotBePutBack_Stands_AndTheSameRequestAgainFinishesIt(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, before, wanted) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        await SeedGrantAsync(host, id);
+        var other = NewUser(Guid.NewGuid().ToString("N"), wanted);
+        var holder = NewUser(Guid.NewGuid().ToString("N"), null);
+        holder.Email = userName;
+        holder.NormalizedEmail = userName.ToUpperInvariant();
+        host.Faults.BeforeUpdate = async () =>
+        {
+            await host.Store.CreateAsync(other);
+            await host.Store.SetExternalIdAsync(other.Id, ScimClient, wanted);
+            host.Faults.BeforeUpdate = async () => await host.Store.CreateAsync(holder);
+        };
+
+        var first = await ChangeEverythingAsync(host, patch, id, $"moved-{userName}", wanted);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, first.StatusCode);
+        var account = (await host.Store.GetAsync(id))!;
+        Assert.Equal((wanted, $"moved-{userName}", false), (account.ExternalId, account.Email, account.IsActive));
+        Assert.Equal([other.Id], await FilterByExternalIdAsync(host, wanted));
+        Assert.Empty(await FilterByExternalIdAsync(host, before));
+        Assert.NotEmpty(await host.Factory.GrantStore.GetBySubjectAsync(id));
+        Assert.DoesNotContain(host.Factory.AuthHook.UserUpdates, u => u.UserId == id);
+
+        var again = await ChangeEverythingAsync(host, patch, id, $"moved-{userName}", wanted);
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Empty(await host.Factory.GrantStore.GetBySubjectAsync(id));
+        Assert.Contains(host.Factory.AuthHook.UserUpdates, u => u.UserId == id);
+        Assert.Equal([other.Id], await FilterByExternalIdAsync(host, wanted));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
