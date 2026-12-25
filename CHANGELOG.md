@@ -458,7 +458,9 @@
   `active`. Memberships written before the upgrade read as open where the status is `invited` or there is an
   `InvitedAt` with no `JoinedAt`, and as accepted where both are set, which includes an invitation a directory switched
   on under an earlier release. A host that calls `FederatedOrganizationBinding.BindAsync` itself ends the invitation
-  on the membership, not on the account. Known limit: where the account has no room left for the note and no removed
+  on the membership, not on the account. Where the account write that drops the record fails, the acceptance and the
+  administrator's add still succeed: the failure is logged, the account reads as invited, and the next of these events
+  drops it. Known limit: where the account has no room left for the note and no removed
   membership is kept, the record goes with the membership.
 - **A `userName` whose address is not moved is not stored.** Where the `userName` was the account's email and a `PUT`
   or `PATCH` gives a new one that is then refused (an unaccepted invitation, a lapsed domain, another organization's
