@@ -472,6 +472,9 @@ internal sealed class OrganizationScimWriter(
                 await OrganizationOperations.ClearTagAsync(
                     organizations, users, memberships, organizationId, write.Account.Id, logger, ct);
                 await MarkRemovedAsync(write, ct);
+                // An add or a change of the member may have run between the two, and put the tag back.
+                await OrganizationOperations.SettleRemovedRowAsync(
+                    organizations, users, memberships, organizationId, write.Account.Id, logger);
             }
             else
             {

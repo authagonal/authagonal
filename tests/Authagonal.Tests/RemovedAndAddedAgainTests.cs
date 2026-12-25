@@ -42,6 +42,7 @@ public abstract class RemovedAndAddedAgainScenarios : IAsyncLifetime
     // Each runs once, ahead of the server's next write of this kind that it matches.
     private Func<AuthUser, Task>? _beforeAccountWrite;
     private Func<Task>? _beforeMembershipDelete;
+    private Func<Task>? _beforeMembershipUpsert;
 
     protected abstract Task<IUserStore> CreateUserStoreAsync();
 
@@ -63,10 +64,17 @@ public abstract class RemovedAndAddedAgainScenarios : IAsyncLifetime
                 services.AddSingleton(Intercept<IOrganizationMembershipStore>.Around(_factory.OrganizationMembershipStore,
                     (method, _, call) =>
                     {
-                        if (method.Name != nameof(IOrganizationMembershipStore.DeleteAsync) || _beforeMembershipDelete is not { } before)
-                            return call();
-                        _beforeMembershipDelete = null;
-                        return AfterAsync(before, call);
+                        if (method.Name == nameof(IOrganizationMembershipStore.DeleteAsync) && _beforeMembershipDelete is { } before)
+                        {
+                            _beforeMembershipDelete = null;
+                            return AfterAsync(before, call);
+                        }
+                        if (method.Name == nameof(IOrganizationMembershipStore.UpsertAsync) && _beforeMembershipUpsert is { } ahead)
+                        {
+                            _beforeMembershipUpsert = null;
+                            return AfterAsync(ahead, call);
+                        }
+                        return call();
                     }));
                 services.AddSingleton<IOidcStateStore>(new SqlOidcStateStore(state["OidcState"], TimeSpan.FromMinutes(10)));
                 services.AddSingleton<ISamlReplayCache>(new SqlSamlReplayCache(state["SamlReplay"], TimeSpan.FromMinutes(10)));
@@ -261,6 +269,47 @@ public abstract class RemovedAndAddedAgainScenarios : IAsyncLifetime
         await OkAsync(_admin.DeleteAsync(Member(id)), HttpStatusCode.NoContent);
 
         Assert.Null(await _factory.OrganizationMembershipStore.GetAsync(Acme, id));
+        Assert.Null((await _users.GetAsync(id))!.OrganizationId);
+    }
+
+    // The directory's removal writes a removed row over the member, where automatic membership would take them back.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MadeAMemberWhileTheDirectoryRemovesThem_TheAccountDoesNotKeepTheOrganization(bool removedAndAdded)
+    {
+        await OrganizationAsync(Acme, "acme", "acme.test", autoMembership: true);
+        var id = await MemberAsync("ada@acme.test");
+        // Both run between the removal clearing the account and writing the removed row.
+        _beforeMembershipUpsert = async () =>
+        {
+            if (!removedAndAdded)
+            {
+                await OkAsync(_admin.PutAsJsonAsync(Member(id), new { status = MembershipStatus.Active }));
+                return;
+            }
+            await OkAsync(_directory.DeleteAsync($"{Users}/{id}"), HttpStatusCode.NoContent);
+            await OkAsync(_admin.PostAsJsonAsync($"/api/v1/organizations/{Acme}/members", new { userId = id }), HttpStatusCode.Created);
+        };
+
+        await OkAsync(_directory.DeleteAsync($"{Users}/{id}"), HttpStatusCode.NoContent);
+
+        Assert.Equal(MembershipStatus.Removed, (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status);
+        Assert.Null((await _users.GetAsync(id))!.OrganizationId);
+    }
+
+    [Fact]
+    public async Task RemovedByTheDirectoryWhileBeingAddedBack_TheAccountDoesNotKeepTheOrganization()
+    {
+        await OrganizationAsync(Acme, "acme", "acme.test", autoMembership: true);
+        var id = await MemberAsync("ada@acme.test");
+        await OkAsync(_admin.DeleteAsync(Member(id)), HttpStatusCode.NoContent);
+        // The whole removal runs between the add reading the membership and writing the account.
+        _beforeAccountWrite = _ => OkAsync(_directory.DeleteAsync($"{Users}/{id}"), HttpStatusCode.NoContent);
+
+        await OkAsync(_admin.PostAsJsonAsync($"/api/v1/organizations/{Acme}/members", new { userId = id }), HttpStatusCode.Created);
+
+        Assert.Equal(MembershipStatus.Removed, (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status);
         Assert.Null((await _users.GetAsync(id))!.OrganizationId);
     }
 

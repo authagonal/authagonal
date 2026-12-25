@@ -661,44 +661,98 @@ public sealed partial class OrganizationOperations(
     }
 
     /// <summary>
+    /// After an organisation's directory has written a removed row over a member, on an address the organisation
+    /// holds: the tag comes off, whatever ran between the removal clearing it and writing the row. Never throws for a
+    /// store's failure, the removal being done.
+    /// </summary>
+    internal static async Task SettleRemovedRowAsync(
+        IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
+        string organizationId, string userId, ILogger logger)
+    {
+        try
+        {
+            await SettleTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger,
+                CancellationToken.None, takeOffUnderRemoved: true);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the account of {UserId} after their removal from organization {OrganizationId}",
+                userId, organizationId);
+        }
+    }
+
+    /// <summary>
     /// Brings the account's tag into line with the membership as it now is, and reads the membership again after
     /// writing: an add and a removal of one person can run side by side, each writing the row and the account.
     /// </summary>
     private static async Task SettleTagAsync(
         IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
-        string organizationId, string userId, ILogger logger, CancellationToken ct)
+        string organizationId, string userId, ILogger logger, CancellationToken ct, bool takeOffUnderRemoved = false)
     {
+        var putBack = false;
         for (var pass = 0; pass < 3; pass++)
         {
             var row = await membershipStore.GetAsync(organizationId, userId, ct);
-            // Any other row leaves the tag as it is. One put there by the host stays for somebody invited; a
-            // suspended or removed row outranks it where it is read, and the organisation's directory adds by it.
-            if (row is not null && row.Status != MembershipStatus.Active)
-                return;
+            bool wrote;
+            if (row?.Status == MembershipStatus.Active)
+            {
+                (wrote, var set) = await PutTagBackAsync(orgStore, userStore, organizationId, userId, ct);
+                putBack |= set;
+            }
+            else
+            {
+                // An invitation or a suspension leaves the tag as it is: one put there by the host stays for
+                // somebody invited, and a suspended row outranks it where it is read. So does a removed row, which
+                // may stand beside a tag on purpose, on an address outside the organisation's domains, for its
+                // directory to add by. Inside them it comes off: after the removal that wrote the row, or where
+                // this call put it back and the row was written meanwhile.
+                var takeOff = row is null || (row.Status == MembershipStatus.Removed
+                    && (takeOffUnderRemoved
+                        || putBack && await HoldsAddressAsync(orgStore, userStore, organizationId, userId, ct)));
+                if (!takeOff)
+                    return;
+                wrote = await ClearTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct);
+            }
 
-            var wrote = row is null
-                ? await ClearTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct)
-                : await PutTagBackAsync(orgStore, userStore, organizationId, userId, ct);
             if (!wrote)
                 return;
         }
     }
 
-    private static async Task<bool> PutTagBackAsync(
+    // Whether the account's address is in a domain the organisation has verified, or under one.
+    private static async Task<bool> HoldsAddressAsync(
+        IOrganizationStore orgStore, IUserStore userStore, string organizationId, string userId, CancellationToken ct)
+    {
+        var organization = await orgStore.GetAsync(organizationId, ct);
+        var domain = Authagonal.Core.Services.EmailDomain.Of((await userStore.GetAsync(userId, ct))?.Email);
+        return organization is not null && !string.IsNullOrEmpty(domain) && organization.Domains.Any(d =>
+            d.VerifiedAt is not null
+            && (string.Equals(domain, d.Domain, StringComparison.OrdinalIgnoreCase)
+                || domain.EndsWith("." + d.Domain, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    // Whether the account was written, and whether that write put a value on the tag.
+    private static async Task<(bool Wrote, bool Set)> PutTagBackAsync(
         IOrganizationStore orgStore, IUserStore userStore, string organizationId, string userId, CancellationToken ct)
     {
         var shared = await NoteUnderAnotherNamingAsync(orgStore, userStore, organizationId, userId, ct);
-        return await ChangeAccountAsync(userStore, userId, user =>
+        var set = false;
+        var wrote = await ChangeAccountAsync(userStore, userId, user =>
         {
+            set = false;
             var cleared = user.CustomAttributes.Remove(ClearedTagAttribute + organizationId, out var noted);
             var had = user.CustomAttributes.Remove(DirectoryHadAttribute + organizationId);
             // Another organisation's note is used only where it fills an empty tag; otherwise it stays for that one.
             if (!cleared && shared is not null && string.IsNullOrEmpty(user.OrganizationId))
                 cleared = user.CustomAttributes.Remove(shared, out noted);
             if (cleared && string.IsNullOrEmpty(user.OrganizationId))
+            {
                 user.OrganizationId = NotedValue(noted!);
+                set = true;
+            }
             return cleared || had;
         }, ct);
+        return (wrote, wrote && set);
     }
 
     // The latest note, of a removal from another organisation, that holds a value naming this one too.
