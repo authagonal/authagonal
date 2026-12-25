@@ -1742,6 +1742,11 @@ public static class AuthEndpoints
         // Lift the unverified-tenant cap etc. if this reset is what first confirmed the email.
         if (newlyConfirmed)
             await authHooks.RunOnEmailConfirmedAsync(user.Id, user.Email, ct);
+        // A mailed link accepts the person's invitations whether or not their address was confirmed before it. The
+        // link is spent, so not on the request's token.
+        else if (mailed)
+            foreach (var invitations in authHooks.OfType<OrganizationInviteActivationHook>())
+                await invitations.OnEmailConfirmedAsync(user.Id, user.Email, CancellationToken.None);
 
         logger.LogInformation("Password reset completed for user {UserId}", user.Id);
 

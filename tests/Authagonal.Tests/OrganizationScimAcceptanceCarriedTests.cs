@@ -227,9 +227,10 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await DeleteAsync(_directory, userId);
         await CreateAsync(_directory, userId, true);
 
-        // What a sign-in through the organization's own connection does to the membership. It confirms no address
-        // and records no sign-in on the account, so the membership is what says they accepted.
-        await FederatedOrganizationBinding.BindAsync(Memberships, Acme, userId, "connection-acme", NullLogger.Instance);
+        // What a sign-in through the organization's own connection does, as the callback and the ACS call it. It
+        // confirms no address and records no sign-in, so it is what ends the invitation here and on the account.
+        await FederatedOrganizationBinding.BindAsync(
+            Memberships, Accounts, Acme, userId, "connection-acme", NullLogger.Instance, groupRoles: null);
 
         Assert.NotNull((await RowAsync(userId)).JoinedAt);
         await AssertMovesAsync(userId);

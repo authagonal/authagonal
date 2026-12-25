@@ -444,17 +444,22 @@
   an organization too large to store, as their other writes do.
 - **`/api/auth/mfa/verify` answers `403 account_disabled`** for an account deactivated after the first sign-in step,
   before any code is checked or spent.
-- **An organization's directory no longer moves the address of somebody who was invited and has not accepted.** A SCIM
-  `PUT` or `PATCH` that would move it writes none of name, language or email, and the answer shows what is stored. The
-  directory turning an invited member on or off no longer stamps `JoinedAt`: accepting the invitation, signing in
-  through the organization's connection, or an administrator setting the member `active` does.
-- **Removing somebody who has not accepted and adding them again is not their accepting.** A directory's `DELETE` and
-  create, or an administrator's removal and a directory create, leaves the new membership with `InvitedAt` and no
-  `JoinedAt`, and their address is still not moved. The account records the unaccepted invitation when the membership
-  goes, and a removed membership keeps `InvitedAt`. An administrator suspending an invited member leaves the invitation
-  unaccepted. Accepting it, signing in through the organization's connection, or an administrator adding or setting them
-  `active` ends it. Known limit: where the account has no room left for the note and no removed membership is kept, the
-  record goes with the membership.
+- **An organization's directory moves a person's address only when they have no open invitation.** An invitation, of
+  any organization, is open from the invite until the person accepts it: by following a mailed link (confirmation,
+  password reset or invitation, which accepts all of the account's), by signing in through the organization's own
+  connection, or by an administrator adding or setting them `active`. While one is open, a SCIM `PUT` or `PATCH` that
+  would move the address writes none of name, language or email, and the answer shows what is stored. Nothing a
+  directory does ends an invitation, and neither does removing the person, adding them again or deleting the
+  organization; the account records it when its membership goes. `JoinedAt` is empty while an invitation is open: a
+  directory turning an invited member on or off no longer stamps it, and an administrator setting a member who had
+  accepted back to `invited` clears it and stamps a new `InvitedAt`. **What changes for a host:** a confirmed account,
+  one in use, or one the directory made is held too while an invitation is open, so an address that moved before may
+  not; and a password reset link followed by somebody already confirmed now makes their `invited` memberships
+  `active`. Memberships written before the upgrade read as open where the status is `invited` or there is an
+  `InvitedAt` with no `JoinedAt`, and as accepted where both are set, which includes an invitation a directory switched
+  on under an earlier release. A host that calls `FederatedOrganizationBinding.BindAsync` itself ends the invitation
+  on the membership, not on the account. Known limit: where the account has no room left for the note and no removed
+  membership is kept, the record goes with the membership.
 - **A `userName` whose address is not moved is not stored.** Where the `userName` was the account's email and a `PUT`
   or `PATCH` gives a new one that is then refused (an unaccepted invitation, a lapsed domain, another organization's
   person or domain, the token's own domains), the answer shows the earlier `userName`, and the same request moves the

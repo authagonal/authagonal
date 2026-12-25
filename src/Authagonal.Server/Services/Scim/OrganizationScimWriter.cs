@@ -227,13 +227,14 @@ internal sealed class OrganizationScimWriter(
     /// Whether the organisation may write the person's name, language and address: the address, and the new one
     /// if there is one, are in its domain; or its directory made the account, neither address is in another
     /// organisation's domain, and no other organisation has the person. An address is moved on the domain alone
-    /// only while the claim on the present address's domain has not lapsed. In no case is the address of somebody
-    /// who was invited and has not accepted moved (<see cref="IsAwaitingAcceptanceAsync"/>).
+    /// only while the claim on the present address's domain has not lapsed. In no case is the address moved of
+    /// somebody with an open invitation (<see cref="OpenInvitations"/>): nobody has shown that the account is theirs,
+    /// and moving its address hands it to whoever reads the new one.
     /// </summary>
     private async Task<bool> MayWriteProfileAsync(
         OrganizationScimWrite write, AuthUser account, string? newEmail, CancellationToken ct)
     {
-        if (newEmail is not null && await IsAwaitingAcceptanceAsync(write, account, ct))
+        if (newEmail is not null && await OpenInvitations.AnyAsync(memberships, account, write.Membership, ct))
             return false;
 
         // Taking up an unfinished create, it is the directory's account before there is a link to say so.
@@ -248,30 +249,6 @@ internal sealed class OrganizationScimWriter(
             && !await IsAnothersAddressAsync(write.Organization, newEmail, ct)
             && (await memberships.ListByUserAsync(account.Id, ct))
                 .All(m => m.OrganizationId == write.Organization.Id || m.Status == MembershipStatus.Removed);
-    }
-
-    /// <summary>
-    /// Whether the person was invited and has not accepted: by the row here, whatever the directory has set it to
-    /// since, or, for an account nobody has yet used, by an invitation to another organisation. Nobody has shown
-    /// that the account is theirs, and moving its address hands it to whoever reads the new one.
-    /// </summary>
-    private async Task<bool> IsAwaitingAcceptanceAsync(
-        OrganizationScimWrite write, AuthUser account, CancellationToken ct)
-    {
-        if (write.Membership is { } row && OrganizationOperations.IsUnaccepted(row))
-            return true;
-
-        // Invited here and joined since: that outweighs what a removal noted before. A sign-in through the
-        // organisation's own connection says so on the membership alone.
-        if (write.Membership is { InvitedAt: not null, JoinedAt: not null })
-            return false;
-
-        return !account.EmailConfirmed
-            && account.LastLoginAt is null
-            && write.Membership?.Scim is not { CreatedAccount: true }
-            && (account.CustomAttributes.Keys.Any(
-                    k => k.StartsWith(OrganizationOperations.NeverAcceptedAttribute, StringComparison.Ordinal))
-                || (await memberships.ListByUserAsync(account.Id, ct)).Any(OrganizationOperations.IsUnaccepted));
     }
 
     /// <summary>
@@ -473,7 +450,7 @@ internal sealed class OrganizationScimWriter(
                 write.Account.Id, groups, ScimClaims.OwnerKeyOf(organizationId), ct);
         // Before the row goes: it is what says an invitation was never accepted.
         if ((await memberships.GetAsync(organizationId, write.Account.Id, ct) ?? write.Membership) is { } going)
-            await OrganizationOperations.RememberInvitationAsync(users, going, logger, ct);
+            await OpenInvitations.RememberAsync(users, going, logger, ct);
         // The account's tag goes with the row, or it would go on naming the organisation by itself. It stays on an
         // address outside the organisation's domains, where it is what says the account was made for it: there a
         // removed row outranks it. In the domains, the next sign-in that named an organisation with auto-membership
@@ -531,18 +508,20 @@ internal sealed class OrganizationScimWriter(
         var row = await memberships.GetAsync(organizationId, userId, ct) ?? write.Membership!;
         // A DELETE sent again can find the removed row the first one wrote: its record is carried on as it is.
         var linked = row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false };
-        await memberships.UpsertAsync(new OrganizationMembership
+        var removed = new OrganizationMembership
         {
             OrganizationId = organizationId,
             UserId = userId,
             Status = MembershipStatus.Removed,
             Scim = linked ? new OrganizationMembershipScim { Unlinked = true, CreatedAccount = row.Scim!.CreatedAccount } : null,
             InvitedByUserId = row.InvitedByUserId,
-            InvitedAt = row.InvitedAt ?? (row.Status == MembershipStatus.Invited ? row.CreatedAt : null),
+            InvitedAt = row.InvitedAt,
             JoinedAt = row.JoinedAt,
             CreatedAt = row.CreatedAt,
             UpdatedAt = DateTimeOffset.UtcNow,
-        }, ct);
+        };
+        OpenInvitations.KeepOpen(removed, row);
+        await memberships.UpsertAsync(removed, ct);
     }
 
     // A create that links an account whose address was never confirmed, where nothing says this organisation's
@@ -1015,15 +994,13 @@ internal sealed class OrganizationScimWriter(
         };
 
         // Somebody removed while invited is invited still: adding them again is not their accepting.
-        if (row is null
-            && OrganizationOperations.UnacceptedSince(write.Account, stored, write.Organization.Id) is { } invited)
+        if (row is null && OpenInvitations.Since(write.Account, stored, write.Organization.Id) is { } invited)
             next.InvitedAt = invited;
         if (write.Active is { } active)
             next.Status = active ? MembershipStatus.Active : MembershipStatus.Suspended;
         // An invitation the directory switches on or off is not one its person has accepted: the row goes on saying
-        // it was an invitation, and JoinedAt waits for the person.
-        if (row?.Status == MembershipStatus.Invited && next.Status != MembershipStatus.Invited)
-            next.InvitedAt ??= row.CreatedAt;
+        // it is open, and JoinedAt waits for the person.
+        OpenInvitations.KeepOpen(next, row);
         if (next.Status == MembershipStatus.Active && row?.Status != MembershipStatus.Active && next.InvitedAt is null)
             next.JoinedAt ??= now;
 

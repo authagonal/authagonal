@@ -878,7 +878,7 @@ public static class SamlEndpoints
         if (!string.IsNullOrWhiteSpace(config.OrganizationId))
         {
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
-                memberships, config.OrganizationId, user.Id, connectionId, logger,
+                memberships, userStore, config.OrganizationId, user.Id, connectionId, logger,
                 httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
 
             // Somebody removed and signing in through it again gets back what the removal took off their account.

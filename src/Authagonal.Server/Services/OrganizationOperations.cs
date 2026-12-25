@@ -229,7 +229,7 @@ public sealed partial class OrganizationOperations(
         // The credentials first, so that a directory stops writing into what is being emptied.
         await RevokeScopedTokensAsync(id, actor, ct);
         foreach (var membership in await membershipStore.ListByOrganizationAsync(id, ct))
-            await DeleteMembershipAsync(id, membership.UserId, ct);
+            await DeleteWithOrganizationAsync(membership, ct);
         await DeleteGroupsAsync(id, ct);
 
         try
@@ -251,7 +251,7 @@ public sealed partial class OrganizationOperations(
         try
         {
             foreach (var membership in await membershipStore.ListByOrganizationAsync(id, CancellationToken.None))
-                await DeleteMembershipAsync(id, membership.UserId, CancellationToken.None);
+                await DeleteWithOrganizationAsync(membership, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -260,6 +260,14 @@ public sealed partial class OrganizationOperations(
         await audit.LogAsync(new AuditEntry(actor, "organization.deleted", "organization", id, org.Slug, OrganizationId: id), CancellationToken.None);
 
         return OperationResult<bool>.Ok(true);
+    }
+
+    // Deleting the organisation is not its people's accepting: an open invitation is noted before its row goes.
+    private async Task DeleteWithOrganizationAsync(OrganizationMembership membership, CancellationToken ct)
+    {
+        if (OpenInvitations.IsOpen(membership))
+            await OpenInvitations.RememberAsync(userStore, membership, logger, ct);
+        await DeleteMembershipAsync(membership.OrganizationId, membership.UserId, ct);
     }
 
     // A token store finds by hash or by client alone, so the organisation's tokens are found through the clients.
@@ -384,7 +392,7 @@ public sealed partial class OrganizationOperations(
             Status = resolvedStatus,
             // Added back short of active, an invitation nobody accepted stays one. Added as active, the
             // administrator vouches for them.
-            InvitedAt = resolvedStatus == MembershipStatus.Active ? null : UnacceptedSince(user, held, organizationId),
+            InvitedAt = resolvedStatus == MembershipStatus.Active ? null : OpenInvitations.Since(user, held, organizationId),
             JoinedAt = resolvedStatus == MembershipStatus.Active ? now : null,
             CreatedAt = now,
         };
@@ -393,8 +401,8 @@ public sealed partial class OrganizationOperations(
         if (!await membershipStore.ReplaceIfUnchangedAsync(held, membership, ct))
             return OperationResult<MembershipDto>.Conflict("membership_exists");
         await RestoreTagAsync(orgStore, userStore, membershipStore, organizationId, user.Id, logger, CancellationToken.None);
-        if (membership.JoinedAt is not null)
-            await RememberInvitationAsync(userStore, membership, logger, CancellationToken.None);
+        if (resolvedStatus == MembershipStatus.Active)
+            await CloseForAdministratorAsync(organizationId, user.Id);
         await audit.LogAsync(new AuditEntry(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(MembershipDto.From(membership, user));
@@ -423,14 +431,16 @@ public sealed partial class OrganizationOperations(
             {
                 if (!IsValidStatus(status))
                     return OperationResult<MembershipDto>.Invalid("invalid_status");
+                if (status == MembershipStatus.Invited)
+                    OpenInvitations.Reopen(membership);
                 // An invitation a directory switched on has no JoinedAt yet: this request lets the person in.
                 if (status == MembershipStatus.Active
                     && (membership.Status != MembershipStatus.Active || membership.InvitedAt is not null))
                     membership.JoinedAt ??= DateTimeOffset.UtcNow;
-                // Suspending an invitation is not the person's accepting it.
-                if (membership.Status == MembershipStatus.Invited && status is not (MembershipStatus.Invited or MembershipStatus.Active))
-                    membership.InvitedAt ??= membership.CreatedAt;
                 membership.Status = status;
+                // Suspending an invitation is not the person's accepting it.
+                if (status != MembershipStatus.Active)
+                    OpenInvitations.KeepOpen(membership, read);
                 membership.NeverAdmitted = false;
             }
 
@@ -452,7 +462,7 @@ public sealed partial class OrganizationOperations(
         if (status == MembershipStatus.Active)
         {
             await RestoreTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, CancellationToken.None);
-            await RememberInvitationAsync(userStore, membership, logger, CancellationToken.None);
+            await CloseForAdministratorAsync(organizationId, userId);
         }
         await audit.LogAsync(new AuditEntry(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
         // The row was read before it was saved, so the group roles saved with it may be ones a group has since
@@ -463,6 +473,23 @@ public sealed partial class OrganizationOperations(
 
         return OperationResult<MembershipDto>.Ok(
             MembershipDto.From(membership, await userStore.GetAsync(userId, ct)));
+    }
+
+    // An administrator adding or setting the member active ends the organisation's invitation. The membership is
+    // written by now, so a store's failure here does not fail the request.
+    private async Task CloseForAdministratorAsync(string organizationId, string userId)
+    {
+        try
+        {
+            await OpenInvitations.CloseAsync(
+                membershipStore, userStore, userId, organizationId, logger, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex,
+                "Could not end the invitation of {UserId} to organization {OrganizationId}, who is a member now; "
+                + "setting them active again ends it", userId, organizationId);
+        }
     }
 
     /// <summary>
@@ -477,7 +504,8 @@ public sealed partial class OrganizationOperations(
         if (await membershipStore.GetAsync(organizationId, userId, ct) is not { } row)
             return OperationResult<bool>.NotFound("membership_not_found");
 
-        await RememberInvitationAsync(userStore, row, logger, ct);
+        // Removal is not acceptance: before the row goes, which is what says an invitation is open.
+        await OpenInvitations.RememberAsync(userStore, row, logger, ct);
         // Before the row goes, which is the only record that the organisation's directory had them.
         if (row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false })
             await RememberDirectoryHadAsync(userStore, organizationId, userId, logger, ct);
@@ -607,50 +635,6 @@ public sealed partial class OrganizationOperations(
         return false;
     }
 
-    // Followed by an organisation's id, on the account of somebody removed from it while invited there and not yet
-    // accepted: a membership made again says so, and adding them back is not their accepting.
-    internal const string NeverAcceptedAttribute = OwnMarks.Record + "never_accepted:";
-
-    /// <summary>Whether the membership is, or began as, an invitation its person has not accepted.</summary>
-    internal static bool IsUnaccepted(OrganizationMembership membership) =>
-        membership.Status == MembershipStatus.Invited || membership is { InvitedAt: not null, JoinedAt: null };
-
-    /// <summary>
-    /// Records on the account what <paramref name="row"/> says of an invitation, for when the row is gone: one not
-    /// accepted is noted, and one accepted, or vouched for by an administrator, drops an earlier note. Called before a
-    /// membership goes, and after one is made active by an administrator.
-    /// </summary>
-    internal static Task RememberInvitationAsync(
-        IUserStore userStore, OrganizationMembership row, ILogger logger, CancellationToken ct) =>
-        ChangeAccountAsync(userStore, row.UserId, user =>
-            IsUnaccepted(row)
-                ? NoteRemoval(user, NeverAcceptedAttribute, row.OrganizationId,
-                    (row.InvitedAt ?? row.CreatedAt).UtcTicks.ToString(CultureInfo.InvariantCulture), logger)
-                : row.JoinedAt is not null && user.CustomAttributes.Remove(NeverAcceptedAttribute + row.OrganizationId), ct);
-
-    /// <summary>The person has accepted an invitation: nothing noted of an unaccepted one holds any longer.</summary>
-    internal static Task ForgetInvitationsAsync(IUserStore userStore, string userId, CancellationToken ct) =>
-        ChangeAccountAsync(userStore, userId, user =>
-        {
-            var noted = user.CustomAttributes.Keys
-                .Where(k => k.StartsWith(NeverAcceptedAttribute, StringComparison.Ordinal)).ToList();
-            foreach (var key in noted)
-                user.CustomAttributes.Remove(key);
-            return noted.Count > 0;
-        }, ct);
-
-    /// <summary>
-    /// When the person was invited to the organisation, where they were and have not accepted: by the note a removal
-    /// left on the account, else by the removed row <paramref name="held"/>. Null otherwise.
-    /// </summary>
-    internal static DateTimeOffset? UnacceptedSince(AuthUser account, OrganizationMembership? held, string organizationId)
-    {
-        if (account.CustomAttributes.TryGetValue(NeverAcceptedAttribute + organizationId, out var note)
-            && long.TryParse(NotedValue(note), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks))
-            return new DateTimeOffset(ticks, TimeSpan.Zero);
-        return held is { InvitedAt: { } invited, JoinedAt: null } ? invited : null;
-    }
-
     private static Task RememberDirectoryHadAsync(
         IUserStore userStore, string organizationId, string userId, ILogger logger, CancellationToken ct) =>
         ChangeAccountAsync(userStore, userId,
@@ -663,7 +647,7 @@ public sealed partial class OrganizationOperations(
     /// Notes a removal from <paramref name="organizationId"/> as "{when, in ticks}|{value}", first dropping what was
     /// noted of the organisations removed from longest ago where there would be too many.
     /// </summary>
-    private static bool NoteRemoval(AuthUser user, string note, string organizationId, string value, ILogger logger)
+    internal static bool NoteRemoval(AuthUser user, string note, string organizationId, string value, ILogger logger)
     {
         var dropped = user.CustomAttributes
             .Select(a => (a.Key, Organization: NotedOrganization(a.Key), At: a.Value.Split('|')[0]))
@@ -682,10 +666,11 @@ public sealed partial class OrganizationOperations(
     private static string? NotedOrganization(string attribute) =>
         attribute.StartsWith(ClearedTagAttribute, StringComparison.Ordinal) ? attribute[ClearedTagAttribute.Length..]
         : attribute.StartsWith(DirectoryHadAttribute, StringComparison.Ordinal) ? attribute[DirectoryHadAttribute.Length..]
-        : attribute.StartsWith(NeverAcceptedAttribute, StringComparison.Ordinal) ? attribute[NeverAcceptedAttribute.Length..]
+        : attribute.StartsWith(OpenInvitations.NoteAttribute, StringComparison.Ordinal)
+            ? attribute[OpenInvitations.NoteAttribute.Length..]
         : null;
 
-    private static string NotedValue(string note) => note[(note.IndexOf('|') + 1)..];
+    internal static string NotedValue(string note) => note[(note.IndexOf('|') + 1)..];
 
     /// <summary>
     /// For somebody whose membership is active again: puts back the account tag a removal from the organisation took off,
@@ -845,7 +830,7 @@ public sealed partial class OrganizationOperations(
 
     // Written against the revision read, and read again when the store refuses it. `change` says whether there is
     // anything to write. Returns whether it was written.
-    private static async Task<bool> ChangeAccountAsync(
+    internal static async Task<bool> ChangeAccountAsync(
         IUserStore userStore, string userId, Func<AuthUser, bool> change, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)

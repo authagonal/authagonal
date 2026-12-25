@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
-using Authagonal.Server.Services.OrganizationEvents;
 using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Server.Services;
@@ -42,10 +41,13 @@ public static class FederatedOrganizationBinding
     /// <see cref="OrganizationSelector"/> performs for a verified email domain.
     /// </para>
     /// <para>
-    /// A <see cref="MembershipStatus.Suspended"/> row is never modified, and that is the security half.
+    /// A <see cref="MembershipStatus.Suspended"/> row is never re-activated, and that is the security half.
     /// Suspension is how an administrator revokes access without destroying the record; re-activating
     /// it here would mean anyone suspended could restore their own access simply by signing in again,
-    /// which is the one thing suspension has to prevent.
+    /// which is the one thing suspension has to prevent. Where its invitation was still open, the sign-in
+    /// accepts it, which stamps JoinedAt and changes nothing else (<c>OpenInvitations</c>). These public
+    /// overloads end an invitation on the membership only; the library's own callback and ACS also drop
+    /// what the account records of it.
     /// </para>
     /// </remarks>
     public static Task<Claim> BindAsync(
@@ -58,8 +60,20 @@ public static class FederatedOrganizationBinding
         BindAsync(memberships, organizationId, userId, connectionId, logger, null, ct);
 
     /// <inheritdoc cref="BindAsync(IOrganizationMembershipStore, string, string, string, ILogger, CancellationToken)"/>
-    public static async Task<Claim> BindAsync(
+    public static Task<Claim> BindAsync(
         IOrganizationMembershipStore memberships,
+        string organizationId,
+        string userId,
+        string connectionId,
+        ILogger logger,
+        OrganizationGroupRoles? groupRoles,
+        CancellationToken ct = default) =>
+        BindAsync(memberships, null, organizationId, userId, connectionId, logger, groupRoles, ct);
+
+    // With the account store, the invitation is ended on the account as well as on the row.
+    internal static async Task<Claim> BindAsync(
+        IOrganizationMembershipStore memberships,
+        IUserStore? users,
         string organizationId,
         string userId,
         string connectionId,
@@ -86,6 +100,30 @@ public static class FederatedOrganizationBinding
             existing = current;
         }
 
+        // Signing in through the organisation's own connection accepts its invitation, whether that made the row,
+        // found the invitation waiting, or found it switched on or off by the directory.
+        if ((await OpenInvitations.CloseAsync(memberships, users, userId, organizationId, logger, ct)).Count > 0)
+        {
+            logger.LogInformation(
+                "Accepted {UserId}'s invitation to organization {OrganizationId}: they signed in through "
+                + "organization-scoped connection {ConnectionId}",
+                userId, organizationId, connectionId);
+
+            // The invitation was read before it was saved back, with whatever group roles it held then.
+            if (groupRoles is not null)
+            {
+                try
+                {
+                    await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Could not check the group roles of {UserId} in organization {OrganizationId}",
+                        userId, organizationId);
+                }
+            }
+        }
+
         return new Claim(CookieSignInHelper.ConnectionOrganizationClaim, organizationId);
 
         async Task<bool> TryBindAsync(OrganizationMembership? existing)
@@ -109,54 +147,7 @@ public static class FederatedOrganizationBinding
                     + "through organization-scoped connection {ConnectionId}",
                     organizationId, userId, connectionId);
             }
-            else if (existing is { Status: MembershipStatus.Active, InvitedAt: not null, JoinedAt: null })
-            {
-                // An invitation a directory switched on: signing in through the organization's own connection is
-                // the person accepting it.
-                var accepted = OrganizationEventDiff.Clone(existing)!;
-                accepted.JoinedAt = accepted.UpdatedAt = DateTimeOffset.UtcNow;
-                return await memberships.ReplaceIfUnchangedAsync(existing, accepted, ct);
-            }
-            else if (string.Equals(existing.Status, MembershipStatus.Invited, StringComparison.Ordinal))
-            {
-                var now = DateTimeOffset.UtcNow;
-                var written = await memberships.ReplaceIfUnchangedAsync(existing, new OrganizationMembership
-                {
-                    OrganizationId = existing.OrganizationId,
-                    UserId = existing.UserId,
-                    Status = MembershipStatus.Active,
-                    Roles = [.. existing.Roles],
-                    GroupRoles = [.. existing.GroupRoles],
-                    Scim = existing.Scim,
-                    InvitedByUserId = existing.InvitedByUserId,
-                    InvitedAt = existing.InvitedAt,
-                    JoinedAt = now,
-                    CreatedAt = existing.CreatedAt,
-                    UpdatedAt = now,
-                }, ct);
-                if (!written)
-                    return false;
-
-                logger.LogInformation(
-                    "Accepted {UserId}'s invitation to organization {OrganizationId}: they signed in through "
-                    + "organization-scoped connection {ConnectionId}",
-                    userId, organizationId, connectionId);
-
-                // The invitation was read before it was saved back, with whatever group roles it held then.
-                if (groupRoles is not null)
-                {
-                    try
-                    {
-                        await groupRoles.RefreshMemberAsync(organizationId, userId, CancellationToken.None);
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.LogError(ex, "Could not check the group roles of {UserId} in organization {OrganizationId}",
-                            userId, organizationId);
-                    }
-                }
-            }
-            else if (!string.Equals(existing.Status, MembershipStatus.Active, StringComparison.Ordinal))
+            else if (existing.Status is not (MembershipStatus.Active or MembershipStatus.Invited))
             {
                 // Left exactly as it is — see the remarks. Logged because the sign-in succeeds and the
                 // token mint then refuses, which is otherwise an unexplained access_denied.

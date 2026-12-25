@@ -1,14 +1,14 @@
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
-using Authagonal.Server.Services.OrganizationEvents;
 
 namespace Authagonal.Server.Services;
 
 /// <summary>
 /// Turns an organisation invite into a membership when the invitee accepts it: every
 /// <see cref="MembershipStatus.Invited"/> membership the user holds becomes
-/// <see cref="MembershipStatus.Active"/> the moment their address is confirmed.
+/// <see cref="MembershipStatus.Active"/> the moment their address is confirmed, and every open invitation of the
+/// account ends (<c>OpenInvitations</c>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -16,7 +16,7 @@ namespace Authagonal.Server.Services;
 /// password reset does, and that redemption marks the email confirmed and fires
 /// <see cref="IAuthHook.OnEmailConfirmedAsync"/> (only when it was not already confirmed), so the hook
 /// needs no state of its own about which invite was accepted. It also runs for an address confirmed any
-/// other way, which is the same fact.
+/// other way, which is the same fact, and when somebody already confirmed follows a mailed password link.
 /// </para>
 /// <para>
 /// Only <see cref="MembershipStatus.Invited"/> rows move; a suspended membership is an operator's decision
@@ -61,64 +61,18 @@ public sealed class OrganizationInviteActivationHook(
         var memberships = services.GetService<IOrganizationMembershipStore>();
         if (memberships is null) return;
         var audit = services.GetService<IAuditLogger>();
-        if (services.GetService<IUserStore>() is { } accounts)
-            await OrganizationOperations.ForgetInvitationsAsync(accounts, userId, ct);
+        var accounts = services.GetService<IUserStore>();
 
-        foreach (var membership in await memberships.ListByUserAsync(userId, ct))
+        foreach (var organizationId in await OpenInvitations.CloseAsync(memberships, accounts, userId, null, logger, ct))
         {
-            if (!await TryActivateAsync(memberships, membership, ct))
-            {
-                await TryRecordAcceptanceAsync(memberships, membership, ct);
-                continue;
-            }
-
-            await RefreshGroupRolesAsync(services, membership.OrganizationId, userId);
+            await RefreshGroupRolesAsync(services, organizationId, userId);
             // Somebody removed and since invited back gets what the removal took off, now that they are a member.
-            if (services.GetService<IOrganizationStore>() is { } organizations
-                && services.GetService<IUserStore>() is { } users)
+            if (services.GetService<IOrganizationStore>() is { } organizations && accounts is not null)
                 await OrganizationOperations.RestoreTagAsync(
-                    organizations, users, memberships, membership.OrganizationId, userId, logger, CancellationToken.None);
+                    organizations, accounts, memberships, organizationId, userId, logger, CancellationToken.None);
             if (audit is not null)
-                await audit.LogAsync(new AuditEntry(userId, "organization.member.joined", "organization", membership.OrganizationId,
-                    $"user={userId}", OrganizationId: membership.OrganizationId), ct);
-        }
-    }
-
-    // Written only where the row is still the one read: a suspension or a removal made since stands.
-    private static async Task<bool> TryActivateAsync(
-        IOrganizationMembershipStore memberships, OrganizationMembership? read, CancellationToken ct)
-    {
-        for (var attempt = 0; attempt < 5 && read is { Status: MembershipStatus.Invited }; attempt++)
-        {
-            // A copy: a store may hand out the instance it holds, which is what the write compares against.
-            var next = OrganizationEventDiff.Clone(read)!;
-            var now = DateTimeOffset.UtcNow;
-            next.Status = MembershipStatus.Active;
-            next.JoinedAt ??= now;
-            next.UpdatedAt = now;
-            if (await memberships.ReplaceIfUnchangedAsync(read, next, ct))
-                return true;
-
-            read = await memberships.GetAsync(read.OrganizationId, read.UserId, ct);
-        }
-        return false;
-    }
-
-    // An invitation a directory has already switched on or off: the status stands, and the row now says the person
-    // accepted.
-    private static async Task TryRecordAcceptanceAsync(
-        IOrganizationMembershipStore memberships, OrganizationMembership read, CancellationToken ct)
-    {
-        var current = (OrganizationMembership?)read;
-        for (var attempt = 0; attempt < 5 && current is { InvitedAt: not null, JoinedAt: null }
-             && current.Status is MembershipStatus.Active or MembershipStatus.Suspended or MembershipStatus.Removed; attempt++)
-        {
-            var next = OrganizationEventDiff.Clone(current)!;
-            next.JoinedAt = next.UpdatedAt = DateTimeOffset.UtcNow;
-            if (await memberships.ReplaceIfUnchangedAsync(current, next, ct))
-                return;
-
-            current = await memberships.GetAsync(current.OrganizationId, current.UserId, ct);
+                await audit.LogAsync(new AuditEntry(userId, "organization.member.joined", "organization", organizationId,
+                    $"user={userId}", OrganizationId: organizationId), ct);
         }
     }
 
