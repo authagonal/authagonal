@@ -757,31 +757,36 @@ public static class SamlEndpoints
         else
         {
             // Update name fields if they were empty and we now have them
-            var updated = false;
-            if (string.IsNullOrEmpty(user.FirstName) && !string.IsNullOrEmpty(userInfo.FirstName))
+            bool FillNames(AuthUser account)
             {
-                user.FirstName = userInfo.FirstName;
-                updated = true;
-            }
-            if (string.IsNullOrEmpty(user.LastName) && !string.IsNullOrEmpty(userInfo.LastName))
-            {
-                user.LastName = userInfo.LastName;
-                updated = true;
-            }
-            if (updated)
-            {
-                user.UpdatedAt = DateTimeOffset.UtcNow;
-                try
+                var filled = false;
+                if (string.IsNullOrEmpty(account.FirstName) && !string.IsNullOrEmpty(userInfo.FirstName))
                 {
-                    await userStore.UpdateAsync(user, ct);
+                    account.FirstName = userInfo.FirstName;
+                    filled = true;
                 }
-                catch (UserNotFoundException)
+                if (string.IsNullOrEmpty(account.LastName) && !string.IsNullOrEmpty(userInfo.LastName))
                 {
-                    // Deleted since it was read. This is a browser navigation, so it goes back with an error
-                    // rather than on to the middleware's JSON 404.
-                    logger.LogWarning("SAML login for user {UserId} stopped: the account was deleted during the callback", user.Id);
-                    return RedirectWithError(relayState, "saml_error", "This account no longer exists.");
+                    account.LastName = userInfo.LastName;
+                    filled = true;
                 }
+                if (filled)
+                    account.UpdatedAt = DateTimeOffset.UtcNow;
+                return filled;
+            }
+
+            if ((string.IsNullOrEmpty(user.FirstName) && !string.IsNullOrEmpty(userInfo.FirstName))
+                || (string.IsNullOrEmpty(user.LastName) && !string.IsNullOrEmpty(userInfo.LastName)))
+            {
+                var (outcome, current) = await FederatedSignInWrite.ApplyAsync(userStore, user, FillNames, ct);
+                if (current is null)
+                {
+                    // This is a browser navigation, so it goes back with an error rather than on to the
+                    // middleware's JSON.
+                    logger.LogWarning("SAML login for user {UserId} stopped while its name was being written: {Outcome}", user.Id, outcome);
+                    return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(outcome));
+                }
+                user = current;
             }
         }
 
@@ -800,8 +805,23 @@ public static class SamlEndpoints
                 userStore, mfaStore, grantStore,
                 httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, ct: ct);
             // A sign-in through a provider trusted for the address accepts an invitation as a mailed link does.
-            if (adoption == FederatedDomainTrust.Adoption.Trusted && UserInviteOperations.NoteAccepted(user, logger))
-                await userStore.UpdateAsync(user, ct);
+            if (adoption == FederatedDomainTrust.Adoption.Trusted)
+            {
+                var (outcome, current) = await FederatedSignInWrite.ApplyAsync(
+                    userStore, user, account => UserInviteOperations.NoteAccepted(account, logger), ct);
+                if (current is null)
+                {
+                    logger.LogWarning("SAML login for user {UserId} stopped while the account was being adopted: {Outcome}", user.Id, outcome);
+                    return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(outcome));
+                }
+                user = current;
+                // Deactivated since the check above.
+                if (!user.IsActive)
+                {
+                    logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
+                    return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
+                }
+            }
         }
 
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or

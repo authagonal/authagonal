@@ -703,31 +703,36 @@ public static class OidcEndpoints
         else
         {
             // Update name fields if they were empty and we now have them
-            var updated = false;
-            if (string.IsNullOrEmpty(user.FirstName) && !string.IsNullOrEmpty(givenName))
+            bool FillNames(AuthUser account)
             {
-                user.FirstName = givenName;
-                updated = true;
-            }
-            if (string.IsNullOrEmpty(user.LastName) && !string.IsNullOrEmpty(familyName))
-            {
-                user.LastName = familyName;
-                updated = true;
-            }
-            if (updated)
-            {
-                user.UpdatedAt = DateTimeOffset.UtcNow;
-                try
+                var filled = false;
+                if (string.IsNullOrEmpty(account.FirstName) && !string.IsNullOrEmpty(givenName))
                 {
-                    await userStore.UpdateAsync(user, ct);
+                    account.FirstName = givenName;
+                    filled = true;
                 }
-                catch (UserNotFoundException)
+                if (string.IsNullOrEmpty(account.LastName) && !string.IsNullOrEmpty(familyName))
                 {
-                    // Deleted since it was read. This is a browser navigation, so it goes back with an error
-                    // rather than on to the middleware's JSON 404.
-                    logger.LogWarning("OIDC login for user {UserId} stopped: the account was deleted during the callback", user.Id);
-                    return RedirectWithError(returnUrl, "oidc_error", "This account no longer exists.");
+                    account.LastName = familyName;
+                    filled = true;
                 }
+                if (filled)
+                    account.UpdatedAt = DateTimeOffset.UtcNow;
+                return filled;
+            }
+
+            if ((string.IsNullOrEmpty(user.FirstName) && !string.IsNullOrEmpty(givenName))
+                || (string.IsNullOrEmpty(user.LastName) && !string.IsNullOrEmpty(familyName)))
+            {
+                var (outcome, current) = await FederatedSignInWrite.ApplyAsync(userStore, user, FillNames, ct);
+                if (current is null)
+                {
+                    // This is a browser navigation, so it goes back with an error rather than on to the
+                    // middleware's JSON.
+                    logger.LogWarning("OIDC login for user {UserId} stopped while its name was being written: {Outcome}", user.Id, outcome);
+                    return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(outcome));
+                }
+                user = current;
             }
         }
 
@@ -746,8 +751,23 @@ public static class OidcEndpoints
                 userStore, mfaStore, grantStore,
                 httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, ct: ct);
             // A sign-in through a provider trusted for the address accepts an invitation as a mailed link does.
-            if (adoption == FederatedDomainTrust.Adoption.Trusted && UserInviteOperations.NoteAccepted(user, logger))
-                await userStore.UpdateAsync(user, ct);
+            if (adoption == FederatedDomainTrust.Adoption.Trusted)
+            {
+                var (outcome, current) = await FederatedSignInWrite.ApplyAsync(
+                    userStore, user, account => UserInviteOperations.NoteAccepted(account, logger), ct);
+                if (current is null)
+                {
+                    logger.LogWarning("OIDC login for user {UserId} stopped while the account was being adopted: {Outcome}", user.Id, outcome);
+                    return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(outcome));
+                }
+                user = current;
+                // Deactivated since the check above.
+                if (!user.IsActive)
+                {
+                    logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
+                    return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
+                }
+            }
         }
 
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or

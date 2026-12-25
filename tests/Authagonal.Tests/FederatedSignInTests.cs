@@ -51,9 +51,19 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         /// <summary>Replaces <see cref="IUserStore.AddLoginAsync"/>; it is handed the real write.</summary>
         public Func<Func<Task>, Task>? Add { get; set; }
         public Exception? Find { get; set; }
+        /// <summary>Run before each <see cref="IUserStore.UpdateAsync"/>, with the account about to be written.</summary>
+        public Func<AuthUser, Task>? BeforeUpdate { get; set; }
 
-        public IUserStore Over(IUserStore users) => Intercept<IUserStore>.Around(users, (method, _, call) => method.Name switch
+        private static async Task RunFirstAsync(Func<Task> first, Func<Task> write)
         {
+            await first();
+            await write();
+        }
+
+        public IUserStore Over(IUserStore users) => Intercept<IUserStore>.Around(users, (method, args, call) => method.Name switch
+        {
+            nameof(IUserStore.UpdateAsync) when BeforeUpdate is { } before =>
+                RunFirstAsync(() => before((AuthUser)args[0]!), () => (Task)call()!),
             nameof(IUserStore.AddLoginAsync) when Add is { } add => add(() => (Task)call()!),
             nameof(IUserStore.FindLoginAsync) when Find is { } error => Task.FromException<ExternalLoginInfo?>(error),
             _ => call(),
@@ -392,6 +402,109 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         AssertSignedIn(await host.SignInFromANewBrowserAsync());
         var user = await host.Users.FindByEmailAsync(Email);
         Assert.Equal(user!.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+    }
+
+    private const string AcceptedNote = Authagonal.Server.Services.UserInviteOperations.ConfirmedByLinkAttribute;
+
+    private static async Task<AuthUser> SeedAccountAsync(Host host, bool confirmed)
+    {
+        var account = new AuthUser
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Email = Email,
+            NormalizedEmail = Email.ToUpperInvariant(),
+            EmailConfirmed = confirmed,
+            SecurityStamp = Guid.NewGuid().ToString("N"),
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+        await host.Users.CreateAsync(account);
+        return account;
+    }
+
+    /// <summary>Changes the account from elsewhere, once, just before the sign-in writes what <paramref name="at"/> picks.</summary>
+    private static Func<bool> Overtake(Host host, Func<AuthUser, bool> at, Action<AuthUser> change)
+    {
+        var done = false;
+        host.Links.BeforeUpdate = async writing =>
+        {
+            if (done || !at(writing)) return;
+            done = true;
+            var stored = (await host.Users.GetAsync(writing.Id))!;
+            change(stored);
+            await host.Users.UpdateAsync(stored);
+        };
+        return () => done;
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ASignInThatFillsInAName_GoesThroughOverAWriteFromElsewhere(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var overtaken = Overtake(host, writing => !string.IsNullOrEmpty(writing.FirstName), stored => stored.CompanyName = "Elsewhere");
+
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+
+        Assert.True(overtaken());
+        var after = (await host.Users.GetAsync(account.Id))!;
+        Assert.Equal("Elsewhere", after.CompanyName);
+        Assert.False(string.IsNullOrEmpty(after.FirstName));
+        Assert.Equal(account.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ATrustedSignInThatAdoptsAnAccount_GoesThroughOverAWriteFromElsewhere(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedAccountAsync(host, confirmed: false);
+        var overtaken = Overtake(
+            host, writing => writing.CustomAttributes.ContainsKey(AcceptedNote), stored => stored.CompanyName = "Elsewhere");
+
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+
+        Assert.True(overtaken());
+        var after = (await host.Users.GetAsync(account.Id))!;
+        Assert.Equal("Elsewhere", after.CompanyName);
+        Assert.Contains(AcceptedNote, after.CustomAttributes.Keys);
+        Assert.Equal(account.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+    }
+
+    [Theory]
+    [InlineData("oidc", "deactivated")]
+    [InlineData("saml", "deactivated")]
+    [InlineData("oidc", "address")]
+    [InlineData("saml", "address")]
+    public async Task ATrustedSignInOfAnAccountDeactivatedOrMovedMeanwhile_SignsNobodyIn(string protocol, string change)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedAccountAsync(host, confirmed: false);
+        var overtaken = Overtake(host, writing => writing.CustomAttributes.ContainsKey(AcceptedNote), stored =>
+        {
+            if (change == "deactivated")
+            {
+                stored.IsActive = false;
+            }
+            else
+            {
+                stored.Email = "moved@example.com";
+                stored.NormalizedEmail = "MOVED@EXAMPLE.COM";
+            }
+        });
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(overtaken());
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Contains("error=", response.Headers.Location!.ToString(), StringComparison.Ordinal);
+        Assert.False(response.Headers.Contains("Set-Cookie")
+            && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".Authagonal.Auth=", StringComparison.Ordinal)));
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+        if (change == "address")
+            Assert.DoesNotContain(AcceptedNote, (await host.Users.GetAsync(account.Id))!.CustomAttributes.Keys);
     }
 
     private async Task<Host> StartAsync(
