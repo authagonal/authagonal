@@ -64,6 +64,10 @@ public sealed class TableUserStore(
     // it first — the model's plaintext values drive index keys, never the stored ciphertext.
     private readonly IFieldCipher _cipher = fieldCipher ?? NullFieldCipher.Instance;
 
+    // What the custom attributes may take, as JSON, under a field cipher. A property holds 32,768 characters and
+    // what is stored is the ciphertext: a cipher that answers in base64 fits about 24,500 characters in that.
+    private const int RoomUnderACipher = 24_000;
+
     // Blind-index tokenization (opt-in). When null, index rows stay keyed on plaintext (current behavior).
     // When supplied (Cloud, per-tenant idx-{prefix} HMAC key), lookup-index PartitionKeys become HMAC
     // tokens so a dump exposes no addresses/ids. _tokenizer is passthrough when off, so the WRITE path is
@@ -729,6 +733,9 @@ public sealed class TableUserStore(
     // through untouched (ResolveManyAsync handles per-item passthrough).
     private async Task DecryptEntityAsync(UserEntity e, CancellationToken ct)
     {
+        if (_cipher is not NullFieldCipher)
+            e.CustomAttributesRoom = RoomUnderACipher;
+
         var fields = new[] { e.Email, e.NormalizedEmail, e.FirstName, e.LastName, e.Phone, e.CompanyName, e.CustomAttributesJson, e.PendingClaimJson, e.SecurityStamp, e.PendingPasswordHash, e.RolesJson };
         var idx = new List<int>(fields.Length);
         var toResolve = new List<string>(fields.Length);

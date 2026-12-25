@@ -40,6 +40,9 @@ public sealed class UserEntity : ITableEntity
     public DateTimeOffset? ScimDeletedAt { get; set; }
     public string RolesJson { get; set; } = "[]";
     public string CustomAttributesJson { get; set; } = "{}";
+
+    // Carried onto the account that is read, never written: the table serializer takes public properties only.
+    internal int? CustomAttributesRoom { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }
     public DateTimeOffset? LastLoginAt { get; set; }
@@ -124,6 +127,7 @@ public sealed class UserEntity : ITableEntity
         ScimDeletedAt = ScimDeletedAt,
         Roles = JsonSerializer.Deserialize(RolesJson, AzureJsonContext.Default.ListString) ?? [],
         CustomAttributes = JsonSerializer.Deserialize(CustomAttributesJson, AzureJsonContext.Default.DictionaryStringString) ?? [],
+        CustomAttributesRoom = CustomAttributesRoom,
         CreatedAt = CreatedAt,
         UpdatedAt = UpdatedAt,
         LastLoginAt = LastLoginAt,

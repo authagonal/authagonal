@@ -232,7 +232,7 @@ Table, SQL und DynamoDB alle behalten. Ein Host mit eigenem `IUserStore` muss `C
 die mit `authagonal:` beginnen, schreibt nur der Server. Von einer früheren Version übernommene oder angelegte Konten
 tragen keinen Vermerk; die nächste erstmalige Verknüpfung mit einem solchen Konto, dessen Adresse noch unbestätigt ist,
 entfernt daher einmal, was es besitzt. Ebenso fehlt der Vermerk bei einem Konto, dessen
-benutzerdefinierte Attribute er über 24.000 Zeichen als JSON bringen würde: Das Konto wird übernommen, eine Warnung
+benutzerdefinierte Attribute er über 32.500 Zeichen als JSON (auf Azure Table mit Feldverschlüsselung 24.000) bringen würde: Das Konto wird übernommen, eine Warnung
 wird protokolliert, und die nächste erstmalige Verknüpfung, solange es unbestätigt ist, entfernt erneut, was es besitzt.
 
 ## Verhindern, dass externe IdPs zum Eigentor werden {#keep-external-idps-from-becoming-foot-guns}

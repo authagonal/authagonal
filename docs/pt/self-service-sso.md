@@ -229,7 +229,7 @@ O registo é o atributo personalizado `authagonal:server_record_no_registration_
 DynamoDB mantêm. Um anfitrião com o seu próprio `IUserStore` tem de persistir `CustomAttributes`. Só o servidor escreve
 atributos que começam por `authagonal:`. As contas adotadas ou criadas por uma versão anterior não têm registo, por isso
 a próxima associação pela primeira vez a uma cujo endereço continue por confirmar remove, uma vez, o que ela tiver. O registo
-também fica de fora numa conta cujos atributos personalizados passariam com ele de 24 000 caracteres em JSON: a conta
+também fica de fora numa conta cujos atributos personalizados passariam com ele de 32 500 caracteres em JSON (24 000 no Azure Table com uma cifra de campos): a conta
 é adotada, é registado um aviso e a próxima associação pela primeira vez, enquanto continuar por confirmar, volta a
 remover o que ela tiver.
 

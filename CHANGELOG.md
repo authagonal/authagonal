@@ -306,11 +306,13 @@
   `removed` row answers `204` and lifts the directory's block; no route lists those rows.
 - **What the server notes on an account never stops a save.** A removal notes the value it cleared, and that the
   directory had the person, in the account's custom attributes; adoption notes itself there too, and so does following
-  a mailed confirmation or password link. Each note is left out, with a warning, where the attributes would pass 24,000
-  characters as JSON (an Azure Table property holds 32,768), and the adoption, removal, organization deletion or link
-  goes ahead as for any account: the next first-time link then resets such an unconfirmed account again, its
-  directory's create after an administrator's removal is `409`, and `resend-invite` resets it if its address is later
-  set unconfirmed. Removal notes are kept for the 20 organizations the person was removed from most recently.
+  a mailed confirmation or password link. Each note is left out, with a warning, where the attributes would pass 32,500
+  characters as JSON as stored, non-ASCII escapes included (an Azure Table property holds 32,768), or 24,000 where the
+  Azure Table store has a field cipher; a store of your own that holds less sets `AuthUser.CustomAttributesRoom` on
+  what it reads. The adoption, removal, organization deletion or link goes ahead as for any account. Without its note,
+  the next first-time link resets such an unconfirmed account again; a removal still clears `OrganizationId`, and adding
+  the person back does not restore it; the directory's create after an administrator's removal is `409`; and
+  `resend-invite` resets the account if its address is later set unconfirmed. Removal notes are kept for the 20 organizations the person was removed from most recently.
 - **A person an organization's directory deleted gets no token naming that organization.** Where the account's
   `OrganizationId`, or `AllowAutoMembership` for an email in a verified domain, would still put them in, an
   organization-scoped SCIM `DELETE` keeps the membership row with the new status `removed`

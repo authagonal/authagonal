@@ -90,4 +90,12 @@ public sealed class AuthUser
     /// </remarks>
     [JsonIgnore]
     public string? ConcurrencyToken { get; set; }
+
+    /// <summary>
+    /// The most characters this account's <see cref="CustomAttributes"/> may take as JSON in the store it was read
+    /// from, where that is less than the server otherwise allows itself when it adds a record of its own to them.
+    /// Set by the store on what it reads, never stored. Null: no smaller limit.
+    /// </summary>
+    [JsonIgnore]
+    public int? CustomAttributesRoom { get; set; }
 }

@@ -24,10 +24,11 @@ internal static class OwnMarks
 
     /// <summary>
     /// The most characters an account's custom attributes may take, as JSON, once a mark is on it. An Azure Table
-    /// property, the tightest of the shipped stores' limits, holds 32,768; the rest is left for a field cipher
-    /// that lengthens what it protects.
+    /// property holds 32,768 UTF-16 code units, the tightest of the shipped stores' limits, and the JSON is stored
+    /// as it is measured here, non-ASCII characters escaped. The margin of 268 is left for what is added to the
+    /// account afterwards. A store that holds less says so in <see cref="AuthUser.CustomAttributesRoom"/>.
     /// </summary>
-    public const int RoomForAttributes = 24_000;
+    public const int RoomForAttributes = 32_500;
 
     /// <summary>
     /// Puts <paramref name="mark"/> on the account, unless the account's attributes would then be too large: the
@@ -39,7 +40,7 @@ internal static class OwnMarks
         var had = account.CustomAttributes.TryGetValue(mark, out var before);
         account.CustomAttributes[mark] = value;
         var size = JsonSerializer.Serialize(account.CustomAttributes, AuthagonalJsonContext.Default.DictionaryStringString).Length;
-        if (size <= RoomForAttributes)
+        if (size <= (account.CustomAttributesRoom ?? RoomForAttributes))
             return true;
 
         if (had) account.CustomAttributes[mark] = before!;
