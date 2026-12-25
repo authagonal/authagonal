@@ -1663,16 +1663,18 @@ public static class AuthEndpoints
         bool AsTheLinkWasMadeFor(AuthUser account) =>
             SameAddressAndActive(account) && string.Equals(account.SecurityStamp, stampThen, StringComparison.Ordinal);
 
-        // A first enrolment changes the security stamp too, and takes nothing from a reset: a factor on file for an
-        // account that had multi-factor off, with its password, address and organisation as they were. A password
-        // set, a deactivation or a move shows in one of those, and an administrator's reset of the second factors
-        // leaves none on file.
+        // A first enrolment changes the security stamp too, and takes nothing from a reset: multi-factor was off and is
+        // now on with a factor that was confirmed, and the password, address and organisation are as they were. A
+        // password set, a deactivation or a move shows in one of those, and an administrator's reset of the second
+        // factors turns multi-factor off. A set-up that was never finished is no enrolment. Half way through one, before
+        // multi-factor is on, it cannot be told from another change of the stamp, so the reset writes nothing.
         async Task<bool> OnlyEnrolledSinceAsync(AuthUser account) =>
-            mfaStore is not null && !multiFactorThen && SameAddressAndActive(account)
+            mfaStore is not null && !multiFactorThen && account.MfaEnabled && SameAddressAndActive(account)
             && string.Equals(account.PasswordHash, hashThen, StringComparison.Ordinal)
             && string.Equals(account.OrganizationId, organizationThen, StringComparison.Ordinal)
             && (await mfaStore.GetCredentialsAsync(account.Id, ct))
-                .Any(c => c.Type is MfaCredentialType.Totp or MfaCredentialType.WebAuthn);
+                .Any(c => c.Type is MfaCredentialType.Totp or MfaCredentialType.WebAuthn
+                    && MfaSetupEndpoints.IsConfirmed(c));
 
         var passwordHash = passwordHasher.HashPassword(request.NewPassword);
         var securityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));

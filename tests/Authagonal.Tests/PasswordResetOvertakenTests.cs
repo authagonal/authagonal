@@ -7,6 +7,7 @@ using System.Text.Json;
 using Authagonal.AwsProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Endpoints;
 using Authagonal.Server.Services;
 using Authagonal.SqlProvider.Sql;
 using Authagonal.Tests.Infrastructure;
@@ -181,25 +182,74 @@ public abstract class PasswordResetOvertakenScenarios : IAsyncLifetime
         Assert.Equal("Rival", (await StoredAsync()).CompanyName);
     }
 
-    // A first enrolment changes the security stamp once before its factor is active: the reset's write can land there.
     [Fact]
-    public async Task AFirstEnrolmentHalfWayThrough_DoesNotEndTheLink()
+    public async Task AFirstEnrolmentCompletedMeanwhile_DoesNotEndTheLink()
     {
         var link = await LinkAsync();
-        BeforeTheNextAccountWrite(async () =>
-        {
-            await _factory.Services.GetRequiredService<IMfaStore>().CreateCredentialAsync(new MfaCredential
-            {
-                Id = Guid.NewGuid().ToString("N"), UserId = _user.Id, Type = MfaCredentialType.Totp,
-                Name = "pending", CreatedAt = DateTimeOffset.UtcNow,
-            });
-            await ChangeAsync(a => a.SecurityStamp = NewStamp());
-        });
+        BeforeTheNextAccountWrite(() => EnrolAsync(Before));
 
         var response = await ResetAsync(link);
 
         Assert.True(response.IsSuccessStatusCode, await BodyAsync(response));
         await AssertPasswordIsAsync(FromTheLink);
+        Assert.True((await StoredAsync()).MfaEnabled);
+    }
+
+    // An enrolment moves the security stamp once before its factor is active and multi-factor is on. A reset writing
+    // there cannot be told from one overtaken by another change of the stamp, so it writes nothing.
+    [Fact]
+    public async Task AResetWritingHalfWayThroughAFirstEnrolment_EndsTheLink()
+    {
+        var link = await LinkAsync();
+        BeforeTheNextAccountWrite(async () =>
+        {
+            await AddUnfinishedSetUpAsync();
+            await ChangeAsync(a => a.SecurityStamp = NewStamp());
+        });
+
+        await AssertNoLongerGoodAsync(await ResetAsync(link));
+
+        await AssertPasswordIsAsync(Before);
+    }
+
+    [Fact]
+    public async Task AnUnfinishedSetUpOnFile_DoesNotMakeAnotherChangeOfTheStampAnEnrolment()
+    {
+        await ChangeAsync(a => a.EmailConfirmed = false);
+        await AddUnfinishedSetUpAsync();
+        var link = await LinkAsync();
+        BeforeTheNextAccountWrite(async () => (await _admin.PostAsync(
+            $"/api/v1/profile/{_user.Id}/send-verification-email", null)).EnsureSuccessStatusCode());
+
+        await AssertNoLongerGoodAsync(await ResetAsync(link));
+
+        await AssertPasswordIsAsync(Before);
+    }
+
+    [Theory]
+    [InlineData("the enrolment first")]
+    [InlineData("the password first")]
+    public async Task APasswordAnAdministratorSetsBesideAnEnrolment_Stays(string order)
+    {
+        var link = await LinkAsync();
+        BeforeTheNextAccountWrite(async () =>
+        {
+            if (order == "the enrolment first")
+            {
+                await EnrolAsync(Before);
+                await SetPasswordAsync();
+            }
+            else
+            {
+                await SetPasswordAsync();
+                await EnrolAsync(FromTheAdministrator);
+            }
+        });
+
+        await AssertNoLongerGoodAsync(await ResetAsync(link));
+
+        await AssertPasswordIsAsync(FromTheAdministrator);
+        Assert.True((await StoredAsync()).MfaEnabled);
     }
 
     // ----- Putting the link back -----
@@ -320,6 +370,30 @@ public abstract class PasswordResetOvertakenScenarios : IAsyncLifetime
     }
 
     // ----- helpers -----
+
+    private Task AddUnfinishedSetUpAsync() => _factory.Services.GetRequiredService<IMfaStore>().CreateCredentialAsync(
+        new MfaCredential
+        {
+            Id = Guid.NewGuid().ToString("N"), UserId = _user.Id, Type = MfaCredentialType.Totp,
+            Name = MfaSetupEndpoints.PendingTotpName, CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+    /// <summary>The person signs in and turns on an authenticator app, through the endpoints.</summary>
+    private async Task EnrolAsync(string password)
+    {
+        var client = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        client.BaseAddress = new Uri("https://test.authagonal.local/");
+        (await client.PostAsJsonAsync("/api/auth/login", new { email = _user.Email, password }))
+            .EnsureSuccessStatusCode();
+        var setup = await client.PostAsync("/api/auth/mfa/totp/setup", null);
+        setup.EnsureSuccessStatusCode();
+        var setupToken = (await setup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("setupToken").GetString()!;
+        var credential = await _factory.Services.GetRequiredService<IMfaStore>().GetCredentialAsync(_user.Id, setupToken);
+        var code = _factory.Services.GetRequiredService<TotpService>()
+            .GenerateCode(Convert.FromBase64String(credential!.SecretProtected!));
+        (await client.PostAsJsonAsync("/api/auth/mfa/totp/confirm", new { setupToken, code }))
+            .EnsureSuccessStatusCode();
+    }
 
     private static string NewStamp() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
