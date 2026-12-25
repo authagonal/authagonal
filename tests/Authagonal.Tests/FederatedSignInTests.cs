@@ -10,6 +10,7 @@ using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.DependencyInjection;
@@ -53,6 +54,8 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         public Exception? Find { get; set; }
         /// <summary>Run before each <see cref="IUserStore.UpdateAsync"/>, with the account about to be written.</summary>
         public Func<AuthUser, Task>? BeforeUpdate { get; set; }
+        /// <summary>Run after each <see cref="IUserStore.UpdateAsync"/> that went through.</summary>
+        public Func<AuthUser, Task>? AfterUpdate { get; set; }
 
         private static async Task RunFirstAsync(Func<Task> first, Func<Task> write)
         {
@@ -60,10 +63,18 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
             await write();
         }
 
+        private static async Task RunAfterAsync(Task write, Func<Task> then)
+        {
+            await write;
+            await then();
+        }
+
         public IUserStore Over(IUserStore users) => Intercept<IUserStore>.Around(users, (method, args, call) => method.Name switch
         {
             nameof(IUserStore.UpdateAsync) when BeforeUpdate is { } before =>
                 RunFirstAsync(() => before((AuthUser)args[0]!), () => (Task)call()!),
+            nameof(IUserStore.UpdateAsync) when AfterUpdate is { } after =>
+                RunAfterAsync((Task)call()!, () => after((AuthUser)args[0]!)),
             nameof(IUserStore.AddLoginAsync) when Add is { } add => add(() => (Task)call()!),
             nameof(IUserStore.FindLoginAsync) when Find is { } error => Task.FromException<ExternalLoginInfo?>(error),
             _ => call(),
@@ -507,8 +518,148 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
             Assert.DoesNotContain(AcceptedNote, (await host.Users.GetAsync(account.Id))!.CustomAttributes.Keys);
     }
 
+    [Theory]
+    [InlineData("oidc", "name", "first name")]
+    [InlineData("saml", "name", "first name")]
+    [InlineData("oidc", "name", "organisation")]
+    [InlineData("saml", "name", "organisation")]
+    [InlineData("oidc", "name", "multi-factor")]
+    [InlineData("saml", "name", "multi-factor")]
+    [InlineData("oidc", "note", "first name")]
+    [InlineData("saml", "note", "first name")]
+    [InlineData("oidc", "note", "organisation")]
+    [InlineData("saml", "note", "organisation")]
+    public async Task ASignInWritingAgain_LeavesWhatWasChangedMeanwhile(string protocol, string overtakenWrite, string change)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedAccountAsync(host, confirmed: overtakenWrite == "name");
+        if (change == "multi-factor")
+        {
+            var seeded = (await host.Users.GetAsync(account.Id))!;
+            seeded.MfaEnabled = true;
+            await host.Users.UpdateAsync(seeded);
+        }
+        var overtaken = Overtake(
+            host,
+            writing => overtakenWrite == "name"
+                ? !string.IsNullOrEmpty(writing.LastName)
+                : writing.CustomAttributes.ContainsKey(AcceptedNote),
+            stored =>
+            {
+                if (change == "first name") stored.FirstName = "Administered";
+                else if (change == "organisation") stored.OrganizationId = "org-elsewhere";
+                else stored.MfaEnabled = false;
+            });
+
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+
+        Assert.True(overtaken());
+        var after = (await host.Users.GetAsync(account.Id))!;
+        if (change == "first name") Assert.Equal("Administered", after.FirstName);
+        else if (change == "organisation") Assert.Equal("org-elsewhere", after.OrganizationId);
+        else Assert.False(after.MfaEnabled);
+    }
+
+    [Theory]
+    [InlineData("oidc", "deactivated")]
+    [InlineData("saml", "deactivated")]
+    [InlineData("oidc", "address")]
+    [InlineData("saml", "address")]
+    public async Task ASignInWritingANameToAnAccountDeactivatedOrMovedMeanwhile_SignsNobodyIn(string protocol, string change)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var overtaken = Overtake(host, writing => !string.IsNullOrEmpty(writing.LastName), stored =>
+        {
+            if (change == "deactivated")
+            {
+                stored.IsActive = false;
+            }
+            else
+            {
+                stored.Email = "moved@example.com";
+                stored.NormalizedEmail = "MOVED@EXAMPLE.COM";
+            }
+        });
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(overtaken());
+        AssertNotSignedIn(response);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+        var after = (await host.Users.GetAsync(account.Id))!;
+        Assert.Equal(change != "deactivated", after.IsActive);
+        if (change == "address")
+            Assert.Equal("moved@example.com", after.Email);
+    }
+
+    // An organisation's connection at a domain nobody has verified writes no acceptance note.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnOrganisationsSignInOfAnAccountDeactivatedWhileItIsAdopted_SignsNobodyIn(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        var account = await SeedAccountAsync(host, confirmed: false);
+        var done = false;
+        host.Links.AfterUpdate = async written =>
+        {
+            if (done || !written.CustomAttributes.ContainsKey(FederatedAdoptionReset.Attribute)) return;
+            done = true;
+            await DeactivateAsync(host, written.Id);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        AssertNotSignedIn(response);
+        Assert.False((await host.Users.GetAsync(account.Id))!.IsActive);
+    }
+
+    // The account is read again after a removed member gets the organisation's tag back.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnAccountDeactivatedBeforeItIsReadAgainForItsOrganisation_IsNotSignedIn(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var seeded = (await host.Users.GetAsync(account.Id))!;
+        seeded.CustomAttributes[OrganizationOperations.ClearedTagAttribute + "org-acme"] = "1";
+        await host.Users.UpdateAsync(seeded);
+        var done = false;
+        host.Links.Add = async write =>
+        {
+            await write();
+            done = true;
+            await DeactivateAsync(host, account.Id);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        AssertNotSignedIn(response);
+    }
+
+    private static async Task DeactivateAsync(Host host, string userId)
+    {
+        var stored = (await host.Users.GetAsync(userId))!;
+        stored.IsActive = false;
+        stored.SecurityStamp = Guid.NewGuid().ToString("N");
+        await host.Users.UpdateAsync(stored);
+    }
+
+    private static void AssertNotSignedIn(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Contains("error=", response.Headers.Location!.ToString(), StringComparison.Ordinal);
+        Assert.False(response.Headers.Contains("Set-Cookie")
+            && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".Authagonal.Auth=", StringComparison.Ordinal)));
+    }
+
     private async Task<Host> StartAsync(
-        string protocol, string subject, bool vouchesForTheDomain = true, string? deletedBeforeUpdate = null)
+        string protocol, string subject, bool vouchesForTheDomain = true, string? deletedBeforeUpdate = null,
+        string? organizationId = null)
     {
         var prefix = "fsi" + Guid.NewGuid().ToString("N")[..8];
         var changes = new FailingLoginChangeLog();
@@ -540,6 +691,11 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         var token = await factory.GetAdminTokenAsync(client);
         host.Admin = factory.CreateClient();
         host.Admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (organizationId is not null)
+        {
+            await factory.Services.GetRequiredService<IOrganizationStore>().UpsertAsync(
+                new Organization { Id = organizationId, Slug = organizationId, DisplayName = organizationId });
+        }
 
         if (protocol == "oidc")
         {
@@ -551,6 +707,7 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
                 clientSecret = "test-oidc-secret",
                 redirectUrl = $"{AuthagonalTestFactory.TestIssuer}/oidc/callback",
                 allowedDomains = vouchesForTheDomain ? new[] { "example.com" } : [],
+                organizationId,
                 jitProvisioningEnabled = true,
             });
             host.Provider = $"oidc:{id}";
@@ -571,6 +728,7 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
                 entityId = "https://sp.test/adfs",
                 metadataXml = SamlTestHelper.BuildIdpMetadata(),
                 allowedDomains = vouchesForTheDomain ? new[] { "example.com" } : [],
+                organizationId,
                 jitProvisioningEnabled = true,
             });
             host.Provider = $"saml:{id}";

@@ -815,12 +815,12 @@ public static class SamlEndpoints
                     return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(outcome));
                 }
                 user = current;
-                // Deactivated since the check above.
-                if (!user.IsActive)
-                {
-                    logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
-                    return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
-                }
+            }
+            // Deactivated since the check above: adopting the account reads it again.
+            if (!user.IsActive)
+            {
+                logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
+                return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
             }
         }
 
@@ -887,6 +887,11 @@ public static class SamlEndpoints
                 await OrganizationOperations.RestoreTagAsync(
                     organizationStore, userStore, memberships, config.OrganizationId, user.Id, logger, CancellationToken.None);
                 user = await userStore.GetAsync(user.Id, ct) ?? user;
+                if (!user.IsActive)
+                {
+                    logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
+                    return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
+                }
             }
         }
         // The IdP's own session bound, carried onto the cookie as session_max_exp — the claim the subject

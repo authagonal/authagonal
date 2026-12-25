@@ -761,12 +761,12 @@ public static class OidcEndpoints
                     return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(outcome));
                 }
                 user = current;
-                // Deactivated since the check above.
-                if (!user.IsActive)
-                {
-                    logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
-                    return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
-                }
+            }
+            // Deactivated since the check above: adopting the account reads it again.
+            if (!user.IsActive)
+            {
+                logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
+                return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
             }
         }
 
@@ -862,6 +862,11 @@ public static class OidcEndpoints
                 await OrganizationOperations.RestoreTagAsync(
                     organizationStore, userStore, memberships, config.OrganizationId, user.Id, logger, CancellationToken.None);
                 user = await userStore.GetAsync(user.Id, ct) ?? user;
+                if (!user.IsActive)
+                {
+                    logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
+                    return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
+                }
             }
         }
 
