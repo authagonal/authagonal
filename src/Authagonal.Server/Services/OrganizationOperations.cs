@@ -464,7 +464,7 @@ public sealed partial class OrganizationOperations(
 
         // Before the row goes, which is the only record that the organisation's directory had them.
         if (row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false })
-            await RememberDirectoryHadAsync(userStore, organizationId, userId, ct);
+            await RememberDirectoryHadAsync(userStore, organizationId, userId, logger, ct);
 
         // The membership last, because it is what a repeated removal is allowed by.
         if (groupStore is not null)
@@ -500,14 +500,14 @@ public sealed partial class OrganizationOperations(
     /// failure between the two writes leaves the membership, never the tag alone.
     /// </remarks>
     private Task DeleteMembershipAsync(string organizationId, string userId, CancellationToken ct) =>
-        DeleteMembershipAsync(orgStore, userStore, membershipStore, organizationId, userId, ct);
+        DeleteMembershipAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct);
 
     /// <inheritdoc cref="DeleteMembershipAsync(string, string, CancellationToken)"/>
     internal static async Task DeleteMembershipAsync(
         IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
-        string organizationId, string userId, CancellationToken ct)
+        string organizationId, string userId, ILogger logger, CancellationToken ct)
     {
-        await ClearTagAsync(orgStore, userStore, membershipStore, organizationId, userId, ct);
+        await ClearTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct);
         await membershipStore.DeleteAsync(organizationId, userId, ct);
     }
 
@@ -523,7 +523,7 @@ public sealed partial class OrganizationOperations(
     /// </summary>
     internal static async Task ClearTagAsync(
         IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
-        string organizationId, string userId, CancellationToken ct)
+        string organizationId, string userId, ILogger logger, CancellationToken ct)
     {
         // Still there for every caller, DeleteAsync included: it deletes the memberships first. Null only
         // for a row orphaned earlier, where the id is all there is to compare with.
@@ -538,7 +538,7 @@ public sealed partial class OrganizationOperations(
                 && await NamesAnotherMembershipAsync(orgStore, membershipStore, tag, organizationId, userId, ct))
                 break;
 
-            user.CustomAttributes[ClearedTagAttribute + organizationId] = tag;
+            NoteRemoval(user, ClearedTagAttribute, organizationId, tag, logger);
             user.OrganizationId = null;
             user.UpdatedAt = DateTimeOffset.UtcNow;
             try
@@ -578,12 +578,39 @@ public sealed partial class OrganizationOperations(
     }
 
     private static Task RememberDirectoryHadAsync(
-        IUserStore userStore, string organizationId, string userId, CancellationToken ct) =>
-        ChangeAccountAsync(userStore, userId, user =>
-        {
-            user.CustomAttributes[DirectoryHadAttribute + organizationId] = "true";
-            return true;
-        }, ct);
+        IUserStore userStore, string organizationId, string userId, ILogger logger, CancellationToken ct) =>
+        ChangeAccountAsync(userStore, userId,
+            user => NoteRemoval(user, DirectoryHadAttribute, organizationId, "true", logger), ct);
+
+    /// <summary>How many organisations an account is remembered as removed from, the latest ones.</summary>
+    private const int RemovalsRemembered = 20;
+
+    /// <summary>
+    /// Notes a removal from <paramref name="organizationId"/> as "{when, in ticks}|{value}", first dropping what was
+    /// noted of the organisations removed from longest ago where there would be too many.
+    /// </summary>
+    private static bool NoteRemoval(AuthUser user, string note, string organizationId, string value, ILogger logger)
+    {
+        var dropped = user.CustomAttributes
+            .Select(a => (a.Key, Organization: NotedOrganization(a.Key), At: a.Value.Split('|')[0]))
+            .Where(a => a.Organization is not null && a.Organization != organizationId)
+            .GroupBy(a => a.Organization)
+            .OrderByDescending(g => g.Max(a => long.TryParse(a.At, out var at) ? at : 0))
+            .Skip(RemovalsRemembered - 1)
+            .SelectMany(g => g.Select(a => a.Key))
+            .ToList();
+        foreach (var key in dropped)
+            user.CustomAttributes.Remove(key);
+
+        return OwnMarks.TryAdd(user, note + organizationId, $"{DateTime.UtcNow.Ticks}|{value}", logger);
+    }
+
+    private static string? NotedOrganization(string attribute) =>
+        attribute.StartsWith(ClearedTagAttribute, StringComparison.Ordinal) ? attribute[ClearedTagAttribute.Length..]
+        : attribute.StartsWith(DirectoryHadAttribute, StringComparison.Ordinal) ? attribute[DirectoryHadAttribute.Length..]
+        : null;
+
+    private static string NotedValue(string note) => note[(note.IndexOf('|') + 1)..];
 
     /// <summary>
     /// For somebody who is a member again: puts back the account tag a removal from the organisation took off,
@@ -604,10 +631,10 @@ public sealed partial class OrganizationOperations(
 
             await ChangeAccountAsync(userStore, userId, user =>
             {
-                var cleared = user.CustomAttributes.Remove(ClearedTagAttribute + organizationId, out var tag);
+                var cleared = user.CustomAttributes.Remove(ClearedTagAttribute + organizationId, out var noted);
                 var had = user.CustomAttributes.Remove(DirectoryHadAttribute + organizationId);
                 if (cleared && string.IsNullOrEmpty(user.OrganizationId))
-                    user.OrganizationId = tag;
+                    user.OrganizationId = NotedValue(noted!);
                 return cleared || had;
             }, ct);
         }

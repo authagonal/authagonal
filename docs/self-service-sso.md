@@ -227,7 +227,9 @@ connection is trusted for an address when it belongs to no organization, or its 
 The record is the custom attribute `authagonal:server_record_no_registration_can_write:federated_adoption` on the account, which the Azure Table, SQL and
 DynamoDB stores all keep. A host with its own `IUserStore` has to persist `CustomAttributes`. Only the server writes
 attributes beginning `authagonal:`. Accounts adopted or created by an earlier release carry no record, so the next
-first-time link to one whose address is still unconfirmed removes what it holds, once.
+first-time link to one whose address is still unconfirmed removes what it holds, once. The same record is left
+off an account whose custom attributes it would take past 24,000 characters as JSON: the account is adopted, a
+warning is logged, and the next first-time link to it while it is unconfirmed removes what it holds again.
 
 ## Keep external IdPs from becoming foot-guns
 

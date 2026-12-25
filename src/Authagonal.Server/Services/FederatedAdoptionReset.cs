@@ -48,7 +48,7 @@ public static class FederatedAdoptionReset
     /// Notes on an account that a connection belonging to no organisation, and vouching for the address, is about to
     /// create.
     /// </summary>
-    internal static void RememberCreated(AuthUser account) => Remember(account, Created);
+    internal static void RememberCreated(AuthUser account, ILogger logger) => Remember(account, Created, logger);
 
     /// <summary>
     /// Removes the earlier sign-in methods of an unconfirmed account being adopted, unless it remembers that
@@ -79,9 +79,12 @@ public static class FederatedAdoptionReset
                 account.Id, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks, ct);
         }
 
-        // Written last: a removal that failed part way is not remembered, and runs again.
+        // Written last: a removal that failed part way is not remembered, and runs again. So does one on an account
+        // with no room for the record, at the next first-time link.
         var user = await ReadAsync(userStore, account.Id, ct);
-        Remember(user, trusted || string.IsNullOrWhiteSpace(organizationId) ? Trusted : OrganizationScope(organizationId));
+        var scope = trusted || string.IsNullOrWhiteSpace(organizationId) ? Trusted : OrganizationScope(organizationId);
+        if (!Remember(user, scope, logger))
+            return user;
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await userStore.UpdateAsync(user, ct);
         return await ReadAsync(userStore, account.Id, ct);
@@ -89,8 +92,8 @@ public static class FederatedAdoptionReset
 
     private static string OrganizationScope(string organizationId) => "organization:" + organizationId;
 
-    private static void Remember(AuthUser account, string scope) =>
-        account.CustomAttributes[Attribute] = scope + "|" + account.NormalizedEmail;
+    private static bool Remember(AuthUser account, string scope, ILogger logger) =>
+        OwnMarks.TryAdd(account, Attribute, scope + "|" + account.NormalizedEmail, logger);
 
     private static bool Remembers(AuthUser account, string scope) =>
         account.CustomAttributes.TryGetValue(Attribute, out var held)

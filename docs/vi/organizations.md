@@ -496,6 +496,8 @@ Các quy tắc 1-4 là các lựa chọn *tường minh* và phải thỏa mãn 
 
 Khi gỡ một thành viên, tài khoản ghi lại những gì việc gỡ đã lấy đi. Thêm người đó trở lại tổ chức (qua API thành viên, thư mục của tổ chức, tự động kết nạp hoặc đăng nhập qua kết nối riêng của tổ chức) sẽ khôi phục `OrganizationId`, trừ khi từ đó tài khoản đã được gán giá trị khác. Việc tạm ngưng chỉ tính cho tổ chức nơi nó được đặt: khi một giá trị cũ chỉ tới hai tổ chức, tư cách thành viên đang hoạt động ở một trong hai cho phép tài khoản vẫn mang giá trị đó, và việc gỡ người đó khỏi tổ chức kia vẫn giữ nguyên nó.
 
+Các ghi chú này là thuộc tính tùy chỉnh của tài khoản. Tài khoản giữ chúng cho 20 tổ chức mà người đó bị gỡ gần đây nhất. Với tổ chức cũ hơn, thêm lại không khôi phục gì và yêu cầu tạo từ thư mục của tổ chức đó nhận `409`. Điều tương tự xảy ra khi thuộc tính tùy chỉnh của tài khoản không còn chỗ cho ghi chú (hơn 24.000 ký tự dạng JSON): việc gỡ vẫn thực hiện mà không có ghi chú và một cảnh báo được ghi vào log.
+
 Một ứng dụng [cấp phát](provisioning) trả về một tổ chức tức là đang gán tổ chức đó. Tài khoản không có `OrganizationId` nhận giá trị mà ứng dụng trả về, và một ứng dụng chưa cấp phát người dùng vẫn được hỏi sau đó, ví dụ khi một client yêu cầu nó được ủy quyền lần đầu. Vì vậy một ứng dụng vẫn trả về tổ chức cho một thành viên đã bị gỡ sẽ gắn lại nhãn: hãy gỡ thành viên đó ở đó nữa.
 
 Trước khi có ai xác thực (home-realm discovery, danh sách provider trên trang đăng nhập, `/sso-check`), chưa có người dùng và chưa có grant, nên chỉ các quy tắc 3, 4 và sau đó `ITenantContext.OrganizationId` được phân giải. Xem [Kết nối theo phạm vi tổ chức](self-service-sso#organisation-scoped-connections).

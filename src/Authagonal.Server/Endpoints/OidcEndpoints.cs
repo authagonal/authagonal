@@ -681,7 +681,7 @@ public static class OidcEndpoints
                 user.CustomAttributes["federated_connection"] = config.ConnectionName;
 
             if (string.IsNullOrWhiteSpace(config.OrganizationId) && standing == FederatedDomainTrust.Standing.Vouches)
-                FederatedAdoptionReset.RememberCreated(user);
+                FederatedAdoptionReset.RememberCreated(user, logger);
 
             await userStore.CreateAsync(user, ct);
             createdUser = true;

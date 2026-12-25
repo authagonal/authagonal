@@ -153,7 +153,9 @@ OIDC にはもう 1 つの規則があります。`email_verified` を、id_toke
 記録はアカウントのカスタム属性 `authagonal:server_record_no_registration_can_write:federated_adoption` で、Azure Table、SQL、DynamoDB の各ストアはいずれも保持します。
 独自の `IUserStore` を持つホストは `CustomAttributes` を永続化する必要があります。`authagonal:` で始まる属性を書き込むのは
 サーバーだけです。以前のリリースで引き継がれた、または作成されたアカウントには記録がないため、アドレスが未確認のままの
-そのようなアカウントに次に初めてリンクするときに、一度だけ、持っているものが削除されます。
+そのようなアカウントに次に初めてリンクするときに、一度だけ、持っているものが削除されます。この記録を加えるとカスタム属性が JSON で 24,000
+文字を超えるアカウントにも、記録は残りません。アカウントは引き継がれ、警告がログに出力され、未確認のままで次に初めて
+リンクするときに、持っているものが再び削除されます。
 
 ## 外部 IdP が落とし穴にならないようにする {#keep-external-idps-from-becoming-foot-guns}
 

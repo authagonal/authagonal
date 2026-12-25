@@ -228,7 +228,10 @@ nenhuma organização, ou quando a sua organização verificou o domínio e essa
 O registo é o atributo personalizado `authagonal:server_record_no_registration_can_write:federated_adoption` da conta, que os armazenamentos Azure Table, SQL e
 DynamoDB mantêm. Um anfitrião com o seu próprio `IUserStore` tem de persistir `CustomAttributes`. Só o servidor escreve
 atributos que começam por `authagonal:`. As contas adotadas ou criadas por uma versão anterior não têm registo, por isso
-a próxima associação pela primeira vez a uma cujo endereço continue por confirmar remove, uma vez, o que ela tiver.
+a próxima associação pela primeira vez a uma cujo endereço continue por confirmar remove, uma vez, o que ela tiver. O registo
+também fica de fora numa conta cujos atributos personalizados passariam com ele de 24 000 caracteres em JSON: a conta
+é adotada, é registado um aviso e a próxima associação pela primeira vez, enquanto continuar por confirmar, volta a
+remover o que ela tiver.
 
 ## Impedir que os IdPs externos se tornem armadilhas {#keep-external-idps-from-becoming-foot-guns}
 

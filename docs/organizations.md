@@ -495,6 +495,8 @@ Rules 1-4 are *explicit* selections and must satisfy membership. Rule 5 does not
 
 Removing a member notes on the account what the removal took off. Adding the person back to the organization (through the members API, its directory, automatic membership or a sign-in through its own connection) puts the `OrganizationId` back, unless the account has been given another since. A suspension counts only for the organization it is in: where one legacy value names two organizations, an active membership of one of them lets the account keep carrying it, and removing the person from the other leaves it in place.
 
+The notes are custom attributes of the account. It keeps them for the 20 organizations the person was removed from most recently. For an older one, adding the person back restores nothing and its directory's create is `409`. The same holds where the account's custom attributes leave no room for a note (over 24,000 characters as JSON): the removal goes ahead without it and a warning is logged.
+
 A [provisioning](provisioning) app that returns an organization is assigning it. An account with no `OrganizationId` takes the one an app returns, and an app that has not yet provisioned the user is still asked later, for instance when a client that requires it is first authorized. So an app that still returns the organization for a removed member puts the tag back: remove the member there too.
 
 Before anyone has authenticated (home-realm discovery, the login page's provider list, `/sso-check`), there is no user and no grant, so rules 3, 4 and then `ITenantContext.OrganizationId` are resolved on their own. See [Organisation-scoped connections](self-service-sso#organisation-scoped-connections).

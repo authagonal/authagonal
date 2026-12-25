@@ -231,7 +231,9 @@ Der Vermerk ist das benutzerdefinierte Attribut `authagonal:server_record_no_reg
 Table, SQL und DynamoDB alle behalten. Ein Host mit eigenem `IUserStore` muss `CustomAttributes` persistieren. Attribute,
 die mit `authagonal:` beginnen, schreibt nur der Server. Von einer früheren Version übernommene oder angelegte Konten
 tragen keinen Vermerk; die nächste erstmalige Verknüpfung mit einem solchen Konto, dessen Adresse noch unbestätigt ist,
-entfernt daher einmal, was es besitzt.
+entfernt daher einmal, was es besitzt. Ebenso fehlt der Vermerk bei einem Konto, dessen
+benutzerdefinierte Attribute er über 24.000 Zeichen als JSON bringen würde: Das Konto wird übernommen, eine Warnung
+wird protokolliert, und die nächste erstmalige Verknüpfung, solange es unbestätigt ist, entfernt erneut, was es besitzt.
 
 ## Verhindern, dass externe IdPs zum Eigentor werden {#keep-external-idps-from-becoming-foot-guns}
 

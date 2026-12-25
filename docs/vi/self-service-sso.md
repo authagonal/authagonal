@@ -229,7 +229,10 @@ xác minh tên miền và xác nhận đó chưa hết hiệu lực.
 Bản ghi là thuộc tính tùy chỉnh `authagonal:server_record_no_registration_can_write:federated_adoption` trên tài khoản, được cả kho Azure Table, SQL và DynamoDB
 lưu giữ. Máy chủ lưu trữ có `IUserStore` riêng phải lưu `CustomAttributes`. Chỉ máy chủ Authagonal ghi các thuộc tính bắt
 đầu bằng `authagonal:`. Tài khoản được tiếp nhận hoặc tạo bởi bản phát hành trước không có bản ghi, nên lần liên kết đầu
-tiên tiếp theo với một tài khoản như vậy mà địa chỉ vẫn chưa được xác nhận sẽ gỡ những gì nó đang có, một lần.
+tiên tiếp theo với một tài khoản như vậy mà địa chỉ vẫn chưa được xác nhận sẽ gỡ những gì nó đang có, một lần. Bản ghi cũng bị
+bỏ qua với tài khoản mà thêm nó vào sẽ khiến thuộc tính tùy chỉnh vượt 24.000 ký tự dạng JSON: tài khoản vẫn được tiếp
+nhận, một cảnh báo được ghi vào log, và lần liên kết đầu tiên tiếp theo khi địa chỉ chưa được xác nhận lại gỡ những gì
+nó đang có.
 
 ## Ngăn IdP bên ngoài trở thành cái bẫy tự gây hại {#keep-external-idps-from-becoming-foot-guns}
 

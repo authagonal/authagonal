@@ -288,7 +288,7 @@ internal sealed class OrganizationScimWriter(
             {
                 // Marked from the start, so that a create whose roll back fails too is known by it.
                 if (letsIn)
-                    write.Account.CustomAttributes[PendingAdmissionAttribute(write)] = "true";
+                    OwnMarks.TryAdd(write.Account, PendingAdmissionAttribute(write), "true", logger);
                 await MakeAccountAsync(write, ct);
             }
             if (letsIn)
@@ -332,7 +332,8 @@ internal sealed class OrganizationScimWriter(
         for (var attempt = 1; ; attempt++)
         {
             if (await users.GetAsync(write.Account.Id, ct) is not { } account
-                || !account.CustomAttributes.TryAdd(PendingAdmissionAttribute(write), "true"))
+                || account.CustomAttributes.ContainsKey(PendingAdmissionAttribute(write))
+                || !OwnMarks.TryAdd(account, PendingAdmissionAttribute(write), "true", logger))
                 return false;
             account.UpdatedAt = DateTimeOffset.UtcNow;
             try
@@ -468,13 +469,14 @@ internal sealed class OrganizationScimWriter(
         {
             if (write.Organization.AllowAutoMembership)
             {
-                await OrganizationOperations.ClearTagAsync(organizations, users, memberships, organizationId, write.Account.Id, ct);
+                await OrganizationOperations.ClearTagAsync(
+                    organizations, users, memberships, organizationId, write.Account.Id, logger, ct);
                 await MarkRemovedAsync(write, ct);
             }
             else
             {
                 await OrganizationOperations.DeleteMembershipAsync(
-                    organizations, users, memberships, organizationId, write.Account.Id, ct);
+                    organizations, users, memberships, organizationId, write.Account.Id, logger, ct);
             }
         }
         else if (write.Account.OrganizationId is { } tag

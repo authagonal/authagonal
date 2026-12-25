@@ -231,7 +231,9 @@ El registro es el atributo personalizado `authagonal:server_record_no_registrati
 Azure Table, SQL y DynamoDB. Un host con su propio `IUserStore` tiene que persistir `CustomAttributes`. Solo el servidor
 escribe atributos que empiezan por `authagonal:`. Las cuentas adoptadas o creadas por una versión anterior no llevan
 registro, así que el siguiente vínculo por primera vez con una cuya dirección siga sin confirmar elimina, una vez, lo
-que tenga.
+que tenga. Tampoco se anota en una cuenta cuyos atributos
+personalizados pasarían con él de 24 000 caracteres como JSON: la cuenta se adopta, se registra una advertencia y el
+siguiente vínculo por primera vez, mientras siga sin confirmar, vuelve a eliminar lo que tenga.
 
 ## Evitar que los IdP externos se vuelvan contra usted {#keep-external-idps-from-becoming-foot-guns}
 

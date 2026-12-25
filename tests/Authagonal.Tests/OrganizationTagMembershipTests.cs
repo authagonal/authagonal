@@ -45,7 +45,7 @@ public sealed class OrganizationTagMembershipTests : IAsyncLifetime
 
         await OrganizationOperations.ClearTagAsync(
             _factory.OrganizationStore, DeletedBeforeUpdate.Wrap(_factory.UserStore, user.Id), _factory.OrganizationMembershipStore,
-            OrgId, user.Id, CancellationToken.None);
+            OrgId, user.Id, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, CancellationToken.None);
 
         Assert.Null(await _factory.UserStore.GetAsync(user.Id));
     }

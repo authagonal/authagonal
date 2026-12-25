@@ -1,3 +1,7 @@
+using System.Text.Json;
+using Authagonal.Core.Models;
+using Microsoft.Extensions.Logging;
+
 namespace Authagonal.Server.Services;
 
 /// <summary>
@@ -17,4 +21,32 @@ internal static class OwnMarks
     public const string Record = Prefix + "server_record_no_registration_can_write:";
 
     public static bool Is(string attribute) => attribute.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The most characters an account's custom attributes may take, as JSON, once a mark is on it. An Azure Table
+    /// property, the tightest of the shipped stores' limits, holds 32,768; the rest is left for a field cipher
+    /// that lengthens what it protects.
+    /// </summary>
+    public const int RoomForAttributes = 24_000;
+
+    /// <summary>
+    /// Puts <paramref name="mark"/> on the account, unless the account's attributes would then be too large: the
+    /// save it is part of goes ahead without it.
+    /// </summary>
+    /// <returns>Whether the account has the mark with this value.</returns>
+    public static bool TryAdd(AuthUser account, string mark, string value, ILogger logger)
+    {
+        var had = account.CustomAttributes.TryGetValue(mark, out var before);
+        account.CustomAttributes[mark] = value;
+        var size = JsonSerializer.Serialize(account.CustomAttributes, AuthagonalJsonContext.Default.DictionaryStringString).Length;
+        if (size <= RoomForAttributes)
+            return true;
+
+        if (had) account.CustomAttributes[mark] = before!;
+        else account.CustomAttributes.Remove(mark);
+        logger.LogWarning(
+            "The custom attributes of {UserId} leave no room to note {Mark}; the account is saved without it",
+            account.Id, mark);
+        return false;
+    }
 }

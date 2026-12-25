@@ -231,7 +231,10 @@ L'enregistrement est l'attribut personnalisé `authagonal:server_record_no_regis
 SQL et DynamoDB conservent tous. Un hôte avec son propre `IUserStore` doit persister `CustomAttributes`. Seul le serveur
 écrit les attributs commençant par `authagonal:`. Les comptes adoptés ou créés par une version antérieure ne portent
 aucun enregistrement : la prochaine première liaison avec un tel compte dont l'adresse n'est toujours pas confirmée
-supprime donc, une fois, ce qu'il détient.
+supprime donc, une fois, ce qu'il détient. L'enregistrement est également omis
+sur un compte dont il porterait les attributs personnalisés au-delà de 24 000 caractères en JSON : le compte est
+adopté, un avertissement est journalisé, et la prochaine première liaison, tant qu'il n'est pas confirmé, supprime de
+nouveau ce qu'il détient.
 
 ## Éviter que les IdP externes ne deviennent des pièges {#keep-external-idps-from-becoming-foot-guns}
 
