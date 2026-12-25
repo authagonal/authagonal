@@ -7,8 +7,10 @@ namespace Authagonal.Protocol;
 /// rebuilt from the validated subject token and the requested scopes/audiences have been narrowed,
 /// but before the downscoped access token is minted.
 /// <para>
-/// The exchange path deliberately never consults <see cref="IOidcSubjectResolver"/> — an exchange
-/// is a projection of an existing session, not a fresh sign-in. This seam exists for hosts that
+/// An exchange is a projection of an existing session, not a fresh sign-in: of
+/// <see cref="IOidcSubjectResolver"/> it asks only what still stands of a subject token that names an
+/// organization (<see cref="IOidcSubjectResolver.ResolveExchangeStandingAsync"/>), which can only take
+/// away from the subject. This seam exists for hosts that
 /// mint <em>context-bound</em> tokens: validate a caller-supplied binding (e.g. a
 /// <c>project_id</c> form parameter) against the host's own authority, then force the resulting
 /// claims onto the subject via <see cref="OidcSubject.AdditionalClaims"/> (reserved protocol claim

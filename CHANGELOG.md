@@ -468,7 +468,9 @@
   the organization, or it is disabled. Roles and groups the account no longer holds are left off, with any scope open
   only to such a role; a request naming that scope gets `invalid_scope`, and a client restricted to organizations gets
   `invalid_target`. A host with its own `IOidcSubjectResolver` implements `ResolveExchangeStandingAsync` to get the
-  same; without it an exchange copies these claims as before.
+  same; without it an exchange copies these claims as before. With the Server's resolver, an exchange for a token
+  whose subject is not in the user store carries no organization, roles or groups when the token names an
+  organization. This is meant: such a subject cannot be told from a deleted account.
 - **A lapsed domain no longer lets an organization's directory change an account's address.** A SCIM `PUT` or `PATCH`
   changes the address of an account the directory did not create only while the domain of its present address is
   verified by the organization and has not lapsed. Otherwise none of name, language or email is written, and the answer
