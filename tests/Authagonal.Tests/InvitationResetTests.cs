@@ -1,8 +1,12 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Web;
+using System.Xml;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
 using Authagonal.AzureProvider.Stores;
@@ -27,13 +31,21 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
 {
     private const string Password = "Test1234!";
 
-    private readonly AuthagonalTestFactory _factory = new();
+    private readonly OidcMockHandler _oidcMock = new() { Subject = "upstream-person" };
+    private readonly AuthagonalTestFactory _factory;
     private HttpClient _client = null!;
     private HttpClient _admin = null!;
 
     private IUserStore Users => _factory.Services.GetRequiredService<IUserStore>();
     private IMfaStore Mfa => _factory.Services.GetRequiredService<IMfaStore>();
     private IGrantStore Grants => _factory.Services.GetRequiredService<IGrantStore>();
+
+    /// <param name="states">Where the federation sign-in states are kept, whichever stores are under test.</param>
+    protected InvitationResetScenarios(AzuriteFixture states) => _factory = new AuthagonalTestFactory
+    {
+        OidcHttpHandler = _oidcMock,
+        AzuriteConnectionString = states.ConnectionString,
+    };
 
     /// <summary>Puts the stores under test into the host, before it starts.</summary>
     protected virtual Task UseStoresAsync(AuthagonalTestFactory factory) => Task.CompletedTask;
@@ -132,7 +144,111 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
         await AssertKeptAsync(user.Id, hash, stamp);
     }
 
+    [Fact]
+    public async Task AnAccountAnAdministratorConfirmed_KeepsWhatItHas()
+    {
+        var user = await SeedAsync(confirmed: false);
+        await SetUpAsync(user.Id);
+        var stamp = (await Users.GetAsync(user.Id))!.SecurityStamp;
+        var expires = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
+        var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{stamp}||{user.Email}||{expires}"));
+        var confirmed = await _admin.PostAsync($"/api/v1/profile/confirm-email?token={Uri.EscapeDataString(token)}", null);
+        Assert.True(confirmed.IsSuccessStatusCode, await confirmed.Content.ReadAsStringAsync());
+
+        await UnconfirmAndAssertAResendKeepsAsync(user.Id);
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnInvitationAcceptedThroughATrustedProvider_KeepsWhatItHas(string protocol)
+    {
+        var email = $"{Guid.NewGuid():N}@invite.test";
+        var invited = await _admin.PostAsJsonAsync("/api/v1/profile/invite", new { email });
+        Assert.Equal(HttpStatusCode.OK, invited.StatusCode);
+        var userId = (await Users.FindByEmailAsync(email))!.Id;
+
+        await SignInThroughAsync(protocol, email);
+        await SetUpAsync(userId);
+
+        await UnconfirmAndAssertAResendKeepsAsync(userId, logins: 2);
+    }
+
     // ----- helpers -----
+
+    private async Task UnconfirmAndAssertAResendKeepsAsync(string userId, int logins = 1)
+    {
+        var user = (await Users.GetAsync(userId))!;
+        user.EmailConfirmed = false;
+        await Users.UpdateAsync(user);
+        user = (await Users.GetAsync(userId))!;
+
+        await ResendAsync(userId);
+
+        await AssertKeptAsync(userId, user.PasswordHash, user.SecurityStamp, logins);
+    }
+
+    /// <summary>A first sign-in through a connection of no organisation that is trusted for the address.</summary>
+    private async Task SignInThroughAsync(string protocol, string email)
+    {
+        var browser = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        HttpResponseMessage callback;
+        if (protocol == "oidc")
+        {
+            _oidcMock.Email = email;
+            var connection = await CreateConnectionAsync("/api/v1/oidc/connections", new
+            {
+                connectionName = "c",
+                metadataLocation = $"{_oidcMock.Issuer}/.well-known/openid-configuration",
+                clientId = "test-oidc-client",
+                clientSecret = "test-oidc-secret",
+                redirectUrl = $"{AuthagonalTestFactory.TestIssuer}/oidc/callback",
+                allowedDomains = new[] { "invite.test" },
+            });
+            var config = (await _factory.OidcProviderStore.GetAsync(connection))!;
+            config.AutoLinkExistingByEmail = true;
+            await _factory.OidcProviderStore.UpsertAsync(config);
+
+            var login = await browser.GetAsync($"/oidc/{connection}/login?returnUrl=/");
+            Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+            var qs = HttpUtility.ParseQueryString(new Uri(login.Headers.Location!.ToString()).Query);
+            _oidcMock.Nonce = qs["nonce"]!;
+            callback = await browser.GetAsync($"/oidc/callback?code=c&state={Uri.EscapeDataString(qs["state"]!)}");
+        }
+        else
+        {
+            var connection = await CreateConnectionAsync("/api/v1/saml/connections", new
+            {
+                connectionName = "s",
+                entityId = "https://sp.test/invite",
+                metadataXml = SamlTestHelper.BuildIdpMetadata(),
+                allowedDomains = new[] { "invite.test" },
+            });
+            var start = await browser.GetAsync($"/saml/{connection}/login");
+            var query = HttpUtility.ParseQueryString(new Uri(start.Headers.Location!.ToString()).Query);
+            using var input = new MemoryStream(Convert.FromBase64String(query["SAMLRequest"]!));
+            using var deflate = new DeflateStream(input, CompressionMode.Decompress);
+            using var reader = new StreamReader(deflate, Encoding.UTF8);
+            var doc = new XmlDocument();
+            doc.LoadXml(await reader.ReadToEndAsync());
+            var response = SamlTestHelper.BuildSignedResponse(
+                $"{AuthagonalTestFactory.TestIssuer}/saml/{connection}/acs", "https://sp.test/invite", email,
+                inResponseTo: doc.DocumentElement!.GetAttribute("ID"), email: email);
+            callback = await browser.PostAsync($"/saml/{connection}/acs",
+                new FormUrlEncodedContent(new Dictionary<string, string> { ["SAMLResponse"] = response }));
+        }
+
+        Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+        Assert.Equal("/", callback.Headers.Location!.ToString());
+    }
+
+    private async Task<string> CreateConnectionAsync(string url, object body)
+    {
+        var response = await _admin.PostAsJsonAsync(url, body);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, text);
+        return JsonDocument.Parse(text).RootElement.GetProperty("connectionId").GetString()!;
+    }
 
     /// <summary>A second factor, an external sign-in method and a refresh grant.</summary>
     private async Task SetUpAsync(string userId)
@@ -170,14 +286,14 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
         return user;
     }
 
-    private async Task AssertKeptAsync(string userId, string? hash, string? stamp)
+    private async Task AssertKeptAsync(string userId, string? hash, string? stamp, int logins = 1)
     {
         var user = (await Users.GetAsync(userId))!;
         Assert.Equal(hash, user.PasswordHash);
         Assert.Equal(stamp, user.SecurityStamp);
         Assert.True(user.MfaEnabled);
         Assert.Single(await Mfa.GetCredentialsAsync(userId));
-        Assert.Single(await Users.GetLoginsAsync(userId));
+        Assert.Equal(logins, (await Users.GetLoginsAsync(userId)).Count);
         Assert.Contains(await Grants.GetBySubjectAsync(userId), g => g.Type == PersistedGrantTypes.RefreshToken);
     }
 
@@ -194,9 +310,10 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
     }
 }
 
-public sealed class InvitationResetTests : InvitationResetScenarios;
+public sealed class InvitationResetTests(AzuriteFixture azurite)
+    : InvitationResetScenarios(azurite), IClassFixture<AzuriteFixture>;
 
-public abstract class SqlInvitationResetScenarios : InvitationResetScenarios
+public abstract class SqlInvitationResetScenarios(AzuriteFixture states) : InvitationResetScenarios(states)
 {
     private SqlDataSource _source = null!;
 
@@ -227,19 +344,22 @@ public abstract class SqlInvitationResetScenarios : InvitationResetScenarios
     }
 }
 
-public sealed class SqliteInvitationResetTests : SqlInvitationResetScenarios
+public sealed class SqliteInvitationResetTests(AzuriteFixture azurite)
+    : SqlInvitationResetScenarios(azurite), IClassFixture<AzuriteFixture>
 {
     protected override SqlDataSource Source() => SqlTestSource.Sqlite();
 }
 
 [Collection("Postgres")]
-public sealed class PostgresInvitationResetTests(PostgresFixture postgres) : SqlInvitationResetScenarios
+public sealed class PostgresInvitationResetTests(PostgresFixture postgres, AzuriteFixture azurite)
+    : SqlInvitationResetScenarios(azurite), IClassFixture<AzuriteFixture>
 {
     protected override SqlDataSource Source() => SqlTestSource.Postgres(postgres.ConnectionString);
 }
 
 [Collection("Dynamo")]
-public sealed class DynamoInvitationResetTests(DynamoFixture dynamo) : InvitationResetScenarios
+public sealed class DynamoInvitationResetTests(DynamoFixture dynamo, AzuriteFixture azurite)
+    : InvitationResetScenarios(azurite), IClassFixture<AzuriteFixture>
 {
     protected override async Task UseStoresAsync(AuthagonalTestFactory factory)
     {
@@ -261,7 +381,7 @@ public sealed class DynamoInvitationResetTests(DynamoFixture dynamo) : Invitatio
 }
 
 [Collection("Azurite")]
-public sealed class AzureInvitationResetTests(AzuriteFixture azurite) : InvitationResetScenarios
+public sealed class AzureInvitationResetTests(AzuriteFixture azurite) : InvitationResetScenarios(azurite)
 {
     protected override Task UseStoresAsync(AuthagonalTestFactory factory)
     {

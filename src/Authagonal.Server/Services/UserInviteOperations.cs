@@ -45,9 +45,19 @@ public sealed class UserInviteOperations(
 
     /// <summary>
     /// The custom attribute on an account whose holder has followed a link mailed to it, and so accepted any
-    /// invitation in it. This server's own note: no self-service caller may set it and no app is sent it.
+    /// invitation in it; also written where an administrator confirmed the address, or a provider trusted for it
+    /// signed the person in (<see cref="NoteAccepted"/>). This server's own note: no self-service caller may set it
+    /// and no app is sent it.
     /// </summary>
     internal const string ConfirmedByLinkAttribute = OwnMarks.Record + "address_confirmed_by_link";
+
+    /// <summary>
+    /// Records on <paramref name="user"/> that its address has been vouched for other than by a mailed link, so a
+    /// later invitation takes nothing from it. Returns whether the account changed and is to be saved.
+    /// </summary>
+    internal static bool NoteAccepted(AuthUser user, ILogger logger) =>
+        !user.CustomAttributes.ContainsKey(ConfirmedByLinkAttribute)
+        && OwnMarks.TryAdd(user, ConfirmedByLinkAttribute, DateTimeOffset.UtcNow.ToString("O"), logger);
 
     /// <summary>
     /// Invites someone by email. The account exists immediately but cannot be signed into: an unguessable
@@ -213,8 +223,8 @@ public sealed class UserInviteOperations(
     }
 
     /// <summary>
-    /// Whether the person has accepted before: by a mailed link, or by a membership they were invited to and
-    /// joined. The address being unconfirmed now does not say so, since a directory or an administrator can
+    /// Whether the person has accepted before: by what <see cref="ConfirmedByLinkAttribute"/> records, or by a
+    /// membership they were invited to and joined. The address being unconfirmed now does not say so, since a directory or an administrator can
     /// change it afterwards.
     /// </summary>
     private async Task<bool> HasAcceptedAsync(AuthUser user, CancellationToken ct) =>

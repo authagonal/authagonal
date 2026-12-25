@@ -604,6 +604,7 @@ public static class UserEndpoints
         IUserStore userStore,
         IStringLocalizer<SharedMessages> localizer,
         IAuditLogger audit,
+        ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
         var token = httpContext.Request.Query["token"].FirstOrDefault();
@@ -664,6 +665,8 @@ public static class UserEndpoints
         user.EmailConfirmed = true;
         user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         user.UpdatedAt = DateTimeOffset.UtcNow;
+        // Confirmed by hand, the account counts as accepted: a later invitation removes nothing from it.
+        UserInviteOperations.NoteAccepted(user, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!));
 
         await userStore.UpdateAsync(user, ct);
 

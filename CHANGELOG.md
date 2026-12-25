@@ -452,8 +452,14 @@
   sent. An account that had accepted keeps them. Accounts that follow a mailed confirmation or password link now carry
   the custom attribute `authagonal:server_record_no_registration_can_write:address_confirmed_by_link`, which
   self-service callers cannot set and provisioning apps are not sent. The name is longer than the 64 characters an
-  earlier release accepted from a registration, so no account can carry it from before the upgrade. An invitation
-  accepted before this release is recognised only where it was into an organization.
+  earlier release accepted from a registration, so no account can carry it from before the upgrade. An
+  administrator's `POST /api/v1/profile/confirm-email`, and a first sign-in through a connection trusted for the
+  address that takes over an unconfirmed account, record it too. An invitation accepted before this release is
+  recognised only where it was into an organization. **Before pressing resend:** it still removes all of the above from
+  an account that was imported, or created by an administrator, and never confirmed, even one in daily use; from one
+  already linked to an external sign-in before this release; and from one whose address was only marked confirmed with
+  `emailConfirmed` and was later set unconfirmed. For those, mark the address confirmed or have the person use the
+  password reset instead.
   `UserInviteOperations`' public constructor now takes an `IMfaStore` and, optionally, an `IRevokedTokenStore`.
 - **A provisioning app is not told an organization the person is suspended in or removed from.** `/try` leaves
   `organizationId` out when the account's own value names such an organization; the account is not changed. Suspending

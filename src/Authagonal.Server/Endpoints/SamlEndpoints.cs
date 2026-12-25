@@ -794,10 +794,15 @@ public static class SamlEndpoints
 
         // Before the link below, so a removal that fails leaves the account unadopted.
         if (adoptedUnconfirmed)
+        {
             user = await FederatedAdoptionReset.AdoptAsync(
                 user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
                 userStore, mfaStore, grantStore,
                 httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, ct: ct);
+            // A sign-in through a provider trusted for the address accepts an invitation as a mailed link does.
+            if (adoption == FederatedDomainTrust.Adoption.Trusted && UserInviteOperations.NoteAccepted(user, logger))
+                await userStore.UpdateAsync(user, ct);
+        }
 
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or
         // repoint one that names a user who no longer exists.
