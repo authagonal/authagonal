@@ -672,7 +672,7 @@ Content-Type: application/json
 }
 ```
 
-记录用户的同意决定（需要 Cookie 身份验证），并返回 `{ "redirect": "..." }` 供 SPA 跳转。允许时，被授予的作用域会被持久化（会按客户端的 `AllowedScopes` 过滤，因此被篡改的正文无法记录该客户端本无法请求的作用域），重定向会指回授权流程。在 `"decision": "deny"` 时，重定向指向客户端的 `redirect_uri`，并带有 `access_denied` 错误。经推送的请求（`request_uri`）以同样的方式应答，使用推送时的 `redirect_uri` 和 `state`。
+记录用户的同意决定（需要 Cookie 身份验证），并返回 `{ "redirect": "..." }` 供 SPA 跳转。允许时，被授予的作用域会被持久化（会按客户端的 `AllowedScopes` 过滤，因此被篡改的正文无法记录该客户端本无法请求的作用域），重定向会指回授权流程。在 `"decision": "deny"` 时，重定向指向客户端的 `redirect_uri`，并带有 `access_denied` 错误。经推送的请求（`request_uri`）以同样的方式应答，使用推送时的 `redirect_uri` 和 `state`。页面可以原样跟随这个应答：服务器放入其中的只有客户端已注册的 `redirect_uri` 或 `/`。自定义的同意页面不应像 `resolveRedirect` 那样将它限制为各应用的主页 URL，因为这类客户端不一定有主页 URL，并且可能使用环回地址或自定义协议；只需拒绝可运行脚本的协议（`javascript:`、`data:`、`vbscript:`、`blob:`）。
 
 账户安全戳已变化的会话，或其用户已被停用或删除的会话，不会记录任何内容：它会被注销，并得到 `401`。
 

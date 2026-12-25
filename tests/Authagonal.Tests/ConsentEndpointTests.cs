@@ -247,6 +247,24 @@ public sealed class ConsentEndpointTests : IAsyncLifetime
         Assert.Null(grant);
     }
 
+    /// <summary>What the consent page is handed to follow for a client on loopback or a custom scheme.</summary>
+    [Theory]
+    [InlineData("http://127.0.0.1:51234/callback")]
+    [InlineData("com.example.app:/callback")]
+    [InlineData("myapp://callback/done")]
+    public async Task ConsentDeny_OfANativeClient_AnswersItsRegisteredRedirectUri(string registered)
+    {
+        var client = (await _factory.ClientStore.GetAsync(ConsentClientId))!;
+        client.RedirectUris = [registered];
+        await _factory.ClientStore.UpsertAsync(client);
+        await LoginAsync();
+
+        var redirect = await DenyAsync($"/connect/authorize?client_id={ConsentClientId}" +
+            $"&redirect_uri={Uri.EscapeDataString(registered)}&state=s1");
+
+        Assert.StartsWith($"{registered}?error=access_denied&", redirect, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ConsentDeny_WithoutReturnUrl_RedirectsHome()
     {

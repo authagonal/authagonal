@@ -44,3 +44,22 @@ export async function resolveRedirect(
   }
   return fallback();
 }
+
+/** Schemes a browser can run script from. */
+const SCRIPT_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'blob:']);
+
+/**
+ * Where to go with the server's answer to a DENIED consent, and only with that: "/", or the client's redirect_uri,
+ * which the server sends only when the client registered it. Such a client need not have a home URL, and may be on
+ * loopback or a custom scheme, so the registered apps are not asked. Script schemes and a value that does not parse
+ * go to "/". The URL parser reads a scheme as a browser does, whatever its case and whatever spaces or control
+ * characters lead it or split it.
+ */
+export function denialRedirect(redirect: string): string {
+  if (isSameOriginPath(redirect)) return redirect;
+  try {
+    return SCRIPT_SCHEMES.has(new URL(redirect).protocol) ? '/' : redirect;
+  } catch {
+    return '/';
+  }
+}

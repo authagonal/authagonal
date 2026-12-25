@@ -673,7 +673,7 @@ Content-Type: application/json
 }
 ```
 
-Records the user's consent decision (requires cookie auth) and returns `{ "redirect": "..." }` for the SPA to navigate to. On allow, the granted scopes are persisted (filtered to the client's `AllowedScopes`, a tampered body can't record scopes the client couldn't request) and the redirect points back to the authorize flow. On `"decision": "deny"`, the redirect points to the client's `redirect_uri` with an `access_denied` error. A request that was pushed (`request_uri`) is answered the same way, at the `redirect_uri` and with the `state` that were pushed.
+Records the user's consent decision (requires cookie auth) and returns `{ "redirect": "..." }` for the SPA to navigate to. On allow, the granted scopes are persisted (filtered to the client's `AllowedScopes`, a tampered body can't record scopes the client couldn't request) and the redirect points back to the authorize flow. On `"decision": "deny"`, the redirect points to the client's `redirect_uri` with an `access_denied` error. A request that was pushed (`request_uri`) is answered the same way, at the `redirect_uri` and with the `state` that were pushed. The page can follow this answer as it is: the server puts only a `redirect_uri` the client registered in it, or `/`. A consent page of your own should not hold it to the apps' home URLs, as `resolveRedirect` does, because such a client need not have a home URL and may be on loopback or a custom scheme; refuse only the schemes that run script (`javascript:`, `data:`, `vbscript:`, `blob:`).
 
 A session whose account's security stamp has changed, or whose user is deactivated or deleted, records nothing: it is signed out and answered `401`.
 

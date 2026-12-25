@@ -446,6 +446,11 @@
   or removing a member still sends apps nothing.
 - **Denying consent on a pushed request returns to the client.** The browser is sent to the pushed `redirect_uri` with
   `error=access_denied`, `state` and `iss`, as for a request that was not pushed, and no longer to `/`.
+- **The login app follows a denied consent to the client.** The consent page sent the browser to `/`, pushed request or
+  not, unless the `redirect_uri` was on the origin of a registered app's home URL, so a client with no home URL, one
+  with its home elsewhere, and a loopback or custom-scheme client got no answer. After Deny the page now follows the
+  server's redirect, which is a `redirect_uri` the client registered or `/`, and refuses only schemes that run script.
+  After Allow, and on the other pages, redirects are judged as before.
 - **SAML metadata signed with more than one reference is refused.** A signed metadata document, fetched or pasted, must
   have exactly one reference, with at most two transforms, each one a signed response may declare. This is checked
   before the signature is read.
