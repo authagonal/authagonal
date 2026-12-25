@@ -288,6 +288,42 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         Assert.Equal(userId, Assert.Single(await NamedAsync(Moved)));
     }
 
+    // With another new email the userName is stored as sent, so the request goes on moving the address once it may.
+    [Theory]
+    [InlineData("put")]
+    [InlineData("patch")]
+    public async Task ANewUserNameWithAnotherNewEmail_IsStored_AndTheSameRequestMovesTheAddressOnceAccepted(string verb)
+    {
+        const string Renamed = "renamed@acme-two.test";
+        var userId = await InviteAsync(Invited, Acme);
+        await CreateAsync(_directory, userId, null);
+        Task<HttpResponseMessage> Send() => verb == "patch"
+            ? _directory.PatchAsJsonAsync($"{Users}/{userId}", new
+            {
+                Operations = new object[]
+                {
+                    new { op = "Replace", path = "userName", value = Renamed },
+                    new { op = "Replace", path = "emails[type eq \"work\"].value", value = Moved },
+                },
+            })
+            : _directory.PutAsJsonAsync($"{Users}/{userId}", new
+            {
+                userName = Renamed,
+                emails = new[] { new { value = Moved, type = "work", primary = true } },
+            });
+
+        var refused = await OkAsync(Send());
+
+        Assert.Equal(Renamed, refused.GetProperty("userName").GetString());
+        Assert.Equal(Invited, (await Accounts.GetAsync(userId))!.Email);
+
+        await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
+        await AcceptAsync();
+        await OkAsync(Send());
+
+        Assert.Equal(Moved, (await Accounts.GetAsync(userId))!.Email);
+    }
+
     [Theory]
     [InlineData("put")]
     [InlineData("patch")]
