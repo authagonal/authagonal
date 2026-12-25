@@ -458,34 +458,6 @@ public sealed class UserStoreOidcSubjectResolver(
         return released.Count > 0 ? released : null;
     }
 
-    /// <summary>
-    /// Builds an <see cref="OidcSubject"/> from an <see cref="AuthUser"/>. Exposed for
-    /// device-code and admin token paths that already know the subject and don't go
-    /// through the authorize endpoint.
-    /// </summary>
-    /// <param name="requestedOrganization">
-    /// The <c>organization</c> authorize parameter, when the request carried one. Caller-supplied, so
-    /// it resolves as a slug first and then as an id. Null on the device and admin-mint paths, which
-    /// name none and fall through to the client restriction and then the account's own default.
-    /// Trailing and after <paramref name="ct"/> deliberately, so every existing positional caller keeps
-    /// compiling — the same reason <c>ProtocolTokenService.MintAccessTokenAsync</c> puts its
-    /// forced-claims argument there.
-    /// </param>
-    /// <param name="carriedOrganizationId">
-    /// The organisation a prior grant was issued for, on the refresh path. An id this server minted,
-    /// so it resolves by id only — never as a slug, or a later organisation taking that value as its
-    /// slug would capture the grant.
-    /// </param>
-    /// <param name="connectionOrganizationId">
-    /// The organisation an org-scoped SSO connection authenticated this session for, off the cookie.
-    /// Trailing for the same reason as the two above — every existing positional caller keeps
-    /// compiling. Null on the device and admin-mint paths, which have no federation cookie to read.
-    /// </param>
-    /// <exception cref="OrganizationAccessDeniedException">
-    /// The organisation does not exist, is disabled, is not permitted for this client, or the user is
-    /// not an active member of it. Both resolver entry points turn this into an
-    /// <see cref="OidcSubjectResult.Rejected"/>; the device grant turns it into an OAuth error.
-    /// </exception>
     /// <inheritdoc/>
     public async Task<OidcExchangeStanding?> ResolveExchangeStandingAsync(
         string subjectId,
@@ -531,6 +503,34 @@ public sealed class UserStoreOidcSubjectResolver(
         return roles;
     }
 
+    /// <summary>
+    /// Builds an <see cref="OidcSubject"/> from an <see cref="AuthUser"/>. Exposed for
+    /// device-code and admin token paths that already know the subject and don't go
+    /// through the authorize endpoint.
+    /// </summary>
+    /// <param name="requestedOrganization">
+    /// The <c>organization</c> authorize parameter, when the request carried one. Caller-supplied, so
+    /// it resolves as a slug first and then as an id. Null on the device and admin-mint paths, which
+    /// name none and fall through to the client restriction and then the account's own default.
+    /// Trailing and after <paramref name="ct"/> deliberately, so every existing positional caller keeps
+    /// compiling — the same reason <c>ProtocolTokenService.MintAccessTokenAsync</c> puts its
+    /// forced-claims argument there.
+    /// </param>
+    /// <param name="carriedOrganizationId">
+    /// The organisation a prior grant was issued for, on the refresh path. An id this server minted,
+    /// so it resolves by id only — never as a slug, or a later organisation taking that value as its
+    /// slug would capture the grant.
+    /// </param>
+    /// <param name="connectionOrganizationId">
+    /// The organisation an org-scoped SSO connection authenticated this session for, off the cookie.
+    /// Trailing for the same reason as the two above — every existing positional caller keeps
+    /// compiling. Null on the device and admin-mint paths, which have no federation cookie to read.
+    /// </param>
+    /// <exception cref="OrganizationAccessDeniedException">
+    /// The organisation does not exist, is disabled, is not permitted for this client, or the user is
+    /// not an active member of it. Both resolver entry points turn this into an
+    /// <see cref="OidcSubjectResult.Rejected"/>; the device grant turns it into an OAuth error.
+    /// </exception>
     public async Task<OidcSubject> BuildSubjectAsync(
         AuthUser user,
         OAuthClient? client,
