@@ -69,11 +69,18 @@ Una fila `invited` lleva `InvitedByUserId`, `InvitedAt` y los roles que se ofrec
 
 - **Al aceptar la invitación.** Establecer una contraseña mediante el enlace de invitación confirma la dirección, y el hook de activación de la biblioteca pasa a `active` cada pertenencia `invited` de ese usuario y escribe `organization.member.joined`.
 - **Al iniciar sesión mediante una conexión SAML u OIDC limitada a una organización.** Que el propio IdP de la organización responda por la persona acepta la invitación (`FederatedOrganizationBinding`, 0.30.2). Sin esto, la barrera de pertenencia negaría un token a una persona invitada que solo inicia sesión mediante SSO.
-- **Pertenencia automática** (más abajo), cuando el usuario cumple los requisitos.
+- **Pertenencia automática** (más abajo), cuando el usuario cumple los requisitos. Solo marca `JoinedAt` en un inicio de sesión de la propia persona.
 
-Un [directorio](scim#changing-people) que activa o desactiva a una persona invitada no acepta la invitación por ella: `JoinedAt` se marca cuando la persona la acepta o inicia sesión mediante la conexión de la organización, o cuando un administrador pone al miembro en `active`. Quitarla y volver a añadirla tampoco es su aceptación: tras un `DELETE` y una creación del directorio, o tras la retirada por un administrador y una creación del directorio, la nueva membresía conserva `InvitedAt` y no tiene `JoinedAt`. Que un administrador suspenda a un miembro invitado también deja la invitación sin aceptar. La cuenta anota una invitación no aceptada cuando su membresía desaparece; si no le queda sitio para esa nota y no se conserva ninguna membresía retirada, el registro desaparece con la membresía.
+Un [directorio](scim#changing-people) solo cambia la dirección de una persona cuando no tiene ninguna **invitación abierta**, de ninguna organización. Una invitación está abierta desde que se invita hasta que la persona la acepta, y la cierran:
 
-Ni una fila `suspended` ni una `removed` se promueve por ninguna de estas vías, y ningún inicio de sesión las modifica.
+- que la persona siga un enlace recibido por correo (confirmación de correo, restablecimiento de contraseña o invitación): todas las invitaciones abiertas de la cuenta;
+- un inicio de sesión mediante la conexión SAML u OIDC de la propia organización: la de esa organización;
+- un inicio de sesión propio en el que la [pertenencia automática](#verified-domains-and-automatic-membership) admite a la persona, o la encuentra ya como miembro activo: la de esa organización;
+- que un administrador añada al miembro como `active` o lo ponga en `active`: la de esa organización.
+
+Nada de lo que hace un directorio la cierra (crear, `active: true`, `PUT`, `PATCH`), ni tampoco quitar al miembro (un directorio o un administrador), volver a añadirlo o eliminar la organización. Mientras está abierta, la pertenencia está en `invited`, o tiene `InvitedAt` y no tiene `JoinedAt`. Si un administrador devuelve a `invited` a un miembro que había aceptado, se abre una nueva. Para ello se vacía `JoinedAt`, y antes se anota en la cuenta que había aceptado, de modo que volver a enviar la invitación deja intactos su contraseña, sus factores y sus inicios de sesión externos. Cuando desaparece una pertenencia con una invitación abierta, la cuenta lo anota en el atributo `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}`; si no le queda sitio para esa nota y no se conserva ninguna membresía retirada, el registro desaparece con la membresía.
+
+Una fila `suspended` o `removed` conserva su estado en todos estos casos: aceptar le marca `JoinedAt` y no cambia nada más.
 
 ### Dominios verificados y pertenencia automática {#verified-domains-and-automatic-membership}
 
@@ -88,6 +95,8 @@ Ni una fila `suspended` ni una `removed` se promueve por ninguna de estas vías,
 `EmailConfirmed` cuenta sea cual sea la forma y el momento en que se confirmó la dirección: una cuenta confirmada con anterioridad, incluso mediante un inicio de sesión a través de otra conexión antes de que la organización verificara el dominio, cumple el requisito.
 
 Si no hay fila, se crea como `active` sin roles; una fila `invited` se promueve; una fila `suspended` o `removed` nunca se toca. Se aplica en la autorización y en cada actualización, así que, mientras el indicador esté activado, eliminar la fila de un miembro que cumple los requisitos no lo mantiene fuera (vuelve a unirse con su siguiente token); suspéndalo en su lugar. Una organización heredada solo de `AuthUser.OrganizationId` nunca se une automáticamente. Cada unión automática se registra en el nivel Information.
+
+En un inicio de sesión de la propia persona (autorización, o un dispositivo que ella aprueba), esto acepta su [invitación](#invitations) a la organización, también cuando la fila ya está en `active`. Una actualización y un token que pide un administrador no inician la sesión de nadie: una fila `invited` se promueve igualmente, sin `JoinedAt`, y la invitación sigue abierta hasta que la persona inicia sesión.
 
 ### Pertenencia a partir de un token SCIM {#membership-from-a-scim-token}
 

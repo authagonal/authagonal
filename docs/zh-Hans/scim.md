@@ -252,7 +252,7 @@ PATCH 都是如此。Entra 和 Okta 的默认属性映射中包含其中几项�
 - `ScimProvisionedByClientId` 字段记录是哪个 SCIM 客户端创建了该用户。
 - 如果客户端配置了 `ProvisioningApps`，会自动触发 TCC 预配。如果预配拒绝了该用户，SCIM 创建会被回滚，响应为 SCIM `400`，带有 `scimType: invalidValue` 和一条固定消息（有意不把下游应用自己的文本回显给 SCIM 客户端）。
 - 创建一个 `userName` 或 `externalId` 已存在的用户会返回 SCIM `409` 冲突。通过 PUT 或 PATCH 修改邮箱时，也以同样的方式检查冲突。
-- `externalId` 索引在账户之后写入。中途停止的请求重新发送即可完成：`PUT` 或 `PATCH` 照常完成，`POST` 虽然仍对 `userName` 返回 `409`，但同样会完成。如果在检查与该写入之间另一个账户占用了这个 `externalId`，响应为 `409`，账户会在任何授权被撤销、任何钩子运行或任何审计条目写入之前恢复原状。使账户处于停用状态的 `PUT` 或 `PATCH` 会撤销其授权，即使该账户此前已经停用。按 `externalId eq` 过滤的 `GET` 只在该索引与账户一致时才返回结果。如果是 SCIM 以外的操作（例如重新运行迁移）修改了账户的 `externalId`，则无论按旧值还是新值都查不到任何内容，直到发送新值的 `PUT` 或任意一次 `PATCH` 写入索引。
+- `externalId` 索引在账户之后写入。中途停止的请求重新发送即可完成：`PUT` 或 `PATCH` 照常完成，`POST` 虽然仍对 `userName` 返回 `409`，但同样会完成。如果在检查与该写入之间另一个账户占用了这个 `externalId`，响应为 `409`，账户会在任何授权被撤销、任何钩子运行或任何审计条目写入之前恢复原状。未改变 `externalId` 的请求不会因它而被拒绝：如果它的索引行已丢失，而另一个账户恰好在此刻占用了它，请求照常执行，索引仍归另一个账户。使账户处于停用状态的 `PUT` 或 `PATCH` 会撤销其授权，即使该账户此前已经停用。按 `externalId eq` 过滤的 `GET` 只在该索引与账户一致时才返回结果。如果是 SCIM 以外的操作（例如重新运行迁移）修改了账户的 `externalId`，则无论按旧值还是新值都查不到任何内容，直到发送新值的 `PUT` 或任意一次 `PATCH` 写入索引。
 
 ### 用户停用 {#user-deactivation}
 - `DELETE /scim/v2/Users/{id}` 会为资源**写入墓碑**：停用该用户，保留本地记录，并标记 `ScimDeletedAt`。之后的 `GET /scim/v2/Users/{id}` 会返回 **404**，这是 RFC 7644 §3.6 的要求（“the service provider MUST return a 404 for all operations associated with the previously deleted resource”）。不要通过回读资源并期望得到 `active: false` 来确认取消预配。读取返回 404，这本身就代表成功。
@@ -418,8 +418,8 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 ### 成员 {#members}
 
 - `GET /scim/v2/Users` 列出组织的每一个成员，无论其以何种方式加入。当成员资格为 `active` 且账户未关闭时，`active` 为 `true`。
-- 成员资格在 `scim` 中保存目录对此人的称呼：`userName`、`externalId` 和 `createdAccount`（账户由 SCIM 创建）。[成员 API](admin-api#list-members) 会显示它。SCIM 中的 `userName` 就是该值，没有时为账户的邮箱。一旦某个请求更改了此人的 `roles`，`roleNames` 就会保存目录分配的名称：移除其中一个名称时，只会去掉其他已分配名称都未授予的角色。
-- `userName eq` 先匹配该值，再匹配邮箱，忽略大小写。`externalId eq` 精确匹配该值。
+- 成员资格在 `scim` 中保存目录对此人的称呼：`userName`、`externalId` 和 `createdAccount`（账户由 SCIM 创建）。[成员 API](admin-api#list-members) 会显示它。SCIM 中的 `userName` 就是该值，没有时为账户的邮箱。`refusedUserName` 是目录发送过但未被应用的名称（[修改人员](#changing-people)）。一旦某个请求更改了此人的 `roles`，`roleNames` 就会保存目录分配的名称：移除其中一个名称时，只会去掉其他已分配名称都未授予的角色。
+- `userName eq` 先匹配该值，再匹配邮箱，然后匹配成员资格记住的被拒绝的 `userName`（`scim.refusedUserName`，见[修改人员](#changing-people)），忽略大小写。`externalId eq` 精确匹配该值。
 - `startIndex` 和 `count` 可用（默认 100，最大 200；`count=0` 只返回总数），`cursor` 也可用。`totalResults` 始终是总数。
 
 ### 添加人员 {#adding-people}
@@ -442,10 +442,10 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 - `active: false` 暂停成员资格；`active: true` 使其变为 `active`。
 - `PUT` 会清除它省略的姓名、语言和 `externalId`；`PATCH` 则保留它们。两者都不会清除 `userName`，并且只有发送了 `roles` 时角色才会改变。
 - `PATCH` 支持带或不带 `path` 的 `add` 和 `replace`、必须带 `path` 的 `remove`，也支持 `emails[type eq "work"].value` 这样的过滤路径。移除 `userName` 或 `active`，或写入 `id`、`meta` 或 `groups`，返回 `400 mutability`。
-- 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。如果随后邮箱地址没有移动（本人尚未接受邀请、域名认领已失效、下面的其他规则或令牌自身的域名限制拒绝该地址），这个 `userName` 也不会被存储：响应显示先前的值，`userName eq` 仍匹配先前的值，在拒绝原因消除后发送同一请求即可移动地址。
+- 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。如果此时地址不被移动（本人尚未接受邀请、域名认领已失效，或下面的其他规则或令牌自身的域名拒绝它），该 `userName` 也不会保存：响应显示先前的值，拒绝原因消除后发送的同一请求会移动地址。成员资格把被拒绝的名称记为 `scim.refusedUserName`，因此不保存 `externalId` 的目录仍能找到此人：`userName eq` 既匹配先前的值也匹配该名称，对该名称的 `POST`，或把另一位成员改成该名称，都返回 `409`。当该名称被应用或目录发送了另一个名称时，它会被丢弃。如果请求同时给出新的 `userName` 和一个与之不同的新 `emails` 值，则即使地址保持不变，`userName` 也按发送的值保存；拒绝原因消除后发送的同一请求会把地址移到 `emails` 的值。
 - 别人已经使用的 `userName`、`externalId` 或邮箱返回 `409`。例外是带有 `active: false` 的 `PUT` 或 `PATCH`:其他成员已占用的 `userName` 或 `externalId` 保持原样、不予应用,其他账户已占用或格式无效的邮箱也同样保持原样(不返回 `400 invalidValue`),请求的其余部分照常生效,响应显示实际存储的值。
 - 对从未创建完成的人员设置 `active: true`，在其域名认领[已失效](organizations#re-checking-a-verified-domain)期间会像创建一样以 `400 invalidValue` 拒绝。
-- 受邀但尚未接受的人员，其邮箱地址不会被移动。会移动该地址的请求不写入姓名、语言和邮箱中的任何一项，响应显示已存储的内容。启用或停用此类人员不视为本人接受邀请。将其移除后再创建，以上规则不变（[邀请](organizations#invitations)）。
+- 只要某人有未接受的邀请（无论来自本组织还是其他组织），其地址就不会被移动。会移动地址的请求既不写入姓名、语言，也不写入邮箱，响应显示已保存的内容。目录永远不会结束邀请：启用或停用此人、移除后再创建，邀请都保持未接受（结束邀请的方式见[邀请](organizations#invitations)）。
 
 一个账户可以属于多个组织。只有当账户的邮箱以及新邮箱都在本组织的已验证域名内，或账户是 SCIM 为本组织创建的、两个邮箱都不在另一个组织的已验证域名内且没有其他组织拥有此人时，本组织才能写入**姓名、语言和邮箱**。否则这些更改会被接受但不应用，响应中显示的是账户现有的内容。`active`、`roles`、`userName` 和 `externalId` 仍然会应用。当账户现有邮箱所在域名的认领已[失效](organizations#re-checking-a-verified-domain)时，仅凭域名不会更改任何邮箱地址：只有当账户是 SCIM 为本组织创建的，才会写入新邮箱。
 
@@ -521,4 +521,4 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 - **组织删除期间的添加：**在组织被删除的同一时刻添加的人，可能保留一条指向已不存在的组织的 `active` 成员关系。
 - **并发添加组成员：**客户端范围的令牌在同一时刻向同一个组添加成员的两个 `PATCH` 请求，可能只保留其中一次添加，且不报错。重新发送缺失的那次即可添加。
 - **创建期间被占用的 `externalId`：**向 `/scim/v2/Users` 发送 `POST` 时，如果其 `externalId` 在写入过程中被另一个账户占用，会返回 `500`，新建的账户没有 `externalId` 索引，也未预配到应用。重复发送该 `POST` 会因其 `userName` 返回 `409`。
-- **两次被拒绝的更改：**`PUT` 或 `PATCH` 的 `externalId` 被另一个账户抢占，而在恢复原状之前自己的账户又被写入时，会返回 `500`，更改仍然生效，账户上的 `externalId` 也包括在内，而索引仍指向另一个账户。写入之后的步骤都不会执行：如果该更改停用了账户，其授权会保留到请求被再次发送为止，再次发送会返回 `200` 并撤销授权。
+- **两次被拒绝的更改：**`PUT` 或 `PATCH` 的 `externalId` 被另一个账户抢占，而自己的账户又无法恢复原状（因为其间账户又被写入，或者原来的地址已被占用）时，会返回 `500`，更改仍然生效，账户上的 `externalId` 也包括在内，而索引仍指向另一个账户。写入之后的步骤都不会执行：如果该更改停用了账户，其授权会保留到请求被再次发送为止，再次发送会返回 `200`、撤销授权并运行 `IAuthHook`。索引仍指向另一个账户。

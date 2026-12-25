@@ -69,11 +69,18 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 - **接受邀请时。** 通过邀请链接设置密码会确认邮箱地址,库的激活钩子会把该用户所有 `invited` 成员关系改为 `active`,并写入 `organization.member.joined`。
 - **通过组织范围的 SAML 或 OIDC 连接登录。**由该组织自己的 IdP 为此人担保，即视为接受邀请（`FederatedOrganizationBinding`，0.30.2）。否则，一个只通过 SSO 登录的被邀请者会被成员资格检查拒绝签发令牌。
-- **自动成员资格**（见下文），当用户符合条件时。
+- **自动成员资格**（见下文），当用户符合条件时。只有在本人自己登录时，它才记录 `JoinedAt`。
 
-[目录](scim#changing-people)启用或停用受邀者，并不代表本人接受了邀请：只有本人接受邀请或通过组织的连接登录，或管理员将该成员设为 `active` 时，才会记录 `JoinedAt`。将其移除后再添加同样不算本人接受：经目录 `DELETE` 再创建，或经管理员移除再由目录创建后，新的成员资格保留 `InvitedAt`，没有 `JoinedAt`。管理员暂停受邀成员时，邀请同样保持未接受。成员资格被移除时，账户会记录未接受的邀请；如果账户已没有空间写入该记录，且没有保留已移除的成员资格，该记录会随成员资格一并丢失。
+只有当某人没有任何组织的**未接受邀请**时，[目录](scim#changing-people)才会移动其地址。邀请从发出起到本人接受之前都是未接受的，下列情况会结束它：
 
-`suspended` 行和 `removed` 行都不会被上述任何途径提升,也不会被任何登录修改。
+- 本人点击邮件中的链接（邮箱确认、密码重置或邀请）：账户的所有未接受邀请；
+- 通过组织自己的 SAML 或 OIDC 连接登录：该组织的邀请；
+- 本人自己的一次登录中，[自动成员资格](#verified-domains-and-automatic-membership)将其加入，或发现其已是有效成员：该组织的邀请；
+- 管理员以 `active` 添加该成员，或将其设为 `active`：该组织的邀请。
+
+目录的任何操作（创建、`active: true`、`PUT`、`PATCH`）都不会结束邀请，移除成员（由目录或管理员）、再次添加或删除组织也不会。在邀请未接受期间，成员资格为 `invited`，或有 `InvitedAt` 而没有 `JoinedAt`。管理员把已接受的成员改回 `invited` 会产生一个新的未接受邀请。此时 `JoinedAt` 会被清空，并且账户会先被标记为已接受过，因此重新发送邀请不会改动其密码、认证因素和外部登录。当带有未接受邀请的成员资格消失时，账户会在属性 `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}` 中记录；如果账户已没有空间写入该记录，且没有保留已移除的成员资格，该记录会随成员资格一并丢失。
+
+`suspended` 行和 `removed` 行在所有这些情况下都保持原状态：接受邀请只会在其上记录 `JoinedAt`，不做其他改动。
 
 ### 已验证域名与自动成员资格 {#verified-domains-and-automatic-membership}
 
@@ -88,6 +95,8 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 无论地址是以何种方式、在何时确认的，`EmailConfirmed` 都算数：此前已确认的账户符合条件，包括在组织验证该域名之前通过另一个连接登录而得到确认的账户。
 
 缺失的行会被创建为不带角色的 `active`；`invited` 行会被提升；`suspended` 行和 `removed` 行永远不会被触及。这一规则在授权时以及每次刷新时都会应用，因此在该标志开启期间，删除一个符合条件的成员的行并不能把他们拒之门外（他们会在下一次获取令牌时重新加入）；请改为暂停他们。仅从 `AuthUser.OrganizationId` 继承而来的组织永远不会自动加入。每次自动加入都会以 Information 级别记录日志。
+
+在本人自己的登录（授权请求，或本人批准的设备）时，即使该行已经是 `active`，这也视为接受了对该组织的[邀请](#invitations)。刷新和管理员请求的令牌不代表任何人登录：`invited` 行仍会被提升，但没有 `JoinedAt`，邀请保持未接受，直到本人登录。
 
 ### 来自 SCIM 令牌的成员资格 {#membership-from-a-scim-token}
 

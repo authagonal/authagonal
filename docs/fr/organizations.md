@@ -69,11 +69,18 @@ Une ligne `invited` porte `InvitedByUserId`, `InvitedAt` et les rôles proposés
 
 - **À l'acceptation de l'invitation.** Définir un mot de passe via le lien d'invitation confirme l'adresse, et le hook d'activation de la bibliothèque fait passer en `active` chaque appartenance `invited` de cet utilisateur et écrit `organization.member.joined`.
 - **Connexion via une connexion SAML ou OIDC limitée à une organisation.** Le fait que l'IdP propre de l'organisation se porte garant de la personne vaut acceptation de l'invitation (`FederatedOrganizationBinding`, 0.30.2). Sans cela, une personne invitée qui ne se connecte jamais que par SSO se verrait refuser un jeton par le contrôle d'appartenance.
-- **Appartenance automatique** (ci-dessous), lorsque l'utilisateur remplit les conditions.
+- **Appartenance automatique** (ci-dessous), lorsque l'utilisateur remplit les conditions. Elle ne renseigne `JoinedAt` qu'à une connexion de la personne elle-même.
 
-Un [annuaire](scim#changing-people) qui active ou désactive une personne invitée n'accepte pas l'invitation à sa place : `JoinedAt` est renseigné lorsqu'elle l'accepte ou se connecte par la connexion de l'organisation, ou lorsqu'un administrateur passe le membre à `active`. La retirer puis l'ajouter à nouveau ne vaut pas non plus acceptation : après un `DELETE` suivi d'une création par l'annuaire, ou après un retrait par un administrateur suivi d'une création par l'annuaire, la nouvelle adhésion conserve `InvitedAt` et n'a pas de `JoinedAt`. Un administrateur qui suspend un membre invité laisse aussi l'invitation non acceptée. Le compte note une invitation non acceptée lorsque son adhésion disparaît ; s'il n'y reste plus de place pour cette note et qu'aucune adhésion retirée n'est conservée, la trace disparaît avec l'adhésion.
+Un [annuaire](scim#changing-people) ne déplace l'adresse d'une personne que si elle n'a aucune **invitation ouverte**, d'aucune organisation. Une invitation est ouverte depuis l'invitation jusqu'à ce que la personne l'accepte, et elle est close par :
 
-Ni une ligne `suspended` ni une ligne `removed` n'est promue par l'une de ces voies ou modifiée par une connexion.
+- la personne qui suit un lien envoyé par e-mail (confirmation d'adresse, réinitialisation du mot de passe ou invitation) : toutes les invitations ouvertes du compte ;
+- une connexion par la connexion SAML ou OIDC de l'organisation elle-même : celle de cette organisation ;
+- une connexion de la personne au cours de laquelle l'[appartenance automatique](#verified-domains-and-automatic-membership) l'admet, ou la trouve déjà membre actif : celle de cette organisation ;
+- un administrateur qui ajoute le membre en `active` ou le passe à `active` : celle de cette organisation.
+
+Rien de ce que fait un annuaire n'en clôt une (création, `active: true`, `PUT`, `PATCH`), et pas davantage le retrait du membre (par un annuaire ou un administrateur), son nouvel ajout ou la suppression de l'organisation. Tant qu'elle est ouverte, l'adhésion est `invited`, ou porte `InvitedAt` sans `JoinedAt`. Un administrateur qui remet à `invited` un membre qui avait accepté en ouvre une nouvelle. `JoinedAt` est vidé pour cela, et le compte est d'abord marqué comme ayant accepté, de sorte qu'un nouvel envoi de l'invitation laisse intacts son mot de passe, ses facteurs et ses connexions externes. Quand disparaît une adhésion dont l'invitation est ouverte, le compte le note dans l'attribut `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}` ; s'il n'y reste plus de place pour cette note et qu'aucune adhésion retirée n'est conservée, la trace disparaît avec l'adhésion.
+
+Une ligne `suspended` ou `removed` conserve son statut dans tous ces cas : l'acceptation y renseigne `JoinedAt` et ne change rien d'autre.
 
 ### Domaines vérifiés et appartenance automatique {#verified-domains-and-automatic-membership}
 
@@ -88,6 +95,8 @@ Ni une ligne `suspended` ni une ligne `removed` n'est promue par l'une de ces vo
 `EmailConfirmed` compte quels que soient la manière et le moment de la confirmation de l'adresse : un compte confirmé plus tôt, y compris par une connexion passant par une autre connexion avant que l'organisation ne vérifie le domaine, remplit la condition.
 
 Une ligne absente est créée `active` sans rôle ; une ligne `invited` est promue ; une ligne `suspended` ou `removed` n'est jamais touchée. Cela s'applique à l'autorisation et à chaque rafraîchissement : tant que l'indicateur est activé, supprimer la ligne d'un membre qui remplit les conditions ne l'exclut pas (il revient à son prochain jeton) ; suspendez-le plutôt. Une organisation héritée uniquement de `AuthUser.OrganizationId` ne donne jamais lieu à une appartenance automatique. Chaque appartenance automatique est journalisée au niveau Information.
+
+À une connexion de la personne elle-même (autorisation, ou appareil qu'elle approuve), ceci accepte son [invitation](#invitations) à l'organisation, même lorsque la ligne est déjà `active`. Un rafraîchissement et un jeton demandé par un administrateur ne connectent personne : une ligne `invited` est tout de même promue, sans `JoinedAt`, et l'invitation reste ouverte jusqu'à ce que la personne se connecte.
 
 ### Appartenance issue d'un jeton SCIM {#membership-from-a-scim-token}
 

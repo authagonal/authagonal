@@ -69,11 +69,18 @@ Một dòng `invited` mang `InvitedByUserId`, `InvitedAt` và các vai trò đư
 
 - **Khi chấp nhận lời mời.** Đặt mật khẩu qua liên kết lời mời sẽ xác nhận địa chỉ email, và hook kích hoạt của thư viện chuyển mọi tư cách thành viên `invited` của người dùng đó sang `active` và ghi `organization.member.joined`.
 - **Đăng nhập qua một kết nối SAML hoặc OIDC theo phạm vi tổ chức.** Việc IdP của chính tổ chức đó xác nhận cho người đó đồng nghĩa với chấp nhận lời mời (`FederatedOrganizationBinding`, 0.30.2). Nếu không có điều này, một người được mời chỉ luôn đăng nhập qua SSO sẽ bị phép kiểm tra tư cách thành viên từ chối cấp token.
-- **Tư cách thành viên tự động** (bên dưới), khi người dùng đủ điều kiện.
+- **Tư cách thành viên tự động** (bên dưới), khi người dùng đủ điều kiện. Nó chỉ ghi `JoinedAt` khi chính người đó đăng nhập.
 
-Một [thư mục](scim#changing-people) bật hoặc tắt một người được mời không chấp nhận lời mời thay họ: `JoinedAt` được ghi khi họ chấp nhận hoặc đăng nhập qua kết nối của tổ chức, hoặc khi quản trị viên đặt thành viên thành `active`. Gỡ họ ra rồi thêm lại cũng không phải là họ chấp nhận: sau khi thư mục `DELETE` rồi tạo lại, hoặc quản trị viên gỡ rồi thư mục tạo, tư cách thành viên mới vẫn giữ `InvitedAt` và không có `JoinedAt`. Quản trị viên đình chỉ một thành viên đang được mời cũng để lời mời ở trạng thái chưa chấp nhận. Tài khoản ghi lại lời mời chưa được chấp nhận khi tư cách thành viên không còn; nếu tài khoản không còn chỗ cho ghi chú đó và không còn tư cách thành viên đã gỡ nào được giữ, ghi nhận mất theo tư cách thành viên.
+Một [thư mục](scim#changing-people) chỉ chuyển địa chỉ của một người khi họ không còn **lời mời đang mở** nào, của bất kỳ tổ chức nào. Lời mời mở từ lúc mời cho đến khi người đó chấp nhận, và được đóng bởi:
 
-Cả dòng `suspended` lẫn dòng `removed` đều không được nâng lên bởi bất kỳ đường nào trong số này và không lần đăng nhập nào thay đổi chúng.
+- người đó mở một liên kết gửi qua email (xác nhận email, đặt lại mật khẩu hoặc lời mời): mọi lời mời đang mở của tài khoản;
+- một lần đăng nhập qua kết nối SAML hoặc OIDC của chính tổ chức: lời mời của tổ chức đó;
+- một lần đăng nhập của chính họ mà [tư cách thành viên tự động](#verified-domains-and-automatic-membership) nhận họ vào, hoặc thấy họ đã là thành viên đang hoạt động: lời mời của tổ chức đó;
+- quản trị viên thêm thành viên ở trạng thái `active` hoặc đặt họ thành `active`: lời mời của tổ chức đó.
+
+Không thao tác nào của thư mục đóng lời mời (tạo, `active: true`, `PUT`, `PATCH`), việc gỡ thành viên (bởi thư mục hoặc quản trị viên), thêm lại hay xóa tổ chức cũng không. Khi lời mời còn mở, tư cách thành viên là `invited`, hoặc có `InvitedAt` mà không có `JoinedAt`. Quản trị viên đưa một thành viên đã chấp nhận trở lại `invited` sẽ mở một lời mời mới. `JoinedAt` được xóa trống cho việc đó, và trước tiên tài khoản được đánh dấu là đã chấp nhận, nên gửi lại lời mời vẫn giữ nguyên mật khẩu, các yếu tố xác thực và đăng nhập bên ngoài của họ. Khi một tư cách thành viên có lời mời đang mở không còn nữa, tài khoản ghi lại trong thuộc tính `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}`; nếu tài khoản không còn chỗ cho ghi chú đó và không còn tư cách thành viên đã gỡ nào được giữ, ghi nhận mất theo tư cách thành viên.
+
+Dòng `suspended` hoặc `removed` giữ nguyên trạng thái trong mọi trường hợp này: việc chấp nhận chỉ ghi `JoinedAt` lên đó và không đổi gì khác.
 
 ### Tên miền đã xác minh và tư cách thành viên tự động {#verified-domains-and-automatic-membership}
 
@@ -88,6 +95,8 @@ Cả dòng `suspended` lẫn dòng `removed` đều không được nâng lên b
 `EmailConfirmed` được tính bất kể địa chỉ được xác nhận bằng cách nào và khi nào: tài khoản đã được xác nhận trước đó, kể cả qua một lần đăng nhập bằng kết nối khác trước khi tổ chức xác minh tên miền, vẫn đủ điều kiện.
 
 Nếu chưa có bản ghi, một bản ghi `active` không có vai trò nào sẽ được tạo; bản ghi `invited` được nâng cấp; bản ghi `suspended` hoặc `removed` không bao giờ bị động tới. Cơ chế này áp dụng tại authorize và ở mọi lần refresh, nên khi cờ đang bật, việc xóa bản ghi của một thành viên đủ điều kiện không ngăn được họ (họ sẽ tham gia lại ở token tiếp theo); hãy tạm ngưng họ thay vào đó. Một tổ chức chỉ được thừa hưởng từ `AuthUser.OrganizationId` không bao giờ tự động kết nạp. Mỗi lần tự động kết nạp được ghi log ở mức Information.
+
+Khi chính người đó đăng nhập (yêu cầu ủy quyền, hoặc một thiết bị họ phê duyệt), việc này chấp nhận [lời mời](#invitations) của họ vào tổ chức, kể cả khi dòng đã là `active`. Lần làm mới và token do quản trị viên yêu cầu không đăng nhập cho ai cả: dòng `invited` vẫn được nâng lên, không có `JoinedAt`, và lời mời vẫn mở cho đến khi họ đăng nhập.
 
 ### Tư cách thành viên từ một SCIM token {#membership-from-a-scim-token}
 

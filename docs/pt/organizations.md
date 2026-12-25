@@ -69,11 +69,18 @@ Uma linha `invited` carrega `InvitedByUserId`, `InvitedAt` e os papéis oferecid
 
 - **Ao aceitar o convite.** Definir uma senha pelo link do convite confirma o endereço, e o hook de ativação da biblioteca muda para `active` cada associação `invited` desse usuário e grava `organization.member.joined`.
 - **Início de sessão através de uma ligação SAML ou OIDC com âmbito de organização.** O facto de o próprio IdP da organização garantir a pessoa aceita o convite (`FederatedOrganizationBinding`, 0.30.2). Sem isto, um convidado que só alguma vez inicie sessão através de SSO teria um token recusado pela verificação de associação.
-- **Associação automática** (abaixo), quando o utilizador cumpre os requisitos.
+- **Associação automática** (abaixo), quando o utilizador cumpre os requisitos. Só regista `JoinedAt` num início de sessão da própria pessoa.
 
-Um [diretório](scim#changing-people) que ativa ou desativa uma pessoa convidada não aceita o convite por ela: `JoinedAt` é registado quando ela o aceita ou inicia sessão através da ligação da organização, ou quando um administrador define o membro como `active`. Removê-la e voltar a adicioná-la também não é a sua aceitação: depois de um `DELETE` e de uma criação pelo diretório, ou de uma remoção por um administrador seguida de uma criação pelo diretório, a nova associação mantém `InvitedAt` e não tem `JoinedAt`. Um administrador que suspende um membro convidado também deixa o convite por aceitar. A conta regista um convite não aceite quando a associação desaparece; se não houver espaço para essa nota e não se mantiver nenhuma associação removida, o registo desaparece com a associação.
+Um [diretório](scim#changing-people) só altera o endereço de uma pessoa quando ela não tem nenhum **convite em aberto**, de nenhuma organização. Um convite está em aberto desde o convite até a pessoa o aceitar, e é encerrado por:
 
-Nem uma linha `suspended` nem uma linha `removed` é promovida por nenhum desses caminhos ou alterada por um login.
+- a pessoa seguir uma ligação enviada por email (confirmação de email, reposição de palavra-passe ou convite): todos os convites em aberto da conta;
+- um início de sessão através da ligação SAML ou OIDC da própria organização: o dessa organização;
+- um início de sessão da própria pessoa em que a [associação automática](#verified-domains-and-automatic-membership) a admite, ou a encontra já como membro ativo: o dessa organização;
+- um administrador adicionar o membro como `active` ou defini-lo como `active`: o dessa organização.
+
+Nada do que um diretório faz o encerra (criar, `active: true`, `PUT`, `PATCH`), nem remover o membro (por um diretório ou um administrador), voltar a adicioná-lo ou eliminar a organização. Enquanto está em aberto, a associação está `invited`, ou tem `InvitedAt` e não tem `JoinedAt`. Um administrador que volta a pôr em `invited` um membro que tinha aceitado abre um novo. `JoinedAt` é esvaziado para isso, e a conta é primeiro marcada como tendo aceitado, para que voltar a enviar o convite deixe intactas a sua palavra-passe, os seus fatores e os seus inícios de sessão externos. Quando desaparece uma associação com um convite em aberto, a conta regista-o no atributo `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}`; se não houver espaço para essa nota e não se mantiver nenhuma associação removida, o registo desaparece com a associação.
+
+Uma linha `suspended` ou `removed` mantém o seu estado em todos estes casos: aceitar regista nela `JoinedAt` e não altera mais nada.
 
 ### Domínios verificados e associação automática {#verified-domains-and-automatic-membership}
 
@@ -88,6 +95,8 @@ Nem uma linha `suspended` nem uma linha `removed` é promovida por nenhum desses
 `EmailConfirmed` conta independentemente da forma e do momento em que o endereço foi confirmado: uma conta confirmada anteriormente, incluindo por um início de sessão através de outra ligação antes de a organização verificar o domínio, cumpre a condição.
 
 Uma linha em falta é criada como `active` sem funções; uma linha `invited` é promovida; uma linha `suspended` ou `removed` nunca é alterada. Aplica-se na autorização e em cada atualização, pelo que, enquanto o indicador estiver ativo, eliminar a linha de um membro que cumpra os requisitos não o mantém de fora (volta a aderir no seu próximo token); suspenda-o em vez disso. Uma organização herdada apenas de `AuthUser.OrganizationId` nunca é objeto de adesão automática. Cada adesão automática é registada ao nível Information.
+
+Num início de sessão da própria pessoa (autorização, ou um dispositivo que ela aprova), isto aceita o seu [convite](#invitations) para a organização, também quando a linha já está `active`. Uma renovação e um token pedido por um administrador não iniciam a sessão de ninguém: uma linha `invited` é na mesma promovida, sem `JoinedAt`, e o convite continua em aberto até a pessoa iniciar sessão.
 
 ### Associação a partir de um token SCIM {#membership-from-a-scim-token}
 

@@ -69,11 +69,18 @@ Eine `invited`-Zeile trägt `InvitedByUserId`, `InvitedAt` und alle Rollen, die 
 
 - **Annahme der Einladung.** Wer über den Einladungslink ein Passwort festlegt, bestätigt damit die Adresse; der Aktivierungs-Hook der Bibliothek setzt dann jede `invited`-Mitgliedschaft dieses Benutzers auf `active` und schreibt `organization.member.joined`.
 - **Anmeldung über eine organisationsbezogene SAML- oder OIDC-Verbindung.** Wenn der eigene IdP der Organisation für die Person bürgt, gilt die Einladung als angenommen (`FederatedOrganizationBinding`, 0.30.2). Ohne das würde eine eingeladene Person, die sich immer nur per SSO anmeldet, von der Mitgliedschaftsprüfung kein Token erhalten.
-- **Automatische Mitgliedschaft** (unten), wenn der Benutzer die Voraussetzungen erfüllt.
+- **Automatische Mitgliedschaft** (unten), wenn der Benutzer die Voraussetzungen erfüllt. Sie setzt `JoinedAt` nur bei einer Anmeldung der Person selbst.
 
-Ein [Verzeichnis](scim#changing-people), das eine eingeladene Person aktiviert oder deaktiviert, nimmt die Einladung nicht für sie an: `JoinedAt` wird gesetzt, wenn sie die Einladung annimmt oder sich über die Verbindung der Organisation anmeldet, oder wenn ein Administrator das Mitglied auf `active` setzt. Sie zu entfernen und erneut hinzuzufügen gilt ebenfalls nicht als ihre Annahme: Nach `DELETE` und erneutem Anlegen durch das Verzeichnis, oder nach dem Entfernen durch einen Administrator und dem Anlegen durch das Verzeichnis, behält die neue Mitgliedschaft `InvitedAt` und hat kein `JoinedAt`. Setzt ein Administrator ein eingeladenes Mitglied auf `suspended`, bleibt die Einladung ebenfalls nicht angenommen. Das Konto hält eine nicht angenommene Einladung fest, wenn die Mitgliedschaft entfällt; ist dort kein Platz mehr für diesen Vermerk und bleibt keine entfernte Mitgliedschaft erhalten, geht der Nachweis mit der Mitgliedschaft verloren.
+Ein [Verzeichnis](scim#changing-people) verschiebt die Adresse einer Person nur, wenn sie keine **offene Einladung** hat, gleich von welcher Organisation. Eine Einladung ist vom Einladen an offen, bis die Person sie annimmt, und beendet wird sie dadurch:
 
-Weder eine `suspended`- noch eine `removed`-Zeile wird auf einem dieser Wege hochgestuft oder durch eine Anmeldung verändert.
+- die Person folgt einem zugesendeten Link (E-Mail-Bestätigung, Passwort-Zurücksetzung oder Einladung): jede offene Einladung des Kontos;
+- eine Anmeldung über die eigene SAML- oder OIDC-Verbindung der Organisation: die Einladung dieser Organisation;
+- eine eigene Anmeldung, bei der die [automatische Mitgliedschaft](#verified-domains-and-automatic-membership) die Person aufnimmt oder sie bereits als aktives Mitglied vorfindet: die Einladung dieser Organisation;
+- ein Administrator fügt das Mitglied als `active` hinzu oder setzt es auf `active`: die Einladung dieser Organisation.
+
+Nichts, was ein Verzeichnis tut, beendet eine Einladung (Anlegen, `active: true`, `PUT`, `PATCH`), und auch nicht das Entfernen des Mitglieds (durch ein Verzeichnis oder einen Administrator), das erneute Hinzufügen oder das Löschen der Organisation. Solange sie offen ist, ist die Mitgliedschaft `invited` oder hat `InvitedAt` und kein `JoinedAt`. Setzt ein Administrator ein Mitglied, das angenommen hatte, zurück auf `invited`, entsteht eine neue offene Einladung. `JoinedAt` wird dafür geleert, und am Konto wird zuvor vermerkt, dass es angenommen hat, sodass ein erneutes Senden der Einladung Passwort, Faktoren und externe Anmeldungen unverändert lässt. Entfällt eine Mitgliedschaft mit offener Einladung, hält das Konto das im Attribut `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}` fest; ist dort kein Platz mehr für diesen Vermerk und bleibt keine entfernte Mitgliedschaft erhalten, geht der Nachweis mit der Mitgliedschaft verloren.
+
+Eine `suspended`- oder `removed`-Zeile behält auf all diesen Wegen ihren Status: Die Annahme setzt darauf `JoinedAt` und ändert sonst nichts.
 
 ### Verifizierte Domains und automatische Mitgliedschaft {#verified-domains-and-automatic-membership}
 
@@ -88,6 +95,8 @@ Weder eine `suspended`- noch eine `removed`-Zeile wird auf einem dieser Wege hoc
 `EmailConfirmed` zählt unabhängig davon, wie und wann die Adresse bestätigt wurde: Auch ein früher bestätigtes Konto qualifiziert sich, ebenso eines, das durch eine Anmeldung über eine andere Verbindung bestätigt wurde, bevor die Organisation die Domain verifiziert hat.
 
 Eine fehlende Zeile wird als `active` ohne Rollen angelegt; eine `invited`-Zeile wird hochgestuft; eine `suspended`- oder `removed`-Zeile wird nie angefasst. Das gilt bei der Autorisierung und bei jedem Refresh: Solange das Flag eingeschaltet ist, hält das Löschen der Zeile eines Mitglieds, das die Voraussetzungen erfüllt, es nicht draußen (es tritt beim nächsten Token erneut bei); sperren Sie es stattdessen. Eine Organisation, die nur über `AuthUser.OrganizationId` geerbt ist, führt nie zu einem automatischen Beitritt. Jeder automatische Beitritt wird auf Stufe Information protokolliert.
+
+Bei einer eigenen Anmeldung der Person (Autorisierung oder ein von ihr bestätigtes Gerät) nimmt dies ihre [Einladung](#invitations) zur Organisation an, auch wenn die Zeile bereits `active` ist. Ein Refresh und ein Token, das ein Administrator anfordert, melden niemanden an: Eine `invited`-Zeile wird weiterhin hochgestuft, ohne `JoinedAt`, und die Einladung bleibt offen, bis die Person sich anmeldet.
 
 ### Mitgliedschaft über ein SCIM-Token {#membership-from-a-scim-token}
 
