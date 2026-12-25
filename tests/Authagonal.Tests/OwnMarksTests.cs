@@ -97,7 +97,10 @@ public sealed class OwnMarksTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
 
         var after = (await _factory.UserStore.FindByEmailAsync("staged@example.com"))!;
-        Assert.Equal(["harmless"], after.CustomAttributes.Keys);
+        // The server's own record of the link just followed is the one other name on the account.
+        Assert.Contains(UserInviteOperations.ConfirmedByLinkAttribute, after.CustomAttributes.Keys);
+        Assert.Equal(["harmless"],
+            after.CustomAttributes.Keys.Where(k => k != UserInviteOperations.ConfirmedByLinkAttribute));
     }
 
     [Fact]
