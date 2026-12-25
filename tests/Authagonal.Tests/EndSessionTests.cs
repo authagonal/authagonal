@@ -5,6 +5,9 @@ using System.Text;
 using System.Text.Json;
 using System.Web;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 
 namespace Authagonal.Tests;
@@ -68,6 +71,28 @@ public sealed class EndSessionTests : IAsyncLifetime
         Assert.NotNull(json.GetProperty("message").GetString());
 
         Assert.NotEqual(HttpStatusCode.OK, (await _client.GetAsync("/api/auth/session")).StatusCode);
+    }
+
+    [Fact]
+    public async Task EndSession_ConfirmationForm_PostsUnderThePathBase()
+    {
+        await _factory.SeedTestUserAsync();
+        // A host behind a path: the test server takes it off each request as the request's PathBase.
+        ((TestServer)_factory.Services.GetRequiredService<IServer>()).BaseAddress = new Uri("http://localhost/auth/");
+        var client = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        await client.PostAsJsonAsync("/auth/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/auth/api/auth/session")).StatusCode);
+
+        var html = await (await client.GetAsync("/auth/connect/endsession")).Content.ReadAsStringAsync();
+        var action = System.Text.RegularExpressions.Regex.Match(html, "<form method=\"post\" action=\"([^\"]+)\">")
+            .Groups[1].Value;
+        Assert.Equal("/auth/connect/endsession", action);
+
+        var response = await client.PostAsync(action, new FormUrlEncodedContent(
+            new Dictionary<string, string> { ["logout_confirm"] = ConfirmationTokenFrom(html) }));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.NotEqual(HttpStatusCode.OK, (await client.GetAsync("/auth/api/auth/session")).StatusCode);
     }
 
     [Fact]

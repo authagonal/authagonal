@@ -378,9 +378,12 @@ public static class EndSessionEndpoint
             localizer["EndSession_ConfirmPrompt"].Value,
             httpContext.RequestServices.GetRequiredService<Authagonal.Core.Services.ITenantContext>().Issuer));
 
+        // Under a path base, so that the form posts back to this server's mount and not to the root of the origin.
+        var action = Enc($"{httpContext.Request.PathBase}{httpContext.Request.Path}");
+
         var html = $"<!DOCTYPE html><html {HtmlDocumentLocale.HtmlAttributes()}><head><meta charset=\"utf-8\"><title>{Enc(localizer["EndSession_TitleConfirm"].Value)}</title></head><body>" +
                    $"<p>{prompt}</p>" +
-                   "<form method=\"post\" action=\"/connect/endsession\">" +
+                   $"<form method=\"post\" action=\"{action}\">" +
                    hidden +
                    $"<button type=\"submit\">{Enc(localizer["EndSession_ConfirmButton"].Value)}</button>" +
                    "</form></body></html>";

@@ -480,6 +480,8 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **The sign-out confirmation works under a path base.** The form on `/connect/endsession` posted to the root of the
+  origin, so for a server mounted under a path the Sign out button did not reach it.
 - **A failed revocation at BFF sign-out is tried again and logged.** Both BFFs ignored a 5xx answer to the refresh-token
   revocation, so the token stayed valid with nothing to show it. A revocation answered 5xx, or not at all, is now tried
   once more and then logged as a warning, without the token. The session still ends here whatever happens, and the
