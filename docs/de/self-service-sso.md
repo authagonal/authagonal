@@ -219,8 +219,9 @@ Adresse vertraut, wenn sie zu keiner Organisation gehört oder ihre Organisation
 
 - Übernimmt die Verbindung einer Organisation ein Konto in einer Domain, die niemand verifiziert hat oder die seine eigene Organisation nur mit einem verfallenen Anspruch hält, wird dies nur für
   diese Organisation vermerkt. Eine andere vertrauenswürdige Verbindung entfernt weiterhin, was das Konto besitzt.
-- Ein Konto, das eine Verbindung ohne Organisation angelegt hat und das nie ein Passwort hatte, wird ebenfalls nicht
-  zurückgesetzt.
+- Ein Konto, das eine Verbindung ohne Organisation unter einer Adresse angelegt hat, für die sie bürgt, und das nie
+  ein Passwort hatte, wird ebenfalls nicht zurückgesetzt. Ein Konto unter einer Adresse, für die die Verbindung nicht
+  bürgt, wird von der nächsten Verbindung oder dem nächsten Verzeichnis zurückgesetzt, das es tut.
 - Ein durch Selbstregistrierung vorbereitetes oder über die Verbindung einer anderen Organisation angelegtes Konto wird
   zurückgesetzt.
 - Der Vermerk gilt für die Adresse: Wechselt das Konto zu einer anderen Adresse, zählt er nicht mehr.

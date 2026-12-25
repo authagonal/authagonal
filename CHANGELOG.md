@@ -270,8 +270,9 @@
   attribute `authagonal:server_record_no_registration_can_write:federated_adoption`, and a later connection trusted for the address (one with no organization,
   or whose organization has verified the domain, on a claim that has not lapsed) leaves its password, second factors and sessions alone. An
   organization's connection at a domain nobody has verified, or on its own organization's lapsed claim, is remembered for that organization only. An account that
-  a connection with no organization created, and that has had no password, is not reset either. One prepared by
-  self-registration or through another organization's connection still is. A directory adding again somebody it
+  a connection with no organization created, at an address it vouches for, and that has had no password, is not reset
+  either; one created at an address it does not vouch for is reset by the next connection or directory that does. One
+  prepared by self-registration or through another organization's connection still is. A directory adding again somebody it
   adopted this way, or somebody an administrator removed while it had them linked, removes nothing. Accounts adopted or created by an earlier version or build carry no record, so
   the next first-time link to one that is still unconfirmed removes what it holds, once. The Azure Table, SQL and
   DynamoDB stores keep the attribute; **a host with its own `IUserStore` has to persist `CustomAttributes`**, or every

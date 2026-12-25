@@ -220,8 +220,9 @@ pertenece a ninguna organización o su organización ha verificado el dominio y 
 
 - Cuando la conexión de una organización adopta una cuenta en un dominio que nadie ha verificado, o que su propia organización mantiene con una reclamación caducada, se recuerda solo para
   esa organización. Otra conexión de confianza sigue eliminando lo que la cuenta tenga.
-- Tampoco se restablece una cuenta creada por una conexión que no pertenece a ninguna organización y que nunca ha tenido
-  contraseña.
+- Tampoco se restablece una cuenta creada por una conexión que no pertenece a ninguna organización, en una dirección
+  que esa conexión avala, y que nunca ha tenido contraseña. La creada en una dirección que la conexión no avala la
+  restablece la siguiente conexión o directorio que sí la avale.
 - Una cuenta preparada mediante autorregistro, o creada mediante la conexión de otra organización, se restablece.
 - El registro se refiere a la dirección: si la cuenta pasa a otra dirección, deja de contar.
 - [`POST /scim/v2/Users`](scim#adding-people) del directorio de una organización sigue la misma regla.

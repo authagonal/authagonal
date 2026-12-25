@@ -217,7 +217,9 @@ connection is trusted for an address when it belongs to no organization, or its 
 
 - An organization's connection that adopts an account at a domain nobody has verified, or that its own organization holds on a lapsed claim, is remembered for that
   organization only. Another trusted connection still removes what the account holds.
-- An account that a connection belonging to no organization created, and that has had no password, is not reset either.
+- An account that a connection belonging to no organization created, at an address that connection vouches for, and
+  that has had no password, is not reset either. One created at an address the connection does not vouch for is reset by
+  the next connection or directory that does.
 - An account prepared by self-registration, or made through another organization's connection, is reset.
 - The record is about the address: after the account moves to another address it counts for nothing.
 - An organization directory's [`POST /scim/v2/Users`](scim#adding-people) follows the same rule.

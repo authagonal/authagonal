@@ -218,8 +218,9 @@ nenhuma organização, ou quando a sua organização verificou o domínio e essa
 
 - Quando a ligação de uma organização adota uma conta num domínio que ninguém verificou, ou que a sua própria organização detém com uma reivindicação expirada, isso é lembrado apenas para
   essa organização. Outra ligação de confiança continua a remover o que a conta tiver.
-- Uma conta criada por uma ligação que não pertence a nenhuma organização, e que nunca teve palavra-passe, também não é
-  reposta.
+- Uma conta criada por uma ligação que não pertence a nenhuma organização, num endereço que essa ligação avaliza, e
+  que nunca teve palavra-passe, também não é reposta. A que foi criada num endereço que a ligação não avaliza é reposta
+  pela próxima ligação ou diretório que o avalize.
 - Uma conta preparada por autorregisto, ou criada através da ligação de outra organização, é reposta.
 - O registo diz respeito ao endereço: se a conta passar para outro endereço, deixa de contar.
 - O [`POST /scim/v2/Users`](scim#adding-people) do diretório de uma organização segue a mesma regra.

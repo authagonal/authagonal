@@ -220,8 +220,9 @@ aucune organisation, ou quand son organisation a vérifié le domaine et que cet
 
 - Quand la connexion d'une organisation adopte un compte sur un domaine que personne n'a vérifié, ou que sa propre organisation détient au titre d'une revendication caduque, cela n'est retenu que
   pour cette organisation. Une autre connexion de confiance supprime toujours ce que détient le compte.
-- Un compte créé par une connexion n'appartenant à aucune organisation, et qui n'a jamais eu de mot de passe, n'est pas
-  réinitialisé non plus.
+- Un compte créé par une connexion n'appartenant à aucune organisation, à une adresse dont cette connexion se porte
+  garante, et qui n'a jamais eu de mot de passe, n'est pas réinitialisé non plus. Celui créé à une adresse dont la
+  connexion ne se porte pas garante est réinitialisé par la prochaine connexion ou le prochain annuaire qui le fait.
 - Un compte préparé par auto-inscription, ou créé par la connexion d'une autre organisation, est réinitialisé.
 - L'enregistrement porte sur l'adresse : si le compte passe à une autre adresse, il ne compte plus.
 - [`POST /scim/v2/Users`](scim#adding-people) de l'annuaire d'une organisation suit la même règle.

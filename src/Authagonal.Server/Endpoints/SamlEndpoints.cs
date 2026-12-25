@@ -734,7 +734,7 @@ public static class SamlEndpoints
             if (config.AllowUninvitedJit && provisioningAttributes.Count == 0)
                 user.CustomAttributes["federated_connection"] = config.ConnectionName;
 
-            if (string.IsNullOrWhiteSpace(config.OrganizationId))
+            if (string.IsNullOrWhiteSpace(config.OrganizationId) && standing == FederatedDomainTrust.Standing.Vouches)
                 FederatedAdoptionReset.RememberCreated(user);
 
             await userStore.CreateAsync(user, ct);

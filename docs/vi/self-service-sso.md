@@ -219,7 +219,9 @@ xác minh tên miền và xác nhận đó chưa hết hiệu lực.
 
 - Khi kết nối của một tổ chức tiếp nhận một tài khoản ở tên miền chưa ai xác minh, hoặc tên miền mà chính tổ chức đó giữ bằng một xác nhận đã hết hiệu lực, việc đó chỉ được ghi nhớ cho tổ chức
   ấy. Một kết nối được tin cậy khác vẫn gỡ những gì tài khoản đang có.
-- Tài khoản do một kết nối không thuộc tổ chức nào tạo ra và chưa từng có mật khẩu cũng không bị đặt lại.
+- Tài khoản do một kết nối không thuộc tổ chức nào tạo ra, ở địa chỉ mà kết nối đó bảo đảm, và chưa từng có mật khẩu
+  cũng không bị đặt lại. Tài khoản được tạo ở địa chỉ mà kết nối không bảo đảm sẽ bị kết nối hoặc thư mục tiếp theo
+  bảo đảm được địa chỉ đó đặt lại.
 - Tài khoản được chuẩn bị bằng tự đăng ký, hoặc tạo qua kết nối của tổ chức khác, sẽ bị đặt lại.
 - Bản ghi gắn với địa chỉ: khi tài khoản chuyển sang địa chỉ khác, nó không còn hiệu lực.
 - [`POST /scim/v2/Users`](scim#adding-people) của thư mục tổ chức tuân theo cùng quy tắc.

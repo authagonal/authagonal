@@ -23,7 +23,8 @@ public static class FederatedAdoptionReset
     /// <c>|</c>, and the normalised address, so that it says nothing of an address the account moves to. The scope
     /// is <c>trusted</c> (adopted by a connection trusted for the address), <c>organization:{id}</c> (adopted by
     /// that organisation's connection or directory at a domain it has not verified, or whose claim has lapsed, which
-    /// spares it from that organisation's only) or <c>created</c> (made by a connection that belongs to no organisation).
+    /// spares it from that organisation's only) or <c>created</c> (made by a connection that belongs to no organisation
+    /// and vouches for the address).
     /// </summary>
     internal const string Attribute = OwnMarks.Record + "federated_adoption";
 
@@ -43,7 +44,10 @@ public static class FederatedAdoptionReset
             && string.IsNullOrEmpty(account.PendingClaimJson))
         || (!string.IsNullOrWhiteSpace(organizationId) && Remembers(account, OrganizationScope(organizationId)));
 
-    /// <summary>Notes on an account that a connection belonging to no organisation is about to create.</summary>
+    /// <summary>
+    /// Notes on an account that a connection belonging to no organisation, and vouching for the address, is about to
+    /// create.
+    /// </summary>
     internal static void RememberCreated(AuthUser account) => Remember(account, Created);
 
     /// <summary>

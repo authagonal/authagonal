@@ -86,20 +86,66 @@ public abstract class AdoptionRememberedScenarios : IAsyncLifetime
     [Theory]
     [InlineData("oidc")]
     [InlineData("saml")]
-    public async Task AnAccountATenantConnectionCreated_IsAskedForItsFactor(string kind)
+    public async Task AnAccountAConnectionMadeWithoutVouchingForIt_IsResetByTheOneThatDoes(string kind)
     {
-        // Acme holds the domain and the tenant connection does not list it, so the account is unconfirmed.
+        var id = await CreatedWithoutVouchingAsync(kind);
+
+        var acme = await ConnectionAsync(kind, "org-acme", [Domain]);
+        Assert.Equal("/", await FederateAsync(kind, acme));
+
+        await AssertResetAsync(id);
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnAccountAConnectionMadeWithoutVouchingForIt_IsResetByTheDirectoryThatDoes(string kind)
+    {
+        var id = await CreatedWithoutVouchingAsync(kind);
+        var directory = (await _factory.SeedScimClientAsync("directory-acme", "org-acme", organizationScoped: true)).RawToken;
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/scim/v2/Users")
+        {
+            Content = JsonContent.Create(new { userName = Email, emails = new[] { new { value = Email, type = "work" } }, active = true }),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", directory);
+        var response = await _admin.SendAsync(request);
+        Assert.True(response.StatusCode == HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+
+        await AssertResetAsync(id);
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnAccountAConnectionThatVouchesForItCreated_IsAskedForItsFactor(string kind)
+    {
+        var tenant = await ConnectionAsync(kind, organizationId: null, [Domain]);
+        Assert.Equal("/", await FederateAsync(kind, tenant));
+        var made = (await _users.FindByEmailAsync(Email))!;
+        var stamp = await OwnerAddsAFactorAsync(made.Id);
+        // An administrator marks the address unconfirmed afterwards.
+        var user = (await _users.GetAsync(made.Id))!;
+        user.EmailConfirmed = false;
+        await _users.UpdateAsync(user);
+
+        await RemoveAsync(kind, tenant);
+        var after = await ConnectionAsync(kind, organizationId: null, [Domain]);
+        var location = await FederateAsync(kind, after);
+
+        await AssertKeptAsync(made.Id, stamp, location);
+    }
+
+    // Acme holds the domain and the tenant connection does not list it, so the account it makes is unconfirmed.
+    private async Task<string> CreatedWithoutVouchingAsync(string kind)
+    {
         await OrganizationAsync("org-acme", "acme", verified: true);
         var tenant = await ConnectionAsync(kind, organizationId: null, []);
         Assert.Equal("/", await FederateAsync(kind, tenant));
         var made = (await _users.FindByEmailAsync(Email))!;
         Assert.False(made.EmailConfirmed);
-        var stamp = await OwnerAddsAFactorAsync(made.Id);
-
-        var acme = await ConnectionAsync(kind, "org-acme", [Domain]);
-        var location = await FederateAsync(kind, acme);
-
-        await AssertKeptAsync(made.Id, stamp, location);
+        await OwnerAddsAFactorAsync(made.Id);
+        return made.Id;
     }
 
     [Fact]
