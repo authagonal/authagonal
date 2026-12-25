@@ -155,6 +155,19 @@ internal static class OpenInvitations
     }
 
     /// <summary>
+    /// For a write about to take JoinedAt off <paramref name="was"/>, whose two dates say its person accepted: the
+    /// account is marked so first, as following a mailed link marks it. <see cref="UserInviteOperations"/> reads
+    /// that before an invitation is sent again, and takes the sign-in methods off an account that shows neither.
+    /// </summary>
+    internal static Task KeepAcceptanceAsync(
+        IUserStore users, OrganizationMembership was, OrganizationMembership row, ILogger logger,
+        CancellationToken ct) =>
+        was is { InvitedAt: not null, JoinedAt: not null } && row.JoinedAt is null
+            ? OrganizationOperations.ChangeAccountAsync(
+                users, was.UserId, account => UserInviteOperations.NoteAccepted(account, logger), ct)
+            : Task.CompletedTask;
+
+    /// <summary>
     /// For an administrator setting the member "invited", before the status is changed: a new invitation, where the
     /// row holds none that is open. JoinedAt is empty while one is.
     /// </summary>

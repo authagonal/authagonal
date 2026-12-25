@@ -370,6 +370,59 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
             Domains = [.. domains.Select(d => new OrganizationDomain { Domain = d, VerifiedAt = DateTimeOffset.UtcNow })],
         });
 
+    // An account that accepted before the acceptance was marked on it, or by signing in, shows it only by the two
+    // dates on its row. The row loses JoinedAt when it is set "invited" again, or suspended or removed from there.
+    [Theory]
+    [InlineData("an administrator sets invited")]
+    [InlineData("an administrator suspends it, stored as invited with both dates")]
+    [InlineData("the directory suspends it, stored as invited with both dates")]
+    [InlineData("the directory removes it, stored as invited with both dates")]
+    public async Task AnAcceptedMemberInvitedAgain_KeepsTheirSignInMethods(string then)
+    {
+        var mfa = _factory.Services.GetRequiredService<IMfaStore>();
+        // Keeps a removed row, which is then what says they accepted.
+        await AutoMembershipAsync();
+        var userId = await InviteAsync(Invited, Acme);
+        await AcceptAsync();
+        await CreateAsync(_directory, userId, null);
+        var account = (await Accounts.GetAsync(userId))!;
+        account.CustomAttributes.Remove(UserInviteOperations.ConfirmedByLinkAttribute);
+        account.EmailConfirmed = false;
+        account.MfaEnabled = true;
+        var hash = account.PasswordHash;
+        await Accounts.UpdateAsync(account);
+        await mfa.CreateCredentialAsync(new MfaCredential
+        {
+            Id = "factor-" + userId, UserId = userId, Type = MfaCredentialType.Totp, CreatedAt = DateTimeOffset.UtcNow,
+        });
+        var member = $"/api/v1/organizations/{Acme}/members/{userId}";
+
+        if (then == "an administrator sets invited")
+        {
+            await OkAsync(_admin.PutAsJsonAsync(member, new { status = MembershipStatus.Invited }));
+        }
+        else
+        {
+            var row = await RowAsync(userId);
+            row.Status = MembershipStatus.Invited;
+            await Memberships.UpsertAsync(row);
+            if (then.StartsWith("an administrator", StringComparison.Ordinal))
+                await OkAsync(_admin.PutAsJsonAsync(member, new { status = MembershipStatus.Suspended }));
+            else if (then.StartsWith("the directory suspends", StringComparison.Ordinal))
+                await SetActiveAsync(userId, false);
+            else
+                await DeleteAsync(_directory, userId);
+        }
+        Assert.Null((await RowAsync(userId)).JoinedAt);
+
+        await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
+
+        var after = (await Accounts.GetAsync(userId))!;
+        Assert.Equal(hash, after.PasswordHash);
+        Assert.True(after.MfaEnabled);
+        Assert.Single(await mfa.GetCredentialsAsync(userId));
+    }
+
     private async Task AutoMembershipAsync()
     {
         var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;

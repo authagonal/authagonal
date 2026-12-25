@@ -452,6 +452,7 @@ public sealed partial class OrganizationOperations(
             }
 
             membership.UpdatedAt = DateTimeOffset.UtcNow;
+            await OpenInvitations.KeepAcceptanceAsync(userStore, read, membership, logger, ct);
             if (await membershipStore.ReplaceIfUnchangedAsync(read, membership, ct))
                 break;
             if (attempt == 5)

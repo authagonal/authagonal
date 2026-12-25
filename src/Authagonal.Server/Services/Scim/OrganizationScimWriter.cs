@@ -521,6 +521,7 @@ internal sealed class OrganizationScimWriter(
             UpdatedAt = DateTimeOffset.UtcNow,
         };
         OpenInvitations.KeepOpen(removed, row);
+        await OpenInvitations.KeepAcceptanceAsync(users, row, removed, logger, ct);
         await memberships.UpsertAsync(removed, ct);
     }
 
@@ -723,6 +724,8 @@ internal sealed class OrganizationScimWriter(
                     before = stored;
                     write.MadeMembership = row is null;
                     write.Written = next;
+                    if (row is not null)
+                        await OpenInvitations.KeepAcceptanceAsync(users, row, next, logger, ct);
                     if (await memberships.ReplaceIfUnchangedAsync(stored, next, ct))
                         return;
 

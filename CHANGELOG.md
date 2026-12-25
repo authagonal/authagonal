@@ -452,7 +452,8 @@
   directory does ends an invitation, and neither does removing the person, adding them again or deleting the
   organization; the account records it when its membership goes. `JoinedAt` is empty while an invitation is open: a
   directory turning an invited member on or off no longer stamps it, and an administrator setting a member who had
-  accepted back to `invited` clears it and stamps a new `InvitedAt`. **What changes for a host:** a confirmed account,
+  accepted back to `invited` clears it and stamps a new `InvitedAt`, having first marked the account as having
+  accepted, so a resent invitation leaves its sign-in methods. **What changes for a host:** a confirmed account,
   one in use, or one the directory made is held too while an invitation is open, so an address that moved before may
   not; and a password reset link followed by somebody already confirmed now makes their `invited` memberships
   `active`. Memberships written before the upgrade read as open where the status is `invited` or there is an
