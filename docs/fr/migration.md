@@ -173,8 +173,11 @@ Pour un utilisateur déjà dans la cible, une nouvelle exécution en `Upsert` re
 - **E-mail et sa confirmation** : l'adresse et `EmailConfirmed` de la source.
 - **Champs de profil** : prénom, nom, société, identifiant d'organisation et attributs personnalisés sont ceux des colonnes et revendications de la source ; un attribut ajouté ici est donc retiré. Le téléphone, sa confirmation et le changement de mot de passe obligatoire sont aussi ceux de la source. La langue (locale) et l'heure de dernière connexion sont effacées, et la date de création est le `DateCreated` de la source, ou l'heure de l'exécution.
 - **Rôles** : ceux de `AspNetUserRoles` dans la source. Un rôle accordé ici est retiré, et un rôle retiré ici revient.
+- **Une réinitialisation de la MFA est annulée** : pour un utilisateur dont la double authentification est activée dans la source et qui n'a enregistré ici aucun facteur depuis la réinitialisation, la clé d'authentificateur et les codes de récupération de la source sont réécrits et la MFA est activée. Un code de récupération déjà utilisé ici fonctionne de nouveau.
 
 La MFA reste activée pour un utilisateur qui a ici un facteur confirmé, les connexions externes ajoutées ici restent, et l'exécution n'écrit pas les appartenances aux organisations.
+
+Une nouvelle exécution en `CreateOnly` après une telle réinitialisation réécrit elle aussi ces facteurs, mais laisse la MFA désactivée, et la configuration d'une application d'authentification reçoit alors la réponse `409`. Réinitialisez de nouveau l'utilisateur pour les retirer.
 
 Un utilisateur supprimé ici n'est plus dans la cible ; une nouvelle exécution, dans l'un ou l'autre mode, le recrée donc.
 

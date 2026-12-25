@@ -180,8 +180,11 @@ For a user who is already in the target, an `Upsert` rerun replaces the user rec
 - **E-mail and its confirmation**: the source's address and `EmailConfirmed`.
 - **Profile fields**: first name, last name, company, organization id and custom attributes are those of the source's columns and claims, so a custom attribute added here is removed. The phone number, its confirmation and the required password change are the source's too. The locale and the last sign-in time are cleared, and the creation date is the source's `DateCreated`, or the time of the run.
 - **Roles**: those of the source's `AspNetUserRoles`. A role granted here is removed, and one taken away here comes back.
+- **An MFA reset is undone**: for a user with two-factor on in the source who has enrolled no factor here since the reset, the source's authenticator key and recovery codes are written again and MFA is turned on. A recovery code already used here works again.
 
 MFA stays on for a user with a confirmed factor here, external logins added here stay, and the run does not write organization memberships.
+
+A `CreateOnly` rerun after such a reset writes those factors back too, but leaves MFA off, and setting up an authenticator app is then answered `409`. Reset the user again to remove them.
 
 A user deleted here is no longer in the target, so a rerun, in either mode, creates them again.
 

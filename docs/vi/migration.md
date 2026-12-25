@@ -173,8 +173,11 @@ Với người dùng đã có ở đích, một lần chạy lại với `Upsert
 - **Email và việc xác nhận**: địa chỉ và `EmailConfirmed` của nguồn.
 - **Trường hồ sơ**: tên, họ, công ty, id tổ chức và thuộc tính tùy chỉnh là theo cột và claim của nguồn, nên thuộc tính thêm ở đây bị xóa. Số điện thoại, việc xác nhận nó và yêu cầu đổi mật khẩu cũng theo nguồn. Locale và thời điểm đăng nhập gần nhất bị xóa, và ngày tạo là `DateCreated` của nguồn, hoặc thời điểm chạy.
 - **Vai trò**: theo `AspNetUserRoles` của nguồn. Vai trò cấp ở đây bị gỡ, và vai trò đã gỡ ở đây quay lại.
+- **Việc đặt lại MFA bị hoàn tác**: với người dùng đang bật xác thực hai yếu tố ở nguồn và chưa đăng ký yếu tố nào ở đây kể từ khi đặt lại, khóa authenticator và mã khôi phục của nguồn được ghi lại và MFA được bật. Mã khôi phục đã dùng ở đây lại dùng được.
 
 MFA vẫn bật với người dùng có yếu tố đã xác nhận ở đây, các đăng nhập bên ngoài thêm ở đây vẫn còn, và lần chạy không ghi tư cách thành viên tổ chức.
+
+Một lần chạy lại `CreateOnly` sau khi đặt lại như vậy cũng ghi lại các yếu tố đó, nhưng để MFA tắt, và khi đó việc thiết lập ứng dụng authenticator được trả lời `409`. Hãy đặt lại người dùng một lần nữa để xóa chúng.
 
 Người dùng đã xóa ở đây không còn ở đích, nên một lần chạy lại, ở cả hai chế độ, sẽ tạo lại họ.
 

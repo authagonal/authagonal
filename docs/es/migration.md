@@ -175,8 +175,11 @@ Para un usuario que ya está en el destino, una nueva ejecución con `Upsert` su
 - **Correo y su confirmación**: la dirección y `EmailConfirmed` del origen.
 - **Campos de perfil**: nombre, apellidos, empresa, id de organización y atributos personalizados son los de las columnas y claims del origen, así que se elimina un atributo añadido aquí. El teléfono, su confirmación y el cambio de contraseña obligatorio son también los del origen. Se borran la configuración regional y la hora del último inicio de sesión, y la fecha de creación es el `DateCreated` del origen o la hora de la ejecución.
 - **Roles**: los de `AspNetUserRoles` del origen. Un rol concedido aquí se quita, y uno retirado aquí vuelve.
+- **El restablecimiento de MFA se deshace**: para un usuario con la autenticación de dos factores activada en el origen que no ha registrado aquí ningún factor desde el restablecimiento, se vuelven a escribir la clave de autenticador y los códigos de recuperación del origen y se activa MFA. Un código de recuperación ya usado aquí vuelve a servir.
 
 MFA sigue activado para un usuario con un factor confirmado aquí, los inicios de sesión externos añadidos aquí se mantienen y la ejecución no escribe pertenencias a organizaciones.
+
+Una nueva ejecución con `CreateOnly` después de ese restablecimiento también vuelve a escribir esos factores, pero deja MFA desactivado, y configurar una aplicación de autenticación responde entonces `409`. Restablezca de nuevo al usuario para quitarlos.
 
 Un usuario eliminado aquí ya no está en el destino, así que una nueva ejecución, en cualquiera de los dos modos, lo vuelve a crear.
 

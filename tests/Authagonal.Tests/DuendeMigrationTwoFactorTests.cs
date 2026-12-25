@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
@@ -147,7 +150,72 @@ public class DuendeMigrationTwoFactorTests(DuendeMigrationArchetypeFixture fixtu
         Assert.False((await factory.UserStore.GetAsync(Id))!.MfaEnabled);
     }
 
+    /// <summary>What "What an Upsert rerun overwrites" in docs/migration.md says of an MFA reset.</summary>
+    [Fact]
+    public async Task An_upsert_rerun_brings_back_the_factors_that_were_reset_here()
+    {
+        await using var factory = await HostAsync();
+        var source = await SourceAsync("ResetThenUpsert", twoFactor: true);
+        await MigrateAsync(factory, source, UsersMode.CreateOnly);
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        Assert.Equal(HttpStatusCode.OK, await UseRecoveryCodeAsync(client, "AAAA-1111"));
+        Assert.Equal(HttpStatusCode.Unauthorized, await UseRecoveryCodeAsync(client, "AAAA-1111"));
+        await ResetMfaAsync(factory);
+
+        var report = await MigrateAsync(factory, source, UsersMode.Upsert);
+
+        Assert.Empty(report.Errors);
+        Assert.True((await factory.UserStore.GetAsync(Id))!.MfaEnabled);
+        Assert.Equal(["duende-rc-0", "duende-rc-1", "duende-totp"],
+            (await factory.MfaStore.GetCredentialsAsync(Id)).Select(c => c.Id).Order(StringComparer.Ordinal));
+        // The code used before the reset is good again.
+        Assert.Equal(HttpStatusCode.OK,
+            await UseRecoveryCodeAsync(factory.CreateClient(new() { AllowAutoRedirect = false }), "AAAA-1111"));
+    }
+
+    [Fact]
+    public async Task A_create_only_rerun_after_a_reset_writes_the_factors_with_mfa_off()
+    {
+        await using var factory = await HostAsync();
+        var source = await SourceAsync("ResetThenCreateOnly", twoFactor: true);
+        await MigrateAsync(factory, source, UsersMode.CreateOnly);
+        await ResetMfaAsync(factory);
+
+        var report = await MigrateAsync(factory, source, UsersMode.CreateOnly);
+
+        Assert.Empty(report.Errors);
+        Assert.False((await factory.UserStore.GetAsync(Id))!.MfaEnabled);
+        Assert.Equal(3, (await factory.MfaStore.GetCredentialsAsync(Id)).Count);
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        client.DefaultRequestHeaders.Add("X-MFA-Setup-Token", (await LoginAsync(client)).GetProperty("setupToken").GetString());
+        var setup = await client.PostAsync("/api/auth/mfa/totp/setup", null);
+        Assert.Equal(HttpStatusCode.Conflict, setup.StatusCode);
+        Assert.Contains("totp_already_enrolled", await setup.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        // A second reset removes them again.
+        await ResetMfaAsync(factory);
+        Assert.Empty(await factory.MfaStore.GetCredentialsAsync(Id));
+    }
+
     // ----- helpers -----
+
+    private static async Task<HttpStatusCode> UseRecoveryCodeAsync(HttpClient client, string code)
+    {
+        var challengeId = (await LoginAsync(client)).GetProperty("challengeId").GetString();
+        return (await client.PostAsJsonAsync("/api/auth/mfa/verify", new { challengeId, method = "recovery", code }))
+            .StatusCode;
+    }
+
+    /// <summary>An administrator's reset of the user's MFA.</summary>
+    private static async Task ResetMfaAsync(AuthagonalTestFactory factory)
+    {
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        var request = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/profile/{Id}/mfa/");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await factory.GetAdminTokenAsync(client));
+        (await client.SendAsync(request)).EnsureSuccessStatusCode();
+        Assert.False((await factory.UserStore.GetAsync(Id))!.MfaEnabled);
+        Assert.Empty(await factory.MfaStore.GetCredentialsAsync(Id));
+    }
 
     private static async Task<AuthagonalTestFactory> HostAsync()
     {

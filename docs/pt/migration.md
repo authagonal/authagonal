@@ -175,8 +175,11 @@ Para um utilizador que já está no destino, uma nova execução com `Upsert` su
 - **Correio e respetiva confirmação**: o endereço e `EmailConfirmed` da origem.
 - **Campos de perfil**: nome próprio, apelido, empresa, id de organização e atributos personalizados são os das colunas e claims da origem, pelo que um atributo acrescentado aqui é removido. O telefone, a sua confirmação e a alteração de palavra-passe obrigatória são também os da origem. A localidade (locale) e a hora do último início de sessão são apagadas, e a data de criação é o `DateCreated` da origem, ou a hora da execução.
 - **Funções**: as de `AspNetUserRoles` na origem. Uma função atribuída aqui é retirada, e uma retirada aqui volta.
+- **A reposição da MFA é anulada**: para um utilizador com a autenticação de dois fatores ativa na origem que não registou aqui nenhum fator desde a reposição, a chave do autenticador e os códigos de recuperação da origem são escritos novamente e a MFA é ativada. Um código de recuperação já usado aqui volta a funcionar.
 
 A MFA continua ativa para um utilizador com um fator confirmado aqui, os inícios de sessão externos acrescentados aqui mantêm-se e a execução não escreve associações a organizações.
+
+Uma nova execução com `CreateOnly` depois dessa reposição também volta a escrever esses fatores, mas deixa a MFA desativada, e configurar uma aplicação de autenticação passa a receber `409`. Reponha novamente o utilizador para os remover.
 
 Um utilizador eliminado aqui já não está no destino, pelo que uma nova execução, em qualquer dos modos, o cria outra vez.
 

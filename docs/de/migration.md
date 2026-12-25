@@ -173,8 +173,11 @@ Bei einem Benutzer, der schon im Ziel ist, ersetzt ein erneuter Lauf mit `Upsert
 - **E-Mail und ihre Bestätigung**: Adresse und `EmailConfirmed` der Quelle.
 - **Profilfelder**: Vorname, Nachname, Firma, Organisations-ID und benutzerdefinierte Attribute sind die aus den Spalten und Claims der Quelle; ein hier ergänztes Attribut wird also entfernt. Telefonnummer, deren Bestätigung und die erforderliche Passwortänderung kommen ebenfalls aus der Quelle. Sprache (Locale) und Zeitpunkt der letzten Anmeldung werden gelöscht, und das Erstellungsdatum ist `DateCreated` der Quelle oder der Zeitpunkt des Laufs.
 - **Rollen**: die aus `AspNetUserRoles` der Quelle. Eine hier erteilte Rolle wird entfernt, eine hier entzogene kehrt zurück.
+- **Ein MFA-Zurücksetzen wird rückgängig gemacht**: Bei einem Benutzer, für den in der Quelle die Zwei-Faktor-Authentifizierung eingeschaltet ist und der seit dem Zurücksetzen hier keinen Faktor eingerichtet hat, werden der Authenticator-Schlüssel und die Wiederherstellungscodes der Quelle erneut geschrieben, und MFA wird eingeschaltet. Ein hier bereits verwendeter Wiederherstellungscode gilt wieder.
 
 MFA bleibt für einen Benutzer mit einem bestätigten Faktor hier eingeschaltet, hier hinzugefügte externe Logins bleiben, und der Lauf schreibt keine Organisationsmitgliedschaften.
+
+Auch ein erneuter Lauf mit `CreateOnly` nach einem solchen Zurücksetzen schreibt diese Faktoren zurück, lässt MFA aber ausgeschaltet; das Einrichten einer Authenticator-App wird dann mit `409` beantwortet. Setzen Sie den Benutzer erneut zurück, um sie zu entfernen.
 
 Ein hier gelöschter Benutzer ist nicht mehr im Ziel, daher legt ein erneuter Lauf, in beiden Modi, ihn wieder an.
 
