@@ -265,6 +265,48 @@ public sealed class ConsentEndpointTests : IAsyncLifetime
         Assert.StartsWith($"{registered}?error=access_denied&", redirect, StringComparison.Ordinal);
     }
 
+    /// <summary>Refusing answers the address that approving would have answered.</summary>
+    [Theory]
+    [InlineData("http://127.0.0.1:8400/callback", "http://127.0.0.1:51234/callback")]
+    [InlineData("https://consent.test/callback", "https://consent.test:443/callback")]
+    [InlineData("https://consent.test/callback", "https://CONSENT.test/callback")]
+    public async Task ConsentDeny_AnswersEveryFormOfARedirectUriThatAuthorizeAccepts(string registered, string requested)
+    {
+        await RegisterRedirectUriAsync(registered);
+        await LoginAsync();
+        var (_, challenge) = GeneratePkce();
+        var resume = $"/connect/authorize?client_id={ConsentClientId}&response_type=code&scope=openid&state=s1" +
+            $"&redirect_uri={Uri.EscapeDataString(requested)}&code_challenge={challenge}&code_challenge_method=S256";
+        var authorize = await _client.GetAsync(resume);
+        Assert.Contains("consent", authorize.Headers.Location!.OriginalString);
+
+        var redirect = new Uri(await DenyAsync(resume));
+
+        Assert.Equal(new Uri(requested).GetLeftPart(UriPartial.Path), redirect.GetLeftPart(UriPartial.Path));
+        Assert.Equal("access_denied", HttpUtility.ParseQueryString(redirect.Query)["error"]);
+        Assert.Equal("s1", HttpUtility.ParseQueryString(redirect.Query)["state"]);
+    }
+
+    [Theory]
+    [InlineData("https://other.test/callback")]
+    [InlineData("https://consent.test:444/callback")]
+    [InlineData("https://consent.test/Callback")]
+    [InlineData("https://user@consent.test/callback")]
+    public async Task ConsentDeny_OfARedirectUriThatIsNotRegistered_RedirectsHome(string requested)
+    {
+        await LoginAsync();
+
+        Assert.Equal("/", await DenyAsync($"/connect/authorize?client_id={ConsentClientId}" +
+            $"&redirect_uri={Uri.EscapeDataString(requested)}&state=s1"));
+    }
+
+    private async Task RegisterRedirectUriAsync(string registered)
+    {
+        var client = (await _factory.ClientStore.GetAsync(ConsentClientId))!;
+        client.RedirectUris = [registered];
+        await _factory.ClientStore.UpsertAsync(client);
+    }
+
     [Fact]
     public async Task ConsentDeny_WithoutReturnUrl_RedirectsHome()
     {

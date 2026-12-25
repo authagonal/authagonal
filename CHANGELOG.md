@@ -511,6 +511,9 @@
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
   the lookup is answered `409 verification_failed` rather than verified.
+- **Denying consent answers the same redirect URIs that approving does.** A loopback address on another port, an explicit
+  default port or a different host case was accepted by `/connect/authorize` and sent to `/` on Deny. An unregistered
+  `redirect_uri` still goes to `/`.
 - **The sign-out confirmation works under a path base.** The form on `/connect/endsession` posted to the root of the
   origin, so for a server mounted under a path the Sign out button did not reach it.
 - **A failed revocation at BFF sign-out is tried again and logged.** Both BFFs ignored a 5xx answer to the refresh-token

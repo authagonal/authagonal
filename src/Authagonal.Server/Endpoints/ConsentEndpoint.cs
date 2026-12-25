@@ -145,7 +145,7 @@ public static class ConsentEndpoint
                     // URI"). /connect/authorize already refuses this — see the F46 guard in
                     // AuthorizeRequestSupport — but the consent deny path bypassed it entirely.
                     if (!string.IsNullOrEmpty(redirectUri)
-                        && client.RedirectUris.Contains(redirectUri, StringComparer.Ordinal))
+                        && Authagonal.Protocol.Endpoints.AuthorizeRequestSupport.IsRedirectUriRegistered(redirectUri, client.RedirectUris))
                     {
                         var errorBuilder = new UriBuilder(redirectUri);
                         var errorParams = System.Web.HttpUtility.ParseQueryString(errorBuilder.Query);
