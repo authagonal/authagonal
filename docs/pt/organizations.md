@@ -71,7 +71,7 @@ Uma linha `invited` carrega `InvitedByUserId`, `InvitedAt` e os papéis oferecid
 - **Início de sessão através de uma ligação SAML ou OIDC com âmbito de organização.** O facto de o próprio IdP da organização garantir a pessoa aceita o convite (`FederatedOrganizationBinding`, 0.30.2). Sem isto, um convidado que só alguma vez inicie sessão através de SSO teria um token recusado pela verificação de associação.
 - **Associação automática** (abaixo), quando o utilizador cumpre os requisitos.
 
-Um [diretório](scim#changing-people) que ativa ou desativa uma pessoa convidada não aceita o convite por ela: `JoinedAt` é registado quando ela o aceita ou inicia sessão através da ligação da organização, ou quando um administrador define o membro como `active`.
+Um [diretório](scim#changing-people) que ativa ou desativa uma pessoa convidada não aceita o convite por ela: `JoinedAt` é registado quando ela o aceita ou inicia sessão através da ligação da organização, ou quando um administrador define o membro como `active`. Removê-la e voltar a adicioná-la também não é a sua aceitação: depois de um `DELETE` e de uma criação pelo diretório, ou de uma remoção por um administrador seguida de uma criação pelo diretório, a nova associação mantém `InvitedAt` e não tem `JoinedAt`. Um administrador que suspende um membro convidado também deixa o convite por aceitar. A conta regista um convite não aceite quando a associação desaparece; se não houver espaço para essa nota e não se mantiver nenhuma associação removida, o registo desaparece com a associação.
 
 Nem uma linha `suspended` nem uma linha `removed` é promovida por nenhum desses caminhos ou alterada por um login.
 

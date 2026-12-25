@@ -71,7 +71,7 @@ Một dòng `invited` mang `InvitedByUserId`, `InvitedAt` và các vai trò đư
 - **Đăng nhập qua một kết nối SAML hoặc OIDC theo phạm vi tổ chức.** Việc IdP của chính tổ chức đó xác nhận cho người đó đồng nghĩa với chấp nhận lời mời (`FederatedOrganizationBinding`, 0.30.2). Nếu không có điều này, một người được mời chỉ luôn đăng nhập qua SSO sẽ bị phép kiểm tra tư cách thành viên từ chối cấp token.
 - **Tư cách thành viên tự động** (bên dưới), khi người dùng đủ điều kiện.
 
-Một [thư mục](scim#changing-people) bật hoặc tắt một người được mời không chấp nhận lời mời thay họ: `JoinedAt` được ghi khi họ chấp nhận hoặc đăng nhập qua kết nối của tổ chức, hoặc khi quản trị viên đặt thành viên thành `active`.
+Một [thư mục](scim#changing-people) bật hoặc tắt một người được mời không chấp nhận lời mời thay họ: `JoinedAt` được ghi khi họ chấp nhận hoặc đăng nhập qua kết nối của tổ chức, hoặc khi quản trị viên đặt thành viên thành `active`. Gỡ họ ra rồi thêm lại cũng không phải là họ chấp nhận: sau khi thư mục `DELETE` rồi tạo lại, hoặc quản trị viên gỡ rồi thư mục tạo, tư cách thành viên mới vẫn giữ `InvitedAt` và không có `JoinedAt`. Quản trị viên đình chỉ một thành viên đang được mời cũng để lời mời ở trạng thái chưa chấp nhận. Tài khoản ghi lại lời mời chưa được chấp nhận khi tư cách thành viên không còn; nếu tài khoản không còn chỗ cho ghi chú đó và không còn tư cách thành viên đã gỡ nào được giữ, ghi nhận mất theo tư cách thành viên.
 
 Cả dòng `suspended` lẫn dòng `removed` đều không được nâng lên bởi bất kỳ đường nào trong số này và không lần đăng nhập nào thay đổi chúng.
 

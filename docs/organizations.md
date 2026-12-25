@@ -70,7 +70,7 @@ An `invited` row carries `InvitedByUserId`, `InvitedAt`, and any roles the invit
 - **Signing in through an organization-scoped SAML or OIDC connection.** The organization's own IdP vouching for the person accepts the invitation (`FederatedOrganizationBinding`, 0.30.2). Without it an invitee who only ever signs in through SSO would be refused a token by the membership gate.
 - **Automatic membership** (below), when the user qualifies.
 
-A [directory](scim#changing-people) that turns an invited person on or off does not accept the invitation for them: `JoinedAt` is stamped when they accept it or sign in through the organization's connection, or when an administrator sets the member `active`.
+A [directory](scim#changing-people) that turns an invited person on or off does not accept the invitation for them: `JoinedAt` is stamped when they accept it or sign in through the organization's connection, or when an administrator sets the member `active`. Removing them and adding them again is not their accepting either: after a directory's `DELETE` and create, or an administrator's removal and a directory create, the new membership keeps `InvitedAt` and has no `JoinedAt`. An administrator suspending an invited member leaves the invitation unaccepted too. The account records an unaccepted invitation when its membership goes; where it has no room left for that note and no removed membership is kept, the record goes with the membership.
 
 Neither a `suspended` nor a `removed` row is promoted by any of these routes or modified by a sign-in.
 

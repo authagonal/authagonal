@@ -1,0 +1,426 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Web;
+using Amazon.DynamoDBv2;
+using Authagonal.AwsProvider.Dynamo;
+using Authagonal.AwsProvider.Stores;
+using Authagonal.AzureProvider.Stores;
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
+using Authagonal.SqlProvider.Sql;
+using Authagonal.SqlProvider.Stores;
+using Authagonal.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Authagonal.Tests;
+
+/// <summary>
+/// Somebody invited to an organization who has not accepted stays so: removing them and adding them again, by the
+/// organization's directory or by an administrator, does not count as accepting, and their address stays where it is.
+/// </summary>
+public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetime
+{
+    private const string Acme = "org-acme";
+    private const string Beta = "org-beta";
+    private const string Users = "/scim/v2/Users";
+    private const string Invited = "person@acme.test";
+    private const string Moved = "person@acme-two.test";
+    private const string Password = "Test1234!";
+
+    private readonly AuthagonalTestFactory _factory = new();
+    private HttpClient _client = null!;
+    private HttpClient _directory = null!;
+    private HttpClient _admin = null!;
+
+    private IUserStore Accounts => _factory.Services.GetRequiredService<IUserStore>();
+    private IOrganizationMembershipStore Memberships => _factory.Services.GetRequiredService<IOrganizationMembershipStore>();
+
+    /// <summary>Puts the stores under test into the host, before it starts.</summary>
+    protected virtual Task UseStoresAsync(AuthagonalTestFactory factory) => Task.CompletedTask;
+
+    public virtual async Task InitializeAsync()
+    {
+        await UseStoresAsync(_factory);
+        _client = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        await _factory.SeedTestDataAsync();
+        await SeedOrganizationAsync(Acme, "acme.test", "acme-two.test");
+        await SeedOrganizationAsync(Beta, "beta.test");
+        _directory = await DirectoryAsync("directory-acme");
+        _admin = Bearer(await _factory.GetAdminTokenAsync(_client));
+    }
+
+    public virtual async Task DisposeAsync() => await _factory.DisposeAsync();
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ADirectoryDeleteAndCreate_IsNotAcceptance(bool keepsARemovedRow, bool saysActive)
+    {
+        // With automatic membership on, a removal leaves a row behind; off, it deletes the row.
+        if (keepsARemovedRow)
+            await AutoMembershipAsync();
+        var userId = await InviteAsync(Invited, Acme);
+
+        await DeleteAsync(_directory, userId);
+        await CreateAsync(_directory, userId, saysActive ? true : null);
+
+        await AssertNeverAcceptedAsync(userId);
+        await AssertNotMovedAsync(userId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAccountThatExistedBeforeItWasInvited_IsTheSame(bool keepsARemovedRow)
+    {
+        if (keepsARemovedRow)
+            await AutoMembershipAsync();
+        var userId = await AddAsInvitedAsync();
+
+        await DeleteAsync(_directory, userId);
+        await CreateAsync(_directory, userId, true);
+
+        await AssertNeverAcceptedAsync(userId);
+        await AssertNotMovedAsync(userId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAdministratorsRemovalFollowedByADirectoryCreate_IsNotAcceptance(bool existingAccount)
+    {
+        var userId = existingAccount ? await AddAsInvitedAsync() : await InviteAsync(Invited, Acme);
+
+        await RemoveByAdminAsync(userId, Acme);
+        await CreateAsync(_directory, userId, true);
+
+        await AssertNeverAcceptedAsync(userId);
+        await AssertNotMovedAsync(userId);
+    }
+
+    [Fact]
+    public async Task TurningThemOffAndOnAroundTheRemoval_ChangesNothing()
+    {
+        var userId = await InviteAsync(Invited, Acme);
+
+        await SetActiveAsync(userId, false);
+        await SetActiveAsync(userId, true);
+        await DeleteAsync(_directory, userId);
+        await CreateAsync(_directory, userId, false);
+        await SetActiveAsync(userId, true);
+
+        await AssertNeverAcceptedAsync(userId);
+        await AssertNotMovedAsync(userId);
+    }
+
+    [Fact]
+    public async Task ASecondTokenOfTheOrganization_SeesTheSame()
+    {
+        var userId = await InviteAsync(Invited, Acme);
+        var second = await DirectoryAsync("directory-acme-second");
+
+        await DeleteAsync(second, userId);
+        await CreateAsync(second, userId, true);
+
+        await AssertNeverAcceptedAsync(userId);
+        await AssertNotMovedAsync(userId);
+    }
+
+    [Fact]
+    public async Task AnInvitationElsewhereThatWasRemoved_StillCounts()
+    {
+        var userId = await InviteAsync(Invited, Beta);
+        await RemoveByAdminAsync(userId, Beta);
+
+        await CreateAsync(_directory, userId, true);
+
+        await AssertNotMovedAsync(userId);
+    }
+
+    // An administrator suspending an invitation has not accepted it for the person, so the directory turning them
+    // on has not either.
+    [Fact]
+    public async Task AnAdministratorsSuspensionOfAnInvitation_IsNotAcceptance()
+    {
+        var userId = await AddAsInvitedAsync();
+        await OkAsync(_admin.PutAsJsonAsync(
+            $"/api/v1/organizations/{Acme}/members/{userId}", new { status = MembershipStatus.Suspended }));
+
+        await SetActiveAsync(userId, true);
+
+        await AssertNeverAcceptedAsync(userId);
+        await AssertNotMovedAsync(userId);
+    }
+
+    [Theory]
+    [InlineData(MembershipStatus.Invited)]
+    [InlineData(MembershipStatus.Suspended)]
+    public async Task AnAdministratorAddingThemBackShortOfActive_IsNotAcceptance(string status)
+    {
+        var userId = await InviteAsync(Invited, Acme);
+        await RemoveByAdminAsync(userId, Acme);
+
+        await OkAsync(_admin.PostAsJsonAsync(
+            $"/api/v1/organizations/{Acme}/members", new { email = Invited, status }), HttpStatusCode.Created);
+        await SetActiveAsync(userId, true);
+
+        await AssertNeverAcceptedAsync(userId);
+        await AssertNotMovedAsync(userId);
+    }
+
+    [Fact]
+    public async Task AnAdministratorAddingThemBackAsActive_VouchesForThem()
+    {
+        var userId = await InviteAsync(Invited, Acme);
+        await RemoveByAdminAsync(userId, Acme);
+        await OkAsync(_admin.PostAsJsonAsync(
+            $"/api/v1/organizations/{Acme}/members", new { email = Invited }), HttpStatusCode.Created);
+
+        await DeleteAsync(_directory, userId);
+        await CreateAsync(_directory, userId, true);
+
+        await AssertMovesAsync(userId);
+    }
+
+    [Fact]
+    public async Task AcceptingAfterBeingAddedAgain_IsAcceptance()
+    {
+        var userId = await InviteAsync(Invited, Acme);
+        await DeleteAsync(_directory, userId);
+        await CreateAsync(_directory, userId, true);
+
+        await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
+        await AcceptAsync();
+
+        Assert.NotNull((await RowAsync(userId)).JoinedAt);
+        await AssertMovesAsync(userId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcceptingWhileRemoved_IsAcceptance(bool keepsARemovedRow)
+    {
+        if (keepsARemovedRow)
+            await AutoMembershipAsync();
+        var userId = await InviteAsync(Invited, Acme);
+        var link = InviteToken();
+        await RemoveByAdminAsync(userId, Acme);
+
+        await OkAsync(_client.PostAsJsonAsync("/api/auth/reset-password", new { token = link, newPassword = Password }));
+        await CreateAsync(_directory, userId, true);
+
+        await AssertMovesAsync(userId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SomebodyWhoHadAccepted_StaysAccepted(bool byAdministrator)
+    {
+        var userId = await InviteAsync(Invited, Acme);
+        await AcceptAsync();
+
+        if (byAdministrator)
+            await RemoveByAdminAsync(userId, Acme);
+        else
+            await DeleteAsync(_directory, userId);
+        await CreateAsync(_directory, userId, true);
+
+        await AssertMovesAsync(userId);
+    }
+
+    // ----- helpers -----
+
+    private Task SeedOrganizationAsync(string id, params string[] domains) => _factory.OrganizationStore.UpsertAsync(
+        new Organization
+        {
+            Id = id,
+            Slug = id,
+            DisplayName = id,
+            CreatedAt = DateTimeOffset.UtcNow,
+            Domains = [.. domains.Select(d => new OrganizationDomain { Domain = d, VerifiedAt = DateTimeOffset.UtcNow })],
+        });
+
+    private async Task AutoMembershipAsync()
+    {
+        var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+        organization.AllowAutoMembership = true;
+        await _factory.OrganizationStore.UpsertAsync(organization);
+    }
+
+    private HttpClient Bearer(string token)
+    {
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    private async Task<HttpClient> DirectoryAsync(string clientId)
+    {
+        var (_, token) = await _factory.SeedScimClientAsync(clientId, Acme, organizationScoped: true);
+        return Bearer(token);
+    }
+
+    private string InviteToken() =>
+        HttpUtility.ParseQueryString(new Uri(_factory.EmailService.SentEmails.Last().CallbackUrl).Query)["p"]!;
+
+    private async Task<string> InviteAsync(string email, string organizationId)
+    {
+        var invited = await OkAsync(_admin.PostAsJsonAsync("/api/v1/profile/invite", new { email, organizationId }));
+        return invited.GetProperty("userId").GetString()!;
+    }
+
+    private Task AcceptAsync() => OkAsync(_client.PostAsJsonAsync(
+        "/api/auth/reset-password", new { token = InviteToken(), newPassword = Password }));
+
+    /// <summary>Somebody with an account of their own, invited to Acme as a member.</summary>
+    private async Task<string> AddAsInvitedAsync()
+    {
+        var user = await _factory.SeedTestUserAsync(Invited, Password);
+        // Seeding writes the test host's own store; a host on another one needs the account there.
+        if (_factory.UserStoreOverride is not null)
+            await Accounts.CreateAsync(user);
+        await OkAsync(_admin.PostAsJsonAsync(
+            $"/api/v1/organizations/{Acme}/members", new { email = Invited, status = MembershipStatus.Invited }),
+            HttpStatusCode.Created);
+        return user.Id;
+    }
+
+    private Task DeleteAsync(HttpClient directory, string userId) =>
+        OkAsync(directory.DeleteAsync($"{Users}/{userId}"), HttpStatusCode.NoContent);
+
+    private async Task CreateAsync(HttpClient directory, string userId, bool? active)
+    {
+        object body = active is { } set ? new { userName = Invited, active = set } : new { userName = Invited };
+        var created = await OkAsync(directory.PostAsJsonAsync(Users, body), HttpStatusCode.Created);
+        Assert.Equal(userId, created.GetProperty("id").GetString());
+    }
+
+    private Task RemoveByAdminAsync(string userId, string organizationId) => OkAsync(
+        _admin.DeleteAsync($"/api/v1/organizations/{organizationId}/members/{userId}"), HttpStatusCode.NoContent);
+
+    private Task SetActiveAsync(string userId, bool active) => OkAsync(_directory.PatchAsJsonAsync(
+        $"{Users}/{userId}", new { Operations = new[] { new { op = "Replace", path = "active", value = active } } }));
+
+    private Task<JsonElement> MoveAsync(string userId) => OkAsync(_directory.PutAsJsonAsync($"{Users}/{userId}", new
+    {
+        userName = Moved,
+        emails = new[] { new { value = Moved, type = "work", primary = true } },
+    }));
+
+    private async Task AssertNeverAcceptedAsync(string userId)
+    {
+        var row = await RowAsync(userId);
+        Assert.NotNull(row.InvitedAt ?? (row.Status == MembershipStatus.Invited ? row.CreatedAt : null));
+        Assert.Null(row.JoinedAt);
+    }
+
+    private async Task AssertNotMovedAsync(string userId)
+    {
+        var answer = await MoveAsync(userId);
+        Assert.Equal(Invited, (await Accounts.GetAsync(userId))!.Email);
+        Assert.Equal(Invited, answer.GetProperty("emails")[0].GetProperty("value").GetString());
+    }
+
+    private async Task AssertMovesAsync(string userId)
+    {
+        await MoveAsync(userId);
+        Assert.Equal(Moved, (await Accounts.GetAsync(userId))!.Email);
+    }
+
+    private async Task<OrganizationMembership> RowAsync(string userId) => (await Memberships.GetAsync(Acme, userId))!;
+
+    private static async Task<JsonElement> OkAsync(Task<HttpResponseMessage> request, HttpStatusCode expected = HttpStatusCode.OK)
+    {
+        var response = await request;
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == expected,
+            $"{response.RequestMessage!.Method} {response.RequestMessage.RequestUri!.PathAndQuery} -> {(int)response.StatusCode}: {body}");
+        return body.Length == 0 ? default : JsonDocument.Parse(body).RootElement;
+    }
+}
+
+public sealed class OrganizationScimAcceptanceCarriedTests : OrganizationScimAcceptanceCarriedScenarios;
+
+public abstract class SqlOrganizationScimAcceptanceCarriedScenarios : OrganizationScimAcceptanceCarriedScenarios
+{
+    private SqlDataSource _source = null!;
+
+    protected abstract SqlDataSource Source();
+
+    protected override async Task UseStoresAsync(AuthagonalTestFactory factory)
+    {
+        _source = Source();
+        var prefix = $"Ac{Guid.NewGuid():N}"[..12];
+        var tables = await _source.EnsureTablesAsync([.. new[]
+        {
+            "Users", "Emails", "Logins", "ExtIds", "FirstNames", "LastNames", "Members", "ByUser",
+        }.Select(name => prefix + name)]);
+        SqlTable T(string name) => tables[prefix + name];
+        factory.UserStoreOverride = new SqlUserStore(T("Users"), T("Emails"), T("Logins"), T("ExtIds"),
+            T("FirstNames"), T("LastNames"), EnvPartitioner.Live);
+        var memberships = new SqlOrganizationMembershipStore(T("Members"), T("ByUser"), EnvPartitioner.Live);
+        factory.OverrideStores = services => services.AddSingleton<IOrganizationMembershipStore>(memberships);
+    }
+
+    public override async Task DisposeAsync()
+    {
+        await base.DisposeAsync();
+        await _source.DisposeAsync();
+    }
+}
+
+public sealed class SqliteOrganizationScimAcceptanceCarriedTests : SqlOrganizationScimAcceptanceCarriedScenarios
+{
+    protected override SqlDataSource Source() => SqlTestSource.Sqlite();
+}
+
+[Collection("Postgres")]
+public sealed class PostgresOrganizationScimAcceptanceCarriedTests(PostgresFixture postgres)
+    : SqlOrganizationScimAcceptanceCarriedScenarios
+{
+    protected override SqlDataSource Source() => SqlTestSource.Postgres(postgres.ConnectionString);
+}
+
+[Collection("Dynamo")]
+public sealed class DynamoOrganizationScimAcceptanceCarriedTests(DynamoFixture dynamo)
+    : OrganizationScimAcceptanceCarriedScenarios
+{
+    protected override async Task UseStoresAsync(AuthagonalTestFactory factory)
+    {
+        var db = dynamo.CreateClient();
+        var prefix = $"ac{Guid.NewGuid():N}"[..16];
+        async Task<DynamoTable> T(string name)
+        {
+            await DynamoTableProvisioner.EnsureTableAsync(db, prefix + name);
+            return new DynamoTable(db, prefix + name);
+        }
+
+        factory.UserStoreOverride = new DynamoUserStore(await T("Users"), await T("Emails"), await T("Logins"),
+            await T("ExtIds"), null, null, EnvPartitioner.Live);
+        var memberships = new DynamoOrganizationMembershipStore(await T("Members"), await T("ByUser"), EnvPartitioner.Live);
+        factory.OverrideStores = services => services.AddSingleton<IOrganizationMembershipStore>(memberships);
+    }
+}
+
+[Collection("Azurite")]
+public sealed class AzureOrganizationScimAcceptanceCarriedTests(AzuriteFixture azurite)
+    : OrganizationScimAcceptanceCarriedScenarios
+{
+    protected override Task UseStoresAsync(AuthagonalTestFactory factory)
+    {
+        var cs = azurite.ConnectionString;
+        var prefix = $"ac{Guid.NewGuid():N}"[..16];
+        factory.UserStoreOverride = AzureStores.UserStore(cs, prefix);
+        var memberships = new TableOrganizationMembershipStore(
+            AzureStores.Table(cs, prefix + "Members"), AzureStores.Table(cs, prefix + "ByUser"), EnvPartitioner.Live);
+        factory.OverrideStores = services => services.AddSingleton<IOrganizationMembershipStore>(memberships);
+        return Task.CompletedTask;
+    }
+}

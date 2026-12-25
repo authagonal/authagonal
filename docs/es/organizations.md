@@ -71,7 +71,7 @@ Una fila `invited` lleva `InvitedByUserId`, `InvitedAt` y los roles que se ofrec
 - **Al iniciar sesión mediante una conexión SAML u OIDC limitada a una organización.** Que el propio IdP de la organización responda por la persona acepta la invitación (`FederatedOrganizationBinding`, 0.30.2). Sin esto, la barrera de pertenencia negaría un token a una persona invitada que solo inicia sesión mediante SSO.
 - **Pertenencia automática** (más abajo), cuando el usuario cumple los requisitos.
 
-Un [directorio](scim#changing-people) que activa o desactiva a una persona invitada no acepta la invitación por ella: `JoinedAt` se marca cuando la persona la acepta o inicia sesión mediante la conexión de la organización, o cuando un administrador pone al miembro en `active`.
+Un [directorio](scim#changing-people) que activa o desactiva a una persona invitada no acepta la invitación por ella: `JoinedAt` se marca cuando la persona la acepta o inicia sesión mediante la conexión de la organización, o cuando un administrador pone al miembro en `active`. Quitarla y volver a añadirla tampoco es su aceptación: tras un `DELETE` y una creación del directorio, o tras la retirada por un administrador y una creación del directorio, la nueva membresía conserva `InvitedAt` y no tiene `JoinedAt`. Que un administrador suspenda a un miembro invitado también deja la invitación sin aceptar. La cuenta anota una invitación no aceptada cuando su membresía desaparece; si no le queda sitio para esa nota y no se conserva ninguna membresía retirada, el registro desaparece con la membresía.
 
 Ni una fila `suspended` ni una `removed` se promueve por ninguna de estas vías, y ningún inicio de sesión las modifica.
 

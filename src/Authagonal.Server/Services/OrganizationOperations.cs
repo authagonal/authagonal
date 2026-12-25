@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -381,6 +382,9 @@ public sealed partial class OrganizationOperations(
             UserId = user.Id,
             Roles = roleList,
             Status = resolvedStatus,
+            // Added back short of active, an invitation nobody accepted stays one. Added as active, the
+            // administrator vouches for them.
+            InvitedAt = resolvedStatus == MembershipStatus.Active ? null : UnacceptedSince(user, held, organizationId),
             JoinedAt = resolvedStatus == MembershipStatus.Active ? now : null,
             CreatedAt = now,
         };
@@ -389,6 +393,8 @@ public sealed partial class OrganizationOperations(
         if (!await membershipStore.ReplaceIfUnchangedAsync(held, membership, ct))
             return OperationResult<MembershipDto>.Conflict("membership_exists");
         await RestoreTagAsync(orgStore, userStore, membershipStore, organizationId, user.Id, logger, CancellationToken.None);
+        if (membership.JoinedAt is not null)
+            await RememberInvitationAsync(userStore, membership, logger, CancellationToken.None);
         await audit.LogAsync(new AuditEntry(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(MembershipDto.From(membership, user));
@@ -421,6 +427,9 @@ public sealed partial class OrganizationOperations(
                 if (status == MembershipStatus.Active
                     && (membership.Status != MembershipStatus.Active || membership.InvitedAt is not null))
                     membership.JoinedAt ??= DateTimeOffset.UtcNow;
+                // Suspending an invitation is not the person's accepting it.
+                if (membership.Status == MembershipStatus.Invited && status is not (MembershipStatus.Invited or MembershipStatus.Active))
+                    membership.InvitedAt ??= membership.CreatedAt;
                 membership.Status = status;
                 membership.NeverAdmitted = false;
             }
@@ -441,7 +450,10 @@ public sealed partial class OrganizationOperations(
 
         // Made active by this request, or asked for again: an invitation or a suspension has ended.
         if (status == MembershipStatus.Active)
+        {
             await RestoreTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, CancellationToken.None);
+            await RememberInvitationAsync(userStore, membership, logger, CancellationToken.None);
+        }
         await audit.LogAsync(new AuditEntry(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
         // The row was read before it was saved, so the group roles saved with it may be ones a group has since
         // taken away. It is saved whether or not the one who asked is still there, and so is this.
@@ -465,6 +477,7 @@ public sealed partial class OrganizationOperations(
         if (await membershipStore.GetAsync(organizationId, userId, ct) is not { } row)
             return OperationResult<bool>.NotFound("membership_not_found");
 
+        await RememberInvitationAsync(userStore, row, logger, ct);
         // Before the row goes, which is the only record that the organisation's directory had them.
         if (row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false })
             await RememberDirectoryHadAsync(userStore, organizationId, userId, logger, ct);
@@ -594,6 +607,50 @@ public sealed partial class OrganizationOperations(
         return false;
     }
 
+    // Followed by an organisation's id, on the account of somebody removed from it while invited there and not yet
+    // accepted: a membership made again says so, and adding them back is not their accepting.
+    internal const string NeverAcceptedAttribute = OwnMarks.Record + "never_accepted:";
+
+    /// <summary>Whether the membership is, or began as, an invitation its person has not accepted.</summary>
+    internal static bool IsUnaccepted(OrganizationMembership membership) =>
+        membership.Status == MembershipStatus.Invited || membership is { InvitedAt: not null, JoinedAt: null };
+
+    /// <summary>
+    /// Records on the account what <paramref name="row"/> says of an invitation, for when the row is gone: one not
+    /// accepted is noted, and one accepted, or vouched for by an administrator, drops an earlier note. Called before a
+    /// membership goes, and after one is made active by an administrator.
+    /// </summary>
+    internal static Task RememberInvitationAsync(
+        IUserStore userStore, OrganizationMembership row, ILogger logger, CancellationToken ct) =>
+        ChangeAccountAsync(userStore, row.UserId, user =>
+            IsUnaccepted(row)
+                ? NoteRemoval(user, NeverAcceptedAttribute, row.OrganizationId,
+                    (row.InvitedAt ?? row.CreatedAt).UtcTicks.ToString(CultureInfo.InvariantCulture), logger)
+                : row.JoinedAt is not null && user.CustomAttributes.Remove(NeverAcceptedAttribute + row.OrganizationId), ct);
+
+    /// <summary>The person has accepted an invitation: nothing noted of an unaccepted one holds any longer.</summary>
+    internal static Task ForgetInvitationsAsync(IUserStore userStore, string userId, CancellationToken ct) =>
+        ChangeAccountAsync(userStore, userId, user =>
+        {
+            var noted = user.CustomAttributes.Keys
+                .Where(k => k.StartsWith(NeverAcceptedAttribute, StringComparison.Ordinal)).ToList();
+            foreach (var key in noted)
+                user.CustomAttributes.Remove(key);
+            return noted.Count > 0;
+        }, ct);
+
+    /// <summary>
+    /// When the person was invited to the organisation, where they were and have not accepted: by the note a removal
+    /// left on the account, else by the removed row <paramref name="held"/>. Null otherwise.
+    /// </summary>
+    internal static DateTimeOffset? UnacceptedSince(AuthUser account, OrganizationMembership? held, string organizationId)
+    {
+        if (account.CustomAttributes.TryGetValue(NeverAcceptedAttribute + organizationId, out var note)
+            && long.TryParse(NotedValue(note), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks))
+            return new DateTimeOffset(ticks, TimeSpan.Zero);
+        return held is { InvitedAt: { } invited, JoinedAt: null } ? invited : null;
+    }
+
     private static Task RememberDirectoryHadAsync(
         IUserStore userStore, string organizationId, string userId, ILogger logger, CancellationToken ct) =>
         ChangeAccountAsync(userStore, userId,
@@ -625,6 +682,7 @@ public sealed partial class OrganizationOperations(
     private static string? NotedOrganization(string attribute) =>
         attribute.StartsWith(ClearedTagAttribute, StringComparison.Ordinal) ? attribute[ClearedTagAttribute.Length..]
         : attribute.StartsWith(DirectoryHadAttribute, StringComparison.Ordinal) ? attribute[DirectoryHadAttribute.Length..]
+        : attribute.StartsWith(NeverAcceptedAttribute, StringComparison.Ordinal) ? attribute[NeverAcceptedAttribute.Length..]
         : null;
 
     private static string NotedValue(string note) => note[(note.IndexOf('|') + 1)..];

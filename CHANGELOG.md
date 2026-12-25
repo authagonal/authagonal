@@ -434,6 +434,13 @@
   `PUT` or `PATCH` that would move it writes none of name, language or email, and the answer shows what is stored. The
   directory turning an invited member on or off no longer stamps `JoinedAt`: accepting the invitation, signing in
   through the organization's connection, or an administrator setting the member `active` does.
+- **Removing somebody who has not accepted and adding them again is not their accepting.** A directory's `DELETE` and
+  create, or an administrator's removal and a directory create, leaves the new membership with `InvitedAt` and no
+  `JoinedAt`, and their address is still not moved. The account records the unaccepted invitation when the membership
+  goes, and a removed membership keeps `InvitedAt`. An administrator suspending an invited member leaves the invitation
+  unaccepted. Accepting it, signing in through the organization's connection, or an administrator adding or setting them
+  `active` ends it. Known limit: where the account has no room left for the note and no removed membership is kept, the
+  record goes with the membership.
 - **A `userName` whose address is not moved is not stored.** Where the `userName` was the account's email and a `PUT`
   or `PATCH` gives a new one that is then refused (an unaccepted invitation, a lapsed domain, another organization's
   person or domain, the token's own domains), the answer shows the earlier `userName`, and the same request moves the

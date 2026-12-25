@@ -71,7 +71,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 - **通过组织范围的 SAML 或 OIDC 连接登录。**由该组织自己的 IdP 为此人担保，即视为接受邀请（`FederatedOrganizationBinding`，0.30.2）。否则，一个只通过 SSO 登录的被邀请者会被成员资格检查拒绝签发令牌。
 - **自动成员资格**（见下文），当用户符合条件时。
 
-[目录](scim#changing-people)启用或停用受邀者，并不代表本人接受了邀请：只有本人接受邀请或通过组织的连接登录，或管理员将该成员设为 `active` 时，才会记录 `JoinedAt`。
+[目录](scim#changing-people)启用或停用受邀者，并不代表本人接受了邀请：只有本人接受邀请或通过组织的连接登录，或管理员将该成员设为 `active` 时，才会记录 `JoinedAt`。将其移除后再添加同样不算本人接受：经目录 `DELETE` 再创建，或经管理员移除再由目录创建后，新的成员资格保留 `InvitedAt`，没有 `JoinedAt`。管理员暂停受邀成员时，邀请同样保持未接受。成员资格被移除时，账户会记录未接受的邀请；如果账户已没有空间写入该记录，且没有保留已移除的成员资格，该记录会随成员资格一并丢失。
 
 `suspended` 行和 `removed` 行都不会被上述任何途径提升,也不会被任何登录修改。
 

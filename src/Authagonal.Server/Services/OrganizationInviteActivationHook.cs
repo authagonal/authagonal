@@ -61,6 +61,8 @@ public sealed class OrganizationInviteActivationHook(
         var memberships = services.GetService<IOrganizationMembershipStore>();
         if (memberships is null) return;
         var audit = services.GetService<IAuditLogger>();
+        if (services.GetService<IUserStore>() is { } accounts)
+            await OrganizationOperations.ForgetInvitationsAsync(accounts, userId, ct);
 
         foreach (var membership in await memberships.ListByUserAsync(userId, ct))
         {
@@ -109,7 +111,7 @@ public sealed class OrganizationInviteActivationHook(
     {
         var current = (OrganizationMembership?)read;
         for (var attempt = 0; attempt < 5 && current is { InvitedAt: not null, JoinedAt: null }
-             && current.Status is MembershipStatus.Active or MembershipStatus.Suspended; attempt++)
+             && current.Status is MembershipStatus.Active or MembershipStatus.Suspended or MembershipStatus.Removed; attempt++)
         {
             var next = OrganizationEventDiff.Clone(current)!;
             next.JoinedAt = next.UpdatedAt = DateTimeOffset.UtcNow;

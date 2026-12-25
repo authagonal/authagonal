@@ -258,17 +258,15 @@ internal sealed class OrganizationScimWriter(
     private async Task<bool> IsAwaitingAcceptanceAsync(
         OrganizationScimWrite write, AuthUser account, CancellationToken ct)
     {
-        if (write.Membership is { } row && IsUnaccepted(row))
+        if (write.Membership is { } row && OrganizationOperations.IsUnaccepted(row))
             return true;
 
         return !account.EmailConfirmed
             && account.LastLoginAt is null
             && write.Membership?.Scim is not { CreatedAccount: true }
-            && (await memberships.ListByUserAsync(account.Id, ct))
-                .Any(m => m.Status != MembershipStatus.Removed && IsUnaccepted(m));
-
-        static bool IsUnaccepted(OrganizationMembership membership) =>
-            membership.Status == MembershipStatus.Invited || membership is { InvitedAt: not null, JoinedAt: null };
+            && (account.CustomAttributes.Keys.Any(
+                    k => k.StartsWith(OrganizationOperations.NeverAcceptedAttribute, StringComparison.Ordinal))
+                || (await memberships.ListByUserAsync(account.Id, ct)).Any(OrganizationOperations.IsUnaccepted));
     }
 
     /// <summary>
@@ -468,6 +466,9 @@ internal sealed class OrganizationScimWriter(
         if (groups is not null)
             await AccountArtefactPurge.RemoveFromGroupsAsync(
                 write.Account.Id, groups, ScimClaims.OwnerKeyOf(organizationId), ct);
+        // Before the row goes: it is what says an invitation was never accepted.
+        if ((await memberships.GetAsync(organizationId, write.Account.Id, ct) ?? write.Membership) is { } going)
+            await OrganizationOperations.RememberInvitationAsync(users, going, logger, ct);
         // The account's tag goes with the row, or it would go on naming the organisation by itself. It stays on an
         // address outside the organisation's domains, where it is what says the account was made for it: there a
         // removed row outranks it. In the domains, the next sign-in that named an organisation with auto-membership
@@ -531,6 +532,9 @@ internal sealed class OrganizationScimWriter(
             UserId = userId,
             Status = MembershipStatus.Removed,
             Scim = linked ? new OrganizationMembershipScim { Unlinked = true, CreatedAccount = row.Scim!.CreatedAccount } : null,
+            InvitedByUserId = row.InvitedByUserId,
+            InvitedAt = row.InvitedAt ?? (row.Status == MembershipStatus.Invited ? row.CreatedAt : null),
+            JoinedAt = row.JoinedAt,
             CreatedAt = row.CreatedAt,
             UpdatedAt = DateTimeOffset.UtcNow,
         }, ct);
@@ -707,7 +711,7 @@ internal sealed class OrganizationScimWriter(
                         && link.ExternalId == write.Request.ExternalId.Value))
                     throw ScimRefusal.Taken("This user is already provisioned to the organization");
 
-                var next = Edited(write, row);
+                var next = Edited(write, row, stored);
                 // Suspended or removed since the request was judged, so that what let nobody in would now.
                 if (!admitted && next?.Status == MembershipStatus.Active && row?.Status != MembershipStatus.Active)
                     throw ScimRefusal.Unavailable();
@@ -991,7 +995,8 @@ internal sealed class OrganizationScimWriter(
     }
 
     /// <summary>The membership after the write, or null when it stays as it is.</summary>
-    private OrganizationMembership? Edited(OrganizationScimWrite write, OrganizationMembership? row)
+    private OrganizationMembership? Edited(
+        OrganizationScimWrite write, OrganizationMembership? row, OrganizationMembership? stored)
     {
         var request = write.Request;
         var now = DateTimeOffset.UtcNow;
@@ -1004,6 +1009,10 @@ internal sealed class OrganizationScimWriter(
             CreatedAt = now,
         };
 
+        // Somebody removed while invited is invited still: adding them again is not their accepting.
+        if (row is null
+            && OrganizationOperations.UnacceptedSince(write.Account, stored, write.Organization.Id) is { } invited)
+            next.InvitedAt = invited;
         if (write.Active is { } active)
             next.Status = active ? MembershipStatus.Active : MembershipStatus.Suspended;
         // An invitation the directory switches on or off is not one its person has accepted: the row goes on saying

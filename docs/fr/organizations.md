@@ -71,7 +71,7 @@ Une ligne `invited` porte `InvitedByUserId`, `InvitedAt` et les rôles proposés
 - **Connexion via une connexion SAML ou OIDC limitée à une organisation.** Le fait que l'IdP propre de l'organisation se porte garant de la personne vaut acceptation de l'invitation (`FederatedOrganizationBinding`, 0.30.2). Sans cela, une personne invitée qui ne se connecte jamais que par SSO se verrait refuser un jeton par le contrôle d'appartenance.
 - **Appartenance automatique** (ci-dessous), lorsque l'utilisateur remplit les conditions.
 
-Un [annuaire](scim#changing-people) qui active ou désactive une personne invitée n'accepte pas l'invitation à sa place : `JoinedAt` est renseigné lorsqu'elle l'accepte ou se connecte par la connexion de l'organisation, ou lorsqu'un administrateur passe le membre à `active`.
+Un [annuaire](scim#changing-people) qui active ou désactive une personne invitée n'accepte pas l'invitation à sa place : `JoinedAt` est renseigné lorsqu'elle l'accepte ou se connecte par la connexion de l'organisation, ou lorsqu'un administrateur passe le membre à `active`. La retirer puis l'ajouter à nouveau ne vaut pas non plus acceptation : après un `DELETE` suivi d'une création par l'annuaire, ou après un retrait par un administrateur suivi d'une création par l'annuaire, la nouvelle adhésion conserve `InvitedAt` et n'a pas de `JoinedAt`. Un administrateur qui suspend un membre invité laisse aussi l'invitation non acceptée. Le compte note une invitation non acceptée lorsque son adhésion disparaît ; s'il n'y reste plus de place pour cette note et qu'aucune adhésion retirée n'est conservée, la trace disparaît avec l'adhésion.
 
 Ni une ligne `suspended` ni une ligne `removed` n'est promue par l'une de ces voies ou modifiée par une connexion.
 
