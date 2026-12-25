@@ -108,6 +108,10 @@ export default function ResetPasswordPage() {
             // The address's organization leaves password out of its sign-in rule: the reset is refused.
             setError(signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods) ?? t('errorUnexpected'));
             break;
+          case 'concurrent_update':
+            // The account kept changing while the password was written. The link is still good: send again.
+            setError(t('errorUnexpected'));
+            break;
           default:
             setError(err.message || t('errorUnexpected'));
         }

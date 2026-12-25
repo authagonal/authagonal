@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import i18n from '../i18n';
 import ResetPasswordPage from './ResetPasswordPage';
-import { resetPassword } from '../api';
+import { ApiRequestError, resetPassword } from '../api';
 
 // The reset link from a mail names the sign-in it came from, as `returnUrl` or as `continue_client`. The page's
 // ways on (back to sign in, sign in after a reset, ask for another link) keep it, so the page they lead to is
@@ -74,5 +74,20 @@ describe.each(CASES)('ResetPasswordPage with %s', (_case, carried) => {
 
     await screen.findByText('Password reset successfully');
     expect(target('Sign in')).toEqual({ path: '/', params: carried });
+  });
+});
+
+describe('ResetPasswordPage when the account keeps changing', () => {
+  it('says so in words, and leaves the form to send again', async () => {
+    vi.mocked(resetPassword).mockRejectedValue(new ApiRequestError({ error: 'concurrent_update' }, 409));
+    renderReset({ p: 'token' });
+    for (const id of ['newPassword', 'confirmPassword']) {
+      fireEvent.change(document.getElementById(id)!, { target: { value: 'Passw0rd!x1' } });
+    }
+    fireEvent.submit(document.querySelector('form')!);
+
+    await screen.findByText('An unexpected error occurred. Please try again.');
+    expect(screen.queryByText('concurrent_update')).toBeNull();
+    expect(document.querySelector('form')).not.toBeNull();
   });
 });
