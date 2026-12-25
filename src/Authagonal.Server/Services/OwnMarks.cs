@@ -31,6 +31,12 @@ internal static class OwnMarks
     public const int RoomForAttributes = 32_500;
 
     /// <summary>
+    /// The bound for an account that is being created and has not been read from its store, so that the store has
+    /// not said how much room it has: that of the shipped store with the least, Azure Table under a field cipher.
+    /// </summary>
+    internal const int RoomBeforeItIsRead = 24_000;
+
+    /// <summary>
     /// Puts <paramref name="mark"/> on the account, unless the account's attributes would then be too large: the
     /// save it is part of goes ahead without it.
     /// </summary>

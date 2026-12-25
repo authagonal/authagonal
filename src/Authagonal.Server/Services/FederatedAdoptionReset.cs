@@ -48,7 +48,11 @@ public static class FederatedAdoptionReset
     /// Notes on an account that a connection belonging to no organisation, and vouching for the address, is about to
     /// create.
     /// </summary>
-    internal static void RememberCreated(AuthUser account, ILogger logger) => Remember(account, Created, logger);
+    internal static void RememberCreated(AuthUser account, ILogger logger)
+    {
+        account.CustomAttributesRoom ??= OwnMarks.RoomBeforeItIsRead;
+        Remember(account, Created, logger);
+    }
 
     /// <summary>
     /// Removes the earlier sign-in methods of an unconfirmed account being adopted, unless it remembers that

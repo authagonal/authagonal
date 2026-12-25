@@ -309,7 +309,8 @@
   a mailed confirmation or password link. Each note is left out, with a warning, where the attributes would pass 32,500
   characters as JSON as stored, non-ASCII escapes included (an Azure Table property holds 32,768), or 24,000 where the
   Azure Table store has a field cipher; a store of your own that holds less sets `AuthUser.CustomAttributesRoom` on
-  what it reads. The adoption, removal, organization deletion or link goes ahead as for any account. Without its note,
+  what it reads. An account a first sign-in is creating has not been read, so its note is measured against 24,000 on
+  every store. The adoption, removal, organization deletion or link goes ahead as for any account. Without its note,
   the next first-time link resets such an unconfirmed account again; a removal still clears `OrganizationId`, and adding
   the person back does not restore it; the directory's create after an administrator's removal is `409`; and
   `resend-invite` resets the account if its address is later set unconfirmed. Removal notes are kept for the 20 organizations the person was removed from most recently.

@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Authagonal.Server.Services;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -26,7 +28,7 @@ public abstract class OrganizationNoteRoomScenarios : IAsyncLifetime
     private readonly AuthagonalTestFactory _factory = new();
     private HttpClient _admin = null!;
 
-    private IUserStore Accounts => _factory.Services.GetRequiredService<IUserStore>();
+    protected IUserStore Accounts => _factory.Services.GetRequiredService<IUserStore>();
 
     /// <summary>A size, as JSON, that the store takes with room left for a removal's notes.</summary>
     protected virtual int NearlyFull => 31_900;
@@ -205,6 +207,27 @@ public sealed class CipheredAzureOrganizationNoteRoomTests(AzuriteFixture azurit
         factory.UserStoreOverride = AzureStores.UserStore(
             azurite.ConnectionString, $"nc{Guid.NewGuid():N}"[..16], new SealingCipher());
         return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task AnAccountBeingCreated_IsNotedOnlyWhereTheCipherLeavesRoom()
+    {
+        // Built by a first sign-in and not yet read from the store, so nothing has said what room there is.
+        var user = new AuthUser
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Email = "new@example.com",
+            NormalizedEmail = "NEW@EXAMPLE.COM",
+            SecurityStamp = Guid.NewGuid().ToString("N"),
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+        user.CustomAttributes["filler"] = new string('x', Full - JsonSerializer.Serialize(
+            new Dictionary<string, string> { ["filler"] = "" }).Length);
+
+        FederatedAdoptionReset.RememberCreated(user, NullLogger.Instance);
+        await Accounts.CreateAsync(user);
+
+        Assert.Equal(["filler"], (await Accounts.GetAsync(user.Id))!.CustomAttributes.Keys);
     }
 
     // Lengthens as an authenticated cipher that answers in base64 does: a nonce and a tag, then four characters
