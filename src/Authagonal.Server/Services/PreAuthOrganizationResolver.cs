@@ -372,5 +372,6 @@ public sealed record OrganizationConnection(
     /// <summary>True when this connection claims <paramref name="domain"/> within its organisation.</summary>
     public bool ClaimsDomain(string? domain) =>
         !string.IsNullOrEmpty(domain)
-        && AllowedDomains.Any(d => string.Equals(d.Trim(), domain, StringComparison.OrdinalIgnoreCase));
+        && AllowedDomains.Any(d => string.Equals(
+            EmailDomain.Normalize(d.Trim()), EmailDomain.Normalize(domain), StringComparison.Ordinal));
 }

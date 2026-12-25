@@ -72,6 +72,9 @@ public sealed class PostgresDialect : ISqlDialect
         return $"(({column} ->> '{SqlNames.Attribute(attribute)}') COLLATE \"C\")";
     }
 
+    public string AttrsWith(params (string Attribute, string Value)[] assignments)
+        => $"attrs || jsonb_build_object({string.Join(", ", assignments.Select(a => $"'{SqlNames.Attribute(a.Attribute)}', {a.Value}"))})";
+
     public string AttrsParameter => "@attrs::jsonb";
 
     /// <summary>Columns whose collation the query layer depends on being byte-ordinal.</summary>

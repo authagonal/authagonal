@@ -229,7 +229,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-`{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }` を返します。ユーザーがメンバーシップを持つすべての組織が、ステータスにかかわらず含まれます。`groupRoles` はユーザーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。組織がすでに存在しないメンバーシップは除外されます。
+`{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }` を返します。ユーザーがメンバーシップを持つすべての組織が、`removed` を除き、ステータスにかかわらず含まれます。`groupRoles` はユーザーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。組織がすでに存在しないメンバーシップは除外されます。
 
 ### ユーザーを招待 {#invite-user}
 
@@ -304,7 +304,7 @@ PUT    /api/v1/saml/connections/{connectionId}     # Update (partial: only suppl
 DELETE /api/v1/saml/connections/{connectionId}     # Delete
 ```
 
-作成には、`connectionName`、`entityId`、そして `metadataLocation` (メタデータの URL) と `metadataXml` (貼り付けた IdP のメタデータ。メタデータの URL を持たない IdP 向けで、保存時に解析による検証と圧縮が行われます) の**どちらか一方だけ**が必要です。オプション: `nameIdFormat` (省略すると既定の emailAddress、`"none"` を指定すると NameIDPolicy を省略 (ADFS に推奨)、または NameID 形式の URN)、`signAuthnRequests`、`iconUrl`、`allowedDomains`、`disableJitProvisioning`、`organizationId`。すべての接続にはサーバーが生成した SP キーペアが付与されますが、API から返されることは決してありません。詳細は [SAML](saml) を参照してください。
+作成には、`connectionName`、`entityId`、そして `metadataLocation` (メタデータの URL) と `metadataXml` (貼り付けた IdP のメタデータ。メタデータの URL を持たない IdP 向けで、保存時に解析による検証と圧縮が行われます) の**どちらか一方だけ**が必要です。オプション: `nameIdFormat` (省略すると既定の emailAddress、`"none"` を指定すると NameIDPolicy を省略 (ADFS に推奨)、または NameID 形式の URN)、`signAuthnRequests`、`iconUrl`、`allowedDomains`、`disableJitProvisioning`、`organizationId`、`allowUnstatedAuthTime` (既定値 `false`、更新時にも指定できます。[ユーザーを認証した時刻を示さないプロバイダー](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)を参照)。すべての接続にはサーバーが生成した SP キーペアが付与されますが、API から返されることは決してありません。詳細は [SAML](saml) を参照してください。
 
 `organizationId` は接続を 1 つの [組織](organizations) にスコープします。その接続は、その組織が選択されている場合にのみ提示され、その `allowedDomains` はその組織の中でのみ照合され (テナント全体の SSO ドメインインデックスには書き込まれ*ません*)、その接続でサインインした人は全員その組織のメンバーになります。省略または `null` の場合は、テナントレベルの接続になります。存在しない組織を指定すると `400 unknown_organization` です。更新時には、`null` (フィールドなし) ならスコープは変更されず、`""` なら接続はテナントレベルに戻ります。どちらの方向に変更しても、それに応じてドメインインデックスが書き換えられます。[組織スコープの接続](self-service-sso#organisation-scoped-connections) を参照してください。
 
@@ -313,12 +313,13 @@ DELETE /api/v1/saml/connections/{connectionId}     # Delete
 ```
 POST   /api/v1/oidc/connections                    # Create
 GET    /api/v1/oidc/connections/{connectionId}     # Get one
+PUT    /api/v1/oidc/connections/{connectionId}     # Update allowUnstatedAuthTime
 DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 ```
 
-作成には `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl` が必要です。オプション: `iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId` (前述の SAML 接続の場合と同じ意味)。クライアントシークレットは保存時に保護され、返されることはありません。[OIDC フェデレーション](oidc-federation) を参照してください。
+作成には `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl` が必要です。オプション: `iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId` (前述の SAML 接続の場合と同じ意味)、`allowUnstatedAuthTime` (既定値 `false`)。クライアントシークレットは保存時に保護され、返されることはありません。更新ルートが受け付けるのは `allowUnstatedAuthTime` だけです。知らないフィールドは SAML の更新ルートと同じく無視され、省略したフィールドは変わりません。[OIDC フェデレーション](oidc-federation) を参照してください。
 
-**テナントレベル**の SAML または OIDC 接続は `registrationDomains` も受け付けます。これはメールドメインのリストで、登録時にそのいずれか(またはそのサブドメイン)のアドレスは、`409 sso_required` と、アドレスを `loginHint` として運ぶ `redirectUrl` でこの接続へ誘導されます。これにより `["acme.com", "acme.co.uk"]` のようなポリシーが構成になります。各項目は前後の空白が除かれ、小文字にされ、重複が除かれ、ドメイン名だけでなければなりません(`400 invalid_domain`)。作成時に設定し、更新時は指定すれば置き換わり(省略すればそのまま)、`registrationDomains` として読み戻されます。更新できるのは SAML 接続だけです。OIDC 接続のリストは作成時に確定します。組織専用の接続は持てません。`400 invalid_request` です。`allowedDomains` と違い、パスワードによるサインインを拒否することはありません。[登録ドメイン](organizations#registration-domains)を参照してください。
+**テナントレベル**の SAML または OIDC 接続は `registrationDomains` も受け付けます。これはメールドメインのリストで、登録時にそのいずれか(またはそのサブドメイン)のアドレスは、`409 sso_required` と、アドレスを `loginHint` として運ぶ `redirectUrl` でこの接続へ誘導されます。これにより `["acme.com", "acme.co.uk"]` のようなポリシーが構成になります。各項目は前後の空白が除かれ、小文字にされ、重複が除かれ、ドメイン名だけでなければなりません(`400 invalid_domain`)。作成時に設定し、更新時は指定すれば置き換わり(省略すればそのまま)、`registrationDomains` として読み戻されます。OIDC 接続のリストは作成時に確定します。OIDC 接続の更新ルートが受け付けるのは `allowUnstatedAuthTime` だけです。組織専用の接続は持てません。`400 invalid_request` です。`allowedDomains` と違い、パスワードによるサインインを拒否することはありません。[登録ドメイン](organizations#registration-domains)を参照してください。
 
 ### SSO ドメイン {#sso-domains}
 
@@ -642,7 +643,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`roles` はこの API が設定するロールです。`groupRoles` はメンバーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。`scim` は `{ "userName", "externalId", "createdAccount", "roleNames" }` で、組織の[ディレクトリ](scim#members)がそのメンバーをどう呼んでいるかを示し、SCIM がそのメンバーシップに触れたことがない場合は省略されます。`404 organization_not_found`、`400 invalid_cursor`。
+ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`roles` はこの API が設定するロールです。`groupRoles` はメンバーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。`scim` は `{ "userName", "externalId", "createdAccount", "roleNames" }` で、組織の[ディレクトリ](scim#members)がそのメンバーをどう呼んでいるかを示し、SCIM がそのメンバーシップに触れたことがない場合は省略されます。`404 organization_not_found`、`400 invalid_cursor`。[`removed`](organizations#granting-membership) のメンバーシップは一覧に表示されず、更新もできません (`404 membership_not_found`)。その人を追加すると置き換えられ、[削除](#remove-member)すると、アカウントの `organizationId` がこの組織を指している場合はそれも消去されます。
 
 ### メンバーの追加 {#add-member}
 
@@ -870,5 +871,6 @@ POST /api/v1/token?clientId=client-id&userId=user-id&scopes=openid%20profile
 
 - スコープはクライアントの `AllowedScopes` に制限されます。クライアント自身が要求できないスコープを要求すると `400 invalid_scope` が返されます。
 - 管理スコープ (`AdminApi:Scope`、既定値 `authagonal-admin`) はこのエンドポイントで発行することは**できません**。要求すると `403 forbidden_scope` が返されます。これにより、(有効期間が限られている可能性のある) 管理トークンから、長期間有効な管理用のアクセストークンやリフレッシュトークンを発行することを防ぎます。
+- 組織を確定できないリクエストには、`400 access_denied` または `400 account_selection_required` が返されます。
 
 レスポンスは、`access_token`、`refresh_token`、オプションの `id_token`、`expires_in`、付与された `scope` (スペース区切り) を含む標準のトークンレスポンスです。

@@ -130,6 +130,35 @@ public class StoreEnvPrefixTests(AzuriteFixture azurite)
         Assert.Single(await store.GetAllAsync());
     }
 
+    [Fact]
+    public async Task ProviderConnectionsKeepAllowUnstatedAuthTime_AndARowSavedWithoutItReadsAsOff()
+    {
+        var p = Prefix();
+        var oidcTable = T(p, "OidcSetting");
+        var samlTable = T(p, "SamlSetting");
+        var oidc = new TableOidcProviderStore(oidcTable, Dev);
+        var saml = new TableSamlProviderStore(samlTable, Dev);
+
+        await oidc.UpsertAsync(new OidcProviderConfig { ConnectionId = "on", ConnectionName = "On", AllowUnstatedAuthTime = true });
+        await saml.UpsertAsync(new SamlProviderConfig { ConnectionId = "on", ConnectionName = "On", AllowUnstatedAuthTime = true });
+        Assert.True((await oidc.GetAsync("on"))!.AllowUnstatedAuthTime);
+        Assert.True((await saml.GetAsync("on"))!.AllowUnstatedAuthTime);
+
+        // Rows as written before the column existed.
+        await oidcTable.AddEntityAsync(new TableEntity(Dev.PK("before"), "config")
+        {
+            ["ConnectionName"] = "Before", ["MetadataLocation"] = "m", ["ClientId"] = "c", ["ClientSecret"] = "s",
+            ["RedirectUrl"] = "", ["AllowedDomainsJson"] = "[]", ["CreatedAt"] = DateTimeOffset.UtcNow,
+        });
+        await samlTable.AddEntityAsync(new TableEntity(Dev.PK("before"), "config")
+        {
+            ["ConnectionName"] = "Before", ["EntityId"] = "e", ["MetadataLocation"] = "m",
+            ["AllowedDomainsJson"] = "[]", ["CreatedAt"] = DateTimeOffset.UtcNow,
+        });
+        Assert.False((await oidc.GetAsync("before"))!.AllowUnstatedAuthTime);
+        Assert.False((await saml.GetAsync("before"))!.AllowUnstatedAuthTime);
+    }
+
     /// <summary>
     /// The SAML one is the security-relevant instance: this is how trust in a compromised IdP is revoked.
     /// </summary>

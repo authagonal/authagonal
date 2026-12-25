@@ -133,6 +133,8 @@ achieves nothing.
 
 ## Restore
 
+**Turn sign-ups off while restoring into a live deployment.** The email index and the user profiles are restored from separate tables. A new user whose address is indexed to a user with no profile takes the address over, so an address whose user has not been restored yet can be registered. Block `POST /api/auth/register` in front of the server until the restore finishes, and pause the other things that create users (SCIM provisioning, first sign-in through an identity provider, the admin API).
+
 ```bash
 dotnet run --project tools/Authagonal.Restore -- \
   --connection-string "DefaultEndpointsProtocol=https;..." \

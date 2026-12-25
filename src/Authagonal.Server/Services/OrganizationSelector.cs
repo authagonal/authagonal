@@ -37,8 +37,11 @@ namespace Authagonal.Server.Services;
 /// Membership is demanded only for an EXPLICIT selection (rules 1 to 4). When the organisation came
 /// from the account's own record, that record is the assertion of belonging, and demanding a second
 /// one would lock out every pre-existing user the moment an operator created the matching
-/// organisation. <see cref="Organization.Enabled"/> and the client restriction are enforced however
-/// the organisation was chosen.
+/// organisation. A SUSPENDED membership row outranks the account's record, whether that holds the
+/// organisation's id or the legacy value it was backfilled from: nothing is inherited from it for that
+/// organisation. (A removed membership leaves no row, so <c>OrganizationOperations</c> clears the
+/// account's record when it removes one.) <see cref="Organization.Enabled"/> and the client restriction
+/// are enforced however the organisation was chosen.
 /// </para>
 /// <para>
 /// An explicit selection is also where <see cref="Organization.AllowAutoMembership"/> is enforced: a
@@ -53,7 +56,8 @@ public sealed class OrganizationSelector(
     IOrganizationStore organizations,
     IOrganizationMembershipStore memberships,
     ILogger<OrganizationSelector> logger,
-    OrganizationGroupRoles? groupRoles = null)
+    OrganizationGroupRoles? groupRoles = null,
+    IUserStore? users = null)
 {
     /// <summary>
     /// Resolve and authorise the organisation for this request.
@@ -200,10 +204,21 @@ public sealed class OrganizationSelector(
             // slug-first would let a newly created organisation whose SLUG happens to equal some
             // account's stored id capture every one of those accounts.
             organization = await organizations.GetAsync(user.OrganizationId, ct);
-            // Pre-organizations account: the id is a bare string with no record behind it. Emit it as
-            // org_id and gate nothing, which is what this server has always done with the field. On a
-            // deployment with no organisations at all this is the only store read the mint makes.
-            if (organization is null) legacyOrganizationId = user.OrganizationId;
+            if (organization is null)
+            {
+                // The tag is a bare string with no record under that id: a pre-organizations account, or
+                // one whose value the backfill turned into an organisation with an id of its own. Emit it
+                // as org_id and gate nothing, which is what this server has always done with the field,
+                // unless the account is suspended in or removed from that backfilled organisation. On a
+                // deployment with no organisations at all the mint makes two store reads: the lookup above
+                // and the account's own membership list, which is empty.
+                if (!await HasLegacyMembershipAgainstTagAsync(user.OrganizationId, user.Id, ct))
+                    legacyOrganizationId = user.OrganizationId;
+            }
+            // The tag needs no membership row behind it, but a suspended or removed row for the same
+            // organisation is an answer about this account and outranks the tag: nothing is inherited.
+            else if (organization.Enabled && await HasMembershipAgainstTagAsync(organization.Id, user.Id, ct))
+                organization = null;
         }
 
         if (organization is null && legacyOrganizationId is null)
@@ -281,6 +296,47 @@ public sealed class OrganizationSelector(
             // held in one organisation cannot reach a token issued for another.
             MembershipRoles = activeMember ? GrantableRoles(membership!, organization, user) : null,
         };
+    }
+
+    private static bool OutranksTag(string? status) =>
+        status is MembershipStatus.Suspended or MembershipStatus.Removed;
+
+    private async Task<bool> HasMembershipAgainstTagAsync(string organizationId, string userId, CancellationToken ct) =>
+        OutranksTag((await memberships.GetAsync(organizationId, userId, ct))?.Status);
+
+    /// <summary>
+    /// Whether the user is suspended in or removed from an organisation that <paramref name="legacyValue"/> names
+    /// (see <see cref="LegacyOrganizationValue"/>), and is an active member of none that it names. Reads only the
+    /// user's own memberships, and an organisation only for a suspended or removed one, then for an active one
+    /// where there was such a row.
+    /// </summary>
+    private async Task<bool> HasLegacyMembershipAgainstTagAsync(string legacyValue, string userId, CancellationToken ct)
+    {
+        var listed = await memberships.ListByUserAsync(userId, ct);
+        var against = false;
+        foreach (var membership in listed.Where(m => OutranksTag(m.Status)))
+        {
+            var organization = await organizations.GetAsync(membership.OrganizationId, ct);
+            if (organization is not null && LegacyOrganizationValue.Matches(organization, legacyValue))
+            {
+                against = true;
+                break;
+            }
+        }
+
+        if (!against)
+            return false;
+
+        // A suspension counts in the organisation it is in: where the value names two, the other one still has them.
+        foreach (var membership in listed.Where(m => !OutranksTag(m.Status)))
+        {
+            var organization = await organizations.GetAsync(membership.OrganizationId, ct);
+            if (organization is not null && LegacyOrganizationValue.Matches(organization, legacyValue)
+                && (await memberships.GetAsync(organization.Id, userId, ct))?.Status == MembershipStatus.Active)
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -436,9 +492,9 @@ public sealed class OrganizationSelector(
     /// </summary>
     /// <remarks>
     /// Only a missing row or an <see cref="MembershipStatus.Invited"/> one can be promoted. A
-    /// <see cref="MembershipStatus.Suspended"/> row is an administrator's decision to keep this person
-    /// out, and an auto-join that overrode it would make suspension meaningless; any status this
-    /// version does not recognise is left alone for the same reason.
+    /// <see cref="MembershipStatus.Suspended"/> or <see cref="MembershipStatus.Removed"/> row is a decision
+    /// to keep this person out, and an auto-join that overrode it would make the decision meaningless; any
+    /// status this version does not recognise is left alone for the same reason.
     /// </remarks>
     private static bool QualifiesForAutoMembership(
         Organization organization, AuthUser user, OrganizationMembership? existing)
@@ -533,6 +589,12 @@ public sealed class OrganizationSelector(
         logger.LogInformation(
             "Auto-joined {SubjectId} to organization {OrganizationId} through a verified email domain ({PriorStatus})",
             user.Id, organization.Id, existing is null ? "no prior membership" : "invitation accepted");
+
+        // Somebody removed and now joined again gets back what the removal took off their account.
+        if (users is not null
+            && user.CustomAttributes.ContainsKey(OrganizationOperations.ClearedTagAttribute + organization.Id))
+            await OrganizationOperations.RestoreTagAsync(
+                users, memberships, organization.Id, user.Id, logger, CancellationToken.None);
 
         // A new row carries no group roles. An invitation was read before it was saved back.
         if (existing is null || groupRoles is null)

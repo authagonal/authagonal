@@ -155,7 +155,7 @@ public static class SamlRedirectBinding
     /// input, so an unbounded inflate on an anonymous endpoint that runs BEFORE any signature check
     /// turns a few hundred kilobytes of query string into gigabytes of allocation.
     /// </remarks>
-    private const int MaxRedirectMessageBytes = 256 * 1024;
+    internal const int MaxRedirectMessageBytes = 256 * 1024;
 
     /// <summary>Inflate a redirect-binding SAMLRequest/SAMLResponse query value (base64 raw-deflate).</summary>
     /// <exception cref="InvalidOperationException">The compressed or inflated size exceeds the cap.</exception>

@@ -153,7 +153,7 @@ A typical production schedule might look like:
 
 ## Restore
 
-The restore tool reads a backup directory and writes entities back into Azure Table Storage. It supports three modes:
+The restore tool reads a backup directory and writes entities back into Azure Table Storage. When restoring into a live deployment, sign-ups should be off until it finishes: an address whose user has not been restored yet can be registered. The tool supports three modes:
 
 **Upsert** (default): Each entity is inserted or replaced. Existing entities with the same key are overwritten. This is the safest mode for disaster recovery.
 

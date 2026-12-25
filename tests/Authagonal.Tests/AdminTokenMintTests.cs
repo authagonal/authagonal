@@ -49,6 +49,33 @@ public sealed class AdminTokenMintTests : IAsyncLifetime
     }
 
     // -------------------------------------------------------------------------
+    // Organisation refusals
+    // -------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(2, "account_selection_required")]
+    [InlineData(1, "access_denied")]
+    public async Task Mint_SuspendedMember_AnswersTheOrganizationRefusalAs400(int organizations, string error)
+    {
+        var user = await _factory.SeedTestUserAsync(email: "suspended@example.com");
+        user.OrganizationId = "org-acme";
+        await _factory.UserStore.UpdateAsync(user);
+        _factory.OrganizationStore.With("org-acme", "acme", "Acme").With("org-beta", "beta", "Beta");
+        _factory.OrganizationMembershipStore.With("org-acme", user.Id, MembershipStatus.Suspended);
+
+        var client = (await _factory.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId))!;
+        client.RestrictedToOrganizationIds = organizations == 1 ? ["org-acme"] : ["org-acme", "org-beta"];
+        await _factory.ClientStore.UpsertAsync(client);
+
+        var response = await MintAsync(AuthagonalTestFactory.TestClientId, user.Id, "openid");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(error, json.GetProperty("error").GetString());
+        Assert.False(string.IsNullOrEmpty(json.GetProperty("error_description").GetString()));
+    }
+
+    // -------------------------------------------------------------------------
     // Happy path
     // -------------------------------------------------------------------------
 
@@ -335,6 +362,28 @@ public sealed class AdminTokenMintTests : IAsyncLifetime
         Assert.Null(await _factory.MfaStore.GetCredentialAsync(user.Id, "totp-1"));
         Assert.NotNull(await _factory.MfaStore.GetCredentialAsync(user.Id, "totp-2"));
         Assert.True((await _factory.UserStore.GetAsync(user.Id))!.MfaEnabled);
+    }
+
+    [Theory]
+    [InlineData("WebAuthn (pending)", false)] // only an unfinished enrolment is left
+    [InlineData("Passkey", true)]
+    public async Task DeleteMfaCredential_WithAPasskeyRowLeft_KeepsMfaEnabledOnlyWhenItIsConfirmed(
+        string passkeyName, bool enabled)
+    {
+        var user = await SeedMfaUserAsync("mfa-passkey-row@example.com");
+        await _factory.MfaStore.CreateCredentialAsync(new MfaCredential
+        {
+            Id = "passkey-1",
+            UserId = user.Id,
+            Type = MfaCredentialType.WebAuthn,
+            Name = passkeyName,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        var response = await _client.SendAsync(AdminRequest(HttpMethod.Delete, $"/api/v1/profile/{user.Id}/mfa/totp-1"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(enabled, (await _factory.UserStore.GetAsync(user.Id))!.MfaEnabled);
     }
 
     [Fact]

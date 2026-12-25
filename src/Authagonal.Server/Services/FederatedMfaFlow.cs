@@ -79,6 +79,7 @@ public static class FederatedMfaFlow
             {
                 ChallengeId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
                 UserId = user.Id,
+                SecurityStamp = user.SecurityStamp ?? "",
                 ClientId = clientId,
                 ReturnUrl = returnUrl,
                 Purpose = MfaChallengePurpose.Verify,
@@ -150,6 +151,7 @@ public static class FederatedMfaFlow
             {
                 ChallengeId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
                 UserId = user.Id,
+                SecurityStamp = user.SecurityStamp ?? "",
                 ClientId = clientId,
                 ReturnUrl = returnUrl,
                 Purpose = MfaChallengePurpose.Enrol,

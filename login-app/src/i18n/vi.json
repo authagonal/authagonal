@@ -12,6 +12,7 @@
   "continueWithSso": "Tiếp tục với SSO",
   "errorInvalidCredentials": "Email hoặc mật khẩu không hợp lệ",
   "errorLockedOut": "Tài khoản đã bị khóa. Vui lòng thử lại sau {{seconds}} giây",
+  "errorLockedOutLater": "Tài khoản đã bị khóa. Vui lòng thử lại sau.",
   "errorEmailNotConfirmed": "Vui lòng kiểm tra email để xác minh tài khoản của bạn",
   "errorSsoRequired": "Đăng nhập một lần là bắt buộc cho tài khoản này",
   "errorEmailRequired": "Email là bắt buộc",

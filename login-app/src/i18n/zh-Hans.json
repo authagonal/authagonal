@@ -12,6 +12,7 @@
   "continueWithSso": "使用 SSO 继续",
   "errorInvalidCredentials": "电子邮件或密码无效",
   "errorLockedOut": "账户已锁定。请在 {{seconds}} 秒后重试",
+  "errorLockedOutLater": "账户已锁定。请稍后再试。",
   "errorEmailNotConfirmed": "请检查您的电子邮件以验证您的账户",
   "errorSsoRequired": "此账户需要单点登录",
   "errorEmailRequired": "电子邮件为必填项",

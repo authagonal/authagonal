@@ -159,7 +159,7 @@ Um agendamento típico de produção poderia ser assim:
 
 ## Restauração
 
-A ferramenta de restauração lê um diretório de backup e grava as entidades de volta no Azure Table Storage. Suporta três modos:
+A ferramenta de restauração lê um diretório de backup e grava as entidades de volta no Azure Table Storage. Ao restaurar para uma implementação em funcionamento, os registos devem estar desativados até terminar: um endereço cujo utilizador ainda não foi restaurado pode ser registado. A ferramenta suporta três modos:
 
 **Upsert** (padrão): Cada entidade é inserida ou substituída. Entidades existentes com a mesma chave são sobrescritas. Este é o modo mais seguro para recuperação de desastres.
 

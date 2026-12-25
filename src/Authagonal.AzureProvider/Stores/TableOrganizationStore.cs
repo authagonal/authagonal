@@ -20,6 +20,10 @@ public sealed class TableOrganizationStore(
 
     public async Task<Organization?> GetAsync(string organizationId, CancellationToken ct = default)
     {
+        // An account's legacy organisation value is free text and is asked for here as an id. One the service
+        // refuses in a key has no row, and asking the service for it would throw.
+        if (!TableKey.CanBeKey(organizationId)) return null;
+
         try
         {
             var response = await organizationsTable.GetEntityAsync<OrganizationEntity>(

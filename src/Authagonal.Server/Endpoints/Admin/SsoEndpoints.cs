@@ -23,6 +23,7 @@ public static class SsoEndpoints
 
         oidcGroup.MapPost("/", CreateOidcConnection);
         oidcGroup.MapGet("/{connectionId}", GetOidcConnection);
+        oidcGroup.MapPut("/{connectionId}", UpdateOidcConnection);
         oidcGroup.MapDelete("/{connectionId}", DeleteOidcConnection);
 
         app.MapGet("/api/v1/sso/domains", GetAllSsoDomains)
@@ -111,6 +112,7 @@ public static class SsoEndpoints
             ChallengeMfaAfterLogin = request.ChallengeMfaAfterLogin ?? true,
             ProvisioningAttributeParams = request.ProvisioningAttributeParams ?? [],
             AllowUninvitedJit = request.AllowUninvitedJit,
+            AllowUnstatedAuthTime = request.AllowUnstatedAuthTime,
             CreatedAt = now
         };
 
@@ -227,6 +229,10 @@ public static class SsoEndpoints
         if (request.AllowUnsolicitedResponses.HasValue)
         {
             config.AllowUnsolicitedResponses = request.AllowUnsolicitedResponses.Value;
+        }
+        if (request.AllowUnstatedAuthTime.HasValue)
+        {
+            config.AllowUnstatedAuthTime = request.AllowUnstatedAuthTime.Value;
         }
         // F49/F51 partial updates. Supplying a metadata URL clears pasted XML and vice versa (the
         // two are mutually exclusive sources); NameIdFormat "" resets to the default.
@@ -345,8 +351,7 @@ public static class SsoEndpoints
         // who caused it. The SSRF guard applies for the same reason it applies to provisioning callbacks:
         // this is a server-fetched URL.
         //
-        // Create is the only verb that needed it: this group exposes MapPost/MapGet/MapDelete, with no
-        // update route for an OIDC connection.
+        // Create is the only verb that needs it: the update route cannot change the location.
         if (ValidateMetadataLocation(request.MetadataLocation!, http) is { } oidcMetadataError)
             return oidcMetadataError;
 
@@ -406,6 +411,7 @@ public static class SsoEndpoints
             JitProvisioningEnabled = request.JitProvisioningEnabled,
             ChallengeMfaAfterLogin = request.ChallengeMfaAfterLogin ?? true,
             InteractionPath = request.InteractionPath,
+            AllowUnstatedAuthTime = request.AllowUnstatedAuthTime,
             CreatedAt = now
         };
 
@@ -448,6 +454,32 @@ public static class SsoEndpoints
 
         // Copy with the secret stripped — never mutate the stored/returned instance.
         return Results.Ok(WithoutSecret(config));
+    }
+
+    private static async Task<IResult> UpdateOidcConnection(
+        string connectionId,
+        UpdateOidcRequest request,
+        IOidcProviderStore oidcStore,
+        IAuditLogger audit,
+        HttpContext http,
+        CancellationToken ct)
+    {
+        var config = await oidcStore.GetAsync(connectionId, ct);
+        if (config is null)
+            return Results.NotFound(new { error = "not_found", error_description = $"OIDC connection '{connectionId}' not found" });
+
+        // A copy, for the same reason as WithoutSecret: a store may hand back the cached instance.
+        var updated = config with
+        {
+            AllowUnstatedAuthTime = request.AllowUnstatedAuthTime ?? config.AllowUnstatedAuthTime,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+        await oidcStore.UpsertAsync(updated, ct);
+
+        await audit.LogAsync(new AuditEntry(AdminActor.Of(http), "oidc_connection.updated", "oidc_connection", connectionId,
+            DomainDetail(updated.ConnectionName, updated.AllowedDomains), OrganizationId: updated.OrganizationId), ct);
+
+        return Results.Ok(WithoutSecret(updated));
     }
 
     private static async Task<IResult> DeleteOidcConnection(
@@ -773,6 +805,9 @@ public static class SsoEndpoints
         /// at the IdP could otherwise establish a session here from any user-agent.
         /// </summary>
         public bool AllowUnsolicitedResponses { get; set; }
+
+        /// <summary>See <see cref="SamlProviderConfig.AllowUnstatedAuthTime"/>. Default false.</summary>
+        public bool AllowUnstatedAuthTime { get; set; }
     }
 
     /// <summary>
@@ -811,6 +846,9 @@ public static class SsoEndpoints
 
         /// <summary>Accept IdP-initiated (unsolicited) responses; null = leave unchanged.</summary>
         public bool? AllowUnsolicitedResponses { get; set; }
+
+        /// <summary>See <see cref="SamlProviderConfig.AllowUnstatedAuthTime"/>; null = leave unchanged.</summary>
+        public bool? AllowUnstatedAuthTime { get; set; }
     }
 
     public sealed class CreateOidcRequest
@@ -846,5 +884,18 @@ public static class SsoEndpoints
         /// <summary>Optional login-app path rendered before federating an unauthenticated idp_hint
         /// request through this connection (see OidcProviderConfig.InteractionPath).</summary>
         public string? InteractionPath { get; set; }
+
+        /// <summary>See <see cref="OidcProviderConfig.AllowUnstatedAuthTime"/>. Default false.</summary>
+        public bool AllowUnstatedAuthTime { get; set; }
+    }
+
+    /// <summary>
+    /// The one change the admin API makes to an existing OIDC connection, so that it does not have to be
+    /// deleted, which would leave its linked logins pointing at no connection.
+    /// </summary>
+    public sealed class UpdateOidcRequest
+    {
+        /// <summary>See <see cref="OidcProviderConfig.AllowUnstatedAuthTime"/>; null = leave unchanged.</summary>
+        public bool? AllowUnstatedAuthTime { get; set; }
     }
 }

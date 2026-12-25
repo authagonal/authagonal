@@ -61,7 +61,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 });
 ```
 
-`Status` vaut `invited`, `active` ou `suspended`. **Seul `active` autorise l'émission de jetons.** Suspendre plutôt que supprimer conserve la trace de qui a invité qui.
+`Status` vaut `invited`, `active` ou `suspended`. **Seul `active` autorise l'émission de jetons.** Suspendre plutôt que supprimer conserve la trace de qui a invité qui. Une quatrième valeur, `removed`, n'est écrite que par un [`DELETE` SCIM](scim#accounts-and-active) de l'annuaire d'une organisation, là où supprimer la ligne ne tiendrait pas la personne à l'écart. Ce n'est pas une appartenance : l'API des membres et SCIM ne la montrent pas, et ajouter la personne par l'une ou l'autre écrit une ligne neuve à sa place. Un hôte qui lit lui-même `IOrganizationMembershipStore` voit ces lignes et doit les ignorer. Un `DELETE` d'un administrateur sur une ligne `removed` par l'API des membres répond `204` et lève le blocage de l'annuaire : avec l'appartenance automatique activée, une personne qui remplit les conditions redevient membre à son prochain jeton. Aucune route ne liste ces lignes.
 
 ### Invitations {#invitations}
 
@@ -71,7 +71,7 @@ Une ligne `invited` porte `InvitedByUserId`, `InvitedAt` et les rôles proposés
 - **Connexion via une connexion SAML ou OIDC limitée à une organisation.** Le fait que l'IdP propre de l'organisation se porte garant de la personne vaut acceptation de l'invitation (`FederatedOrganizationBinding`, 0.30.2). Sans cela, une personne invitée qui ne se connecte jamais que par SSO se verrait refuser un jeton par le contrôle d'appartenance.
 - **Appartenance automatique** (ci-dessous), lorsque l'utilisateur remplit les conditions.
 
-Une ligne `suspended` n'est jamais promue par l'une de ces voies et n'est jamais modifiée par une connexion.
+Ni une ligne `suspended` ni une ligne `removed` n'est promue par l'une de ces voies ou modifiée par une connexion.
 
 ### Domaines vérifiés et appartenance automatique {#verified-domains-and-automatic-membership}
 
@@ -83,7 +83,9 @@ Une ligne `suspended` n'est jamais promue par l'une de ces voies et n'est jamais
 - `AuthUser.EmailConfirmed` vaut true,
 - la partie de l'adresse e-mail qui suit le dernier `@`, mise en minuscules, est **exactement** égale à un domaine dont `VerifiedAt` est renseigné. Un `acme.com` vérifié n'admet pas `user@eu.acme.com`.
 
-Une ligne absente est créée `active` sans rôle ; une ligne `invited` est promue ; une ligne `suspended` n'est jamais touchée. Cela s'applique à l'autorisation et à chaque rafraîchissement : tant que l'indicateur est activé, supprimer la ligne d'un membre qui remplit les conditions ne l'exclut pas (il revient à son prochain jeton) ; suspendez-le plutôt. Une organisation héritée uniquement de `AuthUser.OrganizationId` ne donne jamais lieu à une appartenance automatique. Chaque appartenance automatique est journalisée au niveau Information.
+`EmailConfirmed` compte quels que soient la manière et le moment de la confirmation de l'adresse : un compte confirmé plus tôt, y compris par une connexion passant par une autre connexion avant que l'organisation ne vérifie le domaine, remplit la condition.
+
+Une ligne absente est créée `active` sans rôle ; une ligne `invited` est promue ; une ligne `suspended` ou `removed` n'est jamais touchée. Cela s'applique à l'autorisation et à chaque rafraîchissement : tant que l'indicateur est activé, supprimer la ligne d'un membre qui remplit les conditions ne l'exclut pas (il revient à son prochain jeton) ; suspendez-le plutôt. Une organisation héritée uniquement de `AuthUser.OrganizationId` ne donne jamais lieu à une appartenance automatique. Chaque appartenance automatique est journalisée au niveau Information.
 
 ### Appartenance issue d'un jeton SCIM {#membership-from-a-scim-token}
 
@@ -125,6 +127,19 @@ Une correspondance renseigne `VerifiedAt` et écrit `organization.domain_verifie
 La lecture du DNS passe par `ITxtResolver` (`Authagonal.Core.Services`) : `ResolveTxtAsync(name, ct)` renvoie les valeurs TXT publiées à un nom, une liste vide s'il n'y en a aucune, et lève une exception lorsque la requête échoue (signalé comme `verification_failed` ; le texte de l'exception n'est jamais renvoyé). L'implémentation par défaut lit le DNS réel via DnsClient et réunit les chaînes de caractères d'un enregistrement en une seule valeur. Elle est enregistrée avec `TryAdd` : un résolveur que vous enregistrez avant `AddAuthagonal()` (un résolveur interne, DNS sur HTTPS) l'emporte.
 
 **Vérifié sans preuve DNS.** Un hôte qui détient déjà sa propre preuve d'un domaine, ou qui importe des domaines vérifiés depuis un autre système, saute l'enregistrement TXT : `POST /api/v1/organizations/{id}/domains` avec `{ "domain": "acme.com", "verified": true }` enregistre aussitôt la revendication comme vérifiée, qu'elle soit nouvelle ou une revendication non vérifiée déjà présente, et renseigne `VerifiedAt`. Le domaine d'une autre organisation reste en `409 domain_taken`, et sans l'indicateur une revendication reste non vérifiée. La ligne d'audit est `organization.domain_added` (nouvelle revendication) ou `organization.domain_verified` (revendication existante) ; son détail se termine par `proof=none`.
+
+### Ce que signifie un domaine vérifié pour l'authentification unique {#what-a-verified-domain-means-for-single-sign-on}
+
+Un domaine vérifié est détenu par son organisation. Une connexion SSO qui appartient à une **autre** organisation
+ne peut ni adopter un compte sur ce domaine ni en créer un. Une connexion au niveau du locataire dont les
+`AllowedDomains` mentionnent le domaine adopte un compte existant et crée un compte confirmé. Une connexion au niveau
+du locataire sans `AllowedDomains` n'y adopte aucun compte, et crée un utilisateur inconnu avec un e-mail non
+confirmé. Un compte déjà lié à un sujet amont n'est pas réévalué. La règle complète figure dans
+[Domaines qu'une organisation a vérifiés](self-service-sso#domains-an-organization-has-verified).
+
+Un domaine qu'aucune organisation n'a vérifié n'est pas protégé : le revendiquer sans le vérifier ne change rien
+aux connexions qui peuvent parler en son nom. La connexion propre d'une organisation n'y adopte pas pour autant
+[un compte qui appartient à une autre organisation](self-service-sso#an-account-that-belongs-to-another-organization).
 
 ## Rattrapage (backfill) {#backfill}
 
@@ -247,7 +262,7 @@ Les lignes ci-dessus passent par `AuditEntry` (`Authagonal.Core.Services`), qui 
 
 ### Lignes d'audit par organisation {#audit-rows-by-organization}
 
-`IAuditLogger` a un membre d'interface par défaut, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, qui transmet sans changement au `LogAsync(actor, action, entityType, entityId, detail, ct)` à six paramètres. `AuditEntry` est `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Chaque ligne que la bibliothèque écrit au sujet d'une organisation passe par ce nouveau membre avec `OrganizationId` renseigné : les actions `organization.*` ci-dessus (y compris `organization.member.invited` de l'invitation et `organization.member.joined` de l'activation), la ligne `scim.organization_member_added` et les autres lignes du [SCIM limité à une organisation](scim#audit-and-events), ainsi que les lignes des connexions SSO et des jetons SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` et `scim_token.revoked`) d'une connexion ou d'un jeton liés à une organisation, dont `OrganizationId` est null lorsqu'ils ne le sont pas. Deux lignes n'en portent aucun : `organization.backfill`, qui couvre de nombreuses organisations, et `user.invited`, qui concerne l'utilisateur (la ligne propre à l'organisation est écrite dans le même appel). `user.invite_resent` porte l'id de l'organisation de l'invitation en attente, et aucun lorsqu'aucune organisation unique n'est en attente.
+`IAuditLogger` a un membre d'interface par défaut, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, qui transmet sans changement au `LogAsync(actor, action, entityType, entityId, detail, ct)` à six paramètres. `AuditEntry` est `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Chaque ligne que la bibliothèque écrit au sujet d'une organisation passe par ce nouveau membre avec `OrganizationId` renseigné : les actions `organization.*` ci-dessus (y compris `organization.member.invited` de l'invitation et `organization.member.joined` de l'activation), la ligne `scim.organization_member_added` et les autres lignes du [SCIM limité à une organisation](scim#audit-and-events), ainsi que les lignes des connexions SSO et des jetons SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.updated`, `oidc_connection.deleted`, `scim_token.created` et `scim_token.revoked`) d'une connexion ou d'un jeton liés à une organisation, dont `OrganizationId` est null lorsqu'ils ne le sont pas. Deux lignes n'en portent aucun : `organization.backfill`, qui couvre de nombreuses organisations, et `user.invited`, qui concerne l'utilisateur (la ligne propre à l'organisation est écrite dans le même appel). `user.invite_resent` porte l'id de l'organisation de l'invitation en attente, et aucun lorsqu'aucune organisation unique n'est en attente.
 
 Un logger qui redéfinit ce membre peut stocker et lire les lignes par organisation ; un logger qui n'implémente que la méthode à six paramètres reçoit chaque ligne exactement comme avant, de sorte qu'un hôte qui ne change rien ne voit rien changer. La bibliothèque ne conserve aucune ligne d'audit elle-même ; les lire par organisation incombe donc au logger de l'hôte. Pour ce que la bibliothèque stocke elle-même, voir [Lire les événements d'une organisation](#reading-an-organizations-events).
 
@@ -316,7 +331,7 @@ Un **sujet** est une organisation (par son id) ou une appartenance (par l'id de 
 | `organization.member.invited` | une appartenance devient `invited` (à partir de l'absence, de `active` ou de `suspended`) | `Membership` après le changement |
 | `organization.member.joined` | une appartenance devient `active` (à partir de l'absence, de `invited` ou de `suspended`) | `Membership` après le changement |
 | `organization.member.suspended` | une appartenance devient `suspended` | `Membership` après le changement |
-| `organization.member.removed` | une appartenance est supprimée | `Membership` telle qu'elle était avant la suppression |
+| `organization.member.removed` | une appartenance est supprimée, ou un annuaire la marque `removed` | `Membership` telle qu'elle était avant la suppression |
 | `organization.member.roles_changed` | l'ensemble des rôles qui comptent (`EffectiveRoles()`) change et le statut non | `Membership` après le changement |
 | `organization.domain.verified` | `VerifiedAt` d'un domaine passe de null à une valeur, ou un domaine est ajouté déjà vérifié (`organization.updated` est alors aussi déclenché) | `Organization` après le changement, et `Domain` tel que vérifié |
 | `organization.domain.removed` | un domaine est retiré de l'organisation | `Organization` après le changement, et `Domain` tel qu'il était (il n'y a pas d'état après) |
@@ -442,7 +457,11 @@ L'organisation est résolue dans cet ordre :
 4. **`OAuthClient.RestrictedToOrganizationIds`, lorsqu'il contient exactement une entrée.** Une application propre à un client désigne son organisation une seule fois, à l'enregistrement, et sa partie de confiance n'envoie jamais de paramètre. C'est la forme que veulent la plupart des produits à instance unique par client.
 5. **`AuthUser.OrganizationId`** : l'organisation stockée sur le compte lui-même.
 
-Les règles 1 à 4 sont des sélections *explicites* et doivent satisfaire le contrôle d'appartenance. La règle 5 ne l'est pas : l'enregistrement du compte constitue lui-même l'affirmation d'appartenance, et en exiger une seconde bloquerait tous les utilisateurs préexistants dès la création de l'organisation correspondante.
+Les règles 1 à 4 sont des sélections *explicites* et doivent satisfaire le contrôle d'appartenance. La règle 5 n'exige pas d'appartenance : l'enregistrement du compte constitue lui-même l'affirmation d'appartenance, et en exiger une seconde bloquerait tous les utilisateurs préexistants dès la création de l'organisation correspondante. Une appartenance qui existe l'emporte tout de même sur l'enregistrement. Un membre `suspended` ou `removed` n'hérite de rien depuis `AuthUser.OrganizationId` (le jeton ne porte pas d'`org_id`), et la suppression d'une appartenance, par l'API d'administration ou `OrganizationOperations`, efface aussi l'`OrganizationId` du compte lorsqu'il désigne cette organisation, puisqu'une ligne supprimée ne peut pas être distinguée d'une ligne qui n'a jamais existé. Un hôte qui supprime des lignes d'appartenance directement via `IOrganizationMembershipStore` doit effacer le champ lui-même.
+
+Retirer un membre note sur le compte ce que le retrait a enlevé. Rajouter la personne à l'organisation (par l'API des membres, son annuaire, l'appartenance automatique ou une connexion par sa propre connexion) rétablit l'`OrganizationId`, sauf si le compte en a reçu un autre entre-temps. Une suspension ne compte que pour l'organisation où elle se trouve : quand une ancienne valeur désigne deux organisations, une appartenance active à l'une d'elles permet au compte de la conserver, et retirer la personne de l'autre la laisse en place.
+
+Une application de [provisionnement](provisioning) qui renvoie une organisation l'attribue. Un compte sans `OrganizationId` prend celle qu'une application renvoie, et une application qui n'a pas encore provisionné l'utilisateur est toujours interrogée plus tard, par exemple lorsqu'un client qui l'exige est autorisé pour la première fois. Ainsi, une application qui renvoie encore l'organisation pour un membre supprimé remet l'étiquette : supprimez le membre là aussi.
 
 Avant que quiconque se soit authentifié (découverte du domaine d'origine, liste des fournisseurs de la page de connexion, `/sso-check`), il n'y a ni utilisateur ni octroi : les règles 3 et 4, puis `ITenantContext.OrganizationId`, sont donc résolues seules. Voir [Connexions limitées à une organisation](self-service-sso#organisation-scoped-connections).
 
@@ -574,7 +593,7 @@ Ainsi, réétiqueter un compte ne change pas ce que userinfo dit d'un jeton déj
 
 L'organisation pour laquelle un octroi a été émis est conservée à chaque rotation de rafraîchissement, et revérifiée à chaque fois. Trois changements prennent donc effet à la rotation suivante, sans attendre la fin de la durée de vie du rafraîchissement :
 
-- la révocation ou la suspension d'une appartenance,
+- la suppression ou la suspension d'une appartenance,
 - la désactivation d'une organisation (`Enabled = false`),
 - la restriction des `RestrictedToOrganizationIds` d'un client.
 
@@ -582,7 +601,7 @@ L'organisation pour laquelle un octroi a été émis est conservée à chaque ro
 
 Pour mettre réellement fin à une session, révoquez l'octroi : `POST /connect/revocation` avec le jeton de rafraîchissement, ou `GrantRevocation` côté hôte. Désactiver une organisation est un contrôle d'accès, pas une révocation.
 
-Un octroi qui a simplement hérité de l'organisation du compte est en revanche redéterminé à chaque rotation : réétiqueter un compte prend donc toujours effet.
+Un octroi qui a simplement hérité de l'organisation du compte est en revanche redéterminé à chaque rotation : réétiqueter un compte prend donc toujours effet. Il en va de même pour une suspension ou une suppression : le rafraîchissement réussit et les nouveaux jetons ne portent pas d'`org_id`. Un client restreint à deux organisations ou plus fait exception : sans organisation restant à déduire, rien ne permet de choisir entre elles, et le rafraîchissement est refusé avec `400 invalid_grant` tant que cette situation dure.
 
 **Changer d'organisation est une nouvelle requête d'autorisation**, pas un rafraîchissement. Rappelez `/connect/authorize` avec une autre `organization` ; la session existante est réutilisée, il n'y a donc pas de seconde connexion, et un nouvel octroi commence. Ne comptez pas sur l'endpoint de rafraîchissement pour changer d'organisation : il n'a ni agent utilisateur ni consentement, et l'octroi enregistre les scopes approuvés pour l'organisation pour laquelle il a été émis.
 
@@ -637,6 +656,8 @@ Rien ne change tant qu'aucune organisation n'existe. Sans enregistrement :
 - un jeton émis pour un utilisateur sans organisation ne porte aucune des trois revendications,
 - les scopes soumis à des rôles sont filtrés à l'autorisation sur les seuls rôles propres du compte, comme avant,
 - aucun événement d'organisation n'est enregistré ni remis, et aucune table pour eux n'existe, tant qu'un hôte n'appelle pas `AddAuthagonalOrganizationEvents`.
+
+Une appartenance supprimée par une version antérieure a laissé en place l'`OrganizationId` du compte, et un tel compte ne peut pas être distingué d'un compte qui n'a jamais eu d'appartenance. Pour qu'il cesse de porter cette organisation, rajoutez l'appartenance avec le statut `suspended`.
 
 Une fois les organisations créées, accordez les appartenances **avant** de faire pointer un client ou une partie de confiance vers l'une d'elles : une sélection explicite exige une appartenance active, et un client dont les utilisateurs ont des enregistrements mais aucune appartenance sera refusé.
 

@@ -159,7 +159,7 @@ Ein typischer Produktionsplan könnte so aussehen:
 
 ## Wiederherstellung
 
-Das Wiederherstellungstool liest ein Sicherungsverzeichnis und schreibt Entitäten zurück in Azure Table Storage. Es unterstützt drei Modi:
+Das Wiederherstellungstool liest ein Sicherungsverzeichnis und schreibt Entitäten zurück in Azure Table Storage. Beim Wiederherstellen in ein laufendes Deployment sollten Registrierungen abgeschaltet sein, bis die Wiederherstellung abgeschlossen ist: Eine Adresse, deren Benutzer noch nicht wiederhergestellt ist, kann registriert werden. Das Tool unterstützt drei Modi:
 
 **Upsert** (Standard): Jede Entität wird eingefügt oder ersetzt. Vorhandene Entitäten mit demselben Schlüssel werden überschrieben. Dies ist der sicherste Modus für die Notfallwiederherstellung (Disaster Recovery).
 

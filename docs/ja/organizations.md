@@ -61,7 +61,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 });
 ```
 
-`Status` は `invited`、`active`、`suspended` のいずれかです。**トークンの発行を認可するのは `active` だけです。** 削除ではなく停止にすれば、誰が誰を招待したかの記録が残ります。
+`Status` は `invited`、`active`、`suspended` のいずれかです。**トークンの発行を認可するのは `active` だけです。** 削除ではなく停止にすれば、誰が誰を招待したかの記録が残ります。4 つ目の値 `removed` は、組織のディレクトリからの [SCIM `DELETE`](scim#accounts-and-active) だけが書き込みます。行を削除してもその人を締め出せない場合に使われます。これはメンバーシップではありません。メンバー API と SCIM には表示されず、どちらかを通じてその人を追加すると、新しい行で置き換えられます。`IOrganizationMembershipStore` を直接読み取るホストにはこれらの行が見えるため、読み飛ばす必要があります。管理者がメンバー API で `removed` の行を `DELETE` すると `204` が返り、ディレクトリによる締め出しが解除されます。自動メンバーシップが有効な場合、条件を満たす人は次のトークンで再びメンバーになります。これらの行を一覧するルートはありません。
 
 ### 招待 {#invitations}
 
@@ -71,7 +71,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 - **組織スコープの SAML または OIDC 接続によるサインイン。** 組織自身の IdP がその人を保証することで、招待が受諾されます (`FederatedOrganizationBinding`、0.30.2)。これがなければ、SSO でしかサインインしない招待者は、メンバーシップによる制限でトークンを拒否されてしまいます。
 - **自動メンバーシップ** (後述)。ユーザーが条件を満たす場合です。
 
-`suspended` 行は、これらのどの経路でも昇格されることはなく、サインインによって変更されることもありません。
+`suspended` の行も `removed` の行も、これらのどの経路でも昇格されることはなく、サインインによって変更されることもありません。
 
 ### 検証済みドメインと自動メンバーシップ {#verified-domains-and-automatic-membership}
 
@@ -83,7 +83,9 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 - `AuthUser.EmailConfirmed` が true である
 - メールアドレスの最後の `@` より後の部分を小文字にしたものが、`VerifiedAt` が設定されたドメインと**完全に**一致する。検証済みの `acme.com` は `user@eu.acme.com` を受け入れません。
 
-行が存在しなければロールなしの `active` として作成され、`invited` の行は昇格され、`suspended` の行には決して手を触れません。これは認可時とすべてのリフレッシュ時に適用されます。そのため、フラグがオンの間は、条件を満たすメンバーの行を削除しても締め出すことはできません (次のトークンで再び参加します)。代わりに停止してください。`AuthUser.OrganizationId` から引き継いだだけの組織に自動参加することはありません。自動参加はそれぞれ Information レベルでログに記録されます。
+`EmailConfirmed` は、アドレスがいつ、どのように確認されたかを問いません。以前に確認されたアカウントは、組織がドメインを検証する前に別の接続経由のサインインで確認されたものを含め、条件を満たします。
+
+行が存在しなければロールなしの `active` として作成され、`invited` の行は昇格され、`suspended` と `removed` の行には決して手を触れません。これは認可時とすべてのリフレッシュ時に適用されます。そのため、フラグがオンの間は、条件を満たすメンバーの行を削除しても締め出すことはできません (次のトークンで再び参加します)。代わりに停止してください。`AuthUser.OrganizationId` から引き継いだだけの組織に自動参加することはありません。自動参加はそれぞれ Information レベルでログに記録されます。
 
 ### SCIM トークンによるメンバーシップ {#membership-from-a-scim-token}
 
@@ -125,6 +127,12 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由します。`ResolveTxtAsync(name, ct)` は、ある名前に公開された TXT の値を返し、何もなければ空のリストを返し、クエリが失敗したときは例外を投げます(`verification_failed` として報告され、例外のテキストは返されません)。既定は DnsClient で実際の DNS を読み取り、1 つのレコードの文字列を 1 つの値に連結します。`TryAdd` で登録されるため、`AddAuthagonal()` より前に登録したリゾルバー(社内のもの、DNS over HTTPS など)が優先されます。
 
 **DNS の証明なしで検証済みにする。** ドメインについて自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホストは、TXT レコードを省略できます。`{ "domain": "acme.com", "verified": true }` を付けた `POST /api/v1/organizations/{id}/domains` は、新しい申請でも既存の未検証の申請でも、ただちに検証済みとして登録し、`VerifiedAt` を設定します。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。
+
+### 検証済みドメインがシングルサインオンで意味すること {#what-a-verified-domain-means-for-single-sign-on}
+
+検証済みのドメインは、その組織が保持します。**別の**組織に属する SSO 接続は、そのドメインのアカウントを引き継ぐことも作成することもできません。`AllowedDomains` にそのドメインを列挙しているテナントレベルの接続は、既存のアカウントを引き継ぎ、確認済みのアカウントを作成します。`AllowedDomains` のないテナントレベルの接続は、そのドメインのアカウントを引き継がず、未知のユーザーをメールアドレス未確認として作成します。すでに上流のサブジェクトにリンクされたアカウントは、改めて判定されません。完全な規則は[組織が検証したドメイン](self-service-sso#domains-an-organization-has-verified)にあります。
+
+どの組織も検証していないドメインは保護されません。検証せずに申請するだけでは、どの接続がそのドメインを代弁できるかは何も変わりません。それでも、組織自身の接続はそこで[別の組織に属するアカウント](self-service-sso#an-account-that-belongs-to-another-organization)を引き継ぎません。
 
 ## バックフィル {#backfill}
 
@@ -247,7 +255,7 @@ DNS の読み取りは `ITxtResolver`(`Authagonal.Core.Services`)を経由しま
 
 ### 組織ごとの監査行 {#audit-rows-by-organization}
 
-`IAuditLogger` には既定のインターフェイスメンバー `LogAsync(AuditEntry entry, CancellationToken ct = default)` があり、6 つのパラメーターを取る `LogAsync(actor, action, entityType, entityId, detail, ct)` へそのまま転送します。`AuditEntry` は `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }` です。ライブラリが 1 つの組織について書く監査行はすべて、`OrganizationId` を設定してこの新しいメンバーを通ります。対象は、上の `organization.*` アクション(招待の `organization.member.invited` と有効化の `organization.member.joined` を含みます)、`scim.organization_member_added` の行と[組織スコープの SCIM](scim#audit-and-events) のその他の行、そして組織に結び付けられた接続またはトークンの SSO 接続と SCIM トークンの行(`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.deleted`、`scim_token.created`、`scim_token.revoked`)です。結び付けられていない場合、`OrganizationId` は null です。次の 2 つの行には組織が付きません。多数の組織にまたがる `organization.backfill` と、ユーザーを対象とする `user.invited`(組織自身の行は同じ呼び出しの中で書かれます)です。`user.invite_resent` は保留中の招待の組織の id を持ち、単一の組織が保留中でないときは持ちません。
+`IAuditLogger` には既定のインターフェイスメンバー `LogAsync(AuditEntry entry, CancellationToken ct = default)` があり、6 つのパラメーターを取る `LogAsync(actor, action, entityType, entityId, detail, ct)` へそのまま転送します。`AuditEntry` は `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }` です。ライブラリが 1 つの組織について書く監査行はすべて、`OrganizationId` を設定してこの新しいメンバーを通ります。対象は、上の `organization.*` アクション(招待の `organization.member.invited` と有効化の `organization.member.joined` を含みます)、`scim.organization_member_added` の行と[組織スコープの SCIM](scim#audit-and-events) のその他の行、そして組織に結び付けられた接続またはトークンの SSO 接続と SCIM トークンの行(`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.updated`、`oidc_connection.deleted`、`scim_token.created`、`scim_token.revoked`)です。結び付けられていない場合、`OrganizationId` は null です。次の 2 つの行には組織が付きません。多数の組織にまたがる `organization.backfill` と、ユーザーを対象とする `user.invited`(組織自身の行は同じ呼び出しの中で書かれます)です。`user.invite_resent` は保留中の招待の組織の id を持ち、単一の組織が保留中でないときは持ちません。
 
 このメンバーをオーバーライドしたロガーは、組織ごとに行を保存して読み取れます。6 パラメーターのメソッドだけを実装するロガーには、これまでとまったく同じ形で各行が届くため、何も変更しないホストには何の変化もありません。ライブラリ自身は監査行を保存しないので、組織ごとの読み取りはホストのロガーの役目です。ライブラリ自身が保存するものについては、[組織のイベントを読み取る](#reading-an-organizations-events)を参照してください。
 
@@ -316,7 +324,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `organization.member.invited` | メンバーシップが `invited` になったとき(未存在、`active`、`suspended` から) | 変更後の `Membership` |
 | `organization.member.joined` | メンバーシップが `active` になったとき(未存在、`invited`、`suspended` から) | 変更後の `Membership` |
 | `organization.member.suspended` | メンバーシップが `suspended` になったとき | 変更後の `Membership` |
-| `organization.member.removed` | メンバーシップが削除されたとき | 削除前の `Membership` |
+| `organization.member.removed` | メンバーシップが削除されたとき、またはディレクトリが `removed` にしたとき | 削除前の `Membership` |
 | `organization.member.roles_changed` | 有効になるロール (`EffectiveRoles()`) の集合が変わり、状態は変わらないとき | 変更後の `Membership` |
 | `organization.domain.verified` | ドメインの `VerifiedAt` が null から値に変わったとき、または検証済みのドメインが追加されたとき（`organization.updated` も発火します） | 変更後の `Organization` と、検証済みの `Domain` |
 | `organization.domain.removed` | ドメインが組織から削除されたとき | 変更後の `Organization` と、削除前の `Domain`(変更後の状態はありません) |
@@ -442,7 +450,11 @@ GET /connect/authorize
 4. **エントリを 1 つだけ持つ場合の `OAuthClient.RestrictedToOrganizationIds`。** 顧客ごとのアプリケーションは登録時に一度だけ自分の組織を指定し、そのリライングパーティーはパラメーターをまったく送りません。顧客ごとに 1 インスタンスの製品の多くが求めるのはこの形です。
 5. **`AuthUser.OrganizationId`**: アカウント自身に保存されている組織。
 
-ルール 1～4 は*明示的な*選択であり、メンバーシップの条件を満たす必要があります。ルール 5 はそうではありません。アカウントのレコード自体が所属の主張であり、2 つ目の主張を要求すると、対応する組織が作成された瞬間に既存のユーザー全員が締め出されてしまうからです。
+ルール 1～4 は*明示的な*選択であり、メンバーシップの条件を満たす必要があります。ルール 5 はメンバーシップを要求しません。アカウントのレコード自体が所属の主張であり、2 つ目の主張を要求すると、対応する組織が作成された瞬間に既存のユーザー全員が締め出されてしまうからです。それでも、存在するメンバーシップはレコードより優先されます。`suspended` または `removed` のメンバーは `AuthUser.OrganizationId` から何も引き継がず (トークンに `org_id` は含まれません)、管理 API または `OrganizationOperations` でメンバーシップを削除すると、アカウントの `OrganizationId` がその組織を指している場合はそれも消去されます。削除された行は、一度も存在しなかった行と区別できないためです。`IOrganizationMembershipStore` を通じてメンバーシップの行を直接削除するホストは、このフィールドを自分で消去する必要があります。
+
+メンバーを削除すると、削除で取り除いたものがアカウントに記録されます。その人を組織に再び追加すると (メンバー API、組織のディレクトリ、自動メンバーシップ、組織自身の接続でのサインインのいずれでも)、その後アカウントに別の値が設定されていない限り、`OrganizationId` が元に戻ります。停止はその停止がある組織にだけ適用されます。1 つの従来の値が 2 つの組織を指す場合、どちらかの有効なメンバーシップがあればアカウントはその値を持ち続けられ、もう一方からその人を削除しても値は残ります。
+
+組織を返す[プロビジョニング](provisioning)アプリは、その組織を割り当てていることになります。`OrganizationId` を持たないアカウントはアプリが返した組織を受け取ります。また、そのユーザーをまだプロビジョニングしていないアプリには、たとえばそのアプリを必要とするクライアントが初めて認可されるときなど、後からでも問い合わせが行われます。そのため、削除されたメンバーに対してアプリが組織を返し続けると、タグが元に戻ります。そちらでもメンバーを削除してください。
 
 誰も認証していない段階 (ホームレルムの判定、ログインページのプロバイダー一覧、`/sso-check`) ではユーザーもグラントも存在しないため、ルール 3、ルール 4、そして `ITenantContext.OrganizationId` だけで解決されます。[組織スコープの接続](self-service-sso#organisation-scoped-connections) を参照してください。
 
@@ -574,7 +586,7 @@ if (!string.Equals(orgId, ThisInstanceOrganizationId, StringComparison.Ordinal))
 
 グラントの発行対象となった組織は、リフレッシュのローテーションのたびに引き継がれ、そのたびに再チェックされます。そのため、次の 3 つは、リフレッシュの有効期間が尽きるのを待たずに、次のローテーションで反映されます。
 
-- メンバーシップの取り消しまたは停止
+- メンバーシップの削除または停止
 - 組織の無効化 (`Enabled = false`)
 - クライアントの `RestrictedToOrganizationIds` の縮小
 
@@ -582,7 +594,7 @@ if (!string.Equals(orgId, ThisInstanceOrganizationId, StringComparison.Ordinal))
 
 実際にセッションを終わらせるには、グラントを失効させてください。リフレッシュトークンを指定した `POST /connect/revocation`、またはホスト側の `GrantRevocation` を使います。組織の無効化は制限であり、失効ではありません。
 
-アカウントの組織を引き継いだだけのグラントは、代わりにローテーションのたびに組織が導き直されるため、アカウントのタグの付け替えは引き続き反映されます。
+アカウントの組織を引き継いだだけのグラントは、代わりにローテーションのたびに組織が導き直されるため、アカウントのタグの付け替えは引き続き反映されます。停止や削除も同様です。リフレッシュは成功し、新しいトークンに `org_id` は含まれません。2 つ以上の組織に制限されたクライアントは例外です。推定できる組織が残っていないと、それらの中から選ぶ手がかりがないため、その状態が続く間、リフレッシュは `400 invalid_grant` で拒否されます。
 
 **組織の切り替えは、リフレッシュではなく新しい認可リクエストです。** 別の `organization` を指定して再び `/connect/authorize` を送信してください。既存のセッションが再利用されるので 2 度目のサインインは不要で、新しいグラントが始まります。リフレッシュエンドポイントで組織が変わることは期待しないでください。リフレッシュエンドポイントにはユーザーエージェントも同意もなく、グラントには、発行対象の組織について承認されたスコープが記録されているからです。
 
@@ -637,6 +649,8 @@ public Task OnTokenIssuingAsync(TokenIssuanceContext context, CancellationToken 
 - 組織を持たないユーザーのトークンには、3 つのクレームのいずれも含まれません。
 - 認可時のロール制限付きスコープは、これまでどおりアカウント自身のロールだけに対してフィルタリングされます。
 - ホストが `AddAuthagonalOrganizationEvents` を呼び出すまで、組織のイベントは記録も配信もされず、そのためのテーブルも存在しません。
+
+以前のバージョンで削除されたメンバーシップでは、アカウントの `OrganizationId` がそのまま残っています。そのようなアカウントは、メンバーシップを一度も持たなかったアカウントと区別できません。その組織を持たないようにするには、メンバーシップを `suspended` として追加し直してください。
 
 組織を作成したら、クライアントやリライングパーティーをその組織に向ける**前に**メンバーシップを付与してください。明示的な選択には有効なメンバーシップが必要であり、ユーザーのレコードはあってもメンバーシップのない顧客は拒否されます。
 

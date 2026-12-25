@@ -87,6 +87,9 @@ internal sealed class OrganizationScimWrite
     /// </summary>
     internal OrganizationMembership? Written { get; set; }
 
+    /// <summary>Whether this write removed the account's earlier sign-in methods, which nothing puts back.</summary>
+    internal bool RemovedSignInMethods { get; set; }
+
     /// <summary>Whether this write put the unfinished-admission mark on the account.</summary>
     internal bool MarkedAdmission { get; set; }
 
@@ -118,6 +121,7 @@ internal sealed class OrganizationScimWriter(
     SignInRuleService signInRules,
     IProvisioningOrchestrator provisioning,
     IGrantStore grants,
+    IMfaStore factors,
     IConfiguration configuration,
     IOptions<ScimOptions> options,
     IOrganizationStore organizations,
@@ -149,10 +153,6 @@ internal sealed class OrganizationScimWriter(
     // whatever the rows say: a failed admission that could not be put back leaves rows that say they are in.
     private const string PendingAdmissionPrefix = "authagonal:scim_pending_admission:";
 
-    /// <summary>Whether a custom attribute is this server's note about an unfinished SCIM write.</summary>
-    internal static bool IsOwnMark(string attribute) =>
-        attribute == PendingCreateAttribute || attribute.StartsWith(PendingAdmissionPrefix, StringComparison.Ordinal);
-
     private static string PendingAdmissionAttribute(OrganizationScimWrite write) => PendingAdmissionPrefix + write.Organization.Id;
 
     /// <summary>
@@ -172,7 +172,7 @@ internal sealed class OrganizationScimWriter(
         account.CustomAttributes.GetValueOrDefault(PendingCreateAttribute) == organizationId
         && account is { PasswordHash: null, LastLoginAt: null, ScimDeletedAt: null }
         && (await memberships.ListByUserAsync(account.Id, ct))
-            .All(m => m.OrganizationId == organizationId && m.NeverAdmitted)
+            .All(m => m.Status == MembershipStatus.Removed || (m.OrganizationId == organizationId && m.NeverAdmitted))
         // Federated and social sign-ins record neither of the two above.
         && (await users.GetLoginsAsync(account.Id, ct)).Count == 0;
 
@@ -215,7 +215,8 @@ internal sealed class OrganizationScimWriter(
         return (write.Resumes || write.Membership?.Scim is { CreatedAccount: true })
             && !await IsAnothersAddressAsync(write.Organization, account.Email, ct)
             && !await IsAnothersAddressAsync(write.Organization, newEmail, ct)
-            && (await memberships.ListByUserAsync(account.Id, ct)).All(m => m.OrganizationId == write.Organization.Id);
+            && (await memberships.ListByUserAsync(account.Id, ct))
+                .All(m => m.OrganizationId == write.Organization.Id || m.Status == MembershipStatus.Removed);
     }
 
     /// <summary>
@@ -398,7 +399,8 @@ internal sealed class OrganizationScimWriter(
     /// Takes the person out of the organisation: closes the account where the host has that on and the
     /// organisation manages it, then empties their places in its groups, then removes the membership with its
     /// link. The account is never deleted. The membership goes last because it is what a repeated DELETE is
-    /// allowed by.
+    /// allowed by. Where something would still put the person in without it, a
+    /// <see cref="MembershipStatus.Removed"/> row takes its place.
     /// </summary>
     internal async Task RemoveAsync(OrganizationScimWrite write, CancellationToken ct)
     {
@@ -413,7 +415,33 @@ internal sealed class OrganizationScimWriter(
         if (groups is not null)
             await AccountArtefactPurge.RemoveFromGroupsAsync(
                 write.Account.Id, groups, ScimClaims.OwnerKeyOf(organizationId), ct);
-        await memberships.DeleteAsync(organizationId, write.Account.Id, ct);
+        // The account's tag goes with the row, or it would go on naming the organisation by itself. It stays on an
+        // address outside the organisation's domains, where it is what says the account was made for it: there a
+        // removed row outranks it. In the domains, the next sign-in that named an organisation with auto-membership
+        // on would take the person straight back in, so a removed row is left there too.
+        if (await HoldsDomainAsync(write.Organization, write.Account.Email, ct))
+        {
+            if (write.Organization.AllowAutoMembership)
+            {
+                await OrganizationOperations.ClearTagAsync(organizations, users, memberships, organizationId, write.Account.Id, ct);
+                await MarkRemovedAsync(write, ct);
+            }
+            else
+            {
+                await OrganizationOperations.DeleteMembershipAsync(
+                    organizations, users, memberships, organizationId, write.Account.Id, ct);
+            }
+        }
+        else if (write.Account.OrganizationId is { } tag
+            && await OrganizationOperations.TagNamesAsync(organizations, tag, organizationId, write.Organization, ct))
+        {
+            await MarkRemovedAsync(write, ct);
+        }
+        else
+        {
+            await memberships.DeleteAsync(organizationId, write.Account.Id, ct);
+        }
+
         if (groups is null)
             return;
 
@@ -429,6 +457,47 @@ internal sealed class OrganizationScimWriter(
             logger.LogError(ex, "Could not check the groups of {UserId} after their removal from organization {OrganizationId}",
                 write.Account.Id, organizationId);
         }
+    }
+
+    // The removed row has a record only where the directory had linked the person, which a create that adds them
+    // again asks, and it keeps whether the directory made the account.
+    private async Task MarkRemovedAsync(OrganizationScimWrite write, CancellationToken ct)
+    {
+        var (organizationId, userId) = (write.Organization.Id, write.Account.Id);
+        var row = await memberships.GetAsync(organizationId, userId, ct) ?? write.Membership!;
+        // A DELETE sent again can find the removed row the first one wrote: its record is carried on as it is.
+        var linked = row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false };
+        await memberships.UpsertAsync(new OrganizationMembership
+        {
+            OrganizationId = organizationId,
+            UserId = userId,
+            Status = MembershipStatus.Removed,
+            Scim = linked ? new OrganizationMembershipScim { Unlinked = true, CreatedAccount = row.Scim!.CreatedAccount } : null,
+            CreatedAt = row.CreatedAt,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        }, ct);
+    }
+
+    // A create that links an account whose address was never confirmed, where nothing says this organisation's
+    // directory linked it before: whoever could sign in to it until now was never shown to hold the address.
+    // `stored` is the row as it is, a removed one included, which is where a deleted person's earlier link shows.
+    private static bool LinksAnUnconfirmedAccount(OrganizationScimWrite write, OrganizationMembership? stored) =>
+        write is { Verb: OrganizationScimVerb.Create, Makes: false, Resumes: false, Account.EmailConfirmed: false }
+        && !FederatedAdoptionReset.IsSpared(write.Account, write.Organization.Id)
+        && !write.Account.CustomAttributes.ContainsKey(OrganizationOperations.DirectoryHadAttribute + write.Organization.Id)
+        && stored is not ({ Scim.Unlinked: false } or { Status: MembershipStatus.Removed, Scim: not null });
+
+    // Before the link is written and never after, so that there is no moment with a link and the old methods. A
+    // failure throws with nothing linked, and the create sent again runs it again.
+    private async Task RemoveEarlierSignInMethodsAsync(
+        OrganizationScimWrite write, OrganizationMembership? stored, CancellationToken ct)
+    {
+        write.Account = await FederatedAdoptionReset.AdoptAsync(
+            write.Account, await HoldsDomainAsync(write.Organization, write.Account.Email, ct), write.Organization.Id,
+            users, factors, grants, revokedTokens, logger,
+            // An invitation is accepted with the link mailed to the address, which stays good.
+            keepMailedPasswordLinks: stored?.Status == MembershipStatus.Invited, ct);
+        write.RemovedSignInMethods = write.AccountChanged = true;
     }
 
     // An active membership that was not one, or a closed account opened.
@@ -566,8 +635,10 @@ internal sealed class OrganizationScimWriter(
             // judged, and not undone.
             for (var attempt = 1; ; attempt++)
             {
-                // Read again, whatever it was when the request was judged: asking the apps takes seconds.
-                var row = await memberships.GetAsync(write.Organization.Id, write.Account.Id, ct);
+                // Read again, whatever it was when the request was judged: asking the apps takes seconds. A removed
+                // row is no membership: the write starts from none, and replaces it.
+                var stored = await memberships.GetAsync(write.Organization.Id, write.Account.Id, ct);
+                var row = stored?.Status == MembershipStatus.Removed ? null : stored;
                 if (row is null && write.Verb != OrganizationScimVerb.Create)
                     throw ScimRefusal.NotFound(write.Account.Id);
                 // Unless it is this same request, sent again before it was answered: both of them are then answered
@@ -599,10 +670,13 @@ internal sealed class OrganizationScimWriter(
                     if (row is null && await users.GetAsync(write.Account.Id, ct) is null)
                         throw ScimRefusal.Unavailable(RetryAfterSeconds);
 
-                    before = row;
+                    if (!write.RemovedSignInMethods && LinksAnUnconfirmedAccount(write, stored))
+                        await RemoveEarlierSignInMethodsAsync(write, stored, ct);
+
+                    before = stored;
                     write.MadeMembership = row is null;
                     write.Written = next;
-                    if (await memberships.ReplaceIfUnchangedAsync(row, next, ct))
+                    if (await memberships.ReplaceIfUnchangedAsync(stored, next, ct))
                         return;
 
                     (before, write.MadeMembership) = (null, false);
@@ -665,8 +739,8 @@ internal sealed class OrganizationScimWriter(
                 try
                 {
                     await users.UpdateAsync(account, CancellationToken.None);
-                    // As it was, so there is no change to tell anybody of.
-                    write.AccountChanged = false;
+                    // As it was, so there is no change to tell anybody of, unless sign-in methods were removed.
+                    write.AccountChanged = write.RemovedSignInMethods;
                     break;
                 }
                 catch (InvalidOperationException) when (attempt < MaxAttempts)

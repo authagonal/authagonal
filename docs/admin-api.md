@@ -249,7 +249,7 @@ URL-encode `provider` and `externalUserId`: a value holding `/` is sent with `%2
 GET /api/v1/profile/{userId}/organizations
 ```
 
-Returns `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: every organization the user holds a membership of, whatever its status. `groupRoles`, the roles the user's [SCIM groups](scim#groups) give, is left out when empty. A membership whose organization no longer exists is skipped.
+Returns `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: every organization the user holds a membership of, whatever its status, except `removed`. `groupRoles`, the roles the user's [SCIM groups](scim#groups) give, is left out when empty. A membership whose organization no longer exists is skipped.
 
 ### Invite User
 
@@ -324,7 +324,7 @@ PUT    /api/v1/saml/connections/{connectionId}     # Update (partial: only suppl
 DELETE /api/v1/saml/connections/{connectionId}     # Delete
 ```
 
-Create requires `connectionName`, `entityId`, and **exactly one of** `metadataLocation` (a metadata URL) or `metadataXml` (pasted IdP metadata, for IdPs without a metadata URL, it is parse-validated and condensed at save). Optional: `nameIdFormat` (omit for the emailAddress default, `"none"` to omit NameIDPolicy, recommended for ADFS, or a NameID format URN), `signAuthnRequests`, `iconUrl`, `allowedDomains`, `disableJitProvisioning`, `organizationId`. Every connection gets a server-generated SP keypair; it is never returned by the API. See [SAML](saml) for details.
+Create requires `connectionName`, `entityId`, and **exactly one of** `metadataLocation` (a metadata URL) or `metadataXml` (pasted IdP metadata, for IdPs without a metadata URL, it is parse-validated and condensed at save). Optional: `nameIdFormat` (omit for the emailAddress default, `"none"` to omit NameIDPolicy, recommended for ADFS, or a NameID format URN), `signAuthnRequests`, `iconUrl`, `allowedDomains`, `disableJitProvisioning`, `organizationId`, `allowUnstatedAuthTime` (default `false`, also accepted on update, see [a provider that does not say when it authenticated the user](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)). Every connection gets a server-generated SP keypair; it is never returned by the API. See [SAML](saml) for details.
 
 `organizationId` scopes the connection to one [organization](organizations): it is offered only when that organization is selected, its `allowedDomains` are matched only within it (and are *not* written to the tenant-wide SSO domain index), and everyone who signs in through it becomes a member of it. Omitted or `null` = a tenant-level connection. An organization that does not exist is `400 unknown_organization`. On update, `null` (the field absent) leaves the scope alone, `""` returns the connection to tenant level, and either direction rewrites the domain index accordingly. See [Organisation-scoped connections](self-service-sso#organisation-scoped-connections).
 
@@ -333,12 +333,13 @@ Create requires `connectionName`, `entityId`, and **exactly one of** `metadataLo
 ```
 POST   /api/v1/oidc/connections                    # Create
 GET    /api/v1/oidc/connections/{connectionId}     # Get one
+PUT    /api/v1/oidc/connections/{connectionId}     # Update allowUnstatedAuthTime
 DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 ```
 
-Create requires `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Optional: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (same meaning as on a SAML connection, above). The client secret is protected at rest and never returned. See [OIDC Federation](oidc-federation).
+Create requires `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Optional: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (same meaning as on a SAML connection, above), `allowUnstatedAuthTime` (default `false`). The client secret is protected at rest and never returned. The update route takes `allowUnstatedAuthTime` only: a field it does not know is ignored, as on the SAML update route, and a field left out stays as it is. See [OIDC Federation](oidc-federation).
 
-A **tenant-level** SAML or OIDC connection also takes `registrationDomains`, a list of email domains: at registration, an address in one of them (or in a subdomain of one) is sent to this connection with `409 sso_required` and a `redirectUrl` that carries the address as `loginHint`, which is how a default such as `["acme.com", "acme.co.uk"]` becomes configuration. Each entry is trimmed, lowercased and de-duplicated, and must be a bare domain (`400 invalid_domain`). It is set on create, replaced on update when supplied (omitted leaves it alone), and read back as `registrationDomains`. Only a SAML connection can be updated; an OIDC connection's list is fixed when it is created. An organization's own connection cannot carry any: `400 invalid_request`. Unlike `allowedDomains` it never refuses a password sign-in; see [Registration domains](organizations#registration-domains).
+A **tenant-level** SAML or OIDC connection also takes `registrationDomains`, a list of email domains: at registration, an address in one of them (or in a subdomain of one) is sent to this connection with `409 sso_required` and a `redirectUrl` that carries the address as `loginHint`, which is how a default such as `["acme.com", "acme.co.uk"]` becomes configuration. Each entry is trimmed, lowercased and de-duplicated, and must be a bare domain (`400 invalid_domain`). It is set on create, replaced on update when supplied (omitted leaves it alone), and read back as `registrationDomains`. An OIDC connection's list is fixed when it is created: its update route takes `allowUnstatedAuthTime` only. An organization's own connection cannot carry any: `400 invalid_request`. Unlike `allowedDomains` it never refuses a password sign-in; see [Registration domains](organizations#registration-domains).
 
 ### SSO Domains
 
@@ -669,7 +670,7 @@ Deletes every membership, then the organization. Deleting an organization also d
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-A page, in user id order, of `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` and `name` come from the user record and are null when it no longer exists. `roles` are the roles this API sets. `groupRoles` are those the member's [SCIM groups](scim#groups) give, left out when empty. `scim` is `{ "userName", "externalId", "createdAccount", "roleNames" }`, what the organization's [directory](scim#members) calls the member, left out when SCIM has never touched the membership. `404 organization_not_found`, `400 invalid_cursor`.
+A page, in user id order, of `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` and `name` come from the user record and are null when it no longer exists. `roles` are the roles this API sets. `groupRoles` are those the member's [SCIM groups](scim#groups) give, left out when empty. `scim` is `{ "userName", "externalId", "createdAccount", "roleNames" }`, what the organization's [directory](scim#members) calls the member, left out when SCIM has never touched the membership. `404 organization_not_found`, `400 invalid_cursor`. A [`removed`](organizations#granting-membership) membership is not listed and cannot be updated (`404 membership_not_found`). Adding the person replaces it, and [removing](#remove-member) it clears the account's `organizationId` where that names this organization.
 
 ### Add Member
 
@@ -898,5 +899,6 @@ Restrictions:
 
 - Scopes are constrained to the client's `AllowedScopes`, requesting any scope the client could not itself request returns `400 invalid_scope`.
 - The admin scope (`AdminApi:Scope`, default `authagonal-admin`) **cannot** be issued through this endpoint; requesting it returns `403 forbidden_scope`. This prevents a (possibly time-limited) admin token from minting a long-lived admin access/refresh token.
+- A request whose organization cannot be settled returns `400 access_denied` or `400 account_selection_required`.
 
 The response is a standard token response with `access_token`, `refresh_token`, optional `id_token`, `expires_in`, and the granted `scope` (space-separated).

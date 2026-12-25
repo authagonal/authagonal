@@ -106,6 +106,11 @@ public sealed class OrganizationScopedFederationTests : IAsyncLifetime
     [Fact]
     public async Task Saml_TheConnectionsOrganizationOverridesALegacyAccountTag()
     {
+        // A tag that is not the connection's organisation's holds the account back from its connection
+        // until that organisation has verified the address's domain.
+        var acme = (await _factory.OrganizationStore.GetAsync("org-acme"))!;
+        acme.Domains.Add(new OrganizationDomain { Domain = "acme.test", VerificationToken = "t", VerifiedAt = DateTimeOffset.UtcNow });
+
         var user = await _factory.SeedTestUserAsync(email: "someone@acme.test");
         user.OrganizationId = "legacy-tag";
         await _factory.UserStore.UpdateAsync(user);

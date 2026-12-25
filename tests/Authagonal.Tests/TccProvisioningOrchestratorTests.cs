@@ -9,6 +9,7 @@ using Authagonal.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Tests;
 
@@ -192,6 +193,9 @@ public class TccProvisioningOrchestratorTests
 
     public TccProvisioningOrchestratorTests() => _provisionStore = _provisions;
 
+    /// <summary>Set by the tests that exercise the write-back of the /try merge.</summary>
+    private InMemoryUserStore? _users;
+
     private TccProvisioningOrchestrator NewOrchestrator(params ProvisioningApp[] apps)
     {
         // The orchestrator resolves its stores from the current request's services.
@@ -199,6 +203,7 @@ public class TccProvisioningOrchestratorTests
             .AddSingleton<IUserProvisionStore>(_provisionStore)
             .AddSingleton<IOwedCompensationStore>(_owed);
         if (_userStore is not null) services.AddSingleton(_userStore);
+        else if (_users is not null) services.AddSingleton<IUserStore>(_users);
         var accessor = new HttpContextAccessor
         {
             HttpContext = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() }
@@ -272,6 +277,23 @@ public class TccProvisioningOrchestratorTests
         Assert.DoesNotContain(_handler.Calls, c => c.Phase.StartsWith("/users/", StringComparison.Ordinal));
         Assert.Single(await _provisions.GetByUserAsync("user-1"));
         Assert.Equal("pro", (await users.GetAsync("user-1"))!.CustomAttributes["plan"]);
+    }
+
+    [Fact]
+    public async Task AnAppsAnswer_CannotWriteAMarkOfTheServersOwn()
+    {
+        var mark = FederatedAdoptionReset.Attribute;
+        var user = User();
+        var answer = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            approved = true,
+            customAttributes = new Dictionary<string, string> { ["plan"] = "pro", [mark] = "planted" },
+        });
+        _handler.Responders["app1:/try"] = () => Json(answer);
+
+        await NewOrchestrator(App("app1")).ProvisionAsync(user, ["app1"]);
+
+        Assert.Equal(["plan"], user.CustomAttributes.Keys);
     }
 
     [Fact]
@@ -1664,6 +1686,66 @@ public class TccProvisioningOrchestratorTests
     }
 
     // ── Per-client required-app overload ─────────────────────────────
+
+    // ── Writing the merge back ───────────────────────────────────────
+
+    private async Task<AuthUser> StoredUserAsync(string? organizationId)
+    {
+        _users = new InMemoryUserStore();
+        var user = User();
+        user.OrganizationId = organizationId;
+        await _users.CreateAsync(user);
+        return (await _users.GetAsync(user.Id))!;
+    }
+
+    [Fact]
+    public async Task AMembershipRemovedWhileTryIsInFlight_LeavesTheTagCleared()
+    {
+        var user = await StoredUserAsync("org-acme");
+        var organizations = new WritableOrganizationStore().With("org-acme", "acme", "Acme");
+        var memberships = new WritableOrganizationMembershipStore().With("org-acme", user.Id);
+        var operations = new OrganizationOperations(organizations, memberships, _users!, new RecordingAuditLogger(),
+            new FakeTxtResolver(), NullLogger<OrganizationOperations>.Instance);
+        _handler.Responders["app1:/try"] = () =>
+        {
+            operations.RemoveMemberAsync("org-acme", user.Id, "admin", CancellationToken.None).GetAwaiter().GetResult();
+            return Json("""{"customAttributes":{"plan":"pro"}}""");
+        };
+
+        await NewOrchestrator(App("app1")).ProvisionAsync(user);
+
+        var stored = (await _users!.GetAsync(user.Id))!;
+        Assert.Null(stored.OrganizationId);
+        Assert.Equal("pro", stored.CustomAttributes["plan"]);
+    }
+
+    [Fact]
+    public async Task AnOrganizationSuppliedByTry_IsStoredOnAUserThatHadNone()
+    {
+        var user = await StoredUserAsync(null);
+        _handler.Responders["app1:/try"] = () => Json("""{"organizationId":"org-new"}""");
+
+        await NewOrchestrator(App("app1")).ProvisionAsync(user);
+
+        Assert.Equal("org-new", (await _users!.GetAsync(user.Id))!.OrganizationId);
+    }
+
+    [Fact]
+    public async Task AnOrganizationSuppliedByTry_DoesNotReplaceOneStoredMeanwhile()
+    {
+        var user = await StoredUserAsync(null);
+        _handler.Responders["app1:/try"] = () =>
+        {
+            var current = _users!.GetAsync(user.Id).GetAwaiter().GetResult()!;
+            current.OrganizationId = "org-admin";
+            _users.UpdateAsync(current).GetAwaiter().GetResult();
+            return Json("""{"organizationId":"org-new"}""");
+        };
+
+        await NewOrchestrator(App("app1")).ProvisionAsync(user);
+
+        Assert.Equal("org-admin", (await _users!.GetAsync(user.Id))!.OrganizationId);
+    }
 
     [Fact]
     public async Task RequiredAppId_NotConfigured_Throws()

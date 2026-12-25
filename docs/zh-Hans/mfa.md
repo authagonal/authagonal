@@ -129,6 +129,14 @@ SAML 或 OIDC 断言成功后，服务器会解析同样的实效 MFA 策略。�
 
 用户通过自助设置端点注册 MFA。这些端点要求已认证的 Cookie 会话或设置令牌二者之一。
 
+### 哪些会话可以更改因素 {#which-sessions-can-change-factors}
+
+注册**第一个**因素可以从仅用密码登录的会话或使用设置令牌完成。一旦账户有了启用中的因素（MFA 已开启，且存有已确认的 TOTP 或通行密钥凭据，或一个未使用的恢复码），添加、移除和重新生成因素就需要一个已完成多因素认证的会话：已验证的质询、通行密钥登录，或通过外部 IdP 的登录。任何其他会话会收到 `403 mfa_required`；请使用第二因素重新登录后重试。
+
+账户的安全戳会在第一个因素生效之前轮换。执行注册的会话会以新的安全戳重新签发，并标记为已通过多因素认证，因此保持登录状态。其他 Cookie 会话会在下一次安全戳检查时（`Auth:SecurityStampRevalidationMinutes`）结束，而这些端点、`/connect/authorize`、设备批准和同意会立即拒绝它们。OAuth 刷新令牌不与安全戳绑定，可继续使用。
+
+设置令牌和 MFA 质询与签发它们时的安全戳绑定。如果安全戳发生变化（例如修改密码），它们会被拒绝，用户需重新登录。注册之前发送的邮箱验证链接也会失效。有密码的用户通过重置密码来确认该地址；对于没有密码的账户，由管理员发送新的验证邮件（`POST /api/v1/profile/{userId}/send-verification-email`，参见[管理 API](admin-api#send-verification-email)）。
+
 ### TOTP 设置 {#totp-setup}
 
 1. 调用 `POST /api/auth/mfa/totp/setup`，它会返回一个二维码（`data:image/png;base64,...`）、一个 `manualKey`（用于手动输入的 Base32 密钥）和设置令牌

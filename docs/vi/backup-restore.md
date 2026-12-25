@@ -128,6 +128,8 @@ chẳng đạt được gì.
 
 ## Khôi phục {#restore}
 
+**Hãy tắt đăng ký khi khôi phục vào một triển khai đang hoạt động.** Chỉ mục email và hồ sơ người dùng được khôi phục từ các bảng riêng. Một người dùng mới có địa chỉ đang được lập chỉ mục tới một người dùng không có hồ sơ sẽ tiếp quản địa chỉ đó, nên một địa chỉ mà người dùng của nó chưa được khôi phục vẫn có thể được đăng ký. Chặn `POST /api/auth/register` ở phía trước máy chủ cho đến khi khôi phục xong, và tạm dừng những đường khác tạo người dùng (cấp phát SCIM, lần đăng nhập đầu tiên qua một nhà cung cấp danh tính, admin API).
+
 ```bash
 dotnet run --project tools/Authagonal.Restore -- \
   --connection-string "DefaultEndpointsProtocol=https;..." \

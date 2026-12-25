@@ -3,6 +3,8 @@ using System.Text.Json;
 using Authagonal.Core.Authority;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace Authagonal.Server.Endpoints;
 
@@ -60,6 +62,7 @@ public static class ApprovalEndpoints
             ApprovalDecisionRequest request,
             HttpContext httpContext,
             IGrantStore grantStore,
+            IUserStore userStore,
             IEnumerable<IAuthHook> authHooks,
             CancellationToken ct) =>
         {
@@ -73,6 +76,13 @@ public static class ApprovalEndpoints
             var subjectId = SubjectId(httpContext);
             if (subjectId is null)
                 return Results.Unauthorized();
+
+            // An approval lets a token be issued, so a cookie the account has moved on from may not give one.
+            if (!await Services.SessionStamp.IsSessionCurrentAsync(httpContext, userStore, subjectId, ct))
+            {
+                await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return Results.Unauthorized();
+            }
 
             if (request.Decision is not ("approve" or "deny"))
                 return Error("invalid_request", "decision must be 'approve' or 'deny'", 400);

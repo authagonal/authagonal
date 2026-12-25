@@ -71,6 +71,7 @@ Authagonal は、外部の OIDC アイデンティティプロバイダー (Goog
 | `UseUpstreamSubjectAsUserId` | `false` | JIT ユーザーのローカル ID を、新しい GUID ではなく上流の `sub` にします。ファーストパーティの接続専用です |
 | `AutoLinkExistingByEmail` | `false` | `AllowedDomains` がそのドメインを含まない場合でも、メールアドレスで既存のローカルアカウントに紐付けます。ファーストパーティの接続専用です |
 | `RevalidateOnRefresh` | `false` | [フェデレーションセッション](federated-sessions)を参照してください |
+| `AllowUnstatedAuthTime` | `false` | `prompt=login` または `max_age` を要求したリクエストで、`auth_time` のない id_token を受け入れます。[`prompt`、`max_age`、`auth_time`](#prompt-max_age-and-auth_time) を参照してください |
 | `InteractionPath` | なし | `idp_hint` リクエストをフェデレーションする前に表示するログインアプリのパスです (`/` で始まる必要があります) |
 | `OrganizationId` | なし | 接続を 1 つの組織にスコープします。[セルフサービス SSO](self-service-sso#organisation-scoped-connections) を参照してください |
 
@@ -93,7 +94,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
   }'
 ```
 
-作成時のボディは `connectionName`、`metadataLocation`、`clientId`、`clientSecret` (すべて必須) に加え、`iconUrl`、`redirectUrl` (無視されます。任意)、`organizationId`、`allowedDomains`、`passthroughParams`、`jitProvisioningEnabled` (既定値 `false`)、`challengeMfaAfterLogin` (既定値 `true`)、`interactionPath` を受け付けます。接続 ID はサーバーが生成し、`201` のボディで返されます (クライアントシークレットが返されることはありません)。`metadataLocation` は https でなければならず、作成時に送信先取得のガードでチェックされます。上の表にある他のフラグ (`SessionExpClaim`、`ShowOnLogin`、`IsExternalConnection`、`RevalidateOnRefresh` など) は作成ルートでは設定できません。設定ファイルから初期投入するか、ホスティングコードから `IOidcProviderStore` を通じて書き込んでください。OIDC 接続の更新ルートはありません。変更するには、削除して作成し直してください (または初期投入の設定を編集します)。`GET /api/v1/oidc/connections/{connectionId}` と `DELETE` で一通りが揃います。
+作成時のボディは `connectionName`、`metadataLocation`、`clientId`、`clientSecret` (すべて必須) に加え、`iconUrl`、`redirectUrl` (無視されます。任意)、`organizationId`、`allowedDomains`、`passthroughParams`、`jitProvisioningEnabled` (既定値 `false`)、`challengeMfaAfterLogin` (既定値 `true`)、`allowUnstatedAuthTime` (既定値 `false`)、`interactionPath` を受け付けます。接続 ID はサーバーが生成し、`201` のボディで返されます (クライアントシークレットが返されることはありません)。`metadataLocation` は https でなければならず、作成時に送信先取得のガードでチェックされます。上の表にある他のフラグ (`SessionExpClaim`、`ShowOnLogin`、`IsExternalConnection`、`RevalidateOnRefresh` など) は作成ルートでは設定できません。設定ファイルから初期投入するか、ホスティングコードから `IOidcProviderStore` を通じて書き込んでください。`PUT /api/v1/oidc/connections/{connectionId}` は `allowUnstatedAuthTime` だけを変更します。それ以外を変更するには、接続を削除して作成し直してください (または初期投入の設定を編集します)。`GET /api/v1/oidc/connections/{connectionId}` と `DELETE` で一通りが揃います。
 
 ### 2. SSO ドメインのルーティング {#2-sso-domain-routing}
 
@@ -120,6 +121,10 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 キーが許可リストにある場合、Authagonal は元の `/authorize` のクエリ (`returnUrl` で運ばれます) からその値を取り出し、上流の URL に付加します。許可リストにないものは、警告なしに破棄されます。
 
+## `prompt`、`max_age`、`auth_time` {#prompt-max_age-and-auth_time}
+
+元の `/authorize` リクエストの `prompt=login` と `max_age` は、`PassthroughParams` に列挙されているかどうかにかかわらず上流の IdP に送られます。また、上流の id_token に `auth_time` がある場合、セッションの `auth_time` はその値になります。リクエストに対して古すぎる `auth_time` を報告するプロバイダー (`max_age` を無視するものを含みます) の場合、セッションは作られず、クライアントには `error=login_required` が返ります。リクエストが `prompt=login` や `max_age` を送ったのにプロバイダーが `auth_time` を報告しない場合も、接続で `AllowUnstatedAuthTime` を設定していない限り同じです。Entra ID ではオプションのクレーム `auth_time` を追加する必要があり、Google ではこの設定をオンにする必要があります。[ID プロバイダー経由のサインイン](auth-api#sign-ins-through-an-identity-provider)を参照してください。
+
 ## セッション有効期間の上限 {#session-lifetime-cap}
 
 `OidcProviderConfig.SessionExpClaim` は、任意で指定する id_token クレームの名前で、その値 (Unix 秒) がローカルセッションの有効期間の上限になります。指定されていると、上流の値が Cookie のチケット上の `session_max_exp` として引き継がれ、発行される認可コードにも含まれます。アクセス / ID / リフレッシュトークンは、ローテーションで発行されるものも含め、どのトークンも上流のセッションより長く存続しないように制限されます。上流の IdP が、Authagonal の既定よりも短いセッションの期限を強制している場合に役立ちます。
@@ -130,8 +135,8 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 - **nonce の検証**: nonce は state とともに保存され、id_token に存在し、かつ一致する必要があります
 - **state の検証**: 1 回限り (`IOidcStateStore` によってアトミックに消費され、有効期限付きで永続化されます) **かつブラウザに束縛**されています。ログイン時に `/oidc` にスコープされた `SameSite=Lax` Cookie が設定され、コールバック時の `state` と一致する必要があります。そのため、攻撃者が自分で開始したフェデレーションフローのコールバック URL を被害者に送り付けて完了させることはできません (ログイン CSRF)
 - **id_token の署名検証**: 鍵は IdP の JWKS エンドポイントから取得され、発行者、オーディエンス、有効期間が検証されます
-- **userinfo へのフォールバック**: id_token にメールアドレスが含まれていない場合は、userinfo エンドポイントを試します。userinfo の `sub` は id_token の `sub` と一致する必要があり (OIDC Core 5.3.2)、一致しない場合はレスポンスが無視されます
-- **安定したアイデンティティの紐付け**: 再訪したユーザーは、プロバイダー + `sub` で特定され、メールアドレスだけで特定されることは決してありません。フェデレーションのアイデンティティを**既存の**ローカルアカウントにメールアドレスで紐付けるには、接続の `AllowedDomains` がそのメールアドレスのドメインを含んでいる (その IdP がドメインを所有していることを管理者が明示的に保証している) か、ファーストパーティの接続で `AutoLinkExistingByEmail` が設定されている必要があり、そのドメインが別の接続にルーティングされている場合は拒否されます。すでに別の接続のフェデレーションアイデンティティに紐付いているアカウントを引き継ぐのは、この接続がそのドメインの権威である場合だけで、その場合は古い紐付けが削除されます。上流が表明した `email_verified` だけでは、既存のアカウントを乗っ取るのに*十分ではありません*
+- **userinfo へのフォールバック**: id_token にメールアドレスが含まれていない場合は、userinfo エンドポイントを試します。userinfo の `sub` は id_token の `sub` と一致する必要があり (OIDC Core 5.3.2)、一致しない場合はレスポンスが無視されます。また、id_token にメールアドレスがあり `email_verified` がない場合は、初回サインインが既存のアカウントを引き継ぐ前にも読み取られます
+- **安定したアイデンティティの紐付け**: 再訪したユーザーは、プロバイダー + `sub` で特定され、メールアドレスだけで特定されることは決してありません。フェデレーションのアイデンティティを**既存の**ローカルアカウントにメールアドレスで紐付けるには、接続の `AllowedDomains` がそのメールアドレスのドメインを含んでいる (その IdP がドメインを所有していることを管理者が明示的に保証している) か、ファーストパーティの接続で `AutoLinkExistingByEmail` が設定されている必要があり、そのドメインが別の接続にルーティングされている場合は拒否されます。すでに別の接続のフェデレーションアイデンティティに紐付いているアカウントを引き継ぐのは、この接続がそのドメインの権威である場合だけで、その場合は古い紐付けが削除されます。上流が表明した `email_verified` だけでは、既存のアカウントを乗っ取るのに*十分ではありません*。また、明示的な `false` がある場合は引き継ぎが行われません。引き継ぎと作成はどちらも、[別の組織が検証したドメイン](self-service-sso#domains-an-organization-has-verified)によっても制限されます。また、組織に属する接続は、自身の組織が検証していないドメインでは、[別の組織に属するアカウント](self-service-sso#an-account-that-belongs-to-another-organization)を引き継ぎません。メールアドレスを一度も確認していないアカウントを引き継ぐと、[それまでのサインイン方法は削除されます](self-service-sso#adopting-an-account-that-never-confirmed-its-email)
 - **ドメインの強制**: `AllowedDomains` が設定されている場合、接続はそれらのドメイン内のアイデンティティしか表明できません (それ以外は `access_denied`)
 - **JIT はオプトイン**: 接続が `JitProvisioningEnabled` を設定していない限り、未知のユーザーは `access_denied` で拒否されます。JIT が適用される場合でも、`email_verified` を表明しない上流はアカウントを作成できず、メールドメインが別の接続にルーティングされている接続も同様に作成できません
 - **オープンリダイレクトのガード**: `returnUrl` は同一サイトの相対パスでなければなりません。プロトコル相対 (`//`) やバックスラッシュの形式は拒否されます

@@ -42,7 +42,7 @@ public sealed class UserRoleEntity : ITableEntity
     /// Upper-cased so lookups are case-insensitive, matching how every other normalized key in this
     /// store is formed. Role names are compared ordinally elsewhere, so this only affects the index.
     /// </summary>
-    public static string Normalize(string roleName) => roleName.Trim().ToUpperInvariant();
+    public static string Normalize(string roleName) => TableKey.Encode(roleName.Trim().ToUpperInvariant());
 
     public static UserRoleEntity Create(string roleName, string userId) => new()
     {

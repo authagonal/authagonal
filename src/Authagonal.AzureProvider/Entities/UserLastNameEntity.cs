@@ -19,12 +19,12 @@ public sealed class UserLastNameEntity : ITableEntity
     public required string UserId { get; set; }
 
     public static string GetPartitionKey(string normalizedName)
-        => normalizedName.Length >= PartitionKeyLength
+        => TableKey.Encode(normalizedName.Length >= PartitionKeyLength
             ? normalizedName[..PartitionKeyLength]
-            : normalizedName;
+            : normalizedName);
 
     public static string MakeRowKey(string normalizedLastName, string userId)
-        => $"{normalizedLastName}|{userId}";
+        => $"{TableKey.Encode(normalizedLastName)}|{userId}";
 
     public static UserLastNameEntity Create(string normalizedLastName, string userId) => new()
     {

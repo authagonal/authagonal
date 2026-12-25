@@ -92,6 +92,22 @@ public class DynamoUserStoreTests(DynamoFixture dynamo)
     }
 
     [Fact]
+    public async Task Update_PersistsAClearedOrganization()
+    {
+        var store = await NewStoreAsync("org");
+        var seeded = SampleUser("u1", "alice@example.com");
+        seeded.OrganizationId = "org-1";
+        await store.CreateAsync(seeded);
+        var user = await store.GetAsync("u1");
+        Assert.Equal("org-1", user!.OrganizationId);
+
+        user.OrganizationId = null;
+        await store.UpdateAsync(user);
+
+        Assert.Null((await store.GetAsync("u1"))!.OrganizationId);
+    }
+
+    [Fact]
     public async Task FindByEmail_FollowsEmailChange()
     {
         var store = await NewStoreAsync("em");

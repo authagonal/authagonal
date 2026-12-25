@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-Trả về `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: mọi tổ chức mà người dùng có tư cách thành viên, ở bất kỳ trạng thái nào. `groupRoles`, tức các vai trò mà [nhóm SCIM](scim#groups) của người dùng mang lại, được bỏ ra khi rỗng. Một tư cách thành viên mà tổ chức không còn tồn tại sẽ bị bỏ qua.
+Trả về `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: mọi tổ chức mà người dùng có tư cách thành viên, ở bất kỳ trạng thái nào, trừ `removed`. `groupRoles`, tức các vai trò mà [nhóm SCIM](scim#groups) của người dùng mang lại, được bỏ ra khi rỗng. Một tư cách thành viên mà tổ chức không còn tồn tại sẽ bị bỏ qua.
 
 ### Mời người dùng {#invite-user}
 
@@ -323,7 +323,7 @@ PUT    /api/v1/saml/connections/{connectionId}     # Update (partial: only suppl
 DELETE /api/v1/saml/connections/{connectionId}     # Delete
 ```
 
-Thao tác tạo yêu cầu `connectionName`, `entityId`, và **đúng một trong hai** `metadataLocation` (một URL metadata) hoặc `metadataXml` (metadata của IdP được dán vào, cho các IdP không có URL metadata, nó được kiểm tra cú pháp và thu gọn khi lưu). Tùy chọn: `nameIdFormat` (bỏ trống để dùng mặc định emailAddress, `"none"` để bỏ NameIDPolicy, khuyến nghị cho ADFS, hoặc một URN định dạng NameID), `signAuthnRequests`, `iconUrl`, `allowedDomains`, `disableJitProvisioning`, `organizationId`. Mỗi kết nối nhận một cặp khóa SP do máy chủ sinh ra; nó không bao giờ được API trả về. Xem [SAML](saml) để biết chi tiết.
+Thao tác tạo yêu cầu `connectionName`, `entityId`, và **đúng một trong hai** `metadataLocation` (một URL metadata) hoặc `metadataXml` (metadata của IdP được dán vào, cho các IdP không có URL metadata, nó được kiểm tra cú pháp và thu gọn khi lưu). Tùy chọn: `nameIdFormat` (bỏ trống để dùng mặc định emailAddress, `"none"` để bỏ NameIDPolicy, khuyến nghị cho ADFS, hoặc một URN định dạng NameID), `signAuthnRequests`, `iconUrl`, `allowedDomains`, `disableJitProvisioning`, `organizationId`, `allowUnstatedAuthTime` (mặc định `false`, cũng được chấp nhận khi cập nhật, xem [provider không cho biết đã xác thực người dùng khi nào](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)). Mỗi kết nối nhận một cặp khóa SP do máy chủ sinh ra; nó không bao giờ được API trả về. Xem [SAML](saml) để biết chi tiết.
 
 `organizationId` giới hạn kết nối trong một [tổ chức](organizations): kết nối chỉ được đưa ra khi tổ chức đó được chọn, `allowedDomains` của nó chỉ được so khớp bên trong tổ chức đó (và *không* được ghi vào chỉ mục tên miền SSO toàn tenant), và mọi người đăng nhập qua kết nối đó đều trở thành thành viên của tổ chức. Bỏ trống hoặc `null` = một kết nối cấp tenant. Một tổ chức không tồn tại sẽ trả `400 unknown_organization`. Khi cập nhật, `null` (trường vắng mặt) giữ nguyên phạm vi, `""` đưa kết nối trở về cấp tenant, và cả hai chiều đều ghi lại chỉ mục tên miền tương ứng. Xem [Kết nối theo phạm vi tổ chức](self-service-sso#organisation-scoped-connections).
 
@@ -332,12 +332,13 @@ Thao tác tạo yêu cầu `connectionName`, `entityId`, và **đúng một tron
 ```
 POST   /api/v1/oidc/connections                    # Create
 GET    /api/v1/oidc/connections/{connectionId}     # Get one
+PUT    /api/v1/oidc/connections/{connectionId}     # Update allowUnstatedAuthTime
 DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 ```
 
-Thao tác tạo yêu cầu `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Tùy chọn: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (cùng ý nghĩa như trên kết nối SAML ở trên). Client secret được bảo vệ khi lưu trữ và không bao giờ được trả về. Xem [Liên kết OIDC](oidc-federation).
+Thao tác tạo yêu cầu `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Tùy chọn: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (cùng ý nghĩa như trên kết nối SAML ở trên), `allowUnstatedAuthTime` (mặc định `false`). Client secret được bảo vệ khi lưu trữ và không bao giờ được trả về. Route cập nhật chỉ nhận `allowUnstatedAuthTime`: trường mà nó không biết sẽ bị bỏ qua, như ở route cập nhật SAML, và trường bị bỏ trống giữ nguyên. Xem [Liên kết OIDC](oidc-federation).
 
-Một kết nối SAML hoặc OIDC **cấp tenant** cũng nhận `registrationDomains`, một danh sách miền email: khi đăng ký, địa chỉ thuộc một trong số đó (hoặc một miền con) được hướng tới kết nối này bằng `409 sso_required` và một `redirectUrl` mang địa chỉ dưới dạng `loginHint`. Nhờ vậy, một chính sách như `["acme.com", "acme.co.uk"]` trở thành cấu hình. Mỗi mục được cắt khoảng trắng, chuyển thành chữ thường và loại trùng, và phải là một miền đơn thuần (`400 invalid_domain`). Nó được đặt khi tạo, được thay thế khi cập nhật nếu có cung cấp (bỏ qua thì giữ nguyên) và được đọc lại dưới dạng `registrationDomains`. Chỉ kết nối SAML mới cập nhật được; danh sách của kết nối OIDC được cố định khi tạo. Kết nối riêng của tổ chức không thể mang miền nào: `400 invalid_request`. Khác với `allowedDomains`, nó không bao giờ từ chối đăng nhập bằng mật khẩu; xem [Miền đăng ký](organizations#registration-domains).
+Một kết nối SAML hoặc OIDC **cấp tenant** cũng nhận `registrationDomains`, một danh sách miền email: khi đăng ký, địa chỉ thuộc một trong số đó (hoặc một miền con) được hướng tới kết nối này bằng `409 sso_required` và một `redirectUrl` mang địa chỉ dưới dạng `loginHint`. Nhờ vậy, một chính sách như `["acme.com", "acme.co.uk"]` trở thành cấu hình. Mỗi mục được cắt khoảng trắng, chuyển thành chữ thường và loại trùng, và phải là một miền đơn thuần (`400 invalid_domain`). Nó được đặt khi tạo, được thay thế khi cập nhật nếu có cung cấp (bỏ qua thì giữ nguyên) và được đọc lại dưới dạng `registrationDomains`. Danh sách của kết nối OIDC được cố định khi tạo: route cập nhật của nó chỉ nhận `allowUnstatedAuthTime`. Kết nối riêng của tổ chức không thể mang miền nào: `400 invalid_request`. Khác với `allowedDomains`, nó không bao giờ từ chối đăng nhập bằng mật khẩu; xem [Miền đăng ký](organizations#registration-domains).
 
 ### Tên miền SSO {#sso-domains}
 
@@ -667,7 +668,7 @@ Xóa mọi tư cách thành viên rồi xóa tổ chức. Xóa một tổ chức
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `roles` là các vai trò mà API này đặt. `groupRoles` là các vai trò mà [nhóm SCIM](scim#groups) của thành viên mang lại, được bỏ ra khi rỗng. `scim` là `{ "userName", "externalId", "createdAccount", "roleNames" }`, tức cách [thư mục](scim#members) của tổ chức gọi thành viên đó, được bỏ ra khi SCIM chưa từng động đến tư cách thành viên này. `404 organization_not_found`, `400 invalid_cursor`.
+Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `roles` là các vai trò mà API này đặt. `groupRoles` là các vai trò mà [nhóm SCIM](scim#groups) của thành viên mang lại, được bỏ ra khi rỗng. `scim` là `{ "userName", "externalId", "createdAccount", "roleNames" }`, tức cách [thư mục](scim#members) của tổ chức gọi thành viên đó, được bỏ ra khi SCIM chưa từng động đến tư cách thành viên này. `404 organization_not_found`, `400 invalid_cursor`. Một tư cách thành viên [`removed`](organizations#granting-membership) không được liệt kê và không thể cập nhật (`404 membership_not_found`). Thêm người đó sẽ thay thế nó, và [gỡ](#remove-member) nó sẽ xóa trống `organizationId` của tài khoản nếu trường này trỏ tới tổ chức này.
 
 ### Thêm thành viên {#add-member}
 
@@ -895,5 +896,6 @@ Hạn chế:
 
 - Scope bị giới hạn trong `AllowedScopes` của client, yêu cầu bất kỳ scope nào mà chính client không thể yêu cầu sẽ trả `400 invalid_scope`.
 - Scope quản trị (`AdminApi:Scope`, mặc định `authagonal-admin`) **không thể** được phát hành qua endpoint này; yêu cầu nó sẽ trả `403 forbidden_scope`. Điều này ngăn một admin token (có thể có thời hạn) tạo ra admin access/refresh token sống lâu.
+- Request không xác định được tổ chức sẽ trả về `400 access_denied` hoặc `400 account_selection_required`.
 
 Phản hồi là một token response tiêu chuẩn với `access_token`, `refresh_token`, `id_token` tùy chọn, `expires_in`, và `scope` đã được cấp (phân cách bằng dấu cách).

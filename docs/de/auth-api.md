@@ -165,7 +165,7 @@ Content-Type: application/json
 }
 ```
 
-Liefert immer `200` (Schutz vor Aufzählung). Existiert der Benutzer, wird eine E-Mail zum Zurücksetzen gesendet.
+Liefert immer `200` (Schutz vor Aufzählung). Existiert der Benutzer und hat er ein Passwort, wird eine E-Mail zum Zurücksetzen gesendet.
 
 Der optionale Query-Parameter `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) ist die Anmeldung, die die Person gerade verlässt. Die Standard-Login-UI sendet ihn. Der Link zum Zurücksetzen führt ihn weiter:
 
@@ -398,6 +398,18 @@ Verifiziert eine MFA-Abfrage. Bei Erfolg wird das Auth-Cookie gesetzt, und die B
 
 **Semantik von Wiederholungen:** Ein falscher Code verbraucht die Abfrage **nicht**; der Code wird zuerst geprüft, und die Abfrage wird erst bei Erfolg verbraucht, sodass der Benutzer es nach einer vertippten Ziffer mit derselben `challengeId` erneut versuchen kann (`401 invalid_code` / `assertion_failed`). Jede Abfrage toleriert **5 Fehlversuche**; der 5. Fehlschlag verbraucht sie und liefert `401 too_many_attempts`, was eine neue Anmeldung erzwingt (damit ist ein Brute-Force-Angriff auf TOTP auf 5 Versuche pro Abfrage begrenzt). Abfragen laufen außerdem ab (standardmäßig nach 5 Minuten, `Auth:MfaChallengeExpiryMinutes`); eine abgelaufene, unbekannte oder bereits verbrauchte `challengeId` liefert `invalid_challenge`. TOTP-Codes sind zusätzlich gegen Wiederverwendung geschützt: Ein Code aus einem bereits genutzten Zeitschritt wird abgelehnt.
 
+Falsche Faktoren zählen auf dieselbe Kontosperre wie falsche Passwörter (`Auth:MaxFailedAttempts`), und ein gesperrtes Konto wird hier mit `423 locked_out` abgewiesen. Bei einem Konto mit zweitem Faktor lässt der Passwortschritt den Zähler unverändert; er wird zurückgesetzt, wenn die Anmeldung abgeschlossen ist.
+
+### Faktoren ändern {#changing-factors}
+
+Hat das Konto einen aktiven zweiten Faktor, benötigen `totp/setup`, `totp/confirm`, `webauthn/setup`, `webauthn/confirm`, `recovery/generate` und `DELETE credentials/{credentialId}` eine Sitzung, die eine Multi-Faktor-Authentifizierung abgeschlossen hat, und liefern andernfalls `403`:
+
+```json
+{ "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
+```
+
+Der erste Faktor kann aus einer Sitzung eingerichtet werden, die nur per Passwort angemeldet ist. Der Security Stamp wird rotiert, bevor der Faktor aktiv wird, sodass andere Sitzungen enden, und die aktuelle wird neu ausgestellt. Diese Endpunkte antworten auf eine Sitzung oder ein Setup-Token, die unter einem früheren Stamp ausgestellt wurden, mit `401`, und `/api/auth/mfa/verify` beantwortet eine solche Abfrage mit `invalid_challenge`. Ein vor der Einrichtung versendeter Link zur E-Mail-Bestätigung funktioniert ebenfalls nicht mehr. Ein Benutzer mit Passwort bestätigt die Adresse über das Zurücksetzen des Passworts; für ein Konto ohne Passwort sendet ein Administrator eine neue Bestätigungs-E-Mail (`POST /api/v1/profile/{userId}/send-verification-email`, siehe [Admin-API](admin-api#send-verification-email)).
+
 ### MFA-Status {#mfa-status}
 
 ```
@@ -541,6 +553,7 @@ Der übermittelte Code wird vor der Suche gemäß RFC 8628 §6.1 normalisiert: E
 | Status | `error` | Bedeutung |
 |---|---|---|
 | 400 | `user_code_required`, `invalid_user_code`, `expired` | Wie bei `info` |
+| 401 | `not_authenticated` | Der Security Stamp des Kontos hat sich seit der Anmeldung dieser Sitzung geändert, oder der Benutzer ist deaktiviert oder gelöscht. Die Sitzung wird abgemeldet |
 | 400 | `invalid_scope` | `scopes` wurde angegeben, enthält aber keinen Scope, auf den der Benutzer Anspruch hat |
 | 403 | `access_denied` | Der Benutzer hat auf keinen der angeforderten Scopes Anspruch (`Scope.AllowedRoles`) |
 | 403 | `mfa_enrolment_required` | Die wirksame MFA-Richtlinie des Clients ist `Required`, und der Benutzer hat keinen zweiten Faktor; richten Sie ihn ein und stimmen Sie dann erneut zu |
@@ -657,6 +670,8 @@ Content-Type: application/json
 
 Hält die Zustimmungsentscheidung des Benutzers fest (erfordert Cookie-Authentifizierung) und liefert `{ "redirect": "..." }`, wohin die SPA navigieren soll. Bei einer Zustimmung werden die gewährten Scopes gespeichert (gefiltert auf die `AllowedScopes` des Clients, sodass ein manipulierter Body keine Scopes festhalten kann, die der Client nicht anfordern könnte), und die Weiterleitung führt zurück in den Autorisierungsablauf. Bei `"decision": "deny"` führt die Weiterleitung zur `redirect_uri` des Clients mit dem Fehler `access_denied`.
 
+Eine Sitzung, bei deren Konto sich der Security Stamp geändert hat oder deren Benutzer deaktiviert oder gelöscht ist, hält nichts fest: Sie wird abgemeldet und erhält `401`.
+
 ### Grants auflisten {#list-grants}
 
 ```
@@ -712,14 +727,33 @@ Jede Weiterleitung zurück an die `redirect_uri` des Clients trägt einen Query-
 
 | Anfrage | Verhalten |
 |---|---|
-| `prompt=login` | Eine bestehende Sitzung wird abgemeldet, und der Benutzer wird zur erneuten Authentifizierung zu `/login` geschickt. Der `prompt` wird aus der `returnUrl` entfernt, damit die neue Anmeldung nicht in einer Schleife eine erneute Authentifizierung erzwingt. Bei einer [übertragenen Anfrage](par) reist der Prompt in der gespeicherten Nutzlast mit, und die Schleife wird aufgelöst, indem verlangt wird, dass die `auth_time` der Sitzung zum Zeitpunkt der Übertragung der Anfrage oder danach liegt |
+| `prompt=login` | Eine bestehende Sitzung wird abgemeldet, und der Benutzer wird zur erneuten Authentifizierung zu `/login` geschickt. Der Wert `login` wird aus der `returnUrl` entfernt, damit die neue Anmeldung nicht in einer Schleife eine erneute Authentifizierung erzwingt; `consent` bleibt erhalten und wird nach der Anmeldung abgefragt. Bei einer [übertragenen Anfrage](par) reist der Prompt in der gespeicherten Nutzlast mit, und die Schleife wird aufgelöst, indem verlangt wird, dass die `auth_time` der Sitzung zum Zeitpunkt der Übertragung der Anfrage oder danach liegt (bei einer Anmeldung über einen Identitätsanbieter der Zeitpunkt, zu dem diese Anmeldung hier abgeschlossen wurde) |
 | `prompt=select_account` | Wird wie `prompt=login` behandelt: Der Server hält eine Sitzung pro Browser, die Kontoauswahl ist also der Anmeldebildschirm |
 | `prompt=create` | Ein nicht authentifizierter Benutzer wird statt zum Anmeldeformular zu `/login/register` geschickt. Eine bestehende Sitzung fährt einfach fort |
 | `prompt=consent` | Der Zustimmungsbildschirm wird auch dann angezeigt, wenn ein gespeicherter Grant die Anfrage erfüllen würde, einmal pro Anfrage (die Markierung für die erfüllte Zustimmung ist nur einmal verwendbar) |
 | `prompt=none` | Es wird nie eine UI angezeigt. Der Server antwortet mit einer Weiterleitung, die `login_required` (keine Sitzung), `interaction_required` (MFA-Step-up oder -Einrichtung nötig) oder `consent_required` (Zustimmung nötig) trägt |
-| `max_age=N` | Ist die `auth_time` der Sitzung älter als `N` Sekunden oder fehlt sie, wird der Benutzer genau wie bei `prompt=login` erneut authentifiziert. `max_age=0` authentifiziert immer erneut |
+| `max_age=N` | Ist die `auth_time` der Sitzung älter als `N` Sekunden, fehlt sie oder wurde sie von dem Identitätsanbieter, der die Sitzung angemeldet hat, [nicht angegeben](#a-provider-that-does-not-say-when-it-authenticated-the-user), wird der Benutzer genau wie bei `prompt=login` erneut authentifiziert. `max_age=0` authentifiziert immer erneut. Wird der Benutzer zur Anmeldung geschickt, wird `max_age` aus der `returnUrl` entfernt, damit die darauffolgende Anmeldung nicht zweimal verlangt wird |
 
 `prompt=none` in Kombination mit einem anderen Wert wird mit `invalid_request` abgelehnt, ebenso jeder Wert außer `none`, `login`, `consent`, `select_account` und `create`. Der einbettbare `Authagonal.Protocol`-Host berücksichtigt `prompt=login`, `select_account`, `none` und `max_age` auf dieselbe Weise, hat aber keine Zustimmungsoberfläche und antwortet daher auf `prompt=consent` mit `consent_required`.
+
+### Anmeldungen über einen Identitätsanbieter {#sign-ins-through-an-identity-provider}
+
+Schickt Authorize den Benutzer zu einer SAML- oder OIDC-Verbindung, gehen `prompt=login` und `max_age` mit dem Request mit. Ein SAML-AuthnRequest trägt bei jedem der beiden `ForceAuthn="true"`. Ein Upstream-OIDC-Autorisierungsrequest trägt bei einem `max_age` `max_age=N` und bei `prompt=login` oder `max_age=0` `prompt=login`. Ein `prompt=login` ohne eigenes `max_age` sendet zusätzlich `max_age=0`, das laut OIDC Core gleichbedeutend ist, damit der Anbieter `auth_time` angeben muss. Die Föderationsendpunkte erreichen sie auf der `returnUrl` als `upstream_reauth` und `upstream_age_limit`; eine eigene Login-UI muss die `returnUrl` daher unverändert weiterreichen. Bei einer [übertragenen Anfrage](par) prüft der Server die übertragene Forderung außerdem selbst.
+
+Die `auth_time` der Sitzung, und damit die des ID Tokens, ist der Zeitpunkt, zu dem der Anbieter nach eigener Angabe den Benutzer authentifiziert hat: der `AuthnInstant` der Assertion oder die `auth_time` des Upstream-id_token. Ein Wert, der später als jetzt liegt, wird als jetzt gelesen. Ein fehlender wird ebenfalls als jetzt gelesen, wenn der Request weder `prompt=login` noch `max_age` verlangt oder wenn die Verbindung das akzeptiert ([unten](#a-provider-that-does-not-say-when-it-authenticated-the-user)). Ein Bruchteil oder eine numerische Zeichenfolge wird abgerundet; ein Wert, der keine Zahl ist, wird mit `login_required` abgelehnt, wenn der Request einen der beiden Parameter enthielt, und andernfalls als fehlend gelesen. Wird hier ein zweiter Faktor abgeschlossen, verschiebt sie sich nicht.
+
+Ist dieser Zeitpunkt für den Request zu alt (mehr als 5 Minuten bei `prompt=login`, mehr als `max_age` plus 5 Minuten bei `max_age`, wobei die 5 Minuten Uhrenabweichungen abdecken), wird keine Sitzung angelegt, und der Client erhält `error=login_required` an seiner Redirect-URI.
+
+#### Ein Anbieter, der nicht angibt, wann er den Benutzer authentifiziert hat {#a-provider-that-does-not-say-when-it-authenticated-the-user}
+
+Ein Upstream-id_token ohne `auth_time` oder eine Assertion ohne `AuthnInstant` kann `prompt=login` oder `max_age` nicht beantworten: Es wird keine Sitzung erzeugt und der Client erhält `error=login_required`, sowohl am Callback des Anbieters als auch beim Fortsetzen eines Pushed Requests. Eine Sitzung, die ein solcher Anbieter angemeldet hat, beantwortet auch ein späteres `max_age` nicht: Der Benutzer wird erneut zur Anmeldung geschickt, und der Anbieter muss den Zeitpunkt dann angeben. Ein Request ohne einen der beiden Parameter ist nicht betroffen.
+
+- [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) sendet `auth_time` nur, wenn der Claim der App-Registrierung als optionaler Claim hinzugefügt wurde. Fügen Sie ihn hinzu.
+- [Google](https://developers.google.com/identity/openid-connect/reference) sendet `auth_time` nur, wenn der Autorisierungsrequest ihn im Parameter `claims` anfordert, den Authagonal nicht hinzufügt, und dokumentiert weder `prompt=login` noch `max_age`. Müssen sich Clients, die eines von beiden senden, trotzdem über Google anmelden können, schalten Sie `AllowUnstatedAuthTime` für diese Verbindung ein.
+
+`AllowUnstatedAuthTime` wird je Verbindung gesetzt, bei OIDC wie bei SAML, und ist standardmäßig aus. Ist die Einstellung an, wird ein fehlender Zeitpunkt akzeptiert, und `auth_time` ist der Zeitpunkt, zu dem die Anmeldung hier abgeschlossen wurde. Das zeigt nicht, dass der Anbieter den Benutzer erneut authentifiziert hat; ein Client, der `prompt=login` oder `max_age` sendet, erhält von dieser Verbindung also keine solche Zusicherung. Ein Zeitpunkt, den der Anbieter angibt, wird weiterhin geprüft. Setzen Sie die Einstellung beim Anlegen der Verbindung, nachträglich über die [Admin-API](admin-api) oder in der Seed-Konfiguration, deren Wert bei jedem Start geschrieben wird. Eine Sitzung, die entstanden ist, während sie an war, behält diese Ausnahme bis zu ihrem Ende.
+
+Ohne einen der beiden Parameter wird vom Anbieter nichts verlangt, und `auth_time` ist weiterhin der Zeitpunkt, den der Anbieter meldet: Hat der Anbieter seine eigene Sitzung wiederverwendet, kann sie Stunden oder Tage alt sein. Der Server hat kein voreingestelltes Höchstalter für einen Client. Ein Client, der `auth_time` gegen eine eigene Grenze prüft, sollte diese Grenze als `max_age` senden.
 
 ## Eine eigene Login-UI bauen {#building-a-custom-login-ui}
 

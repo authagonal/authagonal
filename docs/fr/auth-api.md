@@ -165,7 +165,7 @@ Content-Type: application/json
 }
 ```
 
-Renvoie toujours `200` (protection contre l'énumération). Si l'utilisateur existe, un e-mail de réinitialisation lui est envoyé.
+Renvoie toujours `200` (protection contre l'énumération). Si l'utilisateur existe et a un mot de passe, un e-mail de réinitialisation lui est envoyé.
 
 Le paramètre de requête facultatif `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) est la connexion que la personne est en train de quitter. L'interface de connexion par défaut l'envoie. Le lien de réinitialisation la reporte :
 
@@ -398,6 +398,18 @@ Vérifie un défi MFA. En cas de succès, définit le cookie d'authentification 
 
 **Sémantique des nouvelles tentatives :** un code erroné ne **consomme pas** le défi : le code est validé d'abord et le défi n'est consommé qu'en cas de succès, de sorte que l'utilisateur peut réessayer avec le même `challengeId` après une faute de frappe (`401 invalid_code` / `assertion_failed`). Chaque défi tolère **5 tentatives échouées** ; le 5e échec le consomme et renvoie `401 too_many_attempts`, ce qui impose une nouvelle connexion (cela limite une attaque par force brute sur le TOTP à 5 essais par défi). Les défis expirent aussi (5 minutes par défaut, `Auth:MfaChallengeExpiryMinutes`) ; un `challengeId` expiré, inconnu ou déjà consommé renvoie `invalid_challenge`. Les codes TOTP sont en outre protégés contre le rejeu : un code issu d'un intervalle de temps déjà utilisé est rejeté.
 
+Les facteurs erronés comptent pour le même verrouillage de compte que les mots de passe erronés (`Auth:MaxFailedAttempts`), et un compte verrouillé est refusé ici avec `423 locked_out`. Pour un compte doté d'un second facteur, l'étape du mot de passe laisse le compteur tel quel ; il est remis à zéro lorsque la connexion est terminée.
+
+### Modifier les facteurs {#changing-factors}
+
+Lorsqu'un second facteur est actif sur le compte, `totp/setup`, `totp/confirm`, `webauthn/setup`, `webauthn/confirm`, `recovery/generate` et `DELETE credentials/{credentialId}` exigent une session ayant effectué une authentification multifacteur et renvoient sinon `403` :
+
+```json
+{ "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
+```
+
+Le premier facteur peut être enrôlé depuis une session ouverte avec le seul mot de passe. Le tampon de sécurité est renouvelé avant que le facteur ne devienne actif, ce qui met fin aux autres sessions, et la session en cours est réémise. Ces points de terminaison répondent `401` à une session ou à un jeton de configuration émis sous un tampon antérieur, et `/api/auth/mfa/verify` répond `invalid_challenge` à un tel défi. Un lien de vérification d'e-mail envoyé avant l'enrôlement cesse aussi de fonctionner. Un utilisateur qui a un mot de passe confirme l'adresse par une réinitialisation du mot de passe ; pour un compte qui n'en a pas, un administrateur envoie un nouvel e-mail de vérification (`POST /api/v1/profile/{userId}/send-verification-email`, voir l'[API d'administration](admin-api#send-verification-email)).
+
 ### État de la MFA {#mfa-status}
 
 ```
@@ -541,6 +553,7 @@ Le code soumis est normalisé selon le §6.1 de la RFC 8628 avant la recherche 
 | Statut | `error` | Signification |
 |---|---|---|
 | 400 | `user_code_required`, `invalid_user_code`, `expired` | Comme pour `info` |
+| 401 | `not_authenticated` | Le tampon de sécurité du compte a changé depuis l'ouverture de cette session, ou l'utilisateur est désactivé ou supprimé. La session est fermée |
 | 400 | `invalid_scope` | `scopes` a été fourni, mais aucun de ses éléments n'est un scope auquel l'utilisateur a droit |
 | 403 | `access_denied` | L'utilisateur n'a droit à aucun des scopes demandés (`Scope.AllowedRoles`) |
 | 403 | `mfa_enrolment_required` | La politique MFA effective du client est `Required` et l'utilisateur n'a pas de second facteur ; enrôlez-vous, puis approuvez à nouveau |
@@ -657,6 +670,8 @@ Content-Type: application/json
 
 Enregistre la décision de consentement de l'utilisateur (exige l'authentification par cookie) et renvoie `{ "redirect": "..." }`, vers lequel la SPA doit naviguer. En cas d'acceptation, les scopes accordés sont enregistrés (filtrés selon les `AllowedScopes` du client : un corps falsifié ne peut pas enregistrer des scopes que le client n'aurait pas pu demander) et la redirection renvoie vers le flux d'autorisation. Avec `"decision": "deny"`, la redirection pointe vers la `redirect_uri` du client avec une erreur `access_denied`.
 
+Une session dont le compte a changé de tampon de sécurité, ou dont l'utilisateur est désactivé ou supprimé, n'enregistre rien : elle est fermée et reçoit `401`.
+
 ### Lister les octrois {#list-grants}
 
 ```
@@ -712,14 +727,33 @@ Chaque redirection vers la `redirect_uri` du client porte un paramètre de requ�
 
 | Requête | Comportement |
 |---|---|
-| `prompt=login` | Une session existante est fermée et l'utilisateur est envoyé vers `/login` pour s'authentifier de nouveau. Le `prompt` est retiré de `returnUrl`, afin que la nouvelle connexion ne soit pas contrainte de se réauthentifier en boucle. Pour une [requête poussée](par), le prompt est transporté par le contenu stocké, et la boucle est rompue en exigeant que l'`auth_time` de la session soit égal ou postérieur au moment où la requête a été poussée |
+| `prompt=login` | Une session existante est fermée et l'utilisateur est envoyé vers `/login` pour s'authentifier de nouveau. La valeur `login` est retirée de `returnUrl`, afin que la nouvelle connexion ne soit pas contrainte de se réauthentifier en boucle ; `consent` reste et est demandé après la connexion. Pour une [requête poussée](par), le prompt est transporté par le contenu stocké, et la boucle est rompue en exigeant que l'`auth_time` de la session soit égal ou postérieur au moment où la requête a été poussée (pour une connexion passant par un fournisseur d'identité, le moment où cette connexion s'est terminée ici) |
 | `prompt=select_account` | Traité comme `prompt=login` : le serveur conserve une session par navigateur, le choix du compte se fait donc sur l'écran de connexion |
 | `prompt=create` | Un utilisateur non authentifié est envoyé vers `/login/register` au lieu du formulaire de connexion. Une session existante poursuit simplement |
 | `prompt=consent` | L'écran de consentement est affiché même si un octroi enregistré satisferait la requête, une fois par requête (le marqueur de satisfaction est à usage unique) |
 | `prompt=none` | Aucune interface n'est jamais affichée. Le serveur répond par une redirection portant `login_required` (pas de session), `interaction_required` (renforcement ou enrôlement MFA nécessaire) ou `consent_required` (consentement nécessaire) |
-| `max_age=N` | Si l'`auth_time` de la session remonte à plus de `N` secondes, ou est absent, l'utilisateur est réauthentifié exactement comme pour `prompt=login`. `max_age=0` réauthentifie toujours |
+| `max_age=N` | Si l'`auth_time` de la session remonte à plus de `N` secondes, est absent, ou [n'a pas été indiqué](#a-provider-that-does-not-say-when-it-authenticated-the-user) par le fournisseur d'identité qui a ouvert la session, l'utilisateur est réauthentifié exactement comme pour `prompt=login`. `max_age=0` réauthentifie toujours. Lorsque l'utilisateur est envoyé se connecter, `max_age` est retiré de `returnUrl`, afin que la connexion qui suit ne soit pas demandée deux fois |
 
 `prompt=none` combiné à toute autre valeur est rejeté avec `invalid_request`, de même que toute valeur autre que `none`, `login`, `consent`, `select_account` et `create`. L'hôte intégrable `Authagonal.Protocol` traite `prompt=login`, `select_account`, `none` et `max_age` de la même manière, mais n'a pas d'interface de consentement : il répond donc à `prompt=consent` par `consent_required`.
+
+### Connexions passant par un fournisseur d'identité {#sign-ins-through-an-identity-provider}
+
+Lorsque authorize envoie l'utilisateur vers une connexion SAML ou OIDC, `prompt=login` et `max_age` accompagnent la requête. Une AuthnRequest SAML porte `ForceAuthn="true"` pour l'un comme pour l'autre. Une requête d'autorisation OIDC amont porte `max_age=N` pour un `max_age`, et `prompt=login` pour un `prompt=login` ou un `max_age=0`. Un `prompt=login` sans `max_age` propre envoie aussi `max_age=0`, qu'OIDC Core tient pour équivalent, afin que le fournisseur doive indiquer `auth_time`. Ils parviennent aux points de terminaison de fédération sur `returnUrl` sous les noms `upstream_reauth` et `upstream_age_limit` ; une interface de connexion personnalisée doit donc transmettre `returnUrl` sans le modifier. Pour une [requête poussée](par), le serveur vérifie en outre lui-même l'exigence poussée.
+
+L'`auth_time` de la session, et donc celui du jeton d'identité, est le moment où le fournisseur dit avoir authentifié l'utilisateur : l'`AuthnInstant` de l'assertion, ou l'`auth_time` de l'id_token amont. Une valeur postérieure à maintenant est lue comme maintenant. Une valeur absente aussi, lorsque la requête ne demande ni `prompt=login` ni `max_age`, ou lorsque la connexion l'accepte ([ci-dessous](#a-provider-that-does-not-say-when-it-authenticated-the-user)). Une fraction ou une chaîne numérique est arrondie à l'entier inférieur ; une valeur qui n'est pas un nombre est refusée avec `login_required` lorsque la requête portait l'un des deux paramètres, et sinon lue comme absente. Terminer un second facteur ici ne le déplace pas.
+
+Si ce moment est trop ancien pour la requête (plus de 5 minutes pour `prompt=login`, plus de `max_age` plus 5 minutes pour `max_age`, les 5 minutes couvrant les écarts d'horloge), aucune session n'est créée, et le client reçoit `error=login_required` à son URI de redirection.
+
+#### Un fournisseur qui ne dit pas quand il a authentifié l'utilisateur {#a-provider-that-does-not-say-when-it-authenticated-the-user}
+
+Un id_token amont sans `auth_time`, ou une assertion sans `AuthnInstant`, ne peut pas répondre à `prompt=login` ou à `max_age` : aucune session n'est créée et le client reçoit `error=login_required`, aussi bien au rappel du fournisseur qu'à la reprise d'une requête poussée (PAR). Une session ouverte par un tel fournisseur ne répond pas non plus à un `max_age` ultérieur : l'utilisateur est de nouveau envoyé se connecter, et le fournisseur doit alors indiquer le moment. Une requête sans aucun des deux paramètres n'est pas concernée.
+
+- [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) n'envoie `auth_time` que s'il est ajouté à l'inscription de l'application en tant que revendication facultative. Ajoutez-le.
+- [Google](https://developers.google.com/identity/openid-connect/reference) n'envoie `auth_time` que si la requête d'autorisation le demande dans le paramètre `claims`, qu'Authagonal n'ajoute pas, et ne documente ni `prompt=login` ni `max_age`. Si les clients qui envoient l'un des deux doivent quand même pouvoir se connecter via Google, activez `AllowUnstatedAuthTime` sur cette connexion.
+
+`AllowUnstatedAuthTime` se règle par connexion, OIDC ou SAML, et est désactivé par défaut. Lorsqu'il est activé, l'absence du moment est acceptée et `auth_time` est le moment où la connexion s'est terminée ici. Cela ne montre pas que le fournisseur a de nouveau authentifié l'utilisateur : un client qui envoie `prompt=login` ou `max_age` n'obtient donc pas cette assurance de cette connexion. Un moment que le fournisseur indique est toujours vérifié. Réglez-le à la création de la connexion, ensuite via l'[API d'administration](admin-api), ou dans la configuration d'initialisation, dont la valeur est écrite à chaque démarrage. Une session créée pendant qu'il était activé conserve cette tolérance jusqu'à son terme.
+
+Sans aucun des deux paramètres, rien n'est demandé au fournisseur, et `auth_time` reste le moment que le fournisseur indique : lorsque le fournisseur a réutilisé sa propre session, il peut remonter à des heures ou à des jours. Le serveur n'a pas d'âge maximal par défaut pour un client. Un client qui compare `auth_time` à une limite qui lui est propre devrait envoyer cette limite comme `max_age`.
 
 ## Construire une interface de connexion personnalisée {#building-a-custom-login-ui}
 

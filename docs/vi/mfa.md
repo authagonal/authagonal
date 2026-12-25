@@ -129,6 +129,14 @@ Khi `mfaSetupRequired` được trả về, response bao gồm một `setupToken
 
 Người dùng đăng ký MFA qua các endpoint thiết lập tự phục vụ. Các endpoint này yêu cầu hoặc một phiên cookie đã xác thực, hoặc một setup token.
 
+### Phiên nào được thay đổi yếu tố {#which-sessions-can-change-factors}
+
+Việc đăng ký yếu tố **đầu tiên** thực hiện được từ một phiên chỉ đăng nhập bằng mật khẩu hoặc bằng một setup token. Một khi tài khoản đã có yếu tố đang hoạt động (MFA đang bật và có lưu một thông tin xác thực TOTP hoặc passkey đã xác nhận, hoặc một mã khôi phục chưa dùng), việc thêm, gỡ bỏ và tạo lại yếu tố cần một phiên đã hoàn tất xác thực đa yếu tố: một thử thách đã xác minh, một lần đăng nhập bằng passkey, hoặc một lần đăng nhập qua IdP bên ngoài. Mọi phiên khác nhận `403 mfa_required`; hãy đăng nhập lại bằng yếu tố thứ hai rồi thử lại.
+
+Security stamp của tài khoản được xoay vòng trước khi yếu tố đầu tiên có hiệu lực. Phiên đã thực hiện đăng ký được cấp lại trên stamp mới và được đánh dấu là đã xác thực đa yếu tố, nên vẫn đăng nhập. Các phiên cookie khác kết thúc ở lần kiểm tra stamp tiếp theo (`Auth:SecurityStampRevalidationMinutes`), và các endpoint này, `/connect/authorize`, việc chấp thuận thiết bị và chấp thuận quyền từ chối chúng ngay lập tức. Refresh token OAuth không gắn với stamp và tiếp tục hoạt động.
+
+Setup token và thử thách MFA gắn với stamp mà chúng được cấp dưới đó. Nếu stamp thay đổi (ví dụ do đổi mật khẩu), chúng bị từ chối và người dùng đăng nhập lại. Liên kết xác minh email được gửi trước khi đăng ký cũng không còn dùng được. Người dùng có mật khẩu xác nhận địa chỉ bằng cách đặt lại mật khẩu; với tài khoản không có mật khẩu, quản trị viên gửi một email xác minh mới (`POST /api/v1/profile/{userId}/send-verification-email`, xem [Admin API](admin-api#send-verification-email)).
+
 ### Thiết lập TOTP {#totp-setup}
 
 1. Gọi `POST /api/auth/mfa/totp/setup`, trả về mã QR (`data:image/png;base64,...`), một `manualKey` (Base32 để nhập thủ công), và setup token

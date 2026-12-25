@@ -4,6 +4,8 @@ using Authagonal.Core.Authority;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace Authagonal.Server.Endpoints;
 
@@ -110,6 +112,7 @@ public static class AgentConsentEndpoints
             HttpContext httpContext,
             AgentConsentRequest request,
             IGrantStore grantStore,
+            IUserStore userStore,
             IEnumerable<IAuthHook> authHooks,
             CancellationToken ct) =>
         {
@@ -123,6 +126,14 @@ public static class AgentConsentEndpoints
             var subjectId = SubjectId(httpContext);
             if (subjectId is null)
                 return Results.Unauthorized();
+
+            // Standing consent lasts years and needs no sign-in to be used, so a cookie the account has
+            // moved on from may not grant it.
+            if (!await Services.SessionStamp.IsSessionCurrentAsync(httpContext, userStore, subjectId, ct))
+            {
+                await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return Results.Unauthorized();
+            }
 
             var profile = await AgentStore(httpContext).GetAsync(request.ClientId, ct);
             if (profile is null)

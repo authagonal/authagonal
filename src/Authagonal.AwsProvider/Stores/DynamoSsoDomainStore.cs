@@ -7,7 +7,7 @@ using Authagonal.Core.Stores;
 
 namespace Authagonal.AwsProvider.Stores;
 
-/// <summary>DynamoDB <see cref="ISsoDomainStore"/>. pk = lower-cased domain, sk = "mapping"; the
+/// <summary>DynamoDB <see cref="ISsoDomainStore"/>. pk = the normalised domain (<see cref="EmailDomain.Normalize"/>), sk = "mapping"; the
 /// connection id is promoted to an attribute for <see cref="DeleteByConnectionAsync"/>.</summary>
 public sealed class DynamoSsoDomainStore(DynamoTable table, EnvPartitioner partitioner, IChangeWriter? tombstones = null) : ISsoDomainStore
 {
@@ -15,7 +15,9 @@ public sealed class DynamoSsoDomainStore(DynamoTable table, EnvPartitioner parti
 
     public async Task<SsoDomain?> GetAsync(string domain, CancellationToken ct = default)
     {
-        var item = await table.GetAsync(partitioner.PK(domain.ToLowerInvariant()), MappingSk, ct).ConfigureAwait(false);
+        var item = await table.GetAsync(partitioner.PK(EmailDomain.Normalize(domain)), MappingSk, ct).ConfigureAwait(false);
+        if (item is null && EmailDomain.EarlierKey(domain) is { } earlier)
+            item = await table.GetAsync(partitioner.PK(earlier), MappingSk, ct).ConfigureAwait(false);
         return item is null ? null : Read(item);
     }
 
@@ -28,17 +30,26 @@ public sealed class DynamoSsoDomainStore(DynamoTable table, EnvPartitioner parti
         return results;
     }
 
-    public Task UpsertAsync(SsoDomain domain, CancellationToken ct = default)
+    public async Task UpsertAsync(SsoDomain domain, CancellationToken ct = default)
     {
-        var item = Dyn.Item(partitioner.PK(domain.Domain.ToLowerInvariant()), MappingSk);
+        var item = Dyn.Item(partitioner.PK(EmailDomain.Normalize(domain.Domain)), MappingSk);
         item.PutS("data", JsonSerializer.Serialize(domain, AwsJsonContext.Default.SsoDomain));
         item.PutS("connectionId", domain.ConnectionId);
-        return table.PutAsync(item, ct);
+        await table.PutAsync(item, ct).ConfigureAwait(false);
+        if (EmailDomain.EarlierKey(domain.Domain) is { } earlier)
+            await DeleteRowAsync(earlier, ct).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(string domain, CancellationToken ct = default)
     {
-        var pk = partitioner.PK(domain.ToLowerInvariant());
+        await DeleteRowAsync(EmailDomain.Normalize(domain), ct).ConfigureAwait(false);
+        if (EmailDomain.EarlierKey(domain) is { } earlier)
+            await DeleteRowAsync(earlier, ct).ConfigureAwait(false);
+    }
+
+    private async Task DeleteRowAsync(string key, CancellationToken ct)
+    {
+        var pk = partitioner.PK(key);
         var old = await table.DeleteIfExistsReturningAsync(pk, MappingSk, ct).ConfigureAwait(false);
         if (old is not null && tombstones is not null) await tombstones.WriteAsync("SsoDomains", pk, MappingSk, ct).ConfigureAwait(false);
     }

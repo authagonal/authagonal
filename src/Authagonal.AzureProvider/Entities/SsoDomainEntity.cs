@@ -1,6 +1,7 @@
 using Azure;
 using Azure.Data.Tables;
 using Authagonal.Core.Models;
+using Authagonal.Core.Services;
 
 namespace Authagonal.AzureProvider.Entities;
 
@@ -20,7 +21,7 @@ public sealed class SsoDomainEntity : ITableEntity
 
     public static SsoDomainEntity FromModel(SsoDomain domain) => new()
     {
-        PartitionKey = domain.Domain.ToLowerInvariant(),
+        PartitionKey = EmailDomain.Normalize(domain.Domain),
         RowKey = MappingRowKey,
         Domain = domain.Domain,
         ProviderType = domain.ProviderType,

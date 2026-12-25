@@ -148,6 +148,15 @@ public sealed record OidcProviderConfig
     public bool AllowUninvitedJit { get; set; }
 
     /// <summary>
+    /// Accept a sign-in on this connection when a request asked for <c>prompt=login</c> or <c>max_age</c> and
+    /// the provider does not state when it authenticated the user (no <c>auth_time</c>). The session's
+    /// <c>auth_time</c> is then when the sign-in completed here, which the provider has not confirmed.
+    /// Default false: such a request is answered <c>login_required</c>. A stated time that is too old for
+    /// the request is refused either way.
+    /// </summary>
+    public bool AllowUnstatedAuthTime { get; set; }
+
+    /// <summary>
     /// Optional login-app path (e.g. <c>/guest</c>) shown BEFORE federating an unauthenticated
     /// <c>idp_hint</c> request through this connection. The authorize endpoint redirects to
     /// <c>{LoginAppUrl}{InteractionPath}?returnUrl={authorize url}&amp;connection={id}</c> instead of

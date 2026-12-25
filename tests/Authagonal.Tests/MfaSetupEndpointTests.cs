@@ -148,10 +148,9 @@ public class MfaSetupEndpointTests : IAsyncDisposable
         await _factory.SeedTestDataAsync();
         var user = await _factory.SeedTestUserAsync();
 
-        // Authenticate BEFORE enrolling MFA — an already-enrolled user would be challenged at login.
-        var client = await LoginAndGetAuthenticatedClient();
-
-        // Now enable MFA and enroll a TOTP factor for the signed-in user.
+        // Enrol a TOTP factor, then sign in through it: removing a factor takes a session that proved one.
+        var totpService = _factory.Services.GetRequiredService<TotpService>();
+        var secret = totpService.GenerateSecret();
         user.MfaEnabled = true;
         await _factory.UserStore.UpdateAsync(user);
         var credId = Guid.NewGuid().ToString("N");
@@ -161,9 +160,15 @@ public class MfaSetupEndpointTests : IAsyncDisposable
             UserId = user.Id,
             Type = MfaCredentialType.Totp,
             Name = "Authenticator app",
-            SecretProtected = Convert.ToBase64String(new byte[20]),
+            SecretProtected = Convert.ToBase64String(secret),
             CreatedAt = DateTimeOffset.UtcNow,
         });
+
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        var challengeId = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("challengeId").GetString();
+        (await client.PostAsJsonAsync("/api/auth/mfa/verify",
+            new { challengeId, method = "totp", code = totpService.GenerateCode(secret) })).EnsureSuccessStatusCode();
 
         var response = await client.DeleteAsync($"/api/auth/mfa/credentials/{credId}");
         response.EnsureSuccessStatusCode();

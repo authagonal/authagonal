@@ -54,6 +54,8 @@ public sealed class SamlProviderEntity : ITableEntity
     public string? ProvisioningAttributeParamsJson { get; set; }
     // Rows lacking the column read false → uninvited JIT stays off (the safe default).
     public bool AllowUninvitedJit { get; set; }
+    // Rows lacking the column read false → a sign-in that must be fresh needs a stated time (the safe default).
+    public bool AllowUnstatedAuthTime { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }
 
@@ -81,6 +83,7 @@ public sealed class SamlProviderEntity : ITableEntity
             ? JsonSerializer.Serialize(config.ProvisioningAttributeParams, AzureJsonContext.Default.ListString)
             : null,
         AllowUninvitedJit = config.AllowUninvitedJit,
+        AllowUnstatedAuthTime = config.AllowUnstatedAuthTime,
         CreatedAt = config.CreatedAt,
         UpdatedAt = config.UpdatedAt,
     };
@@ -115,6 +118,7 @@ public sealed class SamlProviderEntity : ITableEntity
             ? []
             : JsonSerializer.Deserialize(ProvisioningAttributeParamsJson, AzureJsonContext.Default.ListString) ?? [],
         AllowUninvitedJit = AllowUninvitedJit,
+        AllowUnstatedAuthTime = AllowUnstatedAuthTime,
         CreatedAt = CreatedAt,
         UpdatedAt = UpdatedAt,
     };

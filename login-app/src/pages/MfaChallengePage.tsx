@@ -85,6 +85,10 @@ export default function MfaChallengePage() {
         case 'too_many_attempts':
           setError(t('mfaTooManyAttempts'));
           break;
+        // A 423 names the account's lockout and says no more, so there is no time to give.
+        case 'locked_out':
+          setError(t('errorLockedOutLater'));
+          break;
         default:
           setError(err.message || t('errorUnexpected'));
       }

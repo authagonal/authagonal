@@ -22,8 +22,12 @@ public interface IUserStore
     /// the account is now locked. Implementations should use optimistic concurrency so concurrent
     /// failures aren't lost — a plain read-modify-write lets an attacker exceed the lockout threshold
     /// with parallel requests. The default is that non-atomic read-modify-write (correct for
-    /// single-process stores); durable backends override it with a conditional update + retry.
+    /// single-process stores); durable backends override it with an increment made by the database, or a
+    /// conditional update + retry.
     /// </summary>
+    /// <exception cref="FailedLoginNotRecordedException">
+    /// An implementation gave up without writing this failure. It must not return false for that.
+    /// </exception>
     async Task<bool> RecordFailedLoginAsync(string userId, int maxAttempts, TimeSpan lockoutDuration, CancellationToken ct = default)
     {
         var user = await GetAsync(userId, ct);
@@ -100,6 +104,46 @@ public interface IUserStore
             catch (UserNotFoundException)
             {
                 return; // Deleted since the read: nothing to record.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Replace <paramref name="verifiedPasswordHash"/>, the hash a password was just verified against, with
+    /// <paramref name="rehashedPassword"/>, and nothing else: the failed-login count, the lockout and the login
+    /// time stay as they are. Writes only while the user exists and still holds the verified hash. A password
+    /// changed since, or a user deleted since, is left as it is and the call returns normally.
+    /// </summary>
+    /// <remarks>
+    /// The default re-reads, compares and writes through <see cref="UpdateAsync"/>, retrying a refused write. An
+    /// override should make it one conditional write, on the version of the row the compared hash was read from,
+    /// that, like <see cref="UpdateAsync"/>, never creates a row. Compare the hash as the store's own read
+    /// returns it, not as it is held at rest.
+    /// </remarks>
+    async Task RecordPasswordRehashAsync(
+        string userId, string verifiedPasswordHash, string rehashedPassword, CancellationToken ct = default)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var user = await GetAsync(userId, ct);
+            if (user is null || !string.Equals(user.PasswordHash, verifiedPasswordHash, StringComparison.Ordinal))
+                return;
+
+            user.PasswordHash = rehashedPassword;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+
+            try
+            {
+                await UpdateAsync(user, ct);
+                return;
+            }
+            catch (UserNotFoundException)
+            {
+                return; // Deleted since the read: nothing to upgrade.
+            }
+            catch (InvalidOperationException) when (attempt < 2)
+            {
+                // The next pass re-reads, picking up the token the winning writer left behind.
             }
         }
     }

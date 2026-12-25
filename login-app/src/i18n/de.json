@@ -12,6 +12,7 @@
   "continueWithSso": "Weiter mit SSO",
   "errorInvalidCredentials": "Ungültige E-Mail-Adresse oder ungültiges Passwort",
   "errorLockedOut": "Konto gesperrt. Versuchen Sie es in {{seconds}} Sekunden erneut",
+  "errorLockedOutLater": "Konto gesperrt. Versuchen Sie es später erneut.",
   "errorEmailNotConfirmed": "Bitte überprüfen Sie Ihre E-Mail, um Ihr Konto zu bestätigen",
   "errorSsoRequired": "Für dieses Konto ist Single Sign-On erforderlich",
   "errorEmailRequired": "E-Mail ist erforderlich",

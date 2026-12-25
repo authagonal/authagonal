@@ -61,7 +61,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 });
 ```
 
-`Status` é `invited`, `active` ou `suspended`. **Só `active` autoriza a emissão de tokens.** Suspender em vez de eliminar mantém o registo de quem convidou quem.
+`Status` é `invited`, `active` ou `suspended`. **Só `active` autoriza a emissão de tokens.** Suspender em vez de eliminar mantém o registo de quem convidou quem. Um quarto valor, `removed`, só é escrito por um [`DELETE` SCIM](scim#accounts-and-active) do diretório de uma organização, quando eliminar a linha não manteria a pessoa de fora. Não é uma associação: a API de membros e o SCIM não a mostram, e adicionar a pessoa por qualquer um deles escreve uma linha nova no lugar. Um anfitrião que leia `IOrganizationMembershipStore` diretamente vê estas linhas e tem de as ignorar. Um `DELETE` de um administrador sobre uma linha `removed` através da API de membros responde `204` e levanta o bloqueio do diretório: com a adesão automática ligada, uma pessoa que cumpra os requisitos volta a ser membro no token seguinte. Nenhuma rota lista estas linhas.
 
 ### Convites {#invitations}
 
@@ -71,7 +71,7 @@ Uma linha `invited` carrega `InvitedByUserId`, `InvitedAt` e os papéis oferecid
 - **Início de sessão através de uma ligação SAML ou OIDC com âmbito de organização.** O facto de o próprio IdP da organização garantir a pessoa aceita o convite (`FederatedOrganizationBinding`, 0.30.2). Sem isto, um convidado que só alguma vez inicie sessão através de SSO teria um token recusado pela verificação de associação.
 - **Associação automática** (abaixo), quando o utilizador cumpre os requisitos.
 
-Uma linha `suspended` nunca é promovida por nenhum desses caminhos e nenhum login a altera.
+Nem uma linha `suspended` nem uma linha `removed` é promovida por nenhum desses caminhos ou alterada por um login.
 
 ### Domínios verificados e associação automática {#verified-domains-and-automatic-membership}
 
@@ -83,7 +83,9 @@ Uma linha `suspended` nunca é promovida por nenhum desses caminhos e nenhum log
 - `AuthUser.EmailConfirmed` é true,
 - a parte do email depois do último `@`, em minúsculas, é **exatamente** igual a um domínio com `VerifiedAt` definido. Um `acme.com` verificado não admite `user@eu.acme.com`.
 
-Uma linha em falta é criada como `active` sem funções; uma linha `invited` é promovida; uma linha `suspended` nunca é alterada. Aplica-se na autorização e em cada atualização, pelo que, enquanto o indicador estiver ativo, eliminar a linha de um membro que cumpra os requisitos não o mantém de fora (volta a aderir no seu próximo token); suspenda-o em vez disso. Uma organização herdada apenas de `AuthUser.OrganizationId` nunca é objeto de adesão automática. Cada adesão automática é registada ao nível Information.
+`EmailConfirmed` conta independentemente da forma e do momento em que o endereço foi confirmado: uma conta confirmada anteriormente, incluindo por um início de sessão através de outra ligação antes de a organização verificar o domínio, cumpre a condição.
+
+Uma linha em falta é criada como `active` sem funções; uma linha `invited` é promovida; uma linha `suspended` ou `removed` nunca é alterada. Aplica-se na autorização e em cada atualização, pelo que, enquanto o indicador estiver ativo, eliminar a linha de um membro que cumpra os requisitos não o mantém de fora (volta a aderir no seu próximo token); suspenda-o em vez disso. Uma organização herdada apenas de `AuthUser.OrganizationId` nunca é objeto de adesão automática. Cada adesão automática é registada ao nível Information.
 
 ### Associação a partir de um token SCIM {#membership-from-a-scim-token}
 
@@ -125,6 +127,19 @@ Uma correspondência define `VerifiedAt` e grava `organization.domain_verified`.
 A leitura do DNS passa por `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` devolve os valores TXT publicados em um nome, uma lista vazia quando não há nenhum, e lança uma exceção quando a consulta falha (informada como `verification_failed`; o texto da exceção nunca é devolvido). O padrão lê o DNS real por meio do DnsClient e une as cadeias de caracteres de um registro em um único valor. É registrado com `TryAdd`, portanto um resolvedor que você registre antes de `AddAuthagonal()` (um interno, DNS sobre HTTPS) prevalece.
 
 **Verificado sem prova de DNS.** Um host que já tem a própria prova de um domínio, ou que traz domínios verificados de outro sistema, pula o registro TXT: `POST /api/v1/organizations/{id}/domains` com `{ "domain": "acme.com", "verified": true }` registra a reivindicação como verificada na hora, seja uma reivindicação nova ou uma não verificada que já existia, e define `VerifiedAt`. O domínio de outra organização continua dando `409 domain_taken`, e sem o indicador uma reivindicação continua não verificada. A linha de auditoria é `organization.domain_added` (reivindicação nova) ou `organization.domain_verified` (reivindicação existente); o detalhe termina em `proof=none`.
+
+### O que significa um domínio verificado para o início de sessão único {#what-a-verified-domain-means-for-single-sign-on}
+
+Um domínio verificado pertence à respetiva organização. Uma ligação SSO que pertença a **outra** organização
+não pode adotar uma conta nesse domínio nem criar uma. Uma ligação ao nível do inquilino cujos `AllowedDomains`
+indicam o domínio adota uma conta existente e cria uma confirmada. Uma ligação ao nível do inquilino sem
+`AllowedDomains` não adota nenhuma conta nesse domínio, e cria um utilizador desconhecido com o email por confirmar.
+Uma conta já associada a um sujeito a montante não é avaliada de novo. A regra completa está em
+[Domínios que uma organização verificou](self-service-sso#domains-an-organization-has-verified).
+
+Um domínio que nenhuma organização verificou não está protegido: reivindicá-lo sem o verificar não altera nada
+quanto às ligações que podem falar por ele. Ainda assim, a ligação própria de uma organização não adota aí
+[uma conta que pertença a outra organização](self-service-sso#an-account-that-belongs-to-another-organization).
 
 ## Backfill {#backfill}
 
@@ -247,7 +262,7 @@ As linhas acima passam por `AuditEntry` (`Authagonal.Core.Services`), que transp
 
 ### Linhas de auditoria por organização {#audit-rows-by-organization}
 
-`IAuditLogger` tem um membro de interface por omissão, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, que reencaminha sem alterações para o `LogAsync(actor, action, entityType, entityId, detail, ct)` de seis parâmetros. `AuditEntry` é `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Cada linha que a biblioteca escreve sobre uma organização passa pelo novo membro com `OrganizationId` definido: as ações `organization.*` acima (incluindo `organization.member.invited` do convite e `organization.member.joined` da ativação), a linha `scim.organization_member_added` e as outras linhas do [SCIM com âmbito de organização](scim#audit-and-events), e as linhas das ligações SSO e dos tokens SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` e `scim_token.revoked`) de uma ligação ou de um token associados a uma organização, cujo `OrganizationId` é nulo quando não o estão. Duas linhas não transportam nenhum: `organization.backfill`, que abrange muitas organizações, e `user.invited`, que diz respeito ao utilizador (a linha da própria organização é escrita na mesma chamada). `user.invite_resent` transporta o id da organização do convite pendente, e nenhum quando não há uma única organização pendente.
+`IAuditLogger` tem um membro de interface por omissão, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, que reencaminha sem alterações para o `LogAsync(actor, action, entityType, entityId, detail, ct)` de seis parâmetros. `AuditEntry` é `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Cada linha que a biblioteca escreve sobre uma organização passa pelo novo membro com `OrganizationId` definido: as ações `organization.*` acima (incluindo `organization.member.invited` do convite e `organization.member.joined` da ativação), a linha `scim.organization_member_added` e as outras linhas do [SCIM com âmbito de organização](scim#audit-and-events), e as linhas das ligações SSO e dos tokens SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.updated`, `oidc_connection.deleted`, `scim_token.created` e `scim_token.revoked`) de uma ligação ou de um token associados a uma organização, cujo `OrganizationId` é nulo quando não o estão. Duas linhas não transportam nenhum: `organization.backfill`, que abrange muitas organizações, e `user.invited`, que diz respeito ao utilizador (a linha da própria organização é escrita na mesma chamada). `user.invite_resent` transporta o id da organização do convite pendente, e nenhum quando não há uma única organização pendente.
 
 Um logger que substitua o membro pode guardar e ler linhas por organização; um que implemente apenas o método de seis parâmetros recebe cada linha exatamente como antes, pelo que um anfitrião que não altera nada não vê nada mudar. A biblioteca não guarda linhas de auditoria próprias, pelo que lê-las por organização cabe ao logger do anfitrião. Para o que a biblioteca guarda por si, ver [Ler os eventos de uma organização](#reading-an-organizations-events).
 
@@ -316,7 +331,7 @@ Um **sujeito** é uma organização (pelo seu id) ou uma associação (pelo id d
 | `organization.member.invited` | uma associação passa a `invited` (a partir de inexistente, `active` ou `suspended`) | `Membership` depois da alteração |
 | `organization.member.joined` | uma associação passa a `active` (a partir de inexistente, `invited` ou `suspended`) | `Membership` depois da alteração |
 | `organization.member.suspended` | uma associação passa a `suspended` | `Membership` depois da alteração |
-| `organization.member.removed` | uma associação é eliminada | `Membership` tal como era antes da remoção |
+| `organization.member.removed` | uma associação é eliminada, ou um diretório a marca como `removed` | `Membership` tal como era antes da remoção |
 | `organization.member.roles_changed` | o conjunto das funções que contam (`EffectiveRoles()`) muda e o estado não | `Membership` depois da alteração |
 | `organization.domain.verified` | `VerifiedAt` de um domínio passa de nulo a definido, ou um domínio é adicionado já verificado (`organization.updated` também é disparado) | `Organization` depois da alteração e `Domain` como verificado |
 | `organization.domain.removed` | um domínio é removido da organização | `Organization` depois da alteração e `Domain` tal como era (não há estado depois) |
@@ -442,7 +457,11 @@ A organização é resolvida por esta ordem:
 4. **`OAuthClient.RestrictedToOrganizationIds`, quando contém exatamente uma entrada.** Uma aplicação por cliente indica a sua organização uma vez, no registo, e a sua relying party nunca envia parâmetro nenhum. É este o formato que a maioria dos produtos com uma instância por cliente pretende.
 5. **`AuthUser.OrganizationId`**: a organização guardada na própria conta.
 
-As regras 1 a 4 são seleções *explícitas* e têm de satisfazer a associação. A regra 5 não é: o próprio registo da conta é a afirmação de associação, e exigir uma segunda bloquearia todos os utilizadores pré-existentes no momento em que a organização correspondente fosse criada.
+As regras 1 a 4 são seleções *explícitas* e têm de satisfazer a associação. A regra 5 não exige uma associação: o próprio registo da conta é a afirmação de associação, e exigir uma segunda bloquearia todos os utilizadores pré-existentes no momento em que a organização correspondente fosse criada. Ainda assim, uma associação existente prevalece sobre o registo. Um membro `suspended` ou `removed` não herda nada de `AuthUser.OrganizationId` (o token não contém `org_id`), e remover uma associação, através da API de administração ou de `OrganizationOperations`, também limpa o `OrganizationId` da conta quando este indica essa organização, uma vez que uma linha eliminada não se distingue de uma que nunca existiu. Um anfitrião que elimine linhas de associação diretamente através de `IOrganizationMembershipStore` tem de limpar o campo ele próprio.
+
+Remover um membro anota na conta o que a remoção retirou. Voltar a adicionar a pessoa à organização (pela API de membros, pelo seu diretório, pela adesão automática ou por um início de sessão através da sua própria ligação) repõe o `OrganizationId`, a menos que a conta tenha entretanto recebido outro. Uma suspensão só conta para a organização onde está: quando um valor legado designa duas organizações, uma associação ativa a uma delas permite que a conta continue a tê-lo, e remover a pessoa da outra mantém-no.
+
+Uma aplicação de [aprovisionamento](provisioning) que devolve uma organização está a atribuí-la. Uma conta sem `OrganizationId` fica com a que uma aplicação devolver, e uma aplicação que ainda não aprovisionou o utilizador continua a ser consultada mais tarde, por exemplo quando um cliente que a exige é autorizado pela primeira vez. Assim, uma aplicação que continue a devolver a organização para um membro removido volta a colocar a etiqueta: remova o membro também aí.
 
 Antes de alguém se ter autenticado (descoberta do domínio de origem, a lista de fornecedores da página de início de sessão, `/sso-check`), não existe utilizador nem concessão, pelo que as regras 3, 4 e depois `ITenantContext.OrganizationId` são resolvidas por si. Consulte [Ligações com âmbito de organização](self-service-sso#organisation-scoped-connections).
 
@@ -574,7 +593,7 @@ Assim, voltar a etiquetar uma conta não altera o que o userinfo diz sobre um to
 
 A organização para a qual uma concessão foi emitida é transportada através de cada rotação de atualização, e verificada de novo em cada uma. Por isso, três coisas produzem efeito na rotação seguinte, em vez de esperarem que termine o tempo de vida da atualização:
 
-- revogar ou suspender uma associação,
+- remover ou suspender uma associação,
 - desativar uma organização (`Enabled = false`),
 - restringir o `RestrictedToOrganizationIds` de um cliente.
 
@@ -582,7 +601,7 @@ A organização para a qual uma concessão foi emitida é transportada através 
 
 Para terminar efetivamente uma sessão, revogue a concessão: `POST /connect/revocation` com o token de atualização, ou `GrantRevocation` do lado do anfitrião. Desativar uma organização é uma barreira, não uma revogação.
 
-Uma concessão que apenas herdou a organização da conta é, em vez disso, derivada de novo em cada rotação, pelo que voltar a etiquetar uma conta continua a produzir efeito.
+Uma concessão que apenas herdou a organização da conta é, em vez disso, derivada de novo em cada rotação, pelo que voltar a etiquetar uma conta continua a produzir efeito. O mesmo acontece com uma suspensão ou remoção: a atualização é bem-sucedida e os novos tokens não contêm `org_id`. Um cliente restrito a duas ou mais organizações é a exceção: sem nenhuma organização que se possa inferir, não há com que escolher entre elas, e a atualização é recusada com `400 invalid_grant` enquanto essa situação durar.
 
 **Mudar de organização é um novo pedido de autorização**, não uma atualização. Envie novamente `/connect/authorize` com outro `organization`; a sessão existente é reutilizada, pelo que não há segundo início de sessão, e começa uma nova concessão. Não espere que o endpoint de atualização mude de organização: não tem user agent nem consentimento, e a concessão regista os âmbitos aprovados para a organização para a qual foi emitida.
 
@@ -637,6 +656,8 @@ Nada muda até existir uma organização. Sem registos:
 - um token de um utilizador sem organização não contém nenhuma das três claims,
 - os âmbitos condicionados por funções são filtrados na autorização apenas com as funções próprias da conta, como antes,
 - nenhum evento de organização é registado nem entregue, e não existe nenhuma tabela para eles, até um anfitrião chamar `AddAuthagonalOrganizationEvents`.
+
+Uma associação removida por uma versão anterior deixava o `OrganizationId` da conta no lugar, e essa conta não se distingue de uma que nunca teve uma associação. Para que deixe de transportar essa organização, volte a adicionar a associação como `suspended`.
 
 Depois de criar organizações, conceda as associações **antes** de apontar um cliente ou uma relying party para uma delas: uma seleção explícita exige uma associação ativa, e um cliente cujos utilizadores tenham registos mas não tenham associações será recusado.
 

@@ -90,8 +90,15 @@ public sealed class InMemoryUserStore : IUserStore
         return Task.CompletedTask;
     }
 
+    /// <summary>Runs once, ahead of the next update, with the id of the user being written.</summary>
+    public Action<string>? BeforeNextUpdate { get; set; }
+
     public Task UpdateAsync(AuthUser user, CancellationToken ct = default)
     {
+        var queued = BeforeNextUpdate;
+        BeforeNextUpdate = null;
+        queued?.Invoke(user.Id);
+
         // Stored detached as well: keeping the caller's instance would leave them holding a live handle on
         // the row, so a later mutation would "persist" with no write — the same property the reads above
         // exist to remove, arriving through the other door.
@@ -504,23 +511,23 @@ public sealed class InMemorySigningKeyStore : ISigningKeyStore
 
 public sealed class InMemorySsoDomainStore : ISsoDomainStore
 {
-    private readonly ConcurrentDictionary<string, SsoDomain> _domains = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SsoDomain> _domains = new(StringComparer.Ordinal);
 
     public Task<SsoDomain?> GetAsync(string domain, CancellationToken ct = default)
-        => Task.FromResult(_domains.GetValueOrDefault(domain.ToLowerInvariant()));
+        => Task.FromResult(_domains.GetValueOrDefault(Authagonal.Core.Services.EmailDomain.Normalize(domain)));
 
     public Task<IReadOnlyList<SsoDomain>> GetAllAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<SsoDomain>>(_domains.Values.ToList());
 
     public Task UpsertAsync(SsoDomain domain, CancellationToken ct = default)
     {
-        _domains[domain.Domain.ToLowerInvariant()] = domain;
+        _domains[Authagonal.Core.Services.EmailDomain.Normalize(domain.Domain)] = domain;
         return Task.CompletedTask;
     }
 
     public Task DeleteAsync(string domain, CancellationToken ct = default)
     {
-        _domains.TryRemove(domain.ToLowerInvariant(), out _);
+        _domains.TryRemove(Authagonal.Core.Services.EmailDomain.Normalize(domain), out _);
         return Task.CompletedTask;
     }
 

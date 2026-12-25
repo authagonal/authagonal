@@ -60,7 +60,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 });
 ```
 
-`Status` is `invited`, `active` or `suspended`. **Only `active` authorizes token issuance.** Suspending rather than deleting keeps the record of who invited whom.
+`Status` is `invited`, `active` or `suspended`. **Only `active` authorizes token issuance.** Suspending rather than deleting keeps the record of who invited whom. A fourth value, `removed`, is written only by an organization directory's [SCIM `DELETE`](scim#accounts-and-active), where deleting the row would not keep the person out. It is no membership: the members API and SCIM do not show it, and adding the person through either writes a fresh row over it. A host that reads `IOrganizationMembershipStore` itself sees these rows and has to skip them. An administrator's `DELETE` of a `removed` row through the members API answers `204` and lifts the directory's block: with automatic membership on, a qualifying person is a member again at their next token. No route lists these rows.
 
 ### Invitations
 
@@ -70,7 +70,7 @@ An `invited` row carries `InvitedByUserId`, `InvitedAt`, and any roles the invit
 - **Signing in through an organization-scoped SAML or OIDC connection.** The organization's own IdP vouching for the person accepts the invitation (`FederatedOrganizationBinding`, 0.30.2). Without it an invitee who only ever signs in through SSO would be refused a token by the membership gate.
 - **Automatic membership** (below), when the user qualifies.
 
-A `suspended` row is never promoted by any of these routes and never modified by a sign-in.
+Neither a `suspended` nor a `removed` row is promoted by any of these routes or modified by a sign-in.
 
 ### Verified domains and automatic membership
 
@@ -82,7 +82,9 @@ A `suspended` row is never promoted by any of these routes and never modified by
 - `AuthUser.EmailConfirmed` is true,
 - the part of the email after the last `@`, lowercased, **exactly** equals a domain with `VerifiedAt` set. A verified `acme.com` does not admit `user@eu.acme.com`.
 
-A missing row is created `active` with no roles; an `invited` row is promoted; a `suspended` row is never touched. It applies at authorize and on every refresh, so while the flag is on, deleting a qualifying member's row does not keep them out (they rejoin at their next token); suspend them instead. An organization inherited only from `AuthUser.OrganizationId` never auto-joins. Each auto-join is logged at Information.
+`EmailConfirmed` counts however the address was confirmed and whenever: an account confirmed earlier, including by a sign-in through another connection before the organization verified the domain, qualifies.
+
+A missing row is created `active` with no roles; an `invited` row is promoted; a `suspended` or `removed` row is never touched. It applies at authorize and on every refresh, so while the flag is on, deleting a qualifying member's row does not keep them out (they rejoin at their next token); suspend them instead. An organization inherited only from `AuthUser.OrganizationId` never auto-joins. Each auto-join is logged at Information.
 
 ### Membership from a SCIM token
 
@@ -124,6 +126,19 @@ A match stamps `VerifiedAt` and writes `organization.domain_verified`. A miss is
 The DNS read goes through `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` returns the TXT values published at a name, an empty list when there are none, and throws when the lookup fails (reported as `verification_failed`; the exception's own text is never returned). The default reads real DNS through DnsClient and joins the character-strings of a record into one value. It is registered with `TryAdd`, so a resolver you register before `AddAuthagonal()` (an internal one, DNS-over-HTTPS) wins.
 
 **Verified without a DNS proof.** A host that already holds its own proof of a domain, or is carrying verified domains in from another system, skips the TXT record: `POST /api/v1/organizations/{id}/domains` with `{ "domain": "acme.com", "verified": true }` records the claim as verified at once, on a new claim and on an existing unverified one, and stamps `VerifiedAt`. Another organization's domain is still `409 domain_taken`, and without the flag a claim stays unverified. The audit row is `organization.domain_added` (a new claim) or `organization.domain_verified` (an existing one), its detail ending `proof=none`.
+
+### What a verified domain means for single sign-on
+
+A verified domain is held by its organization. An SSO connection that belongs to **another** organization
+cannot adopt an account at that domain or create one. A tenant-level connection that lists the domain in
+`AllowedDomains` adopts an existing account and creates a confirmed one. A tenant-level connection with no
+`AllowedDomains` does not adopt an account there, and creates an unknown user with the email unconfirmed. An
+account already linked to an upstream subject is not judged again. The full rule is in
+[Domains an organization has verified](self-service-sso#domains-an-organization-has-verified).
+
+A domain that no organization has verified is not protected: claiming it without verifying it changes nothing
+about which connections may speak for it. An organization's own connection still does not adopt
+[an account that belongs to another organization](self-service-sso#an-account-that-belongs-to-another-organization) there.
 
 ## Backfill
 
@@ -246,7 +261,7 @@ The rows above go through `AuditEntry` (`Authagonal.Core.Services`), which carri
 
 ### Audit rows by organization
 
-`IAuditLogger` has a default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, that forwards to the six-parameter `LogAsync(actor, action, entityType, entityId, detail, ct)` unchanged. `AuditEntry` is `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Every row the library writes about one organization goes through the new member with `OrganizationId` set: the `organization.*` actions above (the invitation's `organization.member.invited` and the activation's `organization.member.joined` included), the `scim.organization_member_added` row and the other rows of [organization-scoped SCIM](scim#audit-and-events), and the SSO connection and SCIM token rows (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` and `scim_token.revoked`) of a connection or token bound to an organization, whose `OrganizationId` is null when it is not. Two rows carry none: `organization.backfill`, which spans many organizations, and `user.invited`, which is about the user (the organization's own row is written in the same call). `user.invite_resent` carries the id of the organization the pending invitation is for, and none when no single organization is pending.
+`IAuditLogger` has a default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, that forwards to the six-parameter `LogAsync(actor, action, entityType, entityId, detail, ct)` unchanged. `AuditEntry` is `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Every row the library writes about one organization goes through the new member with `OrganizationId` set: the `organization.*` actions above (the invitation's `organization.member.invited` and the activation's `organization.member.joined` included), the `scim.organization_member_added` row and the other rows of [organization-scoped SCIM](scim#audit-and-events), and the SSO connection and SCIM token rows (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.updated`, `oidc_connection.deleted`, `scim_token.created` and `scim_token.revoked`) of a connection or token bound to an organization, whose `OrganizationId` is null when it is not. Two rows carry none: `organization.backfill`, which spans many organizations, and `user.invited`, which is about the user (the organization's own row is written in the same call). `user.invite_resent` carries the id of the organization the pending invitation is for, and none when no single organization is pending.
 
 A logger that overrides the member can store and read rows by organization; one that implements only the six-parameter method gets every row exactly as before, so a host that changes nothing sees nothing change. The library keeps no audit rows of its own, so reading them by organization is the host's logger's job. For what the library itself stores, see [Reading an organization's events](#reading-an-organizations-events).
 
@@ -315,7 +330,7 @@ A **subject** is an organization (by its id) or a membership (by organization id
 | `organization.member.invited` | a membership becomes `invited` (from none, `active` or `suspended`) | `Membership` after the change |
 | `organization.member.joined` | a membership becomes `active` (from none, `invited` or `suspended`) | `Membership` after the change |
 | `organization.member.suspended` | a membership becomes `suspended` | `Membership` after the change |
-| `organization.member.removed` | a membership is deleted | `Membership` as it was before the removal |
+| `organization.member.removed` | a membership is deleted, or a directory marks it `removed` | `Membership` as it was before the removal |
 | `organization.member.roles_changed` | the set of roles that count (`EffectiveRoles()`) changes and the status does not | `Membership` after the change |
 | `organization.domain.verified` | a domain's `VerifiedAt` goes from null to set, or a domain is added already verified (`organization.updated` fires too) | `Organization` after the change, and `Domain` as verified |
 | `organization.domain.removed` | a domain is removed from the organization | `Organization` after the change, and `Domain` as it was (there is no state after) |
@@ -441,7 +456,11 @@ The organization is resolved in this order:
 4. **`OAuthClient.RestrictedToOrganizationIds`, when it holds exactly one entry.** A per-customer application names its organization once, at registration, and its relying party never sends a parameter at all. This is the shape most single-instance-per-customer products want.
 5. **`AuthUser.OrganizationId`**: the account's own stored organization.
 
-Rules 1-4 are *explicit* selections and must satisfy membership. Rule 5 is not: the account record is itself the assertion of belonging, and demanding a second one would lock out every pre-existing user the moment the matching organization was created.
+Rules 1-4 are *explicit* selections and must satisfy membership. Rule 5 does not require a membership: the account record is itself the assertion of belonging, and demanding a second one would lock out every pre-existing user the moment the matching organization was created. A membership that exists still wins over the record. A `suspended` or `removed` member inherits nothing from `AuthUser.OrganizationId` (the token carries no `org_id`), and removing a membership, through the admin API or `OrganizationOperations`, also clears the account's `OrganizationId` when it names that organization, since a deleted row cannot be told apart from one that never existed. A host that deletes membership rows through `IOrganizationMembershipStore` directly has to clear the field itself.
+
+Removing a member notes on the account what the removal took off. Adding the person back to the organization (through the members API, its directory, automatic membership or a sign-in through its own connection) puts the `OrganizationId` back, unless the account has been given another since. A suspension counts only for the organization it is in: where one legacy value names two organizations, an active membership of one of them lets the account keep carrying it, and removing the person from the other leaves it in place.
+
+A [provisioning](provisioning) app that returns an organization is assigning it. An account with no `OrganizationId` takes the one an app returns, and an app that has not yet provisioned the user is still asked later, for instance when a client that requires it is first authorized. So an app that still returns the organization for a removed member puts the tag back: remove the member there too.
 
 Before anyone has authenticated (home-realm discovery, the login page's provider list, `/sso-check`), there is no user and no grant, so rules 3, 4 and then `ITenantContext.OrganizationId` are resolved on their own. See [Organisation-scoped connections](self-service-sso#organisation-scoped-connections).
 
@@ -573,7 +592,7 @@ So re-tagging an account does not change what userinfo says about a token alread
 
 The organization a grant was issued for is carried across every refresh rotation, and re-checked on each one. Three things therefore take effect at the next rotation rather than waiting out the refresh lifetime:
 
-- revoking or suspending a membership,
+- removing or suspending a membership,
 - disabling an organization (`Enabled = false`),
 - narrowing a client's `RestrictedToOrganizationIds`.
 
@@ -581,7 +600,7 @@ The organization a grant was issued for is carried across every refresh rotation
 
 To actually end a session, revoke the grant: `POST /connect/revocation` with the refresh token, or `GrantRevocation` on the host side. Disabling an organization is a gate, not a revocation.
 
-A grant that merely inherited the account's organization is re-derived on every rotation instead, so re-tagging an account still takes effect.
+A grant that merely inherited the account's organization is re-derived on every rotation instead, so re-tagging an account still takes effect. So does a suspension or removal: the refresh succeeds and the new tokens carry no `org_id`. A client restricted to two or more organizations is the exception: with no organization left to infer there is nothing to choose between them, and the refresh is refused with `400 invalid_grant` for as long as that lasts.
 
 **Switching organization is a new authorization request**, not a refresh. Send `/connect/authorize` again with a different `organization`; the existing session is reused, so there is no second sign-in, and a new grant begins. Do not expect the refresh endpoint to change organization: it has no user agent and no consent, and the grant records the scopes approved for the organization it was issued for.
 
@@ -636,6 +655,8 @@ Nothing changes until an organization exists. With no records:
 - a token for a user with no organization carries none of the three claims,
 - role-gated scopes are filtered at authorize against the account's own roles alone, as before,
 - no organization event is recorded or delivered, and no table for events exists, until a host calls `AddAuthagonalOrganizationEvents`.
+
+A membership removed by an earlier version left the account's `OrganizationId` in place, and such an account cannot be told apart from one that never had a membership. To stop it carrying that organization, add the membership back as `suspended`.
 
 Once you create organizations, grant memberships **before** pointing a client or a relying party at one: an explicit selection demands an active membership, and a customer whose users have records but no memberships will be refused.
 

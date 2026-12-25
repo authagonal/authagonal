@@ -20,6 +20,7 @@ public sealed class OidcMockHandler : HttpMessageHandler
     public string Subject { get; set; } = "oidc-user-123";
     public string Email { get; set; } = "oidcuser@example.com";
     public bool EmailVerified { get; set; } = true;
+    public bool OmitEmailVerified { get; set; }
     public string Name { get; set; } = "OIDC User";
     public bool FailTokenExchange { get; set; }
     public bool ReturnExpiredToken { get; set; }
@@ -155,6 +156,9 @@ public sealed class OidcMockHandler : HttpMessageHandler
 
         foreach (var (k, v) in ExtraIdTokenClaims)
             claims[k] = v;
+
+        if (OmitEmailVerified)
+            claims.Remove("email_verified");
 
         // Descriptor.Audience is a single string, so a multi-valued aud has to go through the claim
         // bag. Exactly one of the two is set — supplying both makes the emitted aud ambiguous.

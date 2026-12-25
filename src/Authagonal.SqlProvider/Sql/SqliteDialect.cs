@@ -58,6 +58,9 @@ public sealed class SqliteDialect : ISqlDialect, IAsyncDisposable
         return $"json_extract({column}, '$.{SqlNames.Attribute(attribute)}')";
     }
 
+    public string AttrsWith(params (string Attribute, string Value)[] assignments)
+        => $"json_set(attrs, {string.Join(", ", assignments.Select(a => $"'$.{SqlNames.Attribute(a.Attribute)}', {a.Value}"))})";
+
     public string AttrsParameter => "@attrs";
 
     /// <summary>

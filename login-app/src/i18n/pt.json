@@ -12,6 +12,7 @@
   "continueWithSso": "Continuar com SSO",
   "errorInvalidCredentials": "E-mail ou senha inválidos",
   "errorLockedOut": "Conta bloqueada. Tente novamente em {{seconds}} segundos",
+  "errorLockedOutLater": "Conta bloqueada. Tente novamente mais tarde.",
   "errorEmailNotConfirmed": "Verifique o seu e-mail para confirmar a sua conta",
   "errorSsoRequired": "O início de sessão único é obrigatório para esta conta",
   "errorEmailRequired": "O e-mail é obrigatório",

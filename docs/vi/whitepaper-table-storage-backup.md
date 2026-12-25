@@ -159,7 +159,7 @@ Một lịch production điển hình có thể trông như thế này:
 
 ## Khôi phục
 
-Công cụ khôi phục đọc một thư mục sao lưu và ghi các thực thể trở lại vào Azure Table Storage. Nó hỗ trợ ba chế độ:
+Công cụ khôi phục đọc một thư mục sao lưu và ghi các thực thể trở lại vào Azure Table Storage. Khi khôi phục vào một triển khai đang hoạt động, nên tắt đăng ký cho đến khi khôi phục xong: một địa chỉ mà người dùng của nó chưa được khôi phục vẫn có thể được đăng ký. Công cụ này hỗ trợ ba chế độ:
 
 **Upsert** (mặc định): Mỗi thực thể được chèn hoặc thay thế. Các thực thể hiện có với cùng khóa sẽ bị ghi đè. Đây là chế độ an toàn nhất cho việc khôi phục sau thảm họa.
 

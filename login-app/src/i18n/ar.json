@@ -12,6 +12,7 @@
   "continueWithSso": "المتابعة باستخدام SSO",
   "errorInvalidCredentials": "البريد الإلكتروني أو كلمة المرور غير صحيحة",
   "errorLockedOut": "تم قفل الحساب. أعد المحاولة خلال ⁨{{seconds}}⁩ ثانية",
+  "errorLockedOutLater": "تم قفل الحساب. أعد المحاولة لاحقًا.",
   "errorEmailNotConfirmed": "يرجى مراجعة بريدك الإلكتروني للتحقق من حسابك",
   "errorSsoRequired": "تسجيل الدخول الموحّد مطلوب لهذا الحساب",
   "errorEmailRequired": "البريد الإلكتروني مطلوب",

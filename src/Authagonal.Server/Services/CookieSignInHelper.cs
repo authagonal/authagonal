@@ -182,7 +182,10 @@ public static class CookieSignInHelper
             // The callback's sid when a federated login parked one: the upstream refresh token is stored under
             // a per-(user, connection, sid) key at callback time, so minting a fresh one here orphaned it.
             new("sid", sessionId ?? Guid.NewGuid().ToString("N")),
-            new(AuthTimeClaim, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()),
+            // A parked federated login says when its identity provider authenticated the user; completing a
+            // second factor here does not move that.
+            new(AuthTimeClaim, extras?.FirstOrDefault(c => c.Type == AuthTimeClaim)?.Value
+                ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()),
             // Minted here, so a parked copy is not merged in beside it below.
             new(SignInMethodClaim, string.IsNullOrWhiteSpace(signInMethod) ? PendingSignInMethod(extras) : signInMethod)
         };
@@ -220,6 +223,37 @@ public static class CookieSignInHelper
 
         MarkCompletedLogin(properties);
         await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, properties);
+    }
+
+    /// <summary>
+    /// Re-issues the current session after it has enrolled the account's first factor: the same claims and
+    /// lifetime, with the account's new security stamp and the multi-factor marker.
+    /// </summary>
+    public static Task ReissueWithSecondFactorAsync(HttpContext httpContext, AuthUser user)
+        => ReissueAsync(httpContext, user, provedSecondFactor: true);
+
+    /// <summary>
+    /// Re-issues the current session with the same claims and lifetime on the account's new security stamp,
+    /// marking no factor as proved.
+    /// </summary>
+    public static Task ReissueOnNewStampAsync(HttpContext httpContext, AuthUser user)
+        => ReissueAsync(httpContext, user, provedSecondFactor: false);
+
+    private static async Task ReissueAsync(HttpContext httpContext, AuthUser user, bool provedSecondFactor)
+    {
+        var current = await httpContext.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        if (!current.Succeeded)
+            return;
+
+        var claims = current.Principal.Claims
+            .Where(c => c.Type != "security_stamp" && !(provedSecondFactor && c.Type == MfaAuthenticatedClaim))
+            .Append(new Claim("security_stamp", user.SecurityStamp ?? ""));
+        if (provedSecondFactor)
+            claims = claims.Append(new Claim(MfaAuthenticatedClaim, "true"));
+        var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
+
+        await httpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity), current.Properties);
     }
 
     public static string GetDisplayName(AuthUser user)

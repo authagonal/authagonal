@@ -33,6 +33,13 @@ public interface ISqlDialect
     string AttrExpression(string attribute, string? alias = null);
 
     /// <summary>
+    /// SQL expression for the <c>attrs</c> column with the named attributes set and the rest kept, for a
+    /// write that computes new values from the row it is changing. Each value is a SQL expression of text
+    /// type; the attribute names are compile-time constants, checked as in <see cref="AttrExpression"/>.
+    /// </summary>
+    string AttrsWith(params (string Attribute, string Value)[] assignments);
+
+    /// <summary>
     /// Placeholder for the <c>attrs</c> parameter in a write. PostgreSQL needs an explicit cast to
     /// jsonb; SQLite stores the JSON as text.
     /// </summary>

@@ -166,7 +166,7 @@ Content-Type: application/json
 }
 ```
 
-Always returns `200` (anti-enumeration). If the user exists, sends a reset email.
+Always returns `200` (anti-enumeration). If the user exists and has a password, sends a reset email.
 
 The optional `returnUrl` query parameter (`POST /api/auth/forgot-password?returnUrl=...`) is the sign-in the person is leaving. The default login UI sends it. The reset link carries it on:
 
@@ -399,6 +399,18 @@ Verifies an MFA challenge. On success, sets the auth cookie and returns user inf
 
 **Retry semantics:** a wrong code does **not** burn the challenge, the code is validated first and the challenge is consumed only on success, so the user can retry the same `challengeId` after a mistyped digit (`401 invalid_code` / `assertion_failed`). Each challenge tolerates **5 failed attempts**; the 5th failure consumes it and returns `401 too_many_attempts`, forcing a fresh login (this bounds TOTP brute-force to 5 guesses per challenge). Challenges also expire (default 5 minutes, `Auth:MfaChallengeExpiryMinutes`); an expired, unknown, or already-consumed `challengeId` returns `invalid_challenge`. TOTP codes are additionally replay-protected, a code from an already-used time step is rejected.
 
+Wrong factors count towards the same account lockout as wrong passwords (`Auth:MaxFailedAttempts`), and a locked account is refused here with `423 locked_out`. For an account with a second factor, the password step leaves the count as it is; it is cleared when the sign-in completes.
+
+### Changing factors
+
+With an active second factor on the account, `totp/setup`, `totp/confirm`, `webauthn/setup`, `webauthn/confirm`, `recovery/generate` and `DELETE credentials/{credentialId}` need a session that completed multi-factor authentication and otherwise return `403`:
+
+```json
+{ "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
+```
+
+The first factor can be enrolled from a password-only session. The security stamp is rotated before the factor becomes active, so other sessions end, and the current one is re-issued. These endpoints answer `401` to a session or setup token issued under an earlier stamp, and `/api/auth/mfa/verify` answers `invalid_challenge` to such a challenge. An email verification link sent before the enrolment stops working as well. A user with a password confirms the address through a password reset; for an account without one, an administrator sends a new verification email (`POST /api/v1/profile/{userId}/send-verification-email`, see the [Admin API](admin-api#send-verification-email)).
+
 ### MFA Status
 
 ```
@@ -542,6 +554,7 @@ The submitted code is normalised per RFC 8628 §6.1 before lookup: it is upperca
 | Status | `error` | Meaning |
 |---|---|---|
 | 400 | `user_code_required`, `invalid_user_code`, `expired` | As for `info` |
+| 401 | `not_authenticated` | The account's security stamp has changed since this session signed in, or the user is deactivated or deleted. The session is signed out |
 | 400 | `invalid_scope` | `scopes` was given but none of it is a scope the user is entitled to |
 | 403 | `access_denied` | The user is entitled to none of the requested scopes (`Scope.AllowedRoles`) |
 | 403 | `mfa_enrolment_required` | The client's effective MFA policy is `Required` and the user has no second factor; enrol, then approve again |
@@ -658,6 +671,8 @@ Content-Type: application/json
 
 Records the user's consent decision (requires cookie auth) and returns `{ "redirect": "..." }` for the SPA to navigate to. On allow, the granted scopes are persisted (filtered to the client's `AllowedScopes`, a tampered body can't record scopes the client couldn't request) and the redirect points back to the authorize flow. On `"decision": "deny"`, the redirect points to the client's `redirect_uri` with an `access_denied` error.
 
+A session whose account's security stamp has changed, or whose user is deactivated or deleted, records nothing: it is signed out and answered `401`.
+
 ### List Grants
 
 ```
@@ -713,14 +728,33 @@ Every redirect back to the client's `redirect_uri` carries an `iss` query parame
 
 | Request | Behaviour |
 |---|---|
-| `prompt=login` | An existing session is signed out and the user is sent to `/login` to authenticate again. The `prompt` is stripped from the `returnUrl` so the fresh sign-in is not forced to re-authenticate in a loop. For a [pushed request](par) the prompt rides the stored payload, and the loop is broken by requiring the session's `auth_time` to be at or after the moment the request was pushed |
+| `prompt=login` | An existing session is signed out and the user is sent to `/login` to authenticate again. The `login` value is stripped from the `returnUrl` so the fresh sign-in is not forced to re-authenticate in a loop; `consent` stays and is asked after the sign-in. For a [pushed request](par) the prompt rides the stored payload, and the loop is broken by requiring the session's `auth_time` to be at or after the moment the request was pushed (for a sign-in through an identity provider, the moment that sign-in completed here) |
 | `prompt=select_account` | Treated as `prompt=login`: the server holds one session per browser, so account choice is the login screen |
 | `prompt=create` | An unauthenticated user is sent to `/login/register` instead of the sign-in form. An existing session just proceeds |
 | `prompt=consent` | The consent screen is shown even if a stored grant would satisfy the request, once per request (the satisfied marker is single-use) |
 | `prompt=none` | No UI is ever shown. The server answers with a redirect carrying `login_required` (no session), `interaction_required` (MFA step-up or enrolment needed) or `consent_required` (consent needed) |
-| `max_age=N` | If the session's `auth_time` is older than `N` seconds, or absent, the user is re-authenticated exactly as for `prompt=login`. `max_age=0` always re-authenticates |
+| `max_age=N` | If the session's `auth_time` is older than `N` seconds, or absent, or was [not stated by the identity provider](#a-provider-that-does-not-say-when-it-authenticated-the-user) that signed the session in, the user is re-authenticated exactly as for `prompt=login`. `max_age=0` always re-authenticates. When the user is sent to sign in, `max_age` is removed from the `returnUrl`, so the sign-in that follows is not asked for twice |
 
 `prompt=none` combined with any other value is rejected with `invalid_request`, as is any value outside `none`, `login`, `consent`, `select_account` and `create`. The embeddable `Authagonal.Protocol` host honours `prompt=login`, `select_account`, `none` and `max_age` the same way, but has no consent interface, so it answers `prompt=consent` with `consent_required`.
+
+### Sign-ins through an identity provider
+
+When authorize sends the user to a SAML or OIDC connection, `prompt=login` and `max_age` go with the request. A SAML AuthnRequest carries `ForceAuthn="true"` for either one. An upstream OIDC authorization request carries `max_age=N` for a `max_age`, and `prompt=login` for a `prompt=login` or a `max_age=0`. A `prompt=login` with no `max_age` of its own also sends `max_age=0`, which OIDC Core treats as equivalent, so that the provider has to state `auth_time`. They reach the federation endpoints on the `returnUrl` as `upstream_reauth` and `upstream_age_limit`, so a custom login UI must pass `returnUrl` on unchanged. For a [pushed request](par) the server also checks the pushed demand itself.
+
+The session's `auth_time`, and so the ID token's, is when the provider says it authenticated the user: the assertion's `AuthnInstant`, or the upstream id_token's `auth_time`. A value later than now is read as now. A missing one is read as now too when the request asks neither `prompt=login` nor `max_age`, or when the connection accepts it ([below](#a-provider-that-does-not-say-when-it-authenticated-the-user)). A fraction or a numeric string is rounded down; a value that is not a number is refused with `login_required` when the request carried either parameter, and otherwise read as missing. Completing a second factor here does not move it.
+
+If that time is too old for the request (more than 5 minutes for `prompt=login`, more than `max_age` plus 5 minutes for `max_age`, the 5 minutes covering clock differences), no session is created, and the client receives `error=login_required` at its redirect URI.
+
+#### A provider that does not say when it authenticated the user
+
+An upstream id_token with no `auth_time`, or an assertion with no `AuthnInstant`, cannot answer `prompt=login` or `max_age`: no session is created and the client receives `error=login_required`, both at the provider's callback and when a pushed request resumes. A session such a provider signed in does not answer a later `max_age` either: the user is sent to sign in again, and the provider then has to state the time. A request with neither parameter is not affected.
+
+- [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) sends `auth_time` only when it is added to the app registration as an optional claim. Add it.
+- [Google](https://developers.google.com/identity/openid-connect/reference) sends `auth_time` only when the authorization request asks for it in the `claims` parameter, which Authagonal does not add, and documents no `prompt=login` and no `max_age`. If clients that send either one must still sign in through Google, turn `AllowUnstatedAuthTime` on for that connection.
+
+`AllowUnstatedAuthTime` is set per connection, OIDC or SAML, and is off by default. When it is on, a missing time is accepted and `auth_time` is the time the sign-in completed here. That does not show that the provider authenticated the user again, so a client that sends `prompt=login` or `max_age` gets no such assurance from that connection. A time the provider does state is still checked. Set it when the connection is created, through the [Admin API](admin-api) afterwards, or in the configuration seed, whose value is written on every start. A session created while it was on keeps the allowance until it ends.
+
+Without either parameter nothing is asked of the provider, and `auth_time` is still the time the provider reports: where the provider reused its own session it can be hours or days old. The server has no default maximum age for a client. A client that checks `auth_time` against a limit of its own should send that limit as `max_age`.
 
 ## Building a Custom Login UI
 

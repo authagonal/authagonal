@@ -305,12 +305,13 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task OidcCallback_DomainAuthorised_UnverifiedEmail_ExistingUser_Links()
+    public async Task OidcCallback_DomainAuthorised_NoVerifiedClaim_ExistingUser_Links()
     {
         // F36: matching SAML, the connection's AllowedDomains vouch is the trust anchor for attaching to a
         // pre-existing account. When the domain IS authorised, the IdP's assertion links even if the
-        // upstream doesn't flag the email verified — the admin has explicitly trusted this IdP for the domain.
-        _oidcMock.EmailVerified = false;
+        // upstream says nothing about whether the email is verified — the admin has explicitly trusted this
+        // IdP for the domain. (An explicit email_verified=false is refused; see ConnectionDomainScopeTests.)
+        _oidcMock.OmitEmailVerified = true;
         await _factory.SeedTestUserAsync(email: _oidcMock.Email);
 
         var loginResponse = await _client.GetAsync($"/oidc/{_connectionId}/login");

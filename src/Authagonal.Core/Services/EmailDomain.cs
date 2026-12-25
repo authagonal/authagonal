@@ -21,7 +21,37 @@ namespace Authagonal.Core.Services;
 public static class EmailDomain
 {
     /// <summary>
-    /// The lowercased domain of <paramref name="email"/>, or null when it carries none.
+    /// The form a domain is compared and keyed in: upper-cased, then lower-cased (both invariant).
+    /// </summary>
+    /// <remarks>
+    /// Users are looked up by the upper-cased address, so two spellings that reach the same account have
+    /// to reach the same domain here. Lower-casing alone does not do that: U+017F upper-cases to
+    /// <c>S</c> but is its own lower case. An ASCII domain comes out simply lower-cased.
+    /// </remarks>
+    public static string Normalize(string domain)
+    {
+        ArgumentNullException.ThrowIfNull(domain);
+        return domain.ToUpperInvariant().ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// The key a row saved by an earlier version, which only lower-cased, may still be under; null when
+    /// that is the same as <see cref="Normalize"/>.
+    /// </summary>
+    /// <remarks>
+    /// Only the domain as it was spelled gives it: for an already normalised one, such as <see cref="Of"/>
+    /// returns and the SSO gates pass to the store, it is null. A lookup therefore does not reach such a row
+    /// on their behalf, and the rows are moved at startup instead.
+    /// </remarks>
+    public static string? EarlierKey(string domain)
+    {
+        var lowered = domain.ToLowerInvariant();
+        return string.Equals(lowered, Normalize(domain), StringComparison.Ordinal) ? null : lowered;
+    }
+
+    /// <summary>
+    /// The <see cref="Normalize">normalised</see> domain of <paramref name="email"/>, or null when it
+    /// carries none.
     /// </summary>
     public static string? Of(string? email)
     {
@@ -30,7 +60,7 @@ public static class EmailDomain
         var at = email.LastIndexOf('@');
         if (at < 0 || at == email.Length - 1) return null;
 
-        return email[(at + 1)..].ToLowerInvariant();
+        return Normalize(email[(at + 1)..]);
     }
 
     /// <summary>

@@ -115,6 +115,8 @@ public sealed class OrganizationGroupRoles(
             var wrote = false;
             foreach (var row in await rows())
             {
+                if (row.Status == MembershipStatus.Removed)
+                    continue;
                 IReadOnlyCollection<string> roles = given.TryGetValue(row.UserId, out var some) ? some : [];
                 if (roles.Count == row.GroupRoles.Count && roles.All(row.GroupRoles.Contains))
                     continue;

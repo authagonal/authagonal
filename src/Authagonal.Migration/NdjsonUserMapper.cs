@@ -1,6 +1,7 @@
+using Authagonal.Core.Models;
+using Authagonal.Server.Services;
 using System.Globalization;
 using System.Security.Cryptography;
-using Authagonal.Core.Models;
 
 namespace Authagonal.Migration;
 
@@ -69,7 +70,7 @@ internal static class NdjsonUserMapper
         // same-named key inside the caller-supplied attributes bag, rather than depending on
         // Dictionary enumeration order.
         if (record.Attributes is not null)
-            foreach (var (key, value) in record.Attributes)
+            foreach (var (key, value) in record.Attributes.Where(a => !OwnMarks.Is(a.Key)))
                 user.CustomAttributes[key] = value;
         if (record.Username is not null) user.CustomAttributes["username"] = record.Username;
         if (record.DisplayName is not null) user.CustomAttributes["displayName"] = record.DisplayName;

@@ -165,7 +165,7 @@ Content-Type: application/json
 }
 ```
 
-常に `200` を返します (列挙対策)。ユーザーが存在する場合は、リセット用のメールを送信します。
+常に `200` を返します (列挙対策)。ユーザーが存在し、パスワードを持つ場合は、リセット用のメールを送信します。
 
 省略可能なクエリパラメーター `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) は、その人が離れようとしているサインインです。既定のログイン UI はこれを送ります。リセットリンクはこれを引き継ぎます。
 
@@ -398,6 +398,18 @@ MFA チャレンジを検証します。成功すると、認証 Cookie を設�
 
 **再試行の動作:** 間違ったコードでチャレンジが無駄になることは**ありません**。コードが先に検証され、チャレンジは成功した場合にのみ消費されるため、ユーザーは数字を打ち間違えても同じ `challengeId` で再試行できます (`401 invalid_code` / `assertion_failed`)。各チャレンジは**失敗を 5 回まで**許容します。5 回目の失敗でチャレンジは消費され、`401 too_many_attempts` が返されて、新たなログインが必要になります (これにより、TOTP の総当たりはチャレンジあたり 5 回の推測に抑えられます)。チャレンジには有効期限もあります (既定は 5 分、`Auth:MfaChallengeExpiryMinutes`)。期限切れ、不明、または消費済みの `challengeId` は `invalid_challenge` を返します。TOTP コードにはさらにリプレイ対策があり、既に使用された時間ステップのコードは拒否されます。
 
+誤った要素は、誤ったパスワードと同じアカウントロックアウト (`Auth:MaxFailedAttempts`) に加算され、ロックされたアカウントはここで `423 locked_out` により拒否されます。第 2 要素を持つアカウントでは、パスワードの手順はこのカウントを変えません。カウントはサインインが完了した時点でクリアされます。
+
+### 要素の変更 {#changing-factors}
+
+アカウントに有効な第 2 要素がある場合、`totp/setup`, `totp/confirm`, `webauthn/setup`, `webauthn/confirm`, `recovery/generate`、`DELETE credentials/{credentialId}` には多要素認証を完了したセッションが必要で、それ以外の場合は `403` を返します。
+
+```json
+{ "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
+```
+
+最初の要素は、パスワードのみのセッションから登録できます。要素が有効になる前にセキュリティスタンプがローテーションされるため他のセッションは終了し、現在のセッションは再発行されます。これらのエンドポイントは、以前のスタンプで発行されたセッションやセットアップトークンには `401` を返し、`/api/auth/mfa/verify` はそのようなチャレンジに `invalid_challenge` を返します。登録前に送られたメール確認リンクも使えなくなります。パスワードを持つユーザーは、パスワードリセットでアドレスを確認します。パスワードのないアカウントには、管理者が新しい確認メールを送信します (`POST /api/v1/profile/{userId}/send-verification-email`、[管理 API](admin-api#send-verification-email) を参照)。
+
 ### MFA の状態 {#mfa-status}
 
 ```
@@ -541,6 +553,7 @@ Cookie 認証と同一オリジンのリクエストが必要です。`scopes` �
 | ステータス | `error` | 意味 |
 |---|---|---|
 | 400 | `user_code_required`, `invalid_user_code`, `expired` | `info` と同じ |
+| 401 | `not_authenticated` | このセッションがサインインした後にアカウントのセキュリティスタンプが変わったか、ユーザーが無効化または削除されています。セッションはサインアウトされます |
 | 400 | `invalid_scope` | `scopes` が指定されたが、そのいずれもユーザーに認められたスコープではない |
 | 403 | `access_denied` | 要求されたスコープのいずれもユーザーに認められていない (`Scope.AllowedRoles`) |
 | 403 | `mfa_enrolment_required` | クライアントの実効 MFA ポリシーが `Required` で、ユーザーが第2要素を持っていない。登録してから再度承認する |
@@ -657,6 +670,8 @@ Content-Type: application/json
 
 ユーザーの同意の判断を記録し (Cookie 認証が必要)、SPA が遷移する先として `{ "redirect": "..." }` を返します。許可した場合、付与されたスコープが保存され (クライアントの `AllowedScopes` でフィルタリングされるため、改ざんされた本文でクライアントが要求できなかったスコープを記録することはできません)、リダイレクト先は認可フローに戻ります。`"decision": "deny"` の場合、リダイレクト先は `access_denied` エラーを付けたクライアントの `redirect_uri` になります。
 
+アカウントのセキュリティスタンプが変わったセッション、またはユーザーが無効化もしくは削除されたセッションでは、何も記録されません。サインアウトされ、`401` が返ります。
+
 ### グラントの一覧 {#list-grants}
 
 ```
@@ -712,14 +727,33 @@ GET /.well-known/openid-configuration/jwks
 
 | リクエスト | 動作 |
 |---|---|
-| `prompt=login` | 既存のセッションはサインアウトされ、ユーザーは再度認証するために `/login` に送られます。新しいサインインでループのように再認証を強制されないよう、`prompt` は `returnUrl` から取り除かれます。[プッシュ型リクエスト](par) では、prompt は保存されたペイロードに含まれており、セッションの `auth_time` がリクエストがプッシュされた時点以降であることを要求することで、ループを断ち切ります |
+| `prompt=login` | 既存のセッションはサインアウトされ、ユーザーは再度認証するために `/login` に送られます。新しいサインインでループのように再認証を強制されないよう、値 `login` は `returnUrl` から取り除かれます。`consent` は残り、サインインの後に求められます。[プッシュ型リクエスト](par) では、prompt は保存されたペイロードに含まれており、セッションの `auth_time` がリクエストがプッシュされた時点以降であることを要求することで、ループを断ち切ります (ID プロバイダー経由のサインインでは、そのサインインがここで完了した時点) |
 | `prompt=select_account` | `prompt=login` として扱われます。サーバーはブラウザーごとに 1 つのセッションを保持するため、アカウントの選択はログイン画面で行います |
 | `prompt=create` | 認証されていないユーザーは、サインインのフォームではなく `/login/register` に送られます。既存のセッションがあれば、そのまま進みます |
 | `prompt=consent` | 保存されたグラントでリクエストを満たせる場合でも、同意画面が表示されます。リクエストごとに 1 回です (満たされたことを示すマーカーは 1 回限りです) |
 | `prompt=none` | UI は一切表示されません。サーバーは、`login_required` (セッションなし)、`interaction_required` (MFA のステップアップまたは登録が必要)、または `consent_required` (同意が必要) を付けたリダイレクトで応答します |
-| `max_age=N` | セッションの `auth_time` が `N` 秒より古いか存在しない場合、`prompt=login` とまったく同じようにユーザーは再認証されます。`max_age=0` は常に再認証します |
+| `max_age=N` | セッションの `auth_time` が `N` 秒より古いか、存在しないか、セッションをサインインさせた ID プロバイダーが[時刻を示さなかった](#a-provider-that-does-not-say-when-it-authenticated-the-user)場合、`prompt=login` とまったく同じようにユーザーは再認証されます。`max_age=0` は常に再認証します。ユーザーがサインインに送られるとき、`max_age` は `returnUrl` から取り除かれるため、続くサインインが二度求められることはありません |
 
 `prompt=none` と他の値の組み合わせは `invalid_request` で拒否されます。`none`、`login`、`consent`、`select_account`、`create` 以外の値も同様です。組み込み可能な `Authagonal.Protocol` のホストも `prompt=login`、`select_account`、`none`、`max_age` を同じように扱いますが、同意のインターフェイスを持たないため、`prompt=consent` には `consent_required` で応答します。
+
+### ID プロバイダー経由のサインイン {#sign-ins-through-an-identity-provider}
+
+authorize がユーザーを SAML または OIDC の接続に送るとき、`prompt=login` と `max_age` はリクエストとともに渡されます。SAML の AuthnRequest は、どちらの場合も `ForceAuthn="true"` を持ちます。上流の OIDC 認可リクエストは、`max_age` の場合は `max_age=N` を、`prompt=login` または `max_age=0` の場合は `prompt=login` を持ちます。独自の `max_age` がない `prompt=login` では `max_age=0` も送ります。OIDC Core ではこの二つは同等とされ、これによりプロバイダーは `auth_time` を示す必要があります。これらは `returnUrl` 上の `upstream_reauth` と `upstream_age_limit` としてフェデレーションのエンドポイントに届くため、独自のログイン UI は `returnUrl` を変更せずに引き渡す必要があります。[プッシュ型リクエスト](par) では、プッシュされた要求をサーバー自身も確認します。
+
+セッションの `auth_time`、したがって ID トークンの `auth_time` は、プロバイダーがユーザーを認証したと述べる時点です。つまり、アサーションの `AuthnInstant`、または上流の id_token の `auth_time` です。現在より後の値は現在として読み取られます。値がない場合も、リクエストが `prompt=login` も `max_age` も要求していないとき、または接続がそれを受け入れるとき ([後述](#a-provider-that-does-not-say-when-it-authenticated-the-user)) は、現在として読み取られます。小数や数値の文字列は切り捨てて読み取ります。数値でない値は、リクエストがどちらかのパラメーターを含んでいた場合は `login_required` で拒否され、そうでない場合は値がないものとして読み取られます。ここで第 2 要素を完了しても、この値は動きません。
+
+その時点がリクエストに対して古すぎる場合 (`prompt=login` では 5 分より前、`max_age` では `max_age` に 5 分を加えた値より前。この 5 分は時計の差を吸収するためのものです)、セッションは作成されず、クライアントはリダイレクト URI で `error=login_required` を受け取ります。
+
+#### ユーザーを認証した時刻を示さないプロバイダー {#a-provider-that-does-not-say-when-it-authenticated-the-user}
+
+`auth_time` のない上流の id_token や、`AuthnInstant` のないアサーションは、`prompt=login` や `max_age` に応えられません。セッションは作られず、クライアントには `error=login_required` が返ります。これはプロバイダーのコールバックでも、プッシュされたリクエスト (PAR) を再開するときでも同じです。そのようなプロバイダーがサインインさせたセッションは、後の `max_age` にも応えられません。ユーザーは再びサインインに送られ、プロバイダーはそのとき時刻を示す必要があります。どちらのパラメーターもないリクエストには影響しません。
+
+- [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) は、アプリ登録にオプションのクレームとして追加した場合にのみ `auth_time` を送ります。追加してください。
+- [Google](https://developers.google.com/identity/openid-connect/reference) は、認可リクエストが `claims` パラメーターで要求した場合にのみ `auth_time` を送ります。Authagonal はこのパラメーターを追加しません。また、`prompt=login` と `max_age` はドキュメントに記載されていません。どちらかを送るクライアントにも Google 経由のサインインを許す必要がある場合は、その接続で `AllowUnstatedAuthTime` をオンにしてください。
+
+`AllowUnstatedAuthTime` は接続ごと (OIDC と SAML の両方) に設定し、既定ではオフです。オンにすると、時刻がなくても受け入れられ、`auth_time` はサインインがここで完了した時刻になります。これはプロバイダーがユーザーを再度認証したことを示さないため、`prompt=login` や `max_age` を送るクライアントは、その接続からはその保証を得られません。プロバイダーが示した時刻は引き続き確認されます。設定は接続の作成時、その後は[管理 API](admin-api)、または初期投入の設定で行います (初期投入の値は起動のたびに書き込まれます)。オンの間に作られたセッションは、終了するまでその扱いを保ちます。
+
+どちらのパラメーターもない場合、プロバイダーには何も要求されず、`auth_time` はやはりプロバイダーが報告する時点です。プロバイダーが自身のセッションを再利用した場合、それは数時間前や数日前のこともあります。サーバーには、クライアントに対する既定の最大経過時間はありません。`auth_time` を独自の上限と照合するクライアントは、その上限を `max_age` として送ってください。
 
 ## 独自のログイン UI の構築 {#building-a-custom-login-ui}
 

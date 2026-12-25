@@ -32,7 +32,7 @@ Nơi có thể đặt từng nút là điều quan trọng, vì admin API không
   `ProvisioningAttributeParams` và `AllowUninvitedJit`.
 - **OIDC admin API** (`POST /api/v1/oidc/connections`): `JitProvisioningEnabled` và `InteractionPath`
   (phải bắt đầu bằng `/`). `ProvisioningAttributeParams`, `AllowUninvitedJit` và `IsExternalConnection`
-  chỉ đặt được qua phần khởi tạo với OIDC, và không có route cập nhật cho kết nối OIDC. Xem
+  chỉ đặt được qua phần khởi tạo với OIDC, và route cập nhật OIDC không thay đổi mục nào trong số đó. Xem
   [Admin API](admin-api) và [Liên kết OIDC](oidc-federation).
 
 ## Chế độ 1: chỉ theo lời mời (từ chối người không được mời) {#posture-1-invite-only-reject-the-uninvited}
@@ -122,7 +122,7 @@ app.post('/provisioning/try', async (req, res) => {
 `AllowUninvitedJit` là tùy chọn bật theo từng kết nối: một kết nối khai báo `ProvisioningAttributeParams` nhưng
 **không** đặt nó thì vẫn chỉ theo lời mời.
 
-Hai bước kiểm tra nữa chạy trước khi bất kỳ người dùng chưa biết nào được tạo, bất kể bạn chọn chế độ nào:
+Ba bước kiểm tra nữa chạy trước khi bất kỳ người dùng chưa biết nào được tạo, bất kể bạn chọn chế độ nào:
 
 - **Tên miền không được thuộc về một kết nối khác.** Nếu chỉ mục tên miền SSO định tuyến tên miền email của người dùng
   tới một kết nối khác, lần đăng nhập bị từ chối với `access_denied` ("This email domain is
@@ -131,10 +131,103 @@ Hai bước kiểm tra nữa chạy trước khi bất kỳ người dùng chưa
   response userinfo khi email đến từ đó), lần đăng nhập bị
   từ chối với `access_denied`. Assertion SAML không có cờ như vậy, nên SAML dựa vào `AllowedDomains`
   thay thế.
+- **Tên miền không được là tên miền đã được một tổ chức khác xác minh.** Xem
+  [Tên miền mà một tổ chức đã xác minh](#domains-an-organization-has-verified).
 
 `federated_connection` là một tên thuộc tính được dành riêng. Nó không bao giờ được phát ra trên token, claim cùng tên trong id_token
 của một upstream OIDC bị loại bỏ, và việc tự đăng ký ẩn danh không thể đặt nó, nên chỉ các callback SSO
 mới có thể khẳng định một tài khoản đã đi qua kết nối nào.
+
+## Tên miền mà một tổ chức đã xác minh {#domains-an-organization-has-verified}
+
+Một tổ chức đã [xác minh một miền](organizations#domain-verification) thì nắm giữ nó, và không kết nối nào bảo đảm
+cho một địa chỉ thuộc miền đó thay mặt một tổ chức khác. Quy tắc giống nhau cho SAML và OIDC, và áp dụng cho lần
+đăng nhập liên kết đầu tiên, tức lần mà subject upstream chưa được liên kết với tài khoản nào:
+
+| Kết nối | Tiếp nhận tài khoản đã tồn tại | Tạo người dùng chưa biết |
+|---|---|---|
+| Thuộc tổ chức đã xác minh tên miền | được phép | đã xác nhận |
+| Thuộc bất kỳ tổ chức nào khác | bị từ chối | bị từ chối |
+| Cấp tenant, `AllowedDomains` liệt kê tên miền | được phép | đã xác nhận |
+| Cấp tenant, không có `AllowedDomains` | bị từ chối | được tạo với `EmailConfirmed` là false |
+
+"Được phép" vẫn phụ thuộc vào các bước kiểm tra khác trên trang này. Một lần tiếp nhận bị từ chối không gỡ bỏ
+đăng nhập bên ngoài nào của tài khoản và không cấp tư cách thành viên nào. Người dùng được tạo ở trạng thái chưa xác nhận không
+[tự động tham gia tổ chức](organizations#verified-domains-and-automatic-membership). Tên miền được so sánh nguyên vẹn
+và không phân biệt chữ hoa chữ thường; một `acme.com` đã xác minh không nói gì về `eu.acme.com`.
+
+**Một tên miền chưa tổ chức nào xác minh thì không được quy tắc này bảo vệ.** Khi đó các kết nối chỉ được xét theo
+`AllowedDomains`, chỉ mục tên miền SSO, với OIDC là `email_verified`, và với kết nối riêng của một tổ chức là
+[việc tài khoản thuộc về ai](#an-account-that-belongs-to-another-organization). Hãy xác minh một tên miền để nắm giữ nó.
+
+OIDC có thêm một quy tắc: một upstream báo `email_verified` là **false**, trong id_token hoặc, khi id_token mang địa chỉ
+mà không có claim này, tại userinfo endpoint, không thể tiếp nhận tài khoản đã tồn tại hoặc gỡ đăng nhập của kết nối
+khác khỏi tài khoản đó, bất kể tên miền của kết nối quy định gì. Một upstream không gửi claim này thì không bị đối xử
+như vậy.
+
+Bước kiểm tra này đọc toàn bộ danh sách tổ chức, nên nó chỉ chạy ở các lần đăng nhập liên kết đầu tiên, không bao giờ chạy cho
+người dùng đã liên kết quay lại. Nếu không đọc được danh sách, tên miền được coi là đã được một tổ chức khác xác minh.
+Một kết nối cấp tenant có `AllowedDomains` liệt kê tên miền thì không cần danh sách và không bị ảnh hưởng.
+
+Một tài khoản đã được liên kết với subject upstream không bị xét lại. Nó đăng nhập như trước, và qua một kết nối theo
+phạm vi tổ chức, nó được cấp tư cách thành viên đang hoạt động của tổ chức đó nếu chưa có hàng nào (một hàng
+`suspended` vẫn bị tạm ngưng). Vì vậy việc xác minh một tên miền, hay gỡ bỏ một tư cách thành viên, không chấm dứt
+một liên kết đã tạo trước đó. Để chấm dứt, hãy hủy liên kết danh tính
+(`DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}`) hoặc gỡ kết nối. Để giữ một người ở ngoài
+tổ chức trong khi liên kết vẫn còn, hãy tạm ngưng tư cách thành viên thay vì gỡ bỏ nó.
+
+### Tài khoản thuộc về một tổ chức khác {#an-account-that-belongs-to-another-organization}
+
+Kết nối riêng của một tổ chức không tiếp nhận tài khoản đã tồn tại thuộc về một tổ chức khác, trừ khi tổ chức của kết
+nối đã xác minh tên miền của địa chỉ. Một tài khoản thuộc về tổ chức khác khi nó có tư cách thành viên `active`,
+`suspended` hoặc `invited` của một tổ chức đó, hoặc khi thẻ `organizationId` của nó là bất cứ giá trị nào khác với id của tổ chức này
+hoặc giá trị cũ chỉ tổ chức này (giá trị mà tổ chức được tạo ra từ đó khi [backfill](organizations#backfill), hoặc tên
+hiển thị nếu không ghi lại giá trị như vậy), dù có tổ chức nào ứng với thẻ đó hay không. Lời mời vào tổ chức của kết
+nối không gỡ bỏ quy tắc này. Lần đăng nhập bị từ chối với `access_denied` như trên, kể cả khi không đọc được các tư
+cách thành viên. Tài khoản đã liên kết với kết nối vẫn đăng nhập như trước, và kết nối không thuộc tổ chức nào thì
+không bị ảnh hưởng.
+
+Để kết nối tiếp nhận được tài khoản như vậy, hãy để tổ chức của nó
+[xác minh tên miền](organizations#domain-verification). Quản trị viên cũng có thể liên kết thủ công từng tài khoản
+([`POST /api/v1/profile/{userId}/identities`](admin-api)). Người dùng đã đăng nhập không có cách nào tự thêm liên kết.
+
+## Tiếp nhận một tài khoản chưa từng xác nhận email {#adopting-an-account-that-never-confirmed-its-email}
+
+Một lần đăng nhập liên kết gắn vào tài khoản đã tồn tại theo email sẽ **tiếp nhận** tài khoản đó. Nếu địa chỉ của tài khoản
+đã được xác nhận (`EmailConfirmed`), tài khoản giữ nguyên mọi thứ nó có. Nếu chưa, mọi thứ trước đó có thể dùng để đăng nhập vào
+nó sẽ ngừng hoạt động ngay tại thời điểm tiếp nhận, áp dụng như nhau cho SAML và OIDC, cho kết nối theo phạm vi tổ chức lẫn
+kết nối tự động liên kết:
+
+- mật khẩu, và mọi mật khẩu đang chờ xác nhận, bị gỡ bỏ,
+- các yếu tố MFA, passkey và mã khôi phục bị gỡ bỏ,
+- mọi đăng nhập bên ngoài khác bị hủy liên kết, kể cả những cái do quản trị viên liên kết,
+- security stamp được xoay vòng và mọi grant, refresh token cùng access token được theo dõi đều bị thu hồi.
+
+Danh tính liên kết chỉ được liên kết sau khi tất cả những việc trên đã thành công; nếu bất kỳ bước nào thất bại, lần
+đăng nhập thất bại và lần sau sẽ thử lại. Một phiên trình duyệt được cấp trước đó kết thúc ở lần kiểm tra security stamp
+tiếp theo (`Auth:SecurityStampRevalidationMinutes`, mặc định 30). Cho đến lúc đó, phiên này đã bị từ chối tại
+`/connect/authorize`, khi chấp thuận thiết bị và khi chấp thuận quyền. Khi đó tài khoản không còn mật khẩu, và luồng đặt
+lại mật khẩu không gửi email cho tài khoản không có mật khẩu, nên chủ sở hữu đăng nhập qua nhà cung cấp danh tính. Bản
+thân việc tiếp nhận không đánh dấu địa chỉ là đã xác nhận.
+
+**Một tài khoản chỉ được tiếp nhận theo cách này một lần.** Tài khoản ghi lại rằng việc đó đã được thực hiện, kèm địa
+chỉ liên quan, và lần đăng nhập đầu tiên sau đó qua một kết nối khác được tin cậy cho địa chỉ này vẫn giữ mật khẩu,
+yếu tố thứ hai và phiên đăng nhập; yếu tố đã đăng ký vẫn được yêu cầu như với mọi tài khoản. Liên kết tới một kết nối
+khác vẫn được xử lý như với mọi tài khoản: bị gỡ khi kết nối mới có thẩm quyền đối với tên miền, nếu không thì việc
+đăng nhập bị từ chối. Một kết nối được tin cậy cho một địa chỉ khi nó không thuộc tổ chức nào, hoặc tổ chức của nó đã
+xác minh tên miền.
+
+- Khi kết nối của một tổ chức tiếp nhận một tài khoản ở tên miền chưa ai xác minh, việc đó chỉ được ghi nhớ cho tổ chức
+  ấy. Một kết nối được tin cậy khác vẫn gỡ những gì tài khoản đang có.
+- Tài khoản do một kết nối không thuộc tổ chức nào tạo ra và chưa từng có mật khẩu cũng không bị đặt lại.
+- Tài khoản được chuẩn bị bằng tự đăng ký, hoặc tạo qua kết nối của tổ chức khác, sẽ bị đặt lại.
+- Bản ghi gắn với địa chỉ: khi tài khoản chuyển sang địa chỉ khác, nó không còn hiệu lực.
+- [`POST /scim/v2/Users`](scim#adding-people) của thư mục tổ chức tuân theo cùng quy tắc.
+
+Bản ghi là thuộc tính tùy chỉnh `authagonal:server_record_no_registration_can_write:federated_adoption` trên tài khoản, được cả kho Azure Table, SQL và DynamoDB
+lưu giữ. Máy chủ lưu trữ có `IUserStore` riêng phải lưu `CustomAttributes`. Chỉ máy chủ Authagonal ghi các thuộc tính bắt
+đầu bằng `authagonal:`. Tài khoản được tiếp nhận hoặc tạo bởi bản phát hành trước không có bản ghi, nên lần liên kết đầu
+tiên tiếp theo với một tài khoản như vậy mà địa chỉ vẫn chưa được xác nhận sẽ gỡ những gì nó đang có, một lần.
 
 ## Ngăn IdP bên ngoài trở thành cái bẫy tự gây hại {#keep-external-idps-from-becoming-foot-guns}
 
@@ -216,7 +309,7 @@ kể cả request có `login_hint` khớp chính xác với các tên miền c�
 một lần cho mỗi tổ chức. Lần nhận thứ hai bên trong cùng một tổ chức vẫn bị từ chối với `domain_claimed`,
 trên cả hai giao thức, để một địa chỉ không thể định tuyến tới hai IdP của cùng một tổ chức. Chuyển một kết nối
 vào một tổ chức sẽ xóa các dòng chỉ mục của nó; chuyển nó trở lại (gửi `"organizationId": ""` tới endpoint cập nhật
-SAML) sẽ đăng ký lại chúng. Kết nối OIDC không có route cập nhật, nên phạm vi của chúng được đặt lúc tạo hoặc
+SAML) sẽ đăng ký lại chúng. Route cập nhật OIDC không thay đổi phạm vi, nên phạm vi của kết nối OIDC được đặt lúc tạo hoặc
 trong phần khởi tạo `OidcProviders`.
 
 **Mọi người đăng nhập qua nó đều là thành viên của nó.** SAML ACS và callback OIDC đóng dấu

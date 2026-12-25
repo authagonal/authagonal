@@ -15,6 +15,10 @@ public sealed class ProviderSeedService(
 {
     public async Task StartAsync(CancellationToken ct)
     {
+        // Before the seeding, and before the server takes traffic. A failure stops the start, as one while
+        // seeding does.
+        await SsoDomainRekey.RunAsync(ssoDomainStore, logger, ct);
+
         await SeedSamlProviders(ct);
         await SeedOidcProviders(ct);
     }
@@ -84,6 +88,7 @@ public sealed class ProviderSeedService(
                 seed.ProvisioningAttributeParams ?? existing?.ProvisioningAttributeParams ?? [];
             config.AllowUninvitedJit = seed.AllowUninvitedJit;
             config.AllowUnsolicitedResponses = seed.AllowUnsolicitedResponses;
+            config.AllowUnstatedAuthTime = seed.AllowUnstatedAuthTime;
             if (existing is not null) config.UpdatedAt = DateTimeOffset.UtcNow;
 
             await samlStore.UpsertAsync(config, ct);
@@ -185,6 +190,7 @@ public sealed class ProviderSeedService(
                 ProvisioningAttributeParams = seed.ProvisioningAttributeParams ?? [],
                 RevalidateOnRefresh = seed.RevalidateOnRefresh,
                 AllowUninvitedJit = seed.AllowUninvitedJit,
+                AllowUnstatedAuthTime = seed.AllowUnstatedAuthTime,
                 IsExternalConnection = seed.IsExternalConnection,
                 SessionExpClaim = seed.SessionExpClaim,
                 InteractionPath = seed.InteractionPath,
@@ -234,6 +240,9 @@ public sealed class ProviderSeedService(
 
         /// <summary>Accept IdP-initiated (unsolicited) responses on this connection. Default false.</summary>
         public bool AllowUnsolicitedResponses { get; set; }
+
+        /// <summary>See <see cref="SamlProviderConfig.AllowUnstatedAuthTime"/>. Default false.</summary>
+        public bool AllowUnstatedAuthTime { get; set; }
     }
 
     public sealed class OidcProviderSeed
@@ -259,5 +268,8 @@ public sealed class ProviderSeedService(
         public bool IsExternalConnection { get; set; }
         public string? SessionExpClaim { get; set; }
         public string? InteractionPath { get; set; }
+
+        /// <summary>See <see cref="OidcProviderConfig.AllowUnstatedAuthTime"/>. Default false.</summary>
+        public bool AllowUnstatedAuthTime { get; set; }
     }
 }

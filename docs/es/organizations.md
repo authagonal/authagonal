@@ -61,7 +61,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 });
 ```
 
-`Status` es `invited`, `active` o `suspended`. **Solo `active` autoriza la emisión de tokens.** Suspender en lugar de eliminar conserva el registro de quién invitó a quién.
+`Status` es `invited`, `active` o `suspended`. **Solo `active` autoriza la emisión de tokens.** Suspender en lugar de eliminar conserva el registro de quién invitó a quién. Un cuarto valor, `removed`, solo lo escribe un [`DELETE` de SCIM](scim#accounts-and-active) del directorio de una organización, allí donde borrar la fila no mantendría fuera a la persona. No es una pertenencia: la API de miembros y SCIM no la muestran, y añadir a la persona por cualquiera de las dos escribe una fila nueva en su lugar. Un host que lea `IOrganizationMembershipStore` directamente ve estas filas y tiene que omitirlas. Un `DELETE` de un administrador sobre una fila `removed` mediante la API de miembros responde `204` y levanta el bloqueo del directorio: con la pertenencia automática activada, una persona que cumpla los requisitos vuelve a ser miembro con su siguiente token. Ninguna ruta enumera estas filas.
 
 ### Invitaciones {#invitations}
 
@@ -71,7 +71,7 @@ Una fila `invited` lleva `InvitedByUserId`, `InvitedAt` y los roles que se ofrec
 - **Al iniciar sesión mediante una conexión SAML u OIDC limitada a una organización.** Que el propio IdP de la organización responda por la persona acepta la invitación (`FederatedOrganizationBinding`, 0.30.2). Sin esto, la barrera de pertenencia negaría un token a una persona invitada que solo inicia sesión mediante SSO.
 - **Pertenencia automática** (más abajo), cuando el usuario cumple los requisitos.
 
-Una fila `suspended` nunca se promueve por ninguna de estas vías y ningún inicio de sesión la modifica.
+Ni una fila `suspended` ni una `removed` se promueve por ninguna de estas vías, y ningún inicio de sesión las modifica.
 
 ### Dominios verificados y pertenencia automática {#verified-domains-and-automatic-membership}
 
@@ -83,7 +83,9 @@ Una fila `suspended` nunca se promueve por ninguna de estas vías y ningún inic
 - `AuthUser.EmailConfirmed` es true,
 - la parte del correo electrónico que sigue a la última `@`, en minúsculas, es **exactamente** igual a un dominio con `VerifiedAt` establecido. Un `acme.com` verificado no admite a `user@eu.acme.com`.
 
-Si no hay fila, se crea como `active` sin roles; una fila `invited` se promueve; una fila `suspended` nunca se toca. Se aplica en la autorización y en cada actualización, así que, mientras el indicador esté activado, eliminar la fila de un miembro que cumple los requisitos no lo mantiene fuera (vuelve a unirse con su siguiente token); suspéndalo en su lugar. Una organización heredada solo de `AuthUser.OrganizationId` nunca se une automáticamente. Cada unión automática se registra en el nivel Information.
+`EmailConfirmed` cuenta sea cual sea la forma y el momento en que se confirmó la dirección: una cuenta confirmada con anterioridad, incluso mediante un inicio de sesión a través de otra conexión antes de que la organización verificara el dominio, cumple el requisito.
+
+Si no hay fila, se crea como `active` sin roles; una fila `invited` se promueve; una fila `suspended` o `removed` nunca se toca. Se aplica en la autorización y en cada actualización, así que, mientras el indicador esté activado, eliminar la fila de un miembro que cumple los requisitos no lo mantiene fuera (vuelve a unirse con su siguiente token); suspéndalo en su lugar. Una organización heredada solo de `AuthUser.OrganizationId` nunca se une automáticamente. Cada unión automática se registra en el nivel Information.
 
 ### Pertenencia a partir de un token SCIM {#membership-from-a-scim-token}
 
@@ -125,6 +127,19 @@ Una coincidencia establece `VerifiedAt` y escribe `organization.domain_verified`
 La lectura de DNS pasa por `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` devuelve los valores TXT publicados en un nombre, una lista vacía cuando no hay ninguno, y lanza una excepción cuando la consulta falla (se informa como `verification_failed`; el texto de la excepción nunca se devuelve). El valor predeterminado lee DNS real mediante DnsClient y une las cadenas de caracteres de un registro en un solo valor. Se registra con `TryAdd`, así que un resolvedor que registre antes de `AddAuthagonal()` (uno interno, DNS sobre HTTPS) prevalece.
 
 **Verificado sin prueba de DNS.** Un host que ya tiene su propia prueba de un dominio, o que importa dominios verificados desde otro sistema, se salta el registro TXT: `POST /api/v1/organizations/{id}/domains` con `{ "domain": "acme.com", "verified": true }` registra la reclamación como verificada de inmediato, sea nueva o una reclamación sin verificar que ya existía, y establece `VerifiedAt`. El dominio de otra organización sigue dando `409 domain_taken`, y sin la marca una reclamación sigue sin verificar. La fila de auditoría es `organization.domain_added` (reclamación nueva) o `organization.domain_verified` (reclamación existente); su detalle termina en `proof=none`.
+
+### Qué significa un dominio verificado para el inicio de sesión único {#what-a-verified-domain-means-for-single-sign-on}
+
+Un dominio verificado pertenece a su organización. Una conexión SSO que pertenece a **otra** organización
+no puede adoptar una cuenta en ese dominio ni crear una. Una conexión de nivel de inquilino cuyo `AllowedDomains`
+incluye el dominio adopta una cuenta existente y crea una confirmada. Una conexión de nivel de inquilino sin
+`AllowedDomains` no adopta ninguna cuenta allí, y crea a un usuario desconocido con el correo sin confirmar. Una
+cuenta ya vinculada a un sujeto del IdP de origen no se vuelve a evaluar. La regla completa está en
+[Dominios que una organización ha verificado](self-service-sso#domains-an-organization-has-verified).
+
+Un dominio que ninguna organización ha verificado no está protegido: reclamarlo sin verificarlo no cambia nada
+sobre qué conexiones pueden hablar por él. Aun así, la conexión propia de una organización no adopta allí
+[una cuenta que pertenezca a otra organización](self-service-sso#an-account-that-belongs-to-another-organization).
 
 ## Backfill {#backfill}
 
@@ -247,7 +262,7 @@ Las filas anteriores pasan por `AuditEntry` (`Authagonal.Core.Services`), que ll
 
 ### Filas de auditoría por organización {#audit-rows-by-organization}
 
-`IAuditLogger` tiene un miembro de interfaz predeterminado, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, que reenvía sin cambios al `LogAsync(actor, action, entityType, entityId, detail, ct)` de seis parámetros. `AuditEntry` es `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Cada fila que la biblioteca escribe sobre una organización pasa por el nuevo miembro con `OrganizationId` establecido: las acciones `organization.*` anteriores (incluidas `organization.member.invited` de la invitación y `organization.member.joined` de la activación), la fila `scim.organization_member_added` y las demás filas de [SCIM con alcance de organización](scim#audit-and-events), y las filas de las conexiones SSO y de los tokens SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` y `scim_token.revoked`) de una conexión o un token vinculados a una organización, cuyo `OrganizationId` es null cuando no lo están. Dos filas no llevan ninguno: `organization.backfill`, que abarca muchas organizaciones, y `user.invited`, que se refiere al usuario (la fila propia de la organización se escribe en la misma llamada). `user.invite_resent` lleva el id de la organización de la invitación pendiente, y ninguno cuando no hay una única organización pendiente.
+`IAuditLogger` tiene un miembro de interfaz predeterminado, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, que reenvía sin cambios al `LogAsync(actor, action, entityType, entityId, detail, ct)` de seis parámetros. `AuditEntry` es `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Cada fila que la biblioteca escribe sobre una organización pasa por el nuevo miembro con `OrganizationId` establecido: las acciones `organization.*` anteriores (incluidas `organization.member.invited` de la invitación y `organization.member.joined` de la activación), la fila `scim.organization_member_added` y las demás filas de [SCIM con alcance de organización](scim#audit-and-events), y las filas de las conexiones SSO y de los tokens SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.updated`, `oidc_connection.deleted`, `scim_token.created` y `scim_token.revoked`) de una conexión o un token vinculados a una organización, cuyo `OrganizationId` es null cuando no lo están. Dos filas no llevan ninguno: `organization.backfill`, que abarca muchas organizaciones, y `user.invited`, que se refiere al usuario (la fila propia de la organización se escribe en la misma llamada). `user.invite_resent` lleva el id de la organización de la invitación pendiente, y ninguno cuando no hay una única organización pendiente.
 
 Un logger que sobrescriba el miembro puede almacenar y leer filas por organización; uno que solo implemente el método de seis parámetros recibe cada fila exactamente como antes, así que un host que no cambia nada no ve ningún cambio. La biblioteca no guarda filas de auditoría propias, así que leerlas por organización es tarea del logger del host. Para lo que la biblioteca sí almacena, véase [Leer los eventos de una organización](#reading-an-organizations-events).
 
@@ -316,7 +331,7 @@ Un **sujeto** es una organización (por su id) o una pertenencia (por id de orga
 | `organization.member.invited` | una pertenencia pasa a `invited` (desde inexistente, `active` o `suspended`) | `Membership` tras el cambio |
 | `organization.member.joined` | una pertenencia pasa a `active` (desde inexistente, `invited` o `suspended`) | `Membership` tras el cambio |
 | `organization.member.suspended` | una pertenencia pasa a `suspended` | `Membership` tras el cambio |
-| `organization.member.removed` | se elimina una pertenencia | `Membership` tal como era antes de la eliminación |
+| `organization.member.removed` | se elimina una pertenencia, o un directorio la marca como `removed` | `Membership` tal como era antes de la eliminación |
 | `organization.member.roles_changed` | cambia el conjunto de roles que cuentan (`EffectiveRoles()`) y no el estado | `Membership` tras el cambio |
 | `organization.domain.verified` | `VerifiedAt` de un dominio pasa de null a tener valor, o se añade un dominio ya verificado (también se dispara `organization.updated`) | `Organization` tras el cambio y `Domain` verificado |
 | `organization.domain.removed` | se quita un dominio de la organización | `Organization` tras el cambio y `Domain` tal como era (no hay estado posterior) |
@@ -442,7 +457,11 @@ La organización se resuelve en este orden:
 4. **`OAuthClient.RestrictedToOrganizationIds`, cuando tiene exactamente una entrada.** Una aplicación por empresa cliente nombra su organización una sola vez, en el registro, y su parte de confianza nunca envía ningún parámetro. Esta es la forma que quieren la mayoría de los productos con una instancia por empresa cliente.
 5. **`AuthUser.OrganizationId`**: la organización almacenada en la propia cuenta.
 
-Las reglas 1-4 son selecciones *explícitas* y deben cumplir la pertenencia. La regla 5 no lo es: el propio registro de la cuenta es la afirmación de pertenencia, y exigir una segunda dejaría fuera a todos los usuarios preexistentes en el momento en que se creara la organización correspondiente.
+Las reglas 1-4 son selecciones *explícitas* y deben cumplir la pertenencia. La regla 5 no exige una pertenencia: el propio registro de la cuenta es la afirmación de pertenencia, y exigir una segunda dejaría fuera a todos los usuarios preexistentes en el momento en que se creara la organización correspondiente. Aun así, una pertenencia que existe prevalece sobre el registro. Un miembro `suspended` o `removed` no hereda nada de `AuthUser.OrganizationId` (el token no lleva `org_id`), y eliminar una pertenencia, mediante la API de administración u `OrganizationOperations`, también borra el `OrganizationId` de la cuenta cuando nombra esa organización, ya que una fila borrada no se puede distinguir de una que nunca existió. Un host que borre filas de pertenencia directamente mediante `IOrganizationMembershipStore` tiene que borrar el campo él mismo.
+
+Al eliminar a un miembro se anota en la cuenta lo que la eliminación quitó. Volver a añadir a la persona a la organización (mediante la API de miembros, su directorio, la pertenencia automática o un inicio de sesión por su propia conexión) restituye el `OrganizationId`, salvo que desde entonces se haya asignado otro a la cuenta. Una suspensión solo cuenta para la organización en la que está: cuando un valor heredado nombra dos organizaciones, una pertenencia activa en una de ellas permite que la cuenta siga llevándolo, y eliminar a la persona de la otra lo deja en su sitio.
+
+Una aplicación de [aprovisionamiento](provisioning) que devuelve una organización la está asignando. Una cuenta sin `OrganizationId` toma la que devuelve una aplicación, y a una aplicación que aún no ha aprovisionado al usuario se le sigue preguntando más tarde, por ejemplo cuando se autoriza por primera vez un cliente que la requiere. Así que una aplicación que siga devolviendo la organización para un miembro eliminado vuelve a poner la etiqueta: elimine al miembro también allí.
 
 Antes de que nadie se haya autenticado (descubrimiento del dominio de origen, la lista de proveedores de la página de inicio de sesión, `/sso-check`), no hay usuario ni concesión, por lo que las reglas 3 y 4 y, después, `ITenantContext.OrganizationId` se resuelven por sí solas. Consulte [Conexiones limitadas a una organización](self-service-sso#organisation-scoped-connections).
 
@@ -574,7 +593,7 @@ Así, volver a etiquetar una cuenta no cambia lo que userinfo dice sobre un toke
 
 La organización para la que se emitió una concesión se traslada a través de cada rotación de actualización, y se vuelve a comprobar en cada una. Por lo tanto, tres cosas surten efecto en la siguiente rotación en lugar de esperar a que termine la duración de la actualización:
 
-- revocar o suspender una pertenencia,
+- eliminar o suspender una pertenencia,
 - deshabilitar una organización (`Enabled = false`),
 - reducir el `RestrictedToOrganizationIds` de un cliente.
 
@@ -582,7 +601,7 @@ La organización para la que se emitió una concesión se traslada a través de 
 
 Para terminar de verdad una sesión, revoque la concesión: `POST /connect/revocation` con el token de actualización, o `GrantRevocation` en el lado del host. Deshabilitar una organización es un control, no una revocación.
 
-Una concesión que simplemente heredó la organización de la cuenta se vuelve a derivar en cada rotación, de modo que volver a etiquetar una cuenta sigue surtiendo efecto.
+Una concesión que simplemente heredó la organización de la cuenta se vuelve a derivar en cada rotación, de modo que volver a etiquetar una cuenta sigue surtiendo efecto. Lo mismo ocurre con una suspensión o eliminación: la actualización tiene éxito y los nuevos tokens no llevan `org_id`. Un cliente restringido a dos o más organizaciones es la excepción: sin ninguna organización que deducir, no hay con qué elegir entre ellas, y la actualización se rechaza con `400 invalid_grant` mientras dure esa situación.
 
 **Cambiar de organización es una nueva solicitud de autorización**, no una actualización. Envíe de nuevo `/connect/authorize` con otro `organization`; la sesión existente se reutiliza, por lo que no hay un segundo inicio de sesión, y comienza una nueva concesión. No espere que el endpoint de actualización cambie de organización: no tiene agente de usuario ni consentimiento, y la concesión registra los ámbitos aprobados para la organización para la que se emitió.
 
@@ -637,6 +656,8 @@ Nada cambia hasta que existe una organización. Sin registros:
 - un token para un usuario sin organización no lleva ninguno de los tres claims,
 - los ámbitos restringidos por rol se filtran en la autorización únicamente con los roles propios de la cuenta, como antes,
 - no se registra ni se entrega ningún evento de organización, y no existe ninguna tabla para ellos, hasta que un host llama a `AddAuthagonalOrganizationEvents`.
+
+Una pertenencia eliminada por una versión anterior dejaba en su sitio el `OrganizationId` de la cuenta, y una cuenta así no se puede distinguir de una que nunca tuvo una pertenencia. Para que deje de llevar esa organización, vuelva a añadir la pertenencia como `suspended`.
 
 Una vez que cree organizaciones, conceda las pertenencias **antes** de apuntar un cliente o una parte de confianza a una de ellas: una selección explícita exige una pertenencia activa, y se rechazará a una empresa cliente cuyos usuarios tengan registros pero no pertenencias.
 

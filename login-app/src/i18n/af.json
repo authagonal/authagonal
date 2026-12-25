@@ -12,6 +12,7 @@
   "continueWithSso": "Gaan voort met SSO",
   "errorInvalidCredentials": "Ongeldige e-pos of wagwoord",
   "errorLockedOut": "Rekening gesluit. Probeer weer oor {{seconds}} sekondes",
+  "errorLockedOutLater": "Rekening gesluit. Probeer later weer.",
   "errorEmailNotConfirmed": "Gaan asseblief jou e-pos na om jou rekening te verifieer",
   "errorSsoRequired": "Enkelaanmelding word vir hierdie rekening vereis",
   "errorEmailRequired": "E-pos word vereis",

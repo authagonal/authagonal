@@ -66,6 +66,10 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     public const string AdminScope = "authagonal-admin";
 
     public InMemoryUserStore UserStore { get; } = new();
+
+    /// <summary>Set before the host starts to run the endpoints against a real user store.</summary>
+    public IUserStore? UserStoreOverride { get; set; }
+
     public InMemoryClientStore ClientStore { get; } = new();
     public InMemoryGrantStore GrantStore { get; } = new();
 
@@ -77,6 +81,12 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
     /// a test can assert on it directly while the host sees the decorated instance.
     /// </remarks>
     public Func<IGrantStore, IGrantStore>? GrantStoreDecorator { get; set; }
+    /// <summary>
+    /// Wraps the MFA store before registration, for tests that need one operation to fail. Set before the
+    /// first <c>CreateClient()</c>; reads and writes still land in <see cref="MfaStore"/>.
+    /// </summary>
+    public Func<IMfaStore, IMfaStore>? MfaStoreDecorator { get; set; }
+
     public InMemorySigningKeyStore SigningKeyStore { get; } = new();
     public InMemorySsoDomainStore SsoDomainStore { get; } = new();
     public InMemorySamlProviderStore SamlProviderStore { get; } = new();
@@ -401,7 +411,7 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         // In-memory stores (replacing Azure Table Storage). These also skip AddAuthagonal's storage block
         // entirely — it is gated on `!services.Any(IUserStore)` — which is why this host needs no
         // connection string and no Azurite.
-        services.AddSingleton<IUserStore>(UserStore);
+        services.AddSingleton<IUserStore>(UserStoreOverride ?? UserStore);
         services.AddSingleton<IClientStore>(ClientStore);
         // Wrappable, so a test can make one grant-store operation fail the way a concurrent writer would.
         // The refresh grace window's conditional write is a TOCTOU that sequential HTTP calls cannot produce.
@@ -418,7 +428,7 @@ public sealed class AuthagonalTestFactory : IAsyncDisposable
         // body parameter and 400s before the handler. Its absence here is also why the store-backed
         // IProvisioningAppProvider was never exercised by this host.
         services.AddSingleton<IProvisioningAppStore>(ProvisioningAppStore);
-        services.AddSingleton<IMfaStore>(MfaStore);
+        services.AddSingleton<IMfaStore>(MfaStoreDecorator is null ? MfaStore : MfaStoreDecorator(MfaStore));
         services.AddSingleton<IScimTokenStore>(ScimTokenStore);
         services.AddSingleton<IScimGroupStore>(ScimGroupStore);
         services.AddSingleton<IScimGroupRoleMappingStore>(ScimGroupRoleMappingStore);

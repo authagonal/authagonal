@@ -61,7 +61,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 });
 ```
 
-`Status` là `invited`, `active` hoặc `suspended`. **Chỉ `active` mới cho phép phát hành token.** Tạm ngưng thay vì xóa sẽ giữ lại hồ sơ ai đã mời ai.
+`Status` là `invited`, `active` hoặc `suspended`. **Chỉ `active` mới cho phép phát hành token.** Tạm ngưng thay vì xóa sẽ giữ lại hồ sơ ai đã mời ai. Giá trị thứ tư, `removed`, chỉ được ghi bởi một [`DELETE` SCIM](scim#accounts-and-active) từ thư mục của tổ chức, ở nơi mà việc xóa hàng không giữ được người đó ở ngoài. Đây không phải là tư cách thành viên: API thành viên và SCIM không hiển thị nó, và khi thêm người đó qua một trong hai, một hàng mới sẽ được ghi đè lên. Một host tự đọc `IOrganizationMembershipStore` sẽ thấy các hàng này và phải bỏ qua chúng. Khi quản trị viên `DELETE` một hàng `removed` qua API thành viên, câu trả lời là `204` và việc chặn của thư mục được gỡ bỏ: nếu tự động kết nạp đang bật, người đủ điều kiện lại là thành viên ở token tiếp theo. Không có route nào liệt kê các hàng này.
 
 ### Lời mời {#invitations}
 
@@ -71,7 +71,7 @@ Một dòng `invited` mang `InvitedByUserId`, `InvitedAt` và các vai trò đư
 - **Đăng nhập qua một kết nối SAML hoặc OIDC theo phạm vi tổ chức.** Việc IdP của chính tổ chức đó xác nhận cho người đó đồng nghĩa với chấp nhận lời mời (`FederatedOrganizationBinding`, 0.30.2). Nếu không có điều này, một người được mời chỉ luôn đăng nhập qua SSO sẽ bị phép kiểm tra tư cách thành viên từ chối cấp token.
 - **Tư cách thành viên tự động** (bên dưới), khi người dùng đủ điều kiện.
 
-Một dòng `suspended` không bao giờ được nâng lên bởi bất kỳ đường nào trong số này và không lần đăng nhập nào thay đổi nó.
+Cả dòng `suspended` lẫn dòng `removed` đều không được nâng lên bởi bất kỳ đường nào trong số này và không lần đăng nhập nào thay đổi chúng.
 
 ### Tên miền đã xác minh và tư cách thành viên tự động {#verified-domains-and-automatic-membership}
 
@@ -83,7 +83,9 @@ Một dòng `suspended` không bao giờ được nâng lên bởi bất kỳ đ
 - `AuthUser.EmailConfirmed` là true,
 - phần email sau ký tự `@` cuối cùng, chuyển thành chữ thường, bằng **chính xác** một tên miền có `VerifiedAt` được đặt. Một `acme.com` đã xác minh không chấp nhận `user@eu.acme.com`.
 
-Nếu chưa có bản ghi, một bản ghi `active` không có vai trò nào sẽ được tạo; bản ghi `invited` được nâng cấp; bản ghi `suspended` không bao giờ bị động tới. Cơ chế này áp dụng tại authorize và ở mọi lần refresh, nên khi cờ đang bật, việc xóa bản ghi của một thành viên đủ điều kiện không ngăn được họ (họ sẽ tham gia lại ở token tiếp theo); hãy tạm ngưng họ thay vào đó. Một tổ chức chỉ được thừa hưởng từ `AuthUser.OrganizationId` không bao giờ tự động kết nạp. Mỗi lần tự động kết nạp được ghi log ở mức Information.
+`EmailConfirmed` được tính bất kể địa chỉ được xác nhận bằng cách nào và khi nào: tài khoản đã được xác nhận trước đó, kể cả qua một lần đăng nhập bằng kết nối khác trước khi tổ chức xác minh tên miền, vẫn đủ điều kiện.
+
+Nếu chưa có bản ghi, một bản ghi `active` không có vai trò nào sẽ được tạo; bản ghi `invited` được nâng cấp; bản ghi `suspended` hoặc `removed` không bao giờ bị động tới. Cơ chế này áp dụng tại authorize và ở mọi lần refresh, nên khi cờ đang bật, việc xóa bản ghi của một thành viên đủ điều kiện không ngăn được họ (họ sẽ tham gia lại ở token tiếp theo); hãy tạm ngưng họ thay vào đó. Một tổ chức chỉ được thừa hưởng từ `AuthUser.OrganizationId` không bao giờ tự động kết nạp. Mỗi lần tự động kết nạp được ghi log ở mức Information.
 
 ### Tư cách thành viên từ một SCIM token {#membership-from-a-scim-token}
 
@@ -125,6 +127,19 @@ Khi khớp, `VerifiedAt` được đặt và `organization.domain_verified` đư
 Việc đọc DNS đi qua `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` trả về các giá trị TXT được công bố tại một tên, một danh sách rỗng khi không có, và ném ngoại lệ khi truy vấn thất bại (được báo là `verification_failed`; nội dung ngoại lệ không bao giờ được trả về). Mặc định đọc DNS thật qua DnsClient và nối các chuỗi ký tự của một bản ghi thành một giá trị. Nó được đăng ký bằng `TryAdd`, nên một resolver bạn đăng ký trước `AddAuthagonal()` (một resolver nội bộ, DNS qua HTTPS) sẽ được ưu tiên.
 
 **Đã xác minh mà không cần bằng chứng DNS.** Một host đã có bằng chứng riêng về một miền, hoặc đang đưa các miền đã xác minh từ hệ thống khác vào, sẽ bỏ qua bản ghi TXT: `POST /api/v1/organizations/{id}/domains` với `{ "domain": "acme.com", "verified": true }` ghi nhận yêu cầu là đã xác minh ngay, dù là yêu cầu mới hay yêu cầu chưa xác minh đã có, và đặt `VerifiedAt`. Miền của một tổ chức khác vẫn trả về `409 domain_taken`, và nếu không có cờ này thì yêu cầu vẫn chưa được xác minh. Dòng kiểm toán là `organization.domain_added` (yêu cầu mới) hoặc `organization.domain_verified` (yêu cầu đã có); phần chi tiết kết thúc bằng `proof=none`.
+
+### Tên miền đã xác minh có ý nghĩa gì với đăng nhập một lần {#what-a-verified-domain-means-for-single-sign-on}
+
+Một tên miền đã xác minh do tổ chức của nó nắm giữ. Một kết nối SSO thuộc về tổ chức **khác** không thể
+tiếp nhận tài khoản ở tên miền đó hoặc tạo một tài khoản. Một kết nối cấp tenant có `AllowedDomains` liệt kê
+tên miền thì tiếp nhận tài khoản đã tồn tại và tạo tài khoản đã xác nhận. Một kết nối cấp tenant không có
+`AllowedDomains` không tiếp nhận tài khoản nào ở đó, và tạo người dùng chưa biết với email chưa xác nhận. Một tài
+khoản đã được liên kết với một subject upstream không bị xét lại. Quy tắc đầy đủ nằm ở
+[Tên miền mà một tổ chức đã xác minh](self-service-sso#domains-an-organization-has-verified).
+
+Một tên miền chưa tổ chức nào xác minh thì không được bảo vệ: đăng ký nó mà không xác minh không thay đổi gì về
+việc kết nối nào được phép đại diện cho nó. Dù vậy, kết nối riêng của một tổ chức vẫn không tiếp nhận ở đó
+[tài khoản thuộc về một tổ chức khác](self-service-sso#an-account-that-belongs-to-another-organization).
 
 ## Backfill {#backfill}
 
@@ -247,7 +262,7 @@ Các dòng ở trên đi qua `AuditEntry` (`Authagonal.Core.Services`), vốn ma
 
 ### Dòng audit theo tổ chức {#audit-rows-by-organization}
 
-`IAuditLogger` có một default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, chuyển tiếp nguyên trạng tới `LogAsync(actor, action, entityType, entityId, detail, ct)` sáu tham số. `AuditEntry` là `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Mọi dòng thư viện ghi về một tổ chức đều đi qua member mới này với `OrganizationId` được đặt: các action `organization.*` ở trên (gồm `organization.member.invited` của lời mời và `organization.member.joined` của bước kích hoạt), dòng `scim.organization_member_added` và các dòng khác của [SCIM theo phạm vi tổ chức](scim#audit-and-events), và các dòng của kết nối SSO và token SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` và `scim_token.revoked`) của một kết nối hoặc token gắn với tổ chức, trong đó `OrganizationId` là null khi chúng không gắn. Hai dòng không mang tổ chức nào: `organization.backfill`, vốn trải qua nhiều tổ chức, cùng `user.invited`, vốn nói về người dùng (dòng riêng của tổ chức được ghi trong cùng lời gọi). `user.invite_resent` mang id của tổ chức mà lời mời đang chờ thuộc về, và không mang id nào khi không có một tổ chức duy nhất đang chờ.
+`IAuditLogger` có một default interface member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, chuyển tiếp nguyên trạng tới `LogAsync(actor, action, entityType, entityId, detail, ct)` sáu tham số. `AuditEntry` là `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Mọi dòng thư viện ghi về một tổ chức đều đi qua member mới này với `OrganizationId` được đặt: các action `organization.*` ở trên (gồm `organization.member.invited` của lời mời và `organization.member.joined` của bước kích hoạt), dòng `scim.organization_member_added` và các dòng khác của [SCIM theo phạm vi tổ chức](scim#audit-and-events), và các dòng của kết nối SSO và token SCIM (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.updated`, `oidc_connection.deleted`, `scim_token.created` và `scim_token.revoked`) của một kết nối hoặc token gắn với tổ chức, trong đó `OrganizationId` là null khi chúng không gắn. Hai dòng không mang tổ chức nào: `organization.backfill`, vốn trải qua nhiều tổ chức, cùng `user.invited`, vốn nói về người dùng (dòng riêng của tổ chức được ghi trong cùng lời gọi). `user.invite_resent` mang id của tổ chức mà lời mời đang chờ thuộc về, và không mang id nào khi không có một tổ chức duy nhất đang chờ.
 
 Một logger ghi đè member này có thể lưu và đọc các dòng theo tổ chức; logger chỉ triển khai phương thức sáu tham số nhận mọi dòng đúng như trước, nên một host không đổi gì sẽ không thấy gì thay đổi. Thư viện không tự lưu dòng audit nào, vì vậy việc đọc chúng theo tổ chức là việc của logger của host. Với những gì chính thư viện lưu, xem [Đọc các sự kiện của một tổ chức](#reading-an-organizations-events).
 
@@ -316,7 +331,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `organization.member.invited` | một tư cách thành viên trở thành `invited` (từ chưa có, `active` hoặc `suspended`) | `Membership` sau thay đổi |
 | `organization.member.joined` | một tư cách thành viên trở thành `active` (từ chưa có, `invited` hoặc `suspended`) | `Membership` sau thay đổi |
 | `organization.member.suspended` | một tư cách thành viên trở thành `suspended` | `Membership` sau thay đổi |
-| `organization.member.removed` | một tư cách thành viên bị xóa | `Membership` như trước khi bị gỡ |
+| `organization.member.removed` | một tư cách thành viên bị xóa, hoặc một thư mục đánh dấu nó là `removed` | `Membership` như trước khi bị gỡ |
 | `organization.member.roles_changed` | tập vai trò được tính (`EffectiveRoles()`) thay đổi còn trạng thái thì không | `Membership` sau thay đổi |
 | `organization.domain.verified` | `VerifiedAt` của một miền đổi từ null sang có giá trị, hoặc một miền được thêm vào đã được xác minh (`organization.updated` cũng được kích hoạt) | `Organization` sau thay đổi, và `Domain` như đã xác minh |
 | `organization.domain.removed` | một miền bị gỡ khỏi tổ chức | `Organization` sau thay đổi, và `Domain` như trước đó (không có trạng thái sau) |
@@ -442,7 +457,11 @@ Tổ chức được phân giải theo thứ tự sau:
 4. **`OAuthClient.RestrictedToOrganizationIds`, khi nó chứa đúng một mục.** Một ứng dụng dành riêng cho từng khách hàng nêu tổ chức của mình một lần, lúc đăng ký, và relying party của nó không bao giờ gửi tham số nào. Đây là dạng mà hầu hết các sản phẩm một-instance-mỗi-khách-hàng mong muốn.
 5. **`AuthUser.OrganizationId`**: tổ chức được lưu trên chính tài khoản.
 
-Các quy tắc 1-4 là các lựa chọn *tường minh* và phải thỏa mãn điều kiện thành viên. Quy tắc 5 thì không: bản thân bản ghi tài khoản đã là lời khẳng định thuộc về tổ chức, và đòi hỏi thêm một lời khẳng định thứ hai sẽ khóa ngoài mọi người dùng đã có từ trước ngay khi tổ chức tương ứng được tạo.
+Các quy tắc 1-4 là các lựa chọn *tường minh* và phải thỏa mãn điều kiện thành viên. Quy tắc 5 không đòi hỏi tư cách thành viên: bản thân bản ghi tài khoản đã là lời khẳng định thuộc về tổ chức, và đòi hỏi thêm một lời khẳng định thứ hai sẽ khóa ngoài mọi người dùng đã có từ trước ngay khi tổ chức tương ứng được tạo. Một tư cách thành viên đang tồn tại vẫn được ưu tiên hơn bản ghi. Thành viên `suspended` hoặc `removed` không thừa hưởng gì từ `AuthUser.OrganizationId` (token không mang `org_id`), và việc gỡ bỏ một tư cách thành viên, qua admin API hoặc `OrganizationOperations`, cũng xóa `OrganizationId` của tài khoản khi nó chỉ tới tổ chức đó, vì một hàng đã xóa không thể phân biệt được với một hàng chưa từng tồn tại. Một host xóa trực tiếp các hàng thành viên qua `IOrganizationMembershipStore` phải tự xóa trường này.
+
+Khi gỡ một thành viên, tài khoản ghi lại những gì việc gỡ đã lấy đi. Thêm người đó trở lại tổ chức (qua API thành viên, thư mục của tổ chức, tự động kết nạp hoặc đăng nhập qua kết nối riêng của tổ chức) sẽ khôi phục `OrganizationId`, trừ khi từ đó tài khoản đã được gán giá trị khác. Việc tạm ngưng chỉ tính cho tổ chức nơi nó được đặt: khi một giá trị cũ chỉ tới hai tổ chức, tư cách thành viên đang hoạt động ở một trong hai cho phép tài khoản vẫn mang giá trị đó, và việc gỡ người đó khỏi tổ chức kia vẫn giữ nguyên nó.
+
+Một ứng dụng [cấp phát](provisioning) trả về một tổ chức tức là đang gán tổ chức đó. Tài khoản không có `OrganizationId` nhận giá trị mà ứng dụng trả về, và một ứng dụng chưa cấp phát người dùng vẫn được hỏi sau đó, ví dụ khi một client yêu cầu nó được ủy quyền lần đầu. Vì vậy một ứng dụng vẫn trả về tổ chức cho một thành viên đã bị gỡ sẽ gắn lại nhãn: hãy gỡ thành viên đó ở đó nữa.
 
 Trước khi có ai xác thực (home-realm discovery, danh sách provider trên trang đăng nhập, `/sso-check`), chưa có người dùng và chưa có grant, nên chỉ các quy tắc 3, 4 và sau đó `ITenantContext.OrganizationId` được phân giải. Xem [Kết nối theo phạm vi tổ chức](self-service-sso#organisation-scoped-connections).
 
@@ -574,7 +593,7 @@ Vì vậy gắn nhãn lại một tài khoản không làm thay đổi những g
 
 Tổ chức mà một grant được phát hành cho được mang qua mọi lần xoay vòng refresh, và được kiểm tra lại ở mỗi lần. Vì vậy ba điều sau có hiệu lực ở lần xoay vòng tiếp theo thay vì phải đợi hết thời gian sống của refresh:
 
-- thu hồi hoặc tạm ngưng một tư cách thành viên,
+- gỡ bỏ hoặc tạm ngưng một tư cách thành viên,
 - tắt một tổ chức (`Enabled = false`),
 - thu hẹp `RestrictedToOrganizationIds` của một client.
 
@@ -582,7 +601,7 @@ Tổ chức mà một grant được phát hành cho được mang qua mọi l�
 
 Để thực sự kết thúc một phiên, hãy thu hồi grant: `POST /connect/revocation` với refresh token, hoặc `GrantRevocation` ở phía host. Tắt một tổ chức là một cổng chặn, không phải một lần thu hồi.
 
-Một grant chỉ thừa hưởng tổ chức của tài khoản thì được suy ra lại ở mỗi lần xoay vòng, nên việc gắn nhãn lại một tài khoản vẫn có hiệu lực.
+Một grant chỉ thừa hưởng tổ chức của tài khoản thì được suy ra lại ở mỗi lần xoay vòng, nên việc gắn nhãn lại một tài khoản vẫn có hiệu lực. Việc tạm ngưng hoặc gỡ bỏ cũng vậy: lần refresh thành công và các token mới không mang `org_id`. Client bị giới hạn ở hai tổ chức trở lên là ngoại lệ: khi không còn tổ chức nào để suy ra thì không có gì để chọn giữa chúng, và lần refresh bị từ chối với `400 invalid_grant` chừng nào tình trạng đó còn kéo dài.
 
 **Chuyển tổ chức là một authorization request mới**, không phải một lần refresh. Gửi lại `/connect/authorize` với một `organization` khác; phiên hiện có được dùng lại, nên không cần đăng nhập lần thứ hai, và một grant mới bắt đầu. Đừng mong endpoint refresh thay đổi tổ chức: nó không có user agent và không có bước chấp thuận, và grant ghi lại các scope đã được chấp thuận cho tổ chức mà nó được phát hành cho.
 
@@ -637,6 +656,8 @@ Không có gì thay đổi cho tới khi một tổ chức tồn tại. Khi chư
 - token cho một người dùng không có tổ chức không mang claim nào trong ba claim,
 - các scope giới hạn theo vai trò tại authorize chỉ được lọc theo vai trò riêng của tài khoản, như trước,
 - không có sự kiện tổ chức nào được ghi hay chuyển đi, và không có bảng nào cho chúng, cho đến khi host gọi `AddAuthagonalOrganizationEvents`.
+
+Một tư cách thành viên bị gỡ bởi phiên bản trước đó đã để nguyên `OrganizationId` của tài khoản, và tài khoản như vậy không thể phân biệt được với tài khoản chưa từng có tư cách thành viên. Để nó không còn mang tổ chức đó, hãy thêm lại tư cách thành viên dưới dạng `suspended`.
 
 Khi bạn tạo tổ chức, hãy cấp tư cách thành viên **trước khi** trỏ một client hoặc một relying party tới tổ chức đó: một lựa chọn tường minh đòi hỏi tư cách thành viên đang hoạt động, và một khách hàng có người dùng mang bản ghi nhưng không có tư cách thành viên sẽ bị từ chối.
 

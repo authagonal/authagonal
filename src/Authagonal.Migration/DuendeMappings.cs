@@ -1,4 +1,5 @@
 using Authagonal.Core.Models;
+using Authagonal.Server.Services;
 
 namespace Authagonal.Migration;
 
@@ -68,8 +69,9 @@ internal static class DuendeMappings
                     }
                     break;
                 default:
-                    // email claims and the folded types above never land in CustomAttributes.
-                    if (FoldedOrExcludedTypes.Contains(type)) break;
+                    // email claims and the folded types above never land in CustomAttributes, and neither does a
+                    // claim named as one of this server's own records is.
+                    if (FoldedOrExcludedTypes.Contains(type) || OwnMarks.Is(type)) break;
                     SetCustomAttribute(user, type, value, overwrite);
                     break;
             }

@@ -163,6 +163,6 @@ identical to the other backends.
 
 ## Custom dialects
 
-`ISqlDialect` is small: a connection, the DDL, a JSON accessor, and how to qualify a table name.
+`ISqlDialect` is small: a connection, the DDL, a JSON accessor and a JSON setter, and how to qualify a table name.
 Everything else is SQL both engines accept verbatim. Implement it and pass your own `SqlDataSource` to
 `AddAuthagonalSqlStorage` to target another engine.

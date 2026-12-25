@@ -1,6 +1,8 @@
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Protocol;
+using Authagonal.Protocol.Endpoints;
 using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
 
@@ -96,12 +98,26 @@ public static class TokenEndpoints
         // on the one path where the caller chooses both the user and the scopes.
         scopes = (await scopeRoleGate.FilterAsync(scopes, user.Roles, ct)).ToList();
 
-        // Marked as minted by an administrator (D-5): its refreshes are exempt from the organisation sign-in
-        // rule's re-check, as no one signed in to be checked. Never emitted.
-        var subject = (await subjectResolver.BuildSubjectAsync(user, client, ct: ct)) with
+        // An organisation refusal is the caller's answer, not a fault: the same error codes the
+        // authorization endpoint puts on it.
+        OidcSubject subject;
+        try
         {
-            SignInMethod = SignInRuleService.AdminSignInMethod,
-        };
+            // Marked as minted by an administrator (D-5): its refreshes are exempt from the organisation sign-in
+            // rule's re-check, as no one signed in to be checked. Never emitted.
+            subject = (await subjectResolver.BuildSubjectAsync(user, client, ct: ct)) with
+            {
+                SignInMethod = SignInRuleService.AdminSignInMethod,
+            };
+        }
+        catch (OrganizationAccessDeniedException ex)
+        {
+            return Results.BadRequest(new
+            {
+                error = AuthorizeRequestSupport.MapRejectionError(ex.Rejection),
+                error_description = ex.Message,
+            });
+        }
 
         // The documented "throw to reject the token issuance" gate. Impersonation is the issuance a
         // host most needs to see, and it was the one issuance the hooks never heard about.

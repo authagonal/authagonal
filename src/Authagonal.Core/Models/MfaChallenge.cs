@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace Authagonal.Core.Models;
 
 /// <summary>
@@ -61,4 +64,18 @@ public sealed class MfaChallenge
     /// <summary>True when <see cref="SignInMethod"/> says the password sign-in made this challenge.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsFromPasswordSignIn => SignInMethod == PasswordSignInMethod;
+
+    /// <summary>
+    /// The account's security stamp when the challenge was issued, so that a change to the account (a new
+    /// password, say) ends the flows already under way. Null on a challenge stored before it was recorded.
+    /// </summary>
+    public string? SecurityStamp { get; set; }
+
+    /// <summary>
+    /// Whether the challenge still belongs to <paramref name="user"/> as they are now. A challenge with no
+    /// recorded stamp is accepted until it expires.
+    /// </summary>
+    public bool IssuedUnder(AuthUser user)
+        => SecurityStamp is null || CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(SecurityStamp), Encoding.UTF8.GetBytes(user.SecurityStamp ?? ""));
 }

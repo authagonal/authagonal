@@ -31,7 +31,7 @@ Where each can be set matters, because the admin API does not expose all of them
   `ProvisioningAttributeParams` and `AllowUninvitedJit`.
 - **OIDC admin API** (`POST /api/v1/oidc/connections`): `JitProvisioningEnabled` and `InteractionPath`
   (which must start with `/`). `ProvisioningAttributeParams`, `AllowUninvitedJit` and `IsExternalConnection`
-  are seed-only on OIDC, and there is no update route for an OIDC connection. See
+  are seed-only on OIDC, and the OIDC update route changes none of them. See
   [Admin API](admin-api) and [OIDC Federation](oidc-federation).
 
 ## Posture 1: invite-only (reject the uninvited)
@@ -121,7 +121,7 @@ app.post('/provisioning/try', async (req, res) => {
 `AllowUninvitedJit` is opt-in per connection: a connection that declares `ProvisioningAttributeParams` but
 does **not** set it stays invite-only.
 
-Two more checks run before any unknown user is created, whichever posture you chose:
+Three more checks run before any unknown user is created, whichever posture you chose:
 
 - **The domain must not belong to another connection.** If the SSO domain index routes the user's email
   domain to a different connection, the login is refused with `access_denied` ("This email domain is
@@ -130,10 +130,102 @@ Two more checks run before any unknown user is created, whichever posture you ch
   userinfo response when the email came from there), the login is
   refused with `access_denied`. A SAML assertion has no such flag, so SAML relies on `AllowedDomains`
   instead.
+- **The domain must not be verified by another organization.** See
+  [Domains an organization has verified](#domains-an-organization-has-verified).
 
 `federated_connection` is a reserved attribute name. It is never emitted on a token, an OIDC upstream's
 id_token claim of that name is dropped, and anonymous self-service registration cannot set it, so only the SSO
 callbacks can assert which connection an account came through.
+
+## Domains an organization has verified
+
+An organization that has [verified a domain](organizations#domain-verification) holds it, and no connection
+vouches for an address there on behalf of a different organization. The rule is the same for SAML and OIDC
+and applies on a first-time federated sign-in, one whose upstream subject is not linked to an account yet:
+
+| Connection | Adopt an existing account | Create an unknown user |
+|---|---|---|
+| Belongs to the organization that verified the domain | allowed | confirmed |
+| Belongs to any other organization | refused | refused |
+| Tenant-level, `AllowedDomains` lists the domain | allowed | confirmed |
+| Tenant-level, no `AllowedDomains` | refused | created with `EmailConfirmed` false |
+
+"Allowed" still depends on the other checks on this page. A refused adoption removes none of the account's
+external logins and grants no membership. A user created unconfirmed does not
+[join an organization automatically](organizations#verified-domains-and-automatic-membership). Domains are
+compared whole and without regard to case; a verified `acme.com` says nothing about `eu.acme.com`.
+
+**A domain that no organization has verified is not protected by this rule.** Connections are then judged on
+`AllowedDomains`, the SSO domain index, for OIDC `email_verified`, and, for an organization's own connection,
+[whom the account belongs to](#an-account-that-belongs-to-another-organization). Verify a domain to hold it.
+
+OIDC has one further rule: an upstream that reports `email_verified` as **false**, in the id_token or, when
+the id_token carries the address without the claim, at the userinfo endpoint, cannot adopt an existing account
+or remove another connection's login from it, whatever the connection's domains say. An upstream that sends no
+such claim is not treated that way.
+
+The check reads the whole organization list, so it runs only on first-time federated sign-ins, never for a
+returning linked user. If the list cannot be read, the domain is treated as verified by another organization.
+A tenant-level connection whose `AllowedDomains` lists the domain needs no list and is unaffected.
+
+An account already linked to the upstream subject is not judged again. It signs in as before, and through an
+organization-scoped connection it is given an active membership of that organization if it holds no row (a
+`suspended` row stays suspended). Verifying a domain, or removing a membership, therefore does not end a link
+made earlier. To end it, unlink the identity
+(`DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}`) or remove the connection. To keep a
+person out of an organization while the link stands, suspend the membership rather than removing it.
+
+### An account that belongs to another organization
+
+An organization's own connection does not adopt an existing account that belongs to another organization, unless the
+connection's organization has verified the address's domain. An account belongs to another organization when it has an
+`active`, `suspended` or `invited` membership of one, or when its `organizationId` tag is anything other than this organization's
+id or the legacy value that names it (the value it was [backfilled](organizations#backfill) from, or its display name
+where no such value was recorded), whether or not any organization answers to the tag. An invitation to the
+connection's organization does not lift this. The sign-in is refused with `access_denied`, as above, and so is one
+where the memberships cannot be read. An account already linked to the connection signs in as before, and a connection
+that belongs to no organization is not affected.
+
+To let the connection adopt such an account, have its organization
+[verify the domain](organizations#domain-verification). An administrator can also link a single account by hand
+([`POST /api/v1/profile/{userId}/identities`](admin-api)). A signed-in user has no way to add the link.
+
+## Adopting an account that never confirmed its email
+
+A federated sign-in that attaches to an existing account by email **adopts** it. If the account's address was
+confirmed (`EmailConfirmed`), it keeps everything it had. If it was not, everything that could sign in to it
+before stops working at the moment of adoption, for SAML and OIDC and for organization-scoped and
+auto-linking connections alike:
+
+- the password, and any password staged for confirmation, are removed,
+- MFA factors, passkeys and recovery codes are removed,
+- every other external login is unlinked, including ones an administrator linked,
+- the security stamp is rotated and all grants, refresh tokens and tracked access tokens are revoked.
+
+The federated identity is linked only after all of that has succeeded; if any step fails the sign-in fails and
+the next one tries again. A browser session issued earlier ends at its next security stamp check
+(`Auth:SecurityStampRevalidationMinutes`, 30 by default). Until then it is already refused at
+`/connect/authorize`, device approval and consent. The account then has no password, and the password reset
+flow sends no mail to an account without one, so its owner signs in through the identity provider. Adoption
+does not itself mark the address confirmed.
+
+**An account is adopted this way once.** It records that this has been done, with the address it was done for, and a
+later first sign-in through another connection that is trusted for the address keeps its password, second factors and
+sessions; a factor on file is asked for as for any account. A link to another connection is still handled as for any
+account: removed where the new connection is the authority for the domain, otherwise the sign-in is refused. A
+connection is trusted for an address when it belongs to no organization, or its organization has verified the domain.
+
+- An organization's connection that adopts an account at a domain nobody has verified is remembered for that
+  organization only. Another trusted connection still removes what the account holds.
+- An account that a connection belonging to no organization created, and that has had no password, is not reset either.
+- An account prepared by self-registration, or made through another organization's connection, is reset.
+- The record is about the address: after the account moves to another address it counts for nothing.
+- An organization directory's [`POST /scim/v2/Users`](scim#adding-people) follows the same rule.
+
+The record is the custom attribute `authagonal:server_record_no_registration_can_write:federated_adoption` on the account, which the Azure Table, SQL and
+DynamoDB stores all keep. A host with its own `IUserStore` has to persist `CustomAttributes`. Only the server writes
+attributes beginning `authagonal:`. Accounts adopted or created by an earlier release carry no record, so the next
+first-time link to one whose address is still unconfirmed removes what it holds, once.
 
 ## Keep external IdPs from becoming foot-guns
 
@@ -215,8 +307,8 @@ even one whose `login_hint` matches its domains exactly.
 once per organization. A second claim inside one organization is still refused with `domain_claimed`,
 across both protocols, so one address cannot route to two of an organization's IdPs. Moving a connection
 into an organization removes its index rows; moving it back (send `"organizationId": ""` to the SAML update
-endpoint) re-registers them. OIDC connections have no update route, so their scope is set at create time or
-in the `OidcProviders` seed.
+endpoint) re-registers them. The OIDC update route does not change the scope, so an OIDC connection's is set at
+create time or in the `OidcProviders` seed.
 
 **Everyone who signs in through it is a member of it.** The SAML ACS and the OIDC callback stamp the
 connection's organization as `org_id`, overriding the account's own `AuthUser.OrganizationId` (which

@@ -127,6 +127,8 @@ env:
 
 ## 恢复 {#restore}
 
+**向正在运行的部署执行恢复时，请关闭注册。**邮箱索引和用户配置文件是从不同的表恢复的。如果新用户的地址在索引中指向一个没有配置文件的用户，新用户会接管该地址，因此用户尚未恢复的地址可以被注册。在恢复完成之前，请在服务器前端阻止 `POST /api/auth/register`，并暂停其他会创建用户的途径（SCIM 预配、通过身份提供方的首次登录、管理 API）。
+
 ```bash
 dotnet run --project tools/Authagonal.Restore -- \
   --connection-string "DefaultEndpointsProtocol=https;..." \

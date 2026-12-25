@@ -165,7 +165,7 @@ Content-Type: application/json
 }
 ```
 
-Luôn trả về `200` (chống dò tìm tài khoản). Nếu người dùng tồn tại, một email đặt lại mật khẩu sẽ được gửi.
+Luôn trả về `200` (chống dò tìm tài khoản). Nếu người dùng tồn tại và có mật khẩu, một email đặt lại mật khẩu sẽ được gửi.
 
 Tham số query tùy chọn `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) là lần đăng nhập mà người dùng đang rời đi. Giao diện đăng nhập mặc định gửi tham số này. Liên kết đặt lại mang nó theo:
 
@@ -398,6 +398,18 @@ Xác minh một thử thách MFA. Khi thành công, đặt auth cookie và trả
 
 **Cơ chế thử lại:** một mã sai **không** làm mất thử thách, mã được kiểm tra trước và thử thách chỉ bị tiêu thụ khi thành công, nên người dùng có thể thử lại cùng `challengeId` sau khi gõ nhầm một chữ số (`401 invalid_code` / `assertion_failed`). Mỗi thử thách chịu được **5 lần thử thất bại**; lần thất bại thứ 5 tiêu thụ thử thách và trả về `401 too_many_attempts`, buộc phải đăng nhập lại từ đầu (điều này giới hạn việc dò TOTP ở 5 lần đoán mỗi thử thách). Thử thách cũng hết hạn (mặc định 5 phút, `Auth:MfaChallengeExpiryMinutes`); một `challengeId` đã hết hạn, không tồn tại, hoặc đã bị tiêu thụ sẽ trả về `invalid_challenge`. Mã TOTP còn được bảo vệ chống phát lại, một mã thuộc bước thời gian đã được dùng sẽ bị từ chối.
 
+Yếu tố sai được tính vào cùng cơ chế khóa tài khoản như mật khẩu sai (`Auth:MaxFailedAttempts`), và một tài khoản bị khóa bị từ chối tại đây với `423 locked_out`. Với tài khoản có yếu tố thứ hai, bước mật khẩu giữ nguyên bộ đếm; bộ đếm được xóa khi lần đăng nhập hoàn tất.
+
+### Thay đổi yếu tố {#changing-factors}
+
+Khi tài khoản có một yếu tố thứ hai đang hoạt động, `totp/setup`, `totp/confirm`, `webauthn/setup`, `webauthn/confirm`, `recovery/generate` và `DELETE credentials/{credentialId}` cần một phiên đã hoàn tất xác thực đa yếu tố, nếu không sẽ trả về `403`:
+
+```json
+{ "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
+```
+
+Yếu tố đầu tiên có thể được đăng ký từ một phiên chỉ đăng nhập bằng mật khẩu. Security stamp được xoay vòng trước khi yếu tố có hiệu lực, nên các phiên khác kết thúc, và phiên hiện tại được cấp lại. Các endpoint này trả lời `401` cho một phiên hoặc setup token được cấp dưới stamp trước đó, và `/api/auth/mfa/verify` trả lời `invalid_challenge` cho một thử thách như vậy. Liên kết xác minh email được gửi trước khi đăng ký cũng không còn dùng được. Người dùng có mật khẩu xác nhận địa chỉ bằng cách đặt lại mật khẩu; với tài khoản không có mật khẩu, quản trị viên gửi một email xác minh mới (`POST /api/v1/profile/{userId}/send-verification-email`, xem [Admin API](admin-api#send-verification-email)).
+
 ### Trạng thái MFA {#mfa-status}
 
 ```
@@ -541,6 +553,7 @@ Mã được gửi lên được chuẩn hóa theo RFC 8628 §6.1 trước khi t
 | Trạng thái | `error` | Ý nghĩa |
 |---|---|---|
 | 400 | `user_code_required`, `invalid_user_code`, `expired` | Như với `info` |
+| 401 | `not_authenticated` | Security stamp của tài khoản đã thay đổi kể từ khi phiên này đăng nhập, hoặc người dùng đã bị vô hiệu hóa hay xóa. Phiên bị đăng xuất |
 | 400 | `invalid_scope` | `scopes` được cung cấp nhưng không có scope nào trong đó là scope người dùng được hưởng |
 | 403 | `access_denied` | Người dùng không được hưởng scope nào trong số được yêu cầu (`Scope.AllowedRoles`) |
 | 403 | `mfa_enrolment_required` | Chính sách MFA hiệu lực của client là `Required` và người dùng chưa có yếu tố thứ hai; hãy đăng ký, rồi chấp thuận lại |
@@ -657,6 +670,8 @@ Content-Type: application/json
 
 Ghi nhận quyết định chấp thuận của người dùng (yêu cầu xác thực bằng cookie) và trả về `{ "redirect": "..." }` để SPA điều hướng tới. Khi cho phép, các scope được cấp sẽ được lưu (lọc theo `AllowedScopes` của client, một body bị sửa đổi không thể ghi lại các scope mà client không được phép yêu cầu) và redirect trỏ về luồng authorize. Với `"decision": "deny"`, redirect trỏ tới `redirect_uri` của client kèm lỗi `access_denied`.
 
+Phiên có tài khoản đã thay đổi security stamp, hoặc có người dùng đã bị vô hiệu hóa hay xóa, không ghi nhận gì: phiên bị đăng xuất và nhận `401`.
+
 ### Liệt kê grant {#list-grants}
 
 ```
@@ -712,14 +727,33 @@ Mọi lần chuyển hướng về `redirect_uri` của client đều mang tham 
 
 | Request | Hành vi |
 |---|---|
-| `prompt=login` | Phiên hiện có bị đăng xuất và người dùng được chuyển tới `/login` để xác thực lại. `prompt` bị loại khỏi `returnUrl` để lần đăng nhập mới không bị buộc xác thực lại thành vòng lặp. Với một [request được đẩy](par), prompt đi theo payload đã lưu, và vòng lặp được phá bằng cách yêu cầu `auth_time` của phiên phải bằng hoặc sau thời điểm request được đẩy |
+| `prompt=login` | Phiên hiện có bị đăng xuất và người dùng được chuyển tới `/login` để xác thực lại. Giá trị `login` bị loại khỏi `returnUrl` để lần đăng nhập mới không bị buộc xác thực lại thành vòng lặp; `consent` được giữ lại và được hỏi sau khi đăng nhập. Với một [request được đẩy](par), prompt đi theo payload đã lưu, và vòng lặp được phá bằng cách yêu cầu `auth_time` của phiên phải bằng hoặc sau thời điểm request được đẩy (với lần đăng nhập qua một nhà cung cấp danh tính, là thời điểm lần đăng nhập đó hoàn tất tại đây) |
 | `prompt=select_account` | Được xử lý như `prompt=login`: máy chủ giữ một phiên cho mỗi trình duyệt, nên việc chọn tài khoản chính là màn hình đăng nhập |
 | `prompt=create` | Người dùng chưa xác thực được chuyển tới `/login/register` thay vì biểu mẫu đăng nhập. Một phiên hiện có thì cứ tiếp tục |
 | `prompt=consent` | Màn hình chấp thuận được hiển thị ngay cả khi một grant đã lưu đủ đáp ứng request, một lần cho mỗi request (dấu đã đáp ứng chỉ dùng được một lần) |
 | `prompt=none` | Không bao giờ hiển thị giao diện nào. Máy chủ trả lời bằng một lần chuyển hướng mang `login_required` (không có phiên), `interaction_required` (cần nâng cấp MFA hoặc đăng ký MFA) hoặc `consent_required` (cần chấp thuận) |
-| `max_age=N` | Nếu `auth_time` của phiên cũ hơn `N` giây, hoặc không có, người dùng được xác thực lại đúng như với `prompt=login`. `max_age=0` luôn xác thực lại |
+| `max_age=N` | Nếu `auth_time` của phiên cũ hơn `N` giây, không có, hoặc nhà cung cấp danh tính đã đăng nhập phiên đó [không nêu thời điểm](#a-provider-that-does-not-say-when-it-authenticated-the-user), người dùng được xác thực lại đúng như với `prompt=login`. `max_age=0` luôn xác thực lại. Khi người dùng được chuyển đi đăng nhập, `max_age` bị loại khỏi `returnUrl`, nên lần đăng nhập tiếp theo không bị yêu cầu hai lần |
 
 `prompt=none` kết hợp với bất kỳ giá trị nào khác bị từ chối với `invalid_request`, cũng như mọi giá trị nằm ngoài `none`, `login`, `consent`, `select_account` và `create`. Host `Authagonal.Protocol` nhúng được xử lý `prompt=login`, `select_account`, `none` và `max_age` theo cùng cách, nhưng không có giao diện chấp thuận, nên nó trả lời `prompt=consent` bằng `consent_required`.
+
+### Đăng nhập qua một nhà cung cấp danh tính {#sign-ins-through-an-identity-provider}
+
+Khi authorize chuyển người dùng tới một kết nối SAML hoặc OIDC, `prompt=login` và `max_age` đi theo request. Một SAML AuthnRequest mang `ForceAuthn="true"` cho cả hai trường hợp. Một authorization request OIDC upstream mang `max_age=N` khi có `max_age`, và `prompt=login` khi có `prompt=login` hoặc `max_age=0`. Một `prompt=login` không kèm `max_age` riêng cũng gửi `max_age=0`, được OIDC Core coi là tương đương, để nhà cung cấp phải nêu `auth_time`. Chúng tới các endpoint liên kết trên `returnUrl` dưới dạng `upstream_reauth` và `upstream_age_limit`, nên giao diện đăng nhập tùy chỉnh phải chuyển `returnUrl` đi mà không thay đổi. Với một [request được đẩy](par), server cũng tự kiểm tra yêu cầu đã được đẩy.
+
+`auth_time` của phiên, và do đó của ID token, là thời điểm mà provider cho biết đã xác thực người dùng: `AuthnInstant` của assertion, hoặc `auth_time` của id_token upstream. Một giá trị muộn hơn hiện tại được đọc là hiện tại. Giá trị bị thiếu cũng vậy, khi request không yêu cầu `prompt=login` lẫn `max_age`, hoặc khi kết nối chấp nhận điều đó ([bên dưới](#a-provider-that-does-not-say-when-it-authenticated-the-user)). Số thập phân hoặc chuỗi số được làm tròn xuống; giá trị không phải là số bị từ chối với `login_required` khi request có một trong hai tham số, còn nếu không thì được đọc là bị thiếu. Hoàn tất yếu tố thứ hai tại đây không làm nó thay đổi.
+
+Nếu thời điểm đó quá cũ đối với request (hơn 5 phút với `prompt=login`, hơn `max_age` cộng 5 phút với `max_age`, 5 phút này dùng để bù chênh lệch đồng hồ), không phiên nào được tạo, và client nhận `error=login_required` tại redirect URI của nó.
+
+#### Provider không cho biết đã xác thực người dùng khi nào {#a-provider-that-does-not-say-when-it-authenticated-the-user}
+
+Một id_token upstream không có `auth_time`, hoặc một assertion không có `AuthnInstant`, không thể đáp ứng `prompt=login` hay `max_age`: không có phiên nào được tạo và client nhận `error=login_required`, cả tại callback của provider lẫn khi một request đã đẩy (PAR) được tiếp tục. Một phiên do provider như vậy đăng nhập cũng không đáp ứng được `max_age` về sau: người dùng được chuyển đi đăng nhập lại, và khi đó provider phải nêu thời điểm. Request không có tham số nào trong hai tham số này thì không bị ảnh hưởng.
+
+- [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) chỉ gửi `auth_time` khi claim này được thêm vào app registration dưới dạng optional claim. Hãy thêm nó.
+- [Google](https://developers.google.com/identity/openid-connect/reference) chỉ gửi `auth_time` khi authorization request yêu cầu nó trong tham số `claims`, mà Authagonal không thêm vào, và không ghi nhận `prompt=login` hay `max_age` trong tài liệu. Nếu các client gửi một trong hai vẫn phải đăng nhập được qua Google, hãy bật `AllowUnstatedAuthTime` cho kết nối đó.
+
+`AllowUnstatedAuthTime` được đặt theo từng kết nối, OIDC hoặc SAML, và mặc định tắt. Khi bật, việc thiếu thời điểm được chấp nhận và `auth_time` là thời điểm lần đăng nhập hoàn tất tại đây. Điều đó không cho thấy provider đã xác thực lại người dùng, nên client gửi `prompt=login` hoặc `max_age` không có được bảo đảm đó từ kết nối này. Thời điểm mà provider có nêu vẫn được kiểm tra. Đặt nó khi tạo kết nối, sau đó qua [Admin API](admin-api), hoặc trong cấu hình nạp sẵn, có giá trị được ghi ở mỗi lần khởi động. Một phiên được tạo khi cờ đang bật giữ sự chấp nhận đó cho đến khi kết thúc.
+
+Khi không có tham số nào trong hai tham số, provider không được yêu cầu gì, và `auth_time` vẫn là thời điểm mà provider báo: khi provider dùng lại phiên của chính nó, giá trị này có thể đã cũ hàng giờ hoặc hàng ngày. Máy chủ không có tuổi tối đa mặc định cho client. Một client kiểm tra `auth_time` theo giới hạn riêng nên gửi giới hạn đó dưới dạng `max_age`.
 
 ## Xây dựng giao diện đăng nhập tùy chỉnh {#building-a-custom-login-ui}
 

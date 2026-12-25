@@ -146,7 +146,8 @@ public static class MfaAdminEndpoints
 
         // Check if user still has MFA credentials (excluding recovery codes)
         var remaining = await mfaStore.GetCredentialsAsync(userId, ct);
-        var mfaDisabled = !remaining.Any(c => c.Type is MfaCredentialType.Totp or MfaCredentialType.WebAuthn);
+        var mfaDisabled = !remaining.Any(c => c.Type is MfaCredentialType.Totp or MfaCredentialType.WebAuthn
+            && MfaSetupEndpoints.IsConfirmed(c));
 
         if (mfaDisabled)
         {

@@ -3,7 +3,9 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Authagonal.Core.Models;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.IdentityModel.JsonWebTokens;
 
 namespace Authagonal.Tests;
 
@@ -202,6 +204,59 @@ public sealed class ScimTokenOrganizationTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
         Assert.Empty(await _factory.OrganizationMembershipStore.ListByUserAsync(userId));
+    }
+
+    /// <summary>
+    /// The delete purges the membership rows, a suspended one included, so a tag left on the row would give
+    /// a reactivated account the organisation back with nothing to refuse it.
+    /// </summary>
+    [Fact]
+    public async Task AReactivatedUserDoesNotGetTheOrganizationItHadBeforeTheDelete()
+    {
+        await _factory.SeedTestDataAsync();
+        _factory.OrganizationStore.With("org_acme", "acme", "Acme");
+        var (_, token) = await _factory.SeedScimClientAsync("scim-acme", orgId: "org_acme");
+        var client = Authorized(token);
+        var userId = await ProvisionUserAsync(client, "ada@acme.example");
+        _factory.OrganizationMembershipStore.With("org_acme", userId, MembershipStatus.Suspended);
+
+        var delete = await client.DeleteAsync($"/scim/v2/Users/{userId}");
+        Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
+        Assert.Null(await StoredOrganizationAsync(userId));
+
+        var admin = _factory.CreateClient();
+        admin.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await _factory.GetAdminTokenAsync(admin));
+        var reactivate = await admin.PutAsJsonAsync("/api/v1/profile", new { userId, isActive = true });
+        Assert.Equal(HttpStatusCode.OK, reactivate.StatusCode);
+
+        var mint = await admin.PostAsync(
+            $"/api/v1/token?clientId={AuthagonalTestFactory.TestClientId}&userId={userId}&scopes=openid", null);
+        Assert.Equal(HttpStatusCode.OK, mint.StatusCode);
+        var json = await mint.Content.ReadFromJsonAsync<JsonElement>();
+        var accessToken = new JsonWebToken(json.GetProperty("access_token").GetString()!);
+        Assert.DoesNotContain(accessToken.Claims, c => c.Type == "org_id");
+    }
+
+    /// <summary>The create path that reclaims a deleted row tags the new resource from its own credential.</summary>
+    [Fact]
+    public async Task AReprovisionedUserTakesTheOrganizationOfTheTokenThatRecreatesIt()
+    {
+        await _factory.SeedTestDataAsync();
+        var (_, acmeToken) = await _factory.SeedScimClientAsync("shared-scim-client", orgId: "org_acme");
+        var (_, globexToken) = await _factory.SeedScimClientAsync("shared-scim-client", orgId: "org_globex");
+        var (_, plainToken) = await _factory.SeedScimClientAsync("shared-scim-client");
+
+        var first = await ProvisionUserAsync(Authorized(acmeToken), "ada@acme.example");
+        await Authorized(acmeToken).DeleteAsync($"/scim/v2/Users/{first}");
+        var second = await ProvisionUserAsync(Authorized(globexToken), "ada@acme.example");
+
+        Assert.Equal("org_globex", await StoredOrganizationAsync(second));
+
+        await Authorized(globexToken).DeleteAsync($"/scim/v2/Users/{second}");
+        var third = await ProvisionUserAsync(Authorized(plainToken), "ada@acme.example");
+
+        Assert.Null(await StoredOrganizationAsync(third));
     }
 
     public async ValueTask DisposeAsync() => await _factory.DisposeAsync();

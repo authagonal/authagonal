@@ -129,6 +129,14 @@ Quando é devolvido `mfaSetupRequired`, a resposta inclui um `setupToken`. Este 
 
 Os utilizadores inscrevem a MFA através dos endpoints de configuração self-service. Estes exigem uma sessão por cookie autenticada ou um token de configuração.
 
+### Que sessões podem alterar fatores {#which-sessions-can-change-factors}
+
+A inscrição do **primeiro** fator funciona a partir de uma sessão iniciada apenas com palavra-passe ou com um token de configuração. Quando uma conta já tem um fator ativo (a MFA está ligada e está guardada uma credencial TOTP ou passkey confirmada, ou um código de recuperação não utilizado), adicionar, remover e regenerar fatores exige uma sessão que tenha concluído a autenticação multifator: um desafio verificado, um início de sessão com passkey ou um início de sessão através de um IdP externo. Qualquer outra sessão recebe `403 mfa_required`; inicie sessão novamente com o segundo fator e volte a tentar.
+
+O carimbo de segurança da conta é renovado antes de o primeiro fator ficar ativo. A sessão que fez a inscrição é emitida de novo com o novo carimbo e marcada como autenticada com MFA, pelo que se mantém com sessão iniciada. As outras sessões por cookie terminam na sua próxima verificação do carimbo (`Auth:SecurityStampRevalidationMinutes`), e estes endpoints, `/connect/authorize`, a aprovação de dispositivo e o consentimento recusam-nas de imediato. Os tokens de atualização OAuth não estão ligados ao carimbo e continuam a funcionar.
+
+Os tokens de configuração e os desafios MFA estão ligados ao carimbo com que foram emitidos. Se este mudar (por exemplo, com uma alteração de palavra-passe), são recusados e o utilizador inicia sessão novamente. Uma ligação de verificação de email enviada antes da inscrição também deixa de funcionar. Um utilizador com palavra-passe confirma o endereço através de uma reposição de palavra-passe; para uma conta sem palavra-passe, um administrador envia um novo email de verificação (`POST /api/v1/profile/{userId}/send-verification-email`, consulte a [API de administração](admin-api#send-verification-email)).
+
 ### Configuração de TOTP {#totp-setup}
 
 1. Chame `POST /api/auth/mfa/totp/setup`, que devolve um código QR (`data:image/png;base64,...`), uma `manualKey` (Base32 para introdução manual) e um token de configuração

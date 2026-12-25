@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Authagonal.Core.Constants;
+using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol;
@@ -131,6 +132,22 @@ public static class AuthorizeEndpoint
             // the caller's downstream session and claim the link as the wrong identity. When set, treat
             // an authenticated principal as unauthenticated and re-run login/federation.
             var isAuthenticated = httpContext.User.Identity?.IsAuthenticated == true;
+            var subjectId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
+                ?? httpContext.User.FindFirstValue("sub");
+
+            // Compared here, ahead of everything a session can obtain or be redirected to: the cookie
+            // handler's own check is periodic, and a code issued on a cookie the account has moved on from
+            // buys a refresh token that outlives it. A stale session is no session.
+            AuthUser? authenticatedUser = null;
+            if (isAuthenticated && !string.IsNullOrWhiteSpace(subjectId))
+            {
+                authenticatedUser = await userStore.GetAsync(subjectId, ct);
+                if (!SessionStamp.IsSessionCurrent(httpContext.User, authenticatedUser))
+                {
+                    await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    isAuthenticated = false;
+                }
+            }
 
             var forceReauth = request.DemandsFreshAuthentication;
 
@@ -144,18 +161,49 @@ public static class AuthorizeEndpoint
             if (isAuthenticated && request.RequiresReauthentication(sessionAuthTime, DateTimeOffset.UtcNow))
                 forceReauth = true;
 
+            // A delegated sign-in whose provider stated no time cannot show that it is within max_age.
+            if (isAuthenticated && request.MaxAge is not null
+                && UpstreamAuthenticationDemand.AuthTimeIsUnknown(httpContext.User))
+                forceReauth = true;
+
             // prompt=login is satisfied only by a session established AFTER this request began. For a PAR
             // request the prompt rides the pushed payload (not the live query), so it can't be stripped on
             // the login round-trip; instead we require auth_time >= the record's CreatedAt. A pre-existing
             // or replayed cookie (auth_time < CreatedAt) fails and is forced to re-authenticate; a genuine
             // login during the round-trip passes, so the return trip issues a code instead of looping. The
             // reference (CreatedAt) is server-side, so a client can't forge its way past the demand.
-            if (forceReauth && isAuthenticated && parCreatedAt is { } parCreated)
+            if (isAuthenticated && parCreatedAt is { } parCreated)
             {
-                var authTimeClaim = httpContext.User.FindFirst(CookieSignInHelper.AuthTimeClaim)?.Value;
-                if (long.TryParse(authTimeClaim, out var authTime) && authTime >= parCreated.ToUnixTimeSeconds())
+                // A delegated sign-in's auth_time is the identity provider's and can precede the push, so for
+                // those sessions the time the sign-in completed here is what shows the round trip happened.
+                var established = httpContext.User.FindFirst(UpstreamAuthenticationDemand.SignedInAtClaim)?.Value
+                    ?? httpContext.User.FindFirst(CookieSignInHelper.AuthTimeClaim)?.Value;
+                if (long.TryParse(established, out var seconds) && seconds >= parCreated.ToUnixTimeSeconds())
+                {
+                    // The federation callback checks the demand it reads off a URL the browser holds. The
+                    // pushed request is the server's own record of it, so a delegated session is checked
+                    // against that too. Refused rather than sent round again, which would get the same answer.
+                    var pushedDemand = new UpstreamAuthenticationDemand(request.Prompts.Contains("login"), request.MaxAge);
+                    if (!pushedDemand.IsMetBy(httpContext.User))
+                        return AuthorizeRequestSupport.BuildErrorRedirect(
+                            redirectUri, "login_required", UpstreamAuthenticationDemand.NotMetDescription,
+                            state, tenantContext.Issuer);
+
                     forceReauth = false;
+                }
             }
+
+            // What a URL built below asks of a delegated sign-in: what this request asks, replacing anything the
+            // client put there under the server's names. The exception is a request that asks nothing but comes
+            // back from a sign-in (a failed federation round, or a session that may still owe a second factor):
+            // its prompt and max_age may be the ones taken off the URL on the way out, and what is under those
+            // names is then the only record of them.
+            var demand = new UpstreamAuthenticationDemand(request.Prompts.Contains("login"), request.MaxAge);
+            var cameBackFromSignIn = (isAuthenticated && !forceReauth)
+                || !string.IsNullOrWhiteSpace(httpContext.Request.Query["error"]);
+            if (!demand.Any && string.IsNullOrWhiteSpace(requestUri) && cameBackFromSignIn)
+                demand = UpstreamAuthenticationDemand.From(httpContext.Request.QueryString.Value);
+            string CarryDemand(string url) => UpstreamAuthenticationDemand.Carry(url, demand.PromptLogin, demand.MaxAge);
 
             // The organisation sign-in rule, again (D-6): a session whose way in the user's organisation no longer
             // allows is not signed in. Its cookie is signed out, so it stays ended when the rule changes back, and
@@ -201,11 +249,11 @@ public static class AuthorizeEndpoint
                 if (forceReauth && isAuthenticated)
                     await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
 
-                // Non-PAR: strip prompt from the returnUrl so the fresh session isn't force-re-authed again
-                // when login/federation returns here (which would loop). A PAR request keeps its URL as-is —
-                // its prompt lives in the pushed payload, and the auth_time >= CreatedAt check above is what
-                // breaks its loop on return.
-                var authorizeRelativeUrl = forceReauth && string.IsNullOrWhiteSpace(requestUri)
+                // Non-PAR: strip the re-authentication demands from the returnUrl so the fresh session isn't
+                // force-re-authed again when login/federation returns here (which would loop). A PAR request
+                // keeps its URL as-is — its prompt lives in the pushed payload, and the auth_time >= CreatedAt
+                // check above is what breaks its loop on return.
+                var authorizeRelativeUrl = (forceReauth || request.MaxAge is not null) && string.IsNullOrWhiteSpace(requestUri)
                     ? BuildRelativeUrlWithoutReauthDemands(httpContext.Request)
                     : $"{httpContext.Request.Path}{httpContext.Request.QueryString}";
 
@@ -222,6 +270,10 @@ public static class AuthorizeEndpoint
                         authorizeRelativeUrl = WithoutErrorParameters(authorizeRelativeUrl);
                     }
                 }
+
+                // A sign-in delegated to an upstream identity provider has to ask it for the same thing, and
+                // the federation endpoints see only this URL.
+                authorizeRelativeUrl = CarryDemand(authorizeRelativeUrl);
 
                 // RP-specified upstream IdP. The hint is an OIDC connection id understood
                 // by the host's federation surface (/oidc/{conn}/login). We don't validate
@@ -245,6 +297,16 @@ public static class AuthorizeEndpoint
                 // above it did not claim — which is exactly the shape of defect that survives review.
                 var federationReturnError = httpContext.Request.Query["error"].ToString();
                 var federationReturned = !string.IsNullOrWhiteSpace(federationReturnError);
+
+                // The provider answered with a sign-in older than the request allows. Asking it again would
+                // get the same answer, so the relying party is told, whichever rule below chose the provider.
+                if (federationReturnError == "login_required"
+                    && UpstreamAuthenticationDemand.From(httpContext.Request.QueryString.Value).Any)
+                {
+                    return AuthorizeRequestSupport.BuildErrorRedirect(
+                        redirectUri, "login_required", UpstreamAuthenticationDemand.NotMetDescription,
+                        state, tenantContext.Issuer);
+                }
 
                 // ── Organisation-scoped home-realm discovery ────────────────────────────────────
                 //
@@ -432,9 +494,6 @@ public static class AuthorizeEndpoint
                 return Results.Redirect(loginUrl);
             }
 
-            var subjectId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
-                ?? httpContext.User.FindFirstValue("sub");
-
             if (string.IsNullOrWhiteSpace(subjectId))
                 return AuthorizeRequestSupport.BuildErrorRedirect(redirectUri, "server_error", "Unable to determine user identity", state, tenantContext.Issuer);
 
@@ -442,7 +501,6 @@ public static class AuthorizeEndpoint
             // MFA (local challenge) or have been established via an external IdP. After the login fix
             // every normal session satisfies this; a session lacking the marker is forced back through
             // authentication rather than being silently honoured for code issuance.
-            var authenticatedUser = await userStore.GetAsync(subjectId, ct);
             if (authenticatedUser is { MfaEnabled: true } &&
                 httpContext.User.FindFirst(CookieSignInHelper.MfaAuthenticatedClaim)?.Value != "true")
             {
@@ -458,7 +516,7 @@ public static class AuthorizeEndpoint
 
                 await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
                 var stepUpLoginUrl = configuration["LoginAppUrl"] ?? "/login";
-                var stepUpReturn = $"{httpContext.Request.Path}{httpContext.Request.QueryString}";
+                var stepUpReturn = CarryDemand($"{httpContext.Request.Path}{httpContext.Request.QueryString}");
                 return Results.Redirect($"{stepUpLoginUrl}?returnUrl={Uri.EscapeDataString(stepUpReturn)}");
             }
 
@@ -491,7 +549,7 @@ public static class AuthorizeEndpoint
 
                     await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
                     var enrolLoginUrl = configuration["LoginAppUrl"] ?? "/login";
-                    var enrolReturn = $"{httpContext.Request.Path}{httpContext.Request.QueryString}";
+                    var enrolReturn = CarryDemand($"{httpContext.Request.Path}{httpContext.Request.QueryString}");
                     return Results.Redirect($"{enrolLoginUrl}?returnUrl={Uri.EscapeDataString(enrolReturn)}");
                 }
             }
@@ -724,34 +782,44 @@ public static class AuthorizeEndpoint
         return app;
     }
 
-    // Rebuild "{path}{query}" with the `prompt` param removed, so a prompt=login re-auth is honored once
-    // and the login/federation return doesn't re-trigger it (which would loop). Reads the live query, so
-    // this only helps the non-PAR flow — a PAR request carries prompt inside the pushed payload (which the
-    // PAR record deliberately keeps across the login round-trip), so its loop is broken instead by the
-    // auth_time >= record.CreatedAt check at /authorize, not by stripping.
     /// <summary>
     /// The same authorize URL with the re-authentication demands removed, for the round-trip through
     /// login.
     /// </summary>
     /// <remarks>
-    /// Both <c>prompt=login</c> and <c>max_age</c> are demands the user is about to satisfy by
-    /// actually authenticating; leaving them on the return URL re-triggers the demand and loops.
-    /// <c>max_age</c> especially: <c>max_age=0</c> is unsatisfiable by any session that has existed
-    /// for a measurable moment, so it would loop forever. Stripping is safe because this URL is built
-    /// server-side, and the demand has already been met by the time it is used — the code issued on
-    /// return carries a fresh <c>auth_time</c>, which is what lets the RP verify that for itself.
-    /// PAR requests keep their URL: their parameters ride the pushed payload, and the
-    /// <c>auth_time &gt;= CreatedAt</c> rule is what breaks their loop.
+    /// <c>max_age</c> and the <c>prompt</c> values <c>login</c> and <c>select_account</c> are demands the user
+    /// is about to satisfy by actually authenticating; leaving them on the return URL re-triggers them and
+    /// loops. <c>max_age=0</c> especially is unsatisfiable by any session that has existed for a measurable
+    /// moment. The other <c>prompt</c> values stay, so <c>consent</c> is still asked after the sign-in.
+    /// <para>
+    /// The URL is in the browser's hands, so the removal proves nothing to the client: the code issued on
+    /// return carries <c>auth_time</c>, which is what lets the RP check for itself. A sign-in delegated to an
+    /// identity provider keeps the provider's <c>auth_time</c>, and the demand is checked when its answer
+    /// arrives (<see cref="UpstreamAuthenticationDemand"/>). PAR requests keep their URL: their parameters
+    /// ride the pushed payload, and the <c>auth_time &gt;= CreatedAt</c> rule is what breaks their loop.
+    /// </para>
     /// </remarks>
     private static string BuildRelativeUrlWithoutReauthDemands(Microsoft.AspNetCore.Http.HttpRequest request)
     {
         var qs = Microsoft.AspNetCore.Http.QueryString.Empty;
         foreach (var kv in request.Query)
         {
-            if (string.Equals(kv.Key, "prompt", StringComparison.OrdinalIgnoreCase)) continue;
             if (string.Equals(kv.Key, "max_age", StringComparison.OrdinalIgnoreCase)) continue;
+            var isPrompt = string.Equals(kv.Key, "prompt", StringComparison.OrdinalIgnoreCase);
             foreach (var v in kv.Value)
-                qs = qs.Add(kv.Key, v ?? string.Empty);
+            {
+                if (!isPrompt)
+                {
+                    qs = qs.Add(kv.Key, v ?? string.Empty);
+                    continue;
+                }
+
+                var kept = string.Join(' ', (v ?? string.Empty)
+                    .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(value => value is not ("login" or "select_account")));
+                if (kept.Length > 0)
+                    qs = qs.Add(kv.Key, kept);
+            }
         }
         return $"{request.Path}{qs}";
     }

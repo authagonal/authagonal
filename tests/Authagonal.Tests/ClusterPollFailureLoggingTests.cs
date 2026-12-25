@@ -186,6 +186,7 @@ public sealed class SqlBusPollFailureLoggingTests
         public string TableRef(string table) => inner.TableRef(table);
         public string AttrExpression(string attribute, string? alias = null) => inner.AttrExpression(attribute, alias);
         public string AttrsParameter => inner.AttrsParameter;
+        public string AttrsWith(params (string Attribute, string Value)[] assignments) => inner.AttrsWith(assignments);
         public IReadOnlyList<string> CreateTableStatements(string table) => inner.CreateTableStatements(table);
         public Task VerifyTableAsync(DbConnection connection, string table, CancellationToken ct) =>
             inner.VerifyTableAsync(connection, table, ct);

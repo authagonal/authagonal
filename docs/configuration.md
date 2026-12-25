@@ -38,7 +38,7 @@ Storage can be configured one of two ways, supply **either** `Storage:Connection
 | `Auth:RequireMinimumRuntime` | `false` | Refuse to start when the .NET shared framework is older than the security floor Authagonal requires (**9.0.23 / 10.0.16**). 10.0.16 is the first release with the `System.Text.Json` / `System.Formats.Cbor` fix for CVE-2026-128145. .NET 9 is out of support: 9.0.23 is its last release, and no 9.0 runtime has that fix. On .NET 9 the server references `System.Text.Json` 10.0.16, which has it, and `System.Formats.Cbor` 9.0.24; the advisory lists no 9.0 release of the CBOR package. The floor exists because the fixes for GHSA-37gx-xxp4-5rgx and GHSA-w3x6-4m5h-cxqf (an infinite loop and an XXE / resource-exhaustion pair in `System.Security.Cryptography.Xml`, both reachable from the **anonymous** SAML ACS endpoint) ship in the runtime, not in a package this library can pin, so no dependency of yours can guarantee them. Left `false`, an old runtime is a `Critical` log and the server starts: refusing by default would turn a version bump of Authagonal into an outage on a fleet whose runtime is one patch behind. Set it `true` where not starting is preferable to serving unauthenticated XML on an unpatched runtime. |
 | `Auth:MaxFailedAttempts` | `5` | Failed login attempts before account lockout |
 | `Auth:LockoutDurationMinutes` | `10` | Account lockout duration after max failed attempts |
-| `Auth:MaxLoginAttemptsPerIp` | `30` | Password attempts allowed per source address per `Auth:LoginWindowMinutes`, and (separately) per submitted email in the same window. Per-account lockout cannot bound a spray (one attempt each against thousands of accounts), and every unauthenticated attempt pays a full PBKDF2, so this bounds both. Exceeding it answers `429 too_many_attempts` (`AuthEndpoints.cs:107-119`). |
+| `Auth:MaxLoginAttemptsPerIp` | `30` | Password attempts allowed per source address per `Auth:LoginWindowMinutes`, and (separately) per submitted email in the same window, spellings the account lookup treats as one address counting together. Per-account lockout cannot bound a spray (one attempt each against thousands of accounts), and every unauthenticated attempt pays a full PBKDF2, so this bounds both. Exceeding it answers `429 too_many_attempts` (`AuthEndpoints.cs:105-120`). |
 | `Auth:LoginWindowMinutes` | `5` | Window for `Auth:MaxLoginAttemptsPerIp` |
 | `Auth:MaxRegistrationsPerIp` | `5` | Maximum registrations per IP address within the window |
 | `Auth:RegistrationWindowMinutes` | `60` | Registration rate limiting window |
@@ -470,6 +470,7 @@ Define SAML identity providers in configuration. These are seeded on startup:
 | `ChallengeMfaAfterLogin` | No | Challenge for the app's MFA policy after the IdP sign-in. Default `true` |
 | `ProvisioningAttributeParams` | No | Assertion attributes passed to downstream provisioning |
 | `AllowUnsolicitedResponses` | No | Accept IdP-initiated (unsolicited) responses on this connection. Default `false` |
+| `AllowUnstatedAuthTime` | No | Accept an assertion with no `AuthnInstant` from a request that asked for `prompt=login` or `max_age`, see [a provider that does not say when it authenticated the user](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user). Default `false` |
 
 The booleans are written from the seed on every boot, default included, so a seeded connection that an operator changed through the Admin API reverts them on the next restart. Fields the seed has no key for (`SpCertificate`, `SignAuthnRequests`, `NameIdFormat`, `MetadataXml`, `IconUrl`) are preserved.
 
@@ -509,6 +510,7 @@ Define OIDC identity providers in configuration. These are seeded on startup:
 | `ShowOnLogin` | No | Show a button for this connection on the login screen. Default `true`; domain-routed connections are reached email-first regardless |
 | `ChallengeMfaAfterLogin` | No | Challenge for the app's MFA policy after the IdP sign-in. Default `true` |
 | `AutoLinkExistingByEmail` | No | Link a first-time sign-in to an existing local account with the same email. Default `false` |
+| `AllowUnstatedAuthTime` | No | Accept an id_token with no `auth_time` from a request that asked for `prompt=login` or `max_age`, see [a provider that does not say when it authenticated the user](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user). Default `false` |
 | `PassthroughParams`, `ProvisioningAttributeParams` | No | Parameters passed through to the IdP / on to downstream provisioning |
 | `RevalidateOnRefresh` | No | Re-check the upstream session when a refresh token is redeemed. Default `false` |
 | `IsExternalConnection`, `SessionExpClaim` | No | Federated-session settings; see [Federated Sessions](federated-sessions) |

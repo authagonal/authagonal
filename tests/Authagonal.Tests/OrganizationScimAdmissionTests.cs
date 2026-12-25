@@ -562,7 +562,9 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         Assert.True(again.IsSuccessStatusCode, await again.Content.ReadAsStringAsync());
         Assert.Equal(["/try", "/confirm"], _app.Calls.Select(c => c.Path));
         Assert.DoesNotContain("scim_pending", _app.Calls[0].Body);
-        Assert.Empty((await _factory.UserStore.GetAsync(row.UserId))!.CustomAttributes);
+        // Nothing of the unfinished write is left. That the account was adopted is kept.
+        Assert.All((await _factory.UserStore.GetAsync(row.UserId))!.CustomAttributes.Keys,
+            key => Assert.Equal(FederatedAdoptionReset.Attribute, key));
         if (way == "create")
             Assert.Single(_factory.AuthHook.UserCreations);
     }

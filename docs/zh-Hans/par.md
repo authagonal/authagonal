@@ -54,7 +54,7 @@ GET /connect/authorize?client_id=my-rp&request_uri=urn:ietf:params:oauth:request
 
 当存在 `request_uri` 时，所有其他参数都从推送的载荷中读取，URL 上的其他任何内容都会被忽略（`client_id` 除外，它必须与推送该载荷的客户端一致；联合认证往返失败时附加的 `error` 参数也除外）。未知、已过期、已被消耗、由其他客户端推送或推送给其他颁发者的 `request_uri` 会以 `invalid_request` 被拒绝。只接受由本服务器自身的 PAR 端点颁发的不透明 URN：任何其他 `request_uri` 值都会以 `request_uri_not_supported` 被拒绝，RFC 9101 的 `request` 参数则以 `request_not_supported` 被拒绝。
 
-推送的 `prompt` 和 `max_age` 值会被遵循。携带 `prompt=login`（或者会话已超过其 `max_age`）的 PAR 请求，只有 `auth_time` 不早于请求推送时刻的会话才能满足，因此已有的会话会被注销并重新认证一次，而从登录返回时会颁发授权码，不会陷入循环。
+推送的 `prompt` 和 `max_age` 值会被遵循。携带 `prompt=login`（或者会话已超过其 `max_age`）的 PAR 请求，只有 `auth_time` 不早于请求推送时刻的会话才能满足（对于通过身份提供方进行的登录，则是在该时刻或之后在此处完成的登录；参见[通过身份提供方登录](auth-api#sign-ins-through-an-identity-provider)），因此已有的会话会被注销并重新认证一次，而从登录返回时会颁发授权码，不会陷入循环。
 
 ## 按客户端要求使用 PAR {#requiring-par-per-client}
 

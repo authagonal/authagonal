@@ -2,9 +2,11 @@ using Authagonal.AzureProvider.Entities;
 using Authagonal.AzureProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Tests;
 
@@ -344,6 +346,72 @@ public class TableOrganizationStoresTests(AzuriteFixture azurite)
         var p = Prefix();
         var store = NewOrgStore(p);
         await store.DeleteAsync("nope"); // must not throw
+    }
+
+    // An account's legacy organisation value is free text, and the server asks for it as an id. No row can be
+    // keyed by a value the service refuses in a key, so the read finds nothing rather than failing.
+
+    [Theory]
+    [InlineData("Acme/Corp")]
+    [InlineData("R&D #1?")]
+    public async Task A_member_tagged_with_a_value_no_row_can_be_keyed_by_is_removed(string legacy)
+    {
+        var (operations, _, orgs, members, users) = await BackfilledAsync(legacy);
+        var org = Assert.Single(await orgs.ListAsync());
+
+        Assert.True((await operations.RemoveMemberAsync(org.Id, "u1", "admin", default)).Succeeded);
+
+        Assert.Null(await members.GetAsync(org.Id, "u1"));
+        Assert.Null((await users.GetAsync("u1"))!.OrganizationId);
+    }
+
+    [Fact]
+    public async Task An_organization_backfilled_from_such_a_value_is_deleted()
+    {
+        var (operations, _, orgs, members, users) = await BackfilledAsync("Acme/Corp");
+        var org = Assert.Single(await orgs.ListAsync());
+
+        Assert.True((await operations.DeleteAsync(org.Id, "admin", default)).Succeeded);
+
+        Assert.Empty(await orgs.ListAsync());
+        Assert.Null(await members.GetAsync(org.Id, "u1"));
+        Assert.Null((await users.GetAsync("u1"))!.OrganizationId);
+    }
+
+    [Fact]
+    public async Task Signing_in_with_such_a_value_carries_it_as_the_organization()
+    {
+        var (_, selector, _, _, users) = await BackfilledAsync("Acme/Corp");
+
+        var selection = await selector.SelectAsync((await users.GetAsync("u1"))!, client: null, requestedOrganization: null);
+
+        Assert.Equal("Acme/Corp", selection.OrganizationId);
+    }
+
+    /// <summary>An account tagged <paramref name="legacy"/> in Table storage, after the backfill.</summary>
+    private async Task<(OrganizationOperations Operations, OrganizationSelector Selector, TableOrganizationStore Orgs,
+        TableOrganizationMembershipStore Members, TableUserStore Users)> BackfilledAsync(string legacy)
+    {
+        var p = Prefix();
+        var users = new TableUserStore(
+            T(p, "Users"), T(p, "UserEmails"), T(p, "UserLogins"), T(p, "UserExternalIds"), null, null,
+            EnvPartitioner.Live);
+        var orgs = NewOrgStore(p);
+        var members = NewMembershipStore(p);
+        var operations = new OrganizationOperations(
+            orgs, members, users, new RecordingAuditLogger(), new FakeTxtResolver(),
+            NullLogger<OrganizationOperations>.Instance);
+        await users.CreateAsync(new AuthUser
+        {
+            Id = "u1",
+            Email = "member@acme.test",
+            NormalizedEmail = "MEMBER@ACME.TEST",
+            OrganizationId = legacy,
+        });
+        await operations.BackfillAsync(false, "admin", default);
+
+        var selector = new OrganizationSelector(orgs, members, NullLogger<OrganizationSelector>.Instance);
+        return (operations, selector, orgs, members, users);
     }
 
     // ── IOrganizationMembershipStore ─────────────────────────────────────────────────────────────

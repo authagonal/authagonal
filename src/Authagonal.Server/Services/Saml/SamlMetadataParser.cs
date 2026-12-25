@@ -186,6 +186,7 @@ public sealed class SamlMetadataParser(
 
     public static SamlIdpMetadata Parse(string metadataXml)
     {
+        SamlXmlLimits.Require(metadataXml);
         var doc = XDocument.Parse(metadataXml);
         var root = doc.Root
             ?? throw new InvalidOperationException("Metadata XML has no root element.");

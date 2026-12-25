@@ -6,6 +6,8 @@ using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace Authagonal.Server.Endpoints;
 
@@ -88,6 +90,7 @@ public static class ConsentEndpoint
             HttpContext httpContext,
             IClientStore clientStore,
             IGrantStore grantStore,
+            IUserStore userStore,
             ITenantContext tenantContext,
             ConsentRequest request,
             CancellationToken ct) =>
@@ -97,6 +100,13 @@ public static class ConsentEndpoint
 
             if (string.IsNullOrWhiteSpace(subjectId))
                 return Results.Unauthorized();
+
+            // What is recorded below lasts years, so a cookie the account has moved on from may not record it.
+            if (!await SessionStamp.IsSessionCurrentAsync(httpContext, userStore, subjectId, ct))
+            {
+                await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return Results.Unauthorized();
+            }
 
             var client = await clientStore.GetAsync(request.ClientId, ct);
             if (client is null)

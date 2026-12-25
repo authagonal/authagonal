@@ -19,8 +19,13 @@ public sealed class WritableOrganizationStore : IOrganizationStore
     public Task<Organization?> GetBySlugAsync(string slug, CancellationToken ct = default) =>
         Task.FromResult(_byId.Values.FirstOrDefault(o => string.Equals(o.Slug, slug, StringComparison.Ordinal)));
 
+    /// <summary>When set, <see cref="ListAsync"/> throws it.</summary>
+    public Exception? ListFailure { get; set; }
+
     public Task<IReadOnlyList<Organization>> ListAsync(CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<Organization>>([.. _byId.Values]);
+        ListFailure is { } failure
+            ? Task.FromException<IReadOnlyList<Organization>>(failure)
+            : Task.FromResult<IReadOnlyList<Organization>>([.. _byId.Values]);
 
     public Task UpsertAsync(Organization organization, CancellationToken ct = default)
     {
@@ -98,9 +103,14 @@ public sealed class WritableOrganizationMembershipStore : IOrganizationMembershi
     public Task<OrganizationMembership?> GetAsync(string organizationId, string userId, CancellationToken ct = default) =>
         Task.FromResult(_rows.TryGetValue(Key(organizationId, userId), out var m) ? m : null);
 
+    /// <summary>When set, <see cref="ListByUserAsync"/> throws it.</summary>
+    public Exception? ListFailure { get; set; }
+
     public Task<IReadOnlyList<OrganizationMembership>> ListByUserAsync(string userId, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<OrganizationMembership>>(
-            [.. _rows.Values.Where(m => string.Equals(m.UserId, userId, StringComparison.Ordinal))]);
+        ListFailure is { } failure
+            ? Task.FromException<IReadOnlyList<OrganizationMembership>>(failure)
+            : Task.FromResult<IReadOnlyList<OrganizationMembership>>(
+                [.. _rows.Values.Where(m => string.Equals(m.UserId, userId, StringComparison.Ordinal))]);
 
     public Task<IReadOnlyList<OrganizationMembership>> ListByOrganizationAsync(string organizationId, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<OrganizationMembership>>(

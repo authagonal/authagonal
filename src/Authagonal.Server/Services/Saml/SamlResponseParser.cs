@@ -59,6 +59,15 @@ public sealed record SamlParseResult
     public string? SessionIndex { get; init; }
 
     /// <summary>
+    /// <c>AuthnStatement/@AuthnInstant</c> — when the IdP authenticated the subject, which precedes the
+    /// response when the IdP relied on a session it already had. Null when absent or unparseable.
+    /// </summary>
+    public DateTimeOffset? AuthnInstant { get; init; }
+
+    /// <summary>The statement carries an <c>AuthnInstant</c> that is not a time.</summary>
+    public bool AuthnInstantUnreadable { get; init; }
+
+    /// <summary>
     /// <c>AuthnStatement/@SessionNotOnOrAfter</c> — the IdP's own upper bound on the session it just
     /// asserted. Null when the IdP states none.
     /// </summary>
@@ -152,6 +161,13 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
             out instant);
 
     public static XmlDocument LoadHardened(string xml)
+    {
+        SamlXmlLimits.Require(xml);
+        return LoadWithinLimits(xml);
+    }
+
+    /// <summary>The load alone, for a document that has already been through <see cref="SamlXmlLimits"/>.</summary>
+    private static XmlDocument LoadWithinLimits(string xml)
     {
         var doc = new XmlDocument { PreserveWhitespace = true, XmlResolver = null };
         var readerSettings = new XmlReaderSettings
@@ -341,7 +357,7 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
                 // Verified on a pristine copy so the working document is still free to be mutated.
                 try
                 {
-                    var pristine = LoadHardened(doc.OuterXml);
+                    var pristine = LoadWithinLimits(doc.OuterXml);
                     if (pristine.DocumentElement is { } pristineResponse)
                     {
                         preDecryptResponseSignatureValid =
@@ -728,6 +744,11 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
             AttributeValues = attributeValues,
             SessionIndex = sessionIndex,
             SessionNotOnOrAfter = sessionNotOnOrAfter,
+            AuthnInstant = TryParseSamlInstant(authnStatementNode.GetAttribute("AuthnInstant"), out var authnInstant)
+                ? authnInstant
+                : null,
+            AuthnInstantUnreadable = authnStatementNode.HasAttribute("AuthnInstant")
+                && !TryParseSamlInstant(authnStatementNode.GetAttribute("AuthnInstant"), out _),
             AssertionId = assertionId,
             AcceptableUntil = acceptableUntil,
             SignedInResponseTo = signedInResponseTo,
@@ -1101,6 +1122,9 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
             symmetric.Key = contentKey;
             var encryptedXml = new EncryptedXml(doc);
             var plaintext = encryptedXml.DecryptData(encryptedData, symmetric);
+            // ReplaceData parses the plaintext into the loaded document, so it is held to the limits first.
+            SamlXmlLimits.RequireFragment(
+                encryptedXml.Encoding.GetString(plaintext), (XmlElement)encryptedDataElement.ParentNode!);
             encryptedXml.ReplaceData(encryptedDataElement, plaintext);
         }
         finally

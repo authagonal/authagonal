@@ -32,7 +32,7 @@ L'endroit où chacun peut être défini compte, car l'API d'administration ne le
   `ProvisioningAttributeParams` et `AllowUninvitedJit`.
 - **API d'administration OIDC** (`POST /api/v1/oidc/connections`) : `JitProvisioningEnabled` et `InteractionPath`
   (qui doit commencer par `/`). `ProvisioningAttributeParams`, `AllowUninvitedJit` et `IsExternalConnection`
-  ne se définissent que par l'initialisation pour OIDC, et il n'existe pas de route de mise à jour pour une connexion OIDC. Voir
+  ne se définissent que par l'initialisation pour OIDC, et la route de mise à jour OIDC n'en modifie aucun. Voir
   [API d'administration](admin-api) et [Fédération OIDC](oidc-federation).
 
 ## Mode 1 : sur invitation uniquement (refuser les non-invités) {#posture-1-invite-only-reject-the-uninvited}
@@ -122,7 +122,7 @@ app.post('/provisioning/try', async (req, res) => {
 `AllowUninvitedJit` s'active explicitement, connexion par connexion : une connexion qui déclare `ProvisioningAttributeParams` sans
 le définir reste en mode sur invitation uniquement.
 
-Deux contrôles supplémentaires s'exécutent avant la création de tout utilisateur inconnu, quel que soit le mode choisi :
+Trois contrôles supplémentaires s'exécutent avant la création de tout utilisateur inconnu, quel que soit le mode choisi :
 
 - **Le domaine ne doit pas appartenir à une autre connexion.** Si l'index des domaines SSO achemine le domaine de l'e-mail de l'utilisateur
   vers une autre connexion, la connexion est refusée avec `access_denied` (« Ce domaine de messagerie est
@@ -130,10 +130,107 @@ Deux contrôles supplémentaires s'exécutent avant la création de tout utilisa
 - **OIDC uniquement : l'amont doit avoir vérifié l'e-mail.** Lorsque l'amont n'indique pas `email_verified` à true (lu dans l'id_token, ou dans la
   réponse userinfo lorsque l'e-mail en provient), la connexion est
   refusée avec `access_denied`. Une assertion SAML ne comporte pas d'indicateur de ce type ; SAML s'appuie donc plutôt sur `AllowedDomains`.
+- **Le domaine ne doit pas être vérifié par une autre organisation.** Voir
+  [Domaines qu'une organisation a vérifiés](#domains-an-organization-has-verified).
 
 `federated_connection` est un nom d'attribut réservé. Il n'est jamais émis sur un jeton, la revendication de ce nom dans l'id_token
 d'un amont OIDC est abandonnée, et l'inscription anonyme en libre-service ne peut pas le définir ; seuls les rappels SSO
 peuvent donc affirmer par quelle connexion un compte est arrivé.
+
+## Domaines qu'une organisation a vérifiés {#domains-an-organization-has-verified}
+
+Une organisation qui a [vérifié un domaine](organizations#domain-verification) le détient, et aucune connexion ne se
+porte garante d'une adresse de ce domaine au nom d'une organisation différente. La règle est la même pour SAML et OIDC
+et s'applique à une première connexion fédérée, c'est-à-dire une connexion dont le sujet amont n'est pas encore lié à un compte :
+
+| Connexion | Adopter un compte existant | Créer un utilisateur inconnu |
+|---|---|---|
+| Appartient à l'organisation qui a vérifié le domaine | autorisé | confirmé |
+| Appartient à une autre organisation | refusé | refusé |
+| Au niveau du locataire, `AllowedDomains` mentionne le domaine | autorisé | confirmé |
+| Au niveau du locataire, sans `AllowedDomains` | refusé | créé avec `EmailConfirmed` false |
+
+« Autorisé » dépend toujours des autres contrôles décrits sur cette page. Une adoption refusée ne supprime aucune des
+connexions externes du compte et n'accorde aucune appartenance. Un utilisateur créé sans confirmation ne
+[rejoint pas automatiquement une organisation](organizations#verified-domains-and-automatic-membership). Les domaines sont
+comparés en entier et sans tenir compte de la casse ; un `acme.com` vérifié ne dit rien au sujet de `eu.acme.com`.
+
+**Un domaine qu'aucune organisation n'a vérifié n'est pas protégé par cette règle.** Les connexions sont alors jugées
+sur `AllowedDomains`, l'index des domaines SSO, pour OIDC `email_verified` et, pour la connexion propre d'une organisation,
+[sur l'appartenance du compte](#an-account-that-belongs-to-another-organization). Vérifiez un domaine pour le détenir.
+
+OIDC a une règle de plus : un amont qui indique `email_verified` à **false**, dans l'id_token ou, lorsque l'id_token
+porte l'adresse sans la revendication, au point de terminaison userinfo, ne peut ni adopter un compte existant ni en
+retirer la connexion d'une autre connexion, quoi que disent les domaines de la connexion. Un amont qui n'envoie pas
+cette revendication n'est pas traité ainsi.
+
+Le contrôle lit la liste complète des organisations ; il ne s'exécute donc que lors des premières connexions fédérées, jamais pour un
+utilisateur lié qui revient. Si la liste ne peut pas être lue, le domaine est traité comme vérifié par une autre organisation.
+Une connexion au niveau du locataire dont les `AllowedDomains` mentionnent le domaine n'a besoin d'aucune liste et n'est pas concernée.
+
+Un compte déjà lié au sujet amont n'est pas réévalué. Il se connecte comme avant, et par une connexion limitée à une
+organisation, il reçoit une appartenance active à cette organisation s'il n'a aucune ligne (une ligne `suspended` reste
+suspendue). Vérifier un domaine, ou supprimer une appartenance, ne met donc pas fin à un lien établi auparavant.
+Pour y mettre fin, dissociez l'identité
+(`DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}`) ou supprimez la connexion. Pour tenir une
+personne à l'écart d'une organisation tant que le lien subsiste, suspendez l'appartenance au lieu de la supprimer.
+
+### Un compte qui appartient à une autre organisation {#an-account-that-belongs-to-another-organization}
+
+La connexion propre d'une organisation n'adopte pas un compte existant qui appartient à une autre organisation, sauf si
+l'organisation de la connexion a vérifié le domaine de l'adresse. Un compte appartient à une autre organisation lorsqu'il
+y a une appartenance `active`, `suspended` ou `invited`, ou lorsque son étiquette `organizationId` est autre chose que l'id de cette
+organisation ou que l'ancienne valeur qui la désigne (la valeur à partir de laquelle elle a été créée par le
+[rattrapage](organizations#backfill), ou son nom d'affichage si aucune valeur n'a été enregistrée), qu'une organisation
+réponde ou non à l'étiquette. Une invitation dans l'organisation de la connexion ne lève pas cette règle. La connexion
+est refusée avec `access_denied`, comme ci-dessus, de même lorsque les appartenances ne peuvent pas être lues. Un compte
+déjà lié à la connexion se connecte comme auparavant, et une connexion qui n'appartient à aucune organisation n'est pas
+concernée.
+
+Pour que la connexion puisse adopter un tel compte, faites
+[vérifier le domaine](organizations#domain-verification) par son organisation. Un administrateur peut aussi lier un
+compte en particulier à la main ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Un utilisateur connecté n'a aucun moyen d'ajouter le
+lien.
+
+## Adopter un compte qui n'a jamais confirmé son e-mail {#adopting-an-account-that-never-confirmed-its-email}
+
+Une connexion fédérée qui se rattache à un compte existant par l'e-mail l'**adopte**. Si l'adresse du compte était
+confirmée (`EmailConfirmed`), il conserve tout ce qu'il avait. Si elle ne l'était pas, tout ce qui permettait auparavant de s'y
+connecter cesse de fonctionner au moment de l'adoption, pour SAML comme pour OIDC, et pour les connexions limitées à une organisation
+comme pour les connexions à liaison automatique :
+
+- le mot de passe, ainsi que tout mot de passe en attente de confirmation, sont supprimés,
+- les facteurs MFA, les passkeys et les codes de récupération sont supprimés,
+- toute autre connexion externe est dissociée, y compris celles qu'un administrateur a liées,
+- le tampon de sécurité est renouvelé et tous les octrois, jetons de rafraîchissement et jetons d'accès suivis sont révoqués.
+
+L'identité fédérée n'est liée qu'après la réussite de tout cela ; si une étape échoue, la connexion échoue et la
+suivante réessaie. Une session de navigateur émise auparavant prend fin lors de sa prochaine vérification du tampon de
+sécurité (`Auth:SecurityStampRevalidationMinutes`, 30 par défaut). D'ici là, elle est déjà refusée à
+`/connect/authorize`, à l'approbation d'un appareil et au consentement. Le compte n'a alors plus de mot de passe, et la
+procédure de réinitialisation n'envoie aucun e-mail à un compte sans mot de passe : son propriétaire se connecte donc
+par le fournisseur d'identité. L'adoption ne marque pas à elle seule l'adresse comme confirmée.
+
+**Un compte n'est adopté ainsi qu'une seule fois.** Il enregistre que cela a été fait, avec l'adresse concernée, et
+une première connexion ultérieure par une autre connexion de confiance pour cette adresse conserve son mot de passe, ses
+seconds facteurs et ses sessions ; un facteur enregistré est demandé comme pour tout compte. Un lien vers une autre
+connexion reste traité comme pour tout compte : il est supprimé quand la nouvelle connexion fait autorité sur le
+domaine, sinon la connexion est refusée. Une connexion est de confiance pour une adresse quand elle n'appartient à
+aucune organisation, ou quand son organisation a vérifié le domaine.
+
+- Quand la connexion d'une organisation adopte un compte sur un domaine que personne n'a vérifié, cela n'est retenu que
+  pour cette organisation. Une autre connexion de confiance supprime toujours ce que détient le compte.
+- Un compte créé par une connexion n'appartenant à aucune organisation, et qui n'a jamais eu de mot de passe, n'est pas
+  réinitialisé non plus.
+- Un compte préparé par auto-inscription, ou créé par la connexion d'une autre organisation, est réinitialisé.
+- L'enregistrement porte sur l'adresse : si le compte passe à une autre adresse, il ne compte plus.
+- [`POST /scim/v2/Users`](scim#adding-people) de l'annuaire d'une organisation suit la même règle.
+
+L'enregistrement est l'attribut personnalisé `authagonal:server_record_no_registration_can_write:federated_adoption` du compte, que les magasins Azure Table,
+SQL et DynamoDB conservent tous. Un hôte avec son propre `IUserStore` doit persister `CustomAttributes`. Seul le serveur
+écrit les attributs commençant par `authagonal:`. Les comptes adoptés ou créés par une version antérieure ne portent
+aucun enregistrement : la prochaine première liaison avec un tel compte dont l'adresse n'est toujours pas confirmée
+supprime donc, une fois, ce qu'il détient.
 
 ## Éviter que les IdP externes ne deviennent des pièges {#keep-external-idps-from-becoming-foot-guns}
 
@@ -215,7 +312,7 @@ même si son `login_hint` correspond exactement à ses domaines.
 une fois par organisation. Une seconde revendication au sein d'une même organisation reste refusée avec `domain_claimed`,
 quel que soit le protocole, de sorte qu'une adresse ne peut pas être acheminée vers deux IdP d'une même organisation. Déplacer une connexion
 dans une organisation supprime ses lignes d'index ; la déplacer de nouveau (en envoyant `"organizationId": ""` au point de terminaison de mise à jour
-SAML) les réenregistre. Les connexions OIDC n'ont pas de route de mise à jour ; leur portée se définit donc à la création ou
+SAML) les réenregistre. La route de mise à jour OIDC ne modifie pas la portée ; celle d'une connexion OIDC se définit donc à la création ou
 dans l'initialisation `OidcProviders`.
 
 **Toute personne qui se connecte par son intermédiaire en devient membre.** L'ACS SAML et le rappel OIDC inscrivent

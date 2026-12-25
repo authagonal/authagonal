@@ -128,6 +128,8 @@ não serve para nada.
 
 ## Restauro {#restore}
 
+**Desative os registos enquanto restaura para uma implementação em funcionamento.** O índice de emails e os perfis de utilizador são restaurados a partir de tabelas separadas. Um novo utilizador cujo endereço está indexado a um utilizador sem perfil fica com o endereço, pelo que um endereço cujo utilizador ainda não foi restaurado pode ser registado. Bloqueie `POST /api/auth/register` à frente do servidor até o restauro terminar, e suspenda as outras vias que criam utilizadores (aprovisionamento SCIM, primeiro início de sessão através de um fornecedor de identidade, a API de administração).
+
 ```bash
 dotnet run --project tools/Authagonal.Restore -- \
   --connection-string "DefaultEndpointsProtocol=https;..." \

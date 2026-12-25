@@ -180,9 +180,20 @@ public sealed class MfaWithoutFactorLoginTests : IAsyncLifetime
         (await ConfirmAsync(client, login, token, totp.GenerateCode(secret))).EnsureSuccessStatusCode();
         await AssertNotStampedAsync();
 
-        var next = await LoginAsync(_factory.CreateClient(new() { AllowAutoRedirect = false }));
+        var returning = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        var next = await LoginAsync(returning);
 
         Assert.True(Flag(next, "mfaRequired"), next.ToString());
+        // That sign-in completes when the factor is accepted. The next time step, since the confirm spent this one.
+        await AssertNotStampedAsync();
+        var step = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30 + 1;
+        (await returning.PostAsJsonAsync("/api/auth/mfa/verify", new
+        {
+            challengeId = next.GetProperty("challengeId").GetString(),
+            method = "totp",
+            code = totp.GenerateCode(secret, step),
+        })).EnsureSuccessStatusCode();
+
         var stamped = (await _factory.UserStore.GetAsync(user.Id))!;
         Assert.Equal(0, stamped.AccessFailedCount);
         Assert.NotNull(stamped.LastLoginAt);

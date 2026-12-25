@@ -35,10 +35,10 @@ public sealed class UserFirstNameEntity : ITableEntity
     /// the index write for that user failed rather than the search merely missing.
     /// </remarks>
     public static string GetPartitionKey(string normalizedName)
-        => Authagonal.Core.Services.TextPrefix.Take(normalizedName, PartitionKeyLength);
+        => TableKey.Encode(Authagonal.Core.Services.TextPrefix.Take(normalizedName, PartitionKeyLength));
 
     public static string MakeRowKey(string normalizedFirstName, string userId)
-        => $"{normalizedFirstName}|{userId}";
+        => $"{TableKey.Encode(normalizedFirstName)}|{userId}";
 
     public static UserFirstNameEntity Create(string normalizedFirstName, string userId) => new()
     {

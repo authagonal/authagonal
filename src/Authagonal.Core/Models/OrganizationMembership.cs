@@ -157,7 +157,8 @@ public sealed class OrganizationMembershipScim
 
     /// <summary>
     /// Set where the directory has changed the person's <c>roles</c> and never said what it calls them: the record
-    /// holds <see cref="RoleNames"/> alone, and the membership is not linked.
+    /// holds <see cref="RoleNames"/> alone, and the membership is not linked. Set also on the record a
+    /// <see cref="MembershipStatus.Removed"/> row keeps of an earlier link.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Unlinked { get; set; }
@@ -179,4 +180,16 @@ public static class MembershipStatus
     /// <summary>Membership withdrawn without deleting the record. Does not authorise token
     /// issuance.</summary>
     public const string Suspended = "suspended";
+
+    /// <summary>
+    /// The organisation's directory deleted the person, and without a record something would still put them in:
+    /// the account's <see cref="AuthUser.OrganizationId"/> tag, kept on an address outside the organisation's
+    /// verified domains, or <see cref="Organization.AllowAutoMembership"/>. It is no membership: tokens do not
+    /// name the organisation, whatever the tag says, and nothing lists the person as a member. The row carries no
+    /// roles and no directory names. It has a <see cref="OrganizationMembership.Scim"/> record only where the
+    /// directory had linked the person, holding <see cref="OrganizationMembershipScim.CreatedAccount"/>. A
+    /// directory's POST or an administrator's add replaces the row with a new membership; an administrator's removal
+    /// deletes it and clears the tag.
+    /// </summary>
+    public const string Removed = "removed";
 }

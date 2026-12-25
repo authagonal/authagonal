@@ -129,6 +129,14 @@ Wird `mfaSetupRequired` zurückgegeben, enthält die Antwort ein `setupToken`. D
 
 Benutzer richten MFA über die Self-Service-Endpunkte zur Einrichtung ein. Diese erfordern entweder eine authentifizierte Cookie-Sitzung oder ein Setup-Token.
 
+### Welche Sitzungen Faktoren ändern dürfen {#which-sessions-can-change-factors}
+
+Die Einrichtung des **ersten** Faktors funktioniert aus einer nur per Passwort angemeldeten Sitzung oder mit einem Setup-Token. Sobald ein Konto einen aktiven Faktor hat (MFA ist eingeschaltet und eine bestätigte TOTP- oder Passkey-Anmeldeinformation oder ein unbenutzter Wiederherstellungscode ist gespeichert), verlangen das Hinzufügen, Entfernen und Neuerzeugen von Faktoren eine Sitzung, die eine Multi-Faktor-Authentifizierung abgeschlossen hat: eine verifizierte Abfrage, eine Anmeldung per Passkey oder eine Anmeldung über einen externen IdP. Jede andere Sitzung erhält `403 mfa_required`; melden Sie sich erneut mit dem zweiten Faktor an und versuchen Sie es noch einmal.
+
+Der Security Stamp des Kontos wird rotiert, bevor der erste Faktor aktiv wird. Die Sitzung, die die Einrichtung vorgenommen hat, wird auf dem neuen Stamp neu ausgestellt und als multi-faktor-authentifiziert markiert und bleibt daher angemeldet. Andere Cookie-Sitzungen enden bei ihrer nächsten Stamp-Prüfung (`Auth:SecurityStampRevalidationMinutes`), und diese Endpunkte, `/connect/authorize`, die Gerätezulassung und die Zustimmung weisen sie sofort ab. OAuth-Refresh-Tokens sind nicht an den Stamp gebunden und funktionieren weiter.
+
+Setup-Tokens und MFA-Abfragen sind an den Stamp gebunden, unter dem sie ausgestellt wurden. Ändert er sich (zum Beispiel durch eine Passwortänderung), werden sie abgewiesen, und der Benutzer meldet sich erneut an. Ein vor der Einrichtung versendeter Link zur E-Mail-Bestätigung funktioniert ebenfalls nicht mehr. Ein Benutzer mit Passwort bestätigt die Adresse über das Zurücksetzen des Passworts; für ein Konto ohne Passwort sendet ein Administrator eine neue Bestätigungs-E-Mail (`POST /api/v1/profile/{userId}/send-verification-email`, siehe [Admin-API](admin-api#send-verification-email)).
+
 ### TOTP einrichten {#totp-setup}
 
 1. Rufen Sie `POST /api/auth/mfa/totp/setup` auf; die Antwort enthält einen QR-Code (`data:image/png;base64,...`), einen `manualKey` (Base32 für die manuelle Eingabe) und ein Setup-Token

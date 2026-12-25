@@ -53,7 +53,7 @@ Add to `appsettings.json`:
 
 Providers are seeded on startup. `ConnectionId`, `EntityId` and `MetadataLocation` are required for a new connection (startup fails without them). SSO domain mappings are registered automatically from `AllowedDomains`, except for an organisation-scoped connection, whose domains are matched only within its organisation. A newly seeded provider does not get an SP keypair (so no signed AuthnRequests, encrypted assertions, or signed logout messages); use the Admin API for those features.
 
-The seed can also set `OrganizationId`, `JitProvisioningEnabled` (default `false`), `ChallengeMfaAfterLogin` (default `true`), `ProvisioningAttributeParams`, `AllowUninvitedJit` and `AllowUnsolicitedResponses`. Seeding reads the stored connection and merges, so an existing connection keeps its SP keypair, pasted metadata, NameID format, `signAuthnRequests` and icon, which the seed has no field for. The behaviour flags above are written from the seed on every start, so a flag you leave out reverts to its default.
+The seed can also set `OrganizationId`, `JitProvisioningEnabled` (default `false`), `ChallengeMfaAfterLogin` (default `true`), `ProvisioningAttributeParams`, `AllowUninvitedJit`, `AllowUnsolicitedResponses` and `AllowUnstatedAuthTime` (default `false`). Seeding reads the stored connection and merges, so an existing connection keeps its SP keypair, pasted metadata, NameID format, `signAuthnRequests` and icon, which the seed has no field for. The behaviour flags above are written from the seed on every start, so a flag you leave out reverts to its default.
 
 `EntityId` is **your SP entity ID** (the identifier you register at the IdP), not the IdP's entity ID.
 
@@ -121,6 +121,10 @@ On update, `""` resets to the emailAddress default. The SP metadata advertises t
 
 The post-login return URL is carried server-side on the stored AuthnRequest (keyed by request ID), not in RelayState: the SAML spec caps RelayState at 80 bytes and some IdPs truncate it. RelayState is only consulted for IdP-initiated flows.
 
+## Message Limits
+
+Every SAML document that arrives from outside (responses, decrypted assertions, logout messages, and IdP metadata whether fetched or pasted) is checked before it is loaded: no DTD, elements nested at most 64 deep (the root counts as one), and at most 1,048,576 characters. A response is further limited to 512 KiB and a logout message to 256 KiB. Real SAML stays far inside these. A response or logout message over a limit is answered as any other unreadable one; pasted metadata is rejected with a 400.
+
 ## SP Keypair & Encrypted Assertions
 
 Every API-created connection gets an auto-generated SP keypair: a self-signed 2048-bit RSA certificate (10-year validity), stored as PKCS#12 and protected at rest by the host's secret provider. It is server-only and never returned by the API. The keypair enables:
@@ -178,11 +182,17 @@ Email resolution priority: explicit email attribute (any alias) → NameID when 
 
 ## JIT Provisioning
 
-JIT provisioning is **off by default**. A connection with `jitProvisioningEnabled: true` auto-creates unknown users on first login (email, first/last name from the assertion, email marked confirmed) and links them to the connection by their stable federated identity (`saml:{connectionId}` + NameID, or the object-id for transient NameIDs). Without it, an unknown user is rejected. A connection that declares `provisioningAttributeParams` additionally requires that invite context on the login unless `allowUninvitedJit` is set; see [Self-Service SSO](self-service-sso). Returning users are matched by the federated link first, never by email alone; an existing local account is attached by email only when the connection's `AllowedDomains` covers that email's domain (the admin's explicit statement that this IdP owns the domain), preventing account takeover via a rogue IdP.
+JIT provisioning is **off by default**. A connection with `jitProvisioningEnabled: true` auto-creates unknown users on first login (email, first/last name from the assertion, email marked confirmed) and links them to the connection by their stable federated identity (`saml:{connectionId}` + NameID, or the object-id for transient NameIDs). Without it, an unknown user is rejected. A connection that declares `provisioningAttributeParams` additionally requires that invite context on the login unless `allowUninvitedJit` is set; see [Self-Service SSO](self-service-sso). Returning users are matched by the federated link first, never by email alone; an existing local account is attached by email only when the connection's `AllowedDomains` covers that email's domain (the admin's explicit statement that this IdP owns the domain). A connection that belongs to one organization creates no account at a domain [another organization has verified](self-service-sso#domains-an-organization-has-verified), and adopts none there. A connection that belongs to one organization also adopts no [account that belongs to another organization](self-service-sso#an-account-that-belongs-to-another-organization) at a domain its own organization has not verified. A tenant-level connection with no `AllowedDomains` adopts none at a verified domain either, and creates the account with its email unconfirmed. Adopting an account that never confirmed its email [removes its earlier sign-in methods](self-service-sso#adopting-an-account-that-never-confirmed-its-email).
 
 ## Session Lifetime
 
 If the assertion's `AuthnStatement` carries a `SessionNotOnOrAfter`, that is the IdP's own upper bound on the session it just established, and Authagonal honours it. The login cookie expires no later than that instant (when it is within 30 days), and the same bound rides on the session as `session_max_exp`, which clamps every access, ID and refresh token issued from it. An assertion with no `SessionNotOnOrAfter` imposes no extra bound. SAML has no upstream refresh token, so this is the only way an IdP limits a session after sign-in; for OIDC connections see [Federated Sessions](federated-sessions).
+
+## Forced Authentication
+
+When the authorize request carries `prompt=login` or `max_age`, the AuthnRequest is sent with `ForceAuthn="true"`. This applies to any `max_age`, so a client that sends a long one on every request gets `ForceAuthn` each time its user has to sign in here again.
+
+The session's `auth_time` is the assertion's `AuthnInstant`. An identity provider that answers from a session older than the request allows produces `error=login_required` at the client rather than a session. So does an assertion with no `AuthnInstant`, unless the connection sets `AllowUnstatedAuthTime`, which accepts it and leaves the client with no assurance that the user authenticated again. See [sign-ins through an identity provider](auth-api#sign-ins-through-an-identity-provider).
 
 ## Security
 

@@ -54,7 +54,7 @@ Thêm vào `appsettings.json`:
 
 Các provider được nạp sẵn lúc khởi động. `ConnectionId`, `EntityId` và `MetadataLocation` là bắt buộc với một kết nối mới (thiếu chúng thì khởi động thất bại). Ánh xạ tên miền SSO được đăng ký tự động từ `AllowedDomains`, trừ với kết nối theo phạm vi tổ chức, mà tên miền chỉ được đối chiếu bên trong tổ chức của nó. Một provider mới được nạp sẵn sẽ không có cặp khóa SP (nên không có AuthnRequest được ký, assertion được mã hóa hay thông điệp đăng xuất được ký); hãy dùng Admin API cho các tính năng đó.
 
-Phần nạp sẵn cũng có thể đặt `OrganizationId`, `JitProvisioningEnabled` (mặc định `false`), `ChallengeMfaAfterLogin` (mặc định `true`), `ProvisioningAttributeParams`, `AllowUninvitedJit` và `AllowUnsolicitedResponses`. Việc nạp sẵn đọc kết nối đã lưu rồi gộp vào, nên một kết nối đã tồn tại vẫn giữ cặp khóa SP, metadata đã dán, định dạng NameID, `signAuthnRequests` và biểu tượng, những thứ mà phần nạp sẵn không có trường tương ứng. Các cờ hành vi nêu trên được ghi từ phần khởi tạo ở mỗi lần khởi động, nên cờ nào bạn bỏ trống sẽ trở về giá trị mặc định.
+Phần nạp sẵn cũng có thể đặt `OrganizationId`, `JitProvisioningEnabled` (mặc định `false`), `ChallengeMfaAfterLogin` (mặc định `true`), `ProvisioningAttributeParams`, `AllowUninvitedJit`, `AllowUnsolicitedResponses` và `AllowUnstatedAuthTime` (mặc định `false`). Việc nạp sẵn đọc kết nối đã lưu rồi gộp vào, nên một kết nối đã tồn tại vẫn giữ cặp khóa SP, metadata đã dán, định dạng NameID, `signAuthnRequests` và biểu tượng, những thứ mà phần nạp sẵn không có trường tương ứng. Các cờ hành vi nêu trên được ghi từ phần khởi tạo ở mỗi lần khởi động, nên cờ nào bạn bỏ trống sẽ trở về giá trị mặc định.
 
 `EntityId` là **entity ID của SP của bạn** (định danh bạn đăng ký tại IdP), không phải entity ID của IdP.
 
@@ -122,6 +122,10 @@ Khi cập nhật, `""` đặt lại về mặc định emailAddress. Metadata c�
 
 URL quay về sau đăng nhập được mang ở phía server trên AuthnRequest đã lưu (theo khóa request ID), không phải trong RelayState: đặc tả SAML giới hạn RelayState ở 80 byte và một số IdP cắt cụt nó. RelayState chỉ được xem xét với các flow do IdP khởi tạo.
 
+## Giới hạn thông điệp {#message-limits}
+
+Mọi tài liệu SAML đến từ bên ngoài (response, assertion đã giải mã, thông điệp logout và metadata IdP dù được tải về hay dán vào) đều được kiểm tra trước khi nạp: không có DTD, các phần tử lồng nhau sâu tối đa 64 cấp (phần tử gốc tính là một), và tối đa 1.048.576 ký tự. Response còn bị giới hạn ở 512 KiB và thông điệp logout ở 256 KiB. SAML thực tế nằm rất xa dưới các mức này. Response hoặc thông điệp logout vượt giới hạn được trả lời như mọi thông điệp không đọc được khác; metadata dán vào bị từ chối với mã 400.
+
 ## Cặp khóa SP và assertion được mã hóa {#sp-keypair--encrypted-assertions}
 
 Mọi kết nối tạo qua API đều nhận một cặp khóa SP được tạo tự động: một chứng chỉ RSA 2048-bit tự ký (hiệu lực 10 năm), được lưu dưới dạng PKCS#12 và được bảo vệ khi lưu trữ bởi secret provider của host. Nó chỉ nằm ở server và không bao giờ được API trả về. Cặp khóa này cho phép:
@@ -179,11 +183,17 @@ Thứ tự ưu tiên khi xác định email: thuộc tính email tường minh (
 
 ## Cấp phát JIT {#jit-provisioning}
 
-Cấp phát JIT **tắt theo mặc định**. Một kết nối có `jitProvisioningEnabled: true` tự động tạo người dùng chưa biết ở lần đăng nhập đầu tiên (email, tên/họ từ assertion, email được đánh dấu đã xác nhận) và liên kết họ với kết nối theo danh tính liên kết ổn định của họ (`saml:{connectionId}` + NameID, hoặc object-id với NameID dạng transient). Không có cờ này, người dùng chưa biết bị từ chối. Một kết nối khai báo `provisioningAttributeParams` còn đòi hỏi ngữ cảnh lời mời đó trong lần đăng nhập, trừ khi `allowUninvitedJit` được đặt; xem [SSO tự phục vụ](self-service-sso). Người dùng quay lại được khớp trước hết theo liên kết danh tính, không bao giờ chỉ theo email; một tài khoản cục bộ đã tồn tại chỉ được gắn theo email khi `AllowedDomains` của kết nối bao gồm tên miền của email đó (tuyên bố rõ ràng của quản trị viên rằng IdP này sở hữu tên miền), ngăn chặn việc chiếm đoạt tài khoản qua một IdP giả mạo.
+Cấp phát JIT **tắt theo mặc định**. Một kết nối có `jitProvisioningEnabled: true` tự động tạo người dùng chưa biết ở lần đăng nhập đầu tiên (email, tên/họ từ assertion, email được đánh dấu đã xác nhận) và liên kết họ với kết nối theo danh tính liên kết ổn định của họ (`saml:{connectionId}` + NameID, hoặc object-id với NameID dạng transient). Không có cờ này, người dùng chưa biết bị từ chối. Một kết nối khai báo `provisioningAttributeParams` còn đòi hỏi ngữ cảnh lời mời đó trong lần đăng nhập, trừ khi `allowUninvitedJit` được đặt; xem [SSO tự phục vụ](self-service-sso). Người dùng quay lại được khớp trước hết theo liên kết danh tính, không bao giờ chỉ theo email; một tài khoản cục bộ đã tồn tại chỉ được gắn theo email khi `AllowedDomains` của kết nối bao gồm tên miền của email đó (tuyên bố rõ ràng của quản trị viên rằng IdP này sở hữu tên miền). Một kết nối thuộc về một tổ chức không tạo tài khoản nào ở tên miền mà [một tổ chức khác đã xác minh](self-service-sso#domains-an-organization-has-verified), và cũng không tiếp nhận tài khoản nào ở đó. Kết nối thuộc một tổ chức cũng không tiếp nhận [tài khoản thuộc về một tổ chức khác](self-service-sso#an-account-that-belongs-to-another-organization) ở tên miền mà tổ chức của chính nó chưa xác minh. Một kết nối cấp tenant không có `AllowedDomains` cũng không tiếp nhận tài khoản nào ở tên miền đã xác minh, và tạo tài khoản với email chưa xác nhận. Tiếp nhận một tài khoản chưa từng xác nhận email sẽ [gỡ bỏ các phương thức đăng nhập trước đó của nó](self-service-sso#adopting-an-account-that-never-confirmed-its-email).
 
 ## Thời hạn phiên {#session-lifetime}
 
 Nếu `AuthnStatement` của assertion mang `SessionNotOnOrAfter`, đó là giới hạn trên do chính IdP đặt cho phiên mà nó vừa thiết lập, và Authagonal tuân thủ nó. Cookie đăng nhập hết hạn không muộn hơn thời điểm đó (khi nó nằm trong vòng 30 ngày), và cùng giới hạn đó được mang trên phiên dưới dạng `session_max_exp`, kẹp mọi access token, ID token và refresh token được cấp từ phiên. Một assertion không có `SessionNotOnOrAfter` không áp đặt thêm giới hạn nào. SAML không có refresh token upstream, nên đây là cách duy nhất để IdP giới hạn một phiên sau khi đăng nhập; với kết nối OIDC, xem [Phiên liên kết](federated-sessions).
+
+## Buộc xác thực lại {#forced-authentication}
+
+Khi authorize request mang `prompt=login` hoặc `max_age`, AuthnRequest được gửi với `ForceAuthn="true"`. Điều này áp dụng cho mọi `max_age`, nên một client gửi giá trị dài trên mọi request sẽ nhận `ForceAuthn` mỗi khi người dùng của nó phải đăng nhập lại tại đây.
+
+`auth_time` của phiên là `AuthnInstant` của assertion. Một nhà cung cấp danh tính trả lời từ một phiên cũ hơn mức request cho phép sẽ tạo ra `error=login_required` tại client thay vì một phiên. Assertion không có `AuthnInstant` cũng vậy, trừ khi kết nối đặt `AllowUnstatedAuthTime`; khi đó assertion được chấp nhận và client không có bảo đảm nào rằng người dùng đã xác thực lại. Xem [đăng nhập qua một nhà cung cấp danh tính](auth-api#sign-ins-through-an-identity-provider).
 
 ## Bảo mật {#security}
 

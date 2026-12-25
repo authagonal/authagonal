@@ -80,16 +80,29 @@ export default function MfaSetupPage() {
       // `forced` is absent against an older server; fall back to holding a token ourselves, which is what
       // the page used to infer it from.
       setForced(status.forced ?? mfaSetupToken !== undefined);
-    } catch {
-      setError(t('errorUnexpected'));
+    } catch (err) {
+      // Only a page held on a set-up token that another enrolment has overtaken is told to prove a factor here.
+      if (err instanceof ApiRequestError && err.error === 'mfa_required') setSignInRequired(true);
+      else setError(t('errorUnexpected'));
     } finally {
       setLoading(false);
     }
   }
 
+  // Once the account has a second factor, changing factors takes a session that has proved it. A signed-in
+  // session is sent to sign in again, which asks for the factor, and back here. A page held on a set-up token
+  // has no session and nothing left to set up, so it says so and links to sign-in with its own destination.
+  // Its token can also stop working altogether (after a password change), which is answered the same way.
+  function signInAgainIfRequired(err: unknown): boolean {
+    if (!(err instanceof ApiRequestError)) return false;
+    if (err.error !== 'mfa_required' && !(forced && err.error === 'not_authenticated')) return false;
+    if (forced) setSignInRequired(true);
+    else navigate(signInPath('/', '/login/mfa-setup' + location.search, continueClient));
+    return true;
+  }
+
   function showError(err: unknown, message: string) {
-    if (err instanceof ApiRequestError && err.error === 'mfa_required') setSignInRequired(true);
-    else setError(message);
+    if (!signInAgainIfRequired(err)) setError(message);
   }
 
   // When this was a forced enrolment, redirect after MFA is successfully set up

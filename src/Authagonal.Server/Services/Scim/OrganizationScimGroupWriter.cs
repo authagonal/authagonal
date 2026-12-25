@@ -781,13 +781,15 @@ internal sealed class OrganizationScimGroupWriter(
         var strangers = new List<RefusedMember>();
         var members = userIds.Count <= MaxLookups
             ? null
-            : (await memberships.ListByOrganizationAsync(organization.Id, ct)).Select(row => row.UserId).ToHashSet(StringComparer.Ordinal);
+            : (await memberships.ListByOrganizationAsync(organization.Id, ct))
+                .Where(row => row.Status != MembershipStatus.Removed)
+                .Select(row => row.UserId).ToHashSet(StringComparer.Ordinal);
         foreach (var id in userIds)
         {
             // An id no store could hold is nobody's, and asking for it would be an error rather than an answer.
             var known = members?.Contains(id)
                 ?? (id.Length is > 0 and <= 255 && !id.Any(c => char.IsControl(c) || StorageKeySafety.IsKeyHostile(c))
-                    && await memberships.GetAsync(organization.Id, id, ct) is not null);
+                    && await memberships.GetAsync(organization.Id, id, ct) is { Status: not MembershipStatus.Removed });
             if (!known)
                 strangers.Add(new RefusedMember(id, "not a member of this organization"));
         }

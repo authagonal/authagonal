@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+import * as api from '../api';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import MfaChallengePage from './MfaChallengePage';
 
@@ -24,7 +25,13 @@ import MfaChallengePage from './MfaChallengePage';
 
 vi.mock('../api', () => ({
   mfaVerify: vi.fn().mockResolvedValue({ redirectUrl: '/' }),
-  ApiRequestError: class extends Error {},
+  ApiRequestError: class extends Error {
+    error: string;
+    constructor(apiError: { error: string }) {
+      super(apiError.error);
+      this.error = apiError.error;
+    }
+  },
 }));
 
 vi.mock('react-i18next', () => ({
@@ -96,5 +103,18 @@ describe('MFA challenge: the way back to sign in', () => {
     );
     const href = screen.getByRole('link', { name: 'backToSignIn' }).getAttribute('href')!;
     expect(Object.fromEntries(new URL(href, 'http://localhost').searchParams)).toEqual(carried);
+  });
+});
+
+describe('MFA challenge: a locked account', () => {
+  it('shows a sentence, not the error code', async () => {
+    vi.mocked(api.mfaVerify).mockRejectedValueOnce(new api.ApiRequestError({ error: 'locked_out' } as never));
+    const input = renderChallenge();
+    fireEvent.click(screen.getByText('mfaMethodRecovery'));
+    fireEvent.change(document.getElementById('mfa-code') ?? input, { target: { value: REAL_CODE } });
+    fireEvent.submit(document.querySelector('form')!);
+
+    expect(await screen.findByText('errorLockedOutLater')).toBeTruthy();
+    expect(screen.queryByText('locked_out')).toBeNull();
   });
 });

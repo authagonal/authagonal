@@ -1,0 +1,193 @@
+using Authagonal.Core.Models;
+using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
+using Microsoft.Extensions.Logging;
+
+namespace Authagonal.Server.Services;
+
+/// <summary>
+/// How far a federated connection's assertion about an email address is taken, given who has verified the
+/// address's domain. Shared by the SAML ACS and the OIDC callback so the two cannot drift.
+/// </summary>
+/// <remarks>
+/// An organisation that has verified a domain holds it. A connection that belongs to another organisation
+/// does not vouch for an address there, whatever its own <c>AllowedDomains</c> says. A connection that
+/// belongs to no organisation vouches for such a domain only when its <c>AllowedDomains</c> lists it. A
+/// domain that no organisation has verified is outside this rule.
+/// <para>
+/// An organisation's own connection also may not adopt an account that belongs to another organisation
+/// unless its organisation has verified the address's domain: see <see cref="MayAdoptAsync"/>.
+/// </para>
+/// </remarks>
+public static class FederatedDomainTrust
+{
+    public enum Standing
+    {
+        /// <summary>The connection may adopt an existing account and create a confirmed one.</summary>
+        Vouches,
+        /// <summary>The connection may create an unconfirmed account and may not adopt an existing one.</summary>
+        UnconfirmedOnly,
+        /// <summary>The connection may neither adopt nor create.</summary>
+        Refused,
+    }
+
+    /// <summary>Whether a connection may adopt an existing account, and what that says about its address.</summary>
+    public enum Adoption
+    {
+        Refused,
+        /// <summary>
+        /// The connection is trusted for the address: it belongs to no organisation, or its organisation has
+        /// verified the domain.
+        /// </summary>
+        Trusted,
+        /// <summary>An organisation's connection at a domain nobody has verified, its own organisation included.</summary>
+        ForItsOrganizationOnly,
+    }
+
+    /// <summary>
+    /// Decides what a connection may do with an address in <paramref name="emailDomain"/>. Asked only on a
+    /// first-time federated sign-in, never for an account already linked to the upstream subject, because it
+    /// reads the whole organisation list. When that list cannot be read, the domain is treated as held by
+    /// another organisation.
+    /// </summary>
+    /// <param name="connectionOrganizationId">The organisation the connection belongs to, or null.</param>
+    public static async Task<Standing> EvaluateAsync(
+        IOrganizationStore organizations,
+        string? connectionOrganizationId,
+        IReadOnlyCollection<string>? allowedDomains,
+        string emailDomain,
+        ILogger logger,
+        CancellationToken ct = default)
+    {
+        var organizationScoped = !string.IsNullOrWhiteSpace(connectionOrganizationId);
+        var domain = NormalizeDomain(emailDomain);
+
+        if (!organizationScoped && Lists(allowedDomains, domain))
+            return Standing.Vouches;
+
+        return Decide(await ListAsync(organizations, domain, logger, ct), connectionOrganizationId, domain);
+    }
+
+    private static bool Lists(IReadOnlyCollection<string>? allowedDomains, string domain) =>
+        allowedDomains?.Any(d => NormalizeDomain(d) == domain) == true;
+
+    // Null when the list cannot be read, which Decide takes as the domain being held by another organisation.
+    private static async Task<IReadOnlyList<Organization>?> ListAsync(
+        IOrganizationStore organizations, string domain, ILogger logger, CancellationToken ct)
+    {
+        try
+        {
+            return await organizations.ListAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Could not list organizations to check who has verified domain {Domain}", domain);
+            return null;
+        }
+    }
+
+    private static Standing Decide(IReadOnlyList<Organization>? all, string? connectionOrganizationId, string domain)
+    {
+        var heldElsewhere = all is null || all.Any(o =>
+            !string.Equals(o.Id, connectionOrganizationId, StringComparison.Ordinal) && HasVerified(o, domain));
+
+        if (!heldElsewhere)
+            return Standing.Vouches;
+
+        return string.IsNullOrWhiteSpace(connectionOrganizationId) ? Standing.UnconfirmedOnly : Standing.Refused;
+    }
+
+    private static bool HasVerified(Organization organization, string domain) =>
+        organization.Domains.Any(d => d.VerifiedAt is not null && NormalizeDomain(d.Domain) == domain);
+
+    /// <summary>
+    /// Whether a connection may adopt the existing account <paramref name="account"/> by its address.
+    /// <see cref="EvaluateAsync"/> would have to answer <see cref="Standing.Vouches"/>, and an organisation's own
+    /// connection must not be reaching for an account that belongs to another organisation.
+    /// </summary>
+    /// <remarks>
+    /// An account belongs to another organisation when it has an active, suspended or invited membership of one,
+    /// or its <see cref="AuthUser.OrganizationId"/> tag is anything other than this organisation's id or the
+    /// legacy value it was migrated from. A domain this organisation has verified lifts that; an invitation
+    /// to this organisation does not. A connection that belongs to no organisation is not asked. When the
+    /// organisations or the memberships cannot be read, the answer is no.
+    /// </remarks>
+    public static async Task<Adoption> MayAdoptAsync(
+        IOrganizationStore organizations,
+        IOrganizationMembershipStore memberships,
+        string connectionId,
+        string? connectionOrganizationId,
+        IReadOnlyCollection<string>? allowedDomains,
+        string emailDomain,
+        AuthUser account,
+        ILogger logger,
+        CancellationToken ct = default)
+    {
+        var organizationScoped = !string.IsNullOrWhiteSpace(connectionOrganizationId);
+        var domain = NormalizeDomain(emailDomain);
+
+        if (!organizationScoped && Lists(allowedDomains, domain))
+            return Adoption.Trusted;
+
+        // One listing for the whole adoption.
+        var all = await ListAsync(organizations, domain, logger, ct);
+        if (all is null || Decide(all, connectionOrganizationId, domain) != Standing.Vouches)
+            return Adoption.Refused;
+
+        if (!organizationScoped)
+            return Adoption.Trusted;
+
+        try
+        {
+            var own = all.FirstOrDefault(o => string.Equals(o.Id, connectionOrganizationId, StringComparison.Ordinal));
+            if (own is not null && HasVerified(own, domain))
+                return Adoption.Trusted;
+
+            var held = await memberships.ListByUserAsync(account.Id, ct);
+            var memberElsewhere = held.Any(m =>
+                !string.Equals(m.OrganizationId, connectionOrganizationId, StringComparison.Ordinal)
+                && m.Status is MembershipStatus.Active or MembershipStatus.Suspended or MembershipStatus.Invited);
+            if (!memberElsewhere && !IsTaggedElsewhere(account.OrganizationId, connectionOrganizationId!, own, all))
+                return Adoption.ForItsOrganizationOnly;
+
+            logger.LogWarning(
+                "Connection {ConnectionId} may not adopt account {UserId}: the account belongs to another "
+                + "organization and organization {OrganizationId} has not verified {Domain}",
+                connectionId, account.Id, connectionOrganizationId, domain);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex,
+                "Connection {ConnectionId} may not adopt account {UserId}: which organizations it belongs to "
+                + "could not be read",
+                connectionId, account.Id);
+        }
+
+        return Adoption.Refused;
+    }
+
+    // A tag is this organisation's when it is its id, or its legacy value and nobody else's id or legacy
+    // value. Every other tag is another party's, whether or not an organisation answers to it.
+    private static bool IsTaggedElsewhere(
+        string? tag, string organizationId, Organization? own, IReadOnlyList<Organization> all) =>
+        !string.IsNullOrWhiteSpace(tag)
+        && !string.Equals(tag, organizationId, StringComparison.Ordinal)
+        && (own is null
+            || !LegacyOrganizationValue.Matches(own, tag)
+            || all.Any(o => !string.Equals(o.Id, organizationId, StringComparison.Ordinal)
+                && (string.Equals(o.Id, tag, StringComparison.Ordinal)
+                    || LegacyOrganizationValue.Matches(o, tag))));
+
+    /// <summary>
+    /// True when the upstream says in so many words that the address is not verified. An absent or
+    /// unreadable claim is not that.
+    /// </summary>
+    public static bool IsExplicitlyUnverified(object? emailVerifiedClaim) =>
+        emailVerifiedClaim is bool value
+            ? !value
+            : bool.TryParse(emailVerifiedClaim?.ToString(), out var parsed) && !parsed;
+
+    // Trimmed first: callers pass the text after the last @ as the provider sent it.
+    private static string NormalizeDomain(string domain) =>
+        EmailDomain.Normalize(domain.Trim().TrimEnd('.'));
+}

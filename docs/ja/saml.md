@@ -54,7 +54,7 @@ Authagonal には、独自実装の SAML 2.0 サービスプロバイダーが�
 
 プロバイダーは起動時に初期投入されます。新しい接続では `ConnectionId`、`EntityId`、`MetadataLocation` が必須です (これらがないと起動に失敗します)。SSO ドメインのマッピングは `AllowedDomains` から自動的に登録されます。ただし組織スコープの接続は例外で、そのドメインはその組織の中でのみ照合されます。新しく初期投入されたプロバイダーには SP 鍵ペアが付与されません (そのため、署名付きの AuthnRequest、暗号化アサーション、署名付きのログアウトメッセージは使えません)。これらの機能を使うには管理 API を使ってください。
 
-初期投入では `OrganizationId`、`JitProvisioningEnabled` (既定値 `false`)、`ChallengeMfaAfterLogin` (既定値 `true`)、`ProvisioningAttributeParams`、`AllowUninvitedJit`、`AllowUnsolicitedResponses` も設定できます。初期投入は保存済みの接続を読み取ってマージするため、既存の接続は、初期投入にフィールドがない SP 鍵ペア、貼り付けたメタデータ、NameID 形式、`signAuthnRequests`、アイコンを維持します。上記の動作フラグは起動のたびに初期投入の内容で書き込まれるため、省略したフラグは既定値に戻ります。
+初期投入では `OrganizationId`、`JitProvisioningEnabled` (既定値 `false`)、`ChallengeMfaAfterLogin` (既定値 `true`)、`ProvisioningAttributeParams`、`AllowUninvitedJit`、`AllowUnsolicitedResponses`、`AllowUnstatedAuthTime` (既定値 `false`) も設定できます。初期投入は保存済みの接続を読み取ってマージするため、既存の接続は、初期投入にフィールドがない SP 鍵ペア、貼り付けたメタデータ、NameID 形式、`signAuthnRequests`、アイコンを維持します。上記の動作フラグは起動のたびに初期投入の内容で書き込まれるため、省略したフラグは既定値に戻ります。
 
 `EntityId` は **SP 側のエンティティ ID** (IdP に登録する識別子) であり、IdP のエンティティ ID ではありません。
 
@@ -122,6 +122,10 @@ API が `connectionId` (GUID) を生成し、`Location` ヘッダーとレスポ
 
 ログイン後の戻り先の URL は、RelayState ではなく、サーバー側で保存された AuthnRequest に (リクエスト ID をキーとして) 保持されます。SAML の仕様は RelayState を 80 バイトに制限しており、それを切り詰める IdP もあるからです。RelayState が参照されるのは IdP 起点のフローだけです。
 
+## メッセージの上限 {#message-limits}
+
+外部から届くすべての SAML ドキュメント (レスポンス、復号されたアサーション、ログアウトメッセージ、取得または貼り付けられた IdP メタデータ) は、読み込む前に検査されます。DTD がないこと、要素のネストが 64 階層以内であること (ルートを 1 と数えます)、サイズが 1,048,576 文字以内であることです。さらに、レスポンスは 512 KiB、ログアウトメッセージは 256 KiB に制限されます。実際の SAML はこれらを大きく下回ります。上限を超えたレスポンスやログアウトメッセージには、他の読み取れないメッセージと同じ応答が返ります。貼り付けたメタデータは 400 で拒否されます。
+
 ## SP 鍵ペアと暗号化アサーション {#sp-keypair--encrypted-assertions}
 
 API で作成したすべての接続には、SP 鍵ペアが自動生成されます。自己署名の 2048 ビット RSA 証明書 (有効期間 10 年) で、PKCS#12 として保存され、ホストのシークレットプロバイダーで保存時に保護されます。これはサーバー専用で、API から返されることは決してありません。この鍵ペアによって次が可能になります。
@@ -179,11 +183,17 @@ ACS は、ログアウトを IdP のセッションと関連付けられるよ�
 
 ## JIT プロビジョニング {#jit-provisioning}
 
-JIT プロビジョニングは**既定では無効**です。`jitProvisioningEnabled: true` の接続は、未知のユーザーを初回ログイン時に自動作成し (メールアドレスと姓名はアサーションから取得し、メールアドレスは確認済みとします)、安定したフェデレーションアイデンティティ (`saml:{connectionId}` + NameID、または transient の NameID の場合はオブジェクト ID) によってユーザーを接続に紐付けます。これが有効でない場合、未知のユーザーは拒否されます。`provisioningAttributeParams` を宣言した接続では、`allowUninvitedJit` が設定されていない限り、さらにログイン時にその招待のコンテキストが必要です。[セルフサービス SSO](self-service-sso) を参照してください。再訪したユーザーはまずフェデレーションの紐付けで照合され、メールアドレスだけで照合されることは決してありません。既存のローカルアカウントがメールアドレスで紐付けられるのは、接続の `AllowedDomains` がそのメールアドレスのドメインを含んでいる (その IdP がドメインを所有していることを管理者が明示的に表明している) 場合だけです。これにより、不正な IdP によるアカウントの乗っ取りを防ぎます。
+JIT プロビジョニングは**既定では無効**です。`jitProvisioningEnabled: true` の接続は、未知のユーザーを初回ログイン時に自動作成し (メールアドレスと姓名はアサーションから取得し、メールアドレスは確認済みとします)、安定したフェデレーションアイデンティティ (`saml:{connectionId}` + NameID、または transient の NameID の場合はオブジェクト ID) によってユーザーを接続に紐付けます。これが有効でない場合、未知のユーザーは拒否されます。`provisioningAttributeParams` を宣言した接続では、`allowUninvitedJit` が設定されていない限り、さらにログイン時にその招待のコンテキストが必要です。[セルフサービス SSO](self-service-sso) を参照してください。再訪したユーザーはまずフェデレーションの紐付けで照合され、メールアドレスだけで照合されることは決してありません。既存のローカルアカウントがメールアドレスで紐付けられるのは、接続の `AllowedDomains` がそのメールアドレスのドメインを含んでいる (その IdP がドメインを所有していることを管理者が明示的に表明している) 場合だけです。1 つの組織に属する接続は、[別の組織が検証した](self-service-sso#domains-an-organization-has-verified)ドメインにはアカウントを作成せず、そのドメインのアカウントを引き継ぐこともありません。また、組織に属する接続は、自身の組織が検証していないドメインでは、[別の組織に属するアカウント](self-service-sso#an-account-that-belongs-to-another-organization)を引き継ぎません。`AllowedDomains` のないテナントレベルの接続も、検証済みドメインのアカウントは引き継がず、アカウントはメールアドレス未確認として作成します。メールアドレスを一度も確認していないアカウントを引き継ぐと、[それまでのサインイン方法は削除されます](self-service-sso#adopting-an-account-that-never-confirmed-its-email)。
 
 ## セッションの有効期間 {#session-lifetime}
 
 アサーションの `AuthnStatement` に `SessionNotOnOrAfter` が含まれている場合、それは IdP 自身が確立したばかりのセッションの上限であり、Authagonal はそれを尊重します。ログイン Cookie はその時刻までに失効し (30 日以内である場合)、同じ上限が `session_max_exp` としてセッションに引き継がれ、そこから発行されるすべてのアクセス、ID、リフレッシュトークンを制限します。`SessionNotOnOrAfter` のないアサーションは、追加の上限を課しません。SAML には上流のリフレッシュトークンがないため、サインイン後に IdP がセッションを制限する方法はこれだけです。OIDC 接続については[フェデレーションセッション](federated-sessions)を参照してください。
+
+## 強制認証 {#forced-authentication}
+
+認可リクエストに `prompt=login` または `max_age` が含まれる場合、AuthnRequest は `ForceAuthn="true"` 付きで送信されます。これはどんな値の `max_age` にも当てはまるため、毎回のリクエストで長い値を送るクライアントは、ユーザーがここで再度サインインしなければならないたびに `ForceAuthn` になります。
+
+セッションの `auth_time` はアサーションの `AuthnInstant` です。リクエストが許容するより古いセッションから応答する ID プロバイダーの場合、セッションは作られず、クライアントには `error=login_required` が返ります。`AuthnInstant` のないアサーションも、接続で `AllowUnstatedAuthTime` を設定していない限り同じです。設定した場合は受け入れられますが、ユーザーが再度認証したという保証はクライアントにありません。[ID プロバイダー経由のサインイン](auth-api#sign-ins-through-an-identity-provider)を参照してください。
 
 ## セキュリティ {#security}
 

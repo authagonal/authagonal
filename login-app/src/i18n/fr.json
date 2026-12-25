@@ -12,6 +12,7 @@
   "continueWithSso": "Continuer avec SSO",
   "errorInvalidCredentials": "E-mail ou mot de passe invalide",
   "errorLockedOut": "Compte verrouillé. Réessayez dans {{seconds}} secondes",
+  "errorLockedOutLater": "Compte verrouillé. Réessayez plus tard.",
   "errorEmailNotConfirmed": "Veuillez vérifier votre e-mail pour confirmer votre compte",
   "errorSsoRequired": "L'authentification unique est requise pour ce compte",
   "errorEmailRequired": "L'e-mail est requis",

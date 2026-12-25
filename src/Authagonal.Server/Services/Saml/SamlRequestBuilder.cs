@@ -37,7 +37,7 @@ public static class SamlRequestBuilder
     /// </remarks>
     private static string X(string? value) => System.Security.SecurityElement.Escape(value ?? string.Empty);
 
-    public static string BuildAuthnRequestUrl(string requestId, string issuer, string acsUrl, string destination, string? loginHint = null, string? nameIdFormat = null)
+    public static string BuildAuthnRequestUrl(string requestId, string issuer, string acsUrl, string destination, string? loginHint = null, string? nameIdFormat = null, bool forceAuthn = false)
     {
         var issueInstant = DateTime.UtcNow.ToString("o");
 
@@ -55,6 +55,10 @@ public static class SamlRequestBuilder
               <samlp:NameIDPolicy Format="{X(nameIdFormat ?? SamlConstants.NameIdEmail)}" AllowCreate="true" />
             """;
 
+        // ForceAuthn (Core §3.4.1) tells the IdP to authenticate the user again rather than rely on the
+        // session it already has.
+        var forceAuthnAttribute = forceAuthn ? " ForceAuthn=\"true\"" : "";
+
         var xml = $"""
             <samlp:AuthnRequest
                 xmlns:samlp="{SamlConstants.Saml2Protocol}"
@@ -63,7 +67,7 @@ public static class SamlRequestBuilder
                 IssueInstant="{issueInstant}"
                 Destination="{X(destination)}"
                 AssertionConsumerServiceURL="{X(acsUrl)}"
-                ProtocolBinding="{SamlConstants.HttpPostBinding}">
+                ProtocolBinding="{SamlConstants.HttpPostBinding}"{forceAuthnAttribute}>
               <saml:Issuer xmlns:saml="{SamlConstants.Saml2Assertion}">{X(issuer)}</saml:Issuer>{nameIdPolicy}
             </samlp:AuthnRequest>
             """;

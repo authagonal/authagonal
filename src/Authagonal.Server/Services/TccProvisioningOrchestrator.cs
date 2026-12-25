@@ -882,11 +882,11 @@ public sealed class TccProvisioningOrchestrator(
         }
     }
 
-    // The marks of an unfinished SCIM write are this server's own bookkeeping, not something about the person.
+    // Without the server's own marks: its bookkeeping, not something about the person.
     private static Dictionary<string, string>? SentAttributes(AuthUser user)
     {
         var sent = user.CustomAttributes
-            .Where(a => !Scim.OrganizationScimWriter.IsOwnMark(a.Key))
+            .Where(a => !OwnMarks.Is(a.Key))
             .ToDictionary(a => a.Key, a => a.Value);
         return sent.Count > 0 ? sent : null;
     }
@@ -975,8 +975,7 @@ public sealed class TccProvisioningOrchestrator(
                 current.EmailConfirmed = true;
             }
 
-            // Not the marks of an unfinished write: another request may have finished the write since.
-            foreach (var (key, value) in given.Attributes.Where(a => !Scim.OrganizationScimWriter.IsOwnMark(a.Key)))
+            foreach (var (key, value) in given.Attributes)
             {
                 if (current.CustomAttributes.TryGetValue(key, out var existing)
                     && string.Equals(existing, value, StringComparison.Ordinal))
@@ -1057,7 +1056,7 @@ public sealed class TccProvisioningOrchestrator(
         {
             foreach (var kvp in response.CustomAttributes)
             {
-                if (string.IsNullOrWhiteSpace(kvp.Key)) continue;
+                if (string.IsNullOrWhiteSpace(kvp.Key) || OwnMarks.Is(kvp.Key)) continue;
                 user.CustomAttributes[kvp.Key] = given.Attributes[kvp.Key] = kvp.Value;
             }
         }

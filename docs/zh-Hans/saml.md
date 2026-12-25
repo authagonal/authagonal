@@ -54,7 +54,7 @@ Authagonal 自带一个自研的 SAML 2.0 服务提供方（SP）实现。它不
 
 提供方会在启动时预置。对于新连接，`ConnectionId`、`EntityId` 和 `MetadataLocation` 是必填的（缺少它们会导致启动失败）。SSO 域名映射会根据 `AllowedDomains` 自动注册，但组织范围的连接除外，其域名只在所属组织内部匹配。新预置的提供方不会获得 SP 密钥对（因此没有签名的 AuthnRequest、加密断言或签名的注销消息）；如需这些功能，请使用管理 API。
 
-预置配置还可以设置 `OrganizationId`、`JitProvisioningEnabled`（默认 `false`）、`ChallengeMfaAfterLogin`（默认 `true`）、`ProvisioningAttributeParams`、`AllowUninvitedJit` 和 `AllowUnsolicitedResponses`。预置时会读取已存储的连接并进行合并，因此已有连接会保留其 SP 密钥对、粘贴的元数据、NameID 格式、`signAuthnRequests` 和图标，这些在预置配置中没有对应字段。上述行为标志在每次启动时都会从预置配置写入，因此你省略的标志会恢复为默认值。
+预置配置还可以设置 `OrganizationId`、`JitProvisioningEnabled`（默认 `false`）、`ChallengeMfaAfterLogin`（默认 `true`）、`ProvisioningAttributeParams`、`AllowUninvitedJit`、`AllowUnsolicitedResponses` 和 `AllowUnstatedAuthTime`（默认 `false`）。预置时会读取已存储的连接并进行合并，因此已有连接会保留其 SP 密钥对、粘贴的元数据、NameID 格式、`signAuthnRequests` 和图标，这些在预置配置中没有对应字段。上述行为标志在每次启动时都会从预置配置写入，因此你省略的标志会恢复为默认值。
 
 `EntityId` 是**你的 SP 实体 ID**（你在 IdP 上注册的标识符），而不是 IdP 的实体 ID。
 
@@ -122,6 +122,10 @@ API 会生成 `connectionId`（一个 GUID），并在 `Location` 响应头和�
 
 登录后的返回 URL 保存在服务器端已存储的 AuthnRequest 上（以请求 ID 为键），而不是放在 RelayState 中：SAML 规范将 RelayState 限制为 80 字节，而且有些 IdP 会截断它。只有 IdP 发起的流程才会参考 RelayState。
 
+## 消息限制 {#message-limits}
+
+来自外部的每个 SAML 文档（响应、解密后的断言、注销消息，以及获取或粘贴的 IdP 元数据）在加载前都会接受检查：不含 DTD，元素嵌套最多 64 层（根元素算一层），且最多 1,048,576 个字符。响应进一步限制为 512 KiB，注销消息限制为 256 KiB。实际的 SAML 远低于这些限制。超过限制的响应或注销消息，会按其他任何无法读取的消息一样应答；粘贴的元数据会以 400 拒绝。
+
 ## SP 密钥对与加密断言 {#sp-keypair--encrypted-assertions}
 
 每个通过 API 创建的连接都会获得一个自动生成的 SP 密钥对：一个自签名的 2048 位 RSA 证书（有效期 10 年），以 PKCS#12 格式存储，并由宿主的密钥提供程序进行静态保护。它只存在于服务器端，API 永远不会返回它。该密钥对支持：
@@ -179,11 +183,17 @@ ACS 会在认证 Cookie 上记录 SAML 会话（`saml_connection`、`saml_name_i
 
 ## JIT 预配 {#jit-provisioning}
 
-JIT 预配**默认关闭**。设置了 `jitProvisioningEnabled: true` 的连接会在首次登录时自动创建未知用户（电子邮件、名字和姓氏取自断言，电子邮件标记为已确认），并通过其稳定的联合身份（`saml:{connectionId}` + NameID，或者对于 transient NameID 使用对象 ID）将用户关联到该连接。未开启时，未知用户会被拒绝。声明了 `provisioningAttributeParams` 的连接还会要求登录时携带该邀请上下文，除非设置了 `allowUninvitedJit`；参见[自助 SSO](self-service-sso)。回访用户首先通过联合关联进行匹配，绝不只凭电子邮件匹配；只有当连接的 `AllowedDomains` 覆盖该电子邮件的域名时（即管理员明确声明此 IdP 拥有该域名），才会按电子邮件附加到已有的本地账户，从而防止通过恶意 IdP 接管账户。
+JIT 预配**默认关闭**。设置了 `jitProvisioningEnabled: true` 的连接会在首次登录时自动创建未知用户（电子邮件、名字和姓氏取自断言，电子邮件标记为已确认），并通过其稳定的联合身份（`saml:{connectionId}` + NameID，或者对于 transient NameID 使用对象 ID）将用户关联到该连接。未开启时，未知用户会被拒绝。声明了 `provisioningAttributeParams` 的连接还会要求登录时携带该邀请上下文，除非设置了 `allowUninvitedJit`；参见[自助 SSO](self-service-sso)。回访用户首先通过联合关联进行匹配，绝不只凭电子邮件匹配；只有当连接的 `AllowedDomains` 覆盖该电子邮件的域名时（即管理员明确声明此 IdP 拥有该域名），才会按电子邮件附加到已有的本地账户。属于某个组织的连接不会在[其他组织已验证](self-service-sso#domains-an-organization-has-verified)的域名下创建账户，也不会接管其中的账户。此外，属于某个组织的连接不会在其所属组织未验证的域名下接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。没有 `AllowedDomains` 的租户级连接同样不会接管已验证域名下的账户，并以邮箱未确认状态创建账户。接管一个从未确认过邮箱的账户会[移除其先前的登录方式](self-service-sso#adopting-an-account-that-never-confirmed-its-email)。
 
 ## 会话生命周期 {#session-lifetime}
 
 如果断言的 `AuthnStatement` 携带了 `SessionNotOnOrAfter`，那就是 IdP 对其刚刚建立的会话所设的上限，Authagonal 会遵循它。登录 Cookie 的过期时间不会晚于该时刻（当该时刻在 30 天以内时），同样的上限还会作为 `session_max_exp` 随会话传递，用于限制由该会话签发的每一个访问令牌、ID 令牌和刷新令牌。没有 `SessionNotOnOrAfter` 的断言不会施加额外的上限。SAML 没有上游刷新令牌，因此这是 IdP 在登录后限制会话的唯一方式；OIDC 连接请参见[联合会话](federated-sessions)。
+
+## 强制身份验证 {#forced-authentication}
+
+当授权请求带有 `prompt=login` 或 `max_age` 时，AuthnRequest 会以 `ForceAuthn="true"` 发送。这适用于任何 `max_age`，因此在每个请求上都发送很长 `max_age` 的客户端，每当其用户必须在此处重新登录时都会得到 `ForceAuthn`。
+
+会话的 `auth_time` 是断言的 `AuthnInstant`。如果身份提供方用比请求允许的更旧的会话作答，客户端会收到 `error=login_required`，而不会建立会话。不带 `AuthnInstant` 的断言也是如此，除非连接设置了 `AllowUnstatedAuthTime`；此时断言会被接受，但客户端无法确信用户重新进行了身份验证。参见[通过身份提供方登录](auth-api#sign-ins-through-an-identity-provider)。
 
 ## 安全性 {#security}
 

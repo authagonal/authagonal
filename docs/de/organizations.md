@@ -61,7 +61,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 });
 ```
 
-`Status` ist `invited`, `active` oder `suspended`. **Nur `active` autorisiert die Ausstellung von Tokens.** Wer sperrt statt zu löschen, behält die Aufzeichnung darüber, wer wen eingeladen hat.
+`Status` ist `invited`, `active` oder `suspended`. **Nur `active` autorisiert die Ausstellung von Tokens.** Wer sperrt statt zu löschen, behält die Aufzeichnung darüber, wer wen eingeladen hat. Einen vierten Wert, `removed`, schreibt nur ein [SCIM-`DELETE`](scim#accounts-and-active) aus dem Verzeichnis einer Organisation, und zwar dort, wo das Löschen der Zeile die Person nicht draußen halten würde. Er ist keine Mitgliedschaft: Die Mitglieder-API und SCIM zeigen ihn nicht an, und wird die Person über eine der beiden hinzugefügt, ersetzt eine neue Zeile die alte. Ein Host, der `IOrganizationMembershipStore` selbst liest, sieht diese Zeilen und muss sie überspringen. Ein `DELETE` eines Administrators auf eine `removed`-Zeile über die Mitglieder-API antwortet `204` und hebt die Sperre des Verzeichnisses auf: Ist die automatische Mitgliedschaft eingeschaltet, ist eine berechtigte Person beim nächsten Token wieder Mitglied. Keine Route listet diese Zeilen auf.
 
 ### Einladungen {#invitations}
 
@@ -71,7 +71,7 @@ Eine `invited`-Zeile trägt `InvitedByUserId`, `InvitedAt` und alle Rollen, die 
 - **Anmeldung über eine organisationsbezogene SAML- oder OIDC-Verbindung.** Wenn der eigene IdP der Organisation für die Person bürgt, gilt die Einladung als angenommen (`FederatedOrganizationBinding`, 0.30.2). Ohne das würde eine eingeladene Person, die sich immer nur per SSO anmeldet, von der Mitgliedschaftsprüfung kein Token erhalten.
 - **Automatische Mitgliedschaft** (unten), wenn der Benutzer die Voraussetzungen erfüllt.
 
-Eine `suspended`-Zeile wird auf keinem dieser Wege hochgestuft und durch eine Anmeldung nie verändert.
+Weder eine `suspended`- noch eine `removed`-Zeile wird auf einem dieser Wege hochgestuft oder durch eine Anmeldung verändert.
 
 ### Verifizierte Domains und automatische Mitgliedschaft {#verified-domains-and-automatic-membership}
 
@@ -83,7 +83,9 @@ Eine `suspended`-Zeile wird auf keinem dieser Wege hochgestuft und durch eine An
 - `AuthUser.EmailConfirmed` ist true,
 - der Teil der E-Mail-Adresse nach dem letzten `@`, in Kleinbuchstaben, ist **genau** gleich einer Domain, bei der `VerifiedAt` gesetzt ist. Eine verifizierte `acme.com` lässt `user@eu.acme.com` nicht zu.
 
-Eine fehlende Zeile wird als `active` ohne Rollen angelegt; eine `invited`-Zeile wird hochgestuft; eine `suspended`-Zeile wird nie angefasst. Das gilt bei der Autorisierung und bei jedem Refresh: Solange das Flag eingeschaltet ist, hält das Löschen der Zeile eines Mitglieds, das die Voraussetzungen erfüllt, es nicht draußen (es tritt beim nächsten Token erneut bei); sperren Sie es stattdessen. Eine Organisation, die nur über `AuthUser.OrganizationId` geerbt ist, führt nie zu einem automatischen Beitritt. Jeder automatische Beitritt wird auf Stufe Information protokolliert.
+`EmailConfirmed` zählt unabhängig davon, wie und wann die Adresse bestätigt wurde: Auch ein früher bestätigtes Konto qualifiziert sich, ebenso eines, das durch eine Anmeldung über eine andere Verbindung bestätigt wurde, bevor die Organisation die Domain verifiziert hat.
+
+Eine fehlende Zeile wird als `active` ohne Rollen angelegt; eine `invited`-Zeile wird hochgestuft; eine `suspended`- oder `removed`-Zeile wird nie angefasst. Das gilt bei der Autorisierung und bei jedem Refresh: Solange das Flag eingeschaltet ist, hält das Löschen der Zeile eines Mitglieds, das die Voraussetzungen erfüllt, es nicht draußen (es tritt beim nächsten Token erneut bei); sperren Sie es stattdessen. Eine Organisation, die nur über `AuthUser.OrganizationId` geerbt ist, führt nie zu einem automatischen Beitritt. Jeder automatische Beitritt wird auf Stufe Information protokolliert.
 
 ### Mitgliedschaft über ein SCIM-Token {#membership-from-a-scim-token}
 
@@ -125,6 +127,20 @@ Ein Treffer setzt `VerifiedAt` und schreibt `organization.domain_verified`. Ein 
 Der DNS-Zugriff läuft über `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` liefert die unter einem Namen veröffentlichten TXT-Werte, eine leere Liste, wenn es keine gibt, und löst eine Ausnahme aus, wenn die Abfrage fehlschlägt (gemeldet als `verification_failed`; der Text der Ausnahme selbst wird nie zurückgegeben). Der Standard liest echtes DNS über DnsClient und fügt die Zeichenketten eines Eintrags zu einem Wert zusammen. Er wird mit `TryAdd` registriert; ein Resolver, den Sie vor `AddAuthagonal()` registrieren (ein interner, DNS-over-HTTPS), hat also Vorrang.
 
 **Verifiziert ohne DNS-Nachweis.** Ein Host, der selbst über einen Nachweis für eine Domain verfügt oder verifizierte Domains aus einem anderen System übernimmt, überspringt den TXT-Eintrag: `POST /api/v1/organizations/{id}/domains` mit `{ "domain": "acme.com", "verified": true }` trägt den Anspruch sofort als verifiziert ein, bei einem neuen Anspruch wie bei einem bestehenden unverifizierten, und setzt `VerifiedAt`. Die Domain einer anderen Organisation bleibt `409 domain_taken`, und ohne das Flag bleibt ein Anspruch unverifiziert. Die Audit-Zeile ist `organization.domain_added` (neuer Anspruch) oder `organization.domain_verified` (bestehender Anspruch); ihr Detail endet auf `proof=none`.
+
+### Was eine verifizierte Domain für Single Sign-On bedeutet {#what-a-verified-domain-means-for-single-sign-on}
+
+Eine verifizierte Domain wird von ihrer Organisation gehalten. Eine SSO-Verbindung, die zu einer **anderen**
+Organisation gehört, kann an dieser Domain weder ein Konto übernehmen noch eines anlegen. Eine Verbindung auf
+Mandantenebene, deren `AllowedDomains` die Domain aufführen, übernimmt ein bestehendes Konto und legt ein bestätigtes
+an. Eine Verbindung auf Mandantenebene ohne `AllowedDomains` übernimmt dort kein Konto und legt einen unbekannten
+Benutzer mit unbestätigter E-Mail-Adresse an. Ein Konto, das bereits mit einem Upstream-Subjekt verknüpft ist, wird
+nicht erneut beurteilt. Die vollständige Regel steht in
+[Domains, die eine Organisation verifiziert hat](self-service-sso#domains-an-organization-has-verified).
+
+Eine Domain, die keine Organisation verifiziert hat, ist nicht geschützt: Sie zu beanspruchen, ohne sie zu
+verifizieren, ändert nichts daran, welche Verbindungen für sie sprechen dürfen. Die eigene Verbindung einer Organisation übernimmt dort dennoch kein
+[Konto, das einer anderen Organisation gehört](self-service-sso#an-account-that-belongs-to-another-organization).
 
 ## Backfill {#backfill}
 
@@ -247,7 +263,7 @@ Die obigen Zeilen laufen über `AuditEntry` (`Authagonal.Core.Services`), das di
 
 ### Audit-Zeilen nach Organisation {#audit-rows-by-organization}
 
-`IAuditLogger` hat ein Default-Interface-Member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, das unverändert an das sechsparametrige `LogAsync(actor, action, entityType, entityId, detail, ct)` weiterleitet. `AuditEntry` ist `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Jede Zeile, die die Bibliothek über genau eine Organisation schreibt, läuft über das neue Member mit gesetzter `OrganizationId`: die `organization.*`-Aktionen oben (einschließlich `organization.member.invited` der Einladung und `organization.member.joined` der Aktivierung), die Zeile `scim.organization_member_added` und die übrigen Zeilen des [organisationsbezogenen SCIM](scim#audit-and-events) sowie die Zeilen zu SSO-Verbindungen und SCIM-Tokens (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.deleted`, `scim_token.created` und `scim_token.revoked`) einer an eine Organisation gebundenen Verbindung oder eines solchen Tokens; ist sie nicht gebunden, ist `OrganizationId` null. Zwei Zeilen tragen keine: `organization.backfill`, das viele Organisationen umfasst, sowie `user.invited`, das den Benutzer betrifft (die Zeile der Organisation wird im selben Aufruf geschrieben). `user.invite_resent` trägt die Id der Organisation, für die die ausstehende Einladung gilt, und keine, wenn keine einzelne Organisation aussteht.
+`IAuditLogger` hat ein Default-Interface-Member, `LogAsync(AuditEntry entry, CancellationToken ct = default)`, das unverändert an das sechsparametrige `LogAsync(actor, action, entityType, entityId, detail, ct)` weiterleitet. `AuditEntry` ist `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`. Jede Zeile, die die Bibliothek über genau eine Organisation schreibt, läuft über das neue Member mit gesetzter `OrganizationId`: die `organization.*`-Aktionen oben (einschließlich `organization.member.invited` der Einladung und `organization.member.joined` der Aktivierung), die Zeile `scim.organization_member_added` und die übrigen Zeilen des [organisationsbezogenen SCIM](scim#audit-and-events) sowie die Zeilen zu SSO-Verbindungen und SCIM-Tokens (`saml_connection.created`, `saml_connection.updated`, `saml_connection.deleted`, `oidc_connection.created`, `oidc_connection.updated`, `oidc_connection.deleted`, `scim_token.created` und `scim_token.revoked`) einer an eine Organisation gebundenen Verbindung oder eines solchen Tokens; ist sie nicht gebunden, ist `OrganizationId` null. Zwei Zeilen tragen keine: `organization.backfill`, das viele Organisationen umfasst, sowie `user.invited`, das den Benutzer betrifft (die Zeile der Organisation wird im selben Aufruf geschrieben). `user.invite_resent` trägt die Id der Organisation, für die die ausstehende Einladung gilt, und keine, wenn keine einzelne Organisation aussteht.
 
 Ein Logger, der das Member überschreibt, kann Zeilen nach Organisation speichern und lesen; einer, der nur die sechsparametrige Methode implementiert, erhält jede Zeile genau wie zuvor, ein Host, der nichts ändert, sieht also keine Änderung. Die Bibliothek speichert selbst keine Audit-Zeilen, das Lesen nach Organisation ist daher Sache des Loggers des Hosts. Für das, was die Bibliothek selbst speichert, siehe [Die Ereignisse einer Organisation lesen](#reading-an-organizations-events).
 
@@ -316,7 +332,7 @@ Ein **Subjekt** ist eine Organisation (über ihre ID) oder eine Mitgliedschaft (
 | `organization.member.invited` | eine Mitgliedschaft `invited` wird (aus nicht vorhanden, `active` oder `suspended`) | `Membership` nach der Änderung |
 | `organization.member.joined` | eine Mitgliedschaft `active` wird (aus nicht vorhanden, `invited` oder `suspended`) | `Membership` nach der Änderung |
 | `organization.member.suspended` | eine Mitgliedschaft `suspended` wird | `Membership` nach der Änderung |
-| `organization.member.removed` | eine Mitgliedschaft gelöscht wird | `Membership` wie sie vor dem Entfernen war |
+| `organization.member.removed` | eine Mitgliedschaft gelöscht wird oder ein Verzeichnis sie als `removed` markiert | `Membership` wie sie vor dem Entfernen war |
 | `organization.member.roles_changed` | sich die Menge der Rollen ändert, die zählen (`EffectiveRoles()`), und der Status nicht | `Membership` nach der Änderung |
 | `organization.domain.verified` | `VerifiedAt` einer Domain von null auf einen Wert wechselt oder eine Domain bereits verifiziert hinzukommt (dann wird auch `organization.updated` ausgelöst) | `Organization` nach der Änderung und `Domain` als verifiziert |
 | `organization.domain.removed` | eine Domain aus der Organisation entfernt wird | `Organization` nach der Änderung und `Domain` wie sie war (einen Zustand danach gibt es nicht) |
@@ -442,7 +458,11 @@ Die Organisation wird in dieser Reihenfolge aufgelöst:
 4. **`OAuthClient.RestrictedToOrganizationIds`, wenn es genau einen Eintrag enthält.** Eine Anwendung pro Kunde benennt ihre Organisation einmal, bei der Registrierung, und ihre Relying Party sendet überhaupt keinen Parameter. Das ist die Form, die die meisten Produkte mit einer Instanz pro Kunde wollen.
 5. **`AuthUser.OrganizationId`**: die eigene gespeicherte Organisation des Kontos.
 
-Die Regeln 1-4 sind *explizite* Auswahlen und müssen die Mitgliedschaftsprüfung bestehen. Regel 5 ist es nicht: Der Kontodatensatz ist selbst die Behauptung der Zugehörigkeit, und eine zweite zu verlangen, würde jeden bestehenden Benutzer aussperren, sobald die passende Organisation angelegt wird.
+Die Regeln 1-4 sind *explizite* Auswahlen und müssen die Mitgliedschaftsprüfung bestehen. Regel 5 verlangt keine Mitgliedschaft: Der Kontodatensatz ist selbst die Behauptung der Zugehörigkeit, und eine zweite zu verlangen, würde jeden bestehenden Benutzer aussperren, sobald die passende Organisation angelegt wird. Eine vorhandene Mitgliedschaft hat dennoch Vorrang vor dem Datensatz. Ein Mitglied mit dem Status `suspended` oder `removed` erbt nichts aus `AuthUser.OrganizationId` (das Token trägt kein `org_id`), und das Entfernen einer Mitgliedschaft, über die Admin-API oder `OrganizationOperations`, leert auch die `OrganizationId` des Kontos, wenn sie diese Organisation nennt, da sich eine gelöschte Zeile nicht von einer unterscheiden lässt, die es nie gab. Ein Host, der Mitgliedschaftszeilen direkt über `IOrganizationMembershipStore` löscht, muss das Feld selbst leeren.
+
+Beim Entfernen eines Mitglieds wird am Konto vermerkt, was dabei weggenommen wurde. Wird die Person wieder zur Organisation hinzugefügt (über die Mitglieder-API, deren Verzeichnis, die automatische Mitgliedschaft oder eine Anmeldung über deren eigene Verbindung), wird die `OrganizationId` wiederhergestellt, sofern dem Konto inzwischen keine andere gegeben wurde. Eine Sperre gilt nur für die Organisation, in der sie besteht: Bezeichnet ein Altwert zwei Organisationen, so trägt das Konto ihn bei einer aktiven Mitgliedschaft in einer davon weiterhin, und das Entfernen der Person aus der anderen lässt ihn stehen.
+
+Eine [Provisionierungs](provisioning)-App, die eine Organisation zurückgibt, weist sie zu. Ein Konto ohne `OrganizationId` übernimmt die, die eine App zurückgibt, und eine App, die den Benutzer noch nicht provisioniert hat, wird auch später noch gefragt, zum Beispiel wenn ein Client, der sie erfordert, erstmals autorisiert wird. Eine App, die für ein entferntes Mitglied weiterhin die Organisation zurückgibt, setzt die Kennzeichnung also wieder: Entfernen Sie das Mitglied auch dort.
 
 Bevor sich jemand authentifiziert hat (Home-Realm-Discovery, die Provider-Liste der Anmeldeseite, `/sso-check`), gibt es weder Benutzer noch Grant; daher werden die Regeln 3, 4 und anschließend `ITenantContext.OrganizationId` für sich allein aufgelöst. Siehe [Organisationsbezogene Verbindungen](self-service-sso#organisation-scoped-connections).
 
@@ -574,7 +594,7 @@ Eine Neukennzeichnung eines Kontos ändert also nicht, was Userinfo über ein be
 
 Die Organisation, für die ein Grant ausgestellt wurde, wird über jede Refresh-Rotation mitgeführt und bei jeder erneut geprüft. Drei Dinge werden daher bei der nächsten Rotation wirksam, statt den Ablauf der Refresh-Lebensdauer abzuwarten:
 
-- das Entziehen oder Sperren einer Mitgliedschaft,
+- das Entfernen oder Sperren einer Mitgliedschaft,
 - das Deaktivieren einer Organisation (`Enabled = false`),
 - das Einengen der `RestrictedToOrganizationIds` eines Clients.
 
@@ -582,7 +602,7 @@ Die Organisation, für die ein Grant ausgestellt wurde, wird über jede Refresh-
 
 Um eine Sitzung tatsächlich zu beenden, widerrufen Sie den Grant: `POST /connect/revocation` mit dem Refresh Token oder `GrantRevocation` auf Host-Seite. Das Deaktivieren einer Organisation ist eine Sperre, kein Widerruf.
 
-Ein Grant, der die Organisation des Kontos lediglich geerbt hat, wird stattdessen bei jeder Rotation neu abgeleitet, sodass eine Neukennzeichnung des Kontos weiterhin wirksam wird.
+Ein Grant, der die Organisation des Kontos lediglich geerbt hat, wird stattdessen bei jeder Rotation neu abgeleitet, sodass eine Neukennzeichnung des Kontos weiterhin wirksam wird. Das gilt auch für eine Sperre oder Entfernung: Der Refresh gelingt, und die neuen Token tragen kein `org_id`. Ein Client, der auf zwei oder mehr Organisationen beschränkt ist, bildet die Ausnahme: Ist keine Organisation mehr abzuleiten, gibt es nichts, womit sich zwischen ihnen wählen ließe, und der Refresh wird mit `400 invalid_grant` abgelehnt, solange dieser Zustand andauert.
 
 **Der Wechsel der Organisation ist eine neue Autorisierungsanfrage**, kein Refresh. Senden Sie `/connect/authorize` erneut mit einer anderen `organization`; die bestehende Sitzung wird wiederverwendet, es gibt also keine zweite Anmeldung, und ein neuer Grant beginnt. Erwarten Sie nicht, dass der Refresh-Endpunkt die Organisation wechselt: Er hat weder einen User Agent noch eine Zustimmung, und der Grant hält die Scopes fest, die für die Organisation genehmigt wurden, für die er ausgestellt wurde.
 
@@ -637,6 +657,8 @@ Nichts ändert sich, solange keine Organisation existiert. Ohne Datensätze gilt
 - ein Token für einen Benutzer ohne Organisation trägt keinen der drei Claims,
 - rollengebundene Scopes werden bei der Autorisierung wie bisher allein gegen die eigenen Rollen des Kontos gefiltert,
 - es werden keine Organisationsereignisse aufgezeichnet oder zugestellt, und es existiert keine Tabelle dafür, bis ein Host `AddAuthagonalOrganizationEvents` aufruft.
+
+Eine von einer früheren Version entfernte Mitgliedschaft hat die `OrganizationId` des Kontos stehen lassen, und ein solches Konto lässt sich nicht von einem unterscheiden, das nie eine Mitgliedschaft hatte. Damit es diese Organisation nicht mehr trägt, fügen Sie die Mitgliedschaft wieder als `suspended` hinzu.
 
 Sobald Sie Organisationen anlegen, gewähren Sie Mitgliedschaften, **bevor** Sie einen Client oder eine Relying Party auf eine davon ausrichten: Eine explizite Auswahl verlangt eine aktive Mitgliedschaft, und ein Kunde, dessen Benutzer Datensätze, aber keine Mitgliedschaften haben, wird abgelehnt.
 

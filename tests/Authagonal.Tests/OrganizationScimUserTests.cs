@@ -91,6 +91,43 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         await RefusedAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NotFound, "invalidValue");
     }
 
+    // The row a DELETE leaves for an address outside the verified domains: the copy listed by user still says
+    // active until the DELETE is sent again.
+    [Fact]
+    public async Task ADeleteSentAgain_FinishesARemovalThatLeftTheRowListedByUserActive()
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("half@elsewhere.test", memberOf: Acme, madeFor: Acme);
+        _members!.FailNextListedRow = true;
+        Assert.False((await directory.DeleteAsync($"{Users}/{person.Id}")).IsSuccessStatusCode);
+        Assert.Equal("removed", (await RowAsync(person.Id))!.Status);
+        Assert.Equal(MembershipStatus.Active, Assert.Single(await _members.ListByUserAsync(person.Id)).Status);
+
+        await OkAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NoContent);
+
+        Assert.Equal("removed", Assert.Single(await _members.ListByUserAsync(person.Id)).Status);
+        await RefusedAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NotFound, "invalidValue");
+    }
+
+    // The removed row says whether the directory had linked them, and a DELETE sent again reads that row, not the
+    // membership it replaced.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADeleteSentAgain_KeepsWhetherTheDirectoryHadLinkedThem(bool linked)
+    {
+        var directory = await DirectoryAsync();
+        var person = await SeedAccountAsync("half@elsewhere.test", memberOf: Acme, madeFor: Acme,
+            link: linked ? new OrganizationMembershipScim { UserName = "half@acme.test" } : null);
+        _members!.FailNextListedRow = true;
+        Assert.False((await directory.DeleteAsync($"{Users}/{person.Id}")).IsSuccessStatusCode);
+
+        await OkAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NoContent);
+
+        var row = (await RowAsync(person.Id))!;
+        Assert.Equal((MembershipStatus.Removed, linked), (row.Status, row.Scim is not null));
+    }
+
     // Organisation scoping isolates one organisation from another, not one connector of an organisation from another.
     [Fact]
     public async Task TwoConnectorsOfOneOrganisation_ShareItsMembers()

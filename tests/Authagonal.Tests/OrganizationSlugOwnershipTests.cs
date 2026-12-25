@@ -636,6 +636,7 @@ public abstract class SqlOrganizationSlugOwnershipTests : OrganizationSlugOwners
     {
         public string Name => inner.Name;
         public string AttrsParameter => inner.AttrsParameter;
+        public string AttrsWith(params (string Attribute, string Value)[] assignments) => inner.AttrsWith(assignments);
         public System.Data.Common.DbConnection CreateConnection() => inner.CreateConnection();
         public Task PrepareAsync(System.Data.Common.DbConnection connection, CancellationToken ct)
             => inner.PrepareAsync(connection, ct);

@@ -764,6 +764,10 @@ public static class ScimUserEndpoints
         // tombstone is what makes the resource gone, which deactivation on its own never did.
         user.IsActive = false;
         user.ScimDeletedAt = DateTimeOffset.UtcNow;
+        // The organisation tag goes in the same write. The purge above took the membership rows, a suspended
+        // one included, so a tag left here would give a reactivated account the organisation back with
+        // nothing to refuse it. A re-provision tags the new resource from its own credential.
+        user.OrganizationId = null;
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await userStore.UpdateAsync(user, ct);
 

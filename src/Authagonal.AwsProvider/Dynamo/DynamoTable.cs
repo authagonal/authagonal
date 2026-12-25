@@ -58,6 +58,50 @@ public sealed class DynamoTable(IAmazonDynamoDB db, string name)
         }
     }
 
+    /// <summary>
+    /// Writes the item over one whose attributes still hold <paramref name="expected"/>, a null value
+    /// meaning the attribute is absent. Never inserts.
+    /// </summary>
+    public async Task<bool> PutIfAttrsMatchAsync(
+        Dictionary<string, AttributeValue> item,
+        IReadOnlyList<KeyValuePair<string, string?>> expected,
+        CancellationToken ct = default)
+    {
+        var condition = new List<string> { "attribute_exists(pk)" };
+        var names = new Dictionary<string, string>();
+        var values = new Dictionary<string, AttributeValue>();
+        for (var i = 0; i < expected.Count; i++)
+        {
+            names[$"#g{i}"] = expected[i].Key;
+            if (expected[i].Value is { } value)
+            {
+                values[$":g{i}"] = new() { S = value };
+                condition.Add($"#g{i} = :g{i}");
+            }
+            else
+            {
+                condition.Add($"attribute_not_exists(#g{i})");
+            }
+        }
+
+        try
+        {
+            await db.PutItemAsync(new PutItemRequest
+            {
+                TableName = name,
+                Item = item,
+                ConditionExpression = string.Join(" AND ", condition),
+                ExpressionAttributeNames = names,
+                ExpressionAttributeValues = values.Count > 0 ? values : null,
+            }, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            return false;
+        }
+    }
+
     // ── deletes ──
 
     /// <summary>Unconditional delete; succeeds even if the item is already gone.</summary>

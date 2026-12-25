@@ -54,7 +54,7 @@ GET /connect/authorize?client_id=my-rp&request_uri=urn:ietf:params:oauth:request
 
 Khi có `request_uri`, mọi tham số khác được lấy từ payload đã push, mọi thứ khác trên URL bị bỏ qua (ngoài `client_id`, vốn phải khớp với client đã push payload, và tham số `error` mà một vòng liên kết thất bại nối thêm vào). Một `request_uri` không xác định, đã hết hạn, đã bị tiêu thụ, do một client khác push hoặc được push tới một issuer khác sẽ bị từ chối với `invalid_request`. Chỉ các URN mờ do chính PAR endpoint của server này cấp mới được chấp nhận: mọi giá trị `request_uri` khác bị từ chối với `request_uri_not_supported`, và tham số `request` của RFC 9101 bị từ chối với `request_not_supported`.
 
-Các giá trị `prompt` và `max_age` đã push được tuân thủ. Một PAR request mang `prompt=login` (hoặc một `max_age` mà phiên đã vượt quá) chỉ được thỏa mãn bởi một phiên có `auth_time` bằng hoặc sau thời điểm request được push, nên một phiên có sẵn từ trước sẽ bị đăng xuất và xác thực lại một lần, và lượt quay về từ đăng nhập sẽ cấp code thay vì lặp vô hạn.
+Các giá trị `prompt` và `max_age` đã push được tuân thủ. Một PAR request mang `prompt=login` (hoặc một `max_age` mà phiên đã vượt quá) chỉ được thỏa mãn bởi một phiên có `auth_time` bằng hoặc sau thời điểm request được push (với lần đăng nhập qua một nhà cung cấp danh tính, là lần đăng nhập hoàn tất tại đây vào hoặc sau thời điểm đó; xem [đăng nhập qua một nhà cung cấp danh tính](auth-api#sign-ins-through-an-identity-provider)), nên một phiên có sẵn từ trước sẽ bị đăng xuất và xác thực lại một lần, và lượt quay về từ đăng nhập sẽ cấp code thay vì lặp vô hạn.
 
 ## Bắt buộc PAR theo từng client {#requiring-par-per-client}
 

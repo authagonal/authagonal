@@ -165,7 +165,7 @@ Content-Type: application/json
 }
 ```
 
-始终返回 `200`（防止枚举）。如果用户存在，则发送重置邮件。
+始终返回 `200`（防止枚举）。如果用户存在且设有密码，则发送重置邮件。
 
 可选的查询参数 `returnUrl`（`POST /api/auth/forgot-password?returnUrl=...`）是用户正在离开的那次登录。默认登录界面会发送它。重置链接会将其沿用下去：
 
@@ -398,6 +398,18 @@ Content-Type: application/json
 
 **重试语义：**错误的验证码**不会**作废质询，系统会先校验验证码，只在成功时才消耗质询，因此用户输错数字后可以用同一个 `challengeId` 重试（`401 invalid_code` / `assertion_failed`）。每个质询最多容忍 **5 次失败尝试**；第 5 次失败会消耗该质询并返回 `401 too_many_attempts`，强制重新登录（这将 TOTP 暴力破解限制为每个质询 5 次猜测）。质询还会过期（默认 5 分钟，`Auth:MfaChallengeExpiryMinutes`）；已过期、未知或已被消耗的 `challengeId` 会返回 `invalid_challenge`。TOTP 验证码另外还有防重放保护，来自已使用时间步长的验证码会被拒绝。
 
+错误的因素与错误的密码计入同一个账户锁定（`Auth:MaxFailedAttempts`），已锁定的账户在此会以 `423 locked_out` 被拒绝。对于带有第二因素的账户，密码步骤不改变该计数；计数在登录完成时清零。
+
+### 更改因素 {#changing-factors}
+
+当账户上有处于启用状态的第二因素时，`totp/setup`、`totp/confirm`、`webauthn/setup`、`webauthn/confirm`、`recovery/generate` 和 `DELETE credentials/{credentialId}` 需要一个已完成多因素认证的会话，否则返回 `403`：
+
+```json
+{ "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
+```
+
+第一个因素可以从仅用密码登录的会话中注册。安全戳会在因素生效之前轮换，因此其他会话结束，当前会话会重新签发。对于在更早的安全戳下签发的会话或设置令牌，这些端点返回 `401`；对于这样的质询，`/api/auth/mfa/verify` 返回 `invalid_challenge`。注册之前发送的邮箱验证链接也会失效。有密码的用户通过重置密码来确认该地址；对于没有密码的账户，由管理员发送新的验证邮件（`POST /api/v1/profile/{userId}/send-verification-email`，参见[管理 API](admin-api#send-verification-email)）。
+
 ### MFA 状态 {#mfa-status}
 
 ```
@@ -541,6 +553,7 @@ user_code=ABCD-EFGH&scopes=openid+profile
 | 状态 | `error` | 含义 |
 |---|---|---|
 | 400 | `user_code_required`, `invalid_user_code`, `expired` | 与 `info` 相同 |
+| 401 | `not_authenticated` | 自此会话登录以来，账户的安全戳已发生变化，或者用户已被停用或删除。该会话会被注销 |
 | 400 | `invalid_scope` | 提供了 `scopes`，但其中没有任何一个是用户有权获得的作用域 |
 | 403 | `access_denied` | 用户对所请求的作用域均无权获得（`Scope.AllowedRoles`） |
 | 403 | `mfa_enrolment_required` | 客户端实际生效的 MFA 策略为 `Required`，而用户没有第二因素；请先注册，然后再次批准 |
@@ -657,6 +670,8 @@ Content-Type: application/json
 
 记录用户的同意决定（需要 Cookie 身份验证），并返回 `{ "redirect": "..." }` 供 SPA 跳转。允许时，被授予的作用域会被持久化（会按客户端的 `AllowedScopes` 过滤，因此被篡改的正文无法记录该客户端本无法请求的作用域），重定向会指回授权流程。在 `"decision": "deny"` 时，重定向指向客户端的 `redirect_uri`，并带有 `access_denied` 错误。
 
+账户安全戳已变化的会话，或其用户已被停用或删除的会话，不会记录任何内容：它会被注销，并得到 `401`。
+
 ### 列出授权 {#list-grants}
 
 ```
@@ -712,14 +727,33 @@ GET /.well-known/openid-configuration/jwks
 
 | 请求 | 行为 |
 |---|---|
-| `prompt=login` | 现有会话被注销，用户被引导到 `/login` 重新进行身份验证。`prompt` 会从 `returnUrl` 中移除，使新的登录不会陷入被反复强制重新验证的循环。对于[推送的请求](par)，prompt 随存储的载荷一起传递，而循环的打破方式是要求会话的 `auth_time` 不早于该请求被推送的时刻 |
+| `prompt=login` | 现有会话被注销，用户被引导到 `/login` 重新进行身份验证。`login` 值会从 `returnUrl` 中移除，使新的登录不会陷入被反复强制重新验证的循环；`consent` 会保留，并在登录之后询问。对于[推送的请求](par)，prompt 随存储的载荷一起传递，而循环的打破方式是要求会话的 `auth_time` 不早于该请求被推送的时刻（对于通过身份提供方进行的登录，则是该登录在此处完成的时刻） |
 | `prompt=select_account` | 按 `prompt=login` 处理：服务器每个浏览器只保留一个会话，因此选择账户就是登录界面 |
 | `prompt=create` | 未通过身份验证的用户被引导到 `/login/register`，而不是登录表单。已有会话则直接继续 |
 | `prompt=consent` | 即使已存储的授权足以满足请求，也会显示同意界面，每个请求一次（已满足标记只能使用一次） |
 | `prompt=none` | 永远不显示任何界面。服务器以重定向作答，携带 `login_required`（没有会话）、`interaction_required`（需要 MFA 升级验证或注册）或 `consent_required`（需要同意） |
-| `max_age=N` | 如果会话的 `auth_time` 早于 `N` 秒之前，或不存在，则用户会像 `prompt=login` 一样被重新验证身份。`max_age=0` 始终重新验证 |
+| `max_age=N` | 如果会话的 `auth_time` 早于 `N` 秒之前、不存在，或让该会话登录的身份提供方[未声明时间](#a-provider-that-does-not-say-when-it-authenticated-the-user)，则用户会像 `prompt=login` 一样被重新验证身份。`max_age=0` 始终重新验证。当用户被引导去登录时，`max_age` 会从 `returnUrl` 中移除，使随后的登录不会被要求两次 |
 
 `prompt=none` 与任何其他值组合时会以 `invalid_request` 拒绝，`none`、`login`、`consent`、`select_account` 和 `create` 之外的任何值也同样如此。可嵌入的 `Authagonal.Protocol` 宿主以相同方式处理 `prompt=login`、`select_account`、`none` 和 `max_age`，但它没有同意界面，因此对 `prompt=consent` 回应 `consent_required`。
+
+### 通过身份提供方登录 {#sign-ins-through-an-identity-provider}
+
+当 authorize 将用户引导到 SAML 或 OIDC 连接时，`prompt=login` 和 `max_age` 会随请求一起发送。无论是其中哪一个，SAML AuthnRequest 都带有 `ForceAuthn="true"`。发往上游的 OIDC 授权请求在有 `max_age` 时带有 `max_age=N`，在 `prompt=login` 或 `max_age=0` 时带有 `prompt=login`。没有自带 `max_age` 的 `prompt=login` 还会发送 `max_age=0`（OIDC Core 视二者等效），这样提供方就必须给出 `auth_time`。它们以 `upstream_reauth` 和 `upstream_age_limit` 的形式通过 `returnUrl` 到达联合身份端点，因此自定义登录界面必须原样传递 `returnUrl`。对于[推送的请求](par)，服务器还会自行检查所推送的要求。
+
+会话的 `auth_time`（因而也是 ID 令牌的 `auth_time`）是提供方声明其对用户完成身份验证的时间：断言的 `AuthnInstant`，或上游 id_token 的 `auth_time`。晚于当前时间的值按当前时间读取。当请求既未要求 `prompt=login` 也未要求 `max_age`，或连接接受缺失时（[见下文](#a-provider-that-does-not-say-when-it-authenticated-the-user)），缺失的值也按当前时间读取。小数或数字字符串向下取整；当请求带有这两个参数中的任一个时，不是数字的值会以 `login_required` 被拒绝，否则按缺失读取。在此处完成第二因素不会改变它。
+
+如果该时间对于请求来说过旧（对于 `prompt=login` 超过 5 分钟，对于 `max_age` 超过 `max_age` 加 5 分钟，这 5 分钟用于涵盖时钟差异），则不会创建会话，客户端会在其重定向 URI 上收到 `error=login_required`。
+
+#### 未声明何时验证用户身份的提供方 {#a-provider-that-does-not-say-when-it-authenticated-the-user}
+
+不带 `auth_time` 的上游 id_token，或不带 `AuthnInstant` 的断言，无法满足 `prompt=login` 或 `max_age`：不会建立会话，客户端收到 `error=login_required`，在提供方回调时和恢复推送请求（PAR）时都是如此。由这样的提供方登录的会话也无法满足之后的 `max_age`：用户会被引导重新登录，届时提供方必须声明时间。不带这两个参数中任何一个的请求不受影响。
+
+- [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) 只有在应用注册中将 `auth_time` 添加为可选声明时才会发送它。请添加该声明。
+- [Google](https://developers.google.com/identity/openid-connect/reference) 只有在授权请求通过 `claims` 参数要求时才发送 `auth_time`，而 Authagonal 不会添加该参数；其文档中也没有 `prompt=login` 和 `max_age`。如果发送其中任一参数的客户端仍须能通过 Google 登录，请在该连接上开启 `AllowUnstatedAuthTime`。
+
+`AllowUnstatedAuthTime` 按连接设置，适用于 OIDC 和 SAML，默认关闭。开启后，缺失的时间会被接受，`auth_time` 为登录在此处完成的时间。这并不表明提供方再次对用户进行了身份验证，因此发送 `prompt=login` 或 `max_age` 的客户端从该连接得不到这一保证。提供方声明的时间仍会照常检查。可在创建连接时设置，之后通过[管理 API](admin-api) 设置，或在预置配置中设置（其值在每次启动时写入）。在开启期间建立的会话会一直保留这一例外，直到会话结束。
+
+两个参数都不带时，不会向提供方提出任何要求，`auth_time` 仍然是提供方报告的时间：当提供方复用了自己的会话时，它可能是数小时或数天之前的时间。服务器没有针对客户端的默认最长时效。按自身限制检查 `auth_time` 的客户端应将该限制作为 `max_age` 发送。
 
 ## 构建自定义登录界面 {#building-a-custom-login-ui}
 

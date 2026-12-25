@@ -118,9 +118,10 @@ public static class AuthEndpoints
 
         // And per identifier, so a distributed spray cannot concentrate on one account either. Uses the
         // submitted email rather than a resolved user, so it costs nothing for an unknown address and stays
-        // enumeration-neutral.
+        // enumeration-neutral. Folded as the user lookup folds it, so every spelling that reaches one account
+        // counts against one budget.
         if (await rateLimiter.IsRateLimitedAsync(
-                $"login|id|{request.Email.ToLowerInvariant()}",
+                $"login|id|{request.Email.ToUpperInvariant()}",
                 lo.MaxLoginAttemptsPerIp, TimeSpan.FromMinutes(lo.LoginWindowMinutes), ct))
             return JsonResults.Error("too_many_attempts", 429);
 
@@ -230,10 +231,20 @@ public static class AuthEndpoints
         {
             if (user is not null)
             {
-                // Atomic (optimistic-concurrency) increment so parallel wrong-password attempts can't
+                // Atomic increment so parallel wrong-password attempts can't
                 // race the counter and slip past the lockout threshold.
                 var opts = authOptions.Value;
-                var locked = await userStore.RecordFailedLoginAsync(user.Id, opts.MaxFailedAttempts, TimeSpan.FromMinutes(opts.LockoutDurationMinutes), ct);
+                var locked = false;
+                try
+                {
+                    // Not the request's token: the count must be written even if the caller has gone.
+                    locked = await userStore.RecordFailedLoginAsync(user.Id, opts.MaxFailedAttempts, TimeSpan.FromMinutes(opts.LockoutDurationMinutes), CancellationToken.None);
+                }
+                catch (FailedLoginNotRecordedException ex)
+                {
+                    // The answer stays the one every failed login gets.
+                    logger.LogError(ex, "A failed login for user {UserId} was not counted towards lockout", user.Id);
+                }
                 // The user id, never the address. The login, registration, confirmation and reset paths are
                 // anonymous, so an address here is caller-supplied text, and the log is the wrong place to
                 // keep the directory's login identifiers. Where a line has no id to name and the domain is
@@ -269,10 +280,16 @@ public static class AuthEndpoints
         // rest of the request (MFA etc.), but PERSIST via RecordSuccessfulLoginAsync, not UpdateAsync: the
         // latter re-encrypts every PII field just to stamp a timestamp (an encrypting store makes that ~14
         // Vault round-trips). RecordSuccessfulLoginAsync writes only the plaintext auth columns.
-        user.AccessFailedCount = 0;
-        user.LockoutEnd = null;
-        user.LastLoginAt = DateTimeOffset.UtcNow;
-        user.UpdatedAt = DateTimeOffset.UtcNow;
+        // With a second factor still to be checked the sign-in is not complete. The failure count is shared
+        // with that step, so it is left as it is until the factor is accepted.
+        var secondFactorPending = user.MfaEnabled;
+        if (!secondFactorPending)
+        {
+            user.AccessFailedCount = 0;
+            user.LockoutEnd = null;
+            user.LastLoginAt = DateTimeOffset.UtcNow;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+        }
 
         // Half-finished enrolments are not factors: a setup abandoned or errored before confirm leaves a pending
         // row, which must never be offered as a method (a passkey challenge built for one locks the account
@@ -284,20 +301,19 @@ public static class AuthEndpoints
         // enrols. Any factor on file, usable or not, has to be presented: otherwise a password could replace it.
         var needsEnrolment = user.MfaEnabled && confirmedCreds.Count == 0;
 
-        // A sign-in that still has to enrol is not complete, so the failure counter stays.
-        if (!needsEnrolment)
+        // Rehash if needed (BCrypt -> PBKDF2 migration). Stored only over the hash just verified, so a password
+        // changed or an account deleted while this request ran is not undone by it. A sign-in that still has to
+        // enrol stores nothing.
+        if (verifyResult == PasswordVerifyResult.SuccessRehashNeeded && !needsEnrolment)
         {
-            // Rehash if needed (BCrypt -> PBKDF2 migration)
-            string? rehashedPassword = null;
-            if (verifyResult == PasswordVerifyResult.SuccessRehashNeeded)
-            {
-                rehashedPassword = passwordHasher.HashPassword(request.Password);
-                user.PasswordHash = rehashedPassword;
-                logger.LogInformation("Password rehashed for user {UserId}", user.Id);
-            }
-
-            await userStore.RecordSuccessfulLoginAsync(user.Id, rehashedPassword, ct);
+            var verifiedHash = user.PasswordHash!;
+            user.PasswordHash = passwordHasher.HashPassword(request.Password);
+            await userStore.RecordPasswordRehashAsync(user.Id, verifiedHash, user.PasswordHash, ct);
+            logger.LogInformation("Password rehashed for user {UserId}", user.Id);
         }
+
+        if (!secondFactorPending)
+            await userStore.RecordSuccessfulLoginAsync(user.Id, ct: ct);
 
         // --- MFA check ---
         // Resolve client from returnUrl (OAuth authorize context carries client_id)
@@ -327,6 +343,7 @@ public static class AuthEndpoints
             {
                 ChallengeId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
                 UserId = user.Id,
+                SecurityStamp = user.SecurityStamp ?? "",
                 ClientId = clientId,
                 ReturnUrl = returnUrl,
                 Purpose = MfaChallengePurpose.Verify,
@@ -380,6 +397,7 @@ public static class AuthEndpoints
             {
                 ChallengeId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
                 UserId = user.Id,
+                SecurityStamp = user.SecurityStamp ?? "",
                 ClientId = clientId,
                 ReturnUrl = returnUrl,
                 Purpose = MfaChallengePurpose.Enrol,
@@ -644,7 +662,8 @@ public static class AuthEndpoints
         // both a harassment vector aimed at the recipient and a deliverability risk for the sender.
         // Forgot-password already carries exactly this cap; registration did not, though it is the
         // same primitive and needs no existing account.
-        var recipient = request.Email.Trim().ToLowerInvariant();
+        // Folded as the lookup below folds it: trimmed and lower-cased here, upper-cased by the store.
+        var recipient = request.Email.Trim().ToLowerInvariant().ToUpperInvariant();
         if (await rateLimiter.IsRateLimitedAsync(
                 $"register|to|{recipient}", ao.MaxPasswordResetsPerEmail,
                 TimeSpan.FromMinutes(ao.PasswordResetWindowMinutes), ct))
@@ -2205,7 +2224,7 @@ public static class AuthEndpoints
     /// downstream provisioning payloads.
     /// </remarks>
     private const int MaxSelfServiceAttributes = 32;
-    private const int MaxSelfServiceAttributeKeyLength = 64;
+    internal const int MaxSelfServiceAttributeKeyLength = 64;
     private const int MaxSelfServiceAttributeValueLength = 1024;
 
     /// <summary>
@@ -2257,7 +2276,7 @@ public static class AuthEndpoints
             // Denylist first: a reserved key is refused even when an operator has explicitly
             // allow-listed it, because no configuration makes an anonymous caller's word for
             // "which connection vouched for me" true.
-            if (SelfServiceReservedAttributeKeys.Contains(kv.Key)) continue;
+            if (SelfServiceReservedAttributeKeys.Contains(kv.Key) || OwnMarks.Is(kv.Key)) continue;
             if (allowedAttributeKeys.Count > 0 && !allowedAttributeKeys.Contains(kv.Key)) continue;
 
             result[kv.Key] = kv.Value ?? string.Empty;
@@ -2298,7 +2317,8 @@ public static class AuthEndpoints
             return;
         if (!string.IsNullOrWhiteSpace(data.FirstName)) user.FirstName = data.FirstName;
         if (!string.IsNullOrWhiteSpace(data.LastName)) user.LastName = data.LastName;
-        foreach (var kv in data.CustomAttributes)
+        // Staged by an earlier release, which did not set the server's own names aside.
+        foreach (var kv in data.CustomAttributes.Where(a => !OwnMarks.Is(a.Key)))
             user.CustomAttributes[kv.Key] = kv.Value;
     }
 

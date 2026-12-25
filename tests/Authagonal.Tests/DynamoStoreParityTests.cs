@@ -639,6 +639,32 @@ public class DynamoStoreParityTests(DynamoFixture dynamo)
         Assert.Equal("conn-bare", Assert.Single(await store.GetAllAsync()).ConnectionId);
     }
 
+    [Fact]
+    public async Task ProviderConnectionsKeepAllowUnstatedAuthTime_AndARowSavedWithoutItReadsAsOff()
+    {
+        var oidcTable = await T("pcOidcSetting");
+        var samlTable = await T("pcSamlSetting");
+        var oidc = new DynamoOidcProviderStore(oidcTable, EnvPartitioner.Live);
+        var saml = new DynamoSamlProviderStore(samlTable, EnvPartitioner.Live);
+
+        await oidc.UpsertAsync(new OidcProviderConfig { ConnectionId = "on", ConnectionName = "On", AllowUnstatedAuthTime = true });
+        await saml.UpsertAsync(new SamlProviderConfig { ConnectionId = "on", ConnectionName = "On", AllowUnstatedAuthTime = true });
+        Assert.True((await oidc.GetAsync("on"))!.AllowUnstatedAuthTime);
+        Assert.True((await saml.GetAsync("on"))!.AllowUnstatedAuthTime);
+
+        // Rows as written before the property existed.
+        Dictionary<string, AttributeValue> Before() => new()
+        {
+            ["pk"] = new("before"),
+            ["sk"] = new("config"),
+            ["data"] = new("""{"connectionId":"before","connectionName":"Before"}"""),
+        };
+        await oidcTable.PutAsync(Before());
+        await samlTable.PutAsync(Before());
+        Assert.False((await oidc.GetAsync("before"))!.AllowUnstatedAuthTime);
+        Assert.False((await saml.GetAsync("before"))!.AllowUnstatedAuthTime);
+    }
+
     // ----- DynamoSsoDomainStore --------------------------------------------------
 
     [Fact]

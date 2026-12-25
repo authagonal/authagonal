@@ -165,7 +165,7 @@ Content-Type: application/json
 }
 ```
 
-Devolve sempre `200` (proteção contra enumeração). Se o utilizador existir, envia um email de reposição.
+Devolve sempre `200` (proteção contra enumeração). Se o utilizador existir e tiver palavra-passe, envia um email de reposição.
 
 O parâmetro de consulta opcional `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) é o início de sessão que a pessoa está a deixar. A interface de início de sessão predefinida envia-o. A ligação de reposição leva-o consigo:
 
@@ -398,6 +398,18 @@ Verifica um desafio de MFA. Em caso de sucesso, define o cookie de autenticaçã
 
 **Semântica das novas tentativas:** um código errado **não** consome o desafio; o código é validado primeiro e o desafio só é consumido em caso de sucesso, pelo que o utilizador pode tentar novamente com o mesmo `challengeId` depois de se enganar num algarismo (`401 invalid_code` / `assertion_failed`). Cada desafio tolera **5 tentativas falhadas**; a 5.ª falha consome-o e devolve `401 too_many_attempts`, obrigando a um novo início de sessão (o que limita a força bruta sobre o TOTP a 5 tentativas por desafio). Os desafios também expiram (predefinição de 5 minutos, `Auth:MfaChallengeExpiryMinutes`); um `challengeId` expirado, desconhecido ou já consumido devolve `invalid_challenge`. Os códigos TOTP estão ainda protegidos contra reutilização: um código de um intervalo de tempo já utilizado é rejeitado.
 
+Os fatores errados contam para o mesmo bloqueio de conta que as palavras-passe erradas (`Auth:MaxFailedAttempts`), e uma conta bloqueada é recusada aqui com `423 locked_out`. Numa conta com segundo fator, o passo da palavra-passe deixa a contagem como está; esta é limpa quando o início de sessão é concluído.
+
+### Alterar fatores {#changing-factors}
+
+Com um segundo fator ativo na conta, `totp/setup`, `totp/confirm`, `webauthn/setup`, `webauthn/confirm`, `recovery/generate` e `DELETE credentials/{credentialId}` precisam de uma sessão que tenha concluído a autenticação multifator e, caso contrário, devolvem `403`:
+
+```json
+{ "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
+```
+
+O primeiro fator pode ser inscrito a partir de uma sessão iniciada apenas com palavra-passe. O carimbo de segurança é renovado antes de o fator ficar ativo, pelo que as outras sessões terminam, e a atual é emitida de novo. Estes endpoints respondem `401` a uma sessão ou a um token de configuração emitidos com um carimbo anterior, e `/api/auth/mfa/verify` responde `invalid_challenge` a um desafio nessas condições. Uma ligação de verificação de email enviada antes da inscrição também deixa de funcionar. Um utilizador com palavra-passe confirma o endereço através de uma reposição de palavra-passe; para uma conta sem palavra-passe, um administrador envia um novo email de verificação (`POST /api/v1/profile/{userId}/send-verification-email`, consulte a [API de administração](admin-api#send-verification-email)).
+
 ### Estado da MFA {#mfa-status}
 
 ```
@@ -541,6 +553,7 @@ O código submetido é normalizado conforme a RFC 8628 §6.1 antes da pesquisa: 
 | Estado | `error` | Significado |
 |---|---|---|
 | 400 | `user_code_required`, `invalid_user_code`, `expired` | Como em `info` |
+| 401 | `not_authenticated` | O carimbo de segurança da conta mudou desde que esta sessão iniciou, ou o utilizador está desativado ou eliminado. A sessão é terminada |
 | 400 | `invalid_scope` | Foi indicado `scopes`, mas nenhum deles é um âmbito a que o utilizador tenha direito |
 | 403 | `access_denied` | O utilizador não tem direito a nenhum dos âmbitos pedidos (`Scope.AllowedRoles`) |
 | 403 | `mfa_enrolment_required` | A política de MFA efetiva do cliente é `Required` e o utilizador não tem segundo fator; inscreva-se e volte a aprovar |
@@ -657,6 +670,8 @@ Content-Type: application/json
 
 Regista a decisão de consentimento do utilizador (exige autenticação por cookie) e devolve `{ "redirect": "..." }` para a SPA navegar até lá. Ao permitir, os âmbitos concedidos são persistidos (filtrados pelos `AllowedScopes` do cliente, para que um corpo adulterado não possa registar âmbitos que o cliente não poderia pedir) e o redirecionamento aponta de volta para o fluxo de autorização. Com `"decision": "deny"`, o redirecionamento aponta para o `redirect_uri` do cliente com um erro `access_denied`.
 
+Uma sessão cuja conta mudou de carimbo de segurança, ou cujo utilizador está desativado ou eliminado, não regista nada: é terminada e recebe `401`.
+
 ### Listar concessões {#list-grants}
 
 ```
@@ -712,14 +727,33 @@ Todos os redirecionamentos de volta para o `redirect_uri` do cliente contêm um 
 
 | Pedido | Comportamento |
 |---|---|
-| `prompt=login` | Uma sessão existente é terminada e o utilizador é enviado para `/login` para se autenticar novamente. O `prompt` é retirado do `returnUrl` para que o novo início de sessão não seja obrigado a voltar a autenticar-se num ciclo. Num [pedido enviado previamente](par), o prompt acompanha o payload guardado, e o ciclo é quebrado exigindo que o `auth_time` da sessão seja igual ou posterior ao momento em que o pedido foi enviado |
+| `prompt=login` | Uma sessão existente é terminada e o utilizador é enviado para `/login` para se autenticar novamente. O valor `login` é retirado do `returnUrl` para que o novo início de sessão não seja obrigado a voltar a autenticar-se num ciclo; `consent` permanece e é pedido depois do início de sessão. Num [pedido enviado previamente](par), o prompt acompanha o payload guardado, e o ciclo é quebrado exigindo que o `auth_time` da sessão seja igual ou posterior ao momento em que o pedido foi enviado (num início de sessão através de um fornecedor de identidade, o momento em que esse início de sessão foi concluído aqui) |
 | `prompt=select_account` | Tratado como `prompt=login`: o servidor mantém uma sessão por browser, pelo que a escolha de conta é o ecrã de início de sessão |
 | `prompt=create` | Um utilizador não autenticado é enviado para `/login/register` em vez do formulário de início de sessão. Uma sessão existente simplesmente prossegue |
 | `prompt=consent` | O ecrã de consentimento é apresentado mesmo que uma concessão guardada satisfaça o pedido, uma vez por pedido (o marcador de satisfeito é de utilização única) |
 | `prompt=none` | Nunca é apresentada nenhuma interface. O servidor responde com um redirecionamento que contém `login_required` (sem sessão), `interaction_required` (é necessária elevação ou inscrição de MFA) ou `consent_required` (é necessário consentimento) |
-| `max_age=N` | Se o `auth_time` da sessão tiver mais de `N` segundos, ou estiver ausente, o utilizador volta a autenticar-se exatamente como com `prompt=login`. `max_age=0` volta sempre a autenticar |
+| `max_age=N` | Se o `auth_time` da sessão tiver mais de `N` segundos, estiver ausente, ou [não tiver sido indicado](#a-provider-that-does-not-say-when-it-authenticated-the-user) pelo fornecedor de identidade que iniciou a sessão, o utilizador volta a autenticar-se exatamente como com `prompt=login`. `max_age=0` volta sempre a autenticar. Quando o utilizador é enviado para iniciar sessão, `max_age` é retirado do `returnUrl`, para que o início de sessão seguinte não seja pedido duas vezes |
 
 `prompt=none` combinado com qualquer outro valor é rejeitado com `invalid_request`, tal como qualquer valor fora de `none`, `login`, `consent`, `select_account` e `create`. O anfitrião incorporável `Authagonal.Protocol` respeita `prompt=login`, `select_account`, `none` e `max_age` da mesma forma, mas não tem interface de consentimento, pelo que responde a `prompt=consent` com `consent_required`.
+
+### Inícios de sessão através de um fornecedor de identidade {#sign-ins-through-an-identity-provider}
+
+Quando o authorize envia o utilizador para uma ligação SAML ou OIDC, `prompt=login` e `max_age` acompanham o pedido. Um AuthnRequest SAML leva `ForceAuthn="true"` para qualquer um dos dois. Um pedido de autorização OIDC a montante leva `max_age=N` para um `max_age`, e `prompt=login` para um `prompt=login` ou um `max_age=0`. Um `prompt=login` sem `max_age` próprio envia também `max_age=0`, que o OIDC Core considera equivalente, para que o fornecedor tenha de indicar `auth_time`. Chegam aos endpoints de federação no `returnUrl` como `upstream_reauth` e `upstream_age_limit`, pelo que uma interface de início de sessão personalizada tem de passar o `returnUrl` sem alterações. Num [pedido enviado previamente](par), o servidor verifica também ele próprio a exigência enviada.
+
+O `auth_time` da sessão, e portanto o do ID token, é o momento em que o fornecedor diz ter autenticado o utilizador: o `AuthnInstant` da asserção, ou o `auth_time` do id_token a montante. Um valor posterior a agora é lido como agora. Um valor em falta também, quando o pedido não solicita `prompt=login` nem `max_age`, ou quando a ligação o aceita ([abaixo](#a-provider-that-does-not-say-when-it-authenticated-the-user)). Uma fração ou uma cadeia numérica é arredondada por defeito; um valor que não é um número é recusado com `login_required` quando o pedido levava qualquer um dos dois parâmetros e, caso contrário, é lido como em falta. Concluir um segundo fator aqui não o altera.
+
+Se esse momento for demasiado antigo para o pedido (mais de 5 minutos para `prompt=login`, mais de `max_age` mais 5 minutos para `max_age`, servindo os 5 minutos para cobrir diferenças de relógio), não é criada nenhuma sessão, e o cliente recebe `error=login_required` no seu URI de redirecionamento.
+
+#### Um fornecedor que não diz quando autenticou o utilizador {#a-provider-that-does-not-say-when-it-authenticated-the-user}
+
+Um id_token a montante sem `auth_time`, ou uma asserção sem `AuthnInstant`, não pode responder a `prompt=login` nem a `max_age`: não é criada nenhuma sessão e o cliente recebe `error=login_required`, tanto no callback do fornecedor como na retoma de um pedido enviado (PAR). Uma sessão iniciada por um fornecedor assim também não responde a um `max_age` posterior: o utilizador é enviado para iniciar sessão novamente, e o fornecedor tem então de indicar o momento. Um pedido sem nenhum dos dois parâmetros não é afetado.
+
+- O [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) envia `auth_time` apenas quando é adicionado ao registo da aplicação como claim opcional. Adicione-o.
+- O [Google](https://developers.google.com/identity/openid-connect/reference) envia `auth_time` apenas quando o pedido de autorização o solicita no parâmetro `claims`, que o Authagonal não adiciona, e não documenta `prompt=login` nem `max_age`. Se os clientes que enviam um deles tiverem mesmo assim de poder iniciar sessão através do Google, ative `AllowUnstatedAuthTime` nessa ligação.
+
+`AllowUnstatedAuthTime` é definido por ligação, OIDC ou SAML, e está desativado por predefinição. Quando está ativado, a falta do momento é aceite e `auth_time` é o momento em que o início de sessão foi concluído aqui. Isso não demonstra que o fornecedor autenticou o utilizador de novo, pelo que um cliente que envie `prompt=login` ou `max_age` não obtém essa garantia dessa ligação. Um momento que o fornecedor indique continua a ser verificado. Defina-o na criação da ligação, depois através da [API de administração](admin-api), ou na configuração de inicialização, cujo valor é escrito em cada arranque. Uma sessão criada enquanto estava ativado mantém essa tolerância até terminar.
+
+Sem nenhum dos dois parâmetros, nada é pedido ao fornecedor, e `auth_time` continua a ser o momento que o fornecedor comunica: quando o fornecedor reutilizou a sua própria sessão, pode ter horas ou dias. O servidor não tem uma idade máxima predefinida para um cliente. Um cliente que compare `auth_time` com um limite próprio deve enviar esse limite como `max_age`.
 
 ## Construir uma interface de início de sessão personalizada {#building-a-custom-login-ui}
 

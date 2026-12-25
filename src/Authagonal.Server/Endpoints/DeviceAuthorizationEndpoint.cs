@@ -412,6 +412,18 @@ public static class DeviceAuthorizationEndpoint
             if (Services.InteractiveOriginGuard.Check(httpContext) is { } originError)
                 return originError;
 
+            // The device's tokens are bought with this session alone, so a cookie the account has moved on
+            // from is refused here rather than at the cookie handler's next periodic check. The row also
+            // serves the policy and entitlement checks below.
+            var subjectId = httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                ?? httpContext.User.FindFirst("sub")?.Value;
+            var approver = string.IsNullOrEmpty(subjectId) ? null : await userStore.GetAsync(subjectId, ct);
+            if (!string.IsNullOrEmpty(subjectId) && !Services.SessionStamp.IsSessionCurrent(httpContext.User, approver))
+            {
+                await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return JsonResults.Error("not_authenticated", 401);
+            }
+
             // RFC 8628 §5.1: rate-limit user_code entry. A user_code is ~39 bits and this endpoint
             // already demands an authenticated session, so guessing is impractical rather than merely
             // slow — but an authenticated attacker grinding codes would otherwise be unbounded, and the
@@ -458,9 +470,6 @@ public static class DeviceAuthorizationEndpoint
                     AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
             // Approve — write the subject ID into the device code data
-            var subjectId = httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-                ?? httpContext.User.FindFirst("sub")?.Value;
-
             if (string.IsNullOrEmpty(subjectId))
                 return JsonResults.Error("missing_identity", 401);
 
@@ -470,7 +479,6 @@ public static class DeviceAuthorizationEndpoint
             // this approval is the first point the subject is known, which makes it the device flow's
             // equivalent of the check /connect/authorize does before consent. Without it this endpoint
             // would be a way around the gate.
-            var approver = await userStore.GetAsync(subjectId, ct);
 
             // The organisation sign-in rule, again (D-6), as /connect/authorize runs it on a cookie: an approving
             // session whose way in the approver's organisation no longer allows is not signed in. Its cookie is

@@ -161,6 +161,27 @@ public sealed class EnumerationAndAdminPathTests : IAsyncLifetime
     // -----------------------------------------------------------------------
 
     [Fact]
+    public async Task Registration_CannotWriteAMarkOfTheServersOwn()
+    {
+        var response = await _client.PostAsJsonAsync("/api/auth/register", new
+        {
+            email = "marks@example.com",
+            password = "NewPass1234!",
+            customAttributes = new Dictionary<string, string>
+            {
+                [Authagonal.Server.Services.FederatedAdoptionReset.Attribute] = "trusted|MARKS@EXAMPLE.COM",
+                ["Authagonal:directory_had:org-a"] = "true",
+                ["harmless"] = "fine",
+            },
+        });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+        var user = await _factory.UserStore.FindByEmailAsync("marks@example.com");
+
+        Assert.Equal(["harmless"], user!.CustomAttributes.Keys);
+    }
+
+    [Fact]
     public async Task Registration_CannotSetReservedProtocolClaimsViaCustomAttributes()
     {
         var response = await _client.PostAsJsonAsync("/api/auth/register", new

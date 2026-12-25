@@ -12,6 +12,7 @@
   "continueWithSso": "SSO के साथ जारी रखें",
   "errorInvalidCredentials": "अमान्य ईमेल या पासवर्ड",
   "errorLockedOut": "खाता लॉक हो गया है। {{seconds}} सेकंड में पुनः प्रयास करें",
+  "errorLockedOutLater": "खाता लॉक हो गया है। बाद में पुनः प्रयास करें।",
   "errorEmailNotConfirmed": "अपने खाते को सत्यापित करने के लिए कृपया अपना ईमेल जाँचें",
   "errorSsoRequired": "इस खाते के लिए सिंगल साइन-ऑन आवश्यक है",
   "errorEmailRequired": "ईमेल आवश्यक है",

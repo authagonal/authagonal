@@ -10,12 +10,15 @@ namespace Authagonal.AzureProvider.Stores;
 public sealed class TableSsoDomainStore(TableClient ssoDomainsTable, EnvPartitioner partitioner, IChangeWriter? tombstoneWriter = null) : ISsoDomainStore
 {
     public async Task<SsoDomain?> GetAsync(string domain, CancellationToken ct = default)
+        => await ReadAsync(EmailDomain.Normalize(domain), ct)
+           ?? (EmailDomain.EarlierKey(domain) is { } earlier ? await ReadAsync(earlier, ct) : null);
+
+    private async Task<SsoDomain?> ReadAsync(string key, CancellationToken ct)
     {
-        var normalizedDomain = domain.ToLowerInvariant();
         try
         {
             var response = await ssoDomainsTable.GetEntityAsync<SsoDomainEntity>(
-                partitioner.PK(normalizedDomain), SsoDomainEntity.MappingRowKey, cancellationToken: ct);
+                partitioner.PK(key), SsoDomainEntity.MappingRowKey, cancellationToken: ct);
             return response.Value.ToModel();
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
@@ -50,11 +53,20 @@ public sealed class TableSsoDomainStore(TableClient ssoDomainsTable, EnvPartitio
         var entity = SsoDomainEntity.FromModel(domain);
         entity.PartitionKey = partitioner.PK(entity.PartitionKey);
         await ssoDomainsTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
+        if (EmailDomain.EarlierKey(domain.Domain) is { } earlier)
+            await DeleteRowAsync(earlier, ct);
     }
 
     public async Task DeleteAsync(string domain, CancellationToken ct = default)
     {
-        var pk = partitioner.PK(domain.ToLowerInvariant());
+        await DeleteRowAsync(EmailDomain.Normalize(domain), ct);
+        if (EmailDomain.EarlierKey(domain) is { } earlier)
+            await DeleteRowAsync(earlier, ct);
+    }
+
+    private async Task DeleteRowAsync(string key, CancellationToken ct)
+    {
+        var pk = partitioner.PK(key);
         if (tombstoneWriter is not null)
             await tombstoneWriter.WriteAsync("SsoDomains", pk, SsoDomainEntity.MappingRowKey, ct);
         try

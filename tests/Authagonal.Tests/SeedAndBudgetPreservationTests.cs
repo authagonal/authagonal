@@ -378,6 +378,36 @@ public sealed class SeedAndBudgetPreservationTests : IAsyncLifetime
         Assert.Equal("", (await _factory.SamlProviderStore.GetAsync("stored-blank"))!.OrganizationId);
     }
 
+    [Fact]
+    public async Task ASeededConnectionCarriesAllowUnstatedAuthTime()
+    {
+        var seeder = new Authagonal.Server.Services.ProviderSeedService(
+            _factory.SamlProviderStore,
+            _factory.OidcProviderStore,
+            _factory.SsoDomainStore,
+            _factory.Services.GetRequiredService<Authagonal.Core.Services.ISecretProvider>(),
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["SamlProviders:0:ConnectionId"] = "seeded-saml",
+                    ["SamlProviders:0:EntityId"] = "https://sp.test/seeded",
+                    ["SamlProviders:0:MetadataLocation"] = "https://idp.test/metadata",
+                    ["SamlProviders:0:AllowUnstatedAuthTime"] = "true",
+                    ["OidcProviders:0:ConnectionId"] = "seeded-oidc",
+                    ["OidcProviders:0:MetadataLocation"] = "https://op.test/.well-known/openid-configuration",
+                    ["OidcProviders:0:ClientId"] = "client",
+                    ["OidcProviders:0:ClientSecret"] = "secret",
+                    ["OidcProviders:0:AllowUnstatedAuthTime"] = "true",
+                })
+                .Build(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Authagonal.Server.Services.ProviderSeedService>.Instance);
+
+        await seeder.StartAsync(CancellationToken.None);
+
+        Assert.True((await _factory.SamlProviderStore.GetAsync("seeded-saml"))!.AllowUnstatedAuthTime);
+        Assert.True((await _factory.OidcProviderStore.GetAsync("seeded-oidc"))!.AllowUnstatedAuthTime);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private async Task<HttpResponseMessage> DeviceAuthorizeAsync(string from)

@@ -185,6 +185,25 @@ public sealed class AuditEntryOrganizationAdminRowsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OrganisationScopedOidcConnection_UpdatedRowCarriesTheOrganisation()
+    {
+        var created = await SendAsync(HttpMethod.Post, "/api/v1/oidc/connections", new
+        {
+            connectionName = "O",
+            metadataLocation = $"https://{Guid.NewGuid():N}.test/.well-known/openid-configuration",
+            clientId = "cid",
+            clientSecret = "csecret",
+            redirectUrl = "https://test.authagonal.local/signin-oidc",
+            organizationId = "org-acme",
+            allowedDomains = new[] { $"{Guid.NewGuid():N}.test" },
+        });
+
+        await SendAsync(HttpMethod.Put, $"/api/v1/oidc/connections/{created.GetProperty("connectionId").GetString()}",
+            new { allowUnstatedAuthTime = true });
+        Assert.Equal("org-acme", Row("oidc_connection.updated").OrganizationId);
+    }
+
+    [Fact]
     public async Task OrganisationScopedOidcConnection_CreatedAndDeletedRowsCarryTheOrganisation()
     {
         var created = await SendAsync(HttpMethod.Post, "/api/v1/oidc/connections", new

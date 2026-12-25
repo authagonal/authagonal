@@ -345,6 +345,19 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
         };
 
     [Fact]
+    public async Task User_ClearingTheOrganizationIsPersisted()
+    {
+        var store = await UserStoreAsync();
+        await store.CreateAsync(User("u1", "alice@acme.com", org: "org-1"));
+        var user = await store.GetAsync("u1");
+
+        user!.OrganizationId = null;
+        await store.UpdateAsync(user);
+
+        Assert.Null((await store.GetAsync("u1"))!.OrganizationId);
+    }
+
+    [Fact]
     public async Task User_RoundTripsAndIsFoundByEveryIndex()
     {
         var store = await UserStoreAsync();
@@ -1195,6 +1208,7 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
         public string TableRef(string table) => inner.TableRef(table);
         public string AttrExpression(string attribute, string? alias = null) => inner.AttrExpression(attribute, alias);
         public string AttrsParameter => inner.AttrsParameter;
+        public string AttrsWith(params (string Attribute, string Value)[] assignments) => inner.AttrsWith(assignments);
         public IReadOnlyList<string> CreateTableStatements(string table) => inner.CreateTableStatements(table);
         public Task VerifyTableAsync(DbConnection connection, string table, CancellationToken ct) =>
             inner.VerifyTableAsync(connection, table, ct);
@@ -1214,6 +1228,26 @@ public abstract class SqlProviderTestsBase : IAsyncLifetime
         var count = 0;
         await foreach (var _ in items) count++;
         return count;
+    }
+
+    [Fact]
+    public async Task ProviderConnectionsKeepAllowUnstatedAuthTime_AndARowSavedWithoutItReadsAsOff()
+    {
+        var oidcTable = await T("OidcSetting");
+        var samlTable = await T("SamlSetting");
+        var oidc = new SqlOidcProviderStore(oidcTable, Live);
+        var saml = new SqlSamlProviderStore(samlTable, Live);
+
+        await oidc.UpsertAsync(new OidcProviderConfig { ConnectionId = "on", ConnectionName = "On", AllowUnstatedAuthTime = true });
+        await saml.UpsertAsync(new SamlProviderConfig { ConnectionId = "on", ConnectionName = "On", AllowUnstatedAuthTime = true });
+        Assert.True((await oidc.GetAsync("on"))!.AllowUnstatedAuthTime);
+        Assert.True((await saml.GetAsync("on"))!.AllowUnstatedAuthTime);
+
+        // Rows as written before the property existed.
+        await oidcTable.PutAsync(new SqlRow("before", "config") { Data = """{"connectionId":"before","connectionName":"Before"}""" });
+        await samlTable.PutAsync(new SqlRow("before", "config") { Data = """{"connectionId":"before","connectionName":"Before"}""" });
+        Assert.False((await oidc.GetAsync("before"))!.AllowUnstatedAuthTime);
+        Assert.False((await saml.GetAsync("before"))!.AllowUnstatedAuthTime);
     }
 }
 

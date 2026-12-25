@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -216,6 +217,34 @@ public sealed class SqlTable(SqlDataSource source, string name)
     }
 
     /// <summary>
+    /// Writes the row over one whose attributes still hold <paramref name="expected"/>, a null value
+    /// meaning the attribute is absent. Never inserts. For rows whose version is not enough to tell
+    /// one write from another, since it starts again when a row is deleted and re-inserted.
+    /// </summary>
+    public async Task<bool> UpdateIfAttrsMatchAsync(
+        SqlRow row, IReadOnlyList<KeyValuePair<string, string?>> expected, CancellationToken ct = default)
+    {
+        await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        var guard = string.Concat(expected.Select((e, i) =>
+            $" AND {source.Dialect.AttrExpression(e.Key)} {(e.Value is null ? "IS NULL" : $"= @g{i}")}"));
+        cmd.CommandText = $"""
+            UPDATE {_ref}
+               SET data = @data,
+                   attrs = {source.Dialect.AttrsParameter},
+                   expires_at = @expires,
+                   version = version + 1
+             WHERE pk = @pk AND sk = @sk{guard}
+            """;
+        BindRow(cmd, row);
+        for (var i = 0; i < expected.Count; i++)
+        {
+            if (expected[i].Value is { } value) Add(cmd, $"@g{i}", value);
+        }
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
+    /// <summary>
     /// Compare-and-set on the row version: writes the whole row only if it still carries
     /// <paramref name="expectedVersion"/>. True for the one caller whose read was not overtaken.
     /// Never inserts, so a row deleted between the read and the write is not resurrected.
@@ -304,6 +333,44 @@ public sealed class SqlTable(SqlDataSource source, string name)
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Adds one to a user row's <c>failedCount</c>. When that reaches <paramref name="maxAttempts"/> on a row
+    /// with <c>lockEnabled</c>, sets the count to zero and <c>lockoutEnd</c> to <paramref name="lockoutEnd"/>
+    /// instead. One statement, so concurrent failures are all counted. Returns the count as written (zero
+    /// means this failure locked the row), or null when the row is missing or lacks either attribute.
+    /// </summary>
+    public async Task<long?> CountFailedLoginAsync(
+        string pk, string sk, int maxAttempts, DateTimeOffset lockoutEnd, CancellationToken ct = default)
+    {
+        var dialect = source.Dialect;
+        var failed = dialect.AttrExpression("failedCount");
+        var lockEnabled = dialect.AttrExpression("lockEnabled");
+        var next = $"CAST({failed} AS INTEGER) + 1";
+
+        await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE {_ref}
+               SET attrs = CASE
+                       WHEN {lockEnabled} = 'true' AND {next} >= @max
+                       THEN {dialect.AttrsWith(("failedCount", "'0'"), ("lockoutEnd", "CAST(@end AS TEXT)"), ("updated", "CAST(@now AS TEXT)"))}
+                       ELSE {dialect.AttrsWith(("failedCount", $"CAST({next} AS TEXT)"), ("updated", "CAST(@now AS TEXT)"))}
+                   END,
+                   version = version + 1
+             WHERE pk = @pk AND sk = @sk AND {failed} IS NOT NULL AND {lockEnabled} IS NOT NULL
+            RETURNING {failed}
+            """;
+        Add(cmd, "@pk", pk);
+        Add(cmd, "@sk", sk);
+        Add(cmd, "@max", maxAttempts);
+        Add(cmd, "@end", SqlAttrs.Iso(lockoutEnd));
+        Add(cmd, "@now", SqlAttrs.Iso(DateTimeOffset.UtcNow));
+
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is string count
+            ? long.Parse(count, CultureInfo.InvariantCulture)
+            : null;
     }
 
     /// <summary>

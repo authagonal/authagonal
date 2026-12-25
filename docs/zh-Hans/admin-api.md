@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-返回 `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`:用户拥有成员关系的每个组织,无论其状态如何。`groupRoles` 是用户的 [SCIM 组](scim#groups)授予的角色,为空时省略。组织已不存在的成员关系会被省略。
+返回 `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`:用户拥有成员关系的每个组织,无论其状态如何（`removed` 除外）。`groupRoles` 是用户的 [SCIM 组](scim#groups)授予的角色,为空时省略。组织已不存在的成员关系会被省略。
 
 ### 邀请用户 {#invite-user}
 
@@ -323,7 +323,7 @@ PUT    /api/v1/saml/connections/{connectionId}     # Update (partial: only suppl
 DELETE /api/v1/saml/connections/{connectionId}     # Delete
 ```
 
-创建时需要 `connectionName`、`entityId`，以及 `metadataLocation`（元数据 URL）或 `metadataXml`（粘贴的 IdP 元数据，用于没有元数据 URL 的 IdP，保存时会进行解析校验并压缩）**两者中的恰好一个**。可选：`nameIdFormat`（省略则使用默认的 emailAddress，`"none"` 表示省略 NameIDPolicy，推荐用于 ADFS，或者填写一个 NameID 格式 URN）、`signAuthnRequests`、`iconUrl`、`allowedDomains`、`disableJitProvisioning`、`organizationId`。每个连接都会获得一个由服务器生成的 SP 密钥对；它永远不会通过 API 返回。详情参见 [SAML](saml)。
+创建时需要 `connectionName`、`entityId`，以及 `metadataLocation`（元数据 URL）或 `metadataXml`（粘贴的 IdP 元数据，用于没有元数据 URL 的 IdP，保存时会进行解析校验并压缩）**两者中的恰好一个**。可选：`nameIdFormat`（省略则使用默认的 emailAddress，`"none"` 表示省略 NameIDPolicy，推荐用于 ADFS，或者填写一个 NameID 格式 URN）、`signAuthnRequests`、`iconUrl`、`allowedDomains`、`disableJitProvisioning`、`organizationId`、`allowUnstatedAuthTime`（默认 `false`，更新时也接受，参见[未声明何时验证用户身份的提供方](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)）。每个连接都会获得一个由服务器生成的 SP 密钥对；它永远不会通过 API 返回。详情参见 [SAML](saml)。
 
 `organizationId` 将连接限定到某一个[组织](organizations)：只有选中该组织时才会提供此连接，其 `allowedDomains` 只在该组织内匹配（并且*不会*写入租户范围的 SSO 域名索引），通过它登录的每个人都会成为该组织的成员。省略或为 `null` 表示租户级连接。不存在的组织会返回 `400 unknown_organization`。更新时，`null`（即字段缺失）保持范围不变，`""` 将连接恢复为租户级，无论哪个方向的变更都会相应地重写域名索引。参见[组织范围的连接](self-service-sso#organisation-scoped-connections)。
 
@@ -332,12 +332,13 @@ DELETE /api/v1/saml/connections/{connectionId}     # Delete
 ```
 POST   /api/v1/oidc/connections                    # Create
 GET    /api/v1/oidc/connections/{connectionId}     # Get one
+PUT    /api/v1/oidc/connections/{connectionId}     # Update allowUnstatedAuthTime
 DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 ```
 
-创建时需要 `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl`。可选：`iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId`（含义与上文 SAML 连接上的相同）。客户端密钥在存储时受到保护，并且永远不会被返回。参见 [OIDC 联合](oidc-federation)。
+创建时需要 `connectionName`、`metadataLocation`、`clientId`、`clientSecret`、`redirectUrl`。可选：`iconUrl`、`allowedDomains`、`passthroughParams`、`organizationId`（含义与上文 SAML 连接上的相同）、`allowUnstatedAuthTime`（默认 `false`）。客户端密钥在存储时受到保护，并且永远不会被返回。更新路由只接受 `allowUnstatedAuthTime`：它不认识的字段会被忽略（与 SAML 更新路由一致），省略的字段保持不变。参见 [OIDC 联合](oidc-federation)。
 
-**租户级**的 SAML 或 OIDC 连接还接受 `registrationDomains`,即邮箱域名列表:注册时,属于其中之一(或其子域名)的地址会被以 `409 sso_required` 引导到该连接,其中的 `redirectUrl` 带着该地址作为 `loginHint`。这样 `["acme.com", "acme.co.uk"]` 之类的策略就成了配置。每一项都会去除首尾空白、转为小写并去重,并且必须是单纯的域名(`400 invalid_domain`)。它在创建时设置,更新时若给出则替换(省略则保持不变),并以 `registrationDomains` 读回。只有 SAML 连接可以更新;OIDC 连接的列表在创建时即固定。组织自己的连接不能带有它:`400 invalid_request`。与 `allowedDomains` 不同,它绝不会拒绝密码登录;见[注册域名](organizations#registration-domains)。
+**租户级**的 SAML 或 OIDC 连接还接受 `registrationDomains`,即邮箱域名列表:注册时,属于其中之一(或其子域名)的地址会被以 `409 sso_required` 引导到该连接,其中的 `redirectUrl` 带着该地址作为 `loginHint`。这样 `["acme.com", "acme.co.uk"]` 之类的策略就成了配置。每一项都会去除首尾空白、转为小写并去重,并且必须是单纯的域名(`400 invalid_domain`)。它在创建时设置,更新时若给出则替换(省略则保持不变),并以 `registrationDomains` 读回。OIDC 连接的列表在创建时即固定:它的更新路由只接受 `allowUnstatedAuthTime`。组织自己的连接不能带有它:`400 invalid_request`。与 `allowedDomains` 不同,它绝不会拒绝密码登录;见[注册域名](organizations#registration-domains)。
 
 ### SSO 域名 {#sso-domains}
 
@@ -667,7 +668,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`roles` 是本 API 设置的角色。`groupRoles` 是成员的 [SCIM 组](scim#groups)授予的角色,为空时省略。`scim` 为 `{ "userName", "externalId", "createdAccount", "roleNames" }`,即组织的[目录](scim#members)对该成员的称呼,当 SCIM 从未触及该成员关系时省略。`404 organization_not_found`、`400 invalid_cursor`。
+按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`roles` 是本 API 设置的角色。`groupRoles` 是成员的 [SCIM 组](scim#groups)授予的角色,为空时省略。`scim` 为 `{ "userName", "externalId", "createdAccount", "roleNames" }`,即组织的[目录](scim#members)对该成员的称呼,当 SCIM 从未触及该成员关系时省略。`404 organization_not_found`、`400 invalid_cursor`。[`removed`](organizations#granting-membership) 状态的成员资格不会列出，也无法更新（`404 membership_not_found`）。添加此人会替换它；[移除](#remove-member)它时，如果账户的 `organizationId` 指向本组织，也会一并清空。
 
 ### 添加成员 {#add-member}
 
@@ -895,5 +896,6 @@ POST /api/v1/token?clientId=client-id&userId=user-id&scopes=openid%20profile
 
 - 作用域受客户端的 `AllowedScopes` 约束，请求任何该客户端自身无法请求的作用域都会返回 `400 invalid_scope`。
 - 管理作用域（`AdminApi:Scope`，默认 `authagonal-admin`）**不能**通过此端点签发；请求它会返回 `403 forbidden_scope`。这可以防止一个（可能有时效限制的）管理令牌签发出长期有效的管理访问令牌/刷新令牌。
+- 无法确定组织的请求会返回 `400 access_denied` 或 `400 account_selection_required`。
 
 响应是标准的令牌响应，包含 `access_token`、`refresh_token`、可选的 `id_token`、`expires_in`，以及被授予的 `scope`（以空格分隔）。

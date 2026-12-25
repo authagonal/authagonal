@@ -39,7 +39,7 @@ Authagonal 通过 `appsettings.json` 或环境变量进行配置。环境变量�
 | `Auth:RequireMinimumRuntime` | `false` | 当 .NET 共享框架早于 Authagonal 要求的安全基线（**9.0.23 / 10.0.16**）时拒绝启动。10.0.16 是第一个包含 `System.Text.Json` / `System.Formats.Cbor` 中 CVE-2026-128145 修复的版本。.NET 9 已停止支持：9.0.23 是其最后一个版本，且没有任何 9.0 运行时包含该修复。在 .NET 9 上，服务器引用包含该修复的 `System.Text.Json` 10.0.16，以及 `System.Formats.Cbor` 9.0.24；该安全公告未列出 CBOR 包的任何 9.0 版本。之所以存在这条基线，是因为 GHSA-37gx-xxp4-5rgx 和 GHSA-w3x6-4m5h-cxqf 的修复（`System.Security.Cryptography.Xml` 中的一个无限循环，以及一对 XXE / 资源耗尽问题，两者都可以从**匿名**的 SAML ACS 端点触发）随运行时发布，而不在本库可以固定版本的包中，因此你的任何依赖都无法保证包含它们。保持 `false` 时，旧的运行时会产生一条 `Critical` 日志，服务器照常启动：如果默认拒绝启动，那么对于运行时只落后一个补丁的服务器群，升级 Authagonal 版本就会变成一次服务中断。如果在未打补丁的运行时上不启动比提供未经身份验证的 XML 处理更可取，请将其设置为 `true`。 |
 | `Auth:MaxFailedAttempts` | `5` | 账户被锁定前允许的失败登录次数 |
 | `Auth:LockoutDurationMinutes` | `10` | 达到最大失败次数后的账户锁定时长 |
-| `Auth:MaxLoginAttemptsPerIp` | `30` | 每个来源地址在每个 `Auth:LoginWindowMinutes` 内允许的密码尝试次数，并且（另行计算）同一时间窗口内每个所提交邮箱允许的次数。按账户锁定无法限制撒网式攻击（对数千个账户各尝试一次），而每次未经身份验证的尝试都要完整执行一次 PBKDF2，因此这项设置对两者都加以限制。超出时返回 `429 too_many_attempts`（`AuthEndpoints.cs:107-119`）。 |
+| `Auth:MaxLoginAttemptsPerIp` | `30` | 每个来源地址在每个 `Auth:LoginWindowMinutes` 内允许的密码尝试次数，并且（另行计算）同一时间窗口内每个所提交邮箱允许的次数，账户查找视为同一地址的各种写法合并计数。按账户锁定无法限制撒网式攻击（对数千个账户各尝试一次），而每次未经身份验证的尝试都要完整执行一次 PBKDF2，因此这项设置对两者都加以限制。超出时返回 `429 too_many_attempts`（`AuthEndpoints.cs:105-120`）。 |
 | `Auth:LoginWindowMinutes` | `5` | `Auth:MaxLoginAttemptsPerIp` 的时间窗口 |
 | `Auth:MaxRegistrationsPerIp` | `5` | 时间窗口内每个 IP 地址的最大注册次数 |
 | `Auth:RegistrationWindowMinutes` | `60` | 注册限流的时间窗口 |
@@ -466,6 +466,7 @@ public Task<MfaPolicy> ResolveMfaPolicyAsync(
 | `ChallengeMfaAfterLogin` | 否 | 在 IdP 登录之后，按应用的 MFA 策略进行质询。默认 `true` |
 | `ProvisioningAttributeParams` | 否 | 传递给下游预配的断言属性 |
 | `AllowUnsolicitedResponses` | 否 | 在该连接上接受由 IdP 发起的（未经请求的）响应。默认 `false` |
+| `AllowUnstatedAuthTime` | 否 | 对要求 `prompt=login` 或 `max_age` 的请求，接受不带 `AuthnInstant` 的断言，参见[未声明何时验证用户身份的提供方](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)。默认 `false` |
 
 这些布尔值在每次启动时都会从预置配置写入，包括默认值，因此运维人员通过管理 API 修改过的预置连接，会在下次重启时恢复这些值。预置配置中没有对应键的字段（`SpCertificate`、`SignAuthnRequests`、`NameIdFormat`、`MetadataXml`、`IconUrl`）会被保留。
 
@@ -505,6 +506,7 @@ public Task<MfaPolicy> ResolveMfaPolicyAsync(
 | `ShowOnLogin` | 否 | 在登录界面上为该连接显示一个按钮。默认 `true`；按域名路由的连接无论如何都通过先输入邮箱的方式进入 |
 | `ChallengeMfaAfterLogin` | 否 | 在 IdP 登录之后，按应用的 MFA 策略进行质询。默认 `true` |
 | `AutoLinkExistingByEmail` | 否 | 将首次登录关联到具有相同邮箱的现有本地账户。默认 `false` |
+| `AllowUnstatedAuthTime` | 否 | 对要求 `prompt=login` 或 `max_age` 的请求，接受不带 `auth_time` 的 id_token，参见[未声明何时验证用户身份的提供方](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)。默认 `false` |
 | `PassthroughParams`, `ProvisioningAttributeParams` | 否 | 透传给 IdP / 继续传递给下游预配的参数 |
 | `RevalidateOnRefresh` | 否 | 在兑换刷新令牌时重新检查上游会话。默认 `false` |
 | `IsExternalConnection`, `SessionExpClaim` | 否 | 联合会话设置；参见[联合会话](federated-sessions) |

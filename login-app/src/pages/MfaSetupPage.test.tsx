@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import MfaSetupPage from './MfaSetupPage';
 import * as api from '../api';
+import { resolveRedirect } from '../lib/returnUrl';
 
 // A set-up page left open after the account got its factor is refused every change. Trying again cannot work, so
 // it has to send the user to sign in.
@@ -75,6 +76,28 @@ describe('MFA setup: the account already has a sign-in method', () => {
     await expectSignIn(href);
   });
 
+  it('does the same when the page is opened on a token another enrolment has overtaken', async () => {
+    vi.mocked(api.mfaStatus).mockRejectedValue(refusal());
+    render(
+      <MemoryRouter basename="/login" initialEntries={['/login/mfa-setup?returnUrl=%2Fhome']}>
+        <Routes>
+          <Route path="/mfa-setup" element={<MfaSetupPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await expectSignIn('/login?returnUrl=%2Fhome');
+  });
+
+  it('does the same when a forced page has its set-up token refused outright', async () => {
+    vi.mocked(api.mfaTotpSetup).mockRejectedValue(new api.ApiRequestError({ error: 'not_authenticated', message: 'x' }));
+    open([]);
+
+    fireEvent.click(await screen.findByText('mfaSetupTotp'));
+
+    await expectSignIn();
+  });
+
   it('does the same when confirming the code', async () => {
     vi.mocked(api.mfaTotpSetup).mockResolvedValue({ setupToken: 's', qrCodeDataUri: 'data:,', manualKey: 'K' });
     vi.mocked(api.mfaTotpConfirm).mockRejectedValue(refusal());
@@ -116,5 +139,55 @@ describe('MFA setup: the account already has a sign-in method', () => {
     fireEvent.click(await screen.findByText('mfaSetupPasskey'));
 
     await expectSignIn();
+  });
+});
+
+// A signed-in session that has not proved the factor can change sign-in methods once it has, so it comes back here.
+
+function SignInProbe() {
+  return <div>{`sign-in ${useLocation().search}`}</div>;
+}
+
+describe('MfaSetupPage', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(api.mfaStatus).mockResolvedValue({ enabled: false, offered: true, forced: false, methods: [] } as never);
+  });
+
+  it('sends a session that has not proved the second factor to sign in again', async () => {
+    vi.mocked(api.mfaTotpSetup).mockRejectedValue(refusal());
+    render(
+      <MemoryRouter initialEntries={['/mfa-setup']}>
+        <Routes>
+          <Route path="/" element={<SignInProbe />} />
+          <Route path="/mfa-setup" element={<MfaSetupPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'mfaSetupTotp' }));
+
+    expect(await screen.findByText('sign-in ?returnUrl=%2Flogin%2Fmfa-setup')).toBeTruthy();
+  });
+
+  it("keeps the page's own returnUrl and backUrl on the way back from signing in", async () => {
+    vi.mocked(api.mfaTotpSetup).mockRejectedValue(refusal());
+    const query = `?returnUrl=${encodeURIComponent('/connect/authorize?client_id=app&state=a%26b')}&backUrl=%2Fsettings`;
+    render(
+      <MemoryRouter initialEntries={[`/mfa-setup${query}`]}>
+        <Routes>
+          <Route path="/" element={<SignInProbe />} />
+          <Route path="/mfa-setup" element={<MfaSetupPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'mfaSetupTotp' }));
+
+    const probe = await screen.findByText(/^sign-in /);
+    const returnUrl = new URLSearchParams(probe.textContent!.slice('sign-in '.length)).get('returnUrl')!;
+    expect(returnUrl).toBe(`/login/mfa-setup${query}`);
+    // What the login page does with it once signed in.
+    expect(await resolveRedirect(returnUrl, () => 'refused')).toBe(returnUrl);
   });
 });

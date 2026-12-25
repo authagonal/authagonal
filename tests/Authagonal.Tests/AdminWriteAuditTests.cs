@@ -118,6 +118,11 @@ public sealed class AdminWriteAuditTests : IAsyncLifetime
 
         Assert.Contains("op.test", Entry("oidc_connection.created").Detail);
 
+        var updated = await _client.SendAsync(AdminRequest(HttpMethod.Put, $"/api/v1/oidc/connections/{connectionId}",
+            new { allowUnstatedAuthTime = true }));
+        updated.EnsureSuccessStatusCode();
+        Assert.Equal(connectionId, Entry("oidc_connection.updated").EntityId);
+
         var deleted = await _client.SendAsync(AdminRequest(HttpMethod.Delete, $"/api/v1/oidc/connections/{connectionId}"));
         deleted.EnsureSuccessStatusCode();
         Assert.Equal(connectionId, Entry("oidc_connection.deleted").EntityId);

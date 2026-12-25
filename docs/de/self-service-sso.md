@@ -32,7 +32,7 @@ Wo sich die einzelnen Werte setzen lassen, ist wichtig, weil die Admin-API nicht
   `ProvisioningAttributeParams` und `AllowUninvitedJit`.
 - **OIDC-Admin-API** (`POST /api/v1/oidc/connections`): `JitProvisioningEnabled` und `InteractionPath`
   (muss mit `/` beginnen). `ProvisioningAttributeParams`, `AllowUninvitedJit` und `IsExternalConnection`
-  lassen sich bei OIDC nur über die Seed-Konfiguration setzen, und für eine OIDC-Verbindung gibt es keine Route zum Aktualisieren. Siehe
+  lassen sich bei OIDC nur über die Seed-Konfiguration setzen, und die OIDC-Route zum Aktualisieren ändert keinen davon. Siehe
   [Admin-API](admin-api) und [OIDC-Föderation](oidc-federation).
 
 ## Variante 1: nur mit Einladung (Nicht-Eingeladene ablehnen) {#posture-1-invite-only-reject-the-uninvited}
@@ -122,7 +122,7 @@ app.post('/provisioning/try', async (req, res) => {
 `AllowUninvitedJit` wird pro Verbindung ausdrücklich aktiviert: Eine Verbindung, die `ProvisioningAttributeParams` deklariert, es aber
 **nicht** setzt, bleibt bei "nur mit Einladung".
 
-Bevor ein unbekannter Benutzer angelegt wird, laufen unabhängig von der gewählten Variante zwei weitere Prüfungen:
+Bevor ein unbekannter Benutzer angelegt wird, laufen unabhängig von der gewählten Variante drei weitere Prüfungen:
 
 - **Die Domain darf keiner anderen Verbindung gehören.** Leitet der SSO-Domainindex die E-Mail-Domain des Benutzers
   an eine andere Verbindung, wird die Anmeldung mit `access_denied` abgelehnt ("This email domain is
@@ -130,10 +130,107 @@ Bevor ein unbekannter Benutzer angelegt wird, laufen unabhängig von der gewähl
 - **Nur OIDC: Der Upstream muss die E-Mail-Adresse verifiziert haben.** Meldet der Upstream `email_verified` nicht als true (gelesen aus dem id_token oder aus der
   Userinfo-Antwort, wenn die E-Mail-Adresse von dort stammt), wird die Anmeldung
   mit `access_denied` abgelehnt. Eine SAML-Assertion hat kein solches Flag, daher stützt sich SAML stattdessen auf `AllowedDomains`.
+- **Die Domain darf nicht von einer anderen Organisation verifiziert sein.** Siehe
+  [Domains, die eine Organisation verifiziert hat](#domains-an-organization-has-verified).
 
 `federated_connection` ist ein reservierter Attributname. Er wird nie in einem Token ausgegeben, ein gleichnamiger Claim im id_token eines
 OIDC-Upstreams wird verworfen, und die anonyme Selbstregistrierung kann ihn nicht setzen. Nur die SSO-Callbacks
 können also festlegen, über welche Verbindung ein Konto gekommen ist.
+
+## Domains, die eine Organisation verifiziert hat {#domains-an-organization-has-verified}
+
+Eine Organisation, die [eine Domain verifiziert hat](organizations#domain-verification), hält sie, und keine Verbindung
+bürgt im Namen einer anderen Organisation für eine Adresse dort. Die Regel ist für SAML und OIDC gleich und gilt bei
+einer erstmaligen föderierten Anmeldung, also einer, deren Upstream-Subjekt noch mit keinem Konto verknüpft ist:
+
+| Verbindung | Ein bestehendes Konto übernehmen | Einen unbekannten Benutzer anlegen |
+|---|---|---|
+| Gehört zur Organisation, die die Domain verifiziert hat | erlaubt | bestätigt |
+| Gehört zu einer anderen Organisation | abgelehnt | abgelehnt |
+| Mandantenebene, `AllowedDomains` führt die Domain auf | erlaubt | bestätigt |
+| Mandantenebene, keine `AllowedDomains` | abgelehnt | mit `EmailConfirmed` false angelegt |
+
+"Erlaubt" hängt weiterhin von den anderen Prüfungen auf dieser Seite ab. Eine abgelehnte Übernahme entfernt keine der
+externen Anmeldungen des Kontos und gewährt keine Mitgliedschaft. Ein unbestätigt angelegter Benutzer
+[tritt keiner Organisation automatisch bei](organizations#verified-domains-and-automatic-membership). Domains werden
+als Ganzes und ohne Berücksichtigung der Groß-/Kleinschreibung verglichen; ein verifiziertes `acme.com` sagt nichts über `eu.acme.com` aus.
+
+**Eine Domain, die keine Organisation verifiziert hat, wird durch diese Regel nicht geschützt.** Verbindungen werden dann
+anhand von `AllowedDomains`, dem SSO-Domainindex, bei OIDC `email_verified` und, bei der eigenen Verbindung einer Organisation,
+danach beurteilt, [wem das Konto gehört](#an-account-that-belongs-to-another-organization). Verifizieren Sie eine Domain, um sie zu halten.
+
+OIDC hat eine weitere Regel: Ein Upstream, der `email_verified` als **false** meldet, sei es im id_token oder, wenn das
+id_token die Adresse ohne den Claim enthält, am Userinfo-Endpunkt, kann weder ein bestehendes Konto übernehmen noch die
+Anmeldung einer anderen Verbindung davon entfernen, was auch immer die Domains der Verbindung besagen. Ein Upstream, der
+keinen solchen Claim sendet, wird nicht so behandelt.
+
+Die Prüfung liest die gesamte Organisationsliste und läuft daher nur bei erstmaligen föderierten Anmeldungen, nie bei einem
+wiederkehrenden verknüpften Benutzer. Kann die Liste nicht gelesen werden, wird die Domain so behandelt, als sei sie von einer anderen Organisation verifiziert.
+Eine Verbindung auf Mandantenebene, deren `AllowedDomains` die Domain aufführen, braucht keine Liste und ist nicht betroffen.
+
+Ein Konto, das bereits mit dem Upstream-Subjekt verknüpft ist, wird nicht erneut beurteilt. Es meldet sich wie bisher an, und über eine
+organisationsgebundene Verbindung erhält es eine aktive Mitgliedschaft in dieser Organisation, sofern es keine Zeile hat (eine
+`suspended`-Zeile bleibt gesperrt). Das Verifizieren einer Domain oder das Entfernen einer Mitgliedschaft beendet daher keine
+früher hergestellte Verknüpfung. Um sie zu beenden, heben Sie die Verknüpfung der Identität auf
+(`DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}`) oder entfernen Sie die Verbindung. Um eine
+Person aus einer Organisation herauszuhalten, solange die Verknüpfung besteht, sperren Sie die Mitgliedschaft, statt sie zu entfernen.
+
+### Ein Konto, das einer anderen Organisation gehört {#an-account-that-belongs-to-another-organization}
+
+Die eigene Verbindung einer Organisation übernimmt kein bestehendes Konto, das einer anderen Organisation gehört, es sei
+denn, die Organisation der Verbindung hat die Domain der Adresse verifiziert. Ein Konto gehört einer anderen
+Organisation, wenn es dort eine `active`-, `suspended`- oder `invited`-Mitgliedschaft hat oder wenn seine Markierung
+`organizationId` etwas anderes ist als die ID dieser Organisation oder der Altwert, der sie bezeichnet (der Wert, aus
+dem sie beim [Backfill](organizations#backfill) entstanden ist, oder ihr Anzeigename, wenn kein solcher Wert vermerkt
+ist), unabhängig davon, ob irgendeine Organisation zu der Markierung passt. Eine Einladung in die Organisation der
+Verbindung hebt das nicht auf. Die Anmeldung wird wie oben mit `access_denied` abgelehnt, ebenso wenn sich die
+Mitgliedschaften nicht lesen lassen. Ein bereits mit der Verbindung verknüpftes Konto meldet sich wie bisher an, und
+eine Verbindung, die zu keiner Organisation gehört, ist nicht betroffen.
+
+Damit die Verbindung ein solches Konto übernehmen kann, lassen Sie ihre Organisation
+[die Domain verifizieren](organizations#domain-verification). Ein Administrator kann auch ein einzelnes Konto von Hand
+verknüpfen ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Ein angemeldeter Benutzer kann die Verknüpfung nicht selbst hinzufügen.
+
+## Ein Konto übernehmen, das seine E-Mail-Adresse nie bestätigt hat {#adopting-an-account-that-never-confirmed-its-email}
+
+Eine föderierte Anmeldung, die sich anhand der E-Mail-Adresse an ein bestehendes Konto anhängt, **übernimmt** es. War die Adresse des
+Kontos bestätigt (`EmailConfirmed`), behält es alles, was es hatte. War sie es nicht, funktioniert alles, womit man sich
+zuvor bei ihm anmelden konnte, ab dem Moment der Übernahme nicht mehr, für SAML und OIDC und für organisationsgebundene wie
+automatisch verknüpfende Verbindungen gleichermaßen:
+
+- das Passwort und ein zur Bestätigung vorgemerktes Passwort werden entfernt,
+- MFA-Faktoren, Passkeys und Wiederherstellungscodes werden entfernt,
+- die Verknüpfung jeder anderen externen Anmeldung wird aufgehoben, auch solcher, die ein Administrator verknüpft hat,
+- der Security Stamp wird rotiert, und alle Grants, Refresh Tokens und nachverfolgten Access Tokens werden widerrufen.
+
+Die föderierte Identität wird erst verknüpft, nachdem all das gelungen ist; schlägt ein Schritt fehl, schlägt die
+Anmeldung fehl, und die nächste versucht es erneut. Eine früher ausgestellte Browsersitzung endet bei ihrer nächsten
+Security-Stamp-Prüfung (`Auth:SecurityStampRevalidationMinutes`, standardmäßig 30). Bis dahin wird sie bereits bei
+`/connect/authorize`, bei der Gerätezulassung und bei der Zustimmung abgewiesen. Das Konto hat dann kein Passwort, und
+der Ablauf zum Zurücksetzen des Passworts sendet an ein Konto ohne Passwort keine E-Mail; sein Inhaber meldet sich daher
+über den Identitätsanbieter an. Die Übernahme selbst markiert die Adresse nicht als bestätigt.
+
+**Ein Konto wird auf diese Weise nur einmal übernommen.** Es vermerkt, dass dies geschehen ist, zusammen mit der
+Adresse, für die es geschah. Eine spätere erste Anmeldung über eine andere Verbindung, der für die Adresse vertraut
+wird, behält Passwort, zweite Faktoren und Sitzungen; ein hinterlegter Faktor wird wie bei jedem Konto abgefragt. Eine
+Verknüpfung mit einer anderen Verbindung wird weiterhin wie bei jedem Konto behandelt: Sie wird entfernt, wenn die neue
+Verbindung für die Domain maßgeblich ist, andernfalls wird die Anmeldung abgelehnt. Einer Verbindung wird für eine
+Adresse vertraut, wenn sie zu keiner Organisation gehört oder ihre Organisation die Domain verifiziert hat.
+
+- Übernimmt die Verbindung einer Organisation ein Konto in einer Domain, die niemand verifiziert hat, wird dies nur für
+  diese Organisation vermerkt. Eine andere vertrauenswürdige Verbindung entfernt weiterhin, was das Konto besitzt.
+- Ein Konto, das eine Verbindung ohne Organisation angelegt hat und das nie ein Passwort hatte, wird ebenfalls nicht
+  zurückgesetzt.
+- Ein durch Selbstregistrierung vorbereitetes oder über die Verbindung einer anderen Organisation angelegtes Konto wird
+  zurückgesetzt.
+- Der Vermerk gilt für die Adresse: Wechselt das Konto zu einer anderen Adresse, zählt er nicht mehr.
+- [`POST /scim/v2/Users`](scim#adding-people) eines Organisationsverzeichnisses folgt derselben Regel.
+
+Der Vermerk ist das benutzerdefinierte Attribut `authagonal:server_record_no_registration_can_write:federated_adoption` am Konto, das die Speicher für Azure
+Table, SQL und DynamoDB alle behalten. Ein Host mit eigenem `IUserStore` muss `CustomAttributes` persistieren. Attribute,
+die mit `authagonal:` beginnen, schreibt nur der Server. Von einer früheren Version übernommene oder angelegte Konten
+tragen keinen Vermerk; die nächste erstmalige Verknüpfung mit einem solchen Konto, dessen Adresse noch unbestätigt ist,
+entfernt daher einmal, was es besitzt.
 
 ## Verhindern, dass externe IdPs zum Eigentor werden {#keep-external-idps-from-becoming-foot-guns}
 
@@ -215,8 +312,8 @@ selbst wenn dessen `login_hint` genau zu ihren Domains passt.
 einmal pro Organisation beansprucht werden kann. Ein zweiter Anspruch innerhalb einer Organisation wird weiterhin mit `domain_claimed` abgelehnt,
 über beide Protokolle hinweg, sodass eine Adresse nicht an zwei IdPs einer Organisation geleitet werden kann. Wird eine Verbindung
 in eine Organisation verschoben, werden ihre Indexzeilen entfernt; wird sie zurückverschoben (senden Sie `"organizationId": ""` an den
-Aktualisierungsendpunkt für SAML), werden sie neu registriert. OIDC-Verbindungen haben keine Route zum Aktualisieren, daher wird ihre Zuordnung beim Anlegen oder
-in der Seed-Konfiguration `OidcProviders` festgelegt.
+Aktualisierungsendpunkt für SAML), werden sie neu registriert. Die OIDC-Route zum Aktualisieren ändert die Zuordnung nicht, daher wird die einer OIDC-Verbindung beim Anlegen
+oder in der Seed-Konfiguration `OidcProviders` festgelegt.
 
 **Jeder, der sich darüber anmeldet, ist Mitglied dieser Organisation.** Der SAML-ACS und der OIDC-Callback setzen die
 Organisation der Verbindung als `org_id` und überschreiben damit die eigene `AuthUser.OrganizationId` des Kontos (die

@@ -32,7 +32,7 @@ Importa onde cada uma pode ser definida, porque a API de administração não as
   `ProvisioningAttributeParams` e `AllowUninvitedJit`.
 - **API de administração OIDC** (`POST /api/v1/oidc/connections`): `JitProvisioningEnabled` e `InteractionPath`
   (que tem de começar por `/`). `ProvisioningAttributeParams`, `AllowUninvitedJit` e `IsExternalConnection`
-  só podem ser definidos na configuração de inicialização em OIDC, e não existe rota de atualização para uma ligação OIDC. Consulte
+  só podem ser definidos na configuração de inicialização em OIDC, e a rota de atualização OIDC não altera nenhum deles. Consulte
   a [API de administração](admin-api) e [Federação OIDC](oidc-federation).
 
 ## Postura 1: apenas por convite (rejeitar quem não foi convidado) {#posture-1-invite-only-reject-the-uninvited}
@@ -122,7 +122,7 @@ app.post('/provisioning/try', async (req, res) => {
 `AllowUninvitedJit` é opcional por ligação: uma ligação que declare `ProvisioningAttributeParams` mas
 **não** o defina continua a ser apenas por convite.
 
-São executadas mais duas verificações antes de criar qualquer utilizador desconhecido, seja qual for a postura escolhida:
+São executadas mais três verificações antes de criar qualquer utilizador desconhecido, seja qual for a postura escolhida:
 
 - **O domínio não pode pertencer a outra ligação.** Se o índice de domínios SSO encaminhar o domínio do email do utilizador
   para outra ligação, o início de sessão é recusado com `access_denied` ("This email domain is
@@ -130,10 +130,104 @@ São executadas mais duas verificações antes de criar qualquer utilizador desc
 - **Apenas OIDC: o fornecedor a montante tem de ter verificado o email.** Quando o fornecedor a montante não indica `email_verified` como verdadeiro (lido do id_token, ou da
   resposta userinfo, quando o email veio de lá), o início de sessão é
   recusado com `access_denied`. Uma asserção SAML não tem esse indicador, pelo que o SAML se apoia antes em `AllowedDomains`.
+- **O domínio não pode estar verificado por outra organização.** Consulte
+  [Domínios que uma organização verificou](#domains-an-organization-has-verified).
 
 `federated_connection` é um nome de atributo reservado. Nunca é emitido num token, uma claim do id_token de um fornecedor OIDC a montante
 com esse nome é descartada e o registo self-service anónimo não o pode definir, pelo que só os callbacks
 SSO podem declarar por que ligação uma conta chegou.
+
+## Domínios que uma organização verificou {#domains-an-organization-has-verified}
+
+Uma organização que [verificou um domínio](organizations#domain-verification) detém-no, e nenhuma ligação
+responde por um endereço desse domínio em nome de uma organização diferente. A regra é a mesma para SAML e OIDC
+e aplica-se num primeiro início de sessão federado, aquele cujo sujeito a montante ainda não está associado a uma conta:
+
+| Ligação | Adotar uma conta existente | Criar um utilizador desconhecido |
+|---|---|---|
+| Pertence à organização que verificou o domínio | permitido | confirmado |
+| Pertence a qualquer outra organização | recusado | recusado |
+| Ao nível do inquilino, `AllowedDomains` indica o domínio | permitido | confirmado |
+| Ao nível do inquilino, sem `AllowedDomains` | recusado | criado com `EmailConfirmed` false |
+
+"Permitido" continua a depender das outras verificações desta página. Uma adoção recusada não remove nenhum dos
+inícios de sessão externos da conta nem concede qualquer associação. Um utilizador criado sem confirmação não
+[adere automaticamente a uma organização](organizations#verified-domains-and-automatic-membership). Os domínios são
+comparados por inteiro e sem distinguir maiúsculas de minúsculas; um `acme.com` verificado não diz nada sobre `eu.acme.com`.
+
+**Um domínio que nenhuma organização verificou não está protegido por esta regra.** As ligações são então avaliadas
+por `AllowedDomains`, pelo índice de domínios SSO, no OIDC por `email_verified` e, na ligação própria de uma organização,
+[por aquilo a que a conta pertence](#an-account-that-belongs-to-another-organization). Verifique um domínio para o deter.
+
+O OIDC tem mais uma regra: um fornecedor a montante que indique `email_verified` como **false**, no id_token ou, quando
+o id_token traz o endereço sem a claim, no endpoint userinfo, não pode adotar uma conta existente nem remover dela o
+início de sessão de outra ligação, digam o que disserem os domínios da ligação. Um fornecedor a montante que não envie
+essa claim não é tratado dessa forma.
+
+A verificação lê a lista completa de organizações, pelo que só é executada em primeiros inícios de sessão federados, nunca
+para um utilizador associado que regressa. Se a lista não puder ser lida, o domínio é tratado como verificado por outra organização.
+Uma ligação ao nível do inquilino cujos `AllowedDomains` indicam o domínio não precisa de lista e não é afetada.
+
+Uma conta já associada ao sujeito a montante não é avaliada de novo. Inicia sessão como antes e, através de uma
+ligação limitada a uma organização, recebe uma associação ativa a essa organização caso não tenha nenhuma linha (uma linha
+`suspended` continua suspensa). Verificar um domínio, ou remover uma associação, não termina por isso uma associação de identidade
+feita anteriormente. Para a terminar, desassocie a identidade
+(`DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}`) ou remova a ligação. Para manter uma
+pessoa fora de uma organização enquanto a associação de identidade se mantiver, suspenda a associação à organização em vez de a remover.
+
+### Uma conta que pertence a outra organização {#an-account-that-belongs-to-another-organization}
+
+A ligação própria de uma organização não adota uma conta existente que pertença a outra organização, a menos que a
+organização da ligação tenha verificado o domínio do endereço. Uma conta pertence a outra organização quando tem nela
+uma associação `active`, `suspended` ou `invited`, ou quando a sua etiqueta `organizationId` é qualquer coisa diferente do id desta
+organização ou do valor legado que a designa (o valor a partir do qual foi criada no
+[backfill](organizations#backfill), ou o seu nome de apresentação se não houver registo desse valor), quer alguma
+organização corresponda ou não à etiqueta. Um convite para a organização da ligação não levanta esta regra. O início de
+sessão é recusado com `access_denied`, como acima, e também quando não é possível ler as associações. Uma conta já
+ligada à ligação inicia sessão como antes, e uma ligação que não pertence a nenhuma organização não é afetada.
+
+Para que a ligação possa adotar uma conta assim, faça com que a sua organização
+[verifique o domínio](organizations#domain-verification). Um administrador também pode ligar uma conta específica à mão
+([`POST /api/v1/profile/{userId}/identities`](admin-api)). Um utilizador com sessão iniciada não tem forma de acrescentar a ligação.
+
+## Adotar uma conta que nunca confirmou o seu email {#adopting-an-account-that-never-confirmed-its-email}
+
+Um início de sessão federado que se liga a uma conta existente pelo email **adota-a**. Se o endereço da conta estava
+confirmado (`EmailConfirmed`), mantém tudo o que tinha. Se não estava, tudo o que antes permitia iniciar sessão nela
+deixa de funcionar no momento da adoção, tanto para SAML como para OIDC e tanto para ligações limitadas a uma organização como
+para ligações com associação automática:
+
+- a palavra-passe, e qualquer palavra-passe pendente de confirmação, são removidas,
+- os fatores MFA, as passkeys e os códigos de recuperação são removidos,
+- todos os outros inícios de sessão externos são desassociados, incluindo os que um administrador associou,
+- o carimbo de segurança é renovado e todas as concessões, tokens de atualização e access tokens registados são revogados.
+
+A identidade federada só é associada depois de tudo isso ter sido bem-sucedido; se algum passo falhar, o início de
+sessão falha e o seguinte tenta novamente. Uma sessão de browser emitida anteriormente termina na sua próxima
+verificação do carimbo de segurança (`Auth:SecurityStampRevalidationMinutes`, 30 por predefinição). Até lá, já é
+recusada em `/connect/authorize`, na aprovação de dispositivo e no consentimento. A conta fica então sem palavra-passe,
+e o fluxo de reposição de palavra-passe não envia email a uma conta sem ela, pelo que o titular inicia sessão através do
+fornecedor de identidade. A adoção não marca, por si só, o endereço como confirmado.
+
+**Uma conta é adotada desta forma uma única vez.** A conta regista que isso foi feito, com o endereço para o qual foi
+feito, e um primeiro início de sessão posterior através de outra ligação de confiança para o endereço mantém a
+palavra-passe, os segundos fatores e as sessões; um fator registado é pedido como em qualquer conta. Uma associação a
+outra ligação continua a ser tratada como em qualquer conta: é removida quando a nova ligação é a autoridade do domínio
+e, caso contrário, o início de sessão é recusado. Uma ligação é de confiança para um endereço quando não pertence a
+nenhuma organização, ou quando a sua organização verificou o domínio.
+
+- Quando a ligação de uma organização adota uma conta num domínio que ninguém verificou, isso é lembrado apenas para
+  essa organização. Outra ligação de confiança continua a remover o que a conta tiver.
+- Uma conta criada por uma ligação que não pertence a nenhuma organização, e que nunca teve palavra-passe, também não é
+  reposta.
+- Uma conta preparada por autorregisto, ou criada através da ligação de outra organização, é reposta.
+- O registo diz respeito ao endereço: se a conta passar para outro endereço, deixa de contar.
+- O [`POST /scim/v2/Users`](scim#adding-people) do diretório de uma organização segue a mesma regra.
+
+O registo é o atributo personalizado `authagonal:server_record_no_registration_can_write:federated_adoption` da conta, que os armazenamentos Azure Table, SQL e
+DynamoDB mantêm. Um anfitrião com o seu próprio `IUserStore` tem de persistir `CustomAttributes`. Só o servidor escreve
+atributos que começam por `authagonal:`. As contas adotadas ou criadas por uma versão anterior não têm registo, por isso
+a próxima associação pela primeira vez a uma cujo endereço continue por confirmar remove, uma vez, o que ela tiver.
 
 ## Impedir que os IdPs externos se tornem armadilhas {#keep-external-idps-from-becoming-foot-guns}
 
@@ -215,7 +309,7 @@ deliberadamente, escrita no índice de domínios SSO de todo o inquilino, pelo q
 uma vez por organização. Uma segunda reivindicação dentro da mesma organização continua a ser recusada com `domain_claimed`,
 em ambos os protocolos, para que um endereço não possa ser encaminhado para dois IdPs de uma organização. Mover uma ligação
 para dentro de uma organização remove as suas linhas do índice; movê-la de volta (envie `"organizationId": ""` para o endpoint
-de atualização SAML) volta a registá-las. As ligações OIDC não têm rota de atualização, pelo que o seu âmbito é definido na criação ou
+de atualização SAML) volta a registá-las. A rota de atualização OIDC não altera o âmbito, pelo que o de uma ligação OIDC é definido na criação ou
 na configuração de inicialização `OidcProviders`.
 
 **Todos os que iniciam sessão através dela são membros dela.** O ACS SAML e o callback OIDC marcam a

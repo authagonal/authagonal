@@ -1,0 +1,170 @@
+using System.Security.Cryptography;
+using Authagonal.Core.Constants;
+using Authagonal.Core.Models;
+using Authagonal.Core.Stores;
+using Authagonal.Protocol.Services;
+using Microsoft.Extensions.Logging;
+
+namespace Authagonal.Server.Services;
+
+/// <summary>
+/// What adopting an account by email does when that account never confirmed the address: whatever could sign in
+/// to it before stops working. Shared by the SAML ACS, the OIDC callback and an organisation directory's create.
+/// </summary>
+/// <remarks>
+/// An account with a confirmed address is not passed here and keeps everything. Adoption does not confirm the
+/// address, so the account remembers that this has been done (<see cref="Attribute"/>), and what it holds
+/// afterwards is not removed by the next connection to adopt it.
+/// </remarks>
+public static class FederatedAdoptionReset
+{
+    /// <summary>
+    /// The custom attribute in which an account remembers that its address has been dealt with: the scope, a
+    /// <c>|</c>, and the normalised address, so that it says nothing of an address the account moves to. The scope
+    /// is <c>trusted</c> (adopted by a connection trusted for the address), <c>organization:{id}</c> (adopted by
+    /// that organisation's connection at a domain it has not verified, which spares it from that organisation's
+    /// only) or <c>created</c> (made by a connection that belongs to no organisation).
+    /// </summary>
+    internal const string Attribute = OwnMarks.Record + "federated_adoption";
+
+    private const string Trusted = "trusted";
+    private const string Created = "created";
+
+    /// <summary>
+    /// Whether adopting <paramref name="account"/> for <paramref name="organizationId"/> (null for a connection
+    /// that belongs to no organisation) leaves its sign-in methods as they are.
+    /// </summary>
+    internal static bool IsSpared(AuthUser account, string? organizationId) =>
+        Remembers(account, Trusted)
+        // Never had a local password, set or staged: nobody prepared it.
+        || (Remembers(account, Created)
+            && string.IsNullOrEmpty(account.PasswordHash)
+            && string.IsNullOrEmpty(account.PendingPasswordHash)
+            && string.IsNullOrEmpty(account.PendingClaimJson))
+        || (!string.IsNullOrWhiteSpace(organizationId) && Remembers(account, OrganizationScope(organizationId)));
+
+    /// <summary>Notes on an account that a connection belonging to no organisation is about to create.</summary>
+    internal static void RememberCreated(AuthUser account) => Remember(account, Created);
+
+    /// <summary>
+    /// Removes the earlier sign-in methods of an unconfirmed account being adopted, unless it remembers that
+    /// there is nothing to remove, and has it remember this adoption. Returns the account as it now stands.
+    /// </summary>
+    /// <param name="trusted">The connection, or directory, is trusted for the account's address.</param>
+    /// <param name="organizationId">The organisation it belongs to, or null.</param>
+    internal static async Task<AuthUser> AdoptAsync(
+        AuthUser account,
+        bool trusted,
+        string? organizationId,
+        IUserStore userStore,
+        IMfaStore mfaStore,
+        IGrantStore grantStore,
+        IRevokedTokenStore? revokedTokenStore,
+        ILogger logger,
+        bool keepMailedPasswordLinks = false,
+        CancellationToken ct = default)
+    {
+        if (IsSpared(account, organizationId))
+        {
+            if (!trusted || Remembers(account, Trusted))
+                return account;
+        }
+        else
+        {
+            await RemoveEarlierSignInMethodsAsync(
+                account.Id, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks, ct);
+        }
+
+        // Written last: a removal that failed part way is not remembered, and runs again.
+        var user = await ReadAsync(userStore, account.Id, ct);
+        Remember(user, trusted || string.IsNullOrWhiteSpace(organizationId) ? Trusted : OrganizationScope(organizationId));
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+        await userStore.UpdateAsync(user, ct);
+        return await ReadAsync(userStore, account.Id, ct);
+    }
+
+    private static string OrganizationScope(string organizationId) => "organization:" + organizationId;
+
+    private static void Remember(AuthUser account, string scope) =>
+        account.CustomAttributes[Attribute] = scope + "|" + account.NormalizedEmail;
+
+    private static bool Remembers(AuthUser account, string scope) =>
+        account.CustomAttributes.TryGetValue(Attribute, out var held)
+        && string.Equals(held, scope + "|" + account.NormalizedEmail, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Removes the password (set or staged), MFA factors and recovery codes, external logins, sessions and
+    /// refresh tokens of <paramref name="userId"/>, and returns the account as it now stands.
+    /// </summary>
+    /// <remarks>
+    /// The stores offer no transaction across these, so the caller links the account only after this returns. A
+    /// failure part way throws, leaves the account unadopted, and the next attempt runs the whole removal again.
+    /// </remarks>
+    public static Task<AuthUser> RemoveEarlierSignInMethodsAsync(
+        string userId,
+        IUserStore userStore,
+        IMfaStore mfaStore,
+        IGrantStore grantStore,
+        IRevokedTokenStore? revokedTokenStore,
+        ILogger logger,
+        CancellationToken ct = default) =>
+        RemoveEarlierSignInMethodsAsync(
+            userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: false, ct);
+
+    /// <param name="keepMailedPasswordLinks">
+    /// Leaves the password links mailed to the address, an invitation's among them, redeemable. Where the account
+    /// also holds a password token that a sign-in handed out instead, none is kept: the store removes grants by
+    /// type, and that token is one of the earlier methods.
+    /// </param>
+    internal static async Task<AuthUser> RemoveEarlierSignInMethodsAsync(
+        string userId,
+        IUserStore userStore,
+        IMfaStore mfaStore,
+        IGrantStore grantStore,
+        IRevokedTokenStore? revokedTokenStore,
+        ILogger logger,
+        bool keepMailedPasswordLinks,
+        CancellationToken ct)
+    {
+        var user = await ReadAsync(userStore, userId, ct);
+        user.PasswordHash = null;
+        user.PendingPasswordHash = null;
+        user.PendingClaimJson = null;
+        user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+        await userStore.UpdateAsync(user, ct);
+
+        foreach (var login in await userStore.GetLoginsAsync(userId, ct))
+            await userStore.RemoveLoginAsync(userId, login.Provider, login.ProviderKey, ct);
+
+        await mfaStore.DeleteAllCredentialsAsync(userId, ct);
+        user = await ReadAsync(userStore, userId, ct);
+        user.MfaEnabled = false;
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+        await userStore.UpdateAsync(user, ct);
+
+        var grants = keepMailedPasswordLinks ? await grantStore.GetBySubjectAsync(userId, ct) : [];
+        if (keepMailedPasswordLinks
+            && grants.Where(g => g.Type == PasswordResetTokens.GrantType).All(g => PasswordResetTokens.Read(g.Data).Mailed))
+        {
+            foreach (var grant in grants.Where(g => g.Type == PersistedGrantTypes.RefreshToken))
+                await GrantRevocation.RevokeTrackedAccessTokensAsync(revokedTokenStore, grant, logger, ct);
+            await grantStore.RemoveBySubjectAsync(userId,
+                [.. grants.Select(g => g.Type).Union(PersistedGrantTypes.SessionBound).Where(t => t != PasswordResetTokens.GrantType)],
+                ct: ct);
+        }
+        else
+        {
+            await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, userId, logger, ct);
+        }
+
+        logger.LogWarning(
+            "Removed the earlier sign-in methods of user {UserId}, whose unconfirmed account is being adopted by its address",
+            userId);
+        return await ReadAsync(userStore, userId, ct);
+    }
+
+    private static async Task<AuthUser> ReadAsync(IUserStore userStore, string userId, CancellationToken ct) =>
+        await userStore.GetAsync(userId, ct)
+        ?? throw new InvalidOperationException($"User {userId} disappeared while being adopted");
+}

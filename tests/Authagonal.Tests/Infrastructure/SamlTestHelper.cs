@@ -50,7 +50,14 @@ public static class SamlTestHelper
         // Backdates the ASSERTION's IssueInstant only, leaving every NotBefore/NotOnOrAfter where it is:
         // the shape of an IdP whose stated validity window is long relative to when it minted the
         // assertion, which is what the absolute age cap exists to bound.
-        TimeSpan? assertionAge = null)
+        TimeSpan? assertionAge = null,
+        // When the IdP says it authenticated the subject. An IdP reusing its own session reports the
+        // earlier sign-in here, not the time it built this response.
+        DateTimeOffset? authnInstant = null,
+        // False leaves AuthnInstant off the AuthnStatement: an IdP that does not say when it authenticated.
+        bool includeAuthnInstant = true,
+        // Written as the AuthnInstant as it stands, for a value that is not a time.
+        string? rawAuthnInstant = null)
     {
         var now = DateTime.UtcNow;
         var assertionIssueInstant = now - (assertionAge ?? TimeSpan.Zero);
@@ -121,7 +128,9 @@ public static class SamlTestHelper
         if (includeAuthnStatement)
         {
             var sessionIndexAttr = sessionIndex is null ? "" : $@" SessionIndex=""{sessionIndex}""";
-            sb.Append($@"<saml:AuthnStatement AuthnInstant=""{now:O}""{sessionIndexAttr}>
+            var authnInstantAttr = rawAuthnInstant is not null ? $@" AuthnInstant=""{rawAuthnInstant}"""
+                : includeAuthnInstant ? $@" AuthnInstant=""{authnInstant?.UtcDateTime ?? now:O}""" : "";
+            sb.Append($@"<saml:AuthnStatement{authnInstantAttr}{sessionIndexAttr}>
                 <saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext>
             </saml:AuthnStatement>");
         }

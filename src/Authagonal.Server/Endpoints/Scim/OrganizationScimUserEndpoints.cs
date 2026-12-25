@@ -116,7 +116,9 @@ internal static class OrganizationScimUserEndpoints
 
             var directory = Directory.For(http, organization);
             var account = await directory.Users.FindByEmailAsync(email, ct);
-            var row = account is null ? null : await directory.Memberships.GetAsync(organization.Id, account.Id, ct);
+            var stored = account is null ? null : await directory.Memberships.GetAsync(organization.Id, account.Id, ct);
+            // Somebody deleted before is added as anybody new to the organisation is; the write replaces the row.
+            var row = stored?.Status == MembershipStatus.Removed ? null : stored;
             var holdsEmail = await writer.HoldsDomainAsync(organization, email, ct);
             var link = row?.Scim is { Unlinked: false } linked ? linked : null;
 
@@ -130,9 +132,11 @@ internal static class OrganizationScimUserEndpoints
                 : link is null && await writer.IsUnfinishedCreateAsync(organization.Id, account, ct));
 
             // Somebody known here already, or somebody this organisation may not take in: an account elsewhere that
-            // it neither holds the address of nor was made for.
+            // it neither holds the address of nor was made for, and did not have on file when an administrator
+            // removed them.
             if ((link is not null && !unfinished)
-                || (account is not null && row is null && !resumes && !holdsEmail && account.OrganizationId != organization.Id))
+                || (account is not null && row is null && !resumes && !holdsEmail && account.OrganizationId != organization.Id
+                    && !account.CustomAttributes.ContainsKey(OrganizationOperations.DirectoryHadAttribute + organization.Id)))
             {
                 // The request before this one may have linked them and got no further than the row listed by user, or
                 // than their group roles.
@@ -161,6 +165,10 @@ internal static class OrganizationScimUserEndpoints
             await TellingOfTheAccountAsync(http, write, () => writer.SaveAsync(write, ct));
             // It is done whether or not the one who asked is still there, so it is told and recorded all the same.
             ct = CancellationToken.None;
+
+            if (account is not null)
+                await OrganizationOperations.RestoreTagAsync(
+                    directory.Users, directory.Memberships, organization.Id, account.Id, Logger(http), ct);
 
             var hooks = http.RequestServices.GetServices<IAuthHook>();
             var audit = http.RequestServices.GetRequiredService<IAuditLogger>();
@@ -358,7 +366,9 @@ internal static class OrganizationScimUserEndpoints
 
         /// <summary>Every membership, in an order that does not change between two pages.</summary>
         internal async Task<IReadOnlyList<OrganizationMembership>> RowsAsync(CancellationToken ct) =>
-            [.. (await Memberships.ListByOrganizationAsync(Organization.Id, ct)).OrderBy(row => row.UserId, StringComparer.Ordinal)];
+            [.. (await Memberships.ListByOrganizationAsync(Organization.Id, ct))
+                .Where(row => row.Status != MembershipStatus.Removed)
+                .OrderBy(row => row.UserId, StringComparer.Ordinal)];
 
         /// <summary>The members of <paramref name="rows"/> whose accounts still exist.</summary>
         internal async Task<List<(OrganizationMembership Row, AuthUser Account)>> ReadAsync(
@@ -373,7 +383,9 @@ internal static class OrganizationScimUserEndpoints
 
         internal async Task<(OrganizationMembership Row, AuthUser Account)> FindAsync(string id, CancellationToken ct)
         {
-            var row = await Memberships.GetAsync(Organization.Id, id, ct) ?? throw ScimRefusal.NotFound(id);
+            var row = await Memberships.GetAsync(Organization.Id, id, ct);
+            if (row is null || row.Status == MembershipStatus.Removed)
+                throw ScimRefusal.NotFound(id);
             return (row, await Users.GetAsync(id, ct) ?? throw ScimRefusal.NotFound(id));
         }
 
@@ -383,9 +395,12 @@ internal static class OrganizationScimUserEndpoints
         /// </summary>
         internal async Task<(OrganizationMembership Row, AuthUser Account)> FindForRemovalAsync(string id, CancellationToken ct)
         {
-            var row = await Memberships.GetAsync(Organization.Id, id, ct)
-                ?? (await Memberships.ListByUserAsync(id, ct)).FirstOrDefault(m => m.OrganizationId == Organization.Id)
-                ?? throw ScimRefusal.NotFound(id);
+            var row = await Memberships.GetAsync(Organization.Id, id, ct);
+            // A removal that wrote its removed row and got no further is finished the same way.
+            if (row is null || row.Status == MembershipStatus.Removed)
+                row = (await Memberships.ListByUserAsync(id, ct)).FirstOrDefault(
+                        m => m.OrganizationId == Organization.Id && m.Status != MembershipStatus.Removed)
+                    ?? throw ScimRefusal.NotFound(id);
             return (row, await Users.GetAsync(id, ct) ?? throw ScimRefusal.NotFound(id));
         }
 

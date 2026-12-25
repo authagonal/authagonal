@@ -65,6 +65,10 @@ public static class MfaEndpoints
         if (user is null)
             return JsonResults.Error("user_not_found");
 
+        // The password step that issued this challenge no longer speaks for the account.
+        if (!challenge.IssuedUnder(user))
+            return JsonResults.Error("invalid_challenge");
+
         // Per-subject request ceiling. The per-challenge Attempts counter below is a read-modify-write
         // against a blind full-row upsert in every provider (no ETag, no version column, and IMfaStore
         // exposes no atomic increment), so concurrent guesses all read the same value and all write the
@@ -95,14 +99,21 @@ public static class MfaEndpoints
         {
             await authHooks.RunOnMfaVerifyFailedAsync(user.Id, user.Email, method, ct);
 
-            // Durable, atomic and cluster-wide: the SAME counter the password step uses. Every provider
-            // implements this with a conditional write plus retry (ETag / version column), so unlike the
-            // per-challenge counter below it cannot be defeated by concurrency — and unlike the
-            // per-challenge counter it survives the attacker minting a fresh challenge, which was the gap
-            // that made "5 guesses per challenge" no bound at all.
+            // The SAME counter the password step uses, so it survives a fresh challenge. The SQL and DynamoDB
+            // providers have the database add one; Azure Tables retries an ETag-conditional write and throws
+            // if it cannot land. A store relying on the IUserStore default is only as atomic as its UpdateAsync.
             var opts = authOptions.Value;
-            var lockedOut = await userStore.RecordFailedLoginAsync(
-                user.Id, opts.MaxFailedAttempts, TimeSpan.FromMinutes(opts.LockoutDurationMinutes), ct);
+            var lockedOut = false;
+            try
+            {
+                // Not the request's token: the count must be written even if the caller has gone.
+                lockedOut = await userStore.RecordFailedLoginAsync(
+                    user.Id, opts.MaxFailedAttempts, TimeSpan.FromMinutes(opts.LockoutDurationMinutes), CancellationToken.None);
+            }
+            catch (FailedLoginNotRecordedException ex)
+            {
+                logger.LogError(ex, "A failed second factor for user {UserId} was not counted towards lockout", user.Id);
+            }
             if (lockedOut)
             {
                 await mfaStore.ConsumeChallengeAsync(challenge.ChallengeId, ct);
@@ -511,6 +522,9 @@ public static class MfaEndpoints
 
         // Enforcement hook before the session (an enforced onUserAuthenticated can reject the login).
         await authHooks.RunOnUserAuthenticatedAsync(user.Id, user.Email, "passkey", challenge.ClientId, ct);
+        // The sign-in is complete, so the failure count is cleared, as after the other completed sign-ins.
+        await userStore.RecordSuccessfulLoginAsync(user.Id, ct: ct);
+
         // A passkey is phishing-resistant strong auth, so sign in with the MFA marker — /connect/authorize
         // won't re-challenge.
         await CookieSignInHelper.SignInAsync(httpContext, user, mfaAuthenticated: true,

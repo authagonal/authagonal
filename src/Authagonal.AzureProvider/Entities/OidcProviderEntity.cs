@@ -46,6 +46,8 @@ public sealed class OidcProviderEntity : ITableEntity
     public bool RevalidateOnRefresh { get; set; }
     public bool AllowUninvitedJit { get; set; }
     public bool IsExternalConnection { get; set; }
+    // Rows lacking the column read false → a sign-in that must be fresh needs a stated time (the safe default).
+    public bool AllowUnstatedAuthTime { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }
 
@@ -80,6 +82,7 @@ public sealed class OidcProviderEntity : ITableEntity
         RevalidateOnRefresh = config.RevalidateOnRefresh,
         AllowUninvitedJit = config.AllowUninvitedJit,
         IsExternalConnection = config.IsExternalConnection,
+        AllowUnstatedAuthTime = config.AllowUnstatedAuthTime,
         CreatedAt = config.CreatedAt,
         UpdatedAt = config.UpdatedAt,
     };
@@ -121,6 +124,7 @@ public sealed class OidcProviderEntity : ITableEntity
         RevalidateOnRefresh = RevalidateOnRefresh,
         AllowUninvitedJit = AllowUninvitedJit,
         IsExternalConnection = IsExternalConnection,
+        AllowUnstatedAuthTime = AllowUnstatedAuthTime,
         CreatedAt = CreatedAt,
         UpdatedAt = UpdatedAt,
     };

@@ -444,6 +444,42 @@ public sealed class ConsentEndpointTests : IAsyncLifetime
         Assert.StartsWith("/login/consent?", third.Headers.Location!.ToString());
     }
 
+    /// <summary>
+    /// A request for a fresh sign-in AND the consent screen gets both: what is taken off the return URL for
+    /// the sign-in is only what the sign-in satisfies.
+    /// </summary>
+    [Theory]
+    [InlineData("&prompt=login%20consent")]
+    [InlineData("&prompt=consent%20select_account")]
+    [InlineData("&max_age=0&prompt=consent")]
+    public async Task Authorize_AFreshSignInWithConsent_ShowsTheScreenAndEndsInACode(string demand)
+    {
+        await LoginAsync();
+        var (_, challenge) = GeneratePkce();
+
+        var first = await _client.GetAsync(BuildAuthorizeUrl(challenge, clientId: NoConsentClientId, extra: demand));
+        var signIn = first.Headers.Location!.ToString();
+        Assert.StartsWith("/login?returnUrl=", signIn, StringComparison.Ordinal);
+        var returnUrl = System.Web.HttpUtility.ParseQueryString(signIn[signIn.IndexOf('?')..])["returnUrl"]!;
+        var login = await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+
+        var screen = await _client.GetAsync(returnUrl);
+        Assert.StartsWith("/login/consent?", screen.Headers.Location!.ToString(), StringComparison.Ordinal);
+
+        var approve = await _client.PostAsJsonAsync("/consent", new
+        {
+            clientId = NoConsentClientId,
+            decision = "approve",
+            scopes = new[] { "openid", "profile" },
+            returnUrl,
+        });
+        Assert.Equal(HttpStatusCode.OK, approve.StatusCode);
+
+        var last = await _client.GetAsync(returnUrl);
+        Assert.StartsWith($"{ConsentRedirectUri}?code=", last.Headers.Location!.ToString(), StringComparison.Ordinal);
+    }
+
     // -----------------------------------------------------------------------
     // GET /consent/grants
     // -----------------------------------------------------------------------

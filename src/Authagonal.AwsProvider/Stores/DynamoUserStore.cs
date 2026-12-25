@@ -48,6 +48,8 @@ public sealed class DynamoUserStore(
     private const string Profile = "profile";
     private const string Lookup = "lookup";
     private const string LoginPrefix = "login|";
+    // New on every write of an email index item, so a replacement can name the exact write it read.
+    private const string Revision = "rev";
     private const string DataAttr = "data";
 
     /// <summary>Where a row the login migration had to leave behind is reported.</summary>
@@ -335,31 +337,77 @@ public sealed class DynamoUserStore(
         // Hand the caller the revision it now holds, so a create-then-update chain writes guarded
         // instead of falling back to an unguarded write.
         user.ConcurrencyToken = UserRevision.Of(user);
-        await LogUpsertAsync("Users", partitioner.PK(user.Id), Profile, ct).ConfigureAwait(false);
-
-        // The profile row is durable from here. If the email claim then loses to a concurrent
-        // registration for the same address, the user exists but cannot be found by email — invisible
-        // to FindByEmailAsync and so to every duplicate check, yet still occupying an id and still
-        // listed. Undo the profile row rather than leave a record nothing can reach (the Azure store
-        // makes the same trade).
+        // The profile row is durable from here. If a later write fails, take back every row written so
+        // far: a profile without its indexes cannot be found by email, and an email row without its
+        // profile keeps the address from ever being used again.
+        var created = new CreatedRows();
         try
         {
-            await WriteProfileIndexesAsync(user.NormalizedEmail, Normalize(user.FirstName), Normalize(user.LastName), user.Id, dropLegacy: false, ct).ConfigureAwait(false);
+            await LogUpsertAsync("Users", partitioner.PK(user.Id), Profile, ct).ConfigureAwait(false);
+            await WriteProfileIndexesAsync(user.NormalizedEmail, Normalize(user.FirstName), Normalize(user.LastName), user.Id, dropLegacy: false, ct, created).ConfigureAwait(false);
         }
         catch
         {
-            try
-            {
-                await users.DeleteAsync(partitioner.PK(user.Id), Profile, ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Best effort. The original failure is the one worth surfacing — swallowing it here to
-                // report a cleanup failure would hide what actually went wrong.
-            }
-
+            await RemoveCreatedRowsAsync(created, user.Id).ConfigureAwait(false);
             throw;
         }
+    }
+
+    /// <summary>How to take back the index rows a create has written, or may have written part of.</summary>
+    private sealed class CreatedRows
+    {
+        public Func<CancellationToken, Task>? Email;
+        public bool EmailClaimed;
+        public List<Func<CancellationToken, Task>> Secondary { get; } = [];
+    }
+
+    // Best effort throughout, and on no caller's token: the failure being undone is the one to surface,
+    // and it may itself be a cancellation.
+    private async Task RemoveCreatedRowsAsync(CreatedRows created, string userId)
+    {
+        var ct = CancellationToken.None;
+        foreach (var remove in created.Secondary)
+        {
+            try { await remove(ct).ConfigureAwait(false); }
+            catch { }
+        }
+
+        if (created.Email is not null)
+        {
+            try { await created.Email(ct).ConfigureAwait(false); }
+            catch when (created.EmailClaimed)
+            {
+                // The row is there and would not go, so keep the profile: an address that resolves to an
+                // account can be recovered by its owner, one that resolves to nothing cannot be used.
+                return;
+            }
+            catch { }
+        }
+
+        // Each on its own: a profile left behind because its tombstone failed would refuse the retry.
+        try
+        {
+            if (tombstones is not null)
+                await tombstones.WriteAsync("Users", partitioner.PK(userId), Profile, ct).ConfigureAwait(false);
+        }
+        catch { }
+
+        try { await users.DeleteAsync(partitioner.PK(userId), Profile, ct).ConfigureAwait(false); }
+        catch { }
+    }
+
+    // Removes an email lookup row only while it still names this user. The tombstone follows the delete,
+    // as for the external-id index, so that one is never written for a row somebody else holds.
+    private async Task DeleteOwnedEmailIndexAsync(string pk, string ownerUserId, CancellationToken ct)
+    {
+        if (!await userEmails.DeleteIfAttrEqualsAsync(pk, Lookup, "userId", ownerUserId, ct).ConfigureAwait(false))
+            return;
+        try
+        {
+            if (tombstones is not null)
+                await tombstones.WriteAsync("UserEmails", pk, Lookup, ct).ConfigureAwait(false);
+        }
+        catch { }
     }
 
     /// <summary>
@@ -370,7 +418,8 @@ public sealed class DynamoUserStore(
     /// legacy drop, so there is no lookup gap.
     /// </summary>
     private async Task WriteProfileIndexesAsync(
-        string normalizedEmail, string? normalizedFirst, string? normalizedLast, string userId, bool dropLegacy, CancellationToken ct)
+        string normalizedEmail, string? normalizedFirst, string? normalizedLast, string userId, bool dropLegacy, CancellationToken ct,
+        CreatedRows? created = null)
     {
         var batch = new TokenBatch(_tokenizer);
         var emailToken = batch.Add(normalizedEmail);
@@ -383,7 +432,18 @@ public sealed class DynamoUserStore(
 
         // Email lookup — claimed, not overwritten. See ClaimEmailIndexAsync.
         var emailPk = partitioner.PK(emailToken());
-        await ClaimEmailIndexAsync(emailPk, userId, ct).ConfigureAwait(false);
+        // Each removal is noted before its write, so a write that only partly happened is covered too.
+        if (created is not null)
+            created.Email = c => DeleteOwnedEmailIndexAsync(emailPk, userId, c);
+        if (created is null)
+        {
+            await ClaimEmailIndexAsync(emailPk, userId, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await ClaimEmailIndexForNewUserAsync(emailPk, userId, ct).ConfigureAwait(false);
+            created.EmailClaimed = true;
+        }
         if (dropLegacy && _indexTokenized)
         {
             var plainPk = partitioner.PK(normalizedEmail);
@@ -394,6 +454,7 @@ public sealed class DynamoUserStore(
         // Email-domain + local-part prefix indexes.
         if (domainToken is not null)
         {
+            created?.Secondary.Add(c => DeleteDomainIndexAsync(domain!, domainToken(), userId, c));
             await WriteDomainIndexAsync(domainToken(), userId, ct).ConfigureAwait(false);
             if (dropLegacy && _indexTokenized)
             {
@@ -406,17 +467,22 @@ public sealed class DynamoUserStore(
             }
         }
         if (localPrefixTokens is not null)
+        {
+            created?.Secondary.Add(c => DeleteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, c));
             await WriteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, ct).ConfigureAwait(false);
+        }
 
         // Name prefix indexes.
         if (normalizedFirst is not null && userFirstNames is not null)
         {
+            created?.Secondary.Add(c => DeleteNameIndexAsync(userFirstNames, firstTokens?.Invoke(), normalizedFirst, userId, "UserFirstNames", c));
             await WriteNameIndexAsync(userFirstNames, firstTokens?.Invoke(), "UserFirstNames", normalizedFirst, userId, ct).ConfigureAwait(false);
             if (dropLegacy && _indexTokenized)
                 await TryDeleteRowAsync(userFirstNames, LegacyNamePk(normalizedFirst), $"{normalizedFirst}|{userId}", "UserFirstNames", ct).ConfigureAwait(false);
         }
         if (normalizedLast is not null && userLastNames is not null)
         {
+            created?.Secondary.Add(c => DeleteNameIndexAsync(userLastNames, lastTokens?.Invoke(), normalizedLast, userId, "UserLastNames", c));
             await WriteNameIndexAsync(userLastNames, lastTokens?.Invoke(), "UserLastNames", normalizedLast, userId, ct).ConfigureAwait(false);
             if (dropLegacy && _indexTokenized)
                 await TryDeleteRowAsync(userLastNames, LegacyNamePk(normalizedLast), $"{normalizedLast}|{userId}", "UserLastNames", ct).ConfigureAwait(false);
@@ -760,114 +826,167 @@ public sealed class DynamoUserStore(
         }
     }
 
-    public async Task<bool> RecordFailedLoginAsync(string userId, int maxAttempts, TimeSpan lockoutDuration, CancellationToken ct = default)
+    /// <remarks>
+    /// The version of the item whose hash was compared guards the write, which never inserts, so a password
+    /// changed or a user deleted in between refuses it and the next pass sees why. The item is written whole,
+    /// which keeps the hash in the document and the one promoted beside it the same.
+    /// </remarks>
+    public async Task RecordPasswordRehashAsync(
+        string userId, string verifiedPasswordHash, string rehashedPassword, CancellationToken ct = default)
     {
         var pk = partitioner.PK(userId);
         for (var attempt = 0; attempt < 5; attempt++)
         {
             var item = await users.GetAsync(pk, Profile, ct).ConfigureAwait(false);
+            if (item is null) return;
+
+            var user = await ReadUserAsync(item, ct).ConfigureAwait(false);
+            if (!string.Equals(user.PasswordHash, verifiedPasswordHash, StringComparison.Ordinal)) return;
+            user.PasswordHash = rehashedPassword;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+
+            long? version = item.ContainsKey("_v") ? item.GetN("_v") : null;
+            if (await users.UpdateIfVersionAsync(
+                    await UserItemAsync(user, (version ?? 0) + 1, ct).ConfigureAwait(false), version, ct).ConfigureAwait(false))
+            {
+                await LogUpsertAsync("Users", pk, Profile, ct).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        // Sustained contention. The old hash still verifies, so the next sign-in tries again.
+    }
+
+    public async Task<bool> RecordFailedLoginAsync(string userId, int maxAttempts, TimeSpan lockoutDuration, CancellationToken ct = default)
+    {
+        var pk = partitioner.PK(userId);
+
+        // The count at which the next failure locks the account.
+        var last = new AttributeValue { N = (maxAttempts - 1).ToString(CultureInfo.InvariantCulture) };
+        var one = new AttributeValue { N = "1" };
+
+        const int attempts = 50;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            var now = new AttributeValue { S = Iso(DateTimeOffset.UtcNow) };
+
+            // Below the threshold: DynamoDB does the increment, so concurrent failures are all counted.
+            if (await StampAsync(
+                    pk,
+                    "SET updated = :now ADD failedCount :one, #v :one",
+                    "attribute_exists(failedCount) AND (lockEnabled = :off OR (lockEnabled = :on AND failedCount < :last))",
+                    new()
+                    {
+                        [":now"] = now,
+                        [":one"] = one,
+                        [":last"] = last,
+                        [":on"] = new() { BOOL = true },
+                        [":off"] = new() { BOOL = false },
+                    }, ct).ConfigureAwait(false))
+                return false;
+
+            // At the threshold: this failure locks the account and starts the count again.
+            if (await StampAsync(
+                    pk,
+                    "SET failedCount = :zero, lockoutEnd = :end, updated = :now ADD #v :one",
+                    "lockEnabled = :on AND failedCount >= :last",
+                    new()
+                    {
+                        [":now"] = now,
+                        [":one"] = one,
+                        [":last"] = last,
+                        [":on"] = new() { BOOL = true },
+                        [":zero"] = new() { N = "0" },
+                        [":end"] = new() { S = Iso(DateTimeOffset.UtcNow.Add(lockoutDuration)) },
+                    }, ct).ConfigureAwait(false))
+                return true;
+
+            // Neither applied: the user is gone, the row lacks the promoted group, or another writer moved
+            // the count between the two.
+            var item = await users.GetAsync(pk, Profile, ct).ConfigureAwait(false);
             if (item is null) return false;
+            if (!item.ContainsKey("failedCount") || !item.ContainsKey("lockEnabled"))
+                await PromoteLoginStateAsync(pk, item, ct).ConfigureAwait(false);
+        }
 
-            // Fast path: the promoted login-state attributes are authoritative when both are present
-            // (every full write stamps them). Otherwise fall back to the (overlay-aware) document —
-            // one legacy row per user, at most once.
-            int failed;
-            bool lockEnabled;
-            DateTimeOffset? lockoutEnd;
-            var hasCount = item.ContainsKey("failedCount");
-            if (hasCount && item.ContainsKey("lockEnabled"))
-            {
-                failed = (int)item.GetN("failedCount");
-                lockEnabled = item.GetBool("lockEnabled");
-                lockoutEnd = item.GetDateOrNull("lockoutEnd");
-            }
-            else
-            {
-                var user = await ReadUserAsync(item, ct).ConfigureAwait(false);
-                failed = user.AccessFailedCount;
-                lockEnabled = user.LockoutEnabled;
-                lockoutEnd = user.LockoutEnd;
-            }
+        throw new FailedLoginNotRecordedException(userId, attempts);
+    }
 
-            failed++;
-            var locked = false;
-            if (lockEnabled && failed >= maxAttempts)
-            {
-                lockoutEnd = DateTimeOffset.UtcNow.Add(lockoutDuration);
-                failed = 0;
-                locked = true;
-            }
+    /// <summary>
+    /// Writes the promoted login-state attributes a row lacks, from its document, without counting anything.
+    /// Writes nothing if the row changed since <paramref name="item"/> was read.
+    /// </summary>
+    private async Task PromoteLoginStateAsync(string pk, Dictionary<string, AttributeValue> item, CancellationToken ct)
+    {
+        var document = await ReadUserAsync(item, ct).ConfigureAwait(false);
+        var values = new Dictionary<string, AttributeValue>
+        {
+            [":le"] = new() { BOOL = document.LockoutEnabled },
+            [":now"] = new() { S = Iso(DateTimeOffset.UtcNow) },
+            [":one"] = new() { N = "1" },
+        };
+        var set = "SET lockEnabled = :le, updated = :now";
+        string condition;
 
-            var values = new Dictionary<string, AttributeValue>
-            {
-                [":fc"] = new() { N = failed.ToString(CultureInfo.InvariantCulture) },
-                [":le"] = new() { BOOL = lockEnabled },
-                [":now"] = new() { S = Iso(DateTimeOffset.UtcNow) },
-                [":one"] = new() { N = "1" },
-            };
-            var set = "SET failedCount = :fc, lockEnabled = :le, updated = :now";
-            // Stamp lockoutEnd when newly locked, or when first materializing the attribute group on a
-            // legacy row that still carries an active lockout in its document.
-            if (lockoutEnd is not null && (locked || !hasCount))
-            {
-                set += ", lockoutEnd = :end";
-                values[":end"] = new AttributeValue { S = Iso(lockoutEnd.Value) };
-            }
-
+        if (item.ContainsKey("failedCount"))
+        {
+            // A successful login's stamp leaves a count and nothing else: only the lockout switch is missing.
+            condition = "attribute_exists(pk) AND failedCount = :old AND attribute_not_exists(lockEnabled)";
+            values[":old"] = new AttributeValue { N = item.GetN("failedCount").ToString(CultureInfo.InvariantCulture) };
+        }
+        else
+        {
             // Materialising the group means materialising ALL of it. Writing failedCount without `pwd` made
             // the read overlay publish PasswordHash = null for that account — see ReadUserAsync. The overlay
             // now checks each attribute, so this is belt and braces, but a half-written group is a trap for
             // the next reader and the values are already in hand on this branch.
-            if (!hasCount)
+            condition = "attribute_exists(pk) AND attribute_not_exists(failedCount)";
+            set += ", failedCount = :fc";
+            values[":fc"] = new AttributeValue { N = document.AccessFailedCount.ToString(CultureInfo.InvariantCulture) };
+            if (document.LockoutEnd is { } end)
             {
-                var document = await ReadUserAsync(item, ct).ConfigureAwait(false);
-                if (document.PasswordHash is { } hash)
-                {
-                    set += ", pwd = :pwd";
-                    values[":pwd"] = new AttributeValue { S = hash };
-                }
-                if (document.PendingPasswordHash is { } pending)
-                {
-                    set += ", pwdPending = :pwdPending";
-                    values[":pwdPending"] = new AttributeValue { S = pending };
-                }
+                set += ", lockoutEnd = :end";
+                values[":end"] = new AttributeValue { S = Iso(end) };
             }
-            // Optimistic concurrency on the counter itself: a concurrent failed login that wrote first
-            // fails the condition — re-read and retry so no increment is lost.
-            string condition;
-            if (hasCount)
+            if (document.PasswordHash is { } hash)
             {
-                condition = "attribute_exists(pk) AND failedCount = :old";
-                values[":old"] = new AttributeValue { N = item.GetN("failedCount").ToString(CultureInfo.InvariantCulture) };
+                set += ", pwd = :pwd";
+                values[":pwd"] = new AttributeValue { S = hash };
             }
-            else
+            if (document.PendingPasswordHash is { } pending)
             {
-                condition = "attribute_exists(pk) AND attribute_not_exists(failedCount)";
-            }
-
-            try
-            {
-                await users.Client.UpdateItemAsync(new UpdateItemRequest
-                {
-                    TableName = users.Name,
-                    Key = KeyOf(pk, Profile),
-                    // ADD _v so a lockout this stamp just wrote cannot be reverted by a full-document
-                    // write built from a snapshot taken before it — that is how a locked-out account
-                    // gets silently unlocked mid brute-force by an unrelated profile update.
-                    UpdateExpression = set + " ADD #v :one",
-                    ConditionExpression = condition,
-                    ExpressionAttributeNames = new Dictionary<string, string> { ["#v"] = "_v" },
-                    ExpressionAttributeValues = values,
-                }, ct).ConfigureAwait(false);
-                return locked;
-            }
-            catch (ConditionalCheckFailedException)
-            {
-                // Lost the race (or the user vanished) — loop to re-read and retry.
+                set += ", pwdPending = :pwdPending";
+                values[":pwdPending"] = new AttributeValue { S = pending };
             }
         }
 
-        return false; // sustained contention; a later attempt will still lock the account
+        await StampAsync(pk, set + " ADD #v :one", condition, values, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>One conditional update of the profile row; false when the condition does not hold.</summary>
+    private async Task<bool> StampAsync(
+        string pk, string update, string condition, Dictionary<string, AttributeValue> values, CancellationToken ct)
+    {
+        try
+        {
+            await users.Client.UpdateItemAsync(new UpdateItemRequest
+            {
+                TableName = users.Name,
+                Key = KeyOf(pk, Profile),
+                // Every update here ADDs _v, so a lockout it wrote cannot be reverted by a full-document
+                // write built from a snapshot taken before it: an unrelated profile update would
+                // otherwise unlock a locked account.
+                UpdateExpression = update,
+                ConditionExpression = condition,
+                ExpressionAttributeNames = new Dictionary<string, string> { ["#v"] = "_v" },
+                ExpressionAttributeValues = values,
+            }, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            return false;
+        }
     }
 
     // ── listing ──────────────────────────────────────────────────────────────────
@@ -1447,6 +1566,13 @@ public sealed class DynamoUserStore(
         return item;
     }
 
+    private static Dictionary<string, AttributeValue> EmailIndexItem(string pk, string userId)
+    {
+        var item = LookupItem(pk, userId);
+        item.PutS(Revision, Guid.NewGuid().ToString("N"));
+        return item;
+    }
+
     /// <summary>
     /// Writes the email→userId binding with an insert-if-absent, and accepts an existing row only when
     /// it already names this user.
@@ -1463,7 +1589,7 @@ public sealed class DynamoUserStore(
     /// </remarks>
     private async Task ClaimEmailIndexAsync(string emailPk, string userId, CancellationToken ct)
     {
-        var item = LookupItem(emailPk, userId);
+        var item = EmailIndexItem(emailPk, userId);
         if (!await userEmails.PutIfAbsentAsync(item, ct).ConfigureAwait(false))
         {
             // Already bound. Re-registering the same user's own address is ordinary (a reindex, a
@@ -1480,6 +1606,48 @@ public sealed class DynamoUserStore(
         }
 
         await LogUpsertAsync("UserEmails", emailPk, Lookup, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The claim <see cref="CreateAsync"/> makes: as <see cref="ClaimEmailIndexAsync"/>, except that an
+    /// item naming a user who has no profile is replaced, since no account can be reached through it.
+    /// </summary>
+    /// <remarks>
+    /// The index item is read first and the profile second. A create writes its profile before it claims,
+    /// so in that order a create in progress never reads as a missing user. The replacement applies only
+    /// to the item as read; if it changed in between, the claim runs once more from the start.
+    /// </remarks>
+    private async Task ClaimEmailIndexForNewUserAsync(string emailPk, string userId, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var item = EmailIndexItem(emailPk, userId);
+            if (await userEmails.PutIfAbsentAsync(item, ct).ConfigureAwait(false))
+            {
+                await LogUpsertAsync("UserEmails", emailPk, Lookup, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var existing = await userEmails.GetAsync(emailPk, Lookup, ct).ConfigureAwait(false);
+            if (existing is null) continue;
+
+            var owner = existing.GetS("userId");
+            var anotherUser = !string.IsNullOrEmpty(owner) && !string.Equals(owner, userId, StringComparison.Ordinal);
+            if (anotherUser && await users.GetAsync(partitioner.PK(owner!), Profile, ct).ConfigureAwait(false) is not null)
+                break;
+
+            if (!await userEmails.PutIfAttrsMatchAsync(
+                    item, [new("userId", owner), new(Revision, existing.GetS(Revision))], ct).ConfigureAwait(false))
+                continue;
+
+            if (anotherUser)
+                Logger?.LogInformation("Replaced an email index row whose user {MissingUserId} has no profile", owner);
+            await LogUpsertAsync("UserEmails", emailPk, Lookup, ct).ConfigureAwait(false);
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"The email address is already registered to a different user ({emailPk}).");
     }
 
     // Drops an address the user has moved off. Another account can hold it by now, if this user was deleted

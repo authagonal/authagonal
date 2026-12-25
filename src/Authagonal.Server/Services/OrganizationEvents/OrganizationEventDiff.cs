@@ -43,6 +43,9 @@ internal static class OrganizationEventDiff
     {
         var events = new List<OrganizationEvent>(1);
         string? type;
+        // A removed row is no membership: writing one over a member removes them, and deleting it later, or
+        // replacing it, is judged as if there had been none.
+        (before, after) = (Member(before), Member(after));
         OrganizationMembership? carried = after;
 
         if (after is null)
@@ -82,7 +85,7 @@ internal static class OrganizationEventDiff
     {
         if (entry.IsMembership)
         {
-            var membership = Clone((OrganizationMembership?)after);
+            var membership = Member(Clone((OrganizationMembership?)after));
             return new OrganizationEvent
             {
                 Id = EventId(entry.Id, "membership"),
@@ -107,6 +110,9 @@ internal static class OrganizationEventDiff
             organization ?? new Organization { Id = entry.OrganizationId, Slug = "", DisplayName = "" },
             observedAt);
     }
+
+    private static OrganizationMembership? Member(OrganizationMembership? row) =>
+        row?.Status == MembershipStatus.Removed ? null : row;
 
     private static string? StatusEvent(string? status) => status switch
     {

@@ -61,7 +61,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 });
 ```
 
-`Status` 为 `invited`、`active` 或 `suspended`。**只有 `active` 才授权签发令牌。**采用暂停而不是删除，可以保留谁邀请了谁的记录。
+`Status` 为 `invited`、`active` 或 `suspended`。**只有 `active` 才授权签发令牌。**采用暂停而不是删除，可以保留谁邀请了谁的记录。第四个值 `removed` 只由组织目录的 [SCIM `DELETE`](scim#accounts-and-active) 写入，用于仅删除该行并不能把此人拒之门外的情况。它不是成员资格：成员 API 和 SCIM 都不显示它，通过任一方式添加此人时会用一个新行覆盖它。自行读取 `IOrganizationMembershipStore` 的宿主会看到这些行，必须跳过它们。管理员通过成员 API 对 `removed` 行执行 `DELETE` 会返回 `204`，并解除目录的阻止：如果开启了自动成员资格，符合条件的人在下一次获取令牌时重新成为成员。没有任何路由会列出这些行。
 
 ### 邀请 {#invitations}
 
@@ -71,7 +71,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 - **通过组织范围的 SAML 或 OIDC 连接登录。**由该组织自己的 IdP 为此人担保，即视为接受邀请（`FederatedOrganizationBinding`，0.30.2）。否则，一个只通过 SSO 登录的被邀请者会被成员资格检查拒绝签发令牌。
 - **自动成员资格**（见下文），当用户符合条件时。
 
-`suspended` 行不会被上述任何途径提升,也不会被任何登录修改。
+`suspended` 行和 `removed` 行都不会被上述任何途径提升,也不会被任何登录修改。
 
 ### 已验证域名与自动成员资格 {#verified-domains-and-automatic-membership}
 
@@ -83,7 +83,9 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 - `AuthUser.EmailConfirmed` 为 true，
 - 邮箱中最后一个 `@` 之后的部分，转换为小写后，与某个设置了 `VerifiedAt` 的域名**完全**相等。已验证的 `acme.com` 不会接纳 `user@eu.acme.com`。
 
-缺失的行会被创建为不带角色的 `active`；`invited` 行会被提升；`suspended` 行永远不会被触及。这一规则在授权时以及每次刷新时都会应用，因此在该标志开启期间，删除一个符合条件的成员的行并不能把他们拒之门外（他们会在下一次获取令牌时重新加入）；请改为暂停他们。仅从 `AuthUser.OrganizationId` 继承而来的组织永远不会自动加入。每次自动加入都会以 Information 级别记录日志。
+无论地址是以何种方式、在何时确认的，`EmailConfirmed` 都算数：此前已确认的账户符合条件，包括在组织验证该域名之前通过另一个连接登录而得到确认的账户。
+
+缺失的行会被创建为不带角色的 `active`；`invited` 行会被提升；`suspended` 行和 `removed` 行永远不会被触及。这一规则在授权时以及每次刷新时都会应用，因此在该标志开启期间，删除一个符合条件的成员的行并不能把他们拒之门外（他们会在下一次获取令牌时重新加入）；请改为暂停他们。仅从 `AuthUser.OrganizationId` 继承而来的组织永远不会自动加入。每次自动加入都会以 Information 级别记录日志。
 
 ### 来自 SCIM 令牌的成员资格 {#membership-from-a-scim-token}
 
@@ -125,6 +127,12 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsync(name, ct)` 返回在某个名称下发布的 TXT 值,没有时返回空列表,查询失败时抛出异常(报告为 `verification_failed`;异常文本绝不会返回)。默认实现通过 DnsClient 读取真实 DNS,并把一条记录的各个字符串拼接成一个值。它以 `TryAdd` 注册,因此你在 `AddAuthagonal()` 之前注册的解析器(内部解析器、DNS over HTTPS)优先生效。
 
 **无需 DNS 证明即视为已验证。** 已经自行掌握某个域名证明的主机,或从其他系统带入已验证域名的主机,可以跳过 TXT 记录:带有 `{ "domain": "acme.com", "verified": true }` 的 `POST /api/v1/organizations/{id}/domains` 会立即将申领记为已验证,无论是新的申领还是已有的未验证申领,并设置 `VerifiedAt`。其他组织的域名仍是 `409 domain_taken`,没有该标志时申领保持未验证。审计行为 `organization.domain_added`(新申领)或 `organization.domain_verified`(已有申领),其详情以 `proof=none` 结尾。
+
+### 已验证域名对单点登录意味着什么 {#what-a-verified-domain-means-for-single-sign-on}
+
+已验证的域名由其所属组织持有。属于**其他**组织的 SSO 连接不能接管该域名下的账户，也不能创建账户。在 `AllowedDomains` 中列出该域名的租户级连接会接管现有账户，并创建已确认的账户。没有 `AllowedDomains` 的租户级连接不会接管该域名下的账户，并以邮箱未确认状态创建未知用户。已经关联到上游主体的账户不会被重新判定。完整规则见[组织已验证的域名](self-service-sso#domains-an-organization-has-verified)。
+
+没有任何组织验证过的域名不受保护：只申领而不验证，并不会改变哪些连接可以代表该域名。即便如此，组织自己的连接也不会在该域名下接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。
 
 ## 回填 {#backfill}
 
@@ -247,7 +255,7 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 ### 按组织划分的审计行 {#audit-rows-by-organization}
 
-`IAuditLogger` 有一个默认接口成员 `LogAsync(AuditEntry entry, CancellationToken ct = default)`，它原样转发给六个参数的 `LogAsync(actor, action, entityType, entityId, detail, ct)`。`AuditEntry` 为 `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`。库写入的每一条涉及某个组织的审计行，都通过这个新成员写入并设置 `OrganizationId`：上面的 `organization.*` 操作（包括邀请写入的 `organization.member.invited` 和激活写入的 `organization.member.joined`）、`scim.organization_member_added` 行和[组织范围的 SCIM](scim#audit-and-events) 的其他行，以及绑定到某个组织的连接或令牌的 SSO 连接行和 SCIM 令牌行（`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.deleted`、`scim_token.created` 和 `scim_token.revoked`），未绑定时 `OrganizationId` 为 null。有两行不带组织：跨越多个组织的 `organization.backfill`，以及涉及用户本人的 `user.invited`（组织自己的那一行在同一次调用中写入）。`user.invite_resent` 带有待处理邀请所属组织的 id；没有唯一的待处理组织时则不带。
+`IAuditLogger` 有一个默认接口成员 `LogAsync(AuditEntry entry, CancellationToken ct = default)`，它原样转发给六个参数的 `LogAsync(actor, action, entityType, entityId, detail, ct)`。`AuditEntry` 为 `{ Actor, Action, EntityType, EntityId, Detail, OrganizationId }`。库写入的每一条涉及某个组织的审计行，都通过这个新成员写入并设置 `OrganizationId`：上面的 `organization.*` 操作（包括邀请写入的 `organization.member.invited` 和激活写入的 `organization.member.joined`）、`scim.organization_member_added` 行和[组织范围的 SCIM](scim#audit-and-events) 的其他行，以及绑定到某个组织的连接或令牌的 SSO 连接行和 SCIM 令牌行（`saml_connection.created`、`saml_connection.updated`、`saml_connection.deleted`、`oidc_connection.created`、`oidc_connection.updated`、`oidc_connection.deleted`、`scim_token.created` 和 `scim_token.revoked`），未绑定时 `OrganizationId` 为 null。有两行不带组织：跨越多个组织的 `organization.backfill`，以及涉及用户本人的 `user.invited`（组织自己的那一行在同一次调用中写入）。`user.invite_resent` 带有待处理邀请所属组织的 id；没有唯一的待处理组织时则不带。
 
 重写该成员的日志记录器可以按组织存储和读取这些行；只实现六个参数方法的日志记录器，收到的每一行与以前完全相同，所以什么都不改的主机看不到任何变化。库自身不保存审计行，因此按组织读取它们是主机的日志记录器的事。对于库自己存储的内容，参见[读取组织的事件](#reading-an-organizations-events)。
 
@@ -316,7 +324,7 @@ builder.Services.AddAuthagonalOrganizationEvents<SeatSink>(o =>
 | `organization.member.invited` | 成员资格变为 `invited`（来自不存在、`active` 或 `suspended`）时 | 变更后的 `Membership` |
 | `organization.member.joined` | 成员资格变为 `active`（来自不存在、`invited` 或 `suspended`）时 | 变更后的 `Membership` |
 | `organization.member.suspended` | 成员资格变为 `suspended` 时 | 变更后的 `Membership` |
-| `organization.member.removed` | 删除成员资格时 | 移除之前的 `Membership` |
+| `organization.member.removed` | 删除成员资格时，或目录将其标记为 `removed` 时 | 移除之前的 `Membership` |
 | `organization.member.roles_changed` | 实际生效的角色集合（`EffectiveRoles()`）变化而状态不变时 | 变更后的 `Membership` |
 | `organization.domain.verified` | 域名的 `VerifiedAt` 从 null 变为有值，或添加了已验证的域名时（同时也触发 `organization.updated`） | 变更后的 `Organization`，以及已验证的 `Domain` |
 | `organization.domain.removed` | 从组织中移除域名时 | 变更后的 `Organization`，以及移除之前的 `Domain`（之后没有状态） |
@@ -442,7 +450,11 @@ GET /connect/authorize
 4. **`OAuthClient.RestrictedToOrganizationIds`，当它恰好只含一个条目时。**按客户部署的应用在注册时指定一次其组织，其依赖方根本无需发送任何参数。这正是大多数“每个客户一个实例”的产品所需要的形式。
 5. **`AuthUser.OrganizationId`**：账户自身存储的组织。
 
-规则 1-4 是*显式*选择，必须满足成员资格要求。规则 5 则不是：账户记录本身就是对归属关系的断言，如果再要求第二个断言，那么在对应组织被创建的那一刻，所有已有用户都会被锁在门外。
+规则 1-4 是*显式*选择，必须满足成员资格要求。规则 5 不要求成员资格：账户记录本身就是对归属关系的断言，如果再要求第二个断言，那么在对应组织被创建的那一刻，所有已有用户都会被锁在门外。不过，已存在的成员资格仍然优先于账户记录。`suspended` 或 `removed` 成员不会从 `AuthUser.OrganizationId` 继承任何内容（令牌不携带 `org_id`）；通过管理 API 或 `OrganizationOperations` 移除成员资格时，如果账户的 `OrganizationId` 指向该组织，也会一并清除，因为被删除的行无法与从未存在过的行区分开。直接通过 `IOrganizationMembershipStore` 删除成员资格行的宿主必须自行清除该字段。
+
+移除成员时，账户会记录此次移除清除了什么。将此人重新加入组织（通过成员 API、组织目录、自动成员资格或经组织自身连接登录）会恢复 `OrganizationId`，除非账户此后已被赋予其他值。暂停只对其所在的组织有效：当一个旧值指代两个组织时，只要在其中之一拥有活跃成员资格，账户就仍可携带该值，从另一个组织移除此人也不会清除它。
+
+返回某个组织的[预配](provisioning)应用就是在分配该组织。没有 `OrganizationId` 的账户会采用应用返回的组织，尚未预配该用户的应用之后仍会被询问，例如当某个需要它的客户端首次被授权时。因此，仍为已移除成员返回该组织的应用会把标记重新加回去：请在那里也移除该成员。
 
 在任何人完成身份验证之前（主域发现、登录页面的提供方列表、`/sso-check`），既没有用户也没有授权，因此只会单独解析规则 3、规则 4，然后是 `ITenantContext.OrganizationId`。参见[组织范围的连接](self-service-sso#organisation-scoped-connections)。
 
@@ -574,7 +586,7 @@ if (!string.Equals(orgId, ThisInstanceOrganizationId, StringComparison.Ordinal))
 
 授权签发时所针对的组织会在每次刷新轮换中延续下去，并在每次轮换时重新检查。因此，以下三件事会在下一次轮换时生效，而不必等到刷新生命周期结束：
 
-- 撤销或暂停成员资格，
+- 移除或暂停成员资格，
 - 禁用组织（`Enabled = false`），
 - 收窄客户端的 `RestrictedToOrganizationIds`。
 
@@ -582,7 +594,7 @@ if (!string.Equals(orgId, ThisInstanceOrganizationId, StringComparison.Ordinal))
 
 要真正结束会话，请撤销授权：使用刷新令牌调用 `POST /connect/revocation`，或在宿主端调用 `GrantRevocation`。禁用组织是一道关卡，而不是撤销。
 
-而仅仅继承了账户组织的授权，会在每次轮换时重新推导，因此重新标记账户仍然会生效。
+而仅仅继承了账户组织的授权，会在每次轮换时重新推导，因此重新标记账户仍然会生效。暂停或移除同样如此：刷新成功，新令牌不携带 `org_id`。限定为两个或更多组织的客户端是例外：没有可推断的组织时，就无从在它们之间做出选择，在这种状态持续期间，刷新会以 `400 invalid_grant` 被拒绝。
 
 **切换组织是一个新的授权请求**，而不是刷新。请带上不同的 `organization` 再次发送 `/connect/authorize`；现有会话会被复用，因此无需再次登录，并且会开始一个新的授权。不要指望刷新端点能更换组织：它没有用户代理，也没有同意环节，而授权记录的是针对其签发时所属组织而批准的作用域。
 
@@ -637,6 +649,8 @@ public Task OnTokenIssuingAsync(TokenIssuanceContext context, CancellationToken 
 - 没有组织的用户的令牌不携带这三个声明中的任何一个，
 - 授权时受角色限制的作用域，仍只依据账户自身的角色过滤，与以前相同，
 - 在主机调用 `AddAuthagonalOrganizationEvents` 之前，不会记录或送达任何组织事件，也不存在为事件准备的表。
+
+由早期版本移除的成员资格会将账户的 `OrganizationId` 保留在原处，这样的账户无法与从未有过成员资格的账户区分开。要使其不再携带该组织，请以 `suspended` 状态重新添加该成员资格。
 
 一旦你创建了组织，请在将客户端或依赖方指向某个组织**之前**先授予成员资格：显式选择要求活跃的成员资格，而如果某个客户的用户有记录却没有成员资格，就会被拒绝。
 

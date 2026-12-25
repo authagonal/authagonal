@@ -31,6 +31,8 @@ public sealed class MfaChallengeEntity : ITableEntity
     /// before this column existed reads back null, i.e. not from a password sign-in.</summary>
     public string? SignInMethod { get; set; }
 
+    public string? SecurityStamp { get; set; }
+
     public static MfaChallengeEntity FromModel(MfaChallenge challenge) => new()
     {
         PartitionKey = challenge.ChallengeId,
@@ -45,6 +47,7 @@ public sealed class MfaChallengeEntity : ITableEntity
         Attempts = challenge.Attempts,
         Purpose = (int)challenge.Purpose,
         SignInMethod = challenge.SignInMethod,
+        SecurityStamp = challenge.SecurityStamp,
     };
 
     /// <remarks>
@@ -67,5 +70,6 @@ public sealed class MfaChallengeEntity : ITableEntity
         Attempts = Attempts,
         Purpose = (MfaChallengePurpose)Purpose,
         SignInMethod = SignInMethod,
+        SecurityStamp = SecurityStamp,
     };
 }

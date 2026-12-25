@@ -383,7 +383,7 @@ public static class UserEndpoints
             SecurityStamp = securityStamp,
             CreatedAt = now,
             CustomAttributes = request.CustomAttributes is { Count: > 0 }
-                ? new Dictionary<string, string>(request.CustomAttributes)
+                ? request.CustomAttributes.Where(a => !OwnMarks.Is(a.Key)).ToDictionary()
                 : [],
         };
 

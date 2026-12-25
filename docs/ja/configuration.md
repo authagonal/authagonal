@@ -39,7 +39,7 @@ Authagonal は `appsettings.json` または環境変数で構成します。環�
 | `Auth:RequireMinimumRuntime` | `false` | .NET 共有フレームワークが Authagonal の必要とするセキュリティ上の最低バージョン (**9.0.23 / 10.0.16**) より古い場合に、起動を拒否します。10.0.16 は `System.Text.Json` / `System.Formats.Cbor` の CVE-2026-128145 の修正を含む最初のリリースです。.NET 9 はサポートが終了しています。9.0.23 が最後のリリースであり、どの 9.0 ランタイムにもこの修正はありません。.NET 9 ではサーバーは、この修正を含む `System.Text.Json` 10.0.16 と、`System.Formats.Cbor` 9.0.24 を参照します。アドバイザリには CBOR パッケージの 9.0 リリースは記載されていません。この最低バージョンがあるのは、GHSA-37gx-xxp4-5rgx と GHSA-w3x6-4m5h-cxqf (`System.Security.Cryptography.Xml` における無限ループと、XXE / リソース枯渇の組み合わせで、どちらも**匿名の** SAML ACS エンドポイントから到達可能) の修正が、このライブラリが固定できるパッケージではなくランタイムに含まれているためで、あなたのどの依存関係もそれを保証できません。`false` のままの場合、古いランタイムは `Critical` のログになり、サーバーは起動します。既定で拒否すると、ランタイムが 1 パッチ遅れているフリートでは、Authagonal のバージョンアップが障害につながってしまうからです。パッチが適用されていないランタイムで認証されていない XML を処理するよりも、起動しないほうが望ましい環境では `true` に設定してください。 |
 | `Auth:MaxFailedAttempts` | `5` | アカウントがロックアウトされるまでのログイン失敗の回数 |
 | `Auth:LockoutDurationMinutes` | `10` | 失敗の上限に達した後のアカウントのロックアウト期間 |
-| `Auth:MaxLoginAttemptsPerIp` | `30` | `Auth:LoginWindowMinutes` あたりに送信元アドレスごとに許可されるパスワードの試行回数で、(別途) 同じ期間内に送信されたメールアドレスごとの回数でもあります。アカウントごとのロックアウトではスプレー攻撃 (数千のアカウントに 1 回ずつ試行する) を抑えられず、認証されていない試行はそれぞれ完全な PBKDF2 の計算を伴うため、これによって両方を抑えます。超過すると `429 too_many_attempts` を返します (`AuthEndpoints.cs:107-119`)。 |
+| `Auth:MaxLoginAttemptsPerIp` | `30` | `Auth:LoginWindowMinutes` あたりに送信元アドレスごとに許可されるパスワードの試行回数で、(別途) 同じ期間内に送信されたメールアドレスごとの回数でもあります。アカウントの検索が 1 つのアドレスとして扱う表記は、まとめて数えられます。アカウントごとのロックアウトではスプレー攻撃 (数千のアカウントに 1 回ずつ試行する) を抑えられず、認証されていない試行はそれぞれ完全な PBKDF2 の計算を伴うため、これによって両方を抑えます。超過すると `429 too_many_attempts` を返します (`AuthEndpoints.cs:105-120`)。 |
 | `Auth:LoginWindowMinutes` | `5` | `Auth:MaxLoginAttemptsPerIp` の期間 |
 | `Auth:MaxRegistrationsPerIp` | `5` | 期間内の IP アドレスごとの登録の最大数 |
 | `Auth:RegistrationWindowMinutes` | `60` | 登録のレート制限の期間 |
@@ -467,6 +467,7 @@ SAML ID プロバイダーを構成で定義します。これらは起動時に
 | `ChallengeMfaAfterLogin` | いいえ | IdP でのサインインの後、アプリの MFA ポリシーに従ってチャレンジを行います。既定は `true` |
 | `ProvisioningAttributeParams` | いいえ | 下流のプロビジョニングに渡されるアサーションの属性 |
 | `AllowUnsolicitedResponses` | いいえ | この接続で、IdP 起点の (要求していない) レスポンスを受け入れます。既定は `false` |
+| `AllowUnstatedAuthTime` | いいえ | `prompt=login` または `max_age` を要求したリクエストで、`AuthnInstant` のないアサーションを受け入れます。[ユーザーを認証した時刻を示さないプロバイダー](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)を参照してください。既定は `false` |
 
 真偽値は、既定値を含めて起動のたびに初期投入のデータから書き込まれるため、初期投入された接続をオペレーターが管理 API で変更した場合、次の再起動でそれらは元に戻ります。初期投入のデータにキーがないフィールド (`SpCertificate`、`SignAuthnRequests`、`NameIdFormat`、`MetadataXml`、`IconUrl`) は保持されます。
 
@@ -506,6 +507,7 @@ OIDC ID プロバイダーを構成で定義します。これらは起動時に
 | `ShowOnLogin` | いいえ | ログイン画面にこの接続のボタンを表示します。既定は `true`。ドメインでルーティングされる接続は、これにかかわらずメールアドレスを先に入力する形で到達します |
 | `ChallengeMfaAfterLogin` | いいえ | IdP でのサインインの後、アプリの MFA ポリシーに従ってチャレンジを行います。既定は `true` |
 | `AutoLinkExistingByEmail` | いいえ | 初回のサインインを、同じメールアドレスを持つ既存のローカルアカウントにリンクします。既定は `false` |
+| `AllowUnstatedAuthTime` | いいえ | `prompt=login` または `max_age` を要求したリクエストで、`auth_time` のない id_token を受け入れます。[ユーザーを認証した時刻を示さないプロバイダー](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)を参照してください。既定は `false` |
 | `PassthroughParams`、`ProvisioningAttributeParams` | いいえ | IdP にそのまま渡されるパラメーター / 下流のプロビジョニングに渡されるパラメーター |
 | `RevalidateOnRefresh` | いいえ | リフレッシュトークンが使われたときに、上流のセッションを再確認します。既定は `false` |
 | `IsExternalConnection`、`SessionExpClaim` | いいえ | フェデレーションのセッションの設定。[フェデレーションのセッション](federated-sessions) を参照してください |

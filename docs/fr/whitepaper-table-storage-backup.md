@@ -159,7 +159,7 @@ Un calendrier de production typique pourrait ressembler à ceci :
 
 ## Restauration
 
-L'outil de restauration lit un répertoire de sauvegarde et réécrit les entités dans Azure Table Storage. Il prend en charge trois modes :
+L'outil de restauration lit un répertoire de sauvegarde et réécrit les entités dans Azure Table Storage. Lors d'une restauration dans un déploiement en service, les inscriptions doivent être désactivées jusqu'à la fin : une adresse dont l'utilisateur n'a pas encore été restauré peut être inscrite. L'outil prend en charge trois modes :
 
 **Upsert** (par défaut) : chaque entité est insérée ou remplacée. Les entités existantes ayant la même clé sont écrasées. C'est le mode le plus sûr pour la reprise après sinistre.
 

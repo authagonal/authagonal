@@ -117,7 +117,8 @@ public static class SamlEndpoints
 
         // Build redirect URL (no RelayState — the return URL is server-side state now)
         var url = SamlRequestBuilder.BuildAuthnRequestUrl(
-            requestId, issuer, acsUrl, metadata.SingleSignOnServiceUrl, loginHint, config.NameIdFormat);
+            requestId, issuer, acsUrl, metadata.SingleSignOnServiceUrl, loginHint, config.NameIdFormat,
+            forceAuthn: UpstreamAuthenticationDemand.From(SanitizeReturnUrl(returnUrl)).Any);
 
         // F54: sign the redirect binding when we have an SP key and either the connection forces it
         // or the IdP's metadata declares WantAuthnRequestsSigned (ADFS configured for signed requests).
@@ -167,6 +168,7 @@ public static class SamlEndpoints
         Authagonal.Core.Services.ISecretProvider secretProvider,
         IProvisioningOrchestrator provisioning,
         ISsoDomainStore ssoDomainStore,
+        IOrganizationStore organizationStore,
         IOrganizationMembershipStore memberships,
         IConfiguration configuration,
         IOptions<AuthOptions> authOptions,
@@ -237,6 +239,12 @@ public static class SamlEndpoints
             var responseXml = System.Text.Encoding.UTF8.GetString(responseBytes);
             var quickDoc = Services.Saml.SamlResponseParser.LoadHardened(responseXml);
             expectedInResponseTo = quickDoc.DocumentElement?.Attributes?["InResponseTo"]?.Value;
+        }
+        catch (Services.Saml.SamlXmlLimitException ex)
+        {
+            // Not "unsolicited": the document is refused outright, with the answer any unreadable one gets.
+            logger.LogWarning(ex, "SAML response is outside the accepted XML limits; refusing");
+            return RedirectWithError(relayState, "saml_error", "Invalid XML in SAML response.");
         }
         catch
         {
@@ -485,6 +493,24 @@ public static class SamlEndpoints
             return Results.BadRequest(new { error = "saml_replay", error_description = "SAML assertion replay detected." });
         }
 
+        // Refused before anything is created or linked for a sign-in that will not be completed.
+        var statedAuthTime = parseResult.AuthnInstant?.ToUnixTimeSeconds();
+        if (UpstreamAuthenticationDemand.SessionClaims(
+                relayState, statedAuthTime, DateTimeOffset.UtcNow, config.AllowUnstatedAuthTime,
+                statedUnreadable: parseResult.AuthnInstantUnreadable) is not { } authenticationClaims)
+        {
+            if (statedAuthTime is > 0)
+                logger.LogWarning("SAML AuthnInstant is too old for the request on connection {ConnectionId}", connectionId);
+            else if (parseResult.AuthnInstantUnreadable || statedAuthTime is not null)
+                logger.LogWarning(
+                    "SAML AuthnInstant is not a time, and the request needs one, on connection {ConnectionId}", connectionId);
+            else
+                logger.LogWarning(
+                    "SAML assertion states no AuthnInstant, which the request needs, on connection {ConnectionId} (AllowUnstatedAuthTime is off)",
+                    connectionId);
+            return RedirectWithError(relayState, "login_required", UpstreamAuthenticationDemand.NotMetDescription);
+        }
+
         // Map claims
         var userInfo = SamlClaimMapper.MapClaims(
             parseResult.NameId!, parseResult.NameIdFormat, parseResult.Attributes, parseResult.AttributeValues);
@@ -553,6 +579,8 @@ public static class SamlEndpoints
         // Match an existing local account by email only when the connection is explicitly authorised
         // for that email's domain (AllowedDomains vouches the IdP owns it). Without that vouching we
         // refuse to attach this IdP to a pre-existing account, preventing account takeover.
+        var adoptedUnconfirmed = false;
+        var adoption = FederatedDomainTrust.Adoption.Refused;
         if (user is null)
         {
             var existingByEmail = await userStore.FindByEmailAsync(email, ct);
@@ -561,6 +589,17 @@ public static class SamlEndpoints
                 if (!domainAllowed)
                 {
                     logger.LogWarning("SAML login rejected: email {Email} matches an existing account but connection {ConnectionId} is not authorised for its domain", email, connectionId);
+                    return RedirectWithError(relayState, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
+                }
+
+                // The connection must also be able to speak for the domain given which organisation has
+                // verified it, and an organisation's own connection may not take another's account.
+                adoption = await FederatedDomainTrust.MayAdoptAsync(
+                    organizationStore, memberships, connectionId, config.OrganizationId,
+                    config.AllowedDomains, emailDomain, existingByEmail, logger, ct);
+                if (adoption == FederatedDomainTrust.Adoption.Refused)
+                {
+                    logger.LogWarning("SAML adoption rejected: connection {ConnectionId} may not adopt the existing account for {Email}", connectionId, email);
                     return RedirectWithError(relayState, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
                 }
 
@@ -614,6 +653,7 @@ public static class SamlEndpoints
                 }
 
                 user = existingByEmail;
+                adoptedUnconfirmed = !existingByEmail.EmailConfirmed;
             }
         }
 
@@ -645,9 +685,9 @@ public static class SamlEndpoints
             // connection and inherits the squatter's still-attached external login. What closes it is that
             // adoption no longer inherits a foreign binding; see FederationAdoptionPolicy.
             //
-            // Note this account is created with EmailConfirmed = true — the SAML assertion is the
-            // vouching — which is why the connection's authority over the domain has to be established
-            // before the assertion is allowed to mean that.
+            // Note this account is created with EmailConfirmed = true when the connection may speak for
+            // the domain — the SAML assertion is the vouching — which is why that authority has to be
+            // established before the assertion is allowed to mean it.
             var jitEmailDomain = email.Split('@').Last().ToLowerInvariant();
             var jitDomainOwner = await ssoDomainStore.GetAsync(jitEmailDomain, ct);
             if (jitDomainOwner is not null && !string.Equals(jitDomainOwner.ConnectionId, connectionId, StringComparison.Ordinal))
@@ -659,12 +699,20 @@ public static class SamlEndpoints
                     "This email domain is managed by a different identity provider. Contact your administrator.");
             }
 
+            var standing = await FederatedDomainTrust.EvaluateAsync(
+                organizationStore, config.OrganizationId, config.AllowedDomains, jitEmailDomain, logger, ct);
+            if (standing == FederatedDomainTrust.Standing.Refused)
+            {
+                logger.LogWarning("SAML JIT rejected for connection {ConnectionId}: domain {Domain} is verified by another organization", connectionId, jitEmailDomain);
+                return RedirectWithError(relayState, "access_denied", "Your email domain is not permitted for this connection.");
+            }
+
             user = new AuthUser
             {
                 Id = Guid.NewGuid().ToString("N"),
                 Email = email,
                 NormalizedEmail = email.ToUpperInvariant(),
-                EmailConfirmed = true,
+                EmailConfirmed = standing == FederatedDomainTrust.Standing.Vouches,
                 FirstName = userInfo.FirstName,
                 LastName = userInfo.LastName,
                 CreatedAt = DateTimeOffset.UtcNow,
@@ -673,7 +721,7 @@ public static class SamlEndpoints
                     System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
             };
 
-            foreach (var kv in provisioningAttributes)
+            foreach (var kv in provisioningAttributes.Where(a => !OwnMarks.Is(a.Key)))
                 user.CustomAttributes[kv.Key] = kv.Value;
 
             // Uninvited SSO auto-provision: tag the user with the connection they federated through so the
@@ -681,6 +729,9 @@ public static class SamlEndpoints
             // by org id) rather than creating a new one. Only when there was no invite context.
             if (config.AllowUninvitedJit && provisioningAttributes.Count == 0)
                 user.CustomAttributes["federated_connection"] = config.ConnectionName;
+
+            if (string.IsNullOrWhiteSpace(config.OrganizationId))
+                FederatedAdoptionReset.RememberCreated(user);
 
             await userStore.CreateAsync(user, ct);
             createdUser = true;
@@ -737,9 +788,17 @@ public static class SamlEndpoints
             return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
         }
 
+        // Before the link below, so a removal that fails leaves the account unadopted.
+        if (adoptedUnconfirmed)
+            user = await FederatedAdoptionReset.AdoptAsync(
+                user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
+                userStore, mfaStore, grantStore,
+                httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, ct: ct);
+
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or
         // repoint one that names a user who no longer exists.
         if (existingLogin?.UserId != user.Id)
+
         {
             var login = new ExternalLoginInfo
             {
@@ -792,11 +851,22 @@ public static class SamlEndpoints
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
                 memberships, config.OrganizationId, user.Id, connectionId, logger,
                 httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
+
+            // Somebody removed and signing in through it again gets back what the removal took off their account.
+            if (user.CustomAttributes.ContainsKey(OrganizationOperations.ClearedTagAttribute + config.OrganizationId))
+            {
+                await OrganizationOperations.RestoreTagAsync(
+                    userStore, memberships, config.OrganizationId, user.Id, logger, ct);
+                user = await userStore.GetAsync(user.Id, ct) ?? user;
+            }
         }
         // The IdP's own session bound, carried onto the cookie as session_max_exp — the claim the subject
         // resolver reads, which clamps every access, id and refresh token issued from this session.
         if (parseResult.SessionNotOnOrAfter is { } idpSessionBound)
             federationClaims.Add(new Claim("session_max_exp", idpSessionBound.ToUnixTimeSeconds().ToString()));
+
+        // When the IdP authenticated the user (auth_time). In this list so it survives the MFA step too.
+        federationClaims.AddRange(authenticationClaims);
 
         var loginAppBase = configuration["LoginAppUrl"] ?? "/login";
         if (config.ChallengeMfaAfterLogin)
@@ -834,8 +904,6 @@ public static class SamlEndpoints
 
         // The same list the MFA branch parks — assembled once, above.
         claims.AddRange(federationClaims);
-
-        claims.Add(new Claim(CookieSignInHelper.AuthTimeClaim, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()));
 
         var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
         var principal = new ClaimsPrincipal(identity);
@@ -1458,18 +1526,20 @@ public static class SamlEndpoints
     {
         try
         {
-            var xml = isPost
-                ? System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(value))
-                : SamlRedirectBinding.Inflate(value);
-            var doc = new System.Xml.XmlDocument { PreserveWhitespace = true, XmlResolver = null };
-            using var reader = System.Xml.XmlReader.Create(new StringReader(xml), new System.Xml.XmlReaderSettings
+            string xml;
+            if (isPost)
             {
-                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
-                XmlResolver = null,
-                MaxCharactersFromEntities = 0,
-            });
-            doc.Load(reader);
-            return doc;
+                // The POST binding is held to the size Inflate allows the redirect binding.
+                var bytes = Convert.FromBase64String(value);
+                if (bytes.Length > SamlRedirectBinding.MaxRedirectMessageBytes)
+                    throw new InvalidOperationException("SAML SLO message exceeds the size limit.");
+                xml = System.Text.Encoding.UTF8.GetString(bytes);
+            }
+            else
+            {
+                xml = SamlRedirectBinding.Inflate(value);
+            }
+            return SamlResponseParser.LoadHardened(xml);
         }
         catch (Exception ex)
         {

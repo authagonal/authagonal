@@ -248,7 +248,7 @@ DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 GET /api/v1/profile/{userId}/organizations
 ```
 
-Devuelve `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: cada organización de la que el usuario tiene una pertenencia, sea cual sea su estado. `groupRoles`, los roles que dan los [grupos SCIM](scim#groups) del usuario, se omite cuando está vacío. Se omite una pertenencia cuya organización ya no existe.
+Devuelve `{ "items": [ { "organizationId", "slug", "name", "status", "roles", "groupRoles" } ] }`: cada organización de la que el usuario tiene una pertenencia, sea cual sea su estado, excepto `removed`. `groupRoles`, los roles que dan los [grupos SCIM](scim#groups) del usuario, se omite cuando está vacío. Se omite una pertenencia cuya organización ya no existe.
 
 ### Invitar a un usuario {#invite-user}
 
@@ -323,7 +323,7 @@ PUT    /api/v1/saml/connections/{connectionId}     # Update (partial: only suppl
 DELETE /api/v1/saml/connections/{connectionId}     # Delete
 ```
 
-La creación requiere `connectionName`, `entityId` y **exactamente uno de** `metadataLocation` (una URL de metadatos) o `metadataXml` (metadatos del IdP pegados, para IdP sin URL de metadatos; se validan sintácticamente y se condensan al guardar). Opcionales: `nameIdFormat` (omítalo para el valor predeterminado emailAddress, `"none"` para omitir NameIDPolicy, recomendado para ADFS, o una URN de formato NameID), `signAuthnRequests`, `iconUrl`, `allowedDomains`, `disableJitProvisioning`, `organizationId`. Cada conexión recibe un par de claves de SP generado por el servidor, que la API nunca devuelve. Consulte [SAML](saml) para más detalles.
+La creación requiere `connectionName`, `entityId` y **exactamente uno de** `metadataLocation` (una URL de metadatos) o `metadataXml` (metadatos del IdP pegados, para IdP sin URL de metadatos; se validan sintácticamente y se condensan al guardar). Opcionales: `nameIdFormat` (omítalo para el valor predeterminado emailAddress, `"none"` para omitir NameIDPolicy, recomendado para ADFS, o una URN de formato NameID), `signAuthnRequests`, `iconUrl`, `allowedDomains`, `disableJitProvisioning`, `organizationId`, `allowUnstatedAuthTime` (por defecto `false`, también se acepta al actualizar, consulte [un proveedor que no dice cuándo autenticó al usuario](auth-api#a-provider-that-does-not-say-when-it-authenticated-the-user)). Cada conexión recibe un par de claves de SP generado por el servidor, que la API nunca devuelve. Consulte [SAML](saml) para más detalles.
 
 `organizationId` limita la conexión a una [organización](organizations): solo se ofrece cuando esa organización está seleccionada, sus `allowedDomains` solo se comparan dentro de ella (y *no* se escriben en el índice de dominios de SSO de todo el inquilino), y todo el que inicia sesión a través de ella se convierte en miembro de ella. Omitido o `null` = una conexión de nivel de inquilino. Una organización que no existe produce `400 unknown_organization`. En una actualización, `null` (campo ausente) deja el alcance como está, `""` devuelve la conexión al nivel de inquilino, y cualquiera de los dos sentidos reescribe el índice de dominios en consecuencia. Consulte [Conexiones limitadas a una organización](self-service-sso#organisation-scoped-connections).
 
@@ -332,12 +332,13 @@ La creación requiere `connectionName`, `entityId` y **exactamente uno de** `met
 ```
 POST   /api/v1/oidc/connections                    # Create
 GET    /api/v1/oidc/connections/{connectionId}     # Get one
+PUT    /api/v1/oidc/connections/{connectionId}     # Update allowUnstatedAuthTime
 DELETE /api/v1/oidc/connections/{connectionId}     # Delete
 ```
 
-La creación requiere `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Opcionales: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (con el mismo significado que en una conexión SAML, arriba). El secreto del cliente está protegido en reposo y nunca se devuelve. Consulte [Federación OIDC](oidc-federation).
+La creación requiere `connectionName`, `metadataLocation`, `clientId`, `clientSecret`, `redirectUrl`. Opcionales: `iconUrl`, `allowedDomains`, `passthroughParams`, `organizationId` (con el mismo significado que en una conexión SAML, arriba), `allowUnstatedAuthTime` (por defecto `false`). El secreto del cliente está protegido en reposo y nunca se devuelve. La ruta de actualización solo admite `allowUnstatedAuthTime`: un campo que no conoce se ignora, como en la ruta de actualización SAML, y un campo omitido queda como está. Consulte [Federación OIDC](oidc-federation).
 
-Una conexión SAML u OIDC **de nivel de inquilino** también acepta `registrationDomains`, una lista de dominios de correo: al registrarse, una dirección en uno de ellos (o en un subdominio) se dirige a esa conexión con `409 sso_required` y una `redirectUrl` que lleva la dirección como `loginHint`. Así, una política como `["acme.com", "acme.co.uk"]` pasa a ser configuración. Cada entrada se recorta, se pasa a minúsculas y se deduplica, y debe ser un dominio simple (`400 invalid_domain`). Se establece al crear, se reemplaza al actualizar cuando se indica (omitirla la deja como está) y se lee de vuelta como `registrationDomains`. Solo una conexión SAML se puede actualizar; la lista de una conexión OIDC queda fijada al crearla. Una conexión propia de la organización no puede llevarlos: `400 invalid_request`. A diferencia de `allowedDomains`, nunca rechaza un inicio de sesión con contraseña; véase [Dominios de registro](organizations#registration-domains).
+Una conexión SAML u OIDC **de nivel de inquilino** también acepta `registrationDomains`, una lista de dominios de correo: al registrarse, una dirección en uno de ellos (o en un subdominio) se dirige a esa conexión con `409 sso_required` y una `redirectUrl` que lleva la dirección como `loginHint`. Así, una política como `["acme.com", "acme.co.uk"]` pasa a ser configuración. Cada entrada se recorta, se pasa a minúsculas y se deduplica, y debe ser un dominio simple (`400 invalid_domain`). Se establece al crear, se reemplaza al actualizar cuando se indica (omitirla la deja como está) y se lee de vuelta como `registrationDomains`. La lista de una conexión OIDC queda fijada al crearla: su ruta de actualización solo acepta `allowUnstatedAuthTime`. Una conexión propia de la organización no puede llevarlos: `400 invalid_request`. A diferencia de `allowedDomains`, nunca rechaza un inicio de sesión con contraseña; véase [Dominios de registro](organizations#registration-domains).
 
 ### Dominios de SSO {#sso-domains}
 
@@ -667,7 +668,7 @@ Elimina todas las pertenencias y luego la organización. Eliminar una organizaci
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Una página, ordenada por id de usuario, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` y `name` proceden del registro del usuario y son nulos cuando ya no existe. `roles` son los roles que establece esta API. `groupRoles` son los que dan los [grupos SCIM](scim#groups) del miembro; se omite cuando está vacío. `scim` es `{ "userName", "externalId", "createdAccount", "roleNames" }`, cómo llama el [directorio](scim#members) de la organización al miembro; se omite cuando SCIM nunca ha tocado la pertenencia. `404 organization_not_found`, `400 invalid_cursor`.
+Una página, ordenada por id de usuario, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` y `name` proceden del registro del usuario y son nulos cuando ya no existe. `roles` son los roles que establece esta API. `groupRoles` son los que dan los [grupos SCIM](scim#groups) del miembro; se omite cuando está vacío. `scim` es `{ "userName", "externalId", "createdAccount", "roleNames" }`, cómo llama el [directorio](scim#members) de la organización al miembro; se omite cuando SCIM nunca ha tocado la pertenencia. `404 organization_not_found`, `400 invalid_cursor`. Una pertenencia [`removed`](organizations#granting-membership) no se lista y no se puede actualizar (`404 membership_not_found`). Añadir a la persona la sustituye, y [quitarla](#remove-member) borra el `organizationId` de la cuenta cuando nombra a esta organización.
 
 ### Añadir un miembro {#add-member}
 
@@ -895,5 +896,6 @@ Restricciones:
 
 - Los ámbitos se limitan a los `AllowedScopes` del cliente; solicitar cualquier ámbito que el propio cliente no podría solicitar devuelve `400 invalid_scope`.
 - El ámbito de administración (`AdminApi:Scope`, por defecto `authagonal-admin`) **no** puede emitirse a través de este endpoint; solicitarlo devuelve `403 forbidden_scope`. Esto impide que un token de administración (posiblemente de duración limitada) emita un token de acceso o de actualización de administración de larga duración.
+- Una solicitud cuya organización no se puede determinar devuelve `400 access_denied` o `400 account_selection_required`.
 
 La respuesta es una respuesta de token estándar con `access_token`, `refresh_token`, `id_token` opcional, `expires_in` y el `scope` concedido (separado por espacios).

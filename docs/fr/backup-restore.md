@@ -128,6 +128,8 @@ ne sert à rien.
 
 ## Restauration {#restore}
 
+**Désactivez les inscriptions pendant une restauration dans un déploiement en service.** L'index des e-mails et les profils utilisateur sont restaurés depuis des tables distinctes. Un nouvel utilisateur dont l'adresse est indexée vers un utilisateur sans profil reprend l'adresse : une adresse dont l'utilisateur n'a pas encore été restauré peut donc être inscrite. Bloquez `POST /api/auth/register` devant le serveur jusqu'à la fin de la restauration, et suspendez les autres voies qui créent des utilisateurs (provisionnement SCIM, première connexion par un fournisseur d'identité, l'API d'administration).
+
 ```bash
 dotnet run --project tools/Authagonal.Restore -- \
   --connection-string "DefaultEndpointsProtocol=https;..." \

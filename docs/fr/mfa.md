@@ -129,6 +129,14 @@ Lorsque `mfaSetupRequired` est renvoyé, la réponse inclut un `setupToken`. Ce 
 
 Les utilisateurs enrôlent une MFA via les points de terminaison de configuration en libre-service. Ceux-ci exigent soit une session par cookie authentifiée, soit un jeton de configuration.
 
+### Quelles sessions peuvent modifier les facteurs {#which-sessions-can-change-factors}
+
+L'enrôlement du **premier** facteur fonctionne depuis une session ouverte avec le seul mot de passe ou avec un jeton de configuration. Dès qu'un compte a un facteur actif (la MFA est activée et un identifiant TOTP ou passkey confirmé, ou un code de récupération inutilisé, est enregistré), ajouter, supprimer et régénérer des facteurs exige une session ayant effectué une authentification multifacteur : un défi vérifié, une connexion par passkey ou une connexion par un IdP externe. Toute autre session reçoit `403 mfa_required` ; reconnectez-vous avec le second facteur et réessayez.
+
+Le tampon de sécurité du compte est renouvelé avant que le premier facteur ne devienne actif. La session qui a effectué l'enrôlement est réémise avec le nouveau tampon et marquée comme authentifiée par MFA : elle reste donc connectée. Les autres sessions par cookie prennent fin lors de leur prochaine vérification du tampon (`Auth:SecurityStampRevalidationMinutes`), et ces points de terminaison, `/connect/authorize`, l'approbation d'un appareil et le consentement les refusent immédiatement. Les jetons de rafraîchissement OAuth ne sont pas liés au tampon et continuent de fonctionner.
+
+Les jetons de configuration et les défis MFA sont liés au tampon sous lequel ils ont été émis. S'il change (un changement de mot de passe, par exemple), ils sont refusés et l'utilisateur se reconnecte. Un lien de vérification d'e-mail envoyé avant l'enrôlement cesse aussi de fonctionner. Un utilisateur qui a un mot de passe confirme l'adresse par une réinitialisation du mot de passe ; pour un compte qui n'en a pas, un administrateur envoie un nouvel e-mail de vérification (`POST /api/v1/profile/{userId}/send-verification-email`, voir l'[API d'administration](admin-api#send-verification-email)).
+
 ### Configuration TOTP {#totp-setup}
 
 1. Appelez `POST /api/auth/mfa/totp/setup`, qui renvoie un code QR (`data:image/png;base64,...`), une `manualKey` (en Base32, pour la saisie manuelle) et un jeton de configuration

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -159,6 +160,10 @@ public static class OidcEndpoints
         if (!string.IsNullOrWhiteSpace(loginHint))
             authorizationUrl += $"&login_hint={Uri.EscapeDataString(loginHint)}";
 
+        // prompt=login and max_age from the downstream /authorize request are always passed on.
+        var demand = UpstreamAuthenticationDemand.From(effectiveReturnUrl);
+        authorizationUrl = demand.AppendTo(authorizationUrl);
+
         // Whitelisted passthroughs from the downstream /authorize request to upstream.
         // Source order: returnUrl query first (canonical, since returnUrl IS the
         // original /authorize URL), then this endpoint's own query as a fallback so
@@ -170,6 +175,7 @@ public static class OidcEndpoints
                 config.PassthroughParams, effectiveReturnUrl, httpContext.Request.Query);
             foreach (var (key, value) in passthroughs)
             {
+                if (demand.Supplies(key)) continue;
                 authorizationUrl += $"&{Uri.EscapeDataString(key)}={Uri.EscapeDataString(value)}";
             }
         }
@@ -195,6 +201,7 @@ public static class OidcEndpoints
         Authagonal.Core.Services.ITenantContext tenantContext,
         IProvisioningOrchestrator provisioning,
         ISsoDomainStore ssoDomainStore,
+        IOrganizationStore organizationStore,
         IOrganizationMembershipStore memberships,
         IConfiguration configuration,
         IOptions<AuthOptions> authOptions,
@@ -373,14 +380,32 @@ public static class OidcEndpoints
             return RedirectWithError(returnUrl, "oidc_error", "Nonce validation failed");
         }
 
+        // Refused before anything is created or linked for a sign-in that will not be completed.
+        var statedAuthTime = ReadUnixSecondsClaim(validationResult.Claims, "auth_time");
+        if (UpstreamAuthenticationDemand.SessionClaims(
+                returnUrl, statedAuthTime, DateTimeOffset.UtcNow, config.AllowUnstatedAuthTime,
+                statedUnreadable: statedAuthTime is null && validationResult.Claims.ContainsKey("auth_time")) is not { } authenticationClaims)
+        {
+            if (statedAuthTime is > 0)
+                logger.LogWarning("OIDC auth_time is too old for the request on connection {ConnectionId}", stateData.ConnectionId);
+            else
+                logger.LogWarning(
+                    "OIDC id_token states no auth_time, which the request needs, on connection {ConnectionId} (AllowUnstatedAuthTime is off)",
+                    stateData.ConnectionId);
+            return RedirectWithError(returnUrl, "login_required", UpstreamAuthenticationDemand.NotMetDescription);
+        }
+
         // Extract claims from validated id_token
         var sub = Claim(validationResult.Claims, "sub");
         var email = ExtractEmail(validationResult.Claims);
         var emailVerified = validationResult.Claims.TryGetValue("email_verified", out var evClaim)
             && (evClaim is bool evBool ? evBool : bool.TryParse(evClaim?.ToString(), out var evParsed) && evParsed);
+        var emailDenied = FederatedDomainTrust.IsExplicitlyUnverified(evClaim);
         var name = Claim(validationResult.Claims, "name");
         var givenName = Claim(validationResult.Claims, "given_name");
         var familyName = Claim(validationResult.Claims, "family_name");
+
+        var tokenCarriedEmail = !string.IsNullOrEmpty(email);
 
         // If no email in id_token, try userinfo endpoint
         if (string.IsNullOrEmpty(email) && !string.IsNullOrEmpty(accessToken) && !string.IsNullOrEmpty(discovery.UserinfoEndpoint))
@@ -404,6 +429,7 @@ public static class OidcEndpoints
                         email = userinfoEmail;
                         emailVerified = userinfoClaims.TryGetValue("email_verified", out var uev)
                             && (uev is bool uevBool ? uevBool : bool.TryParse(uev?.ToString(), out var uevParsed) && uevParsed);
+                        emailDenied |= FederatedDomainTrust.IsExplicitlyUnverified(uev);
                     }
                     name ??= userinfoClaims.GetValueOrDefault("name") as string;
                     givenName ??= userinfoClaims.GetValueOrDefault("given_name") as string;
@@ -481,6 +507,8 @@ public static class OidcEndpoints
         // authorised for that email's domain (AllowedDomains vouches the IdP owns it). email_verified is
         // an upstream-controlled boolean and is NOT sufficient to seize a pre-existing (possibly admin)
         // account — this matches SAML's stance (F36) and closes the takeover against a permissive IdP.
+        var adoptedUnconfirmed = false;
+        var adoption = FederatedDomainTrust.Adoption.Refused;
         if (user is null)
         {
             var existingByEmail = await userStore.FindByEmailAsync(email, ct);
@@ -489,6 +517,30 @@ public static class OidcEndpoints
                 if (!domainAllowed && !config.EffectiveAutoLinkExistingByEmail)
                 {
                     logger.LogWarning("OIDC login rejected: email {Email} matches an existing account but connection {ConnectionId} is not authorised for its domain", email, stateData.ConnectionId);
+                    return RedirectWithError(returnUrl, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
+                }
+
+                // A token that names the address and says nothing of email_verified leaves userinfo to disown
+                // it. Asked only here, so no other sign-in gains the call; and an address the token did not
+                // carry has had userinfo read for it above.
+                if (tokenCarriedEmail && !validationResult.Claims.ContainsKey("email_verified")
+                    && !string.IsNullOrEmpty(accessToken) && !string.IsNullOrEmpty(discovery.UserinfoEndpoint))
+                {
+                    emailDenied = await UserinfoDisownsEmailAsync(
+                        httpClientFactory, discovery.UserinfoEndpoint, accessToken, sub, email,
+                        stateData.ConnectionId, logger, ct);
+                }
+
+                // Adoption also needs an upstream that has not disowned the address, a connection that may
+                // speak for its domain given which organisation has verified it, and, for an organisation's
+                // own connection, an account that is not another organisation's.
+                if (!emailDenied)
+                    adoption = await FederatedDomainTrust.MayAdoptAsync(
+                        organizationStore, memberships, stateData.ConnectionId, config.OrganizationId,
+                        config.AllowedDomains, emailDomain, existingByEmail, logger, ct);
+                if (adoption == FederatedDomainTrust.Adoption.Refused)
+                {
+                    logger.LogWarning("OIDC adoption rejected: connection {ConnectionId} may not adopt the existing account for {Email} (upstream disowned the address: {Denied})", stateData.ConnectionId, email, emailDenied);
                     return RedirectWithError(returnUrl, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
                 }
 
@@ -541,6 +593,7 @@ public static class OidcEndpoints
                 }
 
                 user = existingByEmail;
+                adoptedUnconfirmed = !existingByEmail.EmailConfirmed;
             }
         }
 
@@ -595,6 +648,14 @@ public static class OidcEndpoints
                     "This email domain is managed by a different identity provider. Contact your administrator.");
             }
 
+            var standing = await FederatedDomainTrust.EvaluateAsync(
+                organizationStore, config.OrganizationId, config.AllowedDomains, jitEmailDomain, logger, ct);
+            if (standing == FederatedDomainTrust.Standing.Refused)
+            {
+                logger.LogWarning("JIT rejected for OIDC connection {ConnectionId}: domain {Domain} is verified by another organization", stateData.ConnectionId, jitEmailDomain);
+                return RedirectWithError(returnUrl, "access_denied", "Your email domain is not permitted for this connection.");
+            }
+
             user = new AuthUser
             {
                 // Trusted first-party connections (e.g. bullclip's guest-link provider) adopt the
@@ -602,7 +663,7 @@ public static class OidcEndpoints
                 Id = config.EffectiveUseUpstreamSubjectAsUserId ? providerKey : Guid.NewGuid().ToString("N"),
                 Email = email,
                 NormalizedEmail = email.ToUpperInvariant(),
-                EmailConfirmed = emailVerified,
+                EmailConfirmed = emailVerified && standing == FederatedDomainTrust.Standing.Vouches,
                 FirstName = givenName,
                 LastName = familyName,
                 CreatedAt = DateTimeOffset.UtcNow,
@@ -610,7 +671,7 @@ public static class OidcEndpoints
                 SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
             };
 
-            foreach (var kv in provisioningAttributes)
+            foreach (var kv in provisioningAttributes.Where(a => !OwnMarks.Is(a.Key)))
                 user.CustomAttributes[kv.Key] = kv.Value;
 
             // Uninvited SSO auto-provision: tag the user with the connection they federated through so the
@@ -618,6 +679,9 @@ public static class OidcEndpoints
             // there was no invite context. Mirrors the SAML path.
             if (config.AllowUninvitedJit && provisioningAttributes.Count == 0)
                 user.CustomAttributes["federated_connection"] = config.ConnectionName;
+
+            if (string.IsNullOrWhiteSpace(config.OrganizationId))
+                FederatedAdoptionReset.RememberCreated(user);
 
             await userStore.CreateAsync(user, ct);
             createdUser = true;
@@ -674,9 +738,17 @@ public static class OidcEndpoints
             return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
         }
 
+        // Before the link below, so a removal that fails leaves the account unadopted.
+        if (adoptedUnconfirmed)
+            user = await FederatedAdoptionReset.AdoptAsync(
+                user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
+                userStore, mfaStore, grantStore,
+                httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, ct: ct);
+
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or
         // repoint one that names a user who no longer exists.
         if (existingLogin?.UserId != user.Id)
+
         {
             var login = new ExternalLoginInfo
             {
@@ -758,6 +830,14 @@ public static class OidcEndpoints
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
                 memberships, config.OrganizationId, user.Id, stateData.ConnectionId, logger,
                 httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
+
+            // Somebody removed and signing in through it again gets back what the removal took off their account.
+            if (user.CustomAttributes.ContainsKey(OrganizationOperations.ClearedTagAttribute + config.OrganizationId))
+            {
+                await OrganizationOperations.RestoreTagAsync(
+                    userStore, memberships, config.OrganizationId, user.Id, logger, ct);
+                user = await userStore.GetAsync(user.Id, ct) ?? user;
+            }
         }
 
         if (config.RevalidateOnRefresh && !string.IsNullOrEmpty(upstreamRefreshToken))
@@ -793,6 +873,9 @@ public static class OidcEndpoints
         }
 
         var loginAppBase = configuration["LoginAppUrl"] ?? "/login";
+        // When the upstream authenticated the user (auth_time). In this list so it survives the MFA step too.
+        federationClaims.AddRange(authenticationClaims);
+
         if (config.ChallengeMfaAfterLogin)
         {
             var mfaRedirect = await FederatedMfaFlow.MaybeChallengeAsync(
@@ -826,8 +909,6 @@ public static class OidcEndpoints
 
         // The same list the MFA branch parks — assembled once, above.
         claims.AddRange(federationClaims);
-
-        claims.Add(new Claim(CookieSignInHelper.AuthTimeClaim, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()));
 
         var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
         var principal = new ClaimsPrincipal(identity);
@@ -950,6 +1031,46 @@ public static class OidcEndpoints
         return claims;
     }
 
+    /// <summary>
+    /// True when userinfo answers for this subject and says <c>email_verified: false</c> of
+    /// <paramref name="email"/>. Anything else, a failed fetch included, is no claim.
+    /// </summary>
+    private static async Task<bool> UserinfoDisownsEmailAsync(
+        IHttpClientFactory httpClientFactory,
+        string userinfoEndpoint,
+        string accessToken,
+        string subject,
+        string email,
+        string connectionId,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        try
+        {
+            var claims = await FetchUserinfoAsync(httpClientFactory, userinfoEndpoint, accessToken, ct);
+
+            // OIDC Core 5.3.2 (F48b), as where userinfo supplies the address.
+            var userinfoSub = claims.GetValueOrDefault("sub") as string;
+            if (string.IsNullOrEmpty(userinfoSub) || !string.Equals(userinfoSub, subject, StringComparison.Ordinal))
+            {
+                logger.LogWarning("OIDC userinfo sub mismatch for connection {ConnectionId}; ignoring userinfo response", connectionId);
+                return false;
+            }
+
+            // What it says of a different address says nothing about this one.
+            var userinfoEmail = ExtractEmailFromJson(claims);
+            if (!string.IsNullOrEmpty(userinfoEmail) && !string.Equals(userinfoEmail, email, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return FederatedDomainTrust.IsExplicitlyUnverified(claims.GetValueOrDefault("email_verified"));
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to fetch userinfo for connection {ConnectionId}", connectionId);
+            return false;
+        }
+    }
+
     private static string? Claim(IDictionary<string, object> claims, string key)
         => claims.TryGetValue(key, out var v) ? v as string : null;
 
@@ -970,10 +1091,20 @@ public static class OidcEndpoints
         {
             long l => l,
             int i => i,
-            double d => (long)d,
-            string s when long.TryParse(s, out var parsed) => parsed,
+            double d => Seconds(d),
+            decimal m => Seconds((double)m),
+            string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) => Seconds(parsed),
             _ => null
         };
+
+        // Whole seconds, rounded down, and kept to what DateTimeOffset can hold. "NaN" and "Infinity" parse
+        // as doubles and are not times.
+        static long? Seconds(double value) => double.IsFinite(value)
+            ? (long)Math.Clamp(
+                Math.Floor(value),
+                DateTimeOffset.MinValue.ToUnixTimeSeconds(),
+                DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            : null;
     }
 
     private static string? ExtractEmail(IDictionary<string, object> claims)

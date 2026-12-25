@@ -183,10 +183,10 @@ public sealed partial class OrganizationOperations(
         if (metadata is not null)
         {
             // The backfill's legacy stamp outlives any replacement of the bag, so a re-run still matches
-            // the organisation after an admin edits its metadata (see LegacyOrganizationIdMetadataKey).
+            // the organisation after an admin edits its metadata (see LegacyOrganizationValue.MetadataKey).
             var replacement = new Dictionary<string, string>(metadata);
-            if (org.Metadata.TryGetValue(LegacyOrganizationIdMetadataKey, out var stamp))
-                replacement[LegacyOrganizationIdMetadataKey] = stamp;
+            if (org.Metadata.TryGetValue(LegacyOrganizationValue.MetadataKey, out var stamp))
+                replacement[LegacyOrganizationValue.MetadataKey] = stamp;
             org.Metadata = replacement;
         }
         org.UpdatedAt = DateTimeOffset.UtcNow;
@@ -224,7 +224,7 @@ public sealed partial class OrganizationOperations(
         // The credentials first, so that a directory stops writing into what is being emptied.
         await RevokeScopedTokensAsync(id, actor, ct);
         foreach (var membership in await membershipStore.ListByOrganizationAsync(id, ct))
-            await membershipStore.DeleteAsync(id, membership.UserId, ct);
+            await DeleteMembershipAsync(id, membership.UserId, ct);
         await DeleteGroupsAsync(id, ct);
 
         try
@@ -246,7 +246,7 @@ public sealed partial class OrganizationOperations(
         try
         {
             foreach (var membership in await membershipStore.ListByOrganizationAsync(id, CancellationToken.None))
-                await membershipStore.DeleteAsync(id, membership.UserId, CancellationToken.None);
+                await DeleteMembershipAsync(id, membership.UserId, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -309,23 +309,32 @@ public sealed partial class OrganizationOperations(
         if (await orgStore.GetAsync(organizationId, ct) is null)
             return OperationResult<ResultPage<MembershipDto>>.NotFound("organization_not_found");
 
-        OrganizationMembershipPage page;
+        // Removed rows are no members, so more of the store's pages are read until this one is full.
+        var wanted = KeysetCursor.ClampLimit(limit ?? DefaultPageSize);
+        var members = new List<OrganizationMembership>();
+        var next = NullIfEmpty(cursor);
         try
         {
-            page = await membershipStore.ListByOrganizationPageAsync(
-                organizationId, NullIfEmpty(cursor), limit ?? DefaultPageSize, ct);
+            do
+            {
+                var page = await membershipStore.ListByOrganizationPageAsync(
+                    organizationId, next, wanted - members.Count, ct);
+                members.AddRange(page.Items.Where(member => member.Status != MembershipStatus.Removed));
+                next = page.NextCursor;
+            }
+            while (next is not null && members.Count < wanted);
         }
         catch (ArgumentException)
         {
             return OperationResult<ResultPage<MembershipDto>>.Invalid("invalid_cursor", InvalidCursorMessage);
         }
 
-        var dtos = new List<MembershipDto>(page.Items.Count);
-        foreach (var membership in page.Items)
+        var dtos = new List<MembershipDto>(members.Count);
+        foreach (var membership in members)
             dtos.Add(MembershipDto.From(membership, await userStore.GetAsync(membership.UserId, ct)));
 
         return OperationResult<ResultPage<MembershipDto>>.Ok(
-            new ResultPage<MembershipDto> { Items = dtos, NextCursor = page.NextCursor });
+            new ResultPage<MembershipDto> { Items = dtos, NextCursor = next });
     }
 
     /// <summary>
@@ -349,7 +358,8 @@ public sealed partial class OrganizationOperations(
         if (user is null)
             return OperationResult<MembershipDto>.NotFound("user_not_found");
 
-        if (await membershipStore.GetAsync(organizationId, user.Id, ct) is not null)
+        var held = await membershipStore.GetAsync(organizationId, user.Id, ct);
+        if (held is { Status: not MembershipStatus.Removed })
             return OperationResult<MembershipDto>.Conflict("membership_exists");
 
         var roleList = roles ?? [];
@@ -371,9 +381,10 @@ public sealed partial class OrganizationOperations(
             CreatedAt = now,
         };
 
-        // Only where there is still none: a directory may have created one since the look above.
-        if (!await membershipStore.ReplaceIfUnchangedAsync(null, membership, ct))
+        // Only where there is still none, or the removed row: a directory may have created one since the look above.
+        if (!await membershipStore.ReplaceIfUnchangedAsync(held, membership, ct))
             return OperationResult<MembershipDto>.Conflict("membership_exists");
+        await RestoreTagAsync(userStore, membershipStore, organizationId, user.Id, logger, CancellationToken.None);
         await audit.LogAsync(new AuditEntry(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(MembershipDto.From(membership, user));
@@ -392,7 +403,7 @@ public sealed partial class OrganizationOperations(
         for (var attempt = 1; ; attempt++)
         {
             var read = await membershipStore.GetAsync(organizationId, userId, ct);
-            if (read is null)
+            if (read is null || read.Status == MembershipStatus.Removed)
                 return OperationResult<MembershipDto>.NotFound("membership_not_found");
 
             // A copy: a store may hand out the instance it holds, which is what the write compares against.
@@ -434,19 +445,25 @@ public sealed partial class OrganizationOperations(
     }
 
     /// <summary>
-    /// Removes a membership outright (not a status change), and the person's places in the organisation's groups
-    /// with it: left there, they would give the same person the groups' roles again if ever added back.
+    /// Removes a membership outright (not a status change), with the person's places in the organisation's groups
+    /// (left there, they would give the same person the groups' roles again if ever added back), and clears the
+    /// account's <see cref="AuthUser.OrganizationId"/> when it names this organisation, by its id or by the legacy
+    /// value it was backfilled from.
     /// </summary>
     public async Task<OperationResult<bool>> RemoveMemberAsync(
         string organizationId, string userId, string actor, CancellationToken ct)
     {
-        if (await membershipStore.GetAsync(organizationId, userId, ct) is null)
+        if (await membershipStore.GetAsync(organizationId, userId, ct) is not { } row)
             return OperationResult<bool>.NotFound("membership_not_found");
+
+        // Before the row goes, which is the only record that the organisation's directory had them.
+        if (row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false })
+            await RememberDirectoryHadAsync(userStore, organizationId, userId, ct);
 
         // The membership last, because it is what a repeated removal is allowed by.
         if (groupStore is not null)
             await AccountArtefactPurge.RemoveFromGroupsAsync(userId, groupStore, ScimClaims.OwnerKeyOf(organizationId), ct);
-        await membershipStore.DeleteAsync(organizationId, userId, ct);
+        await DeleteMembershipAsync(organizationId, userId, ct);
         // Again, for a group they were put in between the two, by somebody who still saw a member. Not on the
         // caller's token, and its failure does not fail the removal: the membership is gone, so none can be repeated.
         if (groupStore is not null)
@@ -469,6 +486,176 @@ public sealed partial class OrganizationOperations(
     }
 
     /// <summary>
+    /// Deletes a membership row together with the account tag naming the same organisation.
+    /// </summary>
+    /// <remarks>
+    /// A deleted row leaves nothing behind in any store, so a tag left in place would read as an account
+    /// that had never been a member, and would go on supplying <c>org_id</c>. The tag is cleared FIRST: a
+    /// failure between the two writes leaves the membership, never the tag alone.
+    /// </remarks>
+    private Task DeleteMembershipAsync(string organizationId, string userId, CancellationToken ct) =>
+        DeleteMembershipAsync(orgStore, userStore, membershipStore, organizationId, userId, ct);
+
+    /// <inheritdoc cref="DeleteMembershipAsync(string, string, CancellationToken)"/>
+    internal static async Task DeleteMembershipAsync(
+        IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
+        string organizationId, string userId, CancellationToken ct)
+    {
+        await ClearTagAsync(orgStore, userStore, membershipStore, organizationId, userId, ct);
+        await membershipStore.DeleteAsync(organizationId, userId, ct);
+    }
+
+    // Followed by an organisation's id: what a removal from it took off the account's tag, so that adding the
+    // person back puts it on again; and that its directory had them linked when an administrator deleted the
+    // membership, which lets the directory add them again.
+    internal const string ClearedTagAttribute = OwnMarks.Record + "cleared_organization:";
+    internal const string DirectoryHadAttribute = OwnMarks.Record + "directory_had:";
+
+    /// <summary>
+    /// Clears the account tag where it names this organisation, unless it is a legacy value that also names one
+    /// the person is an active member of, and notes on the account what it held.
+    /// </summary>
+    internal static async Task ClearTagAsync(
+        IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
+        string organizationId, string userId, CancellationToken ct)
+    {
+        // Still there for every caller, DeleteAsync included: it deletes the memberships first. Null only
+        // for a row orphaned earlier, where the id is all there is to compare with.
+        var organization = await orgStore.GetAsync(organizationId, ct);
+
+        for (var attempt = 0; ; attempt++)
+        {
+            var user = await userStore.GetAsync(userId, ct);
+            if (user?.OrganizationId is not { } tag || !await TagNamesAsync(orgStore, tag, organizationId, organization, ct))
+                break;
+            if (!string.Equals(tag, organizationId, StringComparison.Ordinal)
+                && await NamesAnotherMembershipAsync(orgStore, membershipStore, tag, organizationId, userId, ct))
+                break;
+
+            user.CustomAttributes[ClearedTagAttribute + organizationId] = tag;
+            user.OrganizationId = null;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            try
+            {
+                await userStore.UpdateAsync(user, ct);
+                break;
+            }
+            catch (UserNotFoundException)
+            {
+                break; // Deleted since the read: there is no field left to clear.
+            }
+            catch (InvalidOperationException) when (attempt < 2)
+            {
+                // The store refused a stale write; the next pass re-reads.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="legacyValue"/> also names another organisation that the user is an active member of.
+    /// </summary>
+    private static async Task<bool> NamesAnotherMembershipAsync(
+        IOrganizationStore orgStore, IOrganizationMembershipStore membershipStore, string legacyValue,
+        string organizationId, string userId, CancellationToken ct)
+    {
+        foreach (var listed in await membershipStore.ListByUserAsync(userId, ct))
+        {
+            if (string.Equals(listed.OrganizationId, organizationId, StringComparison.Ordinal)) continue;
+
+            var other = await orgStore.GetAsync(listed.OrganizationId, ct);
+            if (other is not null && LegacyOrganizationValue.Matches(other, legacyValue)
+                && (await membershipStore.GetAsync(other.Id, userId, ct))?.Status == MembershipStatus.Active)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static Task RememberDirectoryHadAsync(
+        IUserStore userStore, string organizationId, string userId, CancellationToken ct) =>
+        ChangeAccountAsync(userStore, userId, user =>
+        {
+            user.CustomAttributes[DirectoryHadAttribute + organizationId] = "true";
+            return true;
+        }, ct);
+
+    /// <summary>
+    /// For somebody who is a member again: puts back the account tag a removal from the organisation took off,
+    /// where nothing has taken its place, and drops the notes the removal left.
+    /// </summary>
+    /// <remarks>
+    /// Never throws for a store's failure: the membership is written by then, and the caller's request has done
+    /// what it asked. The tag can be set on the user.
+    /// </remarks>
+    internal static async Task RestoreTagAsync(
+        IUserStore userStore, IOrganizationMembershipStore membershipStore, string organizationId, string userId,
+        ILogger logger, CancellationToken ct)
+    {
+        try
+        {
+            if (await membershipStore.GetAsync(organizationId, userId, ct) is not { Status: not MembershipStatus.Removed })
+                return;
+
+            await ChangeAccountAsync(userStore, userId, user =>
+            {
+                var cleared = user.CustomAttributes.Remove(ClearedTagAttribute + organizationId, out var tag);
+                var had = user.CustomAttributes.Remove(DirectoryHadAttribute + organizationId);
+                if (cleared && string.IsNullOrEmpty(user.OrganizationId))
+                    user.OrganizationId = tag;
+                return cleared || had;
+            }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex,
+                "Could not put organization {OrganizationId} back on the account of {UserId}, who is a member again",
+                organizationId, userId);
+        }
+    }
+
+    // Written against the revision read, and read again when the store refuses it. `change` says whether there is
+    // anything to write.
+    private static async Task ChangeAccountAsync(
+        IUserStore userStore, string userId, Func<AuthUser, bool> change, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var user = await userStore.GetAsync(userId, ct);
+            if (user is null || !change(user))
+                return;
+
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            try
+            {
+                await userStore.UpdateAsync(user, ct);
+                return;
+            }
+            catch (UserNotFoundException)
+            {
+                return; // Deleted since the read.
+            }
+            catch (InvalidOperationException) when (attempt < 2)
+            {
+                // The store refused a stale write.
+            }
+        }
+    }
+
+    /// <summary>
+    /// True when the account tag <paramref name="tag"/> names this organisation: it is the id, or it is the
+    /// legacy value the organisation was backfilled from and no organisation has it as an id. A tag that is
+    /// some organisation's id names that one (as <see cref="OrganizationSelector"/> reads it), even where the
+    /// backfill stamped a second organisation with it.
+    /// </summary>
+    internal static async Task<bool> TagNamesAsync(
+        IOrganizationStore orgStore, string tag, string organizationId, Organization? organization, CancellationToken ct)
+    {
+        if (string.Equals(tag, organizationId, StringComparison.Ordinal)) return true;
+        if (organization is null || !LegacyOrganizationValue.Matches(organization, tag)) return false;
+        return await orgStore.GetAsync(tag, ct) is null;
+    }
+
+    /// <summary>
     /// Every organisation a user belongs to. A membership whose organisation no longer exists is skipped
     /// rather than surfaced with blank fields.
     /// </summary>
@@ -476,13 +663,16 @@ public sealed partial class OrganizationOperations(
         string userId, CancellationToken ct)
     {
         var results = new List<UserOrganizationDto>();
-        foreach (var membership in await membershipStore.ListByUserAsync(userId, ct))
+        foreach (var listed in await membershipStore.ListByUserAsync(userId, ct))
         {
-            var org = await orgStore.GetAsync(membership.OrganizationId, ct);
+            var org = await orgStore.GetAsync(listed.OrganizationId, ct);
             if (org is null) continue;
             // This list reads the copy kept by user, which a group change writes apart from the membership: a half-made
             // or a crossed write leaves it with other group roles, and the membership's are the ones tokens carry.
-            var held = (await membershipStore.GetAsync(membership.OrganizationId, userId, ct) ?? membership).GroupRoles;
+            var row = await membershipStore.GetAsync(listed.OrganizationId, userId, ct) ?? listed;
+            if (row.Status == MembershipStatus.Removed) continue;
+            // A copy left saying removed by a half-made add says nothing of the member there is.
+            var membership = listed.Status == MembershipStatus.Removed ? row : listed;
             results.Add(new UserOrganizationDto
             {
                 OrganizationId = org.Id,
@@ -490,7 +680,7 @@ public sealed partial class OrganizationOperations(
                 Name = org.DisplayName,
                 Status = membership.Status,
                 Roles = membership.Roles,
-                GroupRoles = held.Count > 0 ? held : null,
+                GroupRoles = row.GroupRoles.Count > 0 ? row.GroupRoles : null,
             });
         }
         return results;
@@ -890,33 +1080,8 @@ public sealed partial class OrganizationOperations(
     }
 
     /// <summary>
-    /// The <see cref="Organization.Metadata"/> key the backfill stamps on every organisation it creates,
-    /// carrying the raw legacy <see cref="AuthUser.OrganizationId"/> value it was created for.
-    /// </summary>
-    /// <remarks>
-    /// Matching on this (see <see cref="MatchesLegacyValue"/>) rather than on <see
-    /// cref="Organization.DisplayName"/> is what keeps a re-run idempotent after an admin renames the
-    /// organisation: <c>DisplayName</c> is deliberately editable (<see cref="UpdateAsync"/>), so matching
-    /// on it would make a rename look, to the next backfill run, like the legacy value migrating nowhere
-    /// yet, creating a duplicate <c>-2</c> organisation and duplicate memberships for every user. The
-    /// stamp is set once at creation; <see cref="UpdateAsync"/> keeps it when it replaces the metadata.
-    /// </remarks>
-    private const string LegacyOrganizationIdMetadataKey = "legacyOrganizationId";
-
-    /// <summary>
-    /// True if <paramref name="org"/> is the organisation the backfill already created for
-    /// <paramref name="legacyValue"/>. Prefers the <see cref="LegacyOrganizationIdMetadataKey"/> stamp
-    /// (immune to a later rename); falls back to comparing <see cref="Organization.DisplayName"/> directly
-    /// only for rows created before this stamp existed, which never got one.
-    /// </summary>
-    private static bool MatchesLegacyValue(Organization org, string legacyValue) =>
-        org.Metadata.TryGetValue(LegacyOrganizationIdMetadataKey, out var stamped)
-            ? stamped == legacyValue
-            : org.DisplayName == legacyValue;
-
-    /// <summary>
     /// Finds (or creates) the organisation for one distinct legacy value. A pre-existing organisation
-    /// stamped (see <see cref="MatchesLegacyValue"/>) with this raw legacy value, or, for a pre-stamp row,
+    /// stamped (see <see cref="LegacyOrganizationValue"/>) with this raw legacy value, or, for a pre-stamp row,
     /// whose <see cref="Organization.DisplayName"/> still equals it, is treated as "already migrated" and
     /// reused: this is what makes a re-run idempotent even after the organisation has been renamed. Any
     /// OTHER collision (a different organisation already holding that slug, in the store or claimed
@@ -955,13 +1120,13 @@ public sealed partial class OrganizationOperations(
                         Slug = candidate,
                         DisplayName = legacyValue,
                         CreatedAt = DateTimeOffset.UtcNow,
-                        Metadata = new Dictionary<string, string> { [LegacyOrganizationIdMetadataKey] = legacyValue },
+                        Metadata = new Dictionary<string, string> { [LegacyOrganizationValue.MetadataKey] = legacyValue },
                     };
                     if (!dryRun) await orgStore.UpsertAsync(org, ct);
                     return (candidate, org, true);
                 }
 
-                if (existing is not null && MatchesLegacyValue(existing, legacyValue))
+                if (existing is not null && LegacyOrganizationValue.Matches(existing, legacyValue))
                 {
                     slugsClaimedThisRun[candidate] = legacyValue;
                     return (candidate, existing, false);

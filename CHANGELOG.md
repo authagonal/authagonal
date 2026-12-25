@@ -209,8 +209,9 @@
   passes it on to the login app. Other clients' URIs are unchanged.
 - **A store failure while a SCIM token is checked answers `503`** with `Retry-After`, where it was an unhandled
   `500`.
-- **Seven new fields show with nothing configured:** a client has `brandingSet: null`, an organization has
-  `signInRules: null`, a SAML or OIDC connection has `registrationDomains: []`, a listed SCIM token has
+- **Eight new fields show with nothing configured:** a client has `brandingSet: null`, an organization has
+  `signInRules: null`, a SAML or OIDC connection has `registrationDomains: []` and
+  `allowUnstatedAuthTime: false`, a listed SCIM token has
   `organizationScoped: false`, a listed provisioning app has `receiveGroups: false`, and an admin user answer has
   `phoneNumberConfirmed: false` (get, list, search, by-email and update) and, where it had no `phone` before (list,
   search and by-email), `phone: null`.
@@ -228,6 +229,129 @@
 - **DynamoDB reads the client list with strongly consistent reads,** so a list rebuilt straight after a client write
   contains it. Every caller of the list (CORS origins, the account and admin client lists, the MFA status page, the
   startup secret-hash check, the Duende migration) now uses twice the read units for it.
+- **The organization that has verified a domain now decides what other connections may do with an address there.** On a
+  first federated sign-in (SAML or OIDC), a connection of another organization neither adopts an existing account at
+  that domain nor creates one (`access_denied`). A tenant-level connection that names no domain in `AllowedDomains` does not
+  adopt there either, and creates the account with `EmailConfirmed` false. The organization's own connection, and a
+  tenant-level connection that lists the domain, behave as before, as do accounts already linked to the upstream subject
+  and domains nobody has verified. A disabled organization's verified domains count, and if the organizations cannot be
+  listed the domain is treated as verified by another one.
+- **An organization's own connection no longer adopts another organization's account.** On a first federated sign-in
+  (SAML or OIDC) it is refused (`access_denied`) when the existing account has an active, suspended or invited
+  membership of another organization, or an `organizationId` tag that is neither this organization's id nor the legacy value it was
+  backfilled from, unless this organization has verified the address's domain. An invitation to this organization does
+  not lift it, and unreadable memberships refuse. Accounts already linked to the connection, and connections that
+  belong to no organization, are unaffected. Check for stale tags before relying on such a connection to adopt
+  accounts: a tag no organization answers to counts as another's.
+- **An OIDC provider that sends `email_verified: false` no longer adopts an existing account.** A provider that sends no
+  such claim is unaffected. The claim is read from the id_token and, when the id_token carries the address without it,
+  from the userinfo endpoint, which a first sign-in that would adopt an account now calls.
+- **Adopting an account that never confirmed its address now removes what could sign in to it before:** its password and
+  staged password, second factors and recovery codes, other external logins, refresh tokens, tracked access tokens and
+  other grants. Its security stamp is rotated, which ends its cookie sessions at their next revalidation
+  (`Auth:SecurityStampRevalidationMinutes`, 30 by default). If any step fails the account is not adopted. An account
+  with a confirmed address keeps everything. An organization directory's SCIM create does the same, just before the
+  directory links the account for the first time. Where that account is invited to the
+  organization, the password link mailed to it stays redeemable, unless the account also holds an unused password
+  token that a sign-in handed out.
+- **An account is adopted that way once.** It records that this was done, for the address it holds, in the custom
+  attribute `authagonal:server_record_no_registration_can_write:federated_adoption`, and a later connection trusted for the address (one with no organization,
+  or whose organization has verified the domain) leaves its password, second factors and sessions alone. An
+  organization's connection at a domain nobody has verified is remembered for that organization only. An account that
+  a connection with no organization created, and that has had no password, is not reset either. One prepared by
+  self-registration or through another organization's connection still is. A directory adding again somebody it
+  adopted this way, or somebody an administrator removed while it had them linked, removes nothing. Accounts adopted or created by an earlier version or build carry no record, so
+  the next first-time link to one that is still unconfirmed removes what it holds, once. The Azure Table, SQL and
+  DynamoDB stores keep the attribute; **a host with its own `IUserStore` has to persist `CustomAttributes`**, or every
+  new connection resets such an account. Attributes beginning `authagonal:` are the server's own: registration,
+  `POST /api/v1/profile`, sign-in passthrough values, provisioning answers and imports cannot set them, and they are
+  not put in tokens or sent to provisioning apps.
+- **A session whose account's security stamp has changed is refused at once where it could buy something lasting.**
+  `/connect/authorize` signs it out and asks for a new sign-in (`login_required` under `prompt=none`); device approval,
+  `POST /consent`, `POST /consent/agents` and `POST /approvals/{approvalId}` answer `401`. Elsewhere such a session still
+  ends at its next revalidation.
+  A deactivated or deleted user's session is treated the same way.
+- **A suspended or removed membership now outranks the account's `OrganizationId`.** A suspended membership stops that
+  field giving `org_id` for the organization, at sign-in and on refresh. Removing a membership, or deleting the
+  organization, now clears the field when it names that organization. Memberships removed before this upgrade left
+  nothing behind and cannot be told apart from an account that never had one: to keep such a person out, add them back
+  with status `suspended`. A provisioning app that returns the organization for an account that carries none, or an
+  existing link to the organization's connection, can otherwise bring a removed person back. The same holds where the
+  account carries an organization's earlier free-text value and the organization was made from it by the backfill: a
+  suspended member gets no `org_id`, and removing the membership or deleting the organization clears the value. A SCIM
+  delete clears `OrganizationId` too (on an organization-scoped token, where the account's email is in one of the
+  organization's verified domains; otherwise the value stays, so that the directory can add the person back), and a
+  provisioning app's answer no longer puts an organization back on an account that lost it while the call was running.
+  Adding the person back (members API, directory, automatic membership or the organization's own connection) restores
+  the `OrganizationId` the removal cleared, unless the account has another by then. A suspension counts only for its
+  own organization: where one earlier value names two, an active membership of one keeps giving `org_id`. A directory
+  that had the person linked when an administrator removed them can add them again. An administrator's `DELETE` of a
+  `removed` row answers `204` and lifts the directory's block; no route lists those rows.
+- **A person an organization's directory deleted gets no token naming that organization.** Where the account's
+  `OrganizationId`, or `AllowAutoMembership` for an email in a verified domain, would still put them in, an
+  organization-scoped SCIM `DELETE` keeps the membership row with the new status `removed`
+  (`MembershipStatus.Removed`) instead of deleting it. It is no membership: SCIM and the members API do not show it,
+  it fires `organization.member.removed`, and adding the person again writes a fresh row. **A host that reads
+  `IOrganizationMembershipStore` directly has to skip rows with this status.** An organization with
+  `RequireMembershipForTokens` off still names itself to a request that asks for it.
+- **Upgrade every instance before a directory deletes anybody.** An instance of the previous version does not know the
+  `removed` status and reads such a row as a membership: it issues `org_id` from the account, lists the person in SCIM
+  and the members API, and a SCIM `PATCH active=true` makes the row active. Rolling back after a directory has deleted
+  people brings them back in the same way, so delete or suspend those rows first.
+- **Changing sign-in factors needs a session that completed the second factor.** With an active factor on the account,
+  `totp/setup`, `totp/confirm`, `webauthn/setup`, `webauthn/confirm`, `recovery/generate` and
+  `DELETE credentials/{credentialId}` under `/api/auth/mfa` otherwise answer `403` `mfa_required`; a federated session
+  counts as having completed it. Enrolling the first factor rotates the security stamp before the factor becomes active,
+  and only while the enrolling session or setup token is still good for the account, so an earlier session cannot change
+  the sign-in methods in between: the user's other cookie sessions end at their next revalidation and the enrolling
+  session is re-issued. Of two first enrolments begun at once, the later is refused: `401`, or `403` `mfa_required` for a setup token once the other's factor is active. Recovery codes asked for by
+  a session the account moves past while they are being written are deleted and the request answered `401`. What a
+  sign-in made while the factor was being turned on has added by the time multi-factor is on is removed; a factor it is
+  still adding at that moment can stay, listed with the account's sign-in methods. If such a sign-in deletes the new
+  factor first, multi-factor stays off and the confirm answers `setup_expired`. If the factor cannot be activated, a
+  signed-in user stays signed in and one enrolling with a setup token signs in again. An outstanding email verification link ends with the stamp too: a
+  user with a password confirms the address through a password reset; for an account without one, an administrator sends
+  a new verification email (`POST /api/v1/profile/{userId}/send-verification-email`). Tokens already issued are not
+  revoked. Setup and verify challenges are refused once the stamp changes, which a custom `IMfaStore` supports by
+  persisting `MfaChallenge.SecurityStamp`.
+- **A setup token is refused for a deactivated account,** and starting an authenticator app with one no longer removes
+  an unfinished one that can still be confirmed, except on an account already marked for multi-factor with no factor on
+  file, where starting again replaces it.
+- **For an account with a second factor, the failed sign-in count is cleared when the sign-in completes,** not at the
+  password step, so wrong second factors add up across sign-ins towards the lockout. Completing a first enrolment with
+  a setup token clears the count too, except on an account already marked for multi-factor with no factor on file, whose
+  count stays until it signs in with the new one. On a locked account the enrolment is refused with `423` `locked_out`,
+  and the login app's verification page says so in words.
+  A passwordless passkey sign-in clears the count as well.
+- **`prompt=login` and `max_age` are passed on to the identity provider**, in place of any configured passthrough value:
+  as `prompt` and `max_age` to an OIDC provider, and as `ForceAuthn="true"` to a SAML one. `auth_time` is now the
+  provider's own (`auth_time` or `AuthnInstant`) for every federated sign-in, so a client that sends `max_age` may see
+  users asked to sign in again sooner. When the provider reports a sign-in older than the request allows (with 5 minutes
+  of clock skew) the client gets `login_required`. For a pushed request the server checks the pushed values against the
+  provider's time itself, so editing the URL in the browser does not remove the demand. An `auth_time` sent as a fraction
+  or a numeric string is read, rounded down; one that is not a number gives `login_required` when the request asked for
+  either, as does a SAML `AuthnInstant` that is present and not a time.
+- **`prompt=login` also sends `max_age=0` to an OIDC provider** when the request gives no `max_age` of its own. The two
+  mean the same to the provider (OIDC Core 3.1.2.1), and `max_age` makes `auth_time` a required claim of the id_token.
+- **A provider that does not state when it authenticated the user no longer satisfies `prompt=login` or `max_age`.** An
+  OIDC `id_token` without `auth_time`, or a SAML assertion without `AuthnInstant`, now gets `login_required` for such a
+  request, at the callback and when a pushed request resumes, and the session it signs in does not answer a later
+  `max_age`. A request with neither parameter is unaffected. **Action:** Microsoft Entra ID sends `auth_time` only when it
+  is added to the app registration as an optional claim, so add it. Google sends it only when asked through the `claims`
+  parameter, which Authagonal does not add, so a Google connection whose clients send either parameter needs
+  `AllowUnstatedAuthTime`. That per-connection setting (OIDC and SAML, default `false`, and `false` for connections saved
+  before it existed) accepts the missing time, with no assurance that the user authenticated again; a time that is
+  there and cannot be read, or is zero or earlier, is refused whatever it says. OIDC connections
+  gained `PUT /api/v1/oidc/connections/{connectionId}`, which changes this setting only.
+- **SAML XML is limited in nesting and size.** Responses, decrypted assertions, logout messages and IdP metadata
+  (fetched or pasted) are refused if they carry a DTD, nest more than 64 elements deep or exceed 1,048,576 characters. A
+  posted logout message is also held to 256 KiB.
+- **Changes for hosts that extend or construct these types.** `ISqlDialect` gains `AttrsWith`, which a custom dialect
+  has to implement. `SamlRequestBuilder.BuildAuthnRequestUrl` takes an optional `forceAuthn` parameter: recompile
+  against this version. `IUserStore` gains `RecordPasswordRehashAsync(userId, verifiedPasswordHash, rehashedPassword)`, which stores
+  a rehash only while the account still holds the hash that was verified. It has a default implementation; a custom
+  store should override it with one conditional write. A custom `RecordFailedLoginAsync` that could not write the
+  failure should throw `FailedLoginNotRecordedException` rather than return false.
 
 ### Fixed
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the
@@ -795,6 +919,42 @@
   successful answer is not read, so its size or a slow body no longer turns it into a failure
   (`SafeOutboundHttp.SendForStatusAsync`). `/groups/confirm`, `/groups/cancel` and an owed delete are judged the same
   way.
+- **A failed user create no longer leaves part of a user behind, and user values that Azure Table Storage refuses in a
+  key are encoded.** Names, addresses, external ids and the other user values used in table keys may contain `/`, `\`,
+  `#`, `?` or control characters. The Azure, SQL and DynamoDB stores remove what a create had written when it fails. The
+  escape character of the encoding is U+241B. An email or external-id row that an earlier version keyed with that
+  character literally is still read and removed, and an id whose encoded form is such a row does not find its account;
+  any other existing Azure table key so encoded that holds it
+  (name-prefix, domain and role rows) is no longer found. External-login keys follow the rule given above for hostile
+  and over-long keys, not this encoding.
+- **An address whose email index row names a user with no profile can be registered again.** The create replaces the
+  row only while it is still as it was read, and logs that at `Information`. Keep sign-ups off while restoring a backup
+  into a live deployment.
+- **Concurrent failed sign-ins count towards the lockout.** SQL and DynamoDB increment the count in one conditional
+  statement; Azure Table Storage retries its conditional write with a jittered wait, up to 50 attempts; past that, which
+  takes several hundred failures at once on one account, the sign-in is refused as usual and that failure is not
+  counted.
+- **The per-address sign-in and registration-mail limits count every spelling that the user lookup treats as one
+  address.**
+- **An email domain is keyed in the SSO domain index in one form** (upper-cased, then lower-cased), so every spelling of
+  an address that reaches a user also reaches that domain's SSO row. ASCII domains key as before. SSO domain rows saved
+  under the lower-cased form of a domain that now normalises differently are moved to the new key when the server
+  starts. A row already under the new key is kept; an older row naming another connection is left where it is and a
+  warning names both. Where there is more than one row for a domain, the one in force is kept and the others are
+  removed, so that none of them takes over when that one is deleted. A host that registers only `AddAuthagonalCore`, or
+  has a store per tenant, runs `SsoDomainRekey.RunAsync` over each store before serving. **A host's own
+  `ISsoDomainStore` has to key rows by `EmailDomain.Normalize`** of the domain it is given, not its lower-cased
+  spelling. An instance of the previous version does not see a moved row. **The server does not start when the SSO
+  domain index cannot be read,** even with no domains to seed: a row still under its earlier key would not be seen by
+  the SSO checks, and only reading the index shows whether there is one.
+- **The admin token route answers 400 when the organization cannot be settled** (`access_denied` or
+  `account_selection_required`). It answered 500.
+- **`prompt=consent` survives a fresh sign-in.** `prompt=login consent`, or `max_age` with `prompt=consent`, lost the
+  consent screen when the user had to sign in again.
+- **Removing the last confirmed factor turns multi-factor off even when an unfinished enrolment is pending.**
+- **The MFA setup page keeps its `returnUrl` and `backUrl`** when it sends the user to sign in again.
+- **A sign-in that upgrades a password hash can no longer restore a password changed, or an account deleted, while it
+  ran.**
 
 ### Security
 - **The runtime floor is now .NET 10.0.16 and 9.0.23 (was 10.0.10 and 9.0.18).** A host with

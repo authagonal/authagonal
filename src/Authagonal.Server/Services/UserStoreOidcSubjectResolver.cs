@@ -449,6 +449,15 @@ public sealed class UserStoreOidcSubjectResolver(
         }
     }
 
+    // The account's custom attributes a scope may release: not the server's own records of it.
+    private static Dictionary<string, string>? TokenAttributes(AuthUser user)
+    {
+        var released = user.CustomAttributes
+            .Where(a => !OwnMarks.Is(a.Key))
+            .ToDictionary(a => a.Key, a => a.Value);
+        return released.Count > 0 ? released : null;
+    }
+
     /// <summary>
     /// Builds an <see cref="OidcSubject"/> from an <see cref="AuthUser"/>. Exposed for
     /// device-code and admin token paths that already know the subject and don't go
@@ -549,9 +558,7 @@ public sealed class UserStoreOidcSubjectResolver(
             OrganizationExplicitlySelected = organization.ExplicitlySelected,
             Roles = roles.Count > 0 ? roles.ToList() : null,
             Groups = groups,
-            CustomAttributes = user.CustomAttributes.Count > 0
-                ? user.CustomAttributes.ToDictionary(kv => kv.Key, kv => kv.Value)
-                : null,
+            CustomAttributes = TokenAttributes(user),
             FederationClaims = federationClaims is { Count: > 0 } ? federationClaims : null,
             SessionMaxExpiresAt = sessionMaxExpiresAt,
             SessionId = sessionId,

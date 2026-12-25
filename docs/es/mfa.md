@@ -129,6 +129,14 @@ Cuando se devuelve `mfaSetupRequired`, la respuesta incluye un `setupToken`. Est
 
 Los usuarios se inscriben en MFA mediante los endpoints de configuración inicial de autoservicio. Estos requieren una sesión con cookie autenticada o un token de configuración inicial.
 
+### Qué sesiones pueden cambiar los factores {#which-sessions-can-change-factors}
+
+La inscripción del **primer** factor funciona desde una sesión iniciada solo con contraseña o con un token de configuración inicial. Una vez que una cuenta tiene un factor activo (la MFA está activada y hay almacenada una credencial TOTP o passkey confirmada, o un código de recuperación sin usar), añadir, eliminar y regenerar factores requiere una sesión que haya completado la autenticación multifactor: un desafío verificado, un inicio de sesión con passkey o un inicio de sesión mediante un IdP externo. Cualquier otra sesión recibe `403 mfa_required`; vuelva a iniciar sesión con el segundo factor e inténtelo de nuevo.
+
+El sello de seguridad de la cuenta se rota antes de que el primer factor quede activo. La sesión que hizo la inscripción se vuelve a emitir con el sello nuevo y se marca como autenticada con MFA, así que sigue con la sesión iniciada. Las demás sesiones con cookie terminan en su siguiente comprobación del sello (`Auth:SecurityStampRevalidationMinutes`), y estos endpoints, `/connect/authorize`, la aprobación de dispositivo y el consentimiento las rechazan de inmediato. Los tokens de actualización de OAuth no están ligados al sello y siguen funcionando.
+
+Los tokens de configuración inicial y los desafíos MFA están ligados al sello con el que se emitieron. Si este cambia (por un cambio de contraseña, por ejemplo), se rechazan y el usuario vuelve a iniciar sesión. Un enlace de verificación de correo enviado antes de la inscripción también deja de funcionar. Un usuario con contraseña confirma la dirección mediante un restablecimiento de contraseña; para una cuenta sin ella, un administrador envía un nuevo correo de verificación (`POST /api/v1/profile/{userId}/send-verification-email`, véase la [API de administración](admin-api#send-verification-email)).
+
 ### Configuración inicial de TOTP {#totp-setup}
 
 1. Llame a `POST /api/auth/mfa/totp/setup`, que devuelve un código QR (`data:image/png;base64,...`), una `manualKey` (Base32 para la introducción manual) y el token de configuración inicial

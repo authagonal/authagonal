@@ -153,7 +153,7 @@ public sealed class TableUserStore(
     // plaintext normalized email (identical to the historical key). Tokenize BEFORE the env prefix so the
     // sandbox partitioner still isolates envs.
     private async Task<string> EmailIndexPkAsync(string normalizedEmail, CancellationToken ct)
-        => _partitioner.PK(await _tokenizer.TokenizeAsync(normalizedEmail, ct));
+        => _partitioner.PK(TableKey.Encode(await _tokenizer.TokenizeAsync(normalizedEmail, ct)));
 
     private async Task<string?> TryGetEmailIndexUserIdAsync(string pk, CancellationToken ct)
     {
@@ -168,13 +168,65 @@ public sealed class TableUserStore(
         }
     }
 
+    // ── Rows under an earlier version's key (see TableKey.EarlierKey) ──
+
+    private string? EarlierPk(string value)
+        => TableKey.EarlierKey(value) is { } key ? _partitioner.PK(key) : null;
+
+    private async Task<AuthUser?> FindByEarlierEmailKeyAsync(string normalizedEmail, CancellationToken ct)
+    {
+        if (EarlierPk(normalizedEmail) is not { } pk) return null;
+        if (await TryGetEmailIndexUserIdAsync(pk, ct) is not { } userId) return null;
+        var user = await GetAsync(userId, ct);
+        return string.Equals(user?.NormalizedEmail, normalizedEmail, StringComparison.Ordinal) ? user : null;
+    }
+
+    private async Task<AuthUser?> FindByEarlierExternalIdKeyAsync(string clientId, string externalId, CancellationToken ct)
+    {
+        if (EarlierPk($"{clientId}|{externalId}") is not { } pk) return null;
+        if (await TryGetExternalIdUserIdAsync(pk, ct) is not { } userId) return null;
+        var user = await GetAsync(userId, ct);
+        return string.Equals(user?.ExternalId, externalId, StringComparison.Ordinal) ? user : null;
+    }
+
+    private async Task RefuseIfHeldUnderEarlierEmailKeyAsync(string normalizedEmail, string userId, CancellationToken ct)
+    {
+        var holder = await FindByEarlierEmailKeyAsync(normalizedEmail, ct);
+        if (holder is not null && !string.Equals(holder.Id, userId, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "The email address is already registered to a different user.");
+    }
+
+    // Removes the earlier row for an address while it names this user. Not when that key is where the address
+    // the user carries now is keyed, which the two can share.
+    private async Task TryDeleteEarlierEmailIndexAsync(string normalizedEmail, string userId, CancellationToken ct)
+    {
+        if (EarlierPk(normalizedEmail) is not { } pk) return;
+        var current = (await GetAsync(userId, ct))?.NormalizedEmail;
+        if (current is not null && !string.Equals(current, normalizedEmail, StringComparison.Ordinal)
+            && string.Equals(pk, _partitioner.PK(TableKey.Encode(current)), StringComparison.Ordinal))
+            return;
+        await TryDeleteOwnedEmailRowAsync(pk, userId, ct);
+    }
+
+    private async Task TryDeleteEarlierExternalIdAsync(string userId, string clientId, string externalId, CancellationToken ct)
+    {
+        if (EarlierPk($"{clientId}|{externalId}") is not { } pk) return;
+        var current = (await GetAsync(userId, ct))?.ExternalId;
+        if (current is not null && !string.Equals(current, externalId, StringComparison.Ordinal)
+            && string.Equals(pk, _partitioner.PK(TableKey.Encode($"{clientId}|{current}")), StringComparison.Ordinal))
+            return;
+        await TryDeleteExternalIdAsync(pk, userId, ct);
+    }
+
     // Delete a normalized email's lookup row (its token precomputed by the caller's TokenBatch). Removes
     // the tokenized key and, while tokenization is on, also the legacy plaintext key (a row written before
-    // backfill), so an email change/delete can't orphan either.
+    // backfill), so an email change/delete can't orphan either. A row under an earlier version's key goes too.
     // Drops an address the user has moved off. Another account can hold it by now, if this user was deleted
     // part-way through the update, and its row is left to it.
     private async Task DeleteEmailIndexAsync(string normalizedEmail, string emailToken, string ownerUserId, CancellationToken ct)
     {
+        await TryDeleteEarlierEmailIndexAsync(normalizedEmail, ownerUserId, ct);
         var tokenPk = _partitioner.PK(emailToken);
         await DeleteOldEmailRowAsync(tokenPk, ownerUserId, ct);
         if (_indexTokenized)
@@ -188,6 +240,7 @@ public sealed class TableUserStore(
     // Tombstone first, as for any delete an update makes, and If-Match.
     private async Task DeleteOldEmailRowAsync(string pk, string ownerUserId, CancellationToken ct)
     {
+        pk = TableKey.Encode(pk);
         try
         {
             var existing = (await userEmailsTable.GetEntityAsync<UserEmailEntity>(
@@ -204,6 +257,7 @@ public sealed class TableUserStore(
 
     private async Task TryDeleteEmailIndexAsync(string pk, CancellationToken ct)
     {
+        pk = TableKey.Encode(pk);
         if (tombstoneWriter is not null)
             await tombstoneWriter.WriteAsync("UserEmails", pk, UserEmailEntity.LookupRowKey, ct);
         try
@@ -217,6 +271,7 @@ public sealed class TableUserStore(
     // so an address another account has claimed in the meantime is left to it.
     private async Task TryDeleteOwnedEmailIndexAsync(string pk, string ownerUserId, CancellationToken ct)
     {
+        pk = TableKey.Encode(pk);
         try
         {
             var existing = (await userEmailsTable.GetEntityAsync<UserEmailEntity>(
@@ -238,7 +293,7 @@ public sealed class TableUserStore(
     // externalId lookup index — same shape as email: tokenize the "{clientId}|{externalId}" composite so
     // the key exposes no external identifier, with a migration-window plaintext fallback on read.
     private async Task<string> ExternalIdIndexPkAsync(string clientId, string externalId, CancellationToken ct)
-        => _partitioner.PK(await _tokenizer.TokenizeAsync($"{clientId}|{externalId}", ct));
+        => _partitioner.PK(TableKey.Encode(await _tokenizer.TokenizeAsync($"{clientId}|{externalId}", ct)));
 
     private async Task<string?> TryGetExternalIdUserIdAsync(string pk, CancellationToken ct)
     {
@@ -295,7 +350,7 @@ public sealed class TableUserStore(
     // plaintext rows to migrate — but if a tenant is enabled after some rows were written plaintext, the
     // search dual-reads and the backfill rewrites, same as the other indexes.
     private async Task<string> DomainIndexPkAsync(string domain, CancellationToken ct)
-        => _partitioner.PK(await _tokenizer.TokenizeAsync(domain, ct));
+        => _partitioner.PK(TableKey.Encode(await _tokenizer.TokenizeAsync(domain, ct)));
 
     // A domain's members are bucketed across DomainBuckets partitions so a big single-domain tenant
     // (e.g. a 50k-user @acme.com import) doesn't funnel every index write into one partition and hit its
@@ -361,7 +416,7 @@ public sealed class TableUserStore(
     // domain table is on and the email has a domain — callers skip on a null reservation).
     private async Task WriteDomainIndexAsync(string domainToken, string userId, CancellationToken ct)
     {
-        var pk = Bucketed(_partitioner.PK(domainToken), userId);
+        var pk = Bucketed(_partitioner.PK(TableKey.Encode(domainToken)), userId);
         var entity = new UserEmailDomainEntity { PartitionKey = pk, RowKey = userId, UserId = userId };
         await userEmailDomainsTable!.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
         await LogUpsertAsync("UserEmailDomains", pk, userId, ct);
@@ -369,12 +424,12 @@ public sealed class TableUserStore(
 
     private async Task DeleteDomainIndexAsync(string domain, string domainToken, string userId, CancellationToken ct)
     {
-        var tokenPk = _partitioner.PK(domainToken);
+        var tokenPk = _partitioner.PK(TableKey.Encode(domainToken));
         await TryDeleteDomainAsync(Bucketed(tokenPk, userId), userId, ct); // current: bucketed
         await TryDeleteDomainAsync(tokenPk, userId, ct);                   // legacy: unbucketed (pre-bucketing rows)
         if (_indexTokenized)
         {
-            var plainPk = _partitioner.PK(domain);
+            var plainPk = _partitioner.PK(TableKey.Encode(domain));
             if (!string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
             {
                 await TryDeleteDomainAsync(Bucketed(plainPk, userId), userId, ct); // legacy: plaintext (pre-tokenization rows)
@@ -597,8 +652,10 @@ public sealed class TableUserStore(
         }
 
         var legacyPk = _partitioner.PK(UserFirstNameEntity.GetPartitionKey(prefix));
+        var rowLo = TableKey.Encode(prefix);
+        var rowHi = TableKey.Encode(prefixEnd);
         await CollectAsync(table.QueryAsync<UserFirstNameEntity>(
-            e => e.PartitionKey == legacyPk && e.RowKey.CompareTo(prefix) >= 0 && e.RowKey.CompareTo(prefixEnd) < 0,
+            e => e.PartitionKey == legacyPk && e.RowKey.CompareTo(rowLo) >= 0 && e.RowKey.CompareTo(rowHi) < 0,
             cancellationToken: ct));
         return ids;
     }
@@ -768,6 +825,50 @@ public sealed class TableUserStore(
         // to the next successful login; silently reverting an admin's write would be far worse.
     }
 
+    /// <remarks>
+    /// The ETag of the entity whose hash was compared guards the write, so a password changed or a user deleted
+    /// in between refuses it, and the next pass sees why. An update of an existing row only.
+    /// </remarks>
+    public async Task RecordPasswordRehashAsync(
+        string userId, string verifiedPasswordHash, string rehashedPassword, CancellationToken ct = default)
+    {
+        var pk = _partitioner.PK(userId);
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            UserEntity e;
+            try
+            {
+                e = (await usersTable.GetEntityAsync<UserEntity>(
+                    pk, UserEntity.ProfileRowKey, cancellationToken: ct)).Value;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return;
+            }
+
+            if (!string.Equals(e.PasswordHash, verifiedPasswordHash, StringComparison.Ordinal)) return;
+            e.PasswordHash = rehashedPassword;
+            e.UpdatedAt = DateTimeOffset.UtcNow;
+
+            try
+            {
+                await usersTable.UpdateEntityAsync(e, e.ETag, TableUpdateMode.Merge, ct);
+                await LogUpsertAsync("Users", pk, UserEntity.ProfileRowKey, ct);
+                return;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 412)
+            {
+                // Lost the race: re-read and compare again.
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return;
+            }
+        }
+
+        // Sustained contention. The old hash still verifies, so the next sign-in tries again.
+    }
+
     public async Task<AuthUser?> GetAsync(string userId, CancellationToken ct = default)
     {
         try
@@ -784,11 +885,18 @@ public sealed class TableUserStore(
         }
     }
 
+    // Each round of ETag conflicts lets one writer through, so a burst of concurrent failures on one account
+    // needs as many attempts as there are writers in the worst case. The jittered wait spreads them out.
+    private const int FailedLoginWriteAttempts = 50;
+
     public async Task<bool> RecordFailedLoginAsync(string userId, int maxAttempts, TimeSpan lockoutDuration, CancellationToken ct = default)
     {
         var pk = _partitioner.PK(userId);
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < FailedLoginWriteAttempts; attempt++)
         {
+            if (attempt > 0)
+                await Task.Delay(Random.Shared.Next(Math.Min(250, 5 << Math.Min(attempt, 6))) + 1, ct);
+
             UserEntity entity;
             try
             {
@@ -822,7 +930,7 @@ public sealed class TableUserStore(
             }
         }
 
-        return false; // sustained contention; a subsequent attempt will still lock the account
+        throw new FailedLoginNotRecordedException(userId, FailedLoginWriteAttempts);
     }
 
     public async Task<AuthUser?> FindByEmailAsync(string email, CancellationToken ct = default)
@@ -832,8 +940,8 @@ public sealed class TableUserStore(
         // plaintext key for a row not yet backfilled (only meaningful while tokenization is on).
         var userId = await TryGetEmailIndexUserIdAsync(await EmailIndexPkAsync(normalizedEmail, ct), ct);
         if (userId is null && _indexTokenized)
-            userId = await TryGetEmailIndexUserIdAsync(_partitioner.PK(normalizedEmail), ct);
-        return userId is null ? null : await GetAsync(userId, ct);
+            userId = await TryGetEmailIndexUserIdAsync(_partitioner.PK(TableKey.Encode(normalizedEmail)), ct);
+        return userId is null ? await FindByEarlierEmailKeyAsync(normalizedEmail, ct) : await GetAsync(userId, ct);
     }
 
     public async Task CreateAsync(AuthUser user, CancellationToken ct = default)
@@ -846,33 +954,105 @@ public sealed class TableUserStore(
         // Hand the caller the revision it now holds, so a create-then-update chain (registration, JIT
         // federation) writes guarded instead of falling back to an unguarded write.
         user.ConcurrencyToken = UserRevision.Of(user);
-        await LogUpsertAsync("Users", userEntity.PartitionKey, userEntity.RowKey, ct);
 
-        // The profile row is durable from here. If index writing then fails, the user exists but
-        // cannot be found by email — invisible to FindByEmailAsync and so to every duplicate check,
-        // yet still occupying an id and still listed. That is the split-brain state the email-index
-        // hardening elsewhere exists to prevent, reachable by any input the storage service rejects
-        // as a key. Undo the profile row rather than leave a record nothing can reach.
+        // The profile row is durable from here. If a later write fails, take back every row written so
+        // far: a profile without its indexes cannot be found by email, and an email row without its
+        // profile keeps the address from ever being used again.
+        var created = new CreatedRows();
         try
         {
-            await WriteProfileIndexesAsync(user.NormalizedEmail, Normalize(user.FirstName), Normalize(user.LastName), user.Id, dropLegacy: false, ct);
+            await LogUpsertAsync("Users", userEntity.PartitionKey, userEntity.RowKey, ct);
+            await WriteProfileIndexesAsync(user.NormalizedEmail, Normalize(user.FirstName), Normalize(user.LastName), user.Id, dropLegacy: false, ct, created);
+            foreach (var role in user.Roles ?? [])
+                created.Secondary.Add(c => DeleteRoleIndexAsync(role, user.Id, c));
             await SyncRoleIndexAsync(previousRoles: null, user.Roles, user.Id, ct);
+            if (user.OrganizationId is { } organizationId)
+                created.Secondary.Add(c => DeleteOrganizationIndexAsync(organizationId, user.Id, c));
             await SyncOrganizationIndexAsync(previous: null, user.OrganizationId, user.Id, ct);
         }
         catch
         {
-            try
-            {
-                await usersTable.DeleteEntityAsync(userEntity.PartitionKey, userEntity.RowKey, cancellationToken: ct);
-            }
-            catch
-            {
-                // Best effort. The original failure is the one worth surfacing — swallowing it here
-                // to report a cleanup failure would hide what actually went wrong.
-            }
-
+            await RemoveCreatedRowsAsync(created, userEntity.PartitionKey, userEntity.RowKey);
             throw;
         }
+    }
+
+    /// <summary>How to take back the index rows a create has written, or may have written part of.</summary>
+    private sealed class CreatedRows
+    {
+        public Func<CancellationToken, Task>? Email;
+        public bool EmailClaimed;
+        public List<Func<CancellationToken, Task>> Secondary { get; } = [];
+    }
+
+    // Best effort throughout, and on no caller's token: the failure being undone is the one to surface,
+    // and it may itself be a cancellation.
+    private async Task RemoveCreatedRowsAsync(CreatedRows created, string profilePk, string profileRk)
+    {
+        var ct = CancellationToken.None;
+        foreach (var remove in created.Secondary)
+        {
+            try { await remove(ct); }
+            catch { }
+        }
+
+        if (created.Email is not null)
+        {
+            try { await created.Email(ct); }
+            catch when (created.EmailClaimed)
+            {
+                // The row is there and would not go, so keep the profile: an address that resolves to an
+                // account can be recovered by its owner, one that resolves to nothing cannot be used.
+                return;
+            }
+            catch { }
+        }
+
+        // Each on its own: a profile left behind because its tombstone failed would refuse the retry.
+        try
+        {
+            if (tombstoneWriter is not null)
+                await tombstoneWriter.WriteAsync("Users", profilePk, profileRk, ct);
+        }
+        catch { }
+
+        try { await usersTable.DeleteEntityAsync(profilePk, profileRk, cancellationToken: ct); }
+        catch { }
+    }
+
+    // Removes an email lookup row, its key taken as it is stored, only while it still names this user.
+    private async Task TryDeleteOwnedEmailRowAsync(string pk, string ownerUserId, CancellationToken ct)
+    {
+        UserEmailEntity existing;
+        try
+        {
+            existing = (await userEmailsTable.GetEntityAsync<UserEmailEntity>(
+                pk, UserEmailEntity.LookupRowKey, cancellationToken: ct)).Value;
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            return;
+        }
+
+        if (!string.Equals(existing.UserId, ownerUserId, StringComparison.Ordinal)) return;
+
+        try
+        {
+            await userEmailsTable.DeleteEntityAsync(pk, UserEmailEntity.LookupRowKey, existing.ETag, ct);
+        }
+        catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+        {
+            return;
+        }
+
+        // After the delete, as for the external-id index: a tombstone for a row this create does not own
+        // would remove a live one on restore. A failure here must not read as the row still being there.
+        try
+        {
+            if (tombstoneWriter is not null)
+                await tombstoneWriter.WriteAsync("UserEmails", pk, UserEmailEntity.LookupRowKey, ct);
+        }
+        catch { }
     }
 
     /// <summary>
@@ -900,6 +1080,10 @@ public sealed class TableUserStore(
     /// </remarks>
     private async Task ClaimEmailIndexAsync(string emailPk, string normalizedEmail, string userId, CancellationToken ct)
     {
+        await RefuseIfHeldUnderEarlierEmailKeyAsync(normalizedEmail, userId, ct);
+
+        // Callers pass the key as the address or its token reads; it is made storable here.
+        emailPk = TableKey.Encode(emailPk);
         var entity = UserEmailEntity.Create(normalizedEmail, userId);
         entity.PartitionKey = emailPk;
 
@@ -924,8 +1108,72 @@ public sealed class TableUserStore(
         await LogUpsertAsync("UserEmails", emailPk, UserEmailEntity.LookupRowKey, ct);
     }
 
+    /// <summary>
+    /// The claim <see cref="CreateAsync"/> makes: as <see cref="ClaimEmailIndexAsync"/>, except that a
+    /// row naming a user who has no profile is replaced, since no account can be reached through it.
+    /// </summary>
+    /// <remarks>
+    /// The index row is read first and the profile second. A create writes its profile before it claims,
+    /// so in that order a create in progress never reads as a missing user. The replacement applies only
+    /// to the row as read; if it changed in between, the claim runs once more from the start.
+    /// </remarks>
+    private async Task ClaimEmailIndexForNewUserAsync(string emailPk, string normalizedEmail, string userId, CancellationToken ct)
+    {
+        await RefuseIfHeldUnderEarlierEmailKeyAsync(normalizedEmail, userId, ct);
+
+        var storedPk = TableKey.Encode(emailPk);
+        var entity = UserEmailEntity.Create(normalizedEmail, userId);
+        entity.PartitionKey = storedPk;
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                await userEmailsTable.AddEntityAsync(entity, ct);
+                await LogUpsertAsync("UserEmails", storedPk, UserEmailEntity.LookupRowKey, ct);
+                return;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 409) { }
+
+            UserEmailEntity existing;
+            try
+            {
+                existing = (await userEmailsTable.GetEntityAsync<UserEmailEntity>(
+                    storedPk, UserEmailEntity.LookupRowKey, cancellationToken: ct)).Value;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                continue;
+            }
+
+            var owner = existing.UserId;
+            var anotherUser = !string.IsNullOrEmpty(owner) && !string.Equals(owner, userId, StringComparison.Ordinal);
+            if (anotherUser && (await usersTable.GetEntityIfExistsAsync<TableEntity>(
+                    _partitioner.PK(owner), UserEntity.ProfileRowKey, select: ["PartitionKey"], cancellationToken: ct)).HasValue)
+                break;
+
+            try
+            {
+                await userEmailsTable.UpdateEntityAsync(entity, existing.ETag, TableUpdateMode.Replace, ct);
+            }
+            catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+            {
+                continue;
+            }
+
+            if (anotherUser)
+                Logger?.LogInformation("Replaced an email index row whose user {MissingUserId} has no profile", owner);
+            await LogUpsertAsync("UserEmails", storedPk, UserEmailEntity.LookupRowKey, ct);
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"The email address is already registered to a different user ({storedPk}).");
+    }
+
     private async Task WriteProfileIndexesAsync(
-        string normalizedEmail, string? normalizedFirst, string? normalizedLast, string userId, bool dropLegacy, CancellationToken ct)
+        string normalizedEmail, string? normalizedFirst, string? normalizedLast, string userId, bool dropLegacy, CancellationToken ct,
+        CreatedRows? created = null)
     {
         // Every index key this write needs, computed in ONE tokenizer round-trip.
         var batch = new TokenBatch(_tokenizer);
@@ -939,22 +1187,35 @@ public sealed class TableUserStore(
 
         // Email lookup — claimed, not overwritten. See ClaimEmailIndexAsync.
         var emailPk = _partitioner.PK(emailToken());
-        await ClaimEmailIndexAsync(emailPk, normalizedEmail, userId, ct);
+        // Each removal is noted before its write, so a write that only partly happened is covered too.
+        if (created is not null)
+            created.Email = c => TryDeleteOwnedEmailRowAsync(TableKey.Encode(emailPk), userId, c);
+        if (created is null)
+        {
+            await ClaimEmailIndexAsync(emailPk, normalizedEmail, userId, ct);
+        }
+        else
+        {
+            await ClaimEmailIndexForNewUserAsync(emailPk, normalizedEmail, userId, ct);
+            created.EmailClaimed = true;
+        }
         if (dropLegacy && _indexTokenized)
         {
             var plainPk = _partitioner.PK(normalizedEmail);
             if (!string.Equals(plainPk, emailPk, StringComparison.Ordinal))
                 await TryDeleteEmailIndexAsync(plainPk, ct);
+            await TryDeleteEarlierEmailIndexAsync(normalizedEmail, userId, ct);
         }
 
         // Email-domain index + email local-part prefix index.
         if (domainToken is not null)
         {
+            created?.Secondary.Add(c => DeleteDomainIndexAsync(domain!, domainToken(), userId, c));
             await WriteDomainIndexAsync(domainToken(), userId, ct);
             if (dropLegacy && _indexTokenized)
             {
-                var plainDomPk = _partitioner.PK(domain!);
-                if (!string.Equals(plainDomPk, _partitioner.PK(domainToken()), StringComparison.Ordinal))
+                var plainDomPk = _partitioner.PK(TableKey.Encode(domain!));
+                if (!string.Equals(plainDomPk, _partitioner.PK(TableKey.Encode(domainToken())), StringComparison.Ordinal))
                 {
                     await TryDeleteDomainAsync(Bucketed(plainDomPk, userId), userId, ct);
                     await TryDeleteDomainAsync(plainDomPk, userId, ct);
@@ -962,17 +1223,22 @@ public sealed class TableUserStore(
             }
         }
         if (localPrefixTokens is not null)
+        {
+            created?.Secondary.Add(c => DeleteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, c));
             await WriteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, ct);
+        }
 
         // Name prefix indexes.
         if (normalizedFirst is not null && userFirstNamesTable is not null)
         {
+            created?.Secondary.Add(c => DeleteNameIndexAsync(userFirstNamesTable, firstTokens?.Invoke(), normalizedFirst, userId, "UserFirstNames", c));
             await WriteNameIndexAsync(userFirstNamesTable, firstTokens?.Invoke(), "UserFirstNames", normalizedFirst, userId, ct);
             if (dropLegacy && _indexTokenized)
                 await TryDeleteRowAsync(userFirstNamesTable, _partitioner.PK(UserFirstNameEntity.GetPartitionKey(normalizedFirst)), UserFirstNameEntity.MakeRowKey(normalizedFirst, userId), "UserFirstNames", ct);
         }
         if (normalizedLast is not null && userLastNamesTable is not null)
         {
+            created?.Secondary.Add(c => DeleteNameIndexAsync(userLastNamesTable, lastTokens?.Invoke(), normalizedLast, userId, "UserLastNames", c));
             await WriteNameIndexAsync(userLastNamesTable, lastTokens?.Invoke(), "UserLastNames", normalizedLast, userId, ct);
             if (dropLegacy && _indexTokenized)
                 await TryDeleteRowAsync(userLastNamesTable, _partitioner.PK(UserFirstNameEntity.GetPartitionKey(normalizedLast)), UserFirstNameEntity.MakeRowKey(normalizedLast, userId), "UserLastNames", ct);
@@ -1350,6 +1616,7 @@ public sealed class TableUserStore(
             if (emailToken is not null)
             {
                 var tokenPk = _partitioner.PK(emailToken());
+                await TryDeleteEarlierEmailIndexAsync(indexed.NormalizedEmail, userId, ct);
                 await TryDeleteOwnedEmailIndexAsync(tokenPk, userId, ct);
                 var plainPk = _partitioner.PK(indexed.NormalizedEmail);
                 if (_indexTokenized && !string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
@@ -1482,14 +1749,21 @@ public sealed class TableUserStore(
         var count = 0;
         await foreach (var row in query)
         {
-            var composite = _partitioner.Strip(row.PartitionKey);
+            var stored = _partitioner.Strip(row.PartitionKey);
+            var composite = TableKey.Decode(stored);
             if (!composite.Contains('|')) continue; // already a token — nothing to migrate
             count++;
             if (dryRun) continue;
 
+            // An earlier version keyed the id as it stood, which decoding would change. Its account says which it is.
+            if (!string.Equals(stored, composite, StringComparison.Ordinal)
+                && (await GetAsync(row.UserId, ct))?.ExternalId is { } held
+                && stored.EndsWith($"|{held}", StringComparison.Ordinal))
+                composite = stored;
+
             // Tokenize the whole "{clientId}|{externalId}" composite — the exact input ExternalIdIndexPkAsync
             // hashes on the write path — then move the row: write the token PK first, drop the legacy PK after.
-            var tokenPk = _partitioner.PK(await _tokenizer.TokenizeAsync(composite, ct));
+            var tokenPk = _partitioner.PK(TableKey.Encode(await _tokenizer.TokenizeAsync(composite, ct)));
             if (string.Equals(tokenPk, row.PartitionKey, StringComparison.Ordinal)) continue; // defensive
             await userExternalIdsTable.UpsertEntityAsync(
                 new UserExternalIdEntity { PartitionKey = tokenPk, RowKey = UserExternalIdEntity.LookupRowKey, UserId = row.UserId },
@@ -1600,10 +1874,23 @@ public sealed class TableUserStore(
     public async Task<AuthUser?> FindByExternalIdAsync(string clientId, string externalId, CancellationToken ct = default)
     {
         // Tokenized lookup; migration-window fallback to the legacy plaintext key for un-backfilled rows.
-        var userId = await TryGetExternalIdUserIdAsync(await ExternalIdIndexPkAsync(clientId, externalId, ct), ct);
+        var pk = await ExternalIdIndexPkAsync(clientId, externalId, ct);
+        var userId = await TryGetExternalIdUserIdAsync(pk, ct);
         if (userId is null && _indexTokenized)
-            userId = await TryGetExternalIdUserIdAsync(_partitioner.PK($"{clientId}|{externalId}"), ct);
-        return userId is null ? null : await GetAsync(userId, ct);
+        {
+            pk = _partitioner.PK(TableKey.Encode($"{clientId}|{externalId}"));
+            userId = await TryGetExternalIdUserIdAsync(pk, ct);
+        }
+
+        if (userId is null) return await FindByEarlierExternalIdKeyAsync(clientId, externalId, ct);
+
+        var user = await GetAsync(userId, ct);
+        // An earlier version keyed an id as it stood, so the escaped form of one id can be the earlier row of another.
+        if (user?.ExternalId is { } held && !string.Equals(held, externalId, StringComparison.Ordinal)
+            && string.Equals(pk, _partitioner.PK($"{clientId}|{held}"), StringComparison.Ordinal))
+            return await FindByEarlierExternalIdKeyAsync(clientId, externalId, ct);
+
+        return user;
     }
 
     public async Task<(IReadOnlyList<AuthUser> Users, bool HasMore)> ListAsync(
@@ -2051,7 +2338,7 @@ public sealed class TableUserStore(
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         // 1. Try exact userId match (point read)
-        var byId = await GetAsync(query, ct);
+        var byId = TableKey.CanBeKey(query) ? await GetAsync(query, ct) : null;
         if (byId is not null && seen.Add(byId.Id))
             results.Add(byId);
 
@@ -2072,8 +2359,8 @@ public sealed class TableUserStore(
         // Email prefix range scan works only on plaintext keys. With blind-index tokenization on, email keys
         // are unordered HMAC tokens so prefix search over them is impossible — email search degrades to exact
         // match (already handled above via FindByEmailAsync). Name prefix search is unaffected here.
-        var emailLo = _partitioner.PK(prefix);
-        var emailHi = _partitioner.PK(prefixEnd);
+        var emailLo = _partitioner.PK(TableKey.Encode(prefix));
+        var emailHi = _partitioner.PK(TableKey.Encode(prefixEnd));
 
         // Tokenized: compute the (≤2) prefix-lookup tokens — email local-part and name — in ONE
         // round-trip instead of one per index; the three index queries below still run in parallel.
@@ -2158,7 +2445,7 @@ public sealed class TableUserStore(
         // Migration windows: unbucketed tokenized rows (pre-bucketing), then plaintext rows (pre-tokenization).
         await CollectAsync(basePk);
         if (_indexTokenized && ids.Count < maxResults)
-            await CollectAsync(_partitioner.PK(normDomain));
+            await CollectAsync(_partitioner.PK(TableKey.Encode(normDomain)));
 
         var results = new List<AuthUser>();
         foreach (var id in ids)
@@ -2236,6 +2523,11 @@ public sealed class TableUserStore(
         var entity = UserExternalIdEntity.Create(clientId, externalId, userId);
         entity.PartitionKey = await ExternalIdIndexPkAsync(clientId, externalId, ct);
 
+        var holder = await FindByEarlierExternalIdKeyAsync(clientId, externalId, ct);
+        if (holder is not null && !string.Equals(holder.Id, userId, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "The externalId is already assigned to a different user.");
+
         try
         {
             await userExternalIdsTable.AddEntityAsync(entity, ct);
@@ -2262,10 +2554,11 @@ public sealed class TableUserStore(
         await TryDeleteExternalIdAsync(tokenPk, userId, ct);
         if (_indexTokenized)
         {
-            var plainPk = _partitioner.PK($"{clientId}|{externalId}");
+            var plainPk = _partitioner.PK(TableKey.Encode($"{clientId}|{externalId}"));
             if (!string.Equals(plainPk, tokenPk, StringComparison.Ordinal))
                 await TryDeleteExternalIdAsync(plainPk, userId, ct);
         }
+        await TryDeleteEarlierExternalIdAsync(userId, clientId, externalId, ct);
     }
 
     // ── External-login index crypto (mirrors the email index) ──────────────────────────────────────

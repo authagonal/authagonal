@@ -71,6 +71,7 @@ Authagonal 可以将认证联合到外部 OIDC 身份提供方（Google、Apple�
 | `UseUpstreamSubjectAsUserId` | `false` | JIT 用户的本地 ID 使用上游 `sub`，而不是新生成的 GUID。仅限第一方连接 |
 | `AutoLinkExistingByEmail` | `false` | 即使 `AllowedDomains` 没有覆盖该域名，也按邮箱关联到现有的本地账户。仅限第一方连接 |
 | `RevalidateOnRefresh` | `false` | 参见[联合会话](federated-sessions) |
+| `AllowUnstatedAuthTime` | `false` | 对要求 `prompt=login` 或 `max_age` 的请求，接受不带 `auth_time` 的 id_token，参见 [`prompt`、`max_age` 和 `auth_time`](#prompt-max_age-and-auth_time) |
 | `InteractionPath` | 无 | 在对 `idp_hint` 请求进行联合认证之前显示的登录应用路径（必须以 `/` 开头） |
 | `OrganizationId` | 无 | 将连接限定在某个组织范围内，参见[自助 SSO](self-service-sso#organisation-scoped-connections) |
 
@@ -93,7 +94,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
   }'
 ```
 
-创建请求正文接受 `connectionName`、`metadataLocation`、`clientId` 和 `clientSecret`（均为必填），以及 `iconUrl`、`redirectUrl`（会被忽略，可选）、`organizationId`、`allowedDomains`、`passthroughParams`、`jitProvisioningEnabled`（默认 `false`）、`challengeMfaAfterLogin`（默认 `true`）和 `interactionPath`。连接 ID 由服务器生成，并在 `201` 响应正文中返回（客户端密钥永远不会返回）。`metadataLocation` 必须是 https，并会在创建时接受出站获取防护的检查。上表中的其他标志（`SessionExpClaim`、`ShowOnLogin`、`IsExternalConnection`、`RevalidateOnRefresh` 等）无法通过创建路由设置：请通过配置预置，或者在宿主代码中通过 `IOidcProviderStore` 写入。OIDC 连接没有更新路由；如需修改，请删除后重新创建（或编辑预置配置）。`GET /api/v1/oidc/connections/{connectionId}` 和 `DELETE` 构成了完整的操作集。
+创建请求正文接受 `connectionName`、`metadataLocation`、`clientId` 和 `clientSecret`（均为必填），以及 `iconUrl`、`redirectUrl`（会被忽略，可选）、`organizationId`、`allowedDomains`、`passthroughParams`、`jitProvisioningEnabled`（默认 `false`）、`challengeMfaAfterLogin`（默认 `true`）、`allowUnstatedAuthTime`（默认 `false`）和 `interactionPath`。连接 ID 由服务器生成，并在 `201` 响应正文中返回（客户端密钥永远不会返回）。`metadataLocation` 必须是 https，并会在创建时接受出站获取防护的检查。上表中的其他标志（`SessionExpClaim`、`ShowOnLogin`、`IsExternalConnection`、`RevalidateOnRefresh` 等）无法通过创建路由设置：请通过配置预置，或者在宿主代码中通过 `IOidcProviderStore` 写入。`PUT /api/v1/oidc/connections/{connectionId}` 只能修改 `allowUnstatedAuthTime`；如需修改其他内容，请删除连接后重新创建（或编辑预置配置）。`GET /api/v1/oidc/connections/{connectionId}` 和 `DELETE` 构成了完整的操作集。
 
 ### 2. SSO 域名路由 {#2-sso-domain-routing}
 
@@ -120,6 +121,10 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 当某个键在允许列表中时，Authagonal 会从原始 `/authorize` 查询（经由 `returnUrl` 携带）中取出它的值，并附加到上游 URL 上。不在允许列表中的任何内容都会被静默丢弃。
 
+## `prompt`、`max_age` 和 `auth_time` {#prompt-max_age-and-auth_time}
+
+原始 `/authorize` 请求上的 `prompt=login` 和 `max_age` 会发送给上游 IdP，无论它们是否列在 `PassthroughParams` 中；当上游 id_token 带有 `auth_time` 时，会话的 `auth_time` 就是该值。如果提供方报告的 `auth_time` 对于请求来说过旧（包括忽略 `max_age` 的提供方），客户端会收到 `error=login_required`，而不会建立会话。当请求发送了 `prompt=login` 或 `max_age` 而提供方未报告 `auth_time` 时也是如此，除非连接设置了 `AllowUnstatedAuthTime`：Entra ID 需要添加可选声明 `auth_time`，Google 则需要开启该设置。参见[通过身份提供方登录](auth-api#sign-ins-through-an-identity-provider)。
+
 ## 会话生命周期上限 {#session-lifetime-cap}
 
 `OidcProviderConfig.SessionExpClaim` 是一个可选的 id_token 声明名称（Unix 秒），该声明的值为本地会话的生命周期设定上限。存在时，上游的值会以 `session_max_exp` 的形式随 Cookie 票据传递，并进入签发的授权码；访问令牌 / ID 令牌 / 刷新令牌都会被限制，使任何令牌（包括由轮换签发的令牌）都不会比上游会话存活得更久。当上游 IdP 实施的会话期限比 Authagonal 默认的更短时，这非常有用。
@@ -130,8 +135,8 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 - **nonce 验证**：nonce 与 state 一起存储，必须出现在 id_token 中并且一致
 - **state 验证**：一次性使用（通过 `IOidcStateStore` 原子消费，带过期时间持久化）**并且绑定浏览器**：登录时会设置一个作用于 `/oidc` 的 `SameSite=Lax` Cookie，它必须与回调中的 `state` 一致，因此攻击者无法把自己发起的联合流程的回调 URL 交给受害者来完成（登录 CSRF）
 - **id_token 签名验证**：密钥从 IdP 的 JWKS 端点获取；验证签发者、受众和有效期
-- **userinfo 后备**：如果 id_token 中不含邮箱，会尝试 userinfo 端点。userinfo 的 `sub` 必须与 id_token 的 `sub` 一致（OIDC Core 5.3.2），否则忽略该响应
-- **稳定的身份关联**：回访用户按提供方 + `sub` 解析，绝不仅凭邮箱。要按邮箱将联合身份关联到**已存在的**本地账户，需要连接的 `AllowedDomains` 覆盖该邮箱的域名（即管理员明确担保该 IdP 拥有该域名），或者在第一方连接上设置 `AutoLinkExistingByEmail`；当该域名被路由到其他连接时，关联会被拒绝。已经绑定到其他连接联合身份的账户，只有在当前连接是该域名的权威连接时才会被接管，此时旧的绑定会被移除。上游声明的 `email_verified` *不足以*夺取一个现有账户
+- **userinfo 后备**：如果 id_token 中不含邮箱，会尝试 userinfo 端点。userinfo 的 `sub` 必须与 id_token 的 `sub` 一致（OIDC Core 5.3.2），否则忽略该响应。当 id_token 带有邮箱但没有 `email_verified` 时，在首次登录接管现有账户之前也会读取该端点
+- **稳定的身份关联**：回访用户按提供方 + `sub` 解析，绝不仅凭邮箱。要按邮箱将联合身份关联到**已存在的**本地账户，需要连接的 `AllowedDomains` 覆盖该邮箱的域名（即管理员明确担保该 IdP 拥有该域名），或者在第一方连接上设置 `AutoLinkExistingByEmail`；当该域名被路由到其他连接时，关联会被拒绝。已经绑定到其他连接联合身份的账户，只有在当前连接是该域名的权威连接时才会被接管，此时旧的绑定会被移除。上游声明的 `email_verified` *不足以*夺取一个现有账户，而明确的 `false` 则排除接管。接管和创建还都受[其他组织已验证的域名](self-service-sso#domains-an-organization-has-verified)限制。此外，属于某个组织的连接不会在其所属组织未验证的域名下接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。接管一个从未确认过邮箱的账户会[移除其先前的登录方式](self-service-sso#adopting-an-account-that-never-confirmed-its-email)
 - **域名强制**：设置了 `AllowedDomains` 时，该连接只能声明这些域名内的身份（否则返回 `access_denied`）
 - **JIT 需显式启用**：除非连接设置了 `JitProvisioningEnabled`，否则未知用户会以 `access_denied` 被拒绝。即使 JIT 适用，不声明 `email_verified` 的上游也无法创建账户，邮箱域名被路由到其他连接的连接同样不能
 - **开放重定向防护**：`returnUrl` 必须是同站点的相对路径；协议相对形式（`//`）和反斜杠形式都会被拒绝

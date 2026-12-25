@@ -159,7 +159,7 @@ Una programación de producción típica podría verse así:
 
 ## Restauración
 
-La herramienta de restauración lee un directorio de copia de seguridad y vuelve a escribir las entidades en Azure Table Storage. Admite tres modos:
+La herramienta de restauración lee un directorio de copia de seguridad y vuelve a escribir las entidades en Azure Table Storage. Al restaurar sobre un despliegue en funcionamiento, los registros deben estar desactivados hasta que termine: se puede registrar una dirección cuyo usuario aún no se ha restaurado. La herramienta admite tres modos:
 
 **Upsert** (predeterminado): cada entidad se inserta o se reemplaza. Las entidades existentes con la misma clave se sobrescriben. Es el modo más seguro para la recuperación ante desastres.
 

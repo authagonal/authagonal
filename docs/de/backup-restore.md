@@ -127,6 +127,8 @@ bringt nichts.
 
 ## Wiederherstellung {#restore}
 
+**Schalten Sie Registrierungen ab, während Sie in ein laufendes Deployment wiederherstellen.** Der E-Mail-Index und die Benutzerprofile werden aus getrennten Tabellen wiederhergestellt. Ein neuer Benutzer, dessen Adresse im Index auf einen Benutzer ohne Profil verweist, übernimmt die Adresse; eine Adresse, deren Benutzer noch nicht wiederhergestellt ist, kann also registriert werden. Sperren Sie `POST /api/auth/register` vor dem Server, bis die Wiederherstellung abgeschlossen ist, und pausieren Sie die anderen Wege, die Benutzer anlegen (SCIM-Bereitstellung, erste Anmeldung über einen Identitätsanbieter, die Admin-API).
+
 ```bash
 dotnet run --project tools/Authagonal.Restore -- \
   --connection-string "DefaultEndpointsProtocol=https;..." \
