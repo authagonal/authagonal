@@ -344,7 +344,7 @@
   password step, so wrong second factors add up across sign-ins towards the lockout. Completing a first enrolment with
   a setup token clears the count too, except on an account already marked for multi-factor with no factor on file, whose
   count stays until it signs in with the new one. On a locked account the enrolment is refused with `423` `locked_out`,
-  and the login app's verification page says so in words.
+  and the login app's verification and set-up pages say so in words.
   A passwordless passkey sign-in clears the count as well.
 - **`prompt=login` and `max_age` are passed on to the identity provider**, in place of any configured passthrough value:
   as `prompt` and `max_age` to an OIDC provider, and as `ForceAuthn="true"` to a SAML one. `auth_time` is now the
@@ -1157,8 +1157,8 @@
 - **An email domain is keyed in the SSO domain index in one form** (upper-cased, then lower-cased), so every spelling of
   an address that reaches a user also reaches that domain's SSO row. ASCII domains key as before. SSO domain rows saved
   under the lower-cased form of a domain that now normalises differently are moved to the new key when the server
-  starts. A row already under the new key is kept; an older row naming another connection is left where it is and a
-  warning names both. Where there is more than one row for a domain, the one in force is kept and the others are
+  starts. A row already under the new key is kept; an older row naming another connection is removed, with a warning
+  that names both. Where there is more than one row for a domain, the one in force is kept and the others are
   removed, so that none of them takes over when that one is deleted. A host that registers only `AddAuthagonalCore`, or
   has a store per tenant, runs `SsoDomainRekey.RunAsync` over each store before serving. **A host's own
   `ISsoDomainStore` has to key rows by `EmailDomain.Normalize`** of the domain it is given, not its lower-cased

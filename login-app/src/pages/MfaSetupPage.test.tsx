@@ -142,6 +142,51 @@ describe('MFA setup: the account already has a sign-in method', () => {
   });
 });
 
+describe('MFA setup: the account is locked', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    Object.defineProperty(window, 'PublicKeyCredential', { value: class {}, configurable: true });
+  });
+
+  const locked = () => new api.ApiRequestError({ error: 'locked_out' });
+
+  async function expectLockedInWords() {
+    expect(await screen.findByText('errorLockedOutLater')).toBeTruthy();
+    expect(screen.queryByText('errorUnexpected')).toBeNull();
+    expect(screen.queryByText('locked_out')).toBeNull();
+  }
+
+  it('says so when confirming the code', async () => {
+    vi.mocked(api.mfaTotpSetup).mockResolvedValue({ setupToken: 's', qrCodeDataUri: 'data:,', manualKey: 'K' });
+    vi.mocked(api.mfaTotpConfirm).mockRejectedValue(locked());
+    open([]);
+
+    fireEvent.click(await screen.findByText('mfaSetupTotp'));
+    fireEvent.change(await screen.findByLabelText('mfaEnterCode'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByText('mfaConfirm'));
+
+    await expectLockedInWords();
+  });
+
+  it('says so when the passkey is confirmed', async () => {
+    vi.mocked(api.mfaWebAuthnSetup).mockResolvedValue({
+      setupToken: 's',
+      options: { challenge: 'AA', rp: { name: 'r' }, user: { id: 'AA', name: 'n', displayName: 'n' }, pubKeyCredParams: [] },
+    } as never);
+    vi.mocked(api.mfaWebAuthnConfirm).mockRejectedValue(locked());
+    const buffer = new Uint8Array([1]).buffer;
+    Object.defineProperty(navigator, 'credentials', {
+      value: { create: vi.fn().mockResolvedValue({ id: 'c', rawId: buffer, type: 'public-key', response: { attestationObject: buffer, clientDataJSON: buffer } }) },
+      configurable: true,
+    });
+    open([totp]);
+
+    fireEvent.click(await screen.findByText('mfaSetupPasskey'));
+
+    await expectLockedInWords();
+  });
+});
+
 // A signed-in session that has not proved the factor can change sign-in methods once it has, so it comes back here.
 
 function SignInProbe() {

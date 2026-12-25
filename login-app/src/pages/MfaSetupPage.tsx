@@ -101,8 +101,10 @@ export default function MfaSetupPage() {
     return true;
   }
 
+  // A locked account cannot finish enrolling on a set-up token; it is said in words, as on the challenge page.
   function showError(err: unknown, message: string) {
-    if (!signInAgainIfRequired(err)) setError(message);
+    if (signInAgainIfRequired(err)) return;
+    setError(err instanceof ApiRequestError && err.error === 'locked_out' ? t('errorLockedOutLater') : message);
   }
 
   // When this was a forced enrolment, redirect after MFA is successfully set up
