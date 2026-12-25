@@ -295,8 +295,10 @@
   delete clears `OrganizationId` too (on an organization-scoped token, where the account's email is in one of the
   organization's verified domains; otherwise the value stays, so that the directory can add the person back), and a
   provisioning app's answer no longer puts an organization back on an account that lost it while the call was running.
-  Adding the person back (members API, directory, automatic membership or the organization's own connection) restores
-  the `OrganizationId` the removal cleared, unless the account has another by then; where an add and a removal of one
+  The `OrganizationId` the removal cleared is restored once the person's membership is `active` again (members API,
+  directory, automatic membership, the organization's own connection or an accepted invitation), unless the account has
+  another by then; adding them back as `invited` or `suspended` leaves it empty until that day. An `OrganizationId` the
+  host put on the account still works for somebody who is also invited. Where an add and a removal of one
   person run at the same time, the field follows the membership that is left. A suspension counts only for its
   own organization: where one earlier value names two, an active membership of one keeps giving `org_id`, and where
   removal from both cleared it, adding the person back to either restores it. A directory

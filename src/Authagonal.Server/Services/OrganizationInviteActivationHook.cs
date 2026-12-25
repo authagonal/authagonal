@@ -71,6 +71,11 @@ public sealed class OrganizationInviteActivationHook(
             }
 
             await RefreshGroupRolesAsync(services, membership.OrganizationId, userId);
+            // Somebody removed and since invited back gets what the removal took off, now that they are a member.
+            if (services.GetService<IOrganizationStore>() is { } organizations
+                && services.GetService<IUserStore>() is { } users)
+                await OrganizationOperations.RestoreTagAsync(
+                    organizations, users, memberships, membership.OrganizationId, userId, logger, CancellationToken.None);
             if (audit is not null)
                 await audit.LogAsync(new AuditEntry(userId, "organization.member.joined", "organization", membership.OrganizationId,
                     $"user={userId}", OrganizationId: membership.OrganizationId), ct);

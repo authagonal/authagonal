@@ -439,6 +439,9 @@ public sealed partial class OrganizationOperations(
                 return OperationResult<MembershipDto>.Conflict("membership_changed");
         }
 
+        // Made active by this request, or asked for again: an invitation or a suspension has ended.
+        if (status == MembershipStatus.Active)
+            await RestoreTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, CancellationToken.None);
         await audit.LogAsync(new AuditEntry(actor, "organization.member.updated", "organization", organizationId, $"user={userId}", OrganizationId: organizationId), ct);
         // The row was read before it was saved, so the group roles saved with it may be ones a group has since
         // taken away. It is saved whether or not the one who asked is still there, and so is this.
@@ -627,7 +630,7 @@ public sealed partial class OrganizationOperations(
     private static string NotedValue(string note) => note[(note.IndexOf('|') + 1)..];
 
     /// <summary>
-    /// For somebody who is a member again: puts back the account tag a removal from the organisation took off,
+    /// For somebody whose membership is active again: puts back the account tag a removal from the organisation took off,
     /// where nothing has taken its place, and drops the notes the removal left. A legacy value that also names a
     /// second organisation is noted under whichever removal took it off, and is put back by joining either.
     /// </summary>
@@ -641,10 +644,10 @@ public sealed partial class OrganizationOperations(
     {
         try
         {
-            // No row, or a removed one: nothing to put back, and nothing to take off here. The removal that wrote
-            // it settles the tag itself, and an account may name an organisation it has no row in.
+            // Only an active membership gets it back: an invitation or a suspension keeps the note for the day there
+            // is one. Nothing is taken off here either; an account may name an organisation it has no row in.
             var row = await membershipStore.GetAsync(organizationId, userId, ct);
-            if (row is null || row.Status == MembershipStatus.Removed)
+            if (row?.Status != MembershipStatus.Active)
                 return;
 
             await SettleTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct);
@@ -668,8 +671,9 @@ public sealed partial class OrganizationOperations(
         for (var pass = 0; pass < 3; pass++)
         {
             var row = await membershipStore.GetAsync(organizationId, userId, ct);
-            // A removed row outranks the tag where it is read, and the organisation's directory adds by it.
-            if (row?.Status == MembershipStatus.Removed)
+            // Any other row leaves the tag as it is. One put there by the host stays for somebody invited; a
+            // suspended or removed row outranks it where it is read, and the organisation's directory adds by it.
+            if (row is not null && row.Status != MembershipStatus.Active)
                 return;
 
             var wrote = row is null

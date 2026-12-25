@@ -286,7 +286,91 @@ public abstract class RemovedAndAddedAgainScenarios : IAsyncLifetime
         Assert.Equal("old-acme", (await _users.GetAsync(id))!.OrganizationId);
     }
 
+    // An invitation is not yet a membership: what the removal took off stays noted until there is one.
+    [Theory]
+    [InlineData("accept")]
+    [InlineData("status")]
+    [InlineData("directory-create")]
+    [InlineData("directory-patch")]
+    [InlineData("domain")]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AddedBackAsInvited_HasTheOrganizationBackOnlyOnceActive(string way)
+    {
+        if (way == "domain")
+            await OrganizationAsync(Acme, "acme", "acme.test", autoMembership: true);
+        var id = await MemberAsync("ada@acme.test");
+        var connection = way is "oidc" or "saml" ? await ConnectionAsync(way, Acme) : null;
+        if (way == "accept")
+        {
+            // Confirming the address is what accepts an invitation.
+            var unconfirmed = (await _users.GetAsync(id))!;
+            unconfirmed.EmailConfirmed = false;
+            await _users.UpdateAsync(unconfirmed);
+        }
+        await OkAsync(_admin.DeleteAsync(Member(id)), HttpStatusCode.NoContent);
+
+        await OkAsync(_admin.PostAsJsonAsync($"/api/v1/organizations/{Acme}/members",
+            new { userId = id, status = MembershipStatus.Invited }), HttpStatusCode.Created);
+
+        await AssertNotYetBackAsync(id);
+        switch (way)
+        {
+            case "accept":
+                var client = _factory.CreateClient();
+                await OkAsync(client.PostAsJsonAsync("/api/auth/forgot-password", new { email = "ada@acme.test" }));
+                var link = _factory.EmailService.SentEmails.Last(e => e.Type == "password_reset").CallbackUrl;
+                var token = HttpUtility.ParseQueryString(new Uri(link).Query)["p"]!;
+                await OkAsync(client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "Another1234!" }));
+                break;
+            case "status":
+                await OkAsync(_admin.PutAsJsonAsync(Member(id), new { status = MembershipStatus.Active }));
+                break;
+            case "directory-create":
+                await OkAsync(_directory.PostAsJsonAsync(Users, Resource("ada@acme.test")), HttpStatusCode.Created);
+                break;
+            case "directory-patch":
+                var off = new { userName = "ada@acme.test", emails = new[] { new { value = "ada@acme.test", type = "work" } }, active = false };
+                await OkAsync(_directory.PostAsJsonAsync(Users, off), HttpStatusCode.Created);
+                await AssertNotYetBackAsync(id);
+                await OkAsync(_directory.PatchAsJsonAsync($"{Users}/{id}", new
+                {
+                    schemas = new[] { "urn:ietf:params:scim:api:messages:2.0:PatchOp" },
+                    Operations = new[] { new { op = "replace", path = "active", value = true } },
+                }));
+                break;
+            case "domain":
+                await TokensAsync(await SignInAsync("ada@acme.test"), organization: Acme);
+                break;
+            default:
+                await FederateAsync(way, connection!);
+                break;
+        }
+
+        Assert.Equal(MembershipStatus.Active, (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status);
+        await AssertBackAsync(id);
+    }
+
+    [Fact]
+    public async Task InvitedWithTheOrganizationPutOnTheAccountByTheHost_KeepsIt()
+    {
+        var id = await AccountAsync("ada@acme.test", Acme);
+        _factory.OrganizationMembershipStore.With(Acme, id, MembershipStatus.Invited);
+
+        var tokens = await TokensAsync(await SignInAsync("ada@acme.test"), organization: null);
+
+        Assert.Equal(Acme, OrganizationOf(tokens));
+        Assert.Equal(Acme, (await _users.GetAsync(id))!.OrganizationId);
+    }
+
     // -----------------------------------------------------------------------
+
+    private async Task AssertNotYetBackAsync(string userId)
+    {
+        var user = (await _users.GetAsync(userId))!;
+        Assert.Null(user.OrganizationId);
+        Assert.Contains(OrganizationOperations.ClearedTagAttribute + Acme, user.CustomAttributes.Keys);
+    }
 
     private static async Task AfterAsync(Func<Task> before, Func<object?> call)
     {

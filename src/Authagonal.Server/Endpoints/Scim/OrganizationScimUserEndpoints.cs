@@ -258,6 +258,12 @@ internal static class OrganizationScimUserEndpoints
             // It is done whether or not the one who asked is still there, so it is told and recorded all the same.
             ct = CancellationToken.None;
 
+            // Made active by this write, an invitation or a suspension ended.
+            if (write.Membership?.Status == MembershipStatus.Active && OrganizationOperations.HasClearedTag(write.Account))
+                await OrganizationOperations.RestoreTagAsync(
+                    http.RequestServices.GetRequiredService<IOrganizationStore>(),
+                    directory.Users, directory.Memberships, organization.Id, write.Account.Id, Logger(http), ct);
+
             if (write.Created)
                 await TellOfTheNewAccountAsync(http, write, ct);
             else if (write.AccountChanged)
