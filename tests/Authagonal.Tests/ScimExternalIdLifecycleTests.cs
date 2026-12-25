@@ -307,6 +307,35 @@ public abstract class ExternalIdLifecycleScenarios : IAsyncLifetime
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ARowAnotherTookForAnExternalIdTheChangeLeavesAlone_DoesNotRefuseIt(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, externalId) = (NewName(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, externalId);
+        await SeedGrantAsync(host, id);
+        await host.Store.RemoveExternalIdAsync(id, ScimClient, externalId);
+        var other = NewUser(Guid.NewGuid().ToString("N"), externalId);
+        host.Faults.BeforeUpdate = async () =>
+        {
+            await host.Store.CreateAsync(other);
+            await host.Store.SetExternalIdAsync(other.Id, ScimClient, externalId);
+        };
+
+        var response = await ChangeEverythingAsync(host, patch, id, $"moved-{userName}", externalId);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var account = (await host.Store.GetAsync(id))!;
+        Assert.Equal(($"moved-{userName}", "Changed", false), (account.Email, account.FirstName, account.IsActive));
+        Assert.Empty(await host.Factory.GrantStore.GetBySubjectAsync(id));
+        Assert.Contains(host.Factory.AuthHook.UserUpdates, u => u.UserId == id);
+        Assert.Contains(host.Factory.AuditLog.Entries,
+            e => e.EntityId == id && e.Action is "scim.user_replaced" or "scim.user_patched");
+        Assert.Equal([other.Id], await FilterByExternalIdAsync(host, externalId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ADeactivationStoppedBeforeTheNewRow_IsFinishedByTheSameRequestAgain(bool patch)
     {
         await using var host = await HostAsync();

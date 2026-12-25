@@ -789,12 +789,13 @@ public static class ScimUserEndpoints
             }
             catch (InvalidOperationException)
             {
-                // Taken since it was checked. The whole record goes back to what it was.
-                if (changed)
-                {
-                    before.ConcurrencyToken = user.ConcurrencyToken;
-                    await userStore.UpdateAsync(before, CancellationToken.None);
-                }
+                // Taken since it was checked. A change of externalId is refused, and the whole record goes back to
+                // what it was. One that leaves it alone is not refused for a row it did not get: the record is
+                // written, and what follows from it, grants and hooks, is still owed.
+                if (!changed)
+                    return null;
+                before.ConcurrencyToken = user.ConcurrencyToken;
+                await userStore.UpdateAsync(before, CancellationToken.None);
                 return ScimResults.Conflict($"User with externalId '{externalId}' already exists");
             }
 

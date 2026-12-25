@@ -619,7 +619,8 @@
 - **A SCIM user `PUT` or `PATCH` that loses a race for an `externalId` changes nothing.** It answered `409` having kept
   the rest of the change, a deactivation included, with its grants revoked, hooks run and an audit entry written. The
   account is now put back as it was before any of those. An account that already names an `externalId` another holds is
-  no longer refused a change that leaves it alone. A `PUT` or `PATCH` that leaves an account deactivated revokes its
+  no longer refused a change that leaves it alone, also where its index row was lost and the other takes it while the
+  change is being written: the change is answered `200`, with its grants revoked and hooks run. A `PUT` or `PATCH` that leaves an account deactivated revokes its
   grants, also where it was deactivated already.
 - On DynamoDB and Azure Table, a SCIM group write refused as too large leaves nothing behind in storage, and the next
   good write or the delete of the group removes what earlier refusals left.
