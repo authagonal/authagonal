@@ -511,6 +511,7 @@ O `IAuthHook` é informado de uma conta nova e de uma conta alterada, nunca de u
 
 ## Limitações conhecidas {#known-limitations}
 
+- **Tamanho dos grupos:** um grupo está limitado a `Auth:MaxScimGroupMembers` (10 000 por predefinição), e o fornecedor de armazenamento tem um limite próprio, porque um grupo é um único item armazenado: 1 MiB no Azure Table Storage, onde cabem os 10 000 predefinidos, e 400 KB no DynamoDB, cerca de 10 500 membros com identificadores de 36 caracteres. Um grupo que o fornecedor não consiga conter é recusado com `400` `invalidValue` e fica como estava.
 - **Sem operações em massa:** os utilizadores e os grupos têm de ser aprovisionados individualmente.
 - **Sem ordenação:** as listagens de utilizadores devolvem a ordem do armazenamento com paginação por cursor; as listagens de grupos são ordenadas por data de criação.
 - **Sem gestão de palavras-passe:** os utilizadores aprovisionados por SCIM autenticam-se apenas através de SSO.

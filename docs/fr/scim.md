@@ -511,6 +511,7 @@ L'acteur d'audit est `scim:{clientId}/token/{tokenId}` pour un jeton de la bibli
 
 ## Limitations connues {#known-limitations}
 
+- **Taille des groupes :** un groupe est limité à `Auth:MaxScimGroupMembers` (10 000 par défaut), et le fournisseur de stockage a sa propre limite, car un groupe est un seul élément stocké : 1 Mio sur Azure Table Storage, ce qui contient les 10 000 par défaut, et 400 Ko sur DynamoDB, soit environ 10 500 membres avec des identifiants de 36 caractères. Un groupe que le fournisseur ne peut pas contenir est refusé avec `400` `invalidValue` et laissé tel quel.
 - **Pas d'opérations en masse :** les utilisateurs et les groupes doivent être provisionnés individuellement.
 - **Pas de tri :** les listes d'utilisateurs suivent l'ordre du stockage en pagination par curseur ; les listes de groupes sont triées par date de création.
 - **Pas de gestion des mots de passe :** les utilisateurs provisionnés par SCIM s'authentifient uniquement par SSO.

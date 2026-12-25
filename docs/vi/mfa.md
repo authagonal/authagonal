@@ -135,6 +135,8 @@ Việc đăng ký yếu tố **đầu tiên** thực hiện được từ một 
 
 Security stamp của tài khoản được xoay vòng trước khi yếu tố đầu tiên có hiệu lực. Phiên đã thực hiện đăng ký được cấp lại trên stamp mới và được đánh dấu là đã xác thực đa yếu tố, nên vẫn đăng nhập. Các phiên cookie khác kết thúc ở lần kiểm tra stamp tiếp theo (`Auth:SecurityStampRevalidationMinutes`), và các endpoint này, `/connect/authorize`, việc chấp thuận thiết bị và chấp thuận quyền từ chối chúng ngay lập tức. Refresh token OAuth không gắn với stamp và tiếp tục hoạt động.
 
+Nếu trong lần đăng ký đầu tiên, thao tác ghi để bật xác thực đa yếu tố bị từ chối ba lần liên tiếp do mỗi lần đều có thay đổi khác trên tài khoản, phản hồi là `500`, với yếu tố đã được lưu và xác thực đa yếu tố vẫn tắt.
+
 Setup token và thử thách MFA gắn với stamp mà chúng được cấp dưới đó. Nếu stamp thay đổi (ví dụ do đổi mật khẩu), chúng bị từ chối và người dùng đăng nhập lại. Liên kết xác minh email được gửi trước khi đăng ký cũng không còn dùng được. Người dùng có mật khẩu xác nhận địa chỉ bằng cách đặt lại mật khẩu; với tài khoản không có mật khẩu, quản trị viên gửi một email xác minh mới (`POST /api/v1/profile/{userId}/send-verification-email`, xem [Admin API](admin-api#send-verification-email)).
 
 ### Thiết lập TOTP {#totp-setup}

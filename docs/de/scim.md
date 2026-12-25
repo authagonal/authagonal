@@ -510,6 +510,7 @@ Der Audit-Akteur ist `scim:{clientId}/token/{tokenId}` für ein Token der Biblio
 
 ## Bekannte Einschränkungen {#known-limitations}
 
+- **Gruppengröße:** Eine Gruppe ist auf `Auth:MaxScimGroupMembers` (Standard 10.000) begrenzt, und der Speicheranbieter hat eine eigene Grenze, weil eine Gruppe als ein Element gespeichert wird: 1 MiB bei Azure Table Storage, was die standardmäßigen 10.000 fasst, und 400 KB bei DynamoDB, etwa 10.500 Mitglieder mit IDs von 36 Zeichen. Eine Gruppe, die der Anbieter nicht fassen kann, wird mit `400` `invalidValue` abgelehnt und bleibt unverändert.
 - **Keine Bulk-Operationen:** Benutzer und Gruppen müssen einzeln provisioniert werden.
 - **Keine Sortierung:** Benutzerauflistungen liefern bei Cursor-Paginierung die Speicherreihenfolge; Gruppenauflistungen sind nach Erstellungsdatum sortiert.
 - **Keine Passwortverwaltung:** Per SCIM provisionierte Benutzer authentifizieren sich nur über SSO.

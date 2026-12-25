@@ -135,6 +135,8 @@ A inscrição do **primeiro** fator funciona a partir de uma sessão iniciada ap
 
 O carimbo de segurança da conta é renovado antes de o primeiro fator ficar ativo. A sessão que fez a inscrição é emitida de novo com o novo carimbo e marcada como autenticada com MFA, pelo que se mantém com sessão iniciada. As outras sessões por cookie terminam na sua próxima verificação do carimbo (`Auth:SecurityStampRevalidationMinutes`), e estes endpoints, `/connect/authorize`, a aprovação de dispositivo e o consentimento recusam-nas de imediato. Os tokens de atualização OAuth não estão ligados ao carimbo e continuam a funcionar.
 
+Se, numa primeira inscrição, a escrita que liga a autenticação multifator for recusada três vezes seguidas porque outras alterações da conta chegam de cada vez, a resposta é `500`, com o fator guardado e a autenticação multifator ainda desligada.
+
 Os tokens de configuração e os desafios MFA estão ligados ao carimbo com que foram emitidos. Se este mudar (por exemplo, com uma alteração de palavra-passe), são recusados e o utilizador inicia sessão novamente. Uma ligação de verificação de email enviada antes da inscrição também deixa de funcionar. Um utilizador com palavra-passe confirma o endereço através de uma reposição de palavra-passe; para uma conta sem palavra-passe, um administrador envia um novo email de verificação (`POST /api/v1/profile/{userId}/send-verification-email`, consulte a [API de administração](admin-api#send-verification-email)).
 
 ### Configuração de TOTP {#totp-setup}

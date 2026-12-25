@@ -511,6 +511,7 @@ Tác nhân kiểm toán là `scim:{clientId}/token/{tokenId}` với token thư v
 
 ## Hạn chế đã biết {#known-limitations}
 
+- **Kích thước nhóm:** một nhóm bị giới hạn ở `Auth:MaxScimGroupMembers` (mặc định 10.000), và nhà cung cấp lưu trữ cũng có giới hạn riêng vì một nhóm được lưu thành một mục: 1 MiB trên Azure Table Storage, đủ chứa 10.000 mặc định, và 400 KB trên DynamoDB, khoảng 10.500 thành viên với id 36 ký tự. Nhóm mà nhà cung cấp không chứa được sẽ bị từ chối với `400` `invalidValue` và được giữ nguyên như cũ.
 - **Không có thao tác hàng loạt:** người dùng và nhóm phải được cấp phát từng cái một.
 - **Không sắp xếp:** danh sách người dùng trả về theo thứ tự lưu trữ khi phân trang bằng con trỏ; danh sách nhóm được sắp theo ngày tạo.
 - **Không quản lý mật khẩu:** người dùng được cấp phát qua SCIM chỉ xác thực qua SSO.

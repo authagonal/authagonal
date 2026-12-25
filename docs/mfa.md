@@ -137,6 +137,8 @@ Enrolling the **first** factor works from a password-only session or a setup tok
 
 The account's security stamp is rotated before the first factor becomes active. The session that enrolled is re-issued on the new stamp and marked as multi-factor authenticated, so it stays signed in. Other cookie sessions end at their next stamp check (`Auth:SecurityStampRevalidationMinutes`), and these endpoints, `/connect/authorize`, device approval and consent refuse them at once. OAuth refresh tokens are not tied to the stamp and keep working.
 
+A first enrolment in which the write that turns multi-factor on is refused three times in a row, by other changes to the account landing on it each time, answers `500` with the factor stored and multi-factor still off.
+
 Setup tokens and MFA challenges are tied to the stamp they were issued under. If it changes (a password change, for instance) they are refused, and the user signs in again. An email verification link sent before the enrolment stops working as well. A user with a password confirms the address through a password reset; for an account without one, an administrator sends a new verification email (`POST /api/v1/profile/{userId}/send-verification-email`, see the [Admin API](admin-api#send-verification-email)).
 
 ### TOTP Setup

@@ -135,6 +135,8 @@ La inscripción del **primer** factor funciona desde una sesión iniciada solo c
 
 El sello de seguridad de la cuenta se rota antes de que el primer factor quede activo. La sesión que hizo la inscripción se vuelve a emitir con el sello nuevo y se marca como autenticada con MFA, así que sigue con la sesión iniciada. Las demás sesiones con cookie terminan en su siguiente comprobación del sello (`Auth:SecurityStampRevalidationMinutes`), y estos endpoints, `/connect/authorize`, la aprobación de dispositivo y el consentimiento las rechazan de inmediato. Los tokens de actualización de OAuth no están ligados al sello y siguen funcionando.
 
+Si en una primera inscripción la escritura que activa la autenticación multifactor se rechaza tres veces seguidas porque otros cambios de la cuenta llegan cada vez, la respuesta es `500`, con el factor guardado y la autenticación multifactor aún desactivada.
+
 Los tokens de configuración inicial y los desafíos MFA están ligados al sello con el que se emitieron. Si este cambia (por un cambio de contraseña, por ejemplo), se rechazan y el usuario vuelve a iniciar sesión. Un enlace de verificación de correo enviado antes de la inscripción también deja de funcionar. Un usuario con contraseña confirma la dirección mediante un restablecimiento de contraseña; para una cuenta sin ella, un administrador envía un nuevo correo de verificación (`POST /api/v1/profile/{userId}/send-verification-email`, véase la [API de administración](admin-api#send-verification-email)).
 
 ### Configuración inicial de TOTP {#totp-setup}
