@@ -199,7 +199,7 @@
   password-reset link adds `returnUrl` when it is a path on this server or a URL of the issuer's origin of at most 2048
   characters and names no pushed `request_uri`, and otherwise `continue_client` when the sign-in names a client. Every `/login` address a confirm-email
   link leads to, failed ones included, adds the `continue_client` and `returnUrl` its token names. The login app keeps
-  them, and the device page's `client_id`, on its own links.
+  them, and the device page's `client_id`, on its own links, the set-up page's link to sign-in included.
 - **A cancelled external sign-in keeps its `returnUrl` on a host with branding sets.** When an OIDC provider answers
   with an error and the `state` matches the browser's cookie, the `/login` landing adds the sign-in's `returnUrl`. The
   state and the cookie are left as they were, so pressing Back to the provider and completing there still signs in.
@@ -254,6 +254,9 @@
   (`RestoreResult.CleanedTables`), and `--dry-run` prints the ones it would, and no longer creates missing tables. A
   rollup now lists the tables its full backup captured even when the chain leaves them empty; rollups made earlier do
   not, and a clean restore of one leaves those tables alone.
+- **A dry run of a clean restore is refused where the restore itself would be.** With neither `--clean-env` nor
+  `--allow-clean-all-envs`, `--mode clean --dry-run` reported success although the same command without `--dry-run` exits
+  `1`. It now exits `1` with the same message, and `RestoreService` throws the same exception for a dry run.
 - **Restoring an incremental no longer deletes a row that was deleted and then recreated.** Where a store logs its
   deletes but not its writes and a key can be used again (for example clients, scopes, SSO domains, SAML and OIDC
   providers, user provisions, stored consents and consent prompts, the external ids of SCIM groups, migrated MFA
@@ -581,7 +584,7 @@
   target. Command lines that used to run and are now refused: `--encryption-key ""`, such as from an unset shell
   variable, which made an unencrypted backup with only a warning; `--tables ""`, which backed up no tables, and `--tables`
   with no table name in it, such as `,`; `--output ""`; `--mode ""`; `--manifest-key ""`; a value that is only white
-  space; an option whose value begins with `--`, such as `--output --x`; `--UsersMode` or `--OnDuplicate` given as a
+  space (`--prefix`, `--clean-env` and `--SecretProvider:VaultUri` still take an empty one); an option whose value begins with `--`, such as `--output --x`; `--UsersMode` or `--OnDuplicate` given as a
   number; and `--Version=` with nothing after it. `--name=value` and other casings, which backup and restore ignored
   before, now take effect, so `--mode=clean --allow-clean-all-envs` now deletes.
 - **A federated sign-in for a user with MFA enabled and no credential asks them to set one up.** A SAML or OIDC
@@ -609,7 +612,8 @@
   source email that another user in the target already holds, made the users pass fail on every run, so the migration
   could not finish and external logins and MFA were never copied. The colliding row is now skipped with a warning naming
   both ids, and the run completes (the migration CLI exits `0` where it exited `2`). An `Upsert` run that moves
-  an address from one user to another gives it to the new one, whichever is written first. Which row wins is fixed: a user
+  an address from one user to another gives it to the new one, whichever is written first. When that means coming back
+  to a row the target held, a user deleted while the run is going is not written back. Which row wins is fixed: a user
   already in the target, otherwise not deleted over deleted, then not blocked over blocked, then the lowest id; under
   `CreateOnly` a row already in the target cannot win an address it does not hold. Nothing
   keyed on the id of a skipped user with no row in the target is written; one who has a row keeps it unchanged, and the

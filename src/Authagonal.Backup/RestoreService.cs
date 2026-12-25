@@ -160,7 +160,7 @@ public sealed class RestoreService(TableServiceClient serviceClient, IBackupSour
             // There is no way to detect a shared table set from here, so the choice is between
             // destroying every env's rows on a maybe and requiring one explicit flag. AllowCleanAllEnvs
             // is that flag: a deployment with one env per table set says so once.
-            if (options.CleanEnvPrefix is null && !options.DryRun && !options.AllowCleanAllEnvs)
+            if (options.CleanEnvPrefix is null && !options.AllowCleanAllEnvs)
                 throw new InvalidOperationException(
                     "Refusing a Clean restore with no CleanEnvPrefix: this empties the ENTIRE target table(s), " +
                     "including every other env sharing them. Set CleanEnvPrefix to scope the wipe to one env, " +

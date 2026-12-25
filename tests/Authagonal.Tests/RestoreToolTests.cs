@@ -108,6 +108,31 @@ public class RestoreToolTests(AzuriteFixture azurite)
     }
 
     [Fact]
+    public async Task A_dry_run_refuses_a_clean_restore_the_real_run_refuses()
+    {
+        var prefix = $"rt{Guid.NewGuid():N}";
+        var users = await TableAsync($"{prefix}Users");
+        await users.AddEntityAsync(new TableEntity("u1", "profile"));
+        var dir = Path.Combine(Path.GetTempPath(), $"rt{Guid.NewGuid():N}");
+        try
+        {
+            var full = await new BackupService(_svc, new FileSystemBackupTarget(dir),
+                new BackupOptions { TablePrefix = prefix, Gzip = false, Tables = ["Users"] }).RunAsync();
+            string[] clean = ["--mode", "clean", "--allow-unauthenticated-manifest"];
+
+            var real = await RunRestoreAsync(dir, full.BackupId, prefix, clean);
+            var planned = await RunRestoreAsync(dir, full.BackupId, prefix, [.. clean, "--dry-run"]);
+
+            Assert.True(real.Exit == 1, real.Output + real.Error);
+            Assert.True(planned.Exit == 1, planned.Output + planned.Error);
+            Assert.Contains("Refusing a Clean restore with no CleanEnvPrefix", planned.Error, StringComparison.Ordinal);
+            Assert.Equal(real.Error, planned.Error);
+            Assert.Equal(["u1"], await KeysAsync(users));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public async Task A_plaintext_tombstone_file_in_an_encrypted_backup_needs_allow_unencrypted()
     {
         var kek = RandomNumberGenerator.GetBytes(32);

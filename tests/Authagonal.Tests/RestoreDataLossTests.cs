@@ -56,6 +56,7 @@ public class RestoreDataLossTests(AzuriteFixture azurite)
                 AllowUnauthenticatedManifest = true,
                 TablePrefix = prefix,
                 Mode = RestoreMode.Clean,
+                AllowCleanAllEnvs = true,
                 DryRun = true,
             }).RunAsync(full.BackupId);
 
@@ -203,8 +204,10 @@ public class RestoreDataLossTests(AzuriteFixture azurite)
     /// it. That used to be a Console.Error warning — a library writing to stderr inside a host process
     /// is not a signal anyone sees, least of all from a pipeline that discards it.
     /// </summary>
-    [Fact]
-    public async Task Clean_without_an_env_prefix_is_refused_unless_explicitly_allowed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Clean_without_an_env_prefix_is_refused_unless_explicitly_allowed(bool dryRun)
     {
         var prefix = $"ev{Guid.NewGuid():N}";
         var users = Table($"{prefix}Users");
@@ -222,6 +225,7 @@ public class RestoreDataLossTests(AzuriteFixture azurite)
                     AllowUnauthenticatedManifest = true,
                     TablePrefix = prefix,
                     Mode = RestoreMode.Clean,
+                    DryRun = dryRun,
                 }).RunAsync(full.BackupId));
 
             Assert.Contains("CleanEnvPrefix", ex.Message);
@@ -233,6 +237,7 @@ public class RestoreDataLossTests(AzuriteFixture azurite)
                 TablePrefix = prefix,
                 Mode = RestoreMode.Clean,
                 AllowCleanAllEnvs = true,
+                DryRun = dryRun,
             }).RunAsync(full.BackupId);
 
             Assert.True(allowed.Tables.Values.Sum(t => t.Restored) > 0);

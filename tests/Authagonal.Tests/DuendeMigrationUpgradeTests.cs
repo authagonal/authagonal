@@ -143,6 +143,66 @@ public partial class DuendeMigrationArchetypeTests
         GC.KeepAlive(tableClients);
     }
 
+    // The source has given the user another address since the row was stored, or someone else holds the row's.
+    [Theory]
+    [InlineData("shared-with-new", true)]
+    [InlineData("shared-with-existing", true)]
+    [InlineData("new-one-held-only-in-target", true)]
+    [InlineData("old-one-reissued", true)]
+    [InlineData("old-one-held-only-in-target", false)]
+    public async Task A_lower_case_warning_names_only_a_holder_of_the_rows_address(string kind, bool moved)
+    {
+        var p = $"row-{kind}";
+        var rowAddress = $"{p}-row@factor.test";
+        var sourceAddress = moved ? $"{p}-new@factor.test" : rowAddress;
+        var reissued = kind == "old-one-reissued";
+        var source = await SeedAsync($"LowerHolder_{kind}".Replace('-', '_'), async conn =>
+        {
+            await AddUser(conn, $"{p}-1", sourceAddress, null, twoFactor: false);
+            if (kind.StartsWith("shared-", StringComparison.Ordinal))
+                await AddUser(conn, $"{p}-2", sourceAddress, null, twoFactor: false);
+            if (reissued) await AddUser(conn, $"{p}-2", rowAddress, null, twoFactor: false);
+        });
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        await stores.Users.CreateAsync(new AuthUser { Id = $"{p}-1", Email = rowAddress, NormalizedEmail = rowAddress });
+        if (kind is "shared-with-existing" or "new-one-held-only-in-target") await CreateTargetUser(stores, $"{p}-2", sourceAddress);
+        if (kind == "old-one-held-only-in-target") await CreateTargetUser(stores, $"{p}-2", rowAddress);
+        Task<DuendeMigrationReport> Run(bool dry = false, UsersMode mode = UsersMode.CreateOnly)
+        {
+            var options = RunOptions(source, mode);
+            options.DryRun = dry;
+            return NewEngine(stores).RunAsync(options);
+        }
+        var detail = reissued ? $" That address belongs to user {p}-2."
+            : moved ? " The address the source gives them is another user's, so first change it there."
+            : $" That address belongs to user {p}-2, so first give one of them another address in the source.";
+        foreach (var dry in new[] { true, false, false, true })
+        {
+            var warning = Assert.Single((await Run(dry)).Warnings, w => w.StartsWith($"User {p}-1: cannot be found by email", StringComparison.Ordinal));
+            Assert.Equal(
+                $"User {p}-1: cannot be found by email, because their row in the target stores the address in lower case."
+                + detail
+                + " Before cutover, run with UsersMode Upsert, which rewrites other users too; after cutover, correct the row by hand.",
+                warning);
+        }
+
+        // Doing what the warning says makes the user findable.
+        if (!reissued)
+        {
+            sourceAddress = $"{p}-own@factor.test";
+            await using var conn = new SqlConnection(source);
+            await conn.OpenAsync();
+            await Exec(conn, $"UPDATE AspNetUsers SET Email = '{sourceAddress}', NormalizedEmail = '{sourceAddress.ToUpperInvariant()}' WHERE Id = '{p}-1'");
+        }
+
+        await Run(mode: UsersMode.Upsert);
+        Assert.Equal($"{p}-1", (await stores.Users.FindByEmailAsync(sourceAddress))?.Id);
+        Assert.Equal(reissued || !moved ? $"{p}-2" : null, (await stores.Users.FindByEmailAsync(rowAddress))?.Id);
+        Assert.DoesNotContain((await Run()).Warnings, w => w.Contains("lower case", StringComparison.Ordinal));
+
+        GC.KeepAlive(tableClients);
+    }
+
     [Theory]
     [InlineData("error", false)]
     [InlineData("cancelled", false)]

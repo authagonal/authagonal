@@ -730,7 +730,7 @@ public sealed class DuendeMigrationEngine(
             }
         }
 
-        var sourceIds = toWrite.Select(u => u.Id).ToList();
+        var sourceUsers = toWrite.ToList();
         var setAside = await SetAsideSharedEmailsAsync(toWrite, options, report, ct);
         _mfaUserIds = toWrite.Where(u => u.MfaEnabled).Select(u => u.Id).ToList();
 
@@ -771,7 +771,8 @@ public sealed class DuendeMigrationEngine(
         // The users a dry run would move off their address, which frees it for another row.
         var released = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
 
-        async Task WriteAsync(AuthUser user)
+        // wasThere: the target held this row when it was last refused, so it is updated and never created.
+        async Task WriteAsync(AuthUser user, bool wasThere = false)
         {
             // A refused update leaves its own token on the object, which the next attempt would trip over.
             user.ConcurrencyToken = null;
@@ -779,10 +780,49 @@ public sealed class DuendeMigrationEngine(
             var written = true;
             // Ahead of the row, and outside the try below: a factor that cannot be stored fails the pass with the
             // row unwritten, and a rerun finishes it.
-            var copy = await CopyFactorsAsync(user, options, now, ct);
+            var copy = await CopyFactorsAsync(user, wasThere, options, now, ct);
+
+            // Takes a user deleted during the run out of this pass and the ones keyed on their id.
+            async Task LeaveDeletedAsync()
+            {
+                await RemoveFactorsAsync(user.Id, copy, options, ct);
+                copy = null;
+                _deletedUserIds[user.Id] = 0;
+                Interlocked.Increment(ref skipped);
+            }
+
+            // The row is in the target: an Upsert rewrites it, CreateOnly leaves it.
+            async Task WriteExistingAsync()
+            {
+                exists = true;
+                if (options.UsersMode == UsersMode.Upsert)
+                {
+                    try
+                    {
+                        await stores.Users.UpdateAsync(user, ct);
+                        Interlocked.Increment(ref updated);
+                    }
+                    catch (UserNotFoundException)
+                    {
+                        await LeaveDeletedAsync();
+                    }
+                }
+                else
+                {
+                    await RemoveFactorsAsync(user.Id, copy, options, ct);
+                    copy = null;
+                    written = false;
+                    Interlocked.Increment(ref skipped);
+                }
+            }
+
             try
             {
-                try
+                if (wasThere && !options.DryRun)
+                    await WriteExistingAsync();
+                else if (wasThere && await stores.Users.GetAsync(user.Id, ct) is null)
+                    await LeaveDeletedAsync();
+                else try
                 {
                     if (options.DryRun)
                     {
@@ -833,29 +873,7 @@ public sealed class DuendeMigrationEngine(
                     if (ex is InvalidOperationException
                         && (options.DryRun || await stores.Users.GetAsync(user.Id, ct) is null)) throw;
 
-                    exists = true;
-                    if (options.UsersMode == UsersMode.Upsert)
-                    {
-                        try
-                        {
-                            await stores.Users.UpdateAsync(user, ct);
-                            Interlocked.Increment(ref updated);
-                        }
-                        catch (UserNotFoundException)
-                        {
-                            await RemoveFactorsAsync(user.Id, copy, options, ct);
-                            copy = null;
-                            _deletedUserIds[user.Id] = 0;
-                            Interlocked.Increment(ref skipped);
-                        }
-                    }
-                    else
-                    {
-                        await RemoveFactorsAsync(user.Id, copy, options, ct);
-                        copy = null;
-                        written = false;
-                        Interlocked.Increment(ref skipped);
-                    }
+                    await WriteExistingAsync();
                 }
             }
             catch (InvalidOperationException ex)
@@ -876,7 +894,7 @@ public sealed class DuendeMigrationEngine(
             if (copy is not null) Keep(user.Id, copy);
         }
 
-        await ForEachAsync(toWrite, options, WriteAsync, ct);
+        await ForEachAsync(toWrite, options, user => WriteAsync(user), ct);
 
         // The holder of a refused address may be a row that moves off it later in this run, so try again, one at a
         // time, for as long as that gets another row written.
@@ -885,37 +903,58 @@ public sealed class DuendeMigrationEngine(
         {
             var waiting = refused.Values.OrderBy(r => r.User.Id, StringComparer.Ordinal).ToList();
             foreach (var refusal in waiting)
-                await WriteAsync(refusal.User);
+                await WriteAsync(refusal.User, refusal.Exists);
             progressed = refused.Count < waiting.Count;
         }
         while (progressed && !refused.IsEmpty);
 
         // CreateOnly rewrites no row, so one stored as an earlier release read it stays unfindable.
         if (options.UsersMode == UsersMode.CreateOnly)
-            await WarnStoredInLowerCaseAsync(sourceIds.Where(id => !_rowsWritten.ContainsKey(id)).ToList(), options, setAside, report, ct);
+        {
+            // A dry run creates nobody, so the target cannot say who would get an address.
+            var wouldGet = toWrite.Where(u => options.DryRun && _rowsWritten.ContainsKey(u.Id))
+                .ToLookup(u => u.NormalizedEmail, u => u.Id, StringComparer.OrdinalIgnoreCase);
+            var unwritten = sourceUsers.Where(u => !_rowsWritten.ContainsKey(u.Id)).ToList();
+            await WarnStoredInLowerCaseAsync(unwritten, options, setAside, wouldGet, report, ct);
+        }
 
         foreach (var refusal in refused.Values.Where(r => r.Holder is null))
             refusal.Error.Throw();
     }
 
     private async Task WarnStoredInLowerCaseAsync(
-        List<string> userIds, DuendeMigrationOptions options, Dictionary<string, string> setAside,
-        DuendeMigrationReport report, CancellationToken ct)
+        List<AuthUser> users, DuendeMigrationOptions options, HashSet<string> setAside,
+        ILookup<string, string> wouldGet, DuendeMigrationReport report, CancellationToken ct)
     {
-        var unfindable = new ConcurrentBag<(string Id, string? Holder)>();
-        await ForEachAsync(userIds, options, async id =>
+        var unfindable = new ConcurrentBag<(string Id, string Detail)>();
+        await ForEachAsync(users, options, async user =>
         {
-            var row = await stores.Users.GetAsync(id, ct);
+            var row = await stores.Users.GetAsync(user.Id, ct);
             if (row is null || row.NormalizedEmail == row.NormalizedEmail.ToUpperInvariant()) return;
             // The lookup upper-cases what it is given.
             var holder = (await stores.Users.FindByEmailAsync(row.NormalizedEmail, ct))?.Id;
-            // A dry run gives nobody the address, so the source user it would go to is named instead.
-            if (holder != id) unfindable.Add((id, holder ?? setAside.GetValueOrDefault(id)));
+            if (holder == user.Id) return;
+            holder ??= wouldGet[row.NormalizedEmail].FirstOrDefault();
+
+            var detail = holder is null ? "" : $" That address belongs to user {holder}";
+            if (holder is not null && string.Equals(user.NormalizedEmail, row.NormalizedEmail, StringComparison.OrdinalIgnoreCase))
+            {
+                detail += ", so first give one of them another address in the source.";
+            }
+            else
+            {
+                if (holder is not null) detail += ".";
+                // An Upsert skips the user while the address the source now gives them is another's.
+                if (setAside.Contains(user.Id)
+                    || await stores.Users.FindByEmailAsync(user.NormalizedEmail, ct) is { } other && other.Id != user.Id)
+                    detail += " The address the source gives them is another user's, so first change it there.";
+            }
+            unfindable.Add((user.Id, detail));
         }, ct);
 
         report.Warnings.AddRange(unfindable.OrderBy(u => u.Id, StringComparer.Ordinal).Select(u =>
             $"User {u.Id}: cannot be found by email, because their row in the target stores the address in lower case."
-            + (u.Holder is null ? "" : $" That address belongs to user {u.Holder}, so first give one of them another address in the source.")
+            + u.Detail
             + " Before cutover, run with UsersMode Upsert, which rewrites other users too; after cutover, correct the row by hand."));
     }
 
@@ -929,12 +968,14 @@ public sealed class DuendeMigrationEngine(
     /// Mfa pass. Null when nothing was copied here.
     /// </summary>
     private async Task<FactorCopy?> CopyFactorsAsync(
-        AuthUser user, DuendeMigrationOptions options, DateTimeOffset now, CancellationToken ct)
+        AuthUser user, bool wasThere, DuendeMigrationOptions options, DateTimeOffset now, CancellationToken ct)
     {
         var hasSource = _mfaTokens.TryGetValue(user.Id, out var tokens);
         if (!hasSource && !user.MfaEnabled) return null;
 
         var row = await stores.Users.GetAsync(user.Id, ct);
+        // A row that was there and is gone was deleted: nothing is written for it.
+        if (row is null && wasThere) return null;
         if (row is not null && !(options.UsersMode == UsersMode.Upsert && user.MfaEnabled && !row.MfaEnabled))
             return null;
 
@@ -1006,12 +1047,12 @@ public sealed class DuendeMigrationEngine(
     /// any is written, so the winner does not depend on which write lands first. A user already in the target keeps
     /// the address, unless an Upsert moves them to another; otherwise not deleted beats deleted, then not blocked
     /// beats blocked, then the lowest id. In CreateOnly a row already in the target is not rewritten, so it cannot
-    /// take an address it does not hold. Returns each user taken out, with the id of the one that has the address.
+    /// take an address it does not hold. Returns the ids taken out.
     /// </summary>
-    private async Task<Dictionary<string, string>> SetAsideSharedEmailsAsync(
+    private async Task<HashSet<string>> SetAsideSharedEmailsAsync(
         List<AuthUser> users, DuendeMigrationOptions options, DuendeMigrationReport report, CancellationToken ct)
     {
-        var losers = new Dictionary<string, string>(StringComparer.Ordinal);
+        var losers = new HashSet<string>(StringComparer.Ordinal);
         var sourceEmails = users.ToDictionary(u => u.Id, u => u.NormalizedEmail, StringComparer.Ordinal);
         // The store folds addresses to upper case invariantly, which is what OrdinalIgnoreCase compares.
         foreach (var group in users.GroupBy(u => u.NormalizedEmail, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
@@ -1039,7 +1080,7 @@ public sealed class DuendeMigrationEngine(
 
             foreach (var user in group.Where(u => u.Id != winner).OrderBy(u => u.Id, StringComparer.Ordinal))
             {
-                losers.Add(user.Id, winner);
+                losers.Add(user.Id);
                 // A row an earlier run left in the target keeps its logins and MFA; one with no row gets none.
                 var hasRow = rows.Contains(user.Id);
                 if (!hasRow) _usersNotCreated[user.Id] = true;
@@ -1048,7 +1089,7 @@ public sealed class DuendeMigrationEngine(
             }
         }
 
-        users.RemoveAll(u => losers.ContainsKey(u.Id));
+        users.RemoveAll(u => losers.Contains(u.Id));
         return losers;
     }
 
