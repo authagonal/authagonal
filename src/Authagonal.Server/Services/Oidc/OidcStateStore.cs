@@ -47,7 +47,9 @@ public sealed class OidcStateStore(TableClient tableClient, IOptions<CacheOption
             // Prevents two callbacks from both consuming one federation state.
             try
             {
-                await tableClient.DeleteEntityAsync(state, "state", entity.ETag, ct);
+                var deleted = await tableClient.DeleteEntityAsync(state, "state", entity.ETag, ct);
+                // The client does not throw for a row that is not there: it hands back the 404.
+                if (deleted.Status == 404) return null;
             }
             catch (Azure.RequestFailedException ex) when (ex.Status is 412 or 404)
             {

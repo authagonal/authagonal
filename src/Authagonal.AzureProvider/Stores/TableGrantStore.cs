@@ -185,7 +185,9 @@ public sealed class TableGrantStore(
         // row wins. A racing redemption gets 412/404 and loses.
         try
         {
-            await grantsTable.DeleteEntityAsync(hashedKeyPk, GrantEntity.GrantRowKey, entity.ETag, ct);
+            var deleted = await grantsTable.DeleteEntityAsync(hashedKeyPk, GrantEntity.GrantRowKey, entity.ETag, ct);
+            // The client does not throw for a row that is not there: it hands back the 404.
+            if (deleted.Status == 404) return false;
         }
         catch (RequestFailedException ex) when (ex.Status is 412 or 404)
         {

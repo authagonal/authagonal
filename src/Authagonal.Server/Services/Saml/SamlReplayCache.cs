@@ -48,8 +48,11 @@ public sealed class SamlReplayCache(TableClient tableClient, IOptions<CacheOptio
 
             var entity = response.Value;
 
-            // Delete immediately to prevent replay
-            await tableClient.DeleteEntityAsync(requestId, RequestRowKey, cancellationToken: ct);
+            // Delete immediately to prevent replay. Only the caller whose delete removes the row goes on: one
+            // that finds it already gone is handed a 404 rather than thrown one, and one that finds it written
+            // again is refused with a 412.
+            var deleted = await tableClient.DeleteEntityAsync(requestId, RequestRowKey, entity.ETag, ct);
+            if (deleted.Status == 404) return null;
 
             // Check age
             if (entity.TryGetValue("CreatedAt", out var createdAtObj) &&
@@ -68,7 +71,7 @@ public sealed class SamlReplayCache(TableClient tableClient, IOptions<CacheOptio
                 ? null
                 : new Authagonal.Core.Services.SamlRequestState(connectionId, entity.GetString("ReturnUrl"));
         }
-        catch (Azure.RequestFailedException ex) when (ex.Status == 404)
+        catch (Azure.RequestFailedException ex) when (ex.Status is 404 or 412)
         {
             return null; // Not found — possibly replayed or never stored
         }

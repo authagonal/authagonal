@@ -604,6 +604,11 @@
   password being written, that change now stands: the reset answers `400 invalid_token` and the link is spent. A link
   followed for a deactivated account is answered the same way and sets no password. A first MFA enrolment that lands in
   between does not stop a reset.
+- **On Azure Table, something that may be used once now goes to one caller.** A delete that finds no row answers
+  `404` there without throwing, so callers that claimed the same thing at the same moment could all get it: password
+  reset and invitation links, device flow user codes, capability tickets, the OIDC state of a federated sign-in and
+  the SAML request a response answers. Authorization codes, refresh tokens and device codes are claimed by a
+  conditional update and were not affected; neither was the SAML assertion replay check.
 - **A profile change made again after another write leaves alone what it did not change.** `PATCH /api/auth/profile`
   and `PUT /api/v1/profile` take forms that send back every field. A field sent with the value the account had when the
   request read it is no longer written over a change made meanwhile, so a deactivation, an organization or address
