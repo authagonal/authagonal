@@ -261,6 +261,11 @@ internal sealed class OrganizationScimWriter(
         if (write.Membership is { } row && OrganizationOperations.IsUnaccepted(row))
             return true;
 
+        // Invited here and joined since: that outweighs what a removal noted before. A sign-in through the
+        // organisation's own connection says so on the membership alone.
+        if (write.Membership is { InvitedAt: not null, JoinedAt: not null })
+            return false;
+
         return !account.EmailConfirmed
             && account.LastLoginAt is null
             && write.Membership?.Scim is not { CreatedAccount: true }

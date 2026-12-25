@@ -10,10 +10,12 @@ using Authagonal.AzureProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services;
 using Authagonal.SqlProvider.Sql;
 using Authagonal.SqlProvider.Stores;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Tests;
 
@@ -215,6 +217,21 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await OkAsync(_client.PostAsJsonAsync("/api/auth/reset-password", new { token = link, newPassword = Password }));
         await CreateAsync(_directory, userId, true);
 
+        await AssertMovesAsync(userId);
+    }
+
+    [Fact]
+    public async Task SigningInThroughTheConnectionAfterBeingAddedAgain_IsAcceptance()
+    {
+        var userId = await InviteAsync(Invited, Acme);
+        await DeleteAsync(_directory, userId);
+        await CreateAsync(_directory, userId, true);
+
+        // What a sign-in through the organization's own connection does to the membership. It confirms no address
+        // and records no sign-in on the account, so the membership is what says they accepted.
+        await FederatedOrganizationBinding.BindAsync(Memberships, Acme, userId, "connection-acme", NullLogger.Instance);
+
+        Assert.NotNull((await RowAsync(userId)).JoinedAt);
         await AssertMovesAsync(userId);
     }
 
