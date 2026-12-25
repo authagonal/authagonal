@@ -43,8 +43,8 @@ internal sealed class OrganizationScimWrite
 
     /// <summary>
     /// Whether the request gives, as userName, an address the account was not moved to, where the userName until now
-    /// was the account's address. The link then keeps the earlier userName: the answer says what is stored, and the
-    /// same request still moves the address once it may.
+    /// was the account's address. The link then keeps the earlier userName and remembers this one: the answer says
+    /// what is stored, and the same request still moves the address once it may.
     /// </summary>
     internal bool KeepsUserName { get; set; }
 
@@ -1016,6 +1016,7 @@ internal sealed class OrganizationScimWriter(
             && next.NeverAdmitted == row.NeverAdmitted
             && next.Scim?.Unlinked == row.Scim?.Unlinked
             && next.Scim?.UserName == row.Scim?.UserName
+            && next.Scim?.RefusedUserName == row.Scim?.RefusedUserName
             && next.Scim?.ExternalId == row.Scim?.ExternalId
             && next.Scim?.CreatedAccount == row.Scim?.CreatedAccount
             && (next.Scim?.RoleNames is { } names
@@ -1044,6 +1045,9 @@ internal sealed class OrganizationScimWriter(
         return new OrganizationMembershipScim
         {
             UserName = write.KeepsUserName ? held?.UserName : request.UserName ?? held?.UserName,
+            // Remembered while refused, so that the directory still finds the person by it.
+            RefusedUserName = write.KeepsUserName ? request.UserName
+                : request.UserName is null ? held?.RefusedUserName : null,
             ExternalId = request.ExternalId.Given || write.Verb == OrganizationScimVerb.Replace
                 ? request.ExternalId.Value
                 : held?.ExternalId,

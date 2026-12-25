@@ -253,7 +253,76 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await AssertMovesAsync(userId);
     }
 
+    // A directory that keeps no externalId knows the person by the userName it last sent, refused or not.
+    [Theory]
+    [InlineData("put")]
+    [InlineData("patch")]
+    public async Task ARefusedUserName_StillFindsThePerson_AndIsAppliedOnceTheyAccept(string verb)
+    {
+        var userId = await InviteAsync(Invited, Acme);
+        await CreateAsync(_directory, userId, null);
+
+        var refused = await OkAsync(RenameAsync(userId, verb, Moved));
+
+        Assert.Equal(Invited, refused.GetProperty("userName").GetString());
+        Assert.Equal(Invited, (await Accounts.GetAsync(userId))!.Email);
+        Assert.Equal(Moved, (await RowAsync(userId)).Scim!.RefusedUserName);
+        // A write that sends no userName keeps it.
+        await SetActiveAsync(userId, true);
+        Assert.Equal(userId, Assert.Single(await NamedAsync(Moved)));
+        Assert.Equal(userId, Assert.Single(await NamedAsync(Invited)));
+        await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Moved }), HttpStatusCode.Conflict);
+        Assert.Null(await Accounts.FindByEmailAsync(Moved));
+        // Nor may the directory give it to another member meanwhile.
+        var other = (await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = "other@acme.test" }), HttpStatusCode.Created))
+            .GetProperty("id").GetString()!;
+        await OkAsync(RenameAsync(other, verb, Moved), HttpStatusCode.Conflict);
+
+        await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
+        await AcceptAsync();
+        var applied = await OkAsync(RenameAsync(userId, verb, Moved));
+
+        Assert.Equal(Moved, applied.GetProperty("userName").GetString());
+        Assert.Equal(Moved, (await Accounts.GetAsync(userId))!.Email);
+        Assert.Null((await RowAsync(userId)).Scim!.RefusedUserName);
+        Assert.Equal(userId, Assert.Single(await NamedAsync(Moved)));
+    }
+
+    [Theory]
+    [InlineData("put")]
+    [InlineData("patch")]
+    public async Task ARefusedUserName_IsDroppedWhenAnotherIsSent(string verb)
+    {
+        var userId = await InviteAsync(Invited, Acme);
+        await CreateAsync(_directory, userId, null);
+        await OkAsync(RenameAsync(userId, verb, Moved));
+
+        await OkAsync(RenameAsync(userId, verb, "second@acme-two.test"));
+
+        Assert.Empty(await NamedAsync(Moved));
+        Assert.Equal(userId, Assert.Single(await NamedAsync("second@acme-two.test")));
+
+        await OkAsync(RenameAsync(userId, verb, Invited));
+
+        Assert.Empty(await NamedAsync("second@acme-two.test"));
+        Assert.Null((await RowAsync(userId)).Scim!.RefusedUserName);
+    }
+
     // ----- helpers -----
+
+    private Task<HttpResponseMessage> RenameAsync(string userId, string verb, string userName) => verb == "patch"
+        ? _directory.PatchAsJsonAsync($"{Users}/{userId}",
+            new { Operations = new[] { new { op = "Replace", path = "userName", value = userName } } })
+        : _directory.PutAsJsonAsync($"{Users}/{userId}", new { userName });
+
+    private async Task<List<string>> NamedAsync(string userName)
+    {
+        var filter = Uri.EscapeDataString($"userName eq \"{userName}\"");
+        var found = await OkAsync(_directory.GetAsync($"{Users}?filter={filter}"));
+        return found.TryGetProperty("Resources", out var resources)
+            ? [.. resources.EnumerateArray().Select(r => r.GetProperty("id").GetString()!)]
+            : [];
+    }
 
     private Task SeedOrganizationAsync(string id, params string[] domains) => _factory.OrganizationStore.UpsertAsync(
         new Organization

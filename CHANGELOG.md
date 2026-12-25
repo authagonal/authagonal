@@ -465,7 +465,11 @@
 - **A `userName` whose address is not moved is not stored.** Where the `userName` was the account's email and a `PUT`
   or `PATCH` gives a new one that is then refused (an unaccepted invitation, a lapsed domain, another organization's
   person or domain, the token's own domains), the answer shows the earlier `userName`, and the same request moves the
-  address once the refusal has passed. A `userName eq` filter keeps matching the earlier one meanwhile. A `userName`
+  address once the refusal has passed. The membership remembers the refused name (`scim.refusedUserName`, also in the
+  members API; new property `OrganizationMembershipScim.RefusedUserName`, stored inside the existing record, no schema
+  change): a `userName eq` filter matches it as well as the earlier one, and a `POST` of it answers `409`. It is
+  dropped when the name is applied or another is sent; a node on an earlier version that rewrites the membership drops
+  it too. A `userName`
   that was not the email is stored as before.
 - **An invitation sent again to an unconfirmed account removes what was set up before it.** `resend-invite`, for an
   account whose address was never confirmed and that had not accepted an invitation before, replaces its password,

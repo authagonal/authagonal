@@ -82,6 +82,7 @@ public sealed class OrganizationMembership
         && (Scim is null) == (other.Scim is null)
         && Scim?.Unlinked == other.Scim?.Unlinked
         && Scim?.UserName == other.Scim?.UserName
+        && Scim?.RefusedUserName == other.Scim?.RefusedUserName
         && Scim?.ExternalId == other.Scim?.ExternalId
         && Scim?.CreatedAccount == other.Scim?.CreatedAccount
         && (Scim?.RoleNames ?? []).SequenceEqual(other.Scim?.RoleNames ?? [], StringComparer.Ordinal)
@@ -140,6 +141,14 @@ public sealed class OrganizationMembershipScim
     /// <summary>The <c>userName</c> the identity provider sends.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? UserName { get; set; }
+
+    /// <summary>
+    /// A <c>userName</c> the identity provider has sent whose address the account was not moved to, so that
+    /// <see cref="UserName"/> kept the earlier one. A <c>userName eq</c> filter and a create under it still find the
+    /// member. Dropped when the name is applied or the provider sends another.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RefusedUserName { get; set; }
 
     /// <summary>The identity provider's own id for the person.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

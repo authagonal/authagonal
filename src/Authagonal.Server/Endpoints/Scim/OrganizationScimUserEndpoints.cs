@@ -430,8 +430,8 @@ internal static class OrganizationScimUserEndpoints
             OrganizationScimUserResource.From(row, account, Roles.Shown(row.Roles), BaseUrl);
 
         /// <summary>
-        /// The member a <c>userName eq</c> or <c>externalId eq</c> filter names: by the link, and for a userName
-        /// no link has, by the account's address.
+        /// The member a <c>userName eq</c> or <c>externalId eq</c> filter names: by the link, for a userName no link
+        /// has, by the account's address, and failing that by a userName the link remembers as refused.
         /// </summary>
         internal async Task<IReadOnlyList<OrganizationMembership>> NamedAsync(
             IReadOnlyList<OrganizationMembership> rows, string attribute, string value, CancellationToken ct)
@@ -443,8 +443,12 @@ internal static class OrganizationScimUserEndpoints
             if (linked.Count > 0)
                 return linked;
             var account = StorageKeySafety.IsPlausibleEmail(value) ? await Users.FindByEmailAsync(value, ct) : null;
-            return [.. rows.Where(row => row.UserId == account?.Id)];
+            var holding = rows.Where(row => row.UserId == account?.Id).ToList();
+            return holding.Count > 0 ? holding : [.. rows.Where(row => Refused(row, value))];
         }
+
+        private static bool Refused(OrganizationMembership row, string userName) =>
+            string.Equals(row.Scim?.RefusedUserName, userName, StringComparison.OrdinalIgnoreCase);
 
         internal async Task<bool> IsTakenAsync(string? userName, string? externalId, string? exceptUserId, CancellationToken ct)
         {
@@ -478,7 +482,10 @@ internal static class OrganizationScimUserEndpoints
 
             // A member without a link is shown under their address, so that is their userName too.
             var named = await NamedAsync(others, "username", userName, ct);
-            var holding = named.Where(row => row.Scim?.UserName is not { } other || other.Equals(userName, StringComparison.OrdinalIgnoreCase));
+            // One who was refused it holds it too: the directory was told of no failure and goes on using it.
+            var holding = named
+                .Where(row => row.Scim?.UserName is not { } other || other.Equals(userName, StringComparison.OrdinalIgnoreCase))
+                .Union(others.Where(row => Refused(row, userName)));
             if ((await ReadAsync([.. holding], ct)).Count > 0)
                 throw ScimRefusal.Taken($"User with userName '{userName}' already exists");
         }
