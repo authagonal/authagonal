@@ -353,6 +353,35 @@ public abstract class ExternalIdLifecycleScenarios : IAsyncLifetime
         Assert.Equal([other], await FilterByExternalIdAsync(host, held));
     }
 
+    // Something other than SCIM, a migration rerun for one, writes the account's externalId and not the row.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFilterWhereTheRowAndTheAccountDisagree_FindsNothing_UntilAWriteCarriesTheValue(bool patch)
+    {
+        await using var host = await HostAsync();
+        var (userName, before, after) = (NewName(), NewExternalId(), NewExternalId());
+        var id = await CreateByScimAsync(host.Client, host.Scim, userName, before);
+        var account = (await host.Store.GetAsync(id))!;
+        account.ExternalId = after;
+        await host.Store.UpdateAsync(account);
+
+        Assert.Empty(await FilterByExternalIdAsync(host, before));
+        Assert.Empty(await FilterByExternalIdAsync(host, after));
+
+        var response = patch
+            ? await SendAsync(host.Client, host.Scim, HttpMethod.Patch, $"/scim/v2/Users/{id}", new
+            {
+                schemas = new[] { "urn:ietf:params:scim:api:messages:2.0:PatchOp" },
+                Operations = new[] { new { op = "replace", path = "name.givenName", value = "Ada" } },
+            })
+            : await SendAsync(host.Client, host.Scim, HttpMethod.Put, $"/scim/v2/Users/{id}",
+                new { userName, externalId = after });
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        Assert.Equal([id], await FilterByExternalIdAsync(host, after));
+    }
+
     private static Task SeedGrantAsync(Host host, string userId)
         => host.Factory.GrantStore.StoreAsync(new PersistedGrant
         {

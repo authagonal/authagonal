@@ -565,7 +565,9 @@
 - SCIM user `PUT` and `PATCH` write the `externalId` index after the account. A request answered `404` leaves no row,
   one that stops part-way is finished by sending it again, and so is a `POST` that stopped before the row was written
   (it still answers `409` on the `userName`). A row whose account no longer agrees with it, or has gone, is released
-  instead of refusing the next create.
+  instead of refusing the next create. A `GET` filtered by `externalId` finds nothing where the row and the account
+  disagree (something other than SCIM changed the account's value), until a `PUT` that sends the value, or any `PATCH`,
+  writes the row.
 - **A SCIM user `PUT` or `PATCH` that loses a race for an `externalId` changes nothing.** It answered `409` having kept
   the rest of the change, a deactivation included, with its grants revoked, hooks run and an audit entry written. The
   account is now put back as it was before any of those. An account that already names an `externalId` another holds is
