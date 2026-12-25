@@ -628,7 +628,8 @@ public sealed partial class OrganizationOperations(
 
     /// <summary>
     /// For somebody who is a member again: puts back the account tag a removal from the organisation took off,
-    /// where nothing has taken its place, and drops the notes the removal left.
+    /// where nothing has taken its place, and drops the notes the removal left. A legacy value that also names a
+    /// second organisation is noted under whichever removal took it off, and is put back by joining either.
     /// </summary>
     /// <remarks>
     /// Never throws for a store's failure: the membership is written by then, and the caller's request has done
@@ -673,22 +674,58 @@ public sealed partial class OrganizationOperations(
 
             var wrote = row is null
                 ? await ClearTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct)
-                : await PutTagBackAsync(userStore, organizationId, userId, ct);
+                : await PutTagBackAsync(orgStore, userStore, organizationId, userId, ct);
             if (!wrote)
                 return;
         }
     }
 
-    private static Task<bool> PutTagBackAsync(
-        IUserStore userStore, string organizationId, string userId, CancellationToken ct) =>
-        ChangeAccountAsync(userStore, userId, user =>
+    private static async Task<bool> PutTagBackAsync(
+        IOrganizationStore orgStore, IUserStore userStore, string organizationId, string userId, CancellationToken ct)
+    {
+        var shared = await NoteUnderAnotherNamingAsync(orgStore, userStore, organizationId, userId, ct);
+        return await ChangeAccountAsync(userStore, userId, user =>
         {
             var cleared = user.CustomAttributes.Remove(ClearedTagAttribute + organizationId, out var noted);
             var had = user.CustomAttributes.Remove(DirectoryHadAttribute + organizationId);
+            // Another organisation's note is used only where it fills an empty tag; otherwise it stays for that one.
+            if (!cleared && shared is not null && string.IsNullOrEmpty(user.OrganizationId))
+                cleared = user.CustomAttributes.Remove(shared, out noted);
             if (cleared && string.IsNullOrEmpty(user.OrganizationId))
                 user.OrganizationId = NotedValue(noted!);
             return cleared || had;
         }, ct);
+    }
+
+    // The latest note, of a removal from another organisation, that holds a value naming this one too.
+    private static async Task<string?> NoteUnderAnotherNamingAsync(
+        IOrganizationStore orgStore, IUserStore userStore, string organizationId, string userId, CancellationToken ct)
+    {
+        var user = await userStore.GetAsync(userId, ct);
+        if (user is null || !string.IsNullOrEmpty(user.OrganizationId)
+            || user.CustomAttributes.ContainsKey(ClearedTagAttribute + organizationId))
+            return null;
+
+        var notes = user.CustomAttributes
+            .Where(a => a.Key.StartsWith(ClearedTagAttribute, StringComparison.Ordinal))
+            .OrderByDescending(a => long.TryParse(a.Value.Split('|')[0], out var at) ? at : 0)
+            .ToList();
+        if (notes.Count == 0)
+            return null;
+
+        var organization = await orgStore.GetAsync(organizationId, ct);
+        foreach (var note in notes)
+        {
+            if (await TagNamesAsync(orgStore, NotedValue(note.Value), organizationId, organization, ct))
+                return note.Key;
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether a removal from any organisation took something off the account's tag.</summary>
+    internal static bool HasClearedTag(AuthUser user) =>
+        user.CustomAttributes.Keys.Any(k => k.StartsWith(ClearedTagAttribute, StringComparison.Ordinal));
 
     // Written against the revision read, and read again when the store refuses it. `change` says whether there is
     // anything to write. Returns whether it was written.

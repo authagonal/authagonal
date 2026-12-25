@@ -264,6 +264,28 @@ public abstract class RemovedAndAddedAgainScenarios : IAsyncLifetime
         Assert.Null((await _users.GetAsync(id))!.OrganizationId);
     }
 
+    [Theory]
+    [InlineData("admin")]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AValueThatNamedTwoOrganizations_IsBackWithEitherOfThem(string way)
+    {
+        var id = await UnderALegacyValueOfBothAsync();
+        _factory.OrganizationMembershipStore.With(Acme, id, MembershipStatus.Active);
+        _factory.OrganizationMembershipStore.With(Labs, id, MembershipStatus.Active);
+        var connection = way == "admin" ? null : await ConnectionAsync(way, Acme);
+        await OkAsync(_admin.DeleteAsync(Member(id)), HttpStatusCode.NoContent);
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Labs}/members/{id}"), HttpStatusCode.NoContent);
+        Assert.Null((await _users.GetAsync(id))!.OrganizationId);
+
+        if (connection is null)
+            await OkAsync(_admin.PostAsJsonAsync($"/api/v1/organizations/{Acme}/members", new { userId = id }), HttpStatusCode.Created);
+        else
+            await FederateAsync(way, connection);
+
+        Assert.Equal("old-acme", (await _users.GetAsync(id))!.OrganizationId);
+    }
+
     // -----------------------------------------------------------------------
 
     private static async Task AfterAsync(Func<Task> before, Func<object?> call)

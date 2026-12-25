@@ -832,7 +832,7 @@ public static class OidcEndpoints
                 httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
 
             // Somebody removed and signing in through it again gets back what the removal took off their account.
-            if (user.CustomAttributes.ContainsKey(OrganizationOperations.ClearedTagAttribute + config.OrganizationId))
+            if (OrganizationOperations.HasClearedTag(user))
             {
                 await OrganizationOperations.RestoreTagAsync(
                     organizationStore, userStore, memberships, config.OrganizationId, user.Id, logger, CancellationToken.None);

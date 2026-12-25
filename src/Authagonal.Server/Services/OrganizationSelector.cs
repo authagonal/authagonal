@@ -637,7 +637,7 @@ public sealed class OrganizationSelector(
 
         // Somebody removed and now joined again gets back what the removal took off their account.
         if (users is not null
-            && user.CustomAttributes.ContainsKey(OrganizationOperations.ClearedTagAttribute + organization.Id))
+            && OrganizationOperations.HasClearedTag(user))
             await OrganizationOperations.RestoreTagAsync(
                 organizations, users, memberships, organization.Id, user.Id, logger, CancellationToken.None);
 

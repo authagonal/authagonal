@@ -298,7 +298,8 @@
   Adding the person back (members API, directory, automatic membership or the organization's own connection) restores
   the `OrganizationId` the removal cleared, unless the account has another by then; where an add and a removal of one
   person run at the same time, the field follows the membership that is left. A suspension counts only for its
-  own organization: where one earlier value names two, an active membership of one keeps giving `org_id`. A directory
+  own organization: where one earlier value names two, an active membership of one keeps giving `org_id`, and where
+  removal from both cleared it, adding the person back to either restores it. A directory
   that had the person linked when an administrator removed them can add them again. An administrator's `DELETE` of a
   `removed` row answers `204` and lifts the directory's block; no route lists those rows.
 - **What the server notes on an account never stops a save.** A removal notes the value it cleared, and that the
