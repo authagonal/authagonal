@@ -286,22 +286,39 @@ public sealed class BffRefreshSaveTests
     [Fact]
     public async Task WhatIsHeld_IsBoundedInNumberAndInTime()
     {
-        var store = new Store();
-        var coordinator = new BffRefreshCoordinator(
+        static BffRefreshCoordinator Holding(Store store, TimeSpan lifetime) => new(
             new Tokens { Spending = false }, store, new Resolver(Tenant), Settings(), NullLogger<BffRefreshCoordinator>.Instance)
         {
             MaxHeld = 2,
-            HeldLifetime = TimeSpan.FromSeconds(2),
+            HeldLifetime = lifetime,
         };
+
+        // In number, with a lifetime that nothing outlives however slowly the machine runs these.
+        var store = new Store();
+        var coordinator = Holding(store, TimeSpan.FromMinutes(10));
         var sessions = new[] { await SeedAsync(store, "a"), await SeedAsync(store, "b"), await SeedAsync(store, "c") };
         store.Broken = true;
-
         foreach (var session in sessions)
             await coordinator.EnsureFreshAsync(session);
         Assert.Equal(2, coordinator.HeldCount);
 
-        await Task.Delay(TimeSpan.FromSeconds(2.2));
-        Assert.Equal(0, coordinator.HeldCount);
+        // In time. A machine that stalls for the whole lifetime between holding and counting shows nothing either
+        // way, so that is tried again with a longer one.
+        for (var lifetime = TimeSpan.FromSeconds(1); ; lifetime *= 2)
+        {
+            var timed = new Store();
+            var holding = Holding(timed, lifetime);
+            var session = await SeedAsync(timed);
+            timed.Broken = true;
+            await holding.EnsureFreshAsync(session);
+            if (holding.HeldCount == 1)
+            {
+                await Until(() => Task.FromResult(holding.HeldCount == 0));
+                return;
+            }
+
+            Assert.True(lifetime < TimeSpan.FromSeconds(8), "nothing was held");
+        }
     }
 
     [Fact]

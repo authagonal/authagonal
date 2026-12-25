@@ -220,7 +220,7 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
         }));
 
     /// <summary>A clock that a wait moves on by exactly its length, at once.</summary>
-    private sealed class SteppingClock(DateTimeOffset start) : TimeProvider
+    internal sealed class SteppingClock(DateTimeOffset start) : TimeProvider
     {
         private long _elapsed;
 

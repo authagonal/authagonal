@@ -10,6 +10,7 @@ using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol;
+using Authagonal.Protocol.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -310,7 +311,8 @@ public sealed class ReusedRefreshTokenWriteTests : IAsyncLifetime
 
     /// <summary>
     /// A write beaten many times over is still made: what ends the attempts is time, not their number. Both ways a
-    /// grant is amended: a reused token's own, and the successor's when a rotated token is retried.
+    /// grant is amended: a reused token's own, and the successor's when a rotated token is retried. Time is read from
+    /// a clock that only the pauses between attempts move, so how fast the machine runs does not come into it.
     /// </summary>
     [Theory]
     [InlineData(RefreshTokenUsage.ReUse)]
@@ -319,15 +321,14 @@ public sealed class ReusedRefreshTokenWriteTests : IAsyncLifetime
     {
         var (presented, amended) = await AnAmendingRefreshTokenAsync(usage);
         _grants.ConditionalUpdatesToLose = 25;
+        using var scope = _factory.Services.CreateScope();
+        var service = (ProtocolTokenService)scope.ServiceProvider.GetRequiredService<IProtocolTokenService>();
+        service.Clock = new GraceRetryBusyGrantTests.SteppingClock(DateTimeOffset.UtcNow);
 
-        var response = await PostRefreshAsync(presented);
+        var response = await service.HandleRefreshTokenAsync(presented, AuthagonalTestFactory.TestClientId);
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(0, _grants.ConditionalUpdatesToLose);
-        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Contains(
-            Jti(body.GetProperty("access_token").GetString()!),
-            await TrackedJtisAsync(_factory.GrantStore, amended));
+        Assert.Contains(Jti(response.AccessToken), await TrackedJtisAsync(_factory.GrantStore, amended));
     }
 
     /// <summary>
