@@ -1187,6 +1187,8 @@ public sealed class ProtocolTokenService(
         var budget = untilNoRetryFits > TimeSpan.Zero && untilNoRetryFits < GrantWriteBudget
             ? untilNoRetryFits
             : GrantWriteBudget;
+        // Set once a write is made past that budget, which happens only where no other request can still be sent.
+        var pastBudget = false;
         for (var losses = 1; ; losses++)
         {
             data.AccessTokens = PruneAccessTokens([.. data.AccessTokens ?? [], issued], DateTimeOffset.UtcNow);
@@ -1199,6 +1201,16 @@ public sealed class ProtocolTokenService(
             var current = await grantStore.GetAsync(successorKey, ct);
             if (current is null || current.ConsumedAt.HasValue)
             {
+                // Met by a write made past the budget, a used successor is not read as replay: without that write
+                // this retry was refused before the successor was used, and the chain the client went on with stood.
+                if (pastBudget)
+                {
+                    logger.LogWarning(
+                        "Grace-window retry for client {ClientId} met a used successor on a later write; answering "
+                        + "invalid_grant. No access token was issued and nothing was revoked.", successor.ClientId);
+                    throw new TokenRefusedException("The refresh token could not be used in time. Sign in again.");
+                }
+
                 logger.LogWarning(
                     "Grace-window retry for client {ClientId} lost the race to record its access token: the "
                     + "successor grant was consumed or revoked concurrently. Refusing the retry.",
@@ -1222,6 +1234,7 @@ public sealed class ProtocolTokenService(
 
             if (!noRetryFits)
                 ThrowIfGrantWriteTimeSpent(writingSince, successor.ClientId, budget);
+            pastBudget |= noRetryFits && Clock.GetElapsedTime(writingSince) >= budget;
 
             successor = current;
             data = JsonSerializer.Deserialize(successor.Data, ProtocolJsonContext.Default.RefreshTokenData)

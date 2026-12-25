@@ -136,6 +136,39 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
         await AssertStillSignedInAsync(successor, other);
     }
 
+    /// <summary>
+    /// A retry that carries on past the point where it could ask to be sent again writes more than once. The client
+    /// may use the successor between those writes; that ends this retry and nothing else.
+    /// </summary>
+    [Theory]
+    [InlineData(5, 1, 1.5)]
+    [InlineData(5, 0, 3)]
+    [InlineData(30, 26, 1.5)]
+    public async Task ASuccessorUsedBeforeASlowRetryWritesAgain_RefusesThatRetryOnly(int window, int at, double writeTakes)
+    {
+        var (presented, successor, other) = await ARotatedTokenAsync(window);
+        var clock = await ClockAsync(presented, at);
+        string? next = null;
+        _grants.ConditionalUpdatesToLose = 1;
+        _grants.OnUpdateLost = () =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(writeTakes));
+            _grants.BeforeNextConditionalUpdate = async () => next = await RotateAsync(successor);
+        };
+
+        await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAsync(clock, presented));
+
+        Assert.NotNull(next);
+        await AssertStillSignedInAsync(next, other);
+    }
+
+    private async Task<string> RotateAsync(string refreshToken)
+    {
+        var response = await PostRefreshAsync(refreshToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("refresh_token").GetString()!;
+    }
+
     /// <summary>A lost write that takes the whole of the time a write is given is where that ends.</summary>
     [Fact]
     public async Task ARetryWhoseLostWriteTookTheWholeWriteTime_IsRefused_AndEndsNothing()

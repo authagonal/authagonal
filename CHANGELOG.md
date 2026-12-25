@@ -1104,7 +1104,8 @@
   stays good and no session ends. A retry inside the grace window gives that answer only while the request it asks for
   still falls inside the window, giving up sooner to leave the time; where no such request would fit, with less than
   3 seconds of the window left or once a slow write has used that time up, it keeps trying until the 5 seconds have
-  passed and then answers `invalid_grant`, revoking nothing.
+  passed and then answers `invalid_grant`, revoking nothing. A successor token used while it is still trying after a
+  slow write has used that time up refuses the retry in the same way, and is not read as replay.
 - **A retry inside the reuse grace window is checked as a refresh is.** It is answered with only the scopes the client is
   still allowed, and with `invalid_grant`, revoking nothing, when none is left. The host's issuance gate
   (`IAuthHook.OnTokenIssuingAsync`) is now asked about it, with the same inputs as for any refresh, so a host that
