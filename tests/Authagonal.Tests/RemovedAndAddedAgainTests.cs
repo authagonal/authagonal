@@ -39,6 +39,10 @@ public abstract class RemovedAndAddedAgainScenarios : IAsyncLifetime
     private HttpClient _directory = null!;
     private HttpClient _labs = null!;
 
+    // Each runs once, ahead of the server's next write of this kind that it matches.
+    private Func<AuthUser, Task>? _beforeAccountWrite;
+    private Func<Task>? _beforeMembershipDelete;
+
     protected abstract Task<IUserStore> CreateUserStoreAsync();
 
     public async Task InitializeAsync()
@@ -49,9 +53,21 @@ public abstract class RemovedAndAddedAgainScenarios : IAsyncLifetime
         _factory = new AuthagonalTestFactory
         {
             OidcHttpHandler = _oidc,
-            UserStoreOverride = _users,
+            UserStoreOverride = Intercept<IUserStore>.Around(_users, (method, args, call) =>
+                method.Name == nameof(IUserStore.UpdateAsync) && args[0] is AuthUser written
+                && _beforeAccountWrite is { } before && written.OrganizationId == Acme
+                    ? AfterAsync(() => { _beforeAccountWrite = null; return before(written); }, call)
+                    : call()),
             ConfigureServices = services =>
             {
+                services.AddSingleton(Intercept<IOrganizationMembershipStore>.Around(_factory.OrganizationMembershipStore,
+                    (method, _, call) =>
+                    {
+                        if (method.Name != nameof(IOrganizationMembershipStore.DeleteAsync) || _beforeMembershipDelete is not { } before)
+                            return call();
+                        _beforeMembershipDelete = null;
+                        return AfterAsync(before, call);
+                    }));
                 services.AddSingleton<IOidcStateStore>(new SqlOidcStateStore(state["OidcState"], TimeSpan.FromMinutes(10)));
                 services.AddSingleton<ISamlReplayCache>(new SqlSamlReplayCache(state["SamlReplay"], TimeSpan.FromMinutes(10)));
             },
@@ -207,7 +223,54 @@ public abstract class RemovedAndAddedAgainScenarios : IAsyncLifetime
         Assert.Equal(memberOfTheOther ? "old-acme" : null, OrganizationOf(tokens));
     }
 
+    [Fact]
+    public async Task RemovedAgainWhileBeingAddedBack_TheAccountDoesNotKeepTheOrganization()
+    {
+        var id = await MemberAsync("ada@acme.test");
+        await OkAsync(_admin.DeleteAsync(Member(id)), HttpStatusCode.NoContent);
+        // The whole removal runs between the add reading the membership and writing the account.
+        _beforeAccountWrite = _ => OkAsync(_admin.DeleteAsync(Member(id)), HttpStatusCode.NoContent);
+
+        await OkAsync(_admin.PostAsJsonAsync($"/api/v1/organizations/{Acme}/members", new { userId = id }), HttpStatusCode.Created);
+
+        Assert.Null(await _factory.OrganizationMembershipStore.GetAsync(Acme, id));
+        Assert.Null((await _users.GetAsync(id))!.OrganizationId);
+    }
+
+    [Fact]
+    public async Task AddedBackBetweenARemovalsTwoWrites_TheAccountDoesNotKeepTheOrganization()
+    {
+        var id = await MemberAsync("ada@acme.test");
+        await OkAsync(_admin.DeleteAsync(Member(id)), HttpStatusCode.NoContent);
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _beforeAccountWrite = async _ =>
+        {
+            reached.SetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        };
+        var add = _admin.PostAsJsonAsync($"/api/v1/organizations/{Acme}/members", new { userId = id });
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        // The removal has settled the account by the time it deletes the row, and the add writes the account here.
+        _beforeMembershipDelete = async () =>
+        {
+            release.SetResult();
+            await OkAsync(add, HttpStatusCode.Created);
+        };
+
+        await OkAsync(_admin.DeleteAsync(Member(id)), HttpStatusCode.NoContent);
+
+        Assert.Null(await _factory.OrganizationMembershipStore.GetAsync(Acme, id));
+        Assert.Null((await _users.GetAsync(id))!.OrganizationId);
+    }
+
     // -----------------------------------------------------------------------
+
+    private static async Task AfterAsync(Func<Task> before, Func<object?> call)
+    {
+        await before();
+        await (Task)call()!;
+    }
 
     private static string Member(string userId) => $"/api/v1/organizations/{Acme}/members/{userId}";
 

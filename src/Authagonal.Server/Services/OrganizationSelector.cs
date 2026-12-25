@@ -639,7 +639,7 @@ public sealed class OrganizationSelector(
         if (users is not null
             && user.CustomAttributes.ContainsKey(OrganizationOperations.ClearedTagAttribute + organization.Id))
             await OrganizationOperations.RestoreTagAsync(
-                users, memberships, organization.Id, user.Id, logger, CancellationToken.None);
+                organizations, users, memberships, organization.Id, user.Id, logger, CancellationToken.None);
 
         // A new row carries no group roles. An invitation was read before it was saved back.
         if (existing is null || groupRoles is null)

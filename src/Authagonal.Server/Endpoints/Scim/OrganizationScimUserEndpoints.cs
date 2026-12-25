@@ -173,6 +173,7 @@ internal static class OrganizationScimUserEndpoints
 
             if (account is not null)
                 await OrganizationOperations.RestoreTagAsync(
+                    http.RequestServices.GetRequiredService<IOrganizationStore>(),
                     directory.Users, directory.Memberships, organization.Id, account.Id, Logger(http), ct);
 
             var hooks = http.RequestServices.GetServices<IAuthHook>();

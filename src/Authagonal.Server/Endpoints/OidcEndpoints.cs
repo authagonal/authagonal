@@ -835,7 +835,7 @@ public static class OidcEndpoints
             if (user.CustomAttributes.ContainsKey(OrganizationOperations.ClearedTagAttribute + config.OrganizationId))
             {
                 await OrganizationOperations.RestoreTagAsync(
-                    userStore, memberships, config.OrganizationId, user.Id, logger, ct);
+                    organizationStore, userStore, memberships, config.OrganizationId, user.Id, logger, CancellationToken.None);
                 user = await userStore.GetAsync(user.Id, ct) ?? user;
             }
         }

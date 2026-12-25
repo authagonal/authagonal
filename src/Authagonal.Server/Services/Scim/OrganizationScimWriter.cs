@@ -486,7 +486,8 @@ internal sealed class OrganizationScimWriter(
         }
         else
         {
-            await memberships.DeleteAsync(organizationId, write.Account.Id, ct);
+            await OrganizationOperations.DeleteMembershipAsync(
+                organizations, users, memberships, organizationId, write.Account.Id, logger, ct);
         }
 
         if (groups is null)

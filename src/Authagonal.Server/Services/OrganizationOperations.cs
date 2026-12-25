@@ -388,7 +388,7 @@ public sealed partial class OrganizationOperations(
         // Only where there is still none, or the removed row: a directory may have created one since the look above.
         if (!await membershipStore.ReplaceIfUnchangedAsync(held, membership, ct))
             return OperationResult<MembershipDto>.Conflict("membership_exists");
-        await RestoreTagAsync(userStore, membershipStore, organizationId, user.Id, logger, CancellationToken.None);
+        await RestoreTagAsync(orgStore, userStore, membershipStore, organizationId, user.Id, logger, CancellationToken.None);
         await audit.LogAsync(new AuditEntry(actor, "organization.member.added", "organization", organizationId, $"user={user.Id}", OrganizationId: organizationId), ct);
 
         return OperationResult<MembershipDto>.Ok(MembershipDto.From(membership, user));
@@ -497,7 +497,8 @@ public sealed partial class OrganizationOperations(
     /// <remarks>
     /// A deleted row leaves nothing behind in any store, so a tag left in place would read as an account
     /// that had never been a member, and would go on supplying <c>org_id</c>. The tag is cleared FIRST: a
-    /// failure between the two writes leaves the membership, never the tag alone.
+    /// failure between the two writes leaves the membership, never the tag alone. The tag is then settled against
+    /// the row as it is, for an add that wrote between them.
     /// </remarks>
     private Task DeleteMembershipAsync(string organizationId, string userId, CancellationToken ct) =>
         DeleteMembershipAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct);
@@ -509,6 +510,18 @@ public sealed partial class OrganizationOperations(
     {
         await ClearTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct);
         await membershipStore.DeleteAsync(organizationId, userId, ct);
+        // Not on the caller's token, and its failure does not fail the removal: the membership is gone, so none can
+        // be repeated.
+        try
+        {
+            await SettleTagAsync(
+                orgStore, userStore, membershipStore, organizationId, userId, logger, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the account of {UserId} after their removal from organization {OrganizationId}",
+                userId, organizationId);
+        }
     }
 
     // Followed by an organisation's id: what a removal from it took off the account's tag, so that adding the
@@ -521,7 +534,8 @@ public sealed partial class OrganizationOperations(
     /// Clears the account tag where it names this organisation, unless it is a legacy value that also names one
     /// the person is an active member of, and notes on the account what it held.
     /// </summary>
-    internal static async Task ClearTagAsync(
+    /// <returns>Whether this wrote the account.</returns>
+    internal static async Task<bool> ClearTagAsync(
         IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
         string organizationId, string userId, ILogger logger, CancellationToken ct)
     {
@@ -533,10 +547,10 @@ public sealed partial class OrganizationOperations(
         {
             var user = await userStore.GetAsync(userId, ct);
             if (user?.OrganizationId is not { } tag || !await TagNamesAsync(orgStore, tag, organizationId, organization, ct))
-                break;
+                return false;
             if (!string.Equals(tag, organizationId, StringComparison.Ordinal)
                 && await NamesAnotherMembershipAsync(orgStore, membershipStore, tag, organizationId, userId, ct))
-                break;
+                return false;
 
             NoteRemoval(user, ClearedTagAttribute, organizationId, tag, logger);
             user.OrganizationId = null;
@@ -544,11 +558,11 @@ public sealed partial class OrganizationOperations(
             try
             {
                 await userStore.UpdateAsync(user, ct);
-                break;
+                return true;
             }
             catch (UserNotFoundException)
             {
-                break; // Deleted since the read: there is no field left to clear.
+                return false; // Deleted since the read: there is no field left to clear.
             }
             catch (InvalidOperationException) when (attempt < 2)
             {
@@ -621,22 +635,18 @@ public sealed partial class OrganizationOperations(
     /// what it asked. The tag can be set on the user.
     /// </remarks>
     internal static async Task RestoreTagAsync(
-        IUserStore userStore, IOrganizationMembershipStore membershipStore, string organizationId, string userId,
-        ILogger logger, CancellationToken ct)
+        IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
+        string organizationId, string userId, ILogger logger, CancellationToken ct)
     {
         try
         {
-            if (await membershipStore.GetAsync(organizationId, userId, ct) is not { Status: not MembershipStatus.Removed })
+            // No row, or a removed one: nothing to put back, and nothing to take off here. The removal that wrote
+            // it settles the tag itself, and an account may name an organisation it has no row in.
+            var row = await membershipStore.GetAsync(organizationId, userId, ct);
+            if (row is null || row.Status == MembershipStatus.Removed)
                 return;
 
-            await ChangeAccountAsync(userStore, userId, user =>
-            {
-                var cleared = user.CustomAttributes.Remove(ClearedTagAttribute + organizationId, out var noted);
-                var had = user.CustomAttributes.Remove(DirectoryHadAttribute + organizationId);
-                if (cleared && string.IsNullOrEmpty(user.OrganizationId))
-                    user.OrganizationId = NotedValue(noted!);
-                return cleared || had;
-            }, ct);
+            await SettleTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -646,26 +656,60 @@ public sealed partial class OrganizationOperations(
         }
     }
 
+    /// <summary>
+    /// Brings the account's tag into line with the membership as it now is, and reads the membership again after
+    /// writing: an add and a removal of one person can run side by side, each writing the row and the account.
+    /// </summary>
+    private static async Task SettleTagAsync(
+        IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
+        string organizationId, string userId, ILogger logger, CancellationToken ct)
+    {
+        for (var pass = 0; pass < 3; pass++)
+        {
+            var row = await membershipStore.GetAsync(organizationId, userId, ct);
+            // A removed row outranks the tag where it is read, and the organisation's directory adds by it.
+            if (row?.Status == MembershipStatus.Removed)
+                return;
+
+            var wrote = row is null
+                ? await ClearTagAsync(orgStore, userStore, membershipStore, organizationId, userId, logger, ct)
+                : await PutTagBackAsync(userStore, organizationId, userId, ct);
+            if (!wrote)
+                return;
+        }
+    }
+
+    private static Task<bool> PutTagBackAsync(
+        IUserStore userStore, string organizationId, string userId, CancellationToken ct) =>
+        ChangeAccountAsync(userStore, userId, user =>
+        {
+            var cleared = user.CustomAttributes.Remove(ClearedTagAttribute + organizationId, out var noted);
+            var had = user.CustomAttributes.Remove(DirectoryHadAttribute + organizationId);
+            if (cleared && string.IsNullOrEmpty(user.OrganizationId))
+                user.OrganizationId = NotedValue(noted!);
+            return cleared || had;
+        }, ct);
+
     // Written against the revision read, and read again when the store refuses it. `change` says whether there is
-    // anything to write.
-    private static async Task ChangeAccountAsync(
+    // anything to write. Returns whether it was written.
+    private static async Task<bool> ChangeAccountAsync(
         IUserStore userStore, string userId, Func<AuthUser, bool> change, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
         {
             var user = await userStore.GetAsync(userId, ct);
             if (user is null || !change(user))
-                return;
+                return false;
 
             user.UpdatedAt = DateTimeOffset.UtcNow;
             try
             {
                 await userStore.UpdateAsync(user, ct);
-                return;
+                return true;
             }
             catch (UserNotFoundException)
             {
-                return; // Deleted since the read.
+                return false; // Deleted since the read.
             }
             catch (InvalidOperationException) when (attempt < 2)
             {
