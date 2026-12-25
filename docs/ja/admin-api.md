@@ -163,7 +163,7 @@ Content-Type: application/json
 { "userIds": [ "a", "b", "c" ] }
 ```
 
-`{ "statuses": { "a": true, "b": false }, "truncated": false }` を返します。`true` は、そのユーザーが少なくとも 1 つの MFA 資格情報を持っていることを意味します。上限は ID 500 件で、`truncated: true` はリクエストが切り詰められたことを示します。ディレクトリの画面に「MFA 使用中」のバッジを表示する用途に使います。
+`{ "statuses": { "a": true, "b": false }, "truncated": false }` を返します。`true` は、そのユーザーが少なくとも 1 つの MFA 資格情報を持っていることを意味します。未完了のセットアップは数えません。上限は ID 500 件で、`truncated: true` はリクエストが切り詰められたことを示します。ディレクトリの画面に「MFA 使用中」のバッジを表示する用途に使います。
 
 ### パスワードの設定 {#set-a-password}
 

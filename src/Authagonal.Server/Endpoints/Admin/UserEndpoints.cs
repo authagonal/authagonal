@@ -65,7 +65,7 @@ public static class UserEndpoints
             async (userId, token) =>
             {
                 var credentials = await mfaStore.GetCredentialsAsync(userId, token);
-                statuses[userId] = credentials.Count > 0;
+                statuses[userId] = credentials.Any(MfaSetupEndpoints.IsConfirmed);
             });
 
         // `truncated` tells the caller its request was capped, instead of silently returning 500 of 600.

@@ -179,7 +179,7 @@ Content-Type: application/json
 { "userIds": [ "a", "b", "c" ] }
 ```
 
-Devolve `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` significa que o utilizador tem pelo menos uma credencial de MFA. Limitado a 500 ids; `truncated: true` indica que o pedido foi cortado. Serve para os indicadores "utiliza MFA" numa vista de diretório.
+Devolve `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` significa que o utilizador tem pelo menos uma credencial de MFA; uma configuração por concluir não conta. Limitado a 500 ids; `truncated: true` indica que o pedido foi cortado. Serve para os indicadores "utiliza MFA" numa vista de diretório.
 
 ### Definir uma palavra-passe {#set-a-password}
 

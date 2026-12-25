@@ -179,7 +179,7 @@ Content-Type: application/json
 { "userIds": [ "a", "b", "c" ] }
 ```
 
-Trả về `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` nghĩa là người dùng có ít nhất một thông tin xác thực MFA. Giới hạn 500 id; `truncated: true` cho biết request đã bị cắt bớt. Dùng cho huy hiệu "dùng MFA" trên giao diện thư mục.
+Trả về `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` nghĩa là người dùng có ít nhất một thông tin xác thực MFA; một lần thiết lập chưa hoàn tất không được tính. Giới hạn 500 id; `truncated: true` cho biết request đã bị cắt bớt. Dùng cho huy hiệu "dùng MFA" trên giao diện thư mục.
 
 ### Đặt mật khẩu {#set-a-password}
 

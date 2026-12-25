@@ -179,7 +179,7 @@ Content-Type: application/json
 { "userIds": [ "a", "b", "c" ] }
 ```
 
-Liefert `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` bedeutet, dass der Benutzer mindestens einen MFA-Berechtigungsnachweis hat. Begrenzt auf 500 IDs; `truncated: true` zeigt an, dass die Anfrage gekürzt wurde. Gedacht für Kennzeichnungen wie „nutzt MFA“ in einer Verzeichnisansicht.
+Liefert `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` bedeutet, dass der Benutzer mindestens einen MFA-Berechtigungsnachweis hat; eine noch offene Einrichtung zählt nicht. Begrenzt auf 500 IDs; `truncated: true` zeigt an, dass die Anfrage gekürzt wurde. Gedacht für Kennzeichnungen wie „nutzt MFA“ in einer Verzeichnisansicht.
 
 ### Ein Passwort setzen {#set-a-password}
 

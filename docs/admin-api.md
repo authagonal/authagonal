@@ -178,7 +178,7 @@ Content-Type: application/json
 { "userIds": [ "a", "b", "c" ] }
 ```
 
-Returns `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` means the user has at least one MFA credential. Capped at 500 ids; `truncated: true` says the request was trimmed. For "uses MFA" badges on a directory view.
+Returns `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` means the user has at least one MFA credential; an unfinished set-up does not count. Capped at 500 ids; `truncated: true` says the request was trimmed. For "uses MFA" badges on a directory view.
 
 ### Set a Password
 

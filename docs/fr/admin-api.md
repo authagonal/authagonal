@@ -179,7 +179,7 @@ Content-Type: application/json
 { "userIds": [ "a", "b", "c" ] }
 ```
 
-Renvoie `{ "statuses": { "a": true, "b": false }, "truncated": false }` : `true` signifie que l'utilisateur possède au moins un identifiant MFA. Limité à 500 identifiants ; `truncated: true` indique que la requête a été tronquée. Sert aux badges « utilise la MFA » d'une vue d'annuaire.
+Renvoie `{ "statuses": { "a": true, "b": false }, "truncated": false }` : `true` signifie que l'utilisateur possède au moins un identifiant MFA ; une configuration inachevée ne compte pas. Limité à 500 identifiants ; `truncated: true` indique que la requête a été tronquée. Sert aux badges « utilise la MFA » d'une vue d'annuaire.
 
 ### Définir un mot de passe {#set-a-password}
 

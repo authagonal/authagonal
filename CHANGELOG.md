@@ -344,10 +344,12 @@
   unfinished one stays until it expires (30 minutes), and any of the set-ups begun beside each other can be the one
   confirmed. With a setup token on an account already marked for multi-factor with no factor on file, starting again
   still replaces it. Starting one is limited to 10 in 30 minutes for each account; past that
-  `POST /api/auth/mfa/totp/setup` answers `429` `too_many_attempts`, as the confirm limit does.
+  `POST /api/auth/mfa/totp/setup` answers `429` `too_many_attempts`, as the confirm limit does. A refused call removes
+  nothing, so the last QR code can still be confirmed.
 - **An account keeps one authenticator app.** Confirming one when another is already confirmed answers `409`
   `totp_already_enrolled`, as starting a set-up does, and the login app says so. Of two confirmed at the same moment at
-  most one is kept. An account that already holds two keeps both.
+  most one is kept. An account that already holds two keeps both. Confirming an authenticator removes the account's
+  other unfinished authenticator set-ups.
 - **For an account with a second factor, the failed sign-in count is cleared when the sign-in completes,** not at the
   password step, so wrong second factors add up across sign-ins towards the lockout. Completing a first enrolment with
   a setup token clears the count too, except on an account already marked for multi-factor with no factor on file, whose
@@ -518,6 +520,8 @@
   "Sign out of …?" page first, and after confirming, the browser is moved on by a meta refresh page (`200`) rather than a
   `302`, because the page policy's `form-action 'self'` covers where a post redirects. A post that carries no session
   cookie no longer answers with one that expires it. With no session, a `GET` behaves as before.
+- **The bulk MFA status does not count an unfinished set-up.** `POST /api/v1/profile/mfa-status` answered `true` for
+  an account that had only started one, which has no factor to sign in with. It answers `false` for it now.
 - **Ending a session from the account page removes that session's grants.** The page passed the session store's own id
   where grants carry the sign-in's `sid`, so ending another session removed no grant, and "sign out other devices"
   removed every session's grants, the current one's included. Both now match on the `sid`, and relying parties are told

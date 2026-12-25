@@ -300,6 +300,31 @@ public sealed class AdminTokenMintTests : IAsyncLifetime
         Assert.True(recovery.GetProperty("isConsumed").GetBoolean());
     }
 
+    /// <summary>The bulk lookup drives a "uses MFA" badge: an authenticator nobody has confirmed is not that.</summary>
+    [Fact]
+    public async Task BulkMfaStatus_DoesNotCountAnUnfinishedSetUp()
+    {
+        var enrolled = await SeedMfaUserAsync("bulk-enrolled@example.com");
+        var unfinished = await _factory.SeedTestUserAsync(email: "bulk-unfinished@example.com");
+        await _factory.MfaStore.CreateCredentialAsync(new MfaCredential
+        {
+            Id = "pending-1",
+            UserId = unfinished.Id,
+            Type = MfaCredentialType.Totp,
+            Name = Authagonal.Server.Endpoints.MfaSetupEndpoints.PendingTotpName,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        var request = AdminRequest(HttpMethod.Post, "/api/v1/profile/mfa-status");
+        request.Content = System.Net.Http.Json.JsonContent.Create(new { userIds = new[] { enrolled.Id, unfinished.Id } });
+        var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var statuses = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("statuses");
+        Assert.True(statuses.GetProperty(enrolled.Id).GetBoolean());
+        Assert.False(statuses.GetProperty(unfinished.Id).GetBoolean());
+    }
+
     [Fact]
     public async Task MfaStatus_UserWithoutMfa_ReturnsDisabledEmptyMethods()
     {

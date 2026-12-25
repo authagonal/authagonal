@@ -179,7 +179,7 @@ Content-Type: application/json
 { "userIds": [ "a", "b", "c" ] }
 ```
 
-返回 `{ "statuses": { "a": true, "b": false }, "truncated": false }`：`true` 表示该用户至少有一个 MFA 凭据。上限为 500 个 ID；`truncated: true` 表示请求已被截断。用于在目录视图中显示“使用 MFA”徽标。
+返回 `{ "statuses": { "a": true, "b": false }, "truncated": false }`：`true` 表示该用户至少有一个 MFA 凭据；未完成的设置不计入。上限为 500 个 ID；`truncated: true` 表示请求已被截断。用于在目录视图中显示“使用 MFA”徽标。
 
 ### 设置密码 {#set-a-password}
 

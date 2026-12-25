@@ -321,6 +321,29 @@ public static class MfaSetupEndpoints
             await mfaStore.DeleteCredentialAsync(userId, credential.Id, ct);
     }
 
+    /// <summary>
+    /// Removes the account's other unfinished authenticator set-ups once one has been confirmed: an account holds
+    /// one authenticator app, so none of them can be confirmed any more. The enrolment has happened by now, so a
+    /// removal that fails does not fail it, and the row expires as before.
+    /// </summary>
+    private static async Task RemoveUnfinishedAuthenticatorsAsync(
+        IMfaStore mfaStore, string userId, string enrolledId, ILoggerFactory loggerFactory)
+    {
+        try
+        {
+            var unfinished = (await mfaStore.GetCredentialsAsync(userId, CancellationToken.None))
+                .Where(c => c.Type == MfaCredentialType.Totp && c.Name == PendingTotpName && c.Id != enrolledId)
+                .ToList();
+            foreach (var credential in unfinished)
+                await mfaStore.DeleteCredentialAsync(userId, credential.Id, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            loggerFactory.CreateLogger(typeof(MfaSetupEndpoints).FullName!).LogWarning(ex,
+                "Could not remove the unfinished authenticator set-ups of user {UserId}", userId);
+        }
+    }
+
     private static void RotateSecurityStamp(AuthUser user)
     {
         user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -405,6 +428,12 @@ public static class MfaSetupEndpoints
 
         // Check if TOTP already enrolled (exclude pending setups)
         var credentials = await mfaStore.GetCredentialsAsync(userId, ct);
+        var enrolled = credentials.Any(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c));
+
+        // An unfinished set-up stays until it expires, so this bounds how many an account can hold. Before anything
+        // is removed: a refused set-up leaves the last QR code as usable as it was.
+        if (!enrolled && await rateLimiter.IsRateLimitedAsync($"mfa-totp-setup|{userId}", 10, TimeSpan.FromMinutes(30), ct))
+            return JsonResults.Error("too_many_attempts", 429);
 
         // Clean up orphaned pending TOTP setup credentials, but only those too old to be confirmed, whether this
         // caller holds a setup token or a session: another enrolment of the account may have read a newer one and be
@@ -418,12 +447,8 @@ public static class MfaSetupEndpoints
         foreach (var pending in pendingTotp)
             await mfaStore.DeleteCredentialAsync(userId, pending.Id, ct);
 
-        if (credentials.Any(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c)))
+        if (enrolled)
             return JsonResults.Error("totp_already_enrolled", 409);
-
-        // An unfinished set-up stays until it expires, so this bounds how many an account can hold.
-        if (await rateLimiter.IsRateLimitedAsync($"mfa-totp-setup|{userId}", 10, TimeSpan.FromMinutes(30), ct))
-            return JsonResults.Error("too_many_attempts", 429);
 
         // Generate secret
         var secret = totpService.GenerateSecret();
@@ -476,6 +501,7 @@ public static class MfaSetupEndpoints
         IRateLimiter rateLimiter,
         IEnumerable<IAuthHook> authHooks,
         Microsoft.Extensions.Options.IOptions<AuthOptions> authOptions,
+        ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
         var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, userStore, ct);
@@ -611,6 +637,8 @@ public static class MfaSetupEndpoints
                 return JsonResults.Error("setup_expired");
             }
         }
+
+        await RemoveUnfinishedAuthenticatorsAsync(mfaStore, userId, cred.Id, loggerFactory);
 
         if (user is not null)
             await authHooks.RunOnMfaEnrolledAsync(user.Id, user.Email, "totp", ct);

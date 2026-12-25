@@ -179,7 +179,7 @@ Content-Type: application/json
 { "userIds": [ "a", "b", "c" ] }
 ```
 
-Devuelve `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` significa que el usuario tiene al menos una credencial de MFA. Limitado a 500 ids; `truncated: true` indica que la solicitud se recortó. Sirve para las insignias de "usa MFA" en una vista de directorio.
+Devuelve `{ "statuses": { "a": true, "b": false }, "truncated": false }`: `true` significa que el usuario tiene al menos una credencial de MFA; una configuración sin terminar no cuenta. Limitado a 500 ids; `truncated: true` indica que la solicitud se recortó. Sirve para las insignias de "usa MFA" en una vista de directorio.
 
 ### Establecer una contraseña {#set-a-password}
 
