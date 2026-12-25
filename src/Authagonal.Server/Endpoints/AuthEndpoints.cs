@@ -603,8 +603,11 @@ public static class AuthEndpoints
                 string.IsNullOrWhiteSpace(returnUrl) ? null : Uri.UnescapeDataString(returnUrl));
         }
 
-        /// <summary>The login page carrying the sign-in on, after <paramref name="outcome"/> when there is one.</summary>
-        public string LoginUrl(string? outcome = null)
+        /// <summary>
+        /// The login page carrying the sign-in on, after <paramref name="outcome"/> when there is one. It is under
+        /// <paramref name="pathBase"/>, so a host behind a path keeps the person under it.
+        /// </summary>
+        public string LoginUrl(PathString pathBase, string? outcome = null)
         {
             string?[] query =
             [
@@ -613,7 +616,7 @@ public static class AuthEndpoints
                 ReturnUrl is null ? null : $"returnUrl={Uri.EscapeDataString(ReturnUrl)}",
             ];
             var present = string.Join('&', query.Where(q => q is not null));
-            return present.Length == 0 ? "/login" : $"/login?{present}";
+            return present.Length == 0 ? $"{pathBase}/login" : $"{pathBase}/login?{present}";
         }
     }
 
@@ -938,15 +941,15 @@ public static class AuthEndpoints
     {
         var token = httpContext.Request.Query["token"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(token))
-            return ConfirmPage(localizer, "ConfirmEmail_MissingHeading", "ConfirmEmail_MissingBody", null);
+            return ConfirmPage(httpContext.Request.PathBase, localizer, "ConfirmEmail_MissingHeading", "ConfirmEmail_MissingBody", null);
 
         // Read-only inspection, so the page can say something useful before the user clicks. Nothing
         // here writes, so a scanner reaching it changes nothing.
         var (email, expired, stamp, signIn) = InspectConfirmToken(token);
         if (email is null)
-            return ConfirmPage(localizer, "ConfirmEmail_InvalidHeading", "ConfirmEmail_InvalidBody", null);
+            return ConfirmPage(httpContext.Request.PathBase, localizer, "ConfirmEmail_InvalidHeading", "ConfirmEmail_InvalidBody", null);
         if (expired)
-            return ConfirmPage(localizer, "ConfirmEmail_ExpiredHeading", "ConfirmEmail_ExpiredBody", null, signIn);
+            return ConfirmPage(httpContext.Request.PathBase, localizer, "ConfirmEmail_ExpiredHeading", "ConfirmEmail_ExpiredBody", null, signIn);
 
         // The security stamp in the token is checked BEFORE anything account-specific is rendered.
         //
@@ -971,11 +974,11 @@ public static class AuthEndpoints
                 Encoding.UTF8.GetBytes(user.SecurityStamp), Encoding.UTF8.GetBytes(stamp ?? ""));
 
         if (stampMatches && user!.EmailConfirmed && string.IsNullOrWhiteSpace(user.PendingPasswordHash))
-            return ConfirmPage(localizer, "ConfirmEmail_AlreadyHeading", "ConfirmEmail_AlreadyBody", null, signIn);
+            return ConfirmPage(httpContext.Request.PathBase, localizer, "ConfirmEmail_AlreadyHeading", "ConfirmEmail_AlreadyBody", null, signIn);
 
         // The address is not echoed back: it came from the caller, so repeating it confirms nothing
         // and turns the page into a reflector.
-        return ConfirmPage(localizer, "ConfirmEmail_PromptHeading", "ConfirmEmail_PromptBody", token);
+        return ConfirmPage(httpContext.Request.PathBase, localizer, "ConfirmEmail_PromptHeading", "ConfirmEmail_PromptBody", token);
     }
 
     /// <summary>
@@ -1015,15 +1018,15 @@ public static class AuthEndpoints
     /// <c>dir</c>.
     /// </remarks>
     private static IResult ConfirmPage(
-        IStringLocalizer<SharedMessages> localizer, string headingKey, string bodyKey, string? token,
-        EmailedSignIn signIn = default)
+        PathString pathBase, IStringLocalizer<SharedMessages> localizer, string headingKey, string bodyKey,
+        string? token, EmailedSignIn signIn = default)
     {
         var heading = localizer[headingKey].Value;
         var body = localizer[bodyKey].Value;
         var action = token is null
-            ? $"<a class=\"btn\" href=\"{HtmlEncoder.Default.Encode(signIn.LoginUrl())}\">{HtmlEncoder.Default.Encode(localizer["ConfirmEmail_SignInButton"].Value)}</a>"
+            ? $"<a class=\"btn\" href=\"{HtmlEncoder.Default.Encode(signIn.LoginUrl(pathBase))}\">{HtmlEncoder.Default.Encode(localizer["ConfirmEmail_SignInButton"].Value)}</a>"
             : $"""
-               <form method="post" action="/api/auth/confirm-email">
+               <form method="post" action="{HtmlEncoder.Default.Encode($"{pathBase}/api/auth/confirm-email")}">
                  <input type="hidden" name="token" value="{HtmlEncoder.Default.Encode(token)}" />
                  <button class="btn" type="submit">{HtmlEncoder.Default.Encode(localizer["ConfirmEmail_ConfirmButton"].Value)}</button>
                </form>
@@ -1138,7 +1141,7 @@ public static class AuthEndpoints
         // the useful answer; see the comment at that branch for why closing it needs the token to carry a MAC
         // rather than a different message, and why that is not bundled here.
         IResult UniformFailure() => wantsHtml
-            ? Results.Redirect(signIn.LoginUrl("error=verification_invalid"))
+            ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "error=verification_invalid"))
             : JsonResults.Error("invalid_token",
                 "This verification link is not valid. If you have already confirmed this address, sign in.");
 
@@ -1182,7 +1185,7 @@ public static class AuthEndpoints
             {
                 logger.LogInformation("Email confirmation replayed for {UserId} — already confirmed", user.Id);
                 return wantsHtml
-                    ? Results.Redirect(signIn.LoginUrl("email_confirmed=1"))
+                    ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "email_confirmed=1"))
                     : TypedResults.Json(
                         new ConfirmEmailResponse { Message = "Email confirmed successfully.", AppLink = null },
                         AuthagonalJsonContext.Default.ConfirmEmailResponse);
@@ -1224,7 +1227,7 @@ public static class AuthEndpoints
                     "Passwordless-claim link for user {UserId} does not match the currently staged credential; refusing to promote",
                     user.Id);
                 return wantsHtml
-                    ? Results.Redirect(signIn.LoginUrl("error=claim_superseded"))
+                    ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "error=claim_superseded"))
                     : JsonResults.Error("claim_superseded",
                         "Another claim was submitted for this account. Request a new verification link.");
             }
@@ -1268,7 +1271,7 @@ public static class AuthEndpoints
                 }
                 logger.LogWarning(ex, "Passwordless-claim conversion rejected for user {UserId}", user.Id);
                 return wantsHtml
-                    ? Results.Redirect(signIn.LoginUrl($"error=provisioning_rejected&error_description={Uri.EscapeDataString(ex.Message)}"))
+                    ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, $"error=provisioning_rejected&error_description={Uri.EscapeDataString(ex.Message)}"))
                     : JsonResults.Error("provisioning_rejected", ex.Message);
             }
             user.PasswordHash = user.PendingPasswordHash;
@@ -1289,7 +1292,7 @@ public static class AuthEndpoints
                 "Email confirmation for user {UserId} found no stored row — the account was deleted while "
                 + "the confirmation was in flight. Nothing written.", user.Id);
             return wantsHtml
-                ? Results.Redirect(signIn.LoginUrl("error=invalid_token"))
+                ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "error=invalid_token"))
                 : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
         }
 
@@ -1358,7 +1361,7 @@ public static class AuthEndpoints
                 "Email confirmation for user {UserId} was issued for a different address than the account now "
                 + "holds; refusing to mark the current address verified.", user.Id);
             return wantsHtml
-                ? Results.Redirect(signIn.LoginUrl("error=invalid_token"))
+                ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "error=invalid_token"))
                 : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
         }
 
@@ -1387,7 +1390,7 @@ public static class AuthEndpoints
         // On the login page the returnUrl takes precedence over the client's own app, so a person who was
         // mid-journey (an invite accept, say) resumes THAT journey.
         if (wantsHtml)
-            return Results.Redirect(signIn.LoginUrl("email_confirmed=1"));
+            return Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "email_confirmed=1"));
 
         var appLink = await ResolveAppLinkAsync(clientStore, signIn.ClientId, ct);
         return TypedResults.Json(

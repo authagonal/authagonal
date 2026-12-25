@@ -524,6 +524,9 @@
   within the 2 seconds still fails the login.
 - **The sign-out confirmation works under a path base.** The form on `/connect/endsession` posted to the root of the
   origin, so for a server mounted under a path the Sign out button did not reach it.
+- **The email confirmation page works under a path base.** Its Confirm button posted to the root of the origin, so for
+  a server mounted under a path it did not reach it. The form, the page it lands on and the page's sign-in link are now
+  under the path base. The server's other redirects to `/login` are as before.
 - **A failed revocation at BFF sign-out is tried again and logged.** Both BFFs ignored a 5xx answer to the refresh-token
   revocation, so the token stayed valid with nothing to show it. A revocation answered 5xx, or not at all, is now tried
   once more and then logged as a warning, without the token. The session still ends here whatever happens, and the

@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
@@ -1020,6 +1023,40 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         parts[2] = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds().ToString();
         var expired = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(string.Join("||", parts)));
         await AssertLandsOnTheSignInAsync(_factory, from, await SignInLinkAsync(expired));
+    }
+
+    /// <summary>A host behind a path: the form, its answer and the sign-in link all stay under it.</summary>
+    [Fact]
+    public async Task ConfirmEmailPage_UnderAPathBase_PostsAndLinksUnderIt()
+    {
+        static async Task<string> AttributeAsync(HttpClient client, string token, string pattern)
+        {
+            var page = await client.GetAsync("/auth/api/auth/confirm-email?token=" + Uri.EscapeDataString(token));
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+            var match = System.Text.RegularExpressions.Regex.Match(await page.Content.ReadAsStringAsync(), pattern);
+            Assert.True(match.Success);
+            return WebUtility.HtmlDecode(match.Groups[1].Value);
+        }
+
+        var token = await RegisterForATokenAsync(_factory, _client, SentFrom.Nowhere, "behind-a-path@example.com");
+        // The test server takes the path off each request as the request's PathBase.
+        ((TestServer)_factory.Services.GetRequiredService<IServer>()).BaseAddress = new Uri("http://localhost/auth/");
+        var client = _factory.CreateClient(new() { AllowAutoRedirect = false });
+
+        var action = await AttributeAsync(client, token, "<form method=\"post\" action=\"([^\"]*)\"");
+        Assert.Equal("/auth/api/auth/confirm-email", action);
+
+        var response = await client.PostAsync(action,
+            new FormUrlEncodedContent([new KeyValuePair<string, string>("token", token)]));
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/auth/login?email_confirmed=1", response.Headers.Location?.ToString());
+        Assert.True((await _factory.UserStore.FindByEmailAsync("behind-a-path@example.com"))!.EmailConfirmed);
+        // A link that has expired has nothing to confirm, so its page offers the way to sign in instead.
+        var parts = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(token)).Split("||");
+        parts[2] = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds().ToString();
+        var expired = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(string.Join("||", parts)));
+        Assert.Equal("/auth/login", await AttributeAsync(client, expired, "<a class=\"btn\" href=\"([^\"]*)\""));
     }
 
     /// <summary>The token carries no MAC, so what it names is anyone's text and stays inside the link.</summary>
