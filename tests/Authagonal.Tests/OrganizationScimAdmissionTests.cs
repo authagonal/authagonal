@@ -273,6 +273,40 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         await NothingCameOfItAsync(before);
     }
 
+    // ----- names an earlier release could store -----
+
+    // Releases up to 0.32.0 stored any attribute name of up to 64 characters that a registration sent, these two
+    // among them. They say nothing about this server's writes.
+    [Theory]
+    [InlineData("posted", false)]
+    [InlineData("posted", true)]
+    [InlineData("opened", false)]
+    [InlineData("opened", true)]
+    public async Task AMemberCarryingAShortMarkName_IsAnsweredAsAnyMember(string way, bool both)
+    {
+        var directory = await DirectoryAsync();
+        var person = (await BeforeAsync("join"))!;
+        var account = (await _factory.UserStore.GetAsync(person.Id))!;
+        account.CustomAttributes[$"authagonal:scim_pending_admission:{Acme}"] = "true";
+        if (both)
+            account.CustomAttributes["authagonal:scim_pending_organization"] = Acme;
+        await _factory.UserStore.UpdateAsync(account);
+        await _factory.OrganizationMembershipStore.UpsertAsync(new OrganizationMembership
+        {
+            OrganizationId = Acme, UserId = person.Id, Status = MembershipStatus.Active, Roles = ["Editor"],
+            Scim = new OrganizationMembershipScim { UserName = "ada@acme.test", ExternalId = "ext-1" },
+        });
+
+        if (way == "posted")
+            await DetailAsync(await LetInAsync(directory, way, person.Id), HttpStatusCode.Conflict, "uniqueness");
+        else
+            Assert.True((await PatchAsync(directory, person.Id, ("active", "True"))).IsSuccessStatusCode);
+
+        Assert.Empty(_app.Calls);
+        Assert.False((await _factory.OrganizationMembershipStore.GetAsync(Acme, person.Id))!.Scim!.CreatedAccount);
+        Assert.Empty(_factory.AuthHook.UserCreations);
+    }
+
     // ----- a create that never finished -----
 
     [Theory]

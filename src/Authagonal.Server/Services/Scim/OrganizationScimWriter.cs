@@ -146,12 +146,12 @@ internal sealed class OrganizationScimWriter(
     /// member. A create the process did not live to finish or take back leaves it, and the same POST sent again
     /// takes the account up by it. It makes nobody a member and signs nobody in as the organisation's.
     /// </summary>
-    internal const string PendingCreateAttribute = "authagonal:scim_pending_organization";
+    internal const string PendingCreateAttribute = OwnMarks.Record + "scim_pending_organization";
 
     // Followed by the organisation's id, on the account of somebody it is letting in: there from before the first
     // write of an admission until the last has succeeded. While it is, a request that turns them on asks the apps,
     // whatever the rows say: a failed admission that could not be put back leaves rows that say they are in.
-    private const string PendingAdmissionPrefix = "authagonal:scim_pending_admission:";
+    private const string PendingAdmissionPrefix = OwnMarks.Record + "scim_pending_admission:";
 
     private static string PendingAdmissionAttribute(OrganizationScimWrite write) => PendingAdmissionPrefix + write.Organization.Id;
 

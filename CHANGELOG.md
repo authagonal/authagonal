@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Upgrading
+- **A SCIM add that a build from master left unfinished is not resumed by itself.** The two marks an unfinished add
+  leaves on an account have new names under `authagonal:server_record_no_registration_can_write:`, and the earlier
+  ones are no longer read. No release wrote them. Where the person's row already says they are active, the provisioning
+  apps are asked when the directory sets them inactive and then active again. Where the create left no row and the
+  account's address is in another organization's domain, the create is answered `409` until the account is removed.
 - **Finish an unfinished Duende migration first.** If a migration run from an earlier release or build stopped, or failed
   before its MFA pass finished, finish the migration with this release's CLI before the upgraded server takes sign-ins.
   Users that run wrote can have MFA on and no factor, and until an MFA pass succeeds this release offers them a new
