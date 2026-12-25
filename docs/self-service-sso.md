@@ -228,7 +228,7 @@ The record is the custom attribute `authagonal:server_record_no_registration_can
 DynamoDB stores all keep. A host with its own `IUserStore` has to persist `CustomAttributes`. Only the server writes
 attributes beginning `authagonal:`. Accounts adopted or created by an earlier release carry no record, so the next
 first-time link to one whose address is still unconfirmed removes what it holds, once. The same record is left
-off an account whose custom attributes it would take past 32,500 characters as JSON (24,000 on Azure Table with a field cipher): the account is adopted, a
+off an account whose custom attributes it would take past 32,500 characters as JSON (24,000 on Azure Table with a field cipher, and on every store for an account the connection creates): the account is adopted or created, a
 warning is logged, and the next first-time link to it while it is unconfirmed removes what it holds again.
 
 ## Keep external IdPs from becoming foot-guns

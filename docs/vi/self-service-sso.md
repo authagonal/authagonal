@@ -230,8 +230,8 @@ Bản ghi là thuộc tính tùy chỉnh `authagonal:server_record_no_registrati
 lưu giữ. Máy chủ lưu trữ có `IUserStore` riêng phải lưu `CustomAttributes`. Chỉ máy chủ Authagonal ghi các thuộc tính bắt
 đầu bằng `authagonal:`. Tài khoản được tiếp nhận hoặc tạo bởi bản phát hành trước không có bản ghi, nên lần liên kết đầu
 tiên tiếp theo với một tài khoản như vậy mà địa chỉ vẫn chưa được xác nhận sẽ gỡ những gì nó đang có, một lần. Bản ghi cũng bị
-bỏ qua với tài khoản mà thêm nó vào sẽ khiến thuộc tính tùy chỉnh vượt 32.500 ký tự dạng JSON (24.000 trên Azure Table có bộ mã hóa trường): tài khoản vẫn được tiếp
-nhận, một cảnh báo được ghi vào log, và lần liên kết đầu tiên tiếp theo khi địa chỉ chưa được xác nhận lại gỡ những gì
+bỏ qua với tài khoản mà thêm nó vào sẽ khiến thuộc tính tùy chỉnh vượt 32.500 ký tự dạng JSON (24.000 trên Azure Table có bộ mã hóa trường, và trên mọi kho lưu trữ đối với tài khoản do kết nối tạo ra): tài khoản vẫn được tiếp
+nhận hoặc tạo, một cảnh báo được ghi vào log, và lần liên kết đầu tiên tiếp theo khi địa chỉ chưa được xác nhận lại gỡ những gì
 nó đang có.
 
 ## Ngăn IdP bên ngoài trở thành cái bẫy tự gây hại {#keep-external-idps-from-becoming-foot-guns}

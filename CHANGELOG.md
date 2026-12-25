@@ -21,6 +21,13 @@
 - **Finish the upgrade before a directory sends a very large group to Azure Table Storage.** A SCIM group of more
   members than one table property holds (about 900) is stored across several, and a node on v0.32.0 or earlier reads,
   and writes back, only the first part of it.
+- **While v0.32.0 nodes run beside upgraded ones, an unfinished authenticator set-up can be left on an account.** An
+  upgraded node no longer removes an earlier unfinished set-up when another begins, and a v0.32.0 node confirming one
+  leaves the others. If the authenticator is then removed on a v0.32.0 node, that node can ask the account for a second
+  factor it does not have. An upgraded node offers a new set-up, and an administrator's MFA reset clears it.
+- **Finish the upgrade to stop two things v0.32.0 nodes still do.** They send the attributes beginning `authagonal:`,
+  the server's own notes on an account, to provisioning apps with the account's other attributes. A member removed
+  from an organization on such a node stays in that organization's SCIM groups.
 
 ### Added
 - **`alreadyExists` in a provisioning app's `/try` answer.** An approved answer with `alreadyExists: true` says the app

@@ -232,8 +232,8 @@ SQL et DynamoDB conservent tous. Un hôte avec son propre `IUserStore` doit pers
 écrit les attributs commençant par `authagonal:`. Les comptes adoptés ou créés par une version antérieure ne portent
 aucun enregistrement : la prochaine première liaison avec un tel compte dont l'adresse n'est toujours pas confirmée
 supprime donc, une fois, ce qu'il détient. L'enregistrement est également omis
-sur un compte dont il porterait les attributs personnalisés au-delà de 32 500 caractères en JSON (24 000 sur Azure Table avec un chiffreur de champs) : le compte est
-adopté, un avertissement est journalisé, et la prochaine première liaison, tant qu'il n'est pas confirmé, supprime de
+sur un compte dont il porterait les attributs personnalisés au-delà de 32 500 caractères en JSON (24 000 sur Azure Table avec un chiffreur de champs, et sur tous les magasins pour un compte que la connexion crée) : le compte est
+adopté ou créé, un avertissement est journalisé, et la prochaine première liaison, tant qu'il n'est pas confirmé, supprime de
 nouveau ce qu'il détient.
 
 ## Éviter que les IdP externes ne deviennent des pièges {#keep-external-idps-from-becoming-foot-guns}

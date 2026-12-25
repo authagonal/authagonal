@@ -150,7 +150,7 @@ OIDC 还有一条规则：在 id_token 中（或者当 id_token 带有地址但�
 该记录是账户上的自定义属性 `authagonal:server_record_no_registration_can_write:federated_adoption`，Azure Table、SQL 和 DynamoDB 存储都会保存它。使用自有
 `IUserStore` 的宿主必须持久化 `CustomAttributes`。以 `authagonal:` 开头的属性只由服务器写入。由早期版本接管或创建的账户没有
 该记录，因此对地址仍未确认的此类账户进行下一次首次关联时，会移除其持有的内容，仅此一次。如果加入该记录会使账户的
-自定义属性超过 32,500 个字符（JSON；在使用字段加密的 Azure Table 上为 24,000 个），同样不写入记录：账户照常接管，记录一条警告日志，在它仍未确认时的下一次首次
+自定义属性超过 32,500 个字符（JSON；在使用字段加密的 Azure Table 上为 24,000 个；由连接创建的账户在任何存储上都是 24,000 个），同样不写入记录：账户照常接管或创建，记录一条警告日志，在它仍未确认时的下一次首次
 关联会再次移除其持有的内容。
 
 ## 防止外部 IdP 成为安全隐患 {#keep-external-idps-from-becoming-foot-guns}
