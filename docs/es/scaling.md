@@ -38,7 +38,7 @@ Solo un endpoint de tablas no reconocido (Azurite, emuladores con direcciones de
 
 En el backend de AWS, pase un cliente de S3 y un bucket a `AddAuthagonalAwsStorage` para persistir el anillo de claves en S3; sin ellos, el anillo de claves está en memoria y las cookies dejan de funcionar al reiniciar y entre nodos. Consulte [Instalación → Backend de AWS](installation#aws-backend). En el backend SQL, el anillo lo persisten `AddAuthagonalPostgres` / `AddAuthagonalSqlite`.
 
-Persistir no es cifrar: el anillo es XML en texto plano salvo que esté establecido `DataProtection:KeyVaultKeyId` o `DataProtection:CertificateThumbprint`. Al arrancar, se rechaza un anillo sin cifrado y todavía sin claves, y uno que ya tiene claves arranca con un log `Critical` (`DataProtection:AllowUnencryptedKeyRing=true` lo acepta de forma deliberada). Consulte [Configuración](configuration) para ver la tabla completa de `DataProtection:*`.
+Persistir no es cifrar: el anillo es XML en texto plano salvo que esté establecido `DataProtection:KeyVaultKeyId` o `DataProtection:CertificateThumbprint`. Al arrancar, se rechaza un anillo sin cifrado y todavía sin claves, y uno que ya tiene claves arranca con un log `Critical` (`DataProtection:AllowUnencryptedKeyRing=true` lo acepta de forma deliberada). También se rechaza un anillo sin cifrado que siga sin poder leerse tras varios intentos a lo largo de unos segundos, porque puede ser nuevo. Consulte [Configuración](configuration) para ver la tabla completa de `DataProtection:*`.
 
 ## Cachés por instancia {#per-instance-caches}
 

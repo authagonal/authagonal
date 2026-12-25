@@ -38,7 +38,7 @@ ASP.NET Core 的数据保护密钥环负责保护认证 Cookie，因此所有实
 
 在 AWS 后端上，向 `AddAuthagonalAwsStorage` 传入一个 S3 客户端和存储桶，即可将密钥环持久化到 S3；否则密钥环只存在于内存中，Cookie 在重启后以及跨节点时都会失效。参见[安装 → AWS 后端](installation#aws-backend)。在 SQL 后端上，密钥环由 `AddAuthagonalPostgres` / `AddAuthagonalSqlite` 持久化。
 
-持久化并不等于加密：除非设置了 `DataProtection:KeyVaultKeyId` 或 `DataProtection:CertificateThumbprint`，否则密钥环是明文 XML。启动时，未加密且尚无密钥的密钥环会被拒绝；已经有密钥的密钥环则会在启动时记录一条 `Critical` 日志（`DataProtection:AllowUnencryptedKeyRing=true` 表示有意接受这种情况）。完整的 `DataProtection:*` 表格请参见[配置](configuration)。
+持久化并不等于加密：除非设置了 `DataProtection:KeyVaultKeyId` 或 `DataProtection:CertificateThumbprint`，否则密钥环是明文 XML。启动时，未加密且尚无密钥的密钥环会被拒绝；已经有密钥的密钥环则会在启动时记录一条 `Critical` 日志（`DataProtection:AllowUnencryptedKeyRing=true` 表示有意接受这种情况）。未加密的密钥环如果在几秒内多次读取后仍无法读取，也会被拒绝，因为它可能是新的。完整的 `DataProtection:*` 表格请参见[配置](configuration)。
 
 ## 每实例缓存 {#per-instance-caches}
 

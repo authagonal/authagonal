@@ -38,7 +38,7 @@ Seul un point de terminaison de table non reconnu (Azurite, émulateurs à adres
 
 Avec le backend AWS, passez un client S3 et un bucket à `AddAuthagonalAwsStorage` pour persister le trousseau dans S3 ; sans cela, le trousseau reste en mémoire et les cookies cessent de fonctionner au redémarrage et d'un nœud à l'autre. Voir [Installation → Backend AWS](installation#aws-backend). Avec le backend SQL, le trousseau est persisté par `AddAuthagonalPostgres` / `AddAuthagonalSqlite`.
 
-Persister n'est pas chiffrer : le trousseau est du XML en clair, sauf si `DataProtection:KeyVaultKeyId` ou `DataProtection:CertificateThumbprint` est défini. Au démarrage, un trousseau non chiffré et encore dépourvu de clés est refusé, et un trousseau qui contient déjà des clés démarre avec une entrée de journal `Critical` (`DataProtection:AllowUnencryptedKeyRing=true` l'accepte délibérément). Voir [Configuration](configuration) pour le tableau complet des paramètres `DataProtection:*`.
+Persister n'est pas chiffrer : le trousseau est du XML en clair, sauf si `DataProtection:KeyVaultKeyId` ou `DataProtection:CertificateThumbprint` est défini. Au démarrage, un trousseau non chiffré et encore dépourvu de clés est refusé, et un trousseau qui contient déjà des clés démarre avec une entrée de journal `Critical` (`DataProtection:AllowUnencryptedKeyRing=true` l'accepte délibérément). Un trousseau non chiffré qui reste illisible après plusieurs lectures sur quelques secondes est lui aussi refusé, car il peut être nouveau. Voir [Configuration](configuration) pour le tableau complet des paramètres `DataProtection:*`.
 
 ## Caches par instance {#per-instance-caches}
 

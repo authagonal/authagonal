@@ -62,12 +62,8 @@ public sealed class KeyRingStartupCheckTests
     /// </summary>
     private sealed class StubRepository(params string[] existingKeys) : IXmlRepository
     {
-        public bool ThrowOnRead { get; init; }
-
         public IReadOnlyCollection<XElement> GetAllElements()
-            => ThrowOnRead
-                ? throw new InvalidOperationException("store unreachable")
-                : [.. existingKeys.Select(k => new XElement("key", k))];
+            => [.. existingKeys.Select(k => new XElement("key", k))];
 
         public void StoreElement(XElement element, string friendlyName) { }
     }
@@ -267,21 +263,100 @@ public sealed class KeyRingStartupCheckTests
         Assert.False(log.HasCritical);
     }
 
-    /// <summary>
-    /// If the store cannot be read, new and existing are indistinguishable. Refusing on the strength
-    /// of a failed read would turn a transient blip into an outage, so it warns.
-    /// </summary>
+    /// <summary>A ring that cannot be read may be a new one, and a key written to it would go unencrypted.</summary>
     [Fact]
-    public void UnreadableRepository_WarnsRatherThanRefusing()
+    public void UnreadableRepository_IsNotTakenAsOneThatHasKeys()
+    {
+        var repository = new FlakyRepository(failures: int.MaxValue);
+
+        var (refusal, _) = Run(Using(repository));
+
+        Assert.NotNull(refusal);
+        Assert.Contains("could not be read", refusal!.Message);
+        Assert.Contains("DataProtection:KeyVaultKeyId", refusal.Message);
+        Assert.Contains("AllowUnencryptedKeyRing", refusal.Message);
+        Assert.True(repository.Reads > 1);
+    }
+
+    [Fact]
+    public void RepositoryReadOnTheSecondTry_AndEmpty_Refuses()
+    {
+        var (refusal, _) = Run(Using(new FlakyRepository(failures: 1)));
+
+        Assert.NotNull(refusal);
+        Assert.Contains("persisted but not encrypted", refusal!.Message);
+    }
+
+    [Fact]
+    public void RepositoryReadOnTheSecondTry_WithKeys_WarnsAndStarts()
+    {
+        var (refusal, log) = Run(Using(new FlakyRepository(failures: 1, "key-from-last-release")));
+
+        Assert.Null(refusal);
+        Assert.Contains("already has keys", log.CriticalText);
+    }
+
+    [Fact]
+    public void UnreadableRepository_WithAcknowledgedPlaintext_Starts()
+    {
+        var (refusal, _) = Run(Using(new FlakyRepository(failures: int.MaxValue)), allowUnencrypted: true);
+
+        Assert.Null(refusal);
+    }
+
+    /// <summary>The same over a whole host, whose first key would be written by the start that failed to read.</summary>
+    [Fact]
+    public async Task AProductionHostWhoseFirstRingReadFails_RefusesToStart_AndWritesNoKey()
+    {
+        var source = SqlTestSource.Sqlite();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
+        builder.WebHost.UseTestServer();
+        builder.Configuration["Issuer"] = "https://keyring.test";
+        builder.Configuration["Storage:ConnectionString"] = "";
+        builder.Services.AddAuthagonalSqlStorage(source);
+        builder.Services.AddAuthagonal(builder.Configuration);
+        builder.Services.PostConfigure<KeyManagementOptions>(o =>
+            o.XmlRepository = new FirstReadFails(o.XmlRepository!));
+        await using var app = builder.Build();
+
+        var refusal = await Record.ExceptionAsync(() => app.StartAsync());
+
+        Assert.NotNull(refusal);
+        Assert.Contains("persisted but not encrypted", refusal!.ToString());
+        var ring = SqlPersisted(source).BuildServiceProvider()
+            .GetRequiredService<IOptions<KeyManagementOptions>>().Value.XmlRepository!;
+        Assert.Empty(ring.GetAllElements());
+    }
+
+    private static ServiceCollection Using(IXmlRepository repository)
     {
         var services = new ServiceCollection();
         services.AddDataProtection();
-        services.Configure<KeyManagementOptions>(o => o.XmlRepository = new StubRepository { ThrowOnRead = true });
+        services.Configure<KeyManagementOptions>(o => o.XmlRepository = repository);
+        return services;
+    }
 
-        var (refusal, log) = Run(services);
+    private sealed class FlakyRepository(int failures, params string[] existingKeys) : IXmlRepository
+    {
+        public int Reads { get; private set; }
 
-        Assert.Null(refusal);
-        Assert.True(log.HasCritical);
-        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("new or an"));
+        public IReadOnlyCollection<XElement> GetAllElements()
+            => ++Reads <= failures
+                ? throw new InvalidOperationException("store unreachable")
+                : [.. existingKeys.Select(k => new XElement("key", k))];
+
+        public void StoreElement(XElement element, string friendlyName) { }
+    }
+
+    private sealed class FirstReadFails(IXmlRepository inner) : IXmlRepository
+    {
+        private int _reads;
+
+        public IReadOnlyCollection<XElement> GetAllElements()
+            => Interlocked.Increment(ref _reads) == 1
+                ? throw new InvalidOperationException("store unreachable")
+                : inner.GetAllElements();
+
+        public void StoreElement(XElement element, string friendlyName) => inner.StoreElement(element, friendlyName);
     }
 }

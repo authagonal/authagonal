@@ -37,7 +37,7 @@ Only an unrecognised table endpoint (Azurite, path-style emulators) falls back t
 
 On the AWS backend, pass an S3 client + bucket to `AddAuthagonalAwsStorage` to persist the key ring to S3, without it the key ring is in-memory and cookies break on restart and across nodes. See [Installation → AWS backend](installation#aws-backend). On the SQL backend the ring is persisted by `AddAuthagonalPostgres` / `AddAuthagonalSqlite`.
 
-Persisting is not encrypting: the ring is plaintext XML unless `DataProtection:KeyVaultKeyId` or `DataProtection:CertificateThumbprint` is set. At startup a ring with no encryption and no keys yet is refused, and one that already has keys starts with a `Critical` log (`DataProtection:AllowUnencryptedKeyRing=true` accepts it deliberately). See [Configuration](configuration) for the full `DataProtection:*` table.
+Persisting is not encrypting: the ring is plaintext XML unless `DataProtection:KeyVaultKeyId` or `DataProtection:CertificateThumbprint` is set. At startup a ring with no encryption and no keys yet is refused, and one that already has keys starts with a `Critical` log (`DataProtection:AllowUnencryptedKeyRing=true` accepts it deliberately). A ring with no encryption that still cannot be read after several reads over a few seconds is refused too, since it may be a new one. See [Configuration](configuration) for the full `DataProtection:*` table.
 
 ## Per-instance caches
 

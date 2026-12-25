@@ -17,7 +17,7 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
-新規デプロイでは、DataProtection キーリングの保護方法も指定する必要があります。`Development` 以外では、永続化され、暗号化されておらず、まだ空のキーリングは起動時に拒否されます。`DataProtection:KeyVaultKeyId` または `DataProtection:CertificateThumbprint` を設定するか、`DataProtection:AllowUnencryptedKeyRing=true` で平文のキーリングを明示的に許可してください（[設定](configuration)を参照）。
+新規デプロイでは、DataProtection キーリングの保護方法も指定する必要があります。`Development` 以外では、永続化され、暗号化されておらず、まだ空のキーリングは起動時に拒否されます。暗号化されていないキーリングが、数秒間にわたって何度読み直しても読めない場合も拒否されます。`DataProtection:KeyVaultKeyId` または `DataProtection:CertificateThumbprint` を設定するか、`DataProtection:AllowUnencryptedKeyRing=true` で平文のキーリングを明示的に許可してください（[設定](configuration)を参照）。
 
 ## Docker Compose {#docker-compose}
 

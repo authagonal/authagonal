@@ -35,9 +35,10 @@ namespace Authagonal.Server.Services;
 /// persistence was just configured and nothing depends on it yet, so starting is refused and the
 /// insecure state never comes into existence. A populated one means an existing deployment is being
 /// upgraded: its users' cookies are already encrypted under those keys, and a version bump that
-/// suddenly refuses to boot is an outage, so that case is a Critical log with the exact remedy. If the
-/// repository cannot be read at all, the two cases are indistinguishable and it degrades to the
-/// warning — availability is the safer default when the alternative is guessing.
+/// suddenly refuses to boot is an outage, so that case is a Critical log with the exact remedy. A
+/// repository that cannot be read is neither: it is read again over a few seconds, and if it still cannot
+/// be read, startup is refused, because a new ring taken for one in service would get its first key in
+/// plaintext and pass this check from then on.
 /// </para>
 /// <para>
 /// It runs in <see cref="StartingAsync"/>, before any hosted service's <c>StartAsync</c>. DataProtection's own
@@ -51,7 +52,11 @@ internal sealed class KeyRingStartupCheck(
     ILogger<KeyRingStartupCheck> logger,
     bool allowUnencryptedKeyRing) : IHostedLifecycleService
 {
-    public Task StartingAsync(CancellationToken ct)
+    // The waits between reads of a repository that cannot be read.
+    private static readonly TimeSpan[] ReadRetryDelays =
+        [TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)];
+
+    public async Task StartingAsync(CancellationToken ct)
     {
         KeyManagementOptions options;
         try
@@ -62,19 +67,19 @@ internal sealed class KeyRingStartupCheck(
         {
             // Never let the diagnostic be the thing that stops the server booting.
             logger.LogDebug(ex, "Could not inspect the DataProtection key ring configuration");
-            return Task.CompletedTask;
+            return;
         }
 
         if (options.XmlRepository is null)
         {
             ReportEphemeral();
-            return Task.CompletedTask;
+            return;
         }
 
         // Encrypted and durable: the healthy case, and the only one that says nothing. Note this
         // returns before touching the repository, so a correctly configured deployment pays no
         // startup I/O for the check.
-        if (options.XmlEncryptor is not null) return Task.CompletedTask;
+        if (options.XmlEncryptor is not null) return;
 
         if (allowUnencryptedKeyRing)
         {
@@ -83,15 +88,15 @@ internal sealed class KeyRingStartupCheck(
                 "It protects the authentication cookie, so anyone who can read the key store can forge a " +
                 "session for any user. Configure DataProtection:KeyVaultKeyId or " +
                 "DataProtection:CertificateThumbprint.");
-            return Task.CompletedTask;
+            return;
         }
 
         // Development runs on SQLite or the file repository as a matter of course, and the quick start
         // configures no key. Refusing there would break `docker compose up` for everyone, and saying it
         // every F5 would train people to ignore the message when it matters.
-        if (environment.IsDevelopment()) return Task.CompletedTask;
+        if (environment.IsDevelopment()) return;
 
-        if (RingAlreadyHasKeys(options.XmlRepository))
+        if (await RingAlreadyHasKeysAsync(options.XmlRepository, ct))
         {
             logger.LogCritical(
                 "The DataProtection key ring is persisted but NOT encrypted. It protects the " +
@@ -100,7 +105,7 @@ internal sealed class KeyRingStartupCheck(
                 "running system — but it is not a safe state to stay in. Set " +
                 "DataProtection:KeyVaultKeyId or DataProtection:CertificateThumbprint, or set " +
                 "DataProtection:AllowUnencryptedKeyRing=true to accept the risk explicitly.");
-            return Task.CompletedTask;
+            return;
         }
 
         throw new InvalidOperationException(
@@ -121,22 +126,33 @@ internal sealed class KeyRingStartupCheck(
     public Task StoppedAsync(CancellationToken ct) => Task.CompletedTask;
 
     /// <summary>
-    /// Whether this ring is already in service. Any read failure answers "yes", because the caller
-    /// uses this to decide between refusing to start and logging — and refusing to start on the
-    /// strength of a failed read would turn a transient store blip into an outage.
+    /// Whether this ring is already in service. A failed read answers neither way: it is made again, and a
+    /// repository that still cannot be read stops the host.
     /// </summary>
-    private bool RingAlreadyHasKeys(IXmlRepository repository)
+    private async Task<bool> RingAlreadyHasKeysAsync(IXmlRepository repository, CancellationToken ct)
     {
-        try
+        for (var attempt = 0; ; attempt++)
         {
-            return repository.GetAllElements().Count > 0;
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex,
-                "Could not read the DataProtection key repository to tell whether this is a new or an " +
-                "existing key ring; assuming existing and continuing with a warning.");
-            return true;
+            try
+            {
+                return repository.GetAllElements().Count > 0;
+            }
+            catch (Exception ex)
+            {
+                if (attempt >= ReadRetryDelays.Length)
+                {
+                    throw new InvalidOperationException(
+                        "The DataProtection key ring is persisted without an encryptor and could not be read, so " +
+                        "it may be a new ring, whose first key would be stored unencrypted. Check that the key " +
+                        "store can be reached and start again, or set DataProtection:KeyVaultKeyId or " +
+                        "DataProtection:CertificateThumbprint, or set " +
+                        "DataProtection:AllowUnencryptedKeyRing=true to accept the risk explicitly.", ex);
+                }
+
+                logger.LogWarning(ex, "Could not read the DataProtection key repository; reading it again in {Delay}",
+                    ReadRetryDelays[attempt]);
+                await Task.Delay(ReadRetryDelays[attempt], ct);
+            }
         }
     }
 

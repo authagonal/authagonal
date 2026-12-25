@@ -38,7 +38,7 @@ Nur bei einem nicht erkannten Table-Endpunkt (Azurite, Emulatoren mit Pfad-Adres
 
 Übergeben Sie im AWS-Backend einen S3-Client samt Bucket an `AddAuthagonalAwsStorage`, um den Schlüsselring in S3 zu persistieren; ohne diese Angabe liegt der Schlüsselring nur im Arbeitsspeicher, und Cookies funktionieren nach einem Neustart und über Knoten hinweg nicht mehr. Siehe [Installation → AWS-Backend](installation#aws-backend). Im SQL-Backend persistiert `AddAuthagonalPostgres` / `AddAuthagonalSqlite` den Ring.
 
-Persistieren ist nicht Verschlüsseln: Der Ring ist Klartext-XML, sofern nicht `DataProtection:KeyVaultKeyId` oder `DataProtection:CertificateThumbprint` gesetzt ist. Beim Start wird ein unverschlüsselter Ring, der noch keine Schlüssel enthält, abgelehnt; einer, der bereits Schlüssel enthält, startet mit einem `Critical`-Log (`DataProtection:AllowUnencryptedKeyRing=true` akzeptiert ihn bewusst). Die vollständige Tabelle der `DataProtection:*`-Einstellungen finden Sie unter [Konfiguration](configuration).
+Persistieren ist nicht Verschlüsseln: Der Ring ist Klartext-XML, sofern nicht `DataProtection:KeyVaultKeyId` oder `DataProtection:CertificateThumbprint` gesetzt ist. Beim Start wird ein unverschlüsselter Ring, der noch keine Schlüssel enthält, abgelehnt; einer, der bereits Schlüssel enthält, startet mit einem `Critical`-Log (`DataProtection:AllowUnencryptedKeyRing=true` akzeptiert ihn bewusst). Abgelehnt wird auch ein unverschlüsselter Ring, der sich nach mehreren Leseversuchen über einige Sekunden noch immer nicht lesen lässt, denn er könnte neu sein. Die vollständige Tabelle der `DataProtection:*`-Einstellungen finden Sie unter [Konfiguration](configuration).
 
 ## Caches pro Instanz {#per-instance-caches}
 

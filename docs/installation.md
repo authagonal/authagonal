@@ -16,7 +16,7 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
-A new deployment also has to say how its DataProtection key ring is protected: outside `Development`, a ring that is persisted, not encrypted and still empty is refused at startup. Set `DataProtection:KeyVaultKeyId` or `DataProtection:CertificateThumbprint`, or accept a plaintext ring with `DataProtection:AllowUnencryptedKeyRing=true` (see [Configuration](configuration)).
+A new deployment also has to say how its DataProtection key ring is protected: outside `Development`, a ring that is persisted, not encrypted and still empty is refused at startup. A ring that is not encrypted and still cannot be read after several reads over a few seconds is refused too. Set `DataProtection:KeyVaultKeyId` or `DataProtection:CertificateThumbprint`, or accept a plaintext ring with `DataProtection:AllowUnencryptedKeyRing=true` (see [Configuration](configuration)).
 
 ## Docker Compose
 

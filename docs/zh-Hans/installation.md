@@ -17,7 +17,7 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
-新部署还需要说明其 DataProtection 密钥环如何保护：在 `Development` 以外的环境中，已持久化、未加密且仍为空的密钥环会在启动时被拒绝。请设置 `DataProtection:KeyVaultKeyId` 或 `DataProtection:CertificateThumbprint`，或用 `DataProtection:AllowUnencryptedKeyRing=true` 明确接受明文密钥环（参见[配置](configuration)）。
+新部署还需要说明其 DataProtection 密钥环如何保护：在 `Development` 以外的环境中，已持久化、未加密且仍为空的密钥环会在启动时被拒绝。未加密的密钥环如果在几秒内多次读取后仍无法读取，同样会被拒绝。请设置 `DataProtection:KeyVaultKeyId` 或 `DataProtection:CertificateThumbprint`，或用 `DataProtection:AllowUnencryptedKeyRing=true` 明确接受明文密钥环（参见[配置](configuration)）。
 
 ## Docker Compose {#docker-compose}
 

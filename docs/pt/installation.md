@@ -17,7 +17,7 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
-Uma implantação nova também precisa indicar como seu anel de chaves do DataProtection é protegido: fora de `Development`, um anel persistido, sem criptografia e ainda vazio é recusado na inicialização. Defina `DataProtection:KeyVaultKeyId` ou `DataProtection:CertificateThumbprint`, ou aceite um anel em texto puro com `DataProtection:AllowUnencryptedKeyRing=true` (consulte [Configuração](configuration)).
+Uma implantação nova também precisa indicar como seu anel de chaves do DataProtection é protegido: fora de `Development`, um anel persistido, sem criptografia e ainda vazio é recusado na inicialização. Um anel sem criptografia que continue ilegível após várias leituras ao longo de alguns segundos também é recusado. Defina `DataProtection:KeyVaultKeyId` ou `DataProtection:CertificateThumbprint`, ou aceite um anel em texto puro com `DataProtection:AllowUnencryptedKeyRing=true` (consulte [Configuração](configuration)).
 
 ## Docker Compose {#docker-compose}
 

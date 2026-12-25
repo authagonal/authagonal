@@ -38,7 +38,7 @@ Chỉ một table endpoint không nhận diện được (Azurite, các trình g
 
 Với backend AWS, hãy truyền một S3 client + bucket vào `AddAuthagonalAwsStorage` để lưu key ring vào S3; nếu không, key ring nằm trong bộ nhớ và cookie hỏng khi khởi động lại cũng như giữa các node. Xem [Cài đặt → Backend AWS](installation#aws-backend). Với backend SQL, key ring được lưu bền vững bởi `AddAuthagonalPostgres` / `AddAuthagonalSqlite`.
 
-Lưu bền vững không có nghĩa là mã hóa: key ring là XML văn bản thuần trừ khi `DataProtection:KeyVaultKeyId` hoặc `DataProtection:CertificateThumbprint` được đặt. Lúc khởi động, một key ring không mã hóa và chưa có khóa nào sẽ bị từ chối, còn một key ring đã có khóa sẽ khởi động kèm một log `Critical` (`DataProtection:AllowUnencryptedKeyRing=true` chấp nhận nó một cách có chủ ý). Xem [Cấu hình](configuration) để có bảng `DataProtection:*` đầy đủ.
+Lưu bền vững không có nghĩa là mã hóa: key ring là XML văn bản thuần trừ khi `DataProtection:KeyVaultKeyId` hoặc `DataProtection:CertificateThumbprint` được đặt. Lúc khởi động, một key ring không mã hóa và chưa có khóa nào sẽ bị từ chối, còn một key ring đã có khóa sẽ khởi động kèm một log `Critical` (`DataProtection:AllowUnencryptedKeyRing=true` chấp nhận nó một cách có chủ ý). Một key ring không mã hóa mà vẫn không đọc được sau nhiều lần đọc trong vài giây cũng bị từ chối, vì nó có thể là mới. Xem [Cấu hình](configuration) để có bảng `DataProtection:*` đầy đủ.
 
 ## Cache theo từng instance {#per-instance-caches}
 

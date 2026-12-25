@@ -38,7 +38,7 @@ Authagonal は、特別な設定なしで垂直方向と水平方向の両方に
 
 AWS バックエンドでは、キーリングを S3 に永続化するために `AddAuthagonalAwsStorage` に S3 クライアントとバケットを渡します。渡さない場合、キーリングはメモリ内に置かれ、再起動時やノード間で Cookie が機能しなくなります。[インストール → AWS バックエンド](installation#aws-backend)を参照してください。SQL バックエンドでは、キーリングは `AddAuthagonalPostgres` / `AddAuthagonalSqlite` によって永続化されます。
 
-永続化は暗号化ではありません。`DataProtection:KeyVaultKeyId` または `DataProtection:CertificateThumbprint` が設定されていない限り、キーリングは平文の XML です。起動時、暗号化がなくまだ鍵もないキーリングは拒否され、すでに鍵があるキーリングは `Critical` のログを出力して起動します (`DataProtection:AllowUnencryptedKeyRing=true` を設定すると、意図的にそれを受け入れます)。`DataProtection:*` の一覧は[構成](configuration)を参照してください。
+永続化は暗号化ではありません。`DataProtection:KeyVaultKeyId` または `DataProtection:CertificateThumbprint` が設定されていない限り、キーリングは平文の XML です。起動時、暗号化がなくまだ鍵もないキーリングは拒否され、すでに鍵があるキーリングは `Critical` のログを出力して起動します (`DataProtection:AllowUnencryptedKeyRing=true` を設定すると、意図的にそれを受け入れます)。暗号化のないキーリングが、数秒間にわたって何度読み直しても読めない場合も、新しいキーリングの可能性があるため拒否されます。`DataProtection:*` の一覧は[構成](configuration)を参照してください。
 
 ## インスタンスごとのキャッシュ {#per-instance-caches}
 

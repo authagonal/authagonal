@@ -38,7 +38,7 @@ Só um endpoint de tabelas não reconhecido (Azurite, emuladores com estilo de c
 
 No backend AWS, passe um cliente S3 + bucket a `AddAuthagonalAwsStorage` para persistir o key ring no S3; sem isso, o key ring fica em memória e os cookies deixam de funcionar após um reinício e entre nós. Consulte [Instalação → Backend AWS](installation#aws-backend). No backend SQL, o key ring é persistido por `AddAuthagonalPostgres` / `AddAuthagonalSqlite`.
 
-Persistir não é cifrar: o key ring é XML em texto simples, a menos que `DataProtection:KeyVaultKeyId` ou `DataProtection:CertificateThumbprint` esteja definido. No arranque, um key ring sem cifragem e ainda sem chaves é recusado, e um que já tenha chaves arranca com um registo `Critical` (`DataProtection:AllowUnencryptedKeyRing=true` aceita-o deliberadamente). Consulte [Configuração](configuration) para a tabela completa de `DataProtection:*`.
+Persistir não é cifrar: o key ring é XML em texto simples, a menos que `DataProtection:KeyVaultKeyId` ou `DataProtection:CertificateThumbprint` esteja definido. No arranque, um key ring sem cifragem e ainda sem chaves é recusado, e um que já tenha chaves arranca com um registo `Critical` (`DataProtection:AllowUnencryptedKeyRing=true` aceita-o deliberadamente). Um key ring sem cifragem que continue ilegível após várias leituras ao longo de alguns segundos também é recusado, porque pode ser novo. Consulte [Configuração](configuration) para a tabela completa de `DataProtection:*`.
 
 ## Caches por instância {#per-instance-caches}
 

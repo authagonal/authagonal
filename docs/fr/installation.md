@@ -17,7 +17,7 @@ docker run -p 8080:8080 \
   drawboardci/authagonal
 ```
 
-Un nouveau déploiement doit aussi indiquer comment son trousseau de clés DataProtection est protégé : hors `Development`, un trousseau persisté, non chiffré et encore vide est refusé au démarrage. Définissez `DataProtection:KeyVaultKeyId` ou `DataProtection:CertificateThumbprint`, ou acceptez un trousseau en clair avec `DataProtection:AllowUnencryptedKeyRing=true` (voir [Configuration](configuration)).
+Un nouveau déploiement doit aussi indiquer comment son trousseau de clés DataProtection est protégé : hors `Development`, un trousseau persisté, non chiffré et encore vide est refusé au démarrage. Un trousseau non chiffré qui reste illisible après plusieurs lectures sur quelques secondes est lui aussi refusé. Définissez `DataProtection:KeyVaultKeyId` ou `DataProtection:CertificateThumbprint`, ou acceptez un trousseau en clair avec `DataProtection:AllowUnencryptedKeyRing=true` (voir [Configuration](configuration)).
 
 ## Docker Compose {#docker-compose}
 

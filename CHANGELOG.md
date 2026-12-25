@@ -506,7 +506,10 @@
   like one already in service and the host started, leaving an unencrypted key behind. The check now runs before any
   hosted service starts and no key is written. A host that was relying on this sets `DataProtection:KeyVaultKeyId` or
   `DataProtection:CertificateThumbprint`, or `DataProtection:AllowUnencryptedKeyRing=true`. Deployments whose ring
-  already has keys start as before, and `Development` is never refused.
+  already has keys start as before, and `Development` is never refused. A ring that cannot be read is not taken as one
+  that has keys: it is read again over about 3.5 seconds, and if it still cannot be read, a host with no encryptor and
+  without `DataProtection:AllowUnencryptedKeyRing` refuses to start and says why. Such a host, whatever its ring holds,
+  now needs the key store to be reachable when it starts.
 - **A browser-started SAML logout asks before it ends a session.** `GET /saml/{connectionId}/logout` signed out whoever
   followed the URL, from any site. It now takes the proof `/connect/endsession` takes: an `id_token_hint` naming the
   session's subject, or the confirmation page's own post. Hosts see the difference: a plain link to the URL now shows a
