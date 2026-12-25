@@ -51,6 +51,11 @@ namespace Authagonal.Server.Services;
 /// how an administrator keeps a qualifying user out. The account-tag fallback (rule 5) never
 /// auto-joins.
 /// </para>
+/// <para>
+/// At a person's own sign-in, automatic membership that takes them, or finds them already a member, also
+/// accepts their invitation to that organisation, as its own connection does. A refresh and a token an
+/// administrator asks for sign nobody in, and accept nothing.
+/// </para>
 /// </remarks>
 public sealed class OrganizationSelector(
     IOrganizationStore organizations,
@@ -89,13 +94,27 @@ public sealed class OrganizationSelector(
     /// three hold ids that this server minted, and an id is looked up as an id. Only the authorize
     /// parameter is ambiguous, because only it comes from the caller.
     /// </remarks>
-    public async Task<OrganizationSelection> SelectAsync(
+    public Task<OrganizationSelection> SelectAsync(
         AuthUser user,
         OAuthClient? client,
         string? requestedOrganization,
         string? carriedOrganizationId = null,
         CancellationToken ct = default,
-        string? connectionOrganizationId = null)
+        string? connectionOrganizationId = null) =>
+        SelectAsync(true, user, client, requestedOrganization, carriedOrganizationId, connectionOrganizationId, ct);
+
+    /// <summary>
+    /// The same, for the person's own sign-in (<paramref name="signingIn"/>) or for a token issued with nobody
+    /// signing in, which accepts no invitation.
+    /// </summary>
+    internal async Task<OrganizationSelection> SelectAsync(
+        bool signingIn,
+        AuthUser user,
+        OAuthClient? client,
+        string? requestedOrganization,
+        string? carriedOrganizationId,
+        string? connectionOrganizationId,
+        CancellationToken ct)
     {
         var restricted = client?.RestrictedToOrganizationIds ?? [];
 
@@ -273,10 +292,14 @@ public sealed class OrganizationSelector(
         // (the gate, the roles union) sees the row exactly as if an administrator had written it.
         if (explicitlySelected && !activeMember && QualifiesForAutoMembership(organization, user, membership))
         {
-            membership = await AutoJoinAsync(organization, user, membership, ct);
+            membership = await AutoJoinAsync(organization, user, membership, signingIn, ct);
             activeMember = membership is not null &&
                 string.Equals(membership.Status, MembershipStatus.Active, StringComparison.Ordinal);
         }
+
+        // The domain is one the organisation has proved, and the person signing in holds the address under it.
+        if (signingIn && explicitlySelected && activeMember && AdmitsByDomain(organization, user))
+            await AcceptInvitationAsync(organization.Id, user, membership!, ct);
 
         if (explicitlySelected && organization.RequireMembershipForTokens && !activeMember)
         {
@@ -541,12 +564,14 @@ public sealed class OrganizationSelector(
     /// status this version does not recognise is left alone for the same reason.
     /// </remarks>
     private static bool QualifiesForAutoMembership(
-        Organization organization, AuthUser user, OrganizationMembership? existing)
+        Organization organization, AuthUser user, OrganizationMembership? existing) =>
+        (existing is null || string.Equals(existing.Status, MembershipStatus.Invited, StringComparison.Ordinal))
+        && AdmitsByDomain(organization, user);
+
+    // Automatic membership is on, and the address is confirmed and under a verified domain that has not lapsed.
+    private static bool AdmitsByDomain(Organization organization, AuthUser user)
     {
         if (!organization.Enabled || !organization.AllowAutoMembership) return false;
-        if (existing is not null &&
-            !string.Equals(existing.Status, MembershipStatus.Invited, StringComparison.Ordinal))
-            return false;
 
         // An unconfirmed address proves nothing about who controls it: anyone can register as
         // ceo@acme.com.
@@ -612,11 +637,50 @@ public sealed class OrganizationSelector(
                 UpdatedAt = now,
             };
 
+    // Ends the invitation the membership holds, or one the account notes from a membership that has gone. A failure
+    // is logged and refuses nobody: it stays open, and the next sign-in ends it.
+    private async Task AcceptInvitationAsync(
+        string organizationId, AuthUser user, OrganizationMembership membership, CancellationToken ct)
+    {
+        if (!OpenInvitations.IsOpen(membership)
+            && !user.CustomAttributes.ContainsKey(OpenInvitations.NoteAttribute + organizationId))
+            return;
+
+        try
+        {
+            await OpenInvitations.CloseAsync(memberships, users, user.Id, organizationId, logger, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Could not accept the invitation of {SubjectId} to organization {OrganizationId}",
+                user.Id, organizationId);
+        }
+    }
+
     // The membership as it now stands: the one joined, or what was written since the caller read, which stands.
     private async Task<OrganizationMembership?> AutoJoinAsync(
-        Organization organization, AuthUser user, OrganizationMembership? existing, CancellationToken ct)
+        Organization organization, AuthUser user, OrganizationMembership? existing, bool signingIn,
+        CancellationToken ct)
     {
-        var joined = Joined(organization, user, existing, DateTimeOffset.UtcNow);
+        async Task<OrganizationMembership> JoinAsync()
+        {
+            var next = Joined(organization, user, existing, DateTimeOffset.UtcNow);
+            // Somebody removed while invited is invited still, until a sign-in accepts it.
+            if (existing is null && OpenInvitations.Since(user, null, organization.Id) is { } invited)
+                next.InvitedAt = invited;
+            if (signingIn)
+                return next;
+
+            // With nobody signing in, joining accepts nothing.
+            OpenInvitations.KeepOpen(next, existing);
+            if (existing is null && next.InvitedAt is not null)
+                next.JoinedAt = null;
+            if (existing is not null && users is not null)
+                await OpenInvitations.KeepAcceptanceAsync(users, existing, next, logger, ct);
+            return next;
+        }
+
+        var joined = await JoinAsync();
 
         // Bounded: a row that never holds still is answered as it was last read, unjoined.
         for (var attempt = 1; !await memberships.ReplaceIfUnchangedAsync(existing, joined, ct); attempt++)
@@ -628,7 +692,7 @@ public sealed class OrganizationSelector(
                 return current;
 
             existing = current;
-            joined = Joined(organization, user, existing, DateTimeOffset.UtcNow);
+            joined = await JoinAsync();
         }
 
         logger.LogInformation(

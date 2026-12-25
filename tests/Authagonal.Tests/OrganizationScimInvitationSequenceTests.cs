@@ -23,8 +23,8 @@ namespace Authagonal.Tests;
 /// An organisation's directory may move a person's address only when the person has no open invitation. An invitation,
 /// of any organisation, is open from the invite until the person accepts it: a removal, being added again and the
 /// organisation's deletion do not close it. A link mailed to the person, followed, closes every one; a sign-in through
-/// an organisation's own connection, or its administrator making the member active, closes that organisation's; a
-/// directory closes none.
+/// an organisation's own connection, its administrator making the member active, or a sign-in of theirs at which its
+/// automatic membership takes them or finds them a member, closes that organisation's; a directory closes none.
 /// </summary>
 /// <remarks>
 /// The rule is held against a model, the set of open invitations, over sequences of the events below against the
@@ -37,7 +37,7 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
     public enum Step
     {
         InviteX, DirDelete, AdminRemove, DirPost, DirPostActive, DirOff, DirOn, SignIn, MailedLink,
-        AdminActive, AdminInvited, DeleteX, InviteY, DirAddsInvitedY,
+        AdminActive, AdminInvited, DeleteX, InviteY, DirAddsInvitedY, Registers, AutoSignIn,
     }
 
     /// <summary>The kinds of sign-in the connection step runs through.</summary>
@@ -63,6 +63,10 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
         [Step.DirPost, Step.AdminInvited, Step.SignIn],
         [Step.InviteX, Step.AdminRemove, Step.DirPost, Step.AdminInvited],
         [Step.DirPost, Step.AdminInvited, Step.DirDelete, Step.DirPost],
+        [Step.Registers, Step.InviteX, Step.AdminRemove, Step.AutoSignIn],
+        [Step.Registers, Step.InviteX, Step.DirPost, Step.AutoSignIn],
+        [Step.DirPost, Step.AdminInvited, Step.AdminRemove, Step.AutoSignIn],
+        [Step.Registers, Step.InviteX, Step.AutoSignIn],
     ];
 
     /// <summary>Every sequence of up to <paramref name="length"/> events, and of the next length one in
@@ -180,7 +184,8 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
             var scene = new Scene(this);
             try
             {
-                await scene.SetUpAsync(keepsRemoved: sequence.Sum(s => (int)s) % 2 == 0);
+                await scene.SetUpAsync(autoMembership:
+                    sequence.Contains(Step.AutoSignIn) || sequence.Sum(s => (int)s) % 2 == 0);
                 foreach (var step in sequence)
                     if (!await scene.DoAsync(step))
                         return new Outcome(true, null);
@@ -222,9 +227,10 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
         private IUserStore Users => world.Factory.Services.GetRequiredService<IUserStore>();
         private IOrganizationMembershipStore Rows => world.Factory.Services.GetRequiredService<IOrganizationMembershipStore>();
 
-        public async Task SetUpAsync(bool keepsRemoved)
+        // With automatic membership on, a directory's removal keeps a removed row.
+        public async Task SetUpAsync(bool autoMembership)
         {
-            await OrganizationAsync(X, Domain, keepsRemoved);
+            await OrganizationAsync(X, Domain, autoMembership);
             await OrganizationAsync(Y, null, false);
             _directory = await DirectoryAsync(X);
         }
@@ -235,11 +241,11 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
                 await world.Factory.OrganizationStore.DeleteAsync(id);
         }
 
-        private async Task OrganizationAsync(string id, string? domain, bool keepsRemoved)
+        private async Task OrganizationAsync(string id, string? domain, bool autoMembership)
         {
             world.Factory.OrganizationStore.With(id, id, id);
             var organization = (await world.Factory.OrganizationStore.GetAsync(id))!;
-            organization.AllowAutoMembership = keepsRemoved;
+            organization.AllowAutoMembership = autoMembership;
             if (domain is not null)
                 organization.Domains.Add(new OrganizationDomain
                 {
@@ -283,8 +289,42 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
             switch (step)
             {
                 case Step.InviteX:
-                    if (!x || account is not null) return false;
-                    await InviteAsync(X);
+                    if (!x) return false;
+                    if (account is null) await InviteAsync(X);
+                    else
+                    {
+                        // Somebody with an account is invited by being added as "invited".
+                        if (row is not null) return false;
+                        await AddAsync(X, MembershipStatus.Invited);
+                        _open.Add(X);
+                    }
+                    return true;
+
+                case Step.Registers:
+                    if (account is not null) return false;
+                    var user = new AuthUser
+                    {
+                        Id = "registered-" + _n,
+                        Email = Email,
+                        NormalizedEmail = Email.ToUpperInvariant(),
+                        EmailConfirmed = true,
+                        PasswordHash = Hasher.HashPassword(Password),
+                        SecurityStamp = Guid.NewGuid().ToString(),
+                        CreatedAt = DateTimeOffset.UtcNow,
+                    };
+                    await Users.CreateAsync(user);
+                    return true;
+
+                case Step.AutoSignIn:
+                    // Only a confirmed address is admitted. However they came by it, they sign in: here with a
+                    // password, then an authorize that names X.
+                    if (!x || account is not { EmailConfirmed: true }) return false;
+                    // It takes a newcomer or an invitee and finds a member; it leaves a suspension or a removal be,
+                    // and X, which lets in members only, then refuses them.
+                    var admits = row is null or { Status: MembershipStatus.Active or MembershipStatus.Invited };
+                    await SignInAtAsync(account, admits);
+                    if (admits)
+                        _open.Remove(X);
                     return true;
 
                 case Step.InviteY:
@@ -362,6 +402,27 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
                 default:
                     throw new ArgumentOutOfRangeException(nameof(step));
             }
+        }
+
+        private const string Password = "Test1234!";
+
+        private PasswordHasher Hasher => world.Factory.Services.GetRequiredService<PasswordHasher>();
+
+        private async Task SignInAtAsync(AuthUser account, bool admits)
+        {
+            account.PasswordHash = Hasher.HashPassword(Password);
+            await Users.UpdateAsync(account);
+            using var browser = world.Factory.CreateClient(new() { AllowAutoRedirect = false });
+            await ExpectAsync(browser.PostAsJsonAsync("/api/auth/login", new { email = account.Email, password = Password }),
+                HttpStatusCode.OK);
+            var authorized = await browser.GetAsync(
+                $"/connect/authorize?client_id={AuthagonalTestFactory.TestClientId}&response_type=code"
+                + $"&redirect_uri={Uri.EscapeDataString("https://app.test/callback")}&scope=openid&state=s&organization={X}"
+                + "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256");
+            var to = authorized.Headers.Location?.ToString();
+            var expected = "https://app.test/callback?" + (admits ? "code=" : "error=access_denied");
+            if (to is null || !to.StartsWith(expected, StringComparison.Ordinal))
+                throw new Unexpected($"authorize -> {(int)authorized.StatusCode} {to}");
         }
 
         private async Task InviteAsync(string organizationId)

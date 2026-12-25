@@ -105,7 +105,7 @@ public static class TokenEndpoints
         {
             // Marked as minted by an administrator (D-5): its refreshes are exempt from the organisation sign-in
             // rule's re-check, as no one signed in to be checked. Never emitted.
-            subject = (await subjectResolver.BuildSubjectAsync(user, client, ct: ct)) with
+            subject = (await subjectResolver.BuildSubjectWithoutSignInAsync(user, client, ct)) with
             {
                 SignInMethod = SignInRuleService.AdminSignInMethod,
             };

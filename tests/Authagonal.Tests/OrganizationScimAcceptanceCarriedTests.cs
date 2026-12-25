@@ -423,6 +423,77 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         Assert.Single(await mfa.GetCredentialsAsync(userId));
     }
 
+    // Automatic membership makes an invitee active at a refresh, and at a token an administrator asks for, too.
+    // Nobody is signing in at either, so the invitation stays open until they do.
+    [Theory]
+    [InlineData("a refresh")]
+    [InlineData("an administrator's token")]
+    public async Task AutomaticMembershipWithNobodySigningIn_AcceptsNothing(string how)
+    {
+        const string callback = "https://app.test/callback";
+        const string verifier = "dBjftJeZ4CVP-mB92K27uhbC1f8iq8fMEO_jD80nQwo";
+        await AutoMembershipAsync();
+        var user = await _factory.SeedTestUserAsync(Invited, Password);
+        if (_factory.UserStoreOverride is not null)
+            await Accounts.CreateAsync(user);
+
+        async Task<Dictionary<string, string>> SignInAsync()
+        {
+            await OkAsync(_client.PostAsJsonAsync("/api/auth/login", new { email = Invited, password = Password }));
+            var authorized = await _client.GetAsync(
+                $"/connect/authorize?client_id={AuthagonalTestFactory.TestClientId}&response_type=code"
+                + $"&redirect_uri={Uri.EscapeDataString(callback)}&scope=openid%20offline_access&state=s"
+                + $"&organization={Acme}&code_challenge_method=S256"
+                + "&code_challenge=A2wWVjNO4P0d7p5QS6MbYponljaOZaiWe5BfXdaUx-Y");
+            return new()
+            {
+                ["grant_type"] = "authorization_code",
+                ["code"] = HttpUtility.ParseQueryString(authorized.Headers.Location!.Query)["code"]!,
+                ["redirect_uri"] = callback,
+                ["client_id"] = AuthagonalTestFactory.TestClientId,
+                ["code_verifier"] = verifier,
+            };
+        }
+
+        Task<JsonElement> TokenAsync(Dictionary<string, string> form) =>
+            OkAsync(_client.PostAsync("/connect/token", new FormUrlEncodedContent(form)));
+
+        Task InviteAgainAsync() => OkAsync(_admin.PutAsJsonAsync(
+            $"/api/v1/organizations/{Acme}/members/{user.Id}", new { status = MembershipStatus.Invited }));
+
+        if (how == "a refresh")
+        {
+            var tokens = await TokenAsync(await SignInAsync());
+            await InviteAgainAsync();
+            await TokenAsync(new()
+            {
+                ["grant_type"] = "refresh_token",
+                ["refresh_token"] = tokens.GetProperty("refresh_token").GetString()!,
+                ["client_id"] = AuthagonalTestFactory.TestClientId,
+            });
+        }
+        else
+        {
+            await OkAsync(_admin.PostAsJsonAsync(
+                $"/api/v1/organizations/{Acme}/members", new { email = Invited, status = MembershipStatus.Invited }),
+                HttpStatusCode.Created);
+            var clients = _factory.Services.GetRequiredService<IClientStore>();
+            var client = (await clients.GetAsync(AuthagonalTestFactory.TestClientId))!;
+            client.RestrictedToOrganizationIds = [Acme];
+            await clients.UpsertAsync(client);
+            await OkAsync(_admin.PostAsync(
+                $"/api/v1/token?clientId={AuthagonalTestFactory.TestClientId}&userId={user.Id}", null));
+        }
+
+        var row = await RowAsync(user.Id);
+        Assert.Equal(MembershipStatus.Active, row.Status);
+        await AssertNeverAcceptedAsync(user.Id);
+
+        await TokenAsync(await SignInAsync());
+
+        Assert.NotNull((await RowAsync(user.Id)).JoinedAt);
+    }
+
     private async Task AutoMembershipAsync()
     {
         var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;

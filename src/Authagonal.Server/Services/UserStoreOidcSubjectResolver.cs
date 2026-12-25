@@ -296,8 +296,8 @@ public sealed class UserStoreOidcSubjectResolver(
 
         try
         {
-            var subject = await BuildSubjectAsync(
-                user, client,
+            var subject = await BuildAsync(
+                signingIn: false, user, client,
                 priorSubject.SessionMaxExpiresAt,
                 priorSubject.SessionId,
                 priorSubject.FederationClaims,
@@ -531,7 +531,29 @@ public sealed class UserStoreOidcSubjectResolver(
     /// not an active member of it. Both resolver entry points turn this into an
     /// <see cref="OidcSubjectResult.Rejected"/>; the device grant turns it into an OAuth error.
     /// </exception>
-    public async Task<OidcSubject> BuildSubjectAsync(
+    public Task<OidcSubject> BuildSubjectAsync(
+        AuthUser user,
+        OAuthClient? client,
+        DateTimeOffset? sessionMaxExpiresAt = null,
+        string? sessionId = null,
+        IReadOnlyDictionary<string, string>? federationClaims = null,
+        string? upstreamRefreshToken = null,
+        string? upstreamConnectionId = null,
+        DateTimeOffset? authTime = null,
+        CancellationToken ct = default,
+        string? requestedOrganization = null,
+        string? carriedOrganizationId = null,
+        string? connectionOrganizationId = null) =>
+        BuildAsync(
+            signingIn: true, user, client, sessionMaxExpiresAt, sessionId, federationClaims, upstreamRefreshToken,
+            upstreamConnectionId, authTime, ct, requestedOrganization, carriedOrganizationId, connectionOrganizationId);
+
+    /// <summary><see cref="BuildSubjectAsync"/> for a token somebody else asks for: it accepts no invitation.</summary>
+    internal Task<OidcSubject> BuildSubjectWithoutSignInAsync(AuthUser user, OAuthClient? client, CancellationToken ct) =>
+        BuildAsync(signingIn: false, user, client, ct: ct);
+
+    private async Task<OidcSubject> BuildAsync(
+        bool signingIn,
         AuthUser user,
         OAuthClient? client,
         DateTimeOffset? sessionMaxExpiresAt = null,
@@ -559,7 +581,7 @@ public sealed class UserStoreOidcSubjectResolver(
         var organization = organizationSelector is null
             ? new OrganizationSelection { OrganizationId = user.OrganizationId }
             : await organizationSelector.SelectAsync(
-                user, client, requestedOrganization, carriedOrganizationId, ct, connectionOrganizationId);
+                signingIn, user, client, requestedOrganization, carriedOrganizationId, connectionOrganizationId, ct);
 
         // …and the roles that organization grants, unioned in last. Only an EXPLICITLY selected
         // organization with an ACTIVE membership contributes any (see OrganizationSelector), so a

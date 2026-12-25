@@ -68,15 +68,16 @@ An `invited` row carries `InvitedByUserId`, `InvitedAt`, and any roles the invit
 
 - **Accepting the invitation.** Setting a password through the invitation link confirms the address, and the library's activation hook moves every `invited` membership of that user to `active` and writes `organization.member.joined`.
 - **Signing in through an organization-scoped SAML or OIDC connection.** The organization's own IdP vouching for the person accepts the invitation (`FederatedOrganizationBinding`, 0.30.2). Without it an invitee who only ever signs in through SSO would be refused a token by the membership gate.
-- **Automatic membership** (below), when the user qualifies.
+- **Automatic membership** (below), when the user qualifies. It stamps `JoinedAt` only at the person's own sign-in.
 
 A [directory](scim#changing-people) moves a person's address only when they have no **open invitation**, of any organization. An invitation is open from the invite until the person accepts it, and it is ended by:
 
 - the person following a mailed link (email confirmation, password reset or invitation): every open invitation of the account;
 - a sign-in through the organization's own SAML or OIDC connection: that organization's;
+- a sign-in of their own at which [automatic membership](#verified-domains-and-automatic-membership) takes them, or finds them already an active member: that organization's;
 - an administrator adding the member as `active`, or setting them `active`: that organization's.
 
-Automatic membership promoting an `invited` row accepts it too. Nothing a directory does ends one (create, `active: true`, `PUT`, `PATCH`), and neither does removing the member (by a directory or an administrator), adding them again or deleting the organization. While it is open the membership is `invited`, or has `InvitedAt` and no `JoinedAt`. An administrator setting a member who had accepted back to `invited` opens a new one. `JoinedAt` is emptied for it, and the account is first marked as having accepted, so sending the invitation again leaves their password, factors and external sign-ins as they are. When a membership with an open invitation goes, the account records it in the attribute `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}`; where the account has no room left for that note and no removed membership is kept, the record goes with the membership.
+Nothing a directory does ends one (create, `active: true`, `PUT`, `PATCH`), and neither does removing the member (by a directory or an administrator), adding them again or deleting the organization. While it is open the membership is `invited`, or has `InvitedAt` and no `JoinedAt`. An administrator setting a member who had accepted back to `invited` opens a new one. `JoinedAt` is emptied for it, and the account is first marked as having accepted, so sending the invitation again leaves their password, factors and external sign-ins as they are. When a membership with an open invitation goes, the account records it in the attribute `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}`; where the account has no room left for that note and no removed membership is kept, the record goes with the membership.
 
 A `suspended` or `removed` row keeps its status through all of these: accepting stamps `JoinedAt` on it and changes nothing else.
 
@@ -93,6 +94,8 @@ A `suspended` or `removed` row keeps its status through all of these: accepting 
 `EmailConfirmed` counts however the address was confirmed and whenever: an account confirmed earlier, including by a sign-in through another connection before the organization verified the domain, qualifies.
 
 A missing row is created `active` with no roles; an `invited` row is promoted; a `suspended` or `removed` row is never touched. It applies at authorize and on every refresh, so while the flag is on, deleting a qualifying member's row does not keep them out (they rejoin at their next token); suspend them instead. An organization inherited only from `AuthUser.OrganizationId` never auto-joins. Each auto-join is logged at Information.
+
+At the person's own sign-in (authorize, or a device they approve) this accepts their [invitation](#invitations) to the organization, also where the row is already `active`. A refresh and a token an administrator asks for sign nobody in: an `invited` row is still promoted, with no `JoinedAt`, and the invitation stays open until they sign in.
 
 ### Membership from a SCIM token
 

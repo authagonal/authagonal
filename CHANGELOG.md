@@ -447,7 +447,10 @@
 - **An organization's directory moves a person's address only when they have no open invitation.** An invitation, of
   any organization, is open from the invite until the person accepts it: by following a mailed link (confirmation,
   password reset or invitation, which accepts all of the account's), by signing in through the organization's own
-  connection, or by an administrator adding or setting them `active`. While one is open, a SCIM `PUT` or `PATCH` that
+  connection, by a sign-in of theirs at which automatic membership takes them or finds them an active member, or by
+  an administrator adding or setting them `active`. Automatic membership at a refresh, or at a token an administrator
+  asks for, signs nobody in: it still promotes an `invited` membership, now without a `JoinedAt`, and accepts
+  nothing. While one is open, a SCIM `PUT` or `PATCH` that
   would move the address writes none of name, language or email, and the answer shows what is stored. Nothing a
   directory does ends an invitation, and neither does removing the person, adding them again or deleting the
   organization; the account records it when its membership goes. `JoinedAt` is empty while an invitation is open: a
