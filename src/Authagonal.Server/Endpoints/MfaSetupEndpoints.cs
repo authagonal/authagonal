@@ -527,6 +527,10 @@ public static class MfaSetupEndpoints
         // that issues a session, so allowing it against an already-confirmed credential would make it a
         // second, unthrottled /verify.
         var cred = await mfaStore.GetCredentialAsync(userId, request.SetupToken, ct);
+        var enrolled = existing.Any(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c));
+        // A set-up that is gone from an enrolled account went when the other was confirmed.
+        if (cred is null && enrolled)
+            return JsonResults.Error("totp_already_enrolled", 409);
         if (cred is null || cred.Type != MfaCredentialType.Totp || cred.Name != PendingTotpName)
             return JsonResults.Error("invalid_setup_token");
 
@@ -539,7 +543,7 @@ public static class MfaSetupEndpoints
         }
 
         // One authenticator app to an account, answered as starting a set-up answers it.
-        if (existing.Any(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c)))
+        if (enrolled)
             return JsonResults.Error("totp_already_enrolled", 409);
 
         // Throttle. This endpoint accepts a 6-digit code and issues a cookie, so without a bound it is a
@@ -609,7 +613,13 @@ public static class MfaSetupEndpoints
                 await KeepEnrollingSessionAsync(httpContext, rotated, setupChallenge);
         }
         if (!activated)
-            return JsonResults.Error("setup_expired");
+        {
+            // Removed by another set-up's confirmation, where one has been confirmed meanwhile.
+            return (await mfaStore.GetCredentialsAsync(userId, ct))
+                    .Any(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c))
+                ? JsonResults.Error("totp_already_enrolled", 409)
+                : JsonResults.Error("setup_expired");
+        }
 
         // Another confirmation may have passed the look above too, so look again now that this one is written.
         if (!await IsTheOnlyAuthenticatorAsync(mfaStore, userId, cred.Id))
