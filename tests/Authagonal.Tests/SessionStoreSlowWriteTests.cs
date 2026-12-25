@@ -18,14 +18,14 @@ public sealed class SessionStoreSlowWriteTests(AzuriteFixture azurite) : IAsyncL
 {
     private sealed class FaultTable(string connectionString, string name) : TableClient(connectionString, name)
     {
-        public Func<string, Task>? Delete;
+        public Func<string, Task>? OnDelete;
         public bool RefuseUpserts;
         public Func<Task>? BeforeUpsert;
 
         public override async Task<Response> DeleteEntityAsync(
             string partitionKey, string rowKey, ETag ifMatch = default, CancellationToken cancellationToken = default)
         {
-            if (Delete is { } fault) await fault(rowKey);
+            if (OnDelete is { } fault) await fault(rowKey);
             return await base.DeleteEntityAsync(partitionKey, rowKey, ifMatch, cancellationToken);
         }
 
@@ -99,7 +99,7 @@ public sealed class SessionStoreSlowWriteTests(AzuriteFixture azurite) : IAsyncL
         _cipher.Unreadable = old.Data;
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Ignores the cancellation token, as a call that never completes does.
-        _sessions.Delete = key => key == old.RowKey ? release.Task : Task.CompletedTask;
+        _sessions.OnDelete = key => key == old.RowKey ? release.Task : Task.CompletedTask;
 
         try
         {
