@@ -1363,7 +1363,7 @@ public static class AuthEndpoints
         }
 
         confirmed.EmailConfirmed = true;
-        NoteConfirmedByLink(confirmed);
+        NoteConfirmedByLink(confirmed, logger);
         confirmed.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         confirmed.UpdatedAt = DateTimeOffset.UtcNow;
         try
@@ -1663,7 +1663,7 @@ public static class AuthEndpoints
         if (mailed)
         {
             user.EmailConfirmed = true;
-            NoteConfirmedByLink(user);
+            NoteConfirmedByLink(user, logger);
         }
         // Refresh the stored locale from the reset page's UI language (optional, no extra write).
         var resetLocale = NormalizeLocale(request.Locale);
@@ -2307,8 +2307,12 @@ public static class AuthEndpoints
         UserInviteOperations.ConfirmedByLinkAttribute,
     };
 
-    private static void NoteConfirmedByLink(AuthUser user) =>
-        user.CustomAttributes.TryAdd(UserInviteOperations.ConfirmedByLinkAttribute, DateTimeOffset.UtcNow.ToString("O"));
+    // Left off an account with no room for it, so that the link still does what it was mailed for.
+    private static void NoteConfirmedByLink(AuthUser user, ILogger logger)
+    {
+        if (!user.CustomAttributes.ContainsKey(UserInviteOperations.ConfirmedByLinkAttribute))
+            OwnMarks.TryAdd(user, UserInviteOperations.ConfirmedByLinkAttribute, DateTimeOffset.UtcNow.ToString("O"), logger);
+    }
 
     /// <summary>
     /// The custom attributes a self-service caller may set: allow-listed by key, bounded in count and

@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Web;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
@@ -15,8 +16,8 @@ namespace Authagonal.Tests;
 
 /// <summary>
 /// What the server notes on an account of its own accord never stops a save: an account whose custom attributes
-/// are nearly as large as a store takes is adopted and removed like any other, and the organisations it is
-/// remembered as removed from are bounded. Run against each shipped user store, since the limit is the store's.
+/// are nearly as large as a store takes is adopted, removed and confirmed by a mailed link like any other, and the
+/// organisations it is remembered as removed from are bounded. Run against each shipped user store, since the limit is the store's.
 /// </summary>
 public abstract class ServerNotesRoomScenarios : IAsyncLifetime
 {
@@ -137,6 +138,42 @@ public abstract class ServerNotesRoomScenarios : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ANearlyFullAccount_SetsAPasswordByAMailedLink()
+    {
+        const string address = "person@elsewhere.test";
+        var id = await AccountAsync(address, organization: null, confirmed: false, NearlyFull);
+        var client = _factory.CreateClient();
+        await OkAsync(client.PostAsJsonAsync("/api/auth/forgot-password", new { email = address }), HttpStatusCode.OK);
+
+        await OkAsync(client.PostAsJsonAsync("/api/auth/reset-password",
+            new { token = MailedValue("password_reset", "p"), newPassword = "Another1234!" }), HttpStatusCode.OK);
+
+        var after = (await _users.GetAsync(id))!;
+        Assert.True(after.EmailConfirmed);
+        Assert.NotEqual("set-earlier", after.PasswordHash);
+        Assert.DoesNotContain(UserInviteOperations.ConfirmedByLinkAttribute, after.CustomAttributes.Keys);
+    }
+
+    [Fact]
+    public async Task ANearlyFullAccount_ConfirmsItsAddressByAMailedLink()
+    {
+        const string address = "person@elsewhere.test";
+        var client = _factory.CreateClient();
+        await OkAsync(client.PostAsJsonAsync("/api/auth/register", new { email = address, password = "NewPass1234!" }),
+            HttpStatusCode.Created);
+        var user = (await _users.FindByEmailAsync(address))!;
+        user.CustomAttributes["filler"] = new string('x', NearlyFull);
+        await _users.UpdateAsync(user);
+
+        await OkAsync(client.PostAsJsonAsync("/api/auth/confirm-email",
+            new { token = MailedValue("verification", "token") }), HttpStatusCode.OK);
+
+        var after = (await _users.GetAsync(user.Id))!;
+        Assert.True(after.EmailConfirmed);
+        Assert.DoesNotContain(UserInviteOperations.ConfirmedByLinkAttribute, after.CustomAttributes.Keys);
+    }
+
+    [Fact]
     public async Task TheOrganizationsSomebodyWasRemovedFrom_AreBounded_OldestDroppedFirst()
     {
         const int removals = 24;
@@ -162,6 +199,9 @@ public abstract class ServerNotesRoomScenarios : IAsyncLifetime
     }
 
     // -----------------------------------------------------------------------
+
+    private string MailedValue(string type, string name) => HttpUtility.ParseQueryString(
+        new Uri(_factory.EmailService.SentEmails.Last(e => e.Type == type).CallbackUrl).Query)[name]!;
 
     private static object Resource(string email) =>
         new { userName = "person@acme.test", emails = new[] { new { value = email, type = "work" } }, active = true };

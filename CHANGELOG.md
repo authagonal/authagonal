@@ -303,11 +303,12 @@
   that had the person linked when an administrator removed them can add them again. An administrator's `DELETE` of a
   `removed` row answers `204` and lifts the directory's block; no route lists those rows.
 - **What the server notes on an account never stops a save.** A removal notes the value it cleared, and that the
-  directory had the person, in the account's custom attributes; adoption notes itself there too. Each note is left
-  out, with a warning, where the attributes would pass 24,000 characters as JSON (an Azure Table property holds
-  32,768), and the adoption, removal or organization deletion goes ahead as for any account: the next first-time link
-  then resets such an unconfirmed account again, and its directory's create after an administrator's removal is `409`.
-  Removal notes are kept for the 20 organizations the person was removed from most recently.
+  directory had the person, in the account's custom attributes; adoption notes itself there too, and so does following
+  a mailed confirmation or password link. Each note is left out, with a warning, where the attributes would pass 24,000
+  characters as JSON (an Azure Table property holds 32,768), and the adoption, removal, organization deletion or link
+  goes ahead as for any account: the next first-time link then resets such an unconfirmed account again, its
+  directory's create after an administrator's removal is `409`, and `resend-invite` resets it if its address is later
+  set unconfirmed. Removal notes are kept for the 20 organizations the person was removed from most recently.
 - **A person an organization's directory deleted gets no token naming that organization.** Where the account's
   `OrganizationId`, or `AllowAutoMembership` for an email in a verified domain, would still put them in, an
   organization-scoped SCIM `DELETE` keeps the membership row with the new status `removed`
