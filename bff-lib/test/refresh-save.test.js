@@ -734,21 +734,22 @@ test('a sign-out that could not remove the session still has the held token to r
 
 const rejecting = { refresh: async () => { throw new BffTokenError('rejected', 400, 'invalid_grant'); } };
 
-for (const [how, remove] of [['fails', async () => { throw new Error('store down for s1'); }], ['never settles', () => new Promise(() => {})]]) {
+const LONG_ID = 'session-0000000001'; // long enough to be taken out of a logged error
+for (const [how, remove] of [['fails', async (id) => { throw new Error(`store down for ${id}`); }], ['never settles', () => new Promise(() => {})]]) {
   test(`a dead session whose removal ${how} is still answered as dead, and the failure is logged`, async () => {
     await withLimits({ SAVE_TIMEOUT_MS: 100 }, async () => {
       for (const left of [30_000, -1_000]) {
         const store = memory();
         store.remove = remove;
         const logged = [];
-        const session = { ...seed(), accessTokenExpiresAt: Date.now() + left };
+        const session = { ...seed(), sessionId: LONG_ID, accessTokenExpiresAt: Date.now() + left };
         await store.set(session);
         const c = new RefreshCoordinator(tenants, () => rejecting, store, options, (...args) => logged.push(args));
 
         assert.equal(await c.ensureFresh(session), null);
         assert.equal(logged.length, 1);
         assert.match(logged[0][0], /could not be removed/);
-        assert.ok(!logged[0][1].includes('s1'), logged[0][1]);
+        assert.ok(!logged[0][1].includes(LONG_ID), logged[0][1]);
       }
     });
   });
@@ -835,5 +836,163 @@ test('a lock release that never settles keeps neither a refresh nor a sign-out w
     await within(c.endSession(session, tenant));
     assert.equal(await store.get('s1'), null);
     assert.equal(logged.filter((m) => /lock could not be released/.test(m)).length, 2);
+  });
+});
+
+/** Makes the store's get number `nth` from here answer only when told to, with what answer() is given or else with the
+ * row there was when it was made. */
+function lateRead(store, nth) {
+  const real = store.get;
+  let calls = 0;
+  let resolve;
+  const gate = new Promise((r) => { resolve = r; });
+  store.get = async (id) => {
+    if (++calls !== nth) return real(id);
+    const row = await real(id);
+    return (await gate) ?? row;
+  };
+  return { answer: async (row) => { resolve(row); await new Promise((r) => setImmediate(r)); } };
+}
+
+test('a write that timed out is not given the tokens of later attempts', async () => {
+  await withLimits({ SAVE_TIMEOUT_MS: 100 }, async () => {
+    const store = memory();
+    const oidc = idp({ expiresIn: 30 });
+    const c = coordinator(store, oidc);
+    const session = await seeded(store);
+    store.broken = true;
+    await c.ensureFresh(session); // rt2 is held; the store has rt1
+    store.broken = false;
+    const rt2 = structuredClone(c.held.get('s1').session);
+
+    const given = [];
+    const save = c.save.bind(c);
+    c.save = (redeemed, storedTokens, ...rest) => {
+      given.push({ storedTokens, was: [...storedTokens] });
+      return save(redeemed, storedTokens, ...rest);
+    };
+    // The held write: its first read is not answered in time, its second write fails, and its third lands but is
+    // reported as failed. The redemption that follows is stored.
+    const late = lateRead(store, 2);
+    onSet(store, async (n, write) => {
+      if (n === 1) throw new Error('store down');
+      await write();
+      if (n === 2) throw new Error('store down');
+    });
+
+    assert.equal((await c.ensureFresh(session)).accessToken, 'at3');
+    assert.equal((await store.get('s1')).refreshToken, 'rt3');
+    await late.answer(rt2); // the server ran the read once rt2 had landed
+
+    assert.equal((await store.get('s1')).refreshToken, 'rt3');
+    for (const { storedTokens, was } of given) assert.deepEqual(storedTokens, was);
+  });
+});
+
+test('a write that timed out while reading the store does not put a spent token back', async () => {
+  await withLimits({ SAVE_TIMEOUT_MS: 100 }, async () => {
+    const store = memory();
+    const oidc = idp({ expiresIn: 30 });
+    const c = coordinator(store, oidc);
+    const session = await seeded(store);
+    const late = lateRead(store, 2); // the first write's read, which sees rt1
+
+    await c.ensureFresh(session); // rt2, written by the second attempt
+    await c.ensureFresh(session); // rt3
+    assert.equal((await store.get('s1')).refreshToken, 'rt3');
+    await late.answer();
+
+    assert.equal((await store.get('s1')).refreshToken, 'rt3');
+    assert.deepEqual(oidc.presented, ['rt1', 'rt2']);
+  });
+});
+
+test('a held refresh is served while the lock it could not release stands in its way', async () => {
+  const store = memory();
+  const locks = new Set();
+  store.acquireRefreshLock = async (id) => !locks.has(id) && !!locks.add(id);
+  store.releaseRefreshLock = async () => { throw new Error('lock down'); };
+  const oidc = idp();
+  const c = coordinator(store, oidc);
+  const session = { ...seed(), accessTokenExpiresAt: Date.now() - 1_000 };
+  await store.set(session);
+  store.broken = true;
+  assert.equal((await c.ensureFresh(session)).accessToken, 'at2');
+  store.broken = false;
+
+  await withLimits({ LOCK_WAIT_MS: 200 }, async () => {
+    assert.equal((await c.ensureFresh(session)).accessToken, 'at2');
+  });
+  assert.equal((await store.get('s1')).refreshToken, 'rt1'); // nothing written without the lock
+
+  locks.clear();
+  assert.equal((await c.ensureFresh(session)).accessToken, 'at2');
+  assert.equal((await store.get('s1')).refreshToken, 'rt2');
+  assert.deepEqual(oidc.presented, ['rt1']);
+});
+
+test('a held refresh is not served over one another instance has stored since', async () => {
+  const store = memory();
+  const locks = new Set();
+  store.acquireRefreshLock = async (id) => !locks.has(id) && !!locks.add(id);
+  store.releaseRefreshLock = async () => {};
+  const oidc = idp();
+  const c = coordinator(store, oidc);
+  const session = { ...seed(), accessTokenExpiresAt: Date.now() - 1_000 };
+  await store.set(session);
+  store.broken = true;
+  await c.ensureFresh(session);
+  store.broken = false;
+  await store.set({ ...session, refreshToken: 'rt9' });
+
+  await withLimits({ LOCK_WAIT_MS: 200 }, async () => {
+    await assert.rejects(c.ensureFresh(session), BffRefreshUnavailableError);
+  });
+  assert.equal((await store.get('s1')).refreshToken, 'rt9');
+  assert.deepEqual(oidc.presented, ['rt1']);
+});
+
+/** Gives `store` a lock whose first request is answered only when `answer` is called. */
+function lateLock(store) {
+  const locks = new Set();
+  let answer;
+  const answered = new Promise((r) => { answer = r; });
+  const lock = { locks, released: 0, answer };
+  let first = true;
+  store.acquireRefreshLock = async (id) => {
+    if (first) { first = false; await answered; }
+    return !locks.has(id) && !!locks.add(id);
+  };
+  store.releaseRefreshLock = async (id) => { lock.released++; locks.delete(id); };
+  return lock;
+}
+
+for (const asking of ['a refresh', 'a sign-out']) {
+  test(`a lock taken by a request that ${asking} had given up on is released`, async () => {
+    await withLimits({ PREPARE_TIMEOUT_MS: 50, LOCK_WAIT_MS: 50 }, async () => {
+      const store = memory();
+      const lock = lateLock(store);
+      const c = coordinator(store, idp());
+      const session = await seeded(store);
+
+      if (asking === 'a refresh') await assert.rejects(c.ensureFresh(session), /timed out/);
+      else await c.endSession(session, tenant);
+      lock.answer();
+
+      await until(() => lock.released === 1 && lock.locks.size === 0);
+    });
+  });
+}
+
+test('a late answer from longer ago than the lock lasts releases nothing', async () => {
+  await withLimits({ PREPARE_TIMEOUT_MS: 50, LOCK_TTL_MS: 20 }, async () => {
+    const store = memory();
+    const lock = lateLock(store);
+    const c = coordinator(store, idp());
+    await assert.rejects(c.ensureFresh(await seeded(store)), /timed out/);
+    lock.answer();
+    await until(() => lock.locks.size === 1);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(lock.released, 0); // whoever holds it by now is not this refresh
   });
 });

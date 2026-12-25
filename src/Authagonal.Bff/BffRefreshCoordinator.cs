@@ -73,10 +73,8 @@ internal sealed class BffRefreshCoordinator(
     private bool HasCrossReplicaGate => leases is not null || _lockStore is not null;
 
     /// <summary>
-    /// Identifies this coordinator to the lease provider, so a renewal is distinguishable from a
-    /// takeover. Per INSTANCE, not per process: the coordinator is a singleton, so that is one id per
-    /// replica in production, and it keeps two coordinators constructed side by side (a test standing
-    /// in for two replicas) from being mistaken for one holder renewing its own lease.
+    /// Names this coordinator to the lease provider. Every holder name starts with it: each refresh and each sign-out
+    /// adds a part of its own, so that a release or a renewal which answers late cannot touch a lease taken later.
     /// </summary>
     private readonly string _nodeId = $"bff-{Environment.MachineName}-{Guid.NewGuid():N}";
 
@@ -204,6 +202,7 @@ internal sealed class BffRefreshCoordinator(
     {
         var sessionId = session.SessionId;
         var leaseKey = LeaseKey(session);
+        var holder = $"{_nodeId}-{Guid.NewGuid():N}";
         var leaseTaken = Stopwatch.GetTimestamp();
         var holdsLease = false;
         using var stopRenewing = new CancellationTokenSource();
@@ -212,17 +211,18 @@ internal sealed class BffRefreshCoordinator(
         {
             if (HasCrossReplicaGate)
             {
-                var (acquired, takenAt, peerResult) = await AcquireOrFollowAsync(session, leaseKey);
+                var (acquired, takenAt, peerResult) = await AcquireOrFollowAsync(session, leaseKey, holder);
                 if (!acquired)
                     return peerResult;
                 holdsLease = true;
                 leaseTaken = takenAt;
                 if (leases is not null)
-                    renewing = RenewLeaseAsync(leaseKey, sessionId, stopRenewing.Token);
+                    renewing = RenewLeaseAsync(leaseKey, sessionId, holder, stopRenewing.Token);
             }
 
             // Re-read: a concurrent request holding the lease may have already refreshed.
-            var current = await BoundedAsync(PrepareTimeout, t => store.GetAsync(sessionId, t));
+            var current = await BoundedAsync(
+                PrepareTimeout, t => BffSessionRef.CallAsync(sessionId, () => store.GetAsync(sessionId, t)));
             if (current is null || IsEnded(sessionId))
             {
                 // Signed out here: the sign-out waiting for the lock still has to revoke what is held.
@@ -358,13 +358,13 @@ internal sealed class BffRefreshCoordinator(
 
             // A lease left behind would park every other replica on this session until the TTL ran out.
             if (holdsLease)
-                await ReleaseGateAsync(leaseKey, sessionId, _nodeId, leases is null ? LockStoreTtl : LeaseTtl);
+                await ReleaseGateAsync(leaseKey, sessionId, holder, leases is null ? LockStoreTtl : LeaseTtl);
         }
     }
 
     /// <summary>Keeps the lease for as long as the redemption and its save run. A renewal that fails is logged and
     /// tried again; the redemption goes on regardless, since its token is already spent.</summary>
-    private async Task RenewLeaseAsync(string leaseKey, string sessionId, CancellationToken stop)
+    private async Task RenewLeaseAsync(string leaseKey, string sessionId, string holder, CancellationToken stop)
     {
         while (true)
         {
@@ -374,7 +374,13 @@ internal sealed class BffRefreshCoordinator(
 
             try
             {
-                if (!await BoundedAsync(PrepareTimeout, t => leases!.TryAcquireOrRenewAsync(leaseKey, _nodeId, LeaseTtl, t)))
+                using var cts = new CancellationTokenSource(PrepareTimeout);
+                // A renewal answered after the release would take the lease again, so it is given back.
+                if (!await WaitForTakeAsync(
+                        leases!.TryAcquireOrRenewAsync(leaseKey, holder, LeaseTtl, cts.Token), t => t.WaitAsync(cts.Token),
+                        () => stop.IsCancellationRequested
+                            ? ReleaseGateAsync(leaseKey, sessionId, holder, LeaseTtl)
+                            : Task.CompletedTask))
                     logger.LogWarning(
                         "BFF refresh: the lease for session {SessionRef} is held elsewhere and was not renewed.",
                         BffSessionRef.Of(sessionId));
@@ -401,18 +407,20 @@ internal sealed class BffRefreshCoordinator(
         // Another replica's refresh is waited for, so that its write lands before the removal and not after.
         // Under its own holder name: renewing the lease a refresh here holds, and releasing it, would not do.
         var leaseKey = LeaseKey(session);
-        var holder = $"{_nodeId}-signout";
+        var holder = $"{_nodeId}-signout-{Guid.NewGuid():N}";
         var locked = HasCrossReplicaGate && await TryWaitForGateAsync(leaseKey, sessionId, holder, CancellationToken.None);
+        void Failed(Exception error) => logger.LogWarning(
+            error, "BFF logout: session {SessionRef} could not be signed out.", BffSessionRef.Of(sessionId));
         try
         {
-            var stored = await store.GetAsync(sessionId);
+            var stored = await BffSessionRef.CallAsync(sessionId, () => store.GetAsync(sessionId), Failed);
             var held = _held.TryGetValue(sessionId, out var heldNow) ? heldNow : heldAtStart;
             var refreshToken = held is not null && (stored is null || held.StoredTokens.Contains(stored.RefreshToken))
                 ? held.Session.RefreshToken
                 : stored?.RefreshToken ?? session.RefreshToken;
             if (tenant is not null && refreshToken is not null)
                 await RevokeQuietlyAsync(tenant, refreshToken);
-            await store.RemoveAsync(sessionId);
+            await BffSessionRef.CallAsync(sessionId, () => store.RemoveAsync(sessionId), Failed);
             // Forgotten only once the session is removed: a sign-out that fails is tried again, and must find it.
             _held.TryRemove(sessionId, out _);
         }
@@ -464,6 +472,9 @@ internal sealed class BffRefreshCoordinator(
 
         // SetAsync creates as well as replaces, so a session that has gone must not be written.
         var stored = await store.GetAsync(sessionId, ct);
+        // A read answered past the time limit may be older than what has been stored since, so nothing is written on
+        // it, whether or not the store watches the token.
+        ct.ThrowIfCancellationRequested();
         if (stored is null)
             return null;
         if (!storedTokens.Contains(stored.RefreshToken))
@@ -655,21 +666,33 @@ internal sealed class BffRefreshCoordinator(
     /// expiry; if it is not, the refresh is reported as unavailable and the session is kept.
     /// </remarks>
     private async Task<(bool Acquired, long TakenAt, BffSession? PeerResult)> AcquireOrFollowAsync(
-        BffSession session, string leaseKey)
+        BffSession session, string leaseKey, string holder)
     {
         var deadline = DateTimeOffset.UtcNow + LeaseWait;
 
         while (true)
         {
             var askedAt = Stopwatch.GetTimestamp();
-            if (await BoundedAsync(PrepareTimeout, t => TryTakeGateAsync(leaseKey, session.SessionId, _nodeId, LockStoreTtl, t)))
-                return (true, askedAt, null);
+            using (var cts = new CancellationTokenSource(PrepareTimeout))
+            {
+                var taking = BffSessionRef.CallAsync(
+                    session.SessionId, () => TryTakeGateAsync(leaseKey, session.SessionId, holder, LockStoreTtl, cts.Token));
+                if (await WaitForTakeAsync(taking, t => t.WaitAsync(cts.Token),
+                        () => ReleaseLateAsync(leaseKey, session.SessionId, holder, askedAt, LockStoreTtl)))
+                    return (true, askedAt, null);
+            }
 
-            var peer = await BoundedAsync(PrepareTimeout, t => store.GetAsync(session.SessionId, t));
+            var peer = await BoundedAsync(
+                PrepareTimeout, t => BffSessionRef.CallAsync(session.SessionId, () => store.GetAsync(session.SessionId, t)));
             if (peer is null)
                 return (false, 0, null); // logged out underneath us
             if (!NeedsRefresh(peer))
                 return (false, 0, peer); // the holder refreshed it — use its tokens, don't mint more
+
+            // What this instance holds could not be written, and the lock in the way may be one it could not
+            // release: served without the lock, and written by the request that next takes it.
+            if (HeldFor(peer) is { } held && held.AccessTokenExpiresAt > DateTimeOffset.UtcNow)
+                return (false, 0, IsEnded(session.SessionId) ? null : held);
 
             if (DateTimeOffset.UtcNow >= deadline)
             {
@@ -691,13 +714,17 @@ internal sealed class BffRefreshCoordinator(
         var deadline = DateTimeOffset.UtcNow + LeaseWait;
         try
         {
-            while (!await TryTakeGateAsync(leaseKey, sessionId, holder, LeaseTtl, ct).WaitAsync(LeaseWait, ct))
+            while (true)
             {
+                var askedAt = Stopwatch.GetTimestamp();
+                if (await WaitForTakeAsync(
+                        TryTakeGateAsync(leaseKey, sessionId, holder, LeaseTtl, ct), t => t.WaitAsync(LeaseWait, ct),
+                        () => ReleaseLateAsync(leaseKey, sessionId, holder, askedAt, LeaseTtl)))
+                    return true;
                 if (DateTimeOffset.UtcNow >= deadline)
                     return false;
                 await Task.Delay(LeasePollInterval, ct);
             }
-            return true;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -739,6 +766,44 @@ internal sealed class BffRefreshCoordinator(
         leases is not null
             ? leases.TryAcquireOrRenewAsync(leaseKey, holder, LeaseTtl, ct)
             : _lockStore!.TryAcquireRefreshLockAsync(sessionId, lockStoreTtl, ct);
+
+    /// <summary>Waits for a lock request. One given up on may still be granted, and a lock nobody knows it holds
+    /// would stand until it ran out: <paramref name="release"/> is run if it turns out to have been.</summary>
+    private static async Task<bool> WaitForTakeAsync(
+        Task<bool> taking, Func<Task<bool>, Task<bool>> wait, Func<Task> release)
+    {
+        try
+        {
+            return await wait(taking);
+        }
+        catch
+        {
+            _ = ReleaseIfGrantedAsync(taking, release);
+            throw;
+        }
+    }
+
+    private static async Task ReleaseIfGrantedAsync(Task<bool> taking, Func<Task> release)
+    {
+        try
+        {
+            if (!await taking)
+                return;
+        }
+        catch (Exception)
+        {
+            return; // the caller has been told that the request failed
+        }
+        await release();
+    }
+
+    /// <summary>A lock store's release names no holder: once the time asked for is up, the lock may be
+    /// another's.</summary>
+    private Task ReleaseLateAsync(
+        string leaseKey, string sessionId, string holder, long askedAt, TimeSpan lockStoreTtl) =>
+        leases is null && Stopwatch.GetElapsedTime(askedAt) >= lockStoreTtl
+            ? Task.CompletedTask
+            : ReleaseGateAsync(leaseKey, sessionId, holder, leases is null ? lockStoreTtl : LeaseTtl);
 
     /// <summary>
     /// Hands the lock back, and never lets that failure reach the caller.

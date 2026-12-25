@@ -5,7 +5,7 @@ import { extractClaims } from './claims.js';
 import { type BffSession, type IBffSessionStore, MemorySessionStore } from './session.js';
 import { type ICookieProtector, JoseCookieProtector } from './cookies.js';
 import { OidcClient, BffTokenError, oidcClientCache, randomToken, codeChallenge } from './oidc.js';
-import { BffRefreshUnavailableError, RefreshCoordinator } from './refresh.js';
+import { atStore, BffRefreshUnavailableError, isCancellation, RefreshCoordinator } from './refresh.js';
 import { type BffTenantConfig, type IBffTenantResolver, StaticBffTenantResolver } from './tenant.js';
 
 /** Attributes for a Set-Cookie. */
@@ -131,7 +131,7 @@ export async function authorizeProxy(ctx: HttpCtx, d: BffDeps): Promise<ProxyDec
   if (!hasAntiForgery(ctx, d.o)) return { error: 401 };
   const sessionId = ctx.getCookie(d.o.cookieName);
   if (!sessionId) return { error: 401 };
-  const session = await d.store.get(sessionId);
+  const session = await atStore(sessionId, () => d.store.get(sessionId));
   if (!session) return { error: 401 };
   let fresh: BffSession | null;
   try {
@@ -285,7 +285,7 @@ async function handleCallback(ctx: HttpCtx, d: BffDeps): Promise<void> {
     expiresAt: now + d.o.sessionLifetimeSeconds * 1000,
     claims: extractClaims(payload),
   };
-  await d.store.set(session);
+  await atStore(session.sessionId, () => d.store.set(session));
   ctx.setCookie(d.o.cookieName, session.sessionId, sessionCookieOpts(ctx, d.o));
   ctx.redirect(corr.returnUrl);
 }
@@ -303,7 +303,7 @@ async function handleUser(ctx: HttpCtx, d: BffDeps): Promise<void> {
   const sessionId = ctx.getCookie(d.o.cookieName);
   if (!sessionId) { ctx.json({ isAuthenticated: false }); return; }
 
-  const session = await d.store.get(sessionId);
+  const session = await atStore(sessionId, () => d.store.get(sessionId));
   if (!session) { ctx.deleteCookie(d.o.cookieName, sessionCookieOpts(ctx, d.o)); ctx.json({ isAuthenticated: false }); return; }
 
   let fresh: BffSession | null;
@@ -327,7 +327,8 @@ async function handleLogout(ctx: HttpCtx, d: BffDeps): Promise<void> {
   let tenant: BffTenantConfig | null = null;
   const sessionId = ctx.getCookie(d.o.cookieName);
   if (sessionId) {
-    const session = await d.store.get(sessionId);
+    const session = await atStore(sessionId, () => d.store.get(sessionId),
+      (text) => d.log('the session store failed during a sign-out', text));
     if (session) {
       idTokenHint = session.idToken;
       // Re-resolve the session's tenant so revoke + end_session hit the right auth host + client.
@@ -398,9 +399,17 @@ async function handleBackchannel(ctx: HttpCtx, d: BffDeps): Promise<void> {
   // unique only within an issuer, so an unscoped removal let a logout accepted from one tenant terminate
   // another tenant's sessions for a colliding subject; this endpoint accepts a valid token from ANY
   // configured tenant, which makes that a cross-tenant denial of service.
-  const removed = sid
-    ? await d.store.removeBySid(sid, tenant.tenantKey)
-    : await d.store.removeBySubject(sub!, tenant.tenantKey);
+  let removed: number;
+  try {
+    removed = sid
+      ? await d.store.removeBySid(sid, tenant.tenantKey)
+      : await d.store.removeBySubject(sub!, tenant.tenantKey);
+  } catch (e) {
+    // The store's text can name sessions that are not this request's, so none of it is passed on.
+    const kind = (e as object | undefined)?.constructor?.name ?? typeof e;
+    const message = `the session store failed during back-channel logout (${kind})`;
+    throw isCancellation(e) ? new DOMException(message, (e as Error).name) : new Error(message);
+  }
   d.log(`back-channel logout removed ${removed} session(s) by ${sid ? 'sid' : 'sub'}`);
   ctx.text('', 200);
 }

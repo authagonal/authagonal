@@ -47,13 +47,89 @@ function within<T>(ms: number, work: Promise<T>): Promise<T> {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** A shorter session id is left alone: replacing it would mangle the text around it. */
+const MIN_ID_LENGTH = 16;
+
+function namesId(text: string, sessionId: string): boolean {
+  return sessionId.length >= MIN_ID_LENGTH && text.includes(sessionId);
+}
+
+function withoutId(text: string, sessionId: string): string {
+  return namesId(text, sessionId) ? text.replaceAll(sessionId, '[session id]') : text;
+}
+
+/** True when the id is anywhere in `value` that a log or a handler may read. */
+function holdsId(value: unknown, sessionId: string, seen = new Set<unknown>()): boolean {
+  if (typeof value === 'string') return namesId(value, sessionId);
+  if (typeof value !== 'object' || value === null || seen.has(value)) return false;
+  seen.add(value);
+  if (ArrayBuffer.isView(value)) return namesId(new TextDecoder().decode(value), sessionId);
+  const { message, stack, cause } = value as Error; // a DOMException inherits these
+  const inside: unknown[] = [message, stack, cause,
+    ...Object.getOwnPropertyNames(value).map((k) => (value as Record<string, unknown>)[k]),
+    ...(value instanceof Map || value instanceof Set ? [...value].flat() : [])];
+  return inside.some((v) => holdsId(v, sessionId, seen));
+}
+
 /** A store's error as it may be logged. It can name the key it was given, in its text or its properties, and that
  * key holds the session id, so only the text is logged, with the id taken out. */
 function errorText(error: unknown, sessionId: string): string {
   const parts: string[] = [];
-  for (let e = error; e !== undefined && e !== null && parts.length < 5; e = (e as Error).cause)
-    parts.push(e instanceof Error && e.stack?.includes(e.message) ? e.stack : String(e));
-  return parts.join('\ncaused by ').replaceAll(sessionId, '[session id]');
+  const queue: [string, unknown][] = [['', error]];
+  while (queue.length && parts.length < 5) {
+    const [link, e] = queue.shift()!;
+    if (e === undefined || e === null) continue;
+    parts.push(link + (e instanceof Error && e.stack?.includes(e.message) ? e.stack : String(e)));
+    const { cause, errors } = e as { cause?: unknown; errors?: unknown };
+    queue.push(['caused by ', cause]);
+    if (Array.isArray(errors)) queue.push(...errors.map((x): [string, unknown] => ['including ', x]));
+  }
+  return withoutId(parts.join('\n'), sessionId);
+}
+
+/** True for an abort or a timeout signal's error. */
+export function isCancellation(e: unknown): e is Error {
+  return (e as Error | undefined)?.name === 'AbortError' || (e instanceof DOMException && e.name === 'TimeoutError');
+}
+
+/** A new error in place of a store's, with the id taken out of all of it: the message, the whole text (causes
+ * included) as the `stack`, and the `name` and `code` where those do not carry the id. An AggregateError keeps its
+ * inner errors, each replaced the same way, and a DOMException stays one. */
+function replacement(e: unknown, sessionId: string, depth = 0): Error {
+  const text = errorText(e, sessionId);
+  const message = e instanceof Error ? withoutId(e.message, sessionId) : text;
+  const { name, code, errors } = (e ?? {}) as { name?: unknown; code?: unknown; errors?: unknown };
+  const safe = (v: unknown): v is string | number =>
+    (typeof v === 'string' || typeof v === 'number') && !namesId(String(v), sessionId);
+
+  if (e instanceof DOMException) {
+    const cancelled = new DOMException(message, safe(name) ? String(name) : 'Error');
+    Object.defineProperty(cancelled, 'stack', { value: text, configurable: true, writable: true });
+    return cancelled;
+  }
+  const error: Error & { code?: string | number } = e instanceof AggregateError && Array.isArray(errors)
+    ? new AggregateError(depth < 3 ? errors.map((x) => replacement(x, sessionId, depth + 1)) : [], message)
+    : new Error(message);
+  error.stack = text;
+  if (typeof name === 'string' && name !== error.name && safe(name)) error.name = name;
+  if (safe(code)) error.code = code;
+  return error;
+}
+
+/** Makes a call to the session store that is given the session id. A failure is thrown on as a new error with the id
+ * taken out (see `replacement`), and `failed` is handed its text. A cancellation that does not carry the id, and
+ * {@link BffRefreshUnavailableError}, pass through untouched; one that does is replaced and keeps its name. */
+export async function atStore<T>(
+  sessionId: string, call: () => Promise<T>, failed?: (text: string) => void,
+): Promise<T> {
+  try {
+    return await call();
+  } catch (e) {
+    const cancelled = isCancellation(e);
+    if (e instanceof BffRefreshUnavailableError || (cancelled && !holdsId(e, sessionId))) throw e;
+    if (!cancelled) failed?.(errorText(e, sessionId));
+    throw replacement(e, sessionId);
+  }
 }
 
 /** The refresh under way for a session. `overdue` resolves, with the session as it was, once its redemption has
@@ -149,7 +225,7 @@ export class RefreshCoordinator {
     //
     // A store may still evict expired rows — it should, for retention — but the policy cannot depend on it.
     if (session.expiresAt <= Date.now()) {
-      await this.store.remove(session.sessionId);
+      await atStore(session.sessionId, () => this.store.remove(session.sessionId));
       return null;
     }
 
@@ -184,8 +260,9 @@ export class RefreshCoordinator {
 
     // Another replica's refresh is waited for, so that its write lands before the removal and not after.
     const locked = typeof this.store.acquireRefreshLock === 'function' && (await this.tryWaitForLock(sessionId));
+    const failed = (text: string) => this.log('the session store failed during a sign-out', text);
     try {
-      const stored = await this.store.get(sessionId);
+      const stored = await atStore(sessionId, () => this.store.get(sessionId), failed);
       const held = this.held.get(sessionId) ?? heldAtStart;
       const refreshToken = held && (!stored || held.storedTokens.includes(stored.refreshToken!))
         ? held.session.refreshToken
@@ -197,7 +274,7 @@ export class RefreshCoordinator {
           this.oidcFor(tenant.authority).revoke(tenant.clientId, tenant.clientSecret, refreshToken),
         ).catch((e) => this.log('refresh-token revocation failed on sign-out', e));
       }
-      await this.store.remove(sessionId);
+      await atStore(sessionId, () => this.store.remove(sessionId), failed);
       // Forgotten only once the session is removed: a sign-out that fails is tried again, and must find it.
       this.held.delete(sessionId);
     } finally {
@@ -209,8 +286,7 @@ export class RefreshCoordinator {
   private async tryWaitForLock(sessionId: string): Promise<boolean> {
     const deadline = Date.now() + RefreshCoordinator.LOCK_WAIT_MS;
     try {
-      while (!(await within(RefreshCoordinator.LOCK_WAIT_MS,
-        this.store.acquireRefreshLock!(sessionId, RefreshCoordinator.SIGN_OUT_LOCK_TTL_MS)))) {
+      while (!(await this.takeLock(sessionId, RefreshCoordinator.SIGN_OUT_LOCK_TTL_MS, RefreshCoordinator.LOCK_WAIT_MS))) {
         if (Date.now() >= deadline) return false;
         await sleep(100);
       }
@@ -218,6 +294,22 @@ export class RefreshCoordinator {
     } catch (e) {
       this.log('the refresh lock could not be taken for a sign-out', errorText(e, sessionId));
       return false;
+    }
+  }
+
+  /** Asks for the lock and waits `ms` for the answer. A request given up on may still be granted, and a lock
+   * nobody knows it holds would stand until it ran out: it is released when the answer comes. The release names no
+   * holder, so not once `ttlMs` is up. */
+  private async takeLock(sessionId: string, ttlMs: number, ms: number): Promise<boolean> {
+    const askedAt = Date.now();
+    const taking = atStore(sessionId, () => this.store.acquireRefreshLock!(sessionId, ttlMs));
+    try {
+      return await within(ms, taking);
+    } catch (e) {
+      taking
+        .then((taken) => (taken && Date.now() - askedAt < ttlMs ? this.releaseLock(sessionId) : undefined))
+        .catch(() => {}); // the caller has been told that the request failed
+      throw e;
     }
   }
 
@@ -240,16 +332,20 @@ export class RefreshCoordinator {
       const deadline = Date.now() + RefreshCoordinator.LOCK_WAIT_MS;
       for (;;) {
         const askedAt = Date.now();
-        if (await within(RefreshCoordinator.PREPARE_TIMEOUT_MS,
-          this.store.acquireRefreshLock!(sessionId, RefreshCoordinator.LOCK_TTL_MS))) {
+        if (await this.takeLock(sessionId, RefreshCoordinator.LOCK_TTL_MS, RefreshCoordinator.PREPARE_TIMEOUT_MS)) {
           lockTakenAt = askedAt;
           break;
         }
         // Another replica is redeeming. Wait for its result and use the session IT stored, rather than
         // redeeming the same token — which the IdP would read as a replay.
-        const stored = await within(RefreshCoordinator.PREPARE_TIMEOUT_MS, this.store.get(sessionId));
+        const stored = await within(RefreshCoordinator.PREPARE_TIMEOUT_MS,
+          atStore(sessionId, () => this.store.get(sessionId)));
         if (!stored) return null;
         if (!this.needsRefresh(stored)) return stored;
+        // What this process holds could not be written, and the lock in the way may be one it could not release:
+        // served without the lock, and written by the request that next takes it.
+        const held = this.heldFor(stored);
+        if (held && held.accessTokenExpiresAt > Date.now()) return this.isEnded(sessionId) ? null : held;
         // A holder that is alive but stuck. Never redeem alongside it.
         if (Date.now() >= deadline) return unrefreshed(stored, RefreshCoordinator.RETRY_DELAY_MS);
         await sleep(100);
@@ -268,7 +364,8 @@ export class RefreshCoordinator {
     becomeOverdue: (asItWas: BffSession) => void,
     lockTakenAt?: number,
   ): Promise<BffSession | null> {
-    let current = await within(RefreshCoordinator.PREPARE_TIMEOUT_MS, this.store.get(sessionId));
+    let current = await within(RefreshCoordinator.PREPARE_TIMEOUT_MS,
+      atStore(sessionId, () => this.store.get(sessionId)));
     if (!current || this.isEnded(sessionId)) {
       // After a sign-out here, what is held is the sign-out's to revoke.
       if (!this.isEnded(sessionId)) this.held.delete(sessionId);
@@ -290,7 +387,8 @@ export class RefreshCoordinator {
         // Signed out during the last attempt: what is held is for the sign-out to revoke, not to be used.
         if (this.isEnded(sessionId)) return null;
         current = held;
-        storedTokens.push(held.refreshToken!);
+        // A new array: a write that timed out may still be checking against the old one.
+        storedTokens = [...storedTokens, held.refreshToken!];
       }
     }
 
@@ -384,10 +482,13 @@ export class RefreshCoordinator {
    * `session` is what the session now is, or null if it was signed out or removed meanwhile. */
   private async trySave(redeemed: BffSession, storedTokens: string[]): Promise<{ written: boolean; session: BffSession | null }> {
     for (let attempt = 0; ; attempt++) {
+      let abandoned = false;
       try {
-        const session = await within(RefreshCoordinator.SAVE_TIMEOUT_MS, this.save(redeemed, storedTokens, attempt > 0));
+        const session = await within(RefreshCoordinator.SAVE_TIMEOUT_MS,
+          this.save(redeemed, storedTokens, attempt > 0, () => abandoned));
         return { written: true, session };
       } catch (e) {
+        abandoned = true;
         if (attempt >= RefreshCoordinator.SAVE_BACKOFF_MS.length) {
           this.log('the refreshed session could not be written; its tokens are held in memory until it can be',
             errorText(e, redeemed.sessionId));
@@ -398,7 +499,9 @@ export class RefreshCoordinator {
     }
   }
 
-  private async save(redeemed: BffSession, storedTokens: string[], retrying: boolean): Promise<BffSession | null> {
+  private async save(
+    redeemed: BffSession, storedTokens: string[], retrying: boolean, abandoned: () => boolean,
+  ): Promise<BffSession | null> {
     const sessionId = redeemed.sessionId;
     if (this.isEnded(sessionId)) {
       // A write reported as failed may have landed all the same.
@@ -408,7 +511,8 @@ export class RefreshCoordinator {
 
     // set() creates as well as replaces, so a session that has gone must not be written.
     const stored = await this.store.get(sessionId);
-    if (!stored) return null;
+    // A read answered past the time limit may be older than what has been stored since, so nothing is written on it.
+    if (!stored || abandoned()) return null;
     if (!storedTokens.includes(stored.refreshToken!)) return stored; // moved on since it was read; newer than this
 
     try {

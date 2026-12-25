@@ -164,7 +164,7 @@ internal static class BffProxy
         BffSession? fresh = null;
         if (ctx.Request.Cookies.TryGetValue(o.CookieName, out var sessionId) && !string.IsNullOrEmpty(sessionId))
         {
-            var session = await store.GetAsync(sessionId, ct);
+            var session = await BffSessionRef.CallAsync(sessionId, () => store.GetAsync(sessionId, ct));
             if (session is not null && session.ExpiresAt > DateTimeOffset.UtcNow)
             {
                 try

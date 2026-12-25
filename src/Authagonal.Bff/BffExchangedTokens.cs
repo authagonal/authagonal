@@ -28,7 +28,16 @@ internal sealed class BffExchangedTokens(
     /// <summary>What a caller is told to wait after an exchange that could not be done.</summary>
     public const int RetryAfterSeconds = 5;
 
-    public async Task<BffExchange> GetOrExchangeAsync(
+    public Task<BffExchange> GetOrExchangeAsync(
+        BffSession session,
+        string accessToken,
+        IReadOnlyDictionary<string, string> extraParameters,
+        CancellationToken ct) =>
+        // The cache key holds the session id, so a failure of the cache leaves with its reference instead.
+        BffSessionRef.CallAsync(
+            session.SessionId, () => ReadOrExchangeAsync(session, accessToken, extraParameters, ct));
+
+    private async Task<BffExchange> ReadOrExchangeAsync(
         BffSession session,
         string accessToken,
         IReadOnlyDictionary<string, string> extraParameters,

@@ -204,7 +204,7 @@ internal static class BffEndpoints
             ExpiresAt = DateTimeOffset.UtcNow.Add(o.SessionLifetime),
             Claims = BffClaims.Extract(jwt),
         };
-        await store.SetAsync(session, ct);
+        await BffSessionRef.CallAsync(session.SessionId, () => store.SetAsync(session, ct));
         // This login completed, so the one-shot restart marker has done its job; leaving it would
         // deny the NEXT interrupted login its retry.
         ctx.Response.Cookies.Delete(o.CookieName + RetrySuffix, TransientCookieOptions(ctx, o));
@@ -245,7 +245,7 @@ internal static class BffEndpoints
         if (!ctx.Request.Cookies.TryGetValue(o.CookieName, out var sessionId) || string.IsNullOrEmpty(sessionId))
             return Anonymous();
 
-        var session = await store.GetAsync(sessionId, ct);
+        var session = await BffSessionRef.CallAsync(sessionId, () => store.GetAsync(sessionId, ct));
         if (session is null || session.ExpiresAt <= DateTimeOffset.UtcNow)
         {
             ctx.Response.Cookies.Delete(o.CookieName, SessionCookieOptions(ctx, o));
@@ -299,7 +299,7 @@ internal static class BffEndpoints
         if (!ctx.Request.Cookies.TryGetValue(o.CookieName, out var sessionId) || string.IsNullOrEmpty(sessionId))
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
 
-        var session = await store.GetAsync(sessionId, ct);
+        var session = await BffSessionRef.CallAsync(sessionId, () => store.GetAsync(sessionId, ct));
         if (session is null || session.ExpiresAt <= DateTimeOffset.UtcNow)
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
         BffSession? fresh;
@@ -375,7 +375,7 @@ internal static class BffEndpoints
         if (string.IsNullOrEmpty(resource) || !o.TokenEndpointResources.Contains(resource, StringComparer.Ordinal))
             return Results.BadRequest(new { error = "resource_not_allowed" });
 
-        var session = await store.GetAsync(sessionId, ct);
+        var session = await BffSessionRef.CallAsync(sessionId, () => store.GetAsync(sessionId, ct));
         if (session is null || session.ExpiresAt <= DateTimeOffset.UtcNow)
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
         BffSession? fresh;
@@ -493,7 +493,10 @@ internal static class BffEndpoints
         BffTenantConfig? tenant = null;
         if (ctx.Request.Cookies.TryGetValue(o.CookieName, out var sessionId) && !string.IsNullOrEmpty(sessionId))
         {
-            var session = await store.GetAsync(sessionId, ct);
+            var session = await BffSessionRef.CallAsync(
+                sessionId, () => store.GetAsync(sessionId, ct),
+                error => loggerFactory.CreateLogger("Authagonal.Bff").LogWarning(
+                    error, "BFF logout: session {SessionRef} could not be read.", BffSessionRef.Of(sessionId)));
             if (session is not null)
             {
                 idTokenHint = session.IdToken;
@@ -646,9 +649,24 @@ internal static class BffEndpoints
         // accepted from one tenant terminate another tenant's sessions for a colliding subject; the
         // endpoint accepts a valid token from ANY configured tenant, which makes that a cross-tenant
         // denial of service.
-        var removed = hasSid
-            ? await store.RemoveBySidAsync(sid!, tenant.TenantKey, ct)
-            : await store.RemoveBySubjectAsync(sub!, tenant.TenantKey, ct);
+        int removed;
+        try
+        {
+            removed = hasSid
+                ? await store.RemoveBySidAsync(sid!, tenant.TenantKey, ct)
+                : await store.RemoveBySubjectAsync(sub!, tenant.TenantKey, ct);
+        }
+        catch (Exception ex)
+        {
+            // The store's text can name sessions that are not this request's, so none of it is passed on.
+            var message = $"The session store failed during BFF back-channel logout ({ex.GetType().Name}).";
+            throw ex switch
+            {
+                TaskCanceledException c => new TaskCanceledException(message, null, c.CancellationToken),
+                OperationCanceledException c => new OperationCanceledException(message, c.CancellationToken),
+                _ => new InvalidOperationException(message),
+            };
+        }
         log.LogInformation("BFF back-channel logout removed {Count} session(s) by {Kind}.", removed, hasSid ? "sid" : "sub");
         return Results.Ok();
     }

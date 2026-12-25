@@ -110,8 +110,11 @@ after the lock was released. Back-channel logout does not take the lock, so its 
 overwritten by any instance. Only a store that refuses a write for a removed session rules all of
 this out; one that cancels a write itself within 3 seconds makes it less likely.
 
-`acquireRefreshLock` is asked for 90 seconds (30 for a logout) and cannot be extended, so an instance
-that dies holding it delays that session's next refresh on the others by up to that long.
+`acquireRefreshLock` is asked for 90 seconds (30 for a logout) and cannot be extended, so a lock left
+behind, by an instance that dies holding it or by a release that fails, delays that session's next
+refresh by up to that long. An instance holding new tokens it could not write goes on serving them
+while their access token lasts, without waiting for the lock. A lock granted to a request that had
+already been given up on is released when the answer arrives.
 
 ## The proxy and forwarding metadata
 

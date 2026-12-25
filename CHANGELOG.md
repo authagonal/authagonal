@@ -413,10 +413,11 @@
   seconds instead of 15 (10 in `@authagonal/bff`), so an instance that dies holding that one delays the session's next
   refresh by up to 90 seconds. A session write that fails is retried, and if it still fails the new tokens are held in
   that instance's memory (at most 1000 sessions, for at most 10 minutes) and written by a later request; another
-  instance cannot see them. A refresh that is still running, or held, does not write back a session signed out through
-  `/bff/logout` on the same instance (`docs/bff.md` covers other removals), and that logout revokes the newest refresh
-  token. `IBffSessionStore.SetAsync` / `IBffSessionStore.set` now receives a new object after a refresh, not the one the
-  store returned.
+  instance cannot see them. A write attempt whose read of the session answers after its 3 seconds writes nothing, so it
+  cannot put a spent token back over a newer one. A refresh that is still running, or held, does not write back a session
+  signed out through `/bff/logout` on the same instance (`docs/bff.md` covers other removals), and that logout revokes
+  the newest refresh token. `IBffSessionStore.SetAsync` / `IBffSessionStore.set` now receives a new object after a
+  refresh, not the one the store returned.
 - **BFF: a sign-out that cannot remove the session can be tried again without losing the newest refresh token.** A
   refreshed token held in memory was forgotten before the session was removed, so when the removal then failed, the next
   attempt revoked the spent token and left the new one valid. `Authagonal.Bff` and `@authagonal/bff` now keep it until
@@ -431,6 +432,14 @@
 - **BFF: a refresh lock that is slow to release no longer keeps requests waiting.** A request or a sign-out waited for
   as long as the release took, without limit if it never finished. `Authagonal.Bff` and `@authagonal/bff` now stop
   waiting after 3 seconds and log it (at Debug in `Authagonal.Bff`); a lock that is not released expires on its own.
+  `Authagonal.Bff` takes each refresh's and each sign-out's `ILeaseProvider` lease under its own holder name, so a
+  release that arrives late cannot free a lease taken later. While a release is outstanding, or after one has failed,
+  the same instance's next refresh of the session waits for the lock as another instance would; new tokens it holds
+  and could not write are served meanwhile while their access token lasts. A lock granted to a request that had already
+  been given up on is released when the answer arrives.
+- **Azure: `BlobLeaseProvider` honours the holder name.** Within one process, a second name renewed the first one's
+  lease and could release it. Only the name that took a lease now renews or releases it, as with the SQL and DynamoDB
+  providers.
 - **BFF: an identity provider having a bad minute no longer signs users out.** Both `Authagonal.Bff` and
   `@authagonal/bff` ended the session on any error answer from the token endpoint, a 503 or a 429 included. A session
   now ends only when the answer is a 4xx whose OAuth `error` is `invalid_grant`. After anything else, `invalid_client`
@@ -741,7 +750,11 @@
   `Microsoft.AspNetCore.DataProtection`, a direct reference of the AWS and SQL providers, also moves from 10.0.11 to
   10.0.13, and from 9.0.19 to 9.0.21 on .NET 9, with its transitive packages. That one is not an audit fix.
 - **BFF log lines no longer carry a session's id.** `Authagonal.Bff` names a session by a short hash instead, and
-  logs an error that names the id without it; `@authagonal/bff` writes `[session id]` in its place.
+  logs an error that names the id without it; `@authagonal/bff` writes `[session id]` in its place. Store errors in a
+  browser's request name a short session reference too, as in a refresh. `Authagonal.Bff` throws one that named the id
+  as a copy, which may have another type (a cancellation stays one). `@authagonal/bff` throws a new error, keeping
+  `name` and `code`; an `AggregateError` stays one, with its inner errors, and a cancellation that does not carry the id
+  passes as it came.
 
 ## [0.32.0], 2026-11-01
 

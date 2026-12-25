@@ -49,6 +49,38 @@ public class ClusteringAzureTests(AzuriteFixture azurite)
         await nodeB.ReleaseAsync("leader", "B");
     }
 
+    [Fact]
+    public async Task BlobLease_AnotherNameOnTheSameProvider_DoesNotRenewIt()
+    {
+        var provider = NewLeaseProvider($"lease{Guid.NewGuid():N}");
+        var ttl = TimeSpan.FromSeconds(15);
+
+        Assert.True(await provider.TryAcquireOrRenewAsync("refresh", "A", ttl));
+        Assert.False(await provider.TryAcquireOrRenewAsync("refresh", "B", ttl));
+        Assert.True(await provider.TryAcquireOrRenewAsync("refresh", "A", ttl));
+
+        await provider.ReleaseAsync("refresh", "A");
+        Assert.True(await provider.TryAcquireOrRenewAsync("refresh", "B", ttl));
+        await provider.ReleaseAsync("refresh", "B");
+    }
+
+    [Fact]
+    public async Task BlobLease_AReleaseUnderAnotherNameOnTheSameProvider_LeavesTheLeaseHeld()
+    {
+        var container = $"lease{Guid.NewGuid():N}";
+        var ttl = TimeSpan.FromSeconds(15);
+        var provider = NewLeaseProvider(container);
+        var elsewhere = NewLeaseProvider(container);
+
+        Assert.True(await provider.TryAcquireOrRenewAsync("refresh", "A", ttl));
+        await provider.ReleaseAsync("refresh", "B");
+        Assert.False(await elsewhere.TryAcquireOrRenewAsync("refresh", "C", ttl));
+
+        await provider.ReleaseAsync("refresh", "A");
+        Assert.True(await elsewhere.TryAcquireOrRenewAsync("refresh", "C", ttl));
+        await elsewhere.ReleaseAsync("refresh", "C");
+    }
+
     // ----- TableClusterEventBus (cross-node fan-out) ----------------------------
 
     [Fact]
