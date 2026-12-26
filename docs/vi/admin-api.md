@@ -716,7 +716,7 @@ Content-Type: application/json
 { "domain": "acme.com" }
 ```
 
-Đăng ký miền, chưa xác minh. Miền được chuyển thành chữ thường và cắt khoảng trắng trước, và phải là một tên đơn giản như `acme.com`. Trả về `201` cùng header `Location` và `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; hãy công bố một bản ghi TXT tại `recordName` với giá trị `recordValue` (xem [Xác minh miền](organizations#domain-verification)).
+Đăng ký miền, chưa xác minh. Miền được chuyển thành chữ thường và cắt khoảng trắng trước, và phải là một tên đơn giản như `acme.com`. Trả về `201` cùng header `Location` và `{ "domain", "verified", "verifiedAt", "createdAt", "lastConfirmedAt", "firstMissedAt", "lastMissedAt", "missedChecks", "lapsedAt", "recordName", "recordValue" }`; hãy công bố một bản ghi TXT tại `recordName` với giá trị `recordValue` (xem [Xác minh miền](organizations#domain-verification)).
 
 Để ghi nhận miền là đã xác minh ngay và không cần bằng chứng DNS (host có bằng chứng riêng hoặc đưa các miền đã xác minh từ hệ thống khác vào), thêm `"verified": true`:
 
@@ -727,7 +727,7 @@ Content-Type: application/json
 { "domain": "acme.com", "verified": true }
 ```
 
-`VerifiedAt` được đặt ngay lập tức, cho cả yêu cầu mới lẫn yêu cầu chưa xác minh đã có mà nếu không sẽ cho `409 domain_exists`; miền đã xác minh sẵn được trả về nguyên trạng. Phản hồi có cùng dạng `201`, với `verified: true`. Miền của một tổ chức khác vẫn trả về `409 domain_taken`, và nếu không có cờ này thì yêu cầu vẫn chưa được xác minh. Dòng kiểm toán là `organization.domain_added` (yêu cầu mới) hoặc `organization.domain_verified` (yêu cầu đã có); phần chi tiết kết thúc bằng `proof=none`.
+`VerifiedAt` được đặt ngay lập tức, cho cả yêu cầu mới lẫn yêu cầu chưa xác minh đã có mà nếu không sẽ cho `409 domain_exists`; miền đã xác minh sẵn được trả về nguyên trạng. Phản hồi có cùng dạng `201`, với `verified: true`. Miền của một tổ chức khác vẫn trả về `409 domain_taken`, và nếu không có cờ này thì yêu cầu vẫn chưa được xác minh. Dòng kiểm toán là `organization.domain_added` (yêu cầu mới) hoặc `organization.domain_verified` (yêu cầu đã có); phần chi tiết kết thúc bằng `proof=none`. Yêu cầu được ghi nhận theo cách này không giữ mã xác minh, nên `recordValue` của nó là chuỗi rỗng: không có bản ghi nào cần công bố.
 
 | Trạng thái | `error` | Khi nào |
 |---|---|---|
@@ -742,7 +742,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Truy vấn bản ghi TXT. Trả về `200` cùng miền (`verified: true`), kể cả khi nó đã được xác minh. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken`, và `409 verification_failed` khi bản ghi thiếu hoặc sai; `error_description` của nó nêu tên và giá trị cần công bố cùng những gì đã tìm thấy.
+Truy vấn bản ghi TXT. Trả về `200` cùng miền (`verified: true`), kể cả khi nó đã được xác minh; miền đã hết hiệu lực được truy vấn lại và trạng thái đó được gỡ. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken`, và `409 verification_failed` khi bản ghi thiếu hoặc sai; `error_description` của nó nêu tên và giá trị cần công bố cùng những gì đã tìm thấy.
 
 ### Gỡ miền {#remove-domain}
 

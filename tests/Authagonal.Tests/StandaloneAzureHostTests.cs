@@ -37,6 +37,7 @@ public sealed class StandaloneAzureHostTests(AzuriteFixture azurite)
         var hosted = app.Services.GetServices<IHostedService>().ToList();
 
         Assert.Contains(hosted, s => s is GrantReconciliationService);
+        Assert.Contains(hosted, s => s is OrganizationDomainRecheckService);
         Assert.Same(EnvPartitioner.Live, app.Services.GetRequiredService<EnvPartitioner>());
     }
 

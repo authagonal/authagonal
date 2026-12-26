@@ -40,7 +40,8 @@
   `RetryMaxDelay` (5 minutes) and `Retention` (30 days). Call it after `AddAuthagonal` (or `AddAuthagonalCore`) and the
   storage provider's registration: it decorates the organization stores registered at that moment and throws
   `InvalidOperationException` naming the order when either is missing. Without the call nothing is recorded or
-  dispatched. See [Organizations](docs/organizations.md#organization-events).
+  dispatched. A re-check that only records when a domain was last found or missed fires no event; a lapse, and its
+  lifting, are `organization.updated`. See [Organizations](docs/organizations.md#organization-events).
 - **`IOrganizationEventStore` on every provider.** `Authagonal.AzureProvider` (tables), `Authagonal.AwsProvider`
   (DynamoDB) and `Authagonal.SqlProvider` (Postgres and SQLite) each keep events in their own store, and
   `Authagonal.Server` has an in-memory default. The tables are created when events are first used, never at
@@ -141,7 +142,8 @@
 - **A domain can be recorded as verified without a DNS proof.** `POST /api/v1/organizations/{id}/domains` takes
   `"verified": true`, which stamps `VerifiedAt` at once on a new claim or an existing unverified one, for a host that
   holds its own proof or is carrying verified domains in from another system; another organization's domain is still
-  `409 domain_taken`. `OrganizationOperations.AddDomainAsync` takes an optional `verified`.
+  `409 domain_taken`. `OrganizationOperations.AddDomainAsync` takes an optional `verified`. Such a claim keeps no
+  verification token, so the re-check leaves it alone.
 - **Branding sets: a client can wear its own login pages.** A host defines named sets in a `BrandingSets`
   configuration section or through `/api/v1/branding-sets`, and each client names at most one (`brandingSet`). A
   person signing in to that client sees the tenant's branding, then the set, then the organization's, field by field.
@@ -164,7 +166,7 @@
 - **A directory manages members, not accounts.** Organization-scoped SCIM lists every member, adds people whose
   `userName` is in the organization's verified domain, and writes a shared account's name, language and email only
   where the organization has shown the person is its own. A membership records `userName`, `externalId` and
-  `createdAccount` (`scim`).
+  `createdAccount` (`scim`). A domain whose claim has lapsed adds nobody, and an address in it is not confirmed.
 - **`Scim:DeactivateAccounts`** (default off). On, `active: false` and `DELETE` from an organization's directory also
   close the accounts it manages, and `active: true` opens them.
 - **Apps are asked before SCIM lets somebody into an organization.**
@@ -228,6 +230,32 @@
 - **DynamoDB reads the client list with strongly consistent reads,** so a list rebuilt straight after a client write
   contains it. Every caller of the list (CORS origins, the account and admin client lists, the MFA status page, the
   startup secret-hash check, the Duende migration) now uses twice the read units for it.
+- **Verified organization domains are re-checked, on by default.** About once a day the leader looks up the TXT record
+  of every verified domain again. A domain whose record has been missing for seven days, over at least three checks,
+  lapses: it no longer admits anyone automatically, and the organization's SCIM token adds nobody in it. The
+  organization still holds the domain, existing members and
+  sessions are untouched, and the next check that finds the record, or `verify`, lifts the lapse. A lookup that fails
+  counts as a miss when a control name (`Organizations:DomainRecheck:ControlName`, default `example.com`) is answered.
+  When the control lookup fails too, nothing changes and the domain stays due, so a later run checks it again. **After
+  upgrading, a verified domain whose record has since been deleted stops admitting new members about a week later.**
+  Publish the record again, or set `Organizations:DomainRecheck:Enabled=false` before it lapses: turning the re-check
+  off does not lift a lapse. **After a rollback to an earlier version, lapsed domains admit again at once**: that
+  version does not read the lapse. The admin API returns `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`,
+  `missedChecks` and `lapsedAt`, and the new audit actions are `organization.domain_missed`, `organization.domain_lapsed` and
+  `organization.domain_recovered`. A host built on `AddAuthagonalCore` calls
+  `OrganizationOperations.RevalidateDomainsAsync` itself, and a host that stamps `VerifiedAt` with a proof of its own
+  leaves `VerificationToken` empty to stay out of the re-check.
+- The default `ITxtResolver` throws when a name server answers with an error or a referral, where it returned no
+  records. An implementation of your own should return an empty list only when the record is known not to be there.
+- The default `ITxtResolver` does not cache.
+- `IOrganizationStore.TryUpdateAsync` is a conditional update, and the re-check writes through it. The SQL, DynamoDB and
+  Azure Table stores implement it conditionally, so there the re-check cannot undo an administrator's concurrent change
+  and never creates a row. The default implementation reads and then upserts, which a concurrent write can still slip
+  between (an organization deleted there is written again): a custom store should override it if it can write
+  conditionally. The library's stores refuse an update that changes the organization's slug or external SCIM tenants;
+  `UpsertAsync` is what claims and releases those tenants.
+- A paged organization listing leaves out, and logs, a row it cannot read instead of failing.
+- A paging cursor whose key the store cannot hold (NUL on PostgreSQL, over 1024 bytes on DynamoDB) is refused as `invalid_cursor`.
 
 ### Fixed
 - **A restore verifies the whole backup before it changes anything.** Files were checked one at a time between the

@@ -1173,6 +1173,60 @@ public sealed class OrganizationEventCaptureTests
     }
 
     [Fact]
+    public async Task AConditionalUpdate_IsTheInnerStoresOwn_AndPutsNoDeletedOrganisationBack()
+    {
+        await using var rig = new Rig();
+        await rig.OrgsInner.UpsertAsync(OrgRow("Acme"));
+
+        var written = await rig.Orgs.TryUpdateAsync(Org, row =>
+        {
+            rig.OrgsInner.DeleteAsync(Org).GetAwaiter().GetResult();
+            row.DisplayName = "Renamed";
+            return true;
+        });
+
+        Assert.False(written);
+        Assert.Null(await rig.OrgsInner.GetAsync(Org));
+    }
+
+    [Fact]
+    public async Task ARecheckThatOnlyNotesWhenADomainWasFoundOrMissed_FiresNoEvent_AndALapseDoes()
+    {
+        await using var rig = new Rig();
+        await rig.OrgsInner.UpsertAsync(OrgRow("Acme", Dom("acme.com", DateTimeOffset.UtcNow)));
+        var at = DateTimeOffset.UtcNow;
+
+        Assert.True(await rig.Orgs.TryUpdateAsync(Org, row =>
+        {
+            var claim = row.Domains[0];
+            (claim.LastConfirmedAt, claim.FirstMissedAt, claim.LastMissedAt, claim.MissedChecks) = (at, at, at, 1);
+            return true;
+        }));
+        await rig.PumpAsync();
+        Assert.Empty(rig.Types);
+
+        Assert.True(await rig.Orgs.TryUpdateAsync(Org, row =>
+        {
+            row.Domains[0].LapsedAt = at;
+            return true;
+        }));
+        await rig.PumpAsync();
+        Assert.Equal([OrganizationEventTypes.Updated], rig.Types);
+    }
+
+    [Fact]
+    public async Task ANullAmongTheStoredDomains_DoesNotStopTheEvent()
+    {
+        await using var rig = new Rig();
+        await rig.OrgsInner.UpsertAsync(OrgRow("Acme", Dom("acme.com"), null!));
+
+        await rig.Orgs.UpsertAsync(OrgRow("Renamed", Dom("acme.com"), null!));
+        await rig.PumpAsync();
+
+        Assert.Equal([OrganizationEventTypes.Updated], rig.Types);
+    }
+
+    [Fact]
     public async Task InMemoryStore_PendingEntries_ListOldestFirstBeforeACutoff_AndAreCopies()
     {
         var store = new InMemoryOrganizationEventStore();

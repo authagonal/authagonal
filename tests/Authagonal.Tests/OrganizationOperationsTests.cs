@@ -545,6 +545,21 @@ public sealed partial class OrganizationOperationsTests
         Assert.NotEmpty(result.Message!);
     }
 
+    [Theory]
+    [InlineData("org\0_01", 1)]
+    [InlineData("a", 1025)]
+    public async Task ListPage_CursorKeySomeStoreCannotHold_PagesOnTheDefaultStore(string unit, int count)
+    {
+        await CreateOkAsync("any");
+        var cursor = KeysetCursor.Encode(string.Concat(Enumerable.Repeat(unit, count)));
+
+        var result = await _ops.ListPageAsync(cursor, 2, Ct);
+
+        // Both keys sort before every generated "org_" id.
+        Assert.True(result.Succeeded);
+        Assert.Single(result.Value!.Items);
+    }
+
     // -----------------------------------------------------------------------
     // AddMember
     // -----------------------------------------------------------------------

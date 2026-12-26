@@ -207,7 +207,8 @@ internal static class OrganizationEventDiff
     private static Dictionary<string, OrganizationDomain> ByName(IEnumerable<OrganizationDomain> domains)
     {
         var map = new Dictionary<string, OrganizationDomain>(StringComparer.Ordinal);
-        foreach (var d in domains) map.TryAdd(d.Domain, d);
+        foreach (var d in domains)
+            if (d is not null) map.TryAdd(d.Domain, d);
         return map;
     }
 
@@ -228,12 +229,20 @@ internal static class OrganizationEventDiff
         return JsonSerializer.SerializeToUtf8Bytes(c, Json.Organization);
     }
 
-    /// <summary>A domain serialised without the fields D-4 ignores (CreatedAt) or rules on separately (VerifiedAt).</summary>
+    /// <summary>
+    /// A domain serialised without the fields D-4 ignores (CreatedAt, and when the re-check last found or missed the
+    /// record) or rules on separately (VerifiedAt). <see cref="OrganizationDomain.LapsedAt"/> is compared: it changes
+    /// what the domain admits.
+    /// </summary>
     private static byte[] CanonicalDomain(OrganizationDomain d)
     {
         var c = JsonSerializer.Deserialize(JsonSerializer.SerializeToUtf8Bytes(d, Json.OrganizationDomain), Json.OrganizationDomain)!;
         c.CreatedAt = default;
         c.VerifiedAt = null;
+        c.LastConfirmedAt = null;
+        c.FirstMissedAt = null;
+        c.LastMissedAt = null;
+        c.MissedChecks = 0;
         return JsonSerializer.SerializeToUtf8Bytes(c, Json.OrganizationDomain);
     }
 

@@ -716,7 +716,7 @@ Content-Type: application/json
 { "domain": "acme.com" }
 ```
 
-Reivindica o domínio, não verificado. O domínio é primeiro convertido para minúsculas e tem os espaços aparados, e deve ser um nome simples como `acme.com`. Devolve `201` com um cabeçalho `Location` e `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; publique um registro TXT em `recordName` com o valor `recordValue` (veja [Verificação de domínios](organizations#domain-verification)).
+Reivindica o domínio, não verificado. O domínio é primeiro convertido para minúsculas e tem os espaços aparados, e deve ser um nome simples como `acme.com`. Devolve `201` com um cabeçalho `Location` e `{ "domain", "verified", "verifiedAt", "createdAt", "lastConfirmedAt", "firstMissedAt", "lastMissedAt", "missedChecks", "lapsedAt", "recordName", "recordValue" }`; publique um registro TXT em `recordName` com o valor `recordValue` (veja [Verificação de domínios](organizations#domain-verification)).
 
 Para registrar o domínio como verificado na hora e sem prova de DNS (um host que tem a própria prova ou que traz domínios verificados de outro sistema), acrescente `"verified": true`:
 
@@ -727,7 +727,7 @@ Content-Type: application/json
 { "domain": "acme.com", "verified": true }
 ```
 
-`VerifiedAt` é definido de imediato, tanto em uma reivindicação nova quanto em uma não verificada que já existia, que de outro modo daria `409 domain_exists`; um domínio já verificado é devolvido sem alteração. A resposta tem a mesma forma `201`, com `verified: true`. O domínio de outra organização continua dando `409 domain_taken`, e sem o indicador uma reivindicação continua não verificada. A linha de auditoria é `organization.domain_added` (reivindicação nova) ou `organization.domain_verified` (reivindicação existente); o detalhe termina em `proof=none`.
+`VerifiedAt` é definido de imediato, tanto em uma reivindicação nova quanto em uma não verificada que já existia, que de outro modo daria `409 domain_exists`; um domínio já verificado é devolvido sem alteração. A resposta tem a mesma forma `201`, com `verified: true`. O domínio de outra organização continua dando `409 domain_taken`, e sem o indicador uma reivindicação continua não verificada. A linha de auditoria é `organization.domain_added` (reivindicação nova) ou `organization.domain_verified` (reivindicação existente); o detalhe termina em `proof=none`. Uma reivindicação registrada assim não mantém token de verificação, por isso o seu `recordValue` é uma cadeia vazia: não há registro a publicar.
 
 | Status | `error` | Quando |
 |---|---|---|
@@ -742,7 +742,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Consulta o registro TXT. Devolve `200` com o domínio (`verified: true`), inclusive quando já estava verificado. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken` e `409 verification_failed` quando o registro está ausente ou incorreto; seu `error_description` dá o nome e o valor a publicar e o que foi encontrado.
+Consulta o registro TXT. Devolve `200` com o domínio (`verified: true`), inclusive quando já estava verificado; um domínio expirado é consultado de novo e a expiração é anulada. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken` e `409 verification_failed` quando o registro está ausente ou incorreto; seu `error_description` dá o nome e o valor a publicar e o que foi encontrado.
 
 ### Remover um domínio {#remove-domain}
 

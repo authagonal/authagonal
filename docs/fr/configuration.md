@@ -115,6 +115,22 @@ Le démarrage applique cette règle à partir des options du trousseau *résolue
 | `BackgroundServices:GrantReconciliationDelayMinutes` | `10` | Délai initial avant la première réconciliation des octrois |
 | `BackgroundServices:GrantReconciliationIntervalMinutes` | `30` | Intervalle de réconciliation des octrois |
 
+### Revérification des domaines vérifiés {#verified-domain-re-check}
+
+L'enregistrement de chaque domaine d'organisation vérifié est interrogé de nouveau environ une fois par jour, sur le leader du cluster ([Revérification d'un domaine vérifié](organizations#re-checking-a-verified-domain)).
+
+| Paramètre | Par défaut | Description |
+|---|---|---|
+| `Organizations:DomainRecheck:Enabled` | `true` | `false` arrête la revérification. Un domaine déjà caduc le reste jusqu'à ce qu'il soit vérifié de nouveau |
+| `Organizations:DomainRecheck:IntervalHours` | `24` | Fréquence d'interrogation de chaque domaine, à un dixième près. De 1 à 8760 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | Durée pendant laquelle un enregistrement doit manquer, sur au moins trois vérifications, avant que le domaine devienne caduc. De 0 à 365 |
+| `Organizations:DomainRecheck:DelayMinutes` | `10` | Délai initial avant la première exécution. De 0 à 43200 |
+| `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | Fréquence à laquelle le service cherche les domaines à vérifier. De 1 à 43200 |
+| `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | Nombre d'interrogations à partir duquel une exécution n'entame plus de page d'organisations ; la suivante reprend à cet endroit. Au moins 1 |
+| `Organizations:DomainRecheck:ControlName` | `example.com` | Un nom qu'aucun demandeur ne contrôle, interrogé lorsque l'interrogation de l'enregistrement d'un domaine échoue. S'il obtient une réponse, l'échec compte comme une absence ; s'il échoue aussi, rien ne change. Ne le remplacez que par un nom dont l'interrogation échoue chaque fois que le serveur ne peut pas atteindre le DNS où se trouvent les domaines revendiqués, sinon une panne les rend tous caducs. Une valeur qui n'est pas un nom DNS (un nom internationalisé s'écrit sous sa forme `xn--`) empêche le serveur de démarrer |
+
+Une valeur hors de sa plage empêche le serveur de démarrer.
+
 ### Purges des éléments expirés (Azure Table) {#expiry-sweeps-azure-table}
 
 Azure Table Storage n'a pas de TTL : sur le backend Azure, le serveur exécute donc un `TableExpirySweepService` par table (toutes les 15 minutes, uniquement sur le leader du cluster) sur `MfaChallenges`, `RevokedTokens` et `UpstreamRefreshTokens`, et supprime les lignes dont l'expiration est passée. Il ne s'agit que de rétention : chacune de ces lignes est déjà refusée à la lecture par son propre contrôle d'expiration. Une ligne sans expiration déclarée (possible dans `UpstreamRefreshTokens`) n'est délibérément jamais purgée. DynamoDB et SQL nettoient nativement ces trois mêmes tables. Rien à configurer. Une table DynamoDB dont le TTL est déjà activé sur un attribut autre que `ttl` est laissée en l'état, et le serveur journalise au démarrage un avertissement qui nomme la table et les deux attributs.

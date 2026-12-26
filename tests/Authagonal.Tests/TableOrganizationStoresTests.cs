@@ -89,6 +89,115 @@ public class TableOrganizationStoresTests(AzuriteFixture azurite)
 
     // ── IOrganizationStore ───────────────────────────────────────────────────────────────────────
 
+    // ── TryUpdateAsync ───────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_WritesAndLogsTheUpsert()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateWritesAndLogs(NewOrgStore(Prefix(), changeWriter: changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_Declined_WritesNothing()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateWritesNothingWhenDeclined(NewOrgStore(Prefix(), changeWriter: changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_UnknownId_IsFalse()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateOfAnUnknownIdIsFalse(NewOrgStore(Prefix(), changeWriter: changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_RefusesAChangedSlugOrId()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateRefusesAChangedSlugOrId(NewOrgStore(Prefix(), changeWriter: changes), changes);
+    }
+
+    [Theory]
+    [InlineData(CompetingWrite.Disable)]
+    [InlineData(CompetingWrite.RemoveDomain)]
+    [InlineData(CompetingWrite.Delete)]
+    public async Task OrganizationStore_TryUpdate_LosesToACompetingWrite(CompetingWrite competing)
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateLosesTo(competing, NewOrgStore(Prefix(), changeWriter: changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_RefusesChangedExternalTenants() =>
+        await OrganizationStoreContract.TryUpdateRefusesChangedExternalTenants(NewOrgStore(Prefix()));
+
+    // ── ListPageAsync over a row that cannot be read ─────────────────────────────
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task OrganizationStore_ListPage_LeavesOutAnUnreadableRow_AtAnyPosition(int position)
+    {
+        var log = new RecordingErrorLogger<TableOrganizationStore>();
+        var prefix = Prefix();
+        var organizations = T(prefix, "Organizations");
+        var store = new TableOrganizationStore(organizations, T(prefix, "OrganizationSlugs"), EnvPartitioner.Live, logger: log);
+        Func<string, string, object, Task> write = (id, column, value) => organizations.UpsertEntityAsync(
+            new TableEntity(EnvPartitioner.Live.PK("org"), id) { ["Slug"] = id, ["DisplayName"] = "Acme", [column] = value },
+            TableUpdateMode.Replace);
+        await OrganizationStoreContract.ListPageLeavesOutAnUnreadableRow(store, log, position, id => write(id, "DomainsJson", "{not json"));
+    }
+
+    [Theory]
+    [InlineData("MetadataJson", "{not json")]
+    [InlineData("DomainsJson", """[{"domain":null}]""")]
+    [InlineData("Enabled", "yes")]
+    [InlineData("CreatedAt", "yesterday")]
+    public async Task OrganizationStore_ListPage_LeavesOutEveryKindOfUnreadableRow(string column, object value)
+    {
+        var log = new RecordingErrorLogger<TableOrganizationStore>();
+        var prefix = Prefix();
+        var organizations = T(prefix, "Organizations");
+        var store = new TableOrganizationStore(organizations, T(prefix, "OrganizationSlugs"), EnvPartitioner.Live, logger: log);
+        Func<string, string, object, Task> write = (id, column, value) => organizations.UpsertEntityAsync(
+            new TableEntity(EnvPartitioner.Live.PK("org"), id) { ["Slug"] = id, ["DisplayName"] = "Acme", [column] = value },
+            TableUpdateMode.Replace);
+        await OrganizationStoreContract.ListPageLeavesOutAnUnreadableRow(store, log, 2, id => write(id, column, value));
+
+        // The stored value stays out of the log.
+        var (message, exception) = Assert.Single(log.Errors);
+        Assert.DoesNotContain((string)value, $"{message} {exception}", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_ListPage_OfOnlyRowsWithAColumnOfTheWrongType_StillHasANextPage()
+    {
+        var log = new RecordingErrorLogger<TableOrganizationStore>();
+        var prefix = Prefix();
+        var organizations = T(prefix, "Organizations");
+        var store = new TableOrganizationStore(organizations, T(prefix, "OrganizationSlugs"), EnvPartitioner.Live, logger: log);
+        await OrganizationStoreContract.ListPageOfOnlyUnreadableRowsHasANextPage(store, id => organizations.UpsertEntityAsync(
+            new TableEntity(EnvPartitioner.Live.PK("org"), id) { ["Enabled"] = "yes" }, TableUpdateMode.Merge));
+    }
+
+    [Fact]
+    public async Task OrganizationStore_ListPage_OfOnlyUnreadableRows_StillHasANextPage()
+    {
+        var log = new RecordingErrorLogger<TableOrganizationStore>();
+        var prefix = Prefix();
+        var organizations = T(prefix, "Organizations");
+        var store = new TableOrganizationStore(organizations, T(prefix, "OrganizationSlugs"), EnvPartitioner.Live, logger: log);
+        Func<string, string, object, Task> write = (id, column, value) => organizations.UpsertEntityAsync(
+            new TableEntity(EnvPartitioner.Live.PK("org"), id) { ["Slug"] = id, ["DisplayName"] = "Acme", [column] = value },
+            TableUpdateMode.Replace);
+        await OrganizationStoreContract.ListPageOfOnlyUnreadableRowsHasANextPage(store, id => write(id, "DomainsJson", "{not json"));
+    }
+
     [Fact]
     public async Task Organization_round_trips_by_id_and_lists()
     {

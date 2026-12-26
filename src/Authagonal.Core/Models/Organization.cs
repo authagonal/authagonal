@@ -113,7 +113,8 @@ public sealed class Organization
     /// ALL of these hold: the organisation is <see cref="Enabled"/>, this flag is on,
     /// <see cref="AuthUser.EmailConfirmed"/> is true, and the part of <see cref="AuthUser.Email"/>
     /// after its last <c>@</c>, lowercased, EXACTLY equals a <see cref="Domains"/> entry with a
-    /// non-null <see cref="OrganizationDomain.VerifiedAt"/> (no subdomain matching). Admission writes
+    /// non-null <see cref="OrganizationDomain.VerifiedAt"/> and a null
+    /// <see cref="OrganizationDomain.LapsedAt"/> (no subdomain matching). Admission writes
     /// the membership: a new active row with no roles, or an <see cref="MembershipStatus.Invited"/>
     /// row promoted to active with its roles kept.
     /// <para>
@@ -127,9 +128,9 @@ public sealed class Organization
 
     /// <summary>
     /// Email domains this organisation has claimed. Only entries with a non-null
-    /// <see cref="OrganizationDomain.VerifiedAt"/> count for <see cref="AllowAutoMembership"/>; the
-    /// library stores the claims and the host performs verification. Never null: a stored row written
-    /// before this property existed reads back as empty, and assigning null stores empty.
+    /// <see cref="OrganizationDomain.VerifiedAt"/> and a null <see cref="OrganizationDomain.LapsedAt"/> count
+    /// for <see cref="AllowAutoMembership"/>. Never null: a stored row written before this property existed
+    /// reads back as empty, and assigning null stores empty.
     /// </summary>
     public List<OrganizationDomain> Domains
     {

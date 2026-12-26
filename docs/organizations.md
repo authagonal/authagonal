@@ -74,13 +74,13 @@ A `suspended` row is never promoted by any of these routes and never modified by
 
 ### Verified domains and automatic membership
 
-`Organization.Domains` holds the email domains the organization has claimed, each an `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`. `Domain` is stored lowercase, trimmed, with no trailing dot. The admin API stores the claim, proves control with a DNS TXT record carrying `VerificationToken`, and stamps `VerifiedAt` ([Domain verification](#domain-verification)); a host with its own proof can record the domain as verified with `"verified": true`, which stamps `VerifiedAt` with no DNS check.
+`Organization.Domains` holds the email domains the organization has claimed, each an `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`, plus the dates the [re-check](#re-checking-a-verified-domain) keeps (`LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`). `Domain` is stored lowercase, trimmed, with no trailing dot. The admin API stores the claim, proves control with a DNS TXT record carrying `VerificationToken`, and stamps `VerifiedAt` ([Domain verification](#domain-verification)). The record has to stay published: it is [re-checked](#re-checking-a-verified-domain). A host with its own proof can record the domain as verified with `"verified": true`, which stamps `VerifiedAt` with no DNS check and keeps no `VerificationToken`, so no record is looked for; one that stamps `VerifiedAt` itself leaves `VerificationToken` empty for the same reason.
 
 `Organization.AllowAutoMembership` (off by default) lets a user join without an invitation. When the organization is **explicitly** selected (a carried refresh grant, the `organization` parameter, an organization-scoped connection, or a client restricted to exactly that organization) and the user has no active membership, they are made a member if **all** of these hold:
 
 - the organization is enabled and `AllowAutoMembership` is on,
 - `AuthUser.EmailConfirmed` is true,
-- the part of the email after the last `@`, lowercased, **exactly** equals a domain with `VerifiedAt` set. A verified `acme.com` does not admit `user@eu.acme.com`.
+- the part of the email after the last `@`, lowercased, **exactly** equals a domain with `VerifiedAt` set and no `LapsedAt`. A verified `acme.com` does not admit `user@eu.acme.com`.
 
 A missing row is created `active` with no roles; an `invited` row is promoted; a `suspended` row is never touched. It applies at authorize and on every refresh, so while the flag is on, deleting a qualifying member's row does not keep them out (they rejoin at their next token); suspend them instead. An organization inherited only from `AuthUser.OrganizationId` never auto-joins. Each auto-join is logged at Information.
 
@@ -119,11 +119,35 @@ A failure answers `{ "error": "<code>", "error_description": "..." }` with `400`
 
 `POST /api/v1/organizations/{id}/domains` with `{ "domain": "acme.com" }` claims the domain, unverified, and answers `201` with the record to publish: `recordName` (`_authagonal-org.acme.com`) and `recordValue` (`authagonal-org-verify=<token>`). The token is 256 random bits, one per claim. Publish a TXT record at that name with exactly that value, then call `POST /api/v1/organizations/{id}/domains/acme.com/verify`.
 
-A match stamps `VerifiedAt` and writes `organization.domain_verified`. A miss is `409 verification_failed`, never a `200` with `verified: false`, and its description spells out the record name and value to publish and what was found there. Verifying a verified domain returns it unchanged. One domain belongs to at most one organization, verified or not (`domain_taken`). Removing a domain stops future auto-joins and evicts nobody.
+A match stamps `VerifiedAt` and writes `organization.domain_verified`. A miss is `409 verification_failed`, never a `200` with `verified: false`, and its description spells out the record name and value to publish and what was found there. Verifying a verified domain returns it unchanged, unless it has lapsed: then the record is looked up again, and a match lifts the lapse and writes `organization.domain_recovered`. One domain belongs to at most one organization, verified or not (`domain_taken`). Removing a domain stops future auto-joins and evicts nobody.
 
-The DNS read goes through `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` returns the TXT values published at a name, an empty list when there are none, and throws when the lookup fails (reported as `verification_failed`; the exception's own text is never returned). The default reads real DNS through DnsClient and joins the character-strings of a record into one value. It is registered with `TryAdd`, so a resolver you register before `AddAuthagonal()` (an internal one, DNS-over-HTTPS) wins.
+The DNS read goes through `ITxtResolver` (`Authagonal.Core.Services`): `ResolveTxtAsync(name, ct)` returns the TXT values published at a name, an empty list when the name's servers answer that there are none, and throws when the lookup fails (reported as `verification_failed`; the exception's own text is never returned). The default reads real DNS through DnsClient and joins the character-strings of a record into one value. It is registered with `TryAdd`, so a resolver you register before `AddAuthagonal()` (an internal one, DNS-over-HTTPS) wins. A resolver of your own must not keep a cache of its own: every call has to ask DNS, or a record that has been removed goes on being found.
 
-**Verified without a DNS proof.** A host that already holds its own proof of a domain, or is carrying verified domains in from another system, skips the TXT record: `POST /api/v1/organizations/{id}/domains` with `{ "domain": "acme.com", "verified": true }` records the claim as verified at once, on a new claim and on an existing unverified one, and stamps `VerifiedAt`. Another organization's domain is still `409 domain_taken`, and without the flag a claim stays unverified. The audit row is `organization.domain_added` (a new claim) or `organization.domain_verified` (an existing one), its detail ending `proof=none`.
+### Re-checking a verified domain
+
+A domain can change hands, so the proof is not kept for good. About once a day the server looks up the record of every verified domain again. A lookup ends in one of three ways:
+
+- **Found**: the record is there with the claim's token. `LastConfirmedAt` is set and any earlier misses are cleared.
+- **Missed**: DNS answers that the name does not exist, that it has no TXT record, or none of its records holds the token. A failed lookup can count as a miss too (see below). `FirstMissedAt` is set on the first miss and `MissedChecks` counts them. The domain **lapses** (`LapsedAt`) once the record has been missing for the whole grace period, 7 days by default, and at least three checks have missed it.
+- **Failed**: a timeout, `SERVFAIL`, `REFUSED`, no resolver, a referral, or anything else that says nothing about the name. The server then looks up a control name, `Organizations:DomainRecheck:ControlName` (`example.com` by default), which no claimant controls. If the control name is answered, the server's DNS works and only this domain's name fails: the check counts as a miss, with the same grace period and audit rows. If the control lookup fails too, nothing changes and the domain stays due, so a later run checks it again. There is no time limit on this: while the control name cannot be answered, a failed lookup is never counted and no domain lapses through one, however long it lasts, and each run logs a warning for every such domain. So a server that cannot make DNS queries never lapses a domain, and the holder of a domain cannot keep an old proof alive by breaking the lookup. That last point holds only where the resolver stops serving an expired record at some time: one configured to serve expired records without a limit goes on answering with the old record when the lookup breaks, and the record is then found.
+
+A lapsed domain no longer admits anyone automatically. Nothing else changes: the organization still holds the domain, so no other organization can claim it, `VerifiedAt` stays, and existing members, their sessions and memberships are untouched. Publishing the record again lifts the lapse at the next check, or at once with `POST /api/v1/organizations/{id}/domains/{domain}/verify`. The organization's SCIM token does not either: it refuses to add a user whose `userName` is in the domain, does not take an account from elsewhere in by an address in it, and does not confirm such an address. [Sign-in rules](#sign-in-rules) on the domain still apply.
+
+The token is public while the record is published, which is a limit of any DNS proof. A later holder of the domain who recorded it can publish it again: the record is then found, which also lifts a lapse. Removing the domain from the organization ends the claim for good, because claiming it again makes a new token. A recursive resolver may also keep answering from its cache until the record's TTL ends, so a removed record can still be found for that long. A resolver configured to serve expired records answers past the TTL too, and with no limit on that an old record can go on being found for good: the resolver the server uses has to limit it.
+
+The first miss and the lapse are each logged as a warning and audited (`organization.domain_missed`, `organization.domain_lapsed`), and `organization.domain_recovered` is written when the record is found again. The admin API returns the domain's `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`, `missedChecks` and `lapsedAt`. `verified` stays `true` on a lapsed domain. Each check that could not be completed is logged as a warning, with the domain's organization and when it was last confirmed.
+
+Only a claim that has both `VerifiedAt` and a `VerificationToken` is re-checked. A host that stamped `VerifiedAt` itself on a claim that has a token is re-checked like any other: clear the token, or switch the re-check off. In the SQL, DynamoDB and Azure Table stores, an organization row that cannot be read is skipped and logged, and its domains are not re-checked until it is repaired.
+
+**After upgrading.** The re-check is on by default. A claim verified by an earlier version counts as last confirmed on its `VerifiedAt`, so it is looked up soon after the first start. If its TXT record has since been deleted, the domain stops admitting new members automatically about a week later. To restore it, publish the record again (the admin API gives the domain's `recordName` and `recordValue`). To switch the re-check off, set `Organizations:DomainRecheck:Enabled` to `false`; a domain that has already lapsed stays lapsed until it is verified again. The other settings are in [Configuration](configuration#verified-domain-re-check).
+
+**Who runs it.** `AddAuthagonal` runs the re-check as a hosted service on the cluster leader. A host built on `AddAuthagonalCore`, such as a multi-tenant one, does not get the service: call `OrganizationOperations.RevalidateDomainsAsync(options, cursor, ct)` on one node, in each tenant's scope, passing that tenant's `NextCursor` back on its next call.
+
+If the server's resolver answers that a name does not exist when it merely does not serve it (split-horizon or filtering DNS), that counts as a miss: register your own `ITxtResolver`, or switch the re-check off. The control name must be one that fails whenever the server cannot reach the DNS its claimed domains live in. Change `Organizations:DomainRecheck:ControlName` only when the server's resolver answers for the claimed domains and not for `example.com`. A name that only an internal resolver serves would be answered while every public domain fails, and those domains would lapse.
+
+During a rolling upgrade, an older node that saves an organization drops the new fields. The grace period then starts again, and a lapsed domain admits members until it lapses again. Older nodes ignore a lapse.
+
+**Verified without a DNS proof.** A host that already holds its own proof of a domain, or is carrying verified domains in from another system, skips the TXT record: `POST /api/v1/organizations/{id}/domains` with `{ "domain": "acme.com", "verified": true }` records the claim as verified at once, on a new claim and on an existing unverified one, and stamps `VerifiedAt`. Another organization's domain is still `409 domain_taken`, and without the flag a claim stays unverified. The audit row is `organization.domain_added` (a new claim) or `organization.domain_verified` (an existing one), its detail ending `proof=none`. The claim keeps no verification token, so there is no record to publish and the re-check leaves it alone. A claim that is already verified keeps its token and is still re-checked, and `"verified": true` does not lift a lapse. On a claim with no token, `recordValue` is an empty string; `verify` on such a claim that is unverified or lapsed first gives it a token, and answers `409 verification_failed` with the record to publish.
 
 ## Backfill
 
@@ -217,7 +241,7 @@ The endpoints are thin here too: `OrganizationSignInRulesOperations` has `GetSig
 
 ## Audit actions
 
-Every write goes through `IAuditLogger`, with entity type `organization` (`user` for the last two) and the admin caller's subject as the actor.
+Every write goes through `IAuditLogger`, with entity type `organization` (`user` for the last two) and the admin caller's subject as the actor (the [re-check](#re-checking-a-verified-domain) writes as `system:domain-recheck`).
 
 | Action | Written when | Detail |
 |---|---|---|
@@ -231,6 +255,9 @@ Every write goes through `IAuditLogger`, with entity type `organization` (`user`
 | `organization.member.joined` | an `invited` membership becomes `active` on email confirmation (the actor is the user) | `user=<userId>` |
 | `organization.domain_added` | a domain is claimed | `domain=<domain>` |
 | `organization.domain_verified` | a domain is proved | `domain=<domain>` |
+| `organization.domain_missed` | a verified domain's record is first found to be missing | `domain=<domain>` |
+| `organization.domain_lapsed` | a domain lapses and stops admitting members automatically | `domain=<domain>` |
+| `organization.domain_recovered` | the re-check finds a missing record again, or verifying lifts a lapse | `domain=<domain>` |
 | `organization.domain_removed` | a domain is released | `domain=<domain>` |
 | `organization.sign_in_rules_set` | a sign-in rule is set | `methods=<ids> tenantPins=<n> hostedDomainPins=<n>` |
 | `organization.sign_in_rules_cleared` | a sign-in rule is cleared | the slug |
@@ -252,7 +279,7 @@ A logger that overrides the member can store and read rows by organization; one 
 
 ## Organization events
 
-A host that keeps something of its own in step with organizations (seats, billing, a cache of who may do what) can have the library tell it about every change. Each change to an organization, to one of its memberships or to one of its domains is recorded in the host's own store and then handed to a sink the host registers, whatever made the change: the admin API, an invitation and its activation, automatic membership, an organization-scoped sign-in, SCIM, the purge of a deleted account, or a call a host makes to `OrganizationOperations` or to the stores.
+A host that keeps something of its own in step with organizations (seats, billing, a cache of who may do what) can have the library tell it about every change. Each change to an organization, to one of its memberships or to one of its domains is recorded in the host's own store and then handed to a sink the host registers, whatever made the change: the admin API, an invitation and its activation, automatic membership, an organization-scoped sign-in, SCIM, the purge of a deleted account, or a call a host makes to `OrganizationOperations` or to the stores. A re-check that only records when a domain was last found or missed fires no event; a lapse, and its lifting, are `organization.updated`.
 
 **Events are off until a host turns them on.** Without the call below nothing is recorded, decorated or dispatched, no table is created, and organizations behave as they always did.
 

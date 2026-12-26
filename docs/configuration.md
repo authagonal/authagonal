@@ -116,6 +116,22 @@ Startup enforces this from the *resolved* key-ring options, so it applies identi
 | `BackgroundServices:GrantReconciliationDelayMinutes` | `10` | Initial delay before first grant reconciliation |
 | `BackgroundServices:GrantReconciliationIntervalMinutes` | `30` | Grant reconciliation interval |
 
+### Verified domain re-check
+
+The record of every verified organization domain is looked up again about once a day, on the cluster leader ([Re-checking a verified domain](organizations#re-checking-a-verified-domain)).
+
+| Setting | Default | Description |
+|---|---|---|
+| `Organizations:DomainRecheck:Enabled` | `true` | `false` stops the re-check. A domain that has already lapsed stays lapsed until it is verified again |
+| `Organizations:DomainRecheck:IntervalHours` | `24` | How often each domain is looked up, give or take a tenth. 1 to 8760 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | How long a record has to be missing, over at least three checks, before the domain lapses. 0 to 365 |
+| `Organizations:DomainRecheck:DelayMinutes` | `10` | Initial delay before the first run. 0 to 43200 |
+| `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | How often the service looks for domains that are due. 1 to 43200 |
+| `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | Lookups after which a run takes no further page of organizations; the next run carries on from there. At least 1 |
+| `Organizations:DomainRecheck:ControlName` | `example.com` | A name no claimant controls, looked up when the lookup of a domain's record fails. If it is answered, the failure counts as a miss; if it fails too, nothing changes. Change it only to a name that fails whenever the server cannot reach the DNS its claimed domains live in, or an outage there lapses all of them. A value that is not a DNS name (an internationalised one goes in its `xn--` form) stops the server at startup |
+
+A value outside its range stops the server at startup.
+
 ### Expiry sweeps (Azure Table)
 
 Azure Table Storage has no TTL, so on the Azure backend the server runs a `TableExpirySweepService` per table (every 15 minutes, on the cluster leader only) over `MfaChallenges`, `RevokedTokens` and `UpstreamRefreshTokens`, deleting rows whose expiry has passed. It is retention only: every one of those rows is already refused on read by its own expiry check. A row with no stated expiry (possible on `UpstreamRefreshTokens`) is deliberately never swept. DynamoDB and SQL collect the same three tables natively. Nothing to configure. A DynamoDB table that already has TTL enabled on an attribute other than `ttl` is left as it is, and the server logs a warning at startup naming the table and both attributes.

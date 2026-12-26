@@ -184,6 +184,14 @@ internal sealed class OrganizationScimWriter(
         await signInRules.DomainHolderAsync(email, ct) == organization.Id;
 
     /// <summary>
+    /// Whether <paramref name="organization"/> may take somebody in, or vouch for them, by <paramref name="email"/>:
+    /// it holds the domain (<see cref="HoldsDomainAsync"/>) and its claim has not lapsed. Managing the people it
+    /// already has asks only whether it holds the domain.
+    /// </summary>
+    internal async Task<bool> AdmitsAddressAsync(Organization organization, string? email, CancellationToken ct) =>
+        await signInRules.AdmittingDomainHolderAsync(email, ct) == organization.Id;
+
+    /// <summary>
     /// Whether <paramref name="email"/> is in a domain another organisation holds. An address nobody holds is not.
     /// </summary>
     internal async Task<bool> IsAnothersAddressAsync(Organization organization, string? email, CancellationToken ct) =>
@@ -821,8 +829,8 @@ internal sealed class OrganizationScimWriter(
         write.Undo.Add(a => (a.Email, a.NormalizedEmail, a.EmailConfirmed) = (oldEmail, oldNormalized, oldConfirmed));
         account.Email = email;
         account.NormalizedEmail = email.ToUpperInvariant();
-        // The organisation vouches for addresses in its own domain and for no others.
-        account.EmailConfirmed = await HoldsDomainAsync(write.Organization, email, ct);
+        // The organisation vouches for addresses in its own domain, while that has not lapsed, and for no others.
+        account.EmailConfirmed = await AdmitsAddressAsync(write.Organization, email, ct);
 
         bool Changes() =>
             email is not null || givenName != account.FirstName || familyName != account.LastName || locale != account.Locale;

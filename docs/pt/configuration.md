@@ -115,6 +115,22 @@ O arranque impõe isto a partir das opções *resolvidas* do anel de chaves, pel
 | `BackgroundServices:GrantReconciliationDelayMinutes` | `10` | Atraso inicial antes da primeira reconciliação de concessões |
 | `BackgroundServices:GrantReconciliationIntervalMinutes` | `30` | Intervalo de reconciliação de concessões |
 
+### Nova verificação de domínios verificados {#verified-domain-re-check}
+
+O registro de cada domínio de organização verificado é consultado de novo cerca de uma vez por dia, no líder do cluster ([Nova verificação de um domínio verificado](organizations#re-checking-a-verified-domain)).
+
+| Definição | Predefinição | Descrição |
+|---|---|---|
+| `Organizations:DomainRecheck:Enabled` | `true` | `false` para a nova verificação. Um domínio que já expirou continua expirado até ser verificado de novo |
+| `Organizations:DomainRecheck:IntervalHours` | `24` | Com que frequência cada domínio é consultado, com uma margem de um décimo. De 1 a 8760 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | Durante quanto tempo um registro tem de faltar, ao longo de pelo menos três verificações, até o domínio expirar. De 0 a 365 |
+| `Organizations:DomainRecheck:DelayMinutes` | `10` | Atraso inicial antes da primeira execução. De 0 a 43200 |
+| `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | Com que frequência o serviço procura domínios pendentes. De 1 a 43200 |
+| `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | Consultas a partir das quais uma execução não inicia outra página de organizações; a seguinte continua daí. No mínimo 1 |
+| `Organizations:DomainRecheck:ControlName` | `example.com` | Um nome que nenhum requerente controla, consultado quando a consulta do registro de um domínio falha. Se for respondido, a falha conta como ausência; se também falhar, nada muda. Altere-o apenas para um nome que falhe sempre que o servidor não consiga chegar ao DNS onde estão os domínios reivindicados; caso contrário, uma indisponibilidade faz todos expirarem. Um valor que não é um nome DNS (um internacionalizado vai na forma `xn--`) impede o servidor de iniciar |
+
+Um valor fora do seu intervalo impede o servidor de arrancar.
+
 ### Varreduras de expiração (Azure Table) {#expiry-sweeps-azure-table}
 
 O Azure Table Storage não tem TTL, pelo que, no backend Azure, o servidor executa um `TableExpirySweepService` por tabela (a cada 15 minutos, apenas no líder do cluster) sobre `MfaChallenges`, `RevokedTokens` e `UpstreamRefreshTokens`, eliminando as linhas cuja expiração já passou. Serve apenas a retenção: cada uma dessas linhas já é recusada na leitura pela sua própria verificação de expiração. Uma linha sem expiração indicada (possível em `UpstreamRefreshTokens`) deliberadamente nunca é varrida. O DynamoDB e o SQL tratam nativamente das mesmas três tabelas. Não há nada a configurar. Uma tabela DynamoDB que já tenha o TTL ativado num atributo diferente de `ttl` é deixada como está, e o servidor regista no arranque um aviso que indica a tabela e ambos os atributos.

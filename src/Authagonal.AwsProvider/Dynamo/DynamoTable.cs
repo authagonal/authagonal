@@ -329,6 +329,35 @@ public sealed class DynamoTable(IAmazonDynamoDB db, string name)
     }
 
     /// <summary>
+    /// Replaces the item only if it exists and the named string attribute still equals
+    /// <paramref name="expected"/>. False when another writer got there first. Never inserts.
+    /// </summary>
+    /// <remarks>
+    /// The compare-and-set for items that carry no <c>_v</c> and are also written unconditionally, where
+    /// a version check would not see those writes.
+    /// </remarks>
+    public async Task<bool> UpdateIfAttrEqualsAsync(
+        Dictionary<string, AttributeValue> item, string attribute, string expected, CancellationToken ct = default)
+    {
+        try
+        {
+            await db.PutItemAsync(new PutItemRequest
+            {
+                TableName = name,
+                Item = item,
+                ConditionExpression = "attribute_exists(pk) AND #a = :expected",
+                ExpressionAttributeNames = new Dictionary<string, string> { ["#a"] = attribute },
+                ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":expected"] = new() { S = expected } },
+            }, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Adds one to a numeric counter attribute and returns the value after the increment, treating a
     /// missing item or attribute as zero.
     /// </summary>

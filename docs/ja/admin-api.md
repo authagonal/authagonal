@@ -691,7 +691,7 @@ Content-Type: application/json
 { "domain": "acme.com" }
 ```
 
-未検証のままドメインを申請します。ドメインは先に小文字化され、空白が除去され、`acme.com` のような単純な名前である必要があります。`Location` ヘッダーと `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }` を伴って `201` を返します。`recordName` に値 `recordValue` の TXT レコードを公開してください([ドメインの検証](organizations#domain-verification)を参照)。
+未検証のままドメインを申請します。ドメインは先に小文字化され、空白が除去され、`acme.com` のような単純な名前である必要があります。`Location` ヘッダーと `{ "domain", "verified", "verifiedAt", "createdAt", "lastConfirmedAt", "firstMissedAt", "lastMissedAt", "missedChecks", "lapsedAt", "recordName", "recordValue" }` を伴って `201` を返します。`recordName` に値 `recordValue` の TXT レコードを公開してください([ドメインの検証](organizations#domain-verification)を参照)。
 
 DNS の証明なしにドメインをただちに検証済みとして登録するには(自前の証明を持つホストや、別のシステムから検証済みドメインを取り込むホスト向け)、`"verified": true` を加えます。
 
@@ -702,7 +702,7 @@ Content-Type: application/json
 { "domain": "acme.com", "verified": true }
 ```
 
-`VerifiedAt` はその場で設定されます。新しい申請でも、本来なら `409 domain_exists` になる既存の未検証の申請でも同じで、すでに検証済みのドメインはそのまま返されます。応答は同じ `201` の形で、`verified: true` になります。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。
+`VerifiedAt` はその場で設定されます。新しい申請でも、本来なら `409 domain_exists` になる既存の未検証の申請でも同じで、すでに検証済みのドメインはそのまま返されます。応答は同じ `201` の形で、`verified: true` になります。他の組織のドメインは引き続き `409 domain_taken` で、フラグがなければ申請は未検証のままです。監査行は `organization.domain_added`(新しい申請)または `organization.domain_verified`(既存の申請)で、詳細は `proof=none` で終わります。このように記録した申請は検証トークンを保持しないため、`recordValue` は空文字列になります。公開するレコードはありません。
 
 | ステータス | `error` | 条件 |
 |---|---|---|
@@ -717,7 +717,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-TXT レコードを照会します。すでに検証済みの場合も含め、`200` でドメイン(`verified: true`)を返します。`404 organization_not_found`、`404 domain_not_found`、`409 domain_taken`、およびレコードがない、または誤っている場合の `409 verification_failed` があります。その `error_description` には、公開すべき名前と値、および見つかったものが記されます。
+TXT レコードを照会します。すでに検証済みの場合も含め、`200` でドメイン(`verified: true`)を返します。失効したドメインは改めて照会し、失効を解除します。`404 organization_not_found`、`404 domain_not_found`、`409 domain_taken`、およびレコードがない、または誤っている場合の `409 verification_failed` があります。その `error_description` には、公開すべき名前と値、および見つかったものが記されます。
 
 ### ドメインの削除 {#remove-domain}
 

@@ -117,7 +117,7 @@ internal static class OrganizationScimUserEndpoints
             var directory = Directory.For(http, organization);
             var account = await directory.Users.FindByEmailAsync(email, ct);
             var row = account is null ? null : await directory.Memberships.GetAsync(organization.Id, account.Id, ct);
-            var holdsEmail = await writer.HoldsDomainAsync(organization, email, ct);
+            var holdsEmail = await writer.AdmitsAddressAsync(organization, email, ct);
             var link = row?.Scim is { Unlinked: false } linked ? linked : null;
 
             // Linked, but by a request like this one that failed and could not take back what it had written.
@@ -144,6 +144,10 @@ internal static class OrganizationScimUserEndpoints
                 throw ScimRefusal.Taken($"User with userName '{userName}' already exists");
             }
             await directory.RefuseTakenAsync(userName, request.ExternalId.Value, account?.Id, ct);
+            // Only here, so that somebody already linked is still answered as taken: past this they are taken in.
+            if (!await writer.AdmitsAddressAsync(organization, userName, ct))
+                throw ScimRefusal.Invalid(
+                    $"The domain '{domain}' has lapsed: it admits nobody until its DNS record is found again");
 
             var makes = account is null;
             // An account on another organisation's address is not signed in as this one's by default.

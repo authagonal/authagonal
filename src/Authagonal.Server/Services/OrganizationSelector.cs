@@ -458,7 +458,8 @@ public sealed class OrganizationSelector(
         // EXACT match only. A subdomain may be delegated to someone the organisation does not control.
         foreach (var domain in organization.Domains)
         {
-            if (domain.VerifiedAt is not null &&
+            // A lapsed domain is still the organisation's, but its proof is too old to admit anyone new.
+            if (domain.VerifiedAt is not null && domain.LapsedAt is null &&
                 string.Equals(domain.Domain, emailDomain, StringComparison.Ordinal))
                 return true;
         }

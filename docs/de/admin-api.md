@@ -716,7 +716,7 @@ Content-Type: application/json
 { "domain": "acme.com" }
 ```
 
-Beansprucht die Domain, unverifiziert. Die Domain wird zuvor in Kleinbuchstaben umgewandelt und von Leerzeichen befreit und muss ein einfacher Name wie `acme.com` sein. Liefert `201` mit einem `Location`-Header und `{ "domain", "verified", "verifiedAt", "createdAt", "recordName", "recordValue" }`; veröffentlichen Sie unter `recordName` einen TXT-Eintrag mit dem Wert `recordValue` (siehe [Domain-Verifizierung](organizations#domain-verification)).
+Beansprucht die Domain, unverifiziert. Die Domain wird zuvor in Kleinbuchstaben umgewandelt und von Leerzeichen befreit und muss ein einfacher Name wie `acme.com` sein. Liefert `201` mit einem `Location`-Header und `{ "domain", "verified", "verifiedAt", "createdAt", "lastConfirmedAt", "firstMissedAt", "lastMissedAt", "missedChecks", "lapsedAt", "recordName", "recordValue" }`; veröffentlichen Sie unter `recordName` einen TXT-Eintrag mit dem Wert `recordValue` (siehe [Domain-Verifizierung](organizations#domain-verification)).
 
 Um die Domain sofort und ohne DNS-Nachweis als verifiziert einzutragen (ein Host, der einen eigenen Nachweis hat oder verifizierte Domains aus einem anderen System übernimmt), fügen Sie `"verified": true` hinzu:
 
@@ -727,7 +727,7 @@ Content-Type: application/json
 { "domain": "acme.com", "verified": true }
 ```
 
-`VerifiedAt` wird sofort gesetzt, bei einem neuen Anspruch und bei einem bestehenden unverifizierten, der sonst `409 domain_exists` ergibt; eine bereits verifizierte Domain wird unverändert zurückgegeben. Die Antwort hat dieselbe `201`-Form, mit `verified: true`. Die Domain einer anderen Organisation bleibt `409 domain_taken`, und ohne das Flag bleibt ein Anspruch unverifiziert. Die Audit-Zeile ist `organization.domain_added` (neuer Anspruch) oder `organization.domain_verified` (bestehender Anspruch); ihr Detail endet auf `proof=none`.
+`VerifiedAt` wird sofort gesetzt, bei einem neuen Anspruch und bei einem bestehenden unverifizierten, der sonst `409 domain_exists` ergibt; eine bereits verifizierte Domain wird unverändert zurückgegeben. Die Antwort hat dieselbe `201`-Form, mit `verified: true`. Die Domain einer anderen Organisation bleibt `409 domain_taken`, und ohne das Flag bleibt ein Anspruch unverifiziert. Die Audit-Zeile ist `organization.domain_added` (neuer Anspruch) oder `organization.domain_verified` (bestehender Anspruch); ihr Detail endet auf `proof=none`. Ein so erfasster Anspruch behält kein Verifizierungstoken, sein `recordValue` ist daher eine leere Zeichenfolge: Es gibt keinen Eintrag zu veröffentlichen.
 
 | Status | `error` | Wann |
 |---|---|---|
@@ -742,7 +742,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Fragt den TXT-Eintrag ab. Liefert `200` mit der Domain (`verified: true`), auch wenn sie bereits verifiziert war. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken` und `409 verification_failed`, wenn der Eintrag fehlt oder falsch ist; seine `error_description` nennt Name und Wert, die zu veröffentlichen sind, und was gefunden wurde.
+Fragt den TXT-Eintrag ab. Liefert `200` mit der Domain (`verified: true`), auch wenn sie bereits verifiziert war; eine verfallene Domain wird erneut abgefragt und der Verfall aufgehoben. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken` und `409 verification_failed`, wenn der Eintrag fehlt oder falsch ist; seine `error_description` nennt Name und Wert, die zu veröffentlichen sind, und was gefunden wurde.
 
 ### Domain entfernen {#remove-domain}
 
