@@ -152,7 +152,28 @@ public sealed class OrganizationDomainRecheckRowTests
     }
 
     [Fact]
-    public async Task WhereNoRecordWasFound_NothingIsStampedOrWritten()
+    public async Task WhereNoRecordWasFoundAndACheckDidNotComplete_NothingIsStampedOrWritten()
+    {
+        var store = new WritableOrganizationStore();
+        await store.UpsertAsync(HealthyMonth.Seed(1));
+        var dns = HealthyMonth.Published(1);
+        dns.Fail(OrganizationDomainRecord.Name(HealthyMonth.Name(0)), new TimeoutException());
+        dns.Fail(new OrganizationDomainRecheckOptions().ControlName, new TimeoutException());
+        var clock = new FakeTimeProvider(HealthyMonth.Start);
+        var operations = HealthyMonth.Operations(store, dns, clock);
+        Task<DomainRecheckResult> RunAsync() =>
+            operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal(1, (await RunAsync()).Lookups);
+        clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(1, (await RunAsync()).Lookups);
+        var stored = (await store.GetAsync(HealthyMonth.Id))!;
+        Assert.Null(stored.DomainsCheckedAt);
+        Assert.Null(stored.Domains[0].LastConfirmedAt);
+    }
+
+    [Fact]
+    public async Task WhereEveryMissWasRefused_TheTimeIsStamped_SoTheyWaitForTheirInterval()
     {
         var inner = new WritableOrganizationStore();
         await inner.UpsertAsync(HealthyMonth.Seed(1));
@@ -163,7 +184,24 @@ public sealed class OrganizationDomainRecheckRowTests
 
         Assert.Equal(1, (await RunAsync()).Lookups);
         clock.Advance(TimeSpan.FromHours(1));
-        Assert.Equal(1, (await RunAsync()).Lookups);
+        Assert.Equal(0, (await RunAsync()).Lookups);
+        Assert.Equal(HealthyMonth.Start, (await inner.GetAsync(HealthyMonth.Id))!.DomainsCheckedAt);
+    }
+
+    [Fact]
+    public async Task WhereAMissWasRefusedButACheckDidNotComplete_NothingIsStamped()
+    {
+        var inner = new WritableOrganizationStore();
+        await inner.UpsertAsync(HealthyMonth.Seed(2));
+        var dns = HealthyMonth.Published(2);
+        dns.Publish(OrganizationDomainRecord.Name(HealthyMonth.Name(0)));
+        dns.Fail(OrganizationDomainRecord.Name(HealthyMonth.Name(1)), new TimeoutException());
+        dns.Fail(new OrganizationDomainRecheckOptions().ControlName, new TimeoutException());
+        var operations = HealthyMonth.Operations(new NoRoomForAMiss(inner), dns, new FakeTimeProvider(HealthyMonth.Start));
+
+        var result = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal((2, 2), (result.Lookups, result.Failed));
         Assert.Null((await inner.GetAsync(HealthyMonth.Id))!.DomainsCheckedAt);
     }
 

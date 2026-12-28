@@ -102,6 +102,7 @@ public sealed partial class OrganizationOperations
         var startedAt = _clock.GetUtcNow();
         var found = new HashSet<(string Domain, string Token)>();
         var incomplete = new Dictionary<(string Domain, string Token), DateTimeOffset>();
+        var refused = 0;
         var withoutRoom = 0;
         foreach (var (claim, healthy, confirmed) in due)
         {
@@ -110,6 +111,7 @@ public sealed partial class OrganizationOperations
             if (check == ClaimCheck.NoRoom) withoutRoom++;
             if (!healthy) continue;
             if (check == ClaimCheck.Found) found.Add((claim.Domain, claim.Token));
+            else if (check == ClaimCheck.NoRoom) refused++;
             else if (check == ClaimCheck.Incomplete) incomplete[(claim.Domain, claim.Token)] = confirmed;
         }
 
@@ -121,8 +123,9 @@ public sealed partial class OrganizationOperations
                 org.Id, withoutRoom - MaxNamedWithoutRoom);
         }
 
-        // Where none was found there is nothing to write.
-        if (found.Count > 0 && incomplete.Count <= MaxIncompleteToDate)
+        // Where none was found there is nothing to write, unless every check completed and a miss was refused for
+        // room: with no stamp, those of them with no date of their own would be looked up again at every sweep.
+        if ((found.Count > 0 || (refused > 0 && incomplete.Count == 0)) && incomplete.Count <= MaxIncompleteToDate)
         {
             // A stamp speaks for every claim with no date of its own, so only a run that looked those up, or an
             // organisation that has none, may move it.
