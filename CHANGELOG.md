@@ -486,12 +486,13 @@
   carry it from before the upgrade. Releases up to v0.21.0 stored names of any length: if the deployment ran one, look
   for accounts with attributes beginning `authagonal:server_record_no_registration_can_write:` before upgrading. An
   administrator's `POST /api/v1/profile/confirm-email`, and a first sign-in through a connection trusted for the
-  address that takes over an unconfirmed account, record it too. An invitation accepted before this release is
+  address that takes over an unconfirmed account, record it too. So does an address that was confirmed and stops being
+  so: a directory's move to a domain the organization does not vouch for, an administrator's `emailConfirmed: false`,
+  and an import or migration that says the address is unverified. An invitation accepted before this release is
   recognised only where it was into an organization. **Before pressing resend:** it still removes all of the above from
   an account that was imported, or created by an administrator, and never confirmed, even one in daily use; from one
-  already linked to an external sign-in before this release; and from one whose address was only marked confirmed with
-  `emailConfirmed` and was later set unconfirmed. For those, mark the address confirmed or have the person use the
-  password reset instead.
+  already linked to an external sign-in before this release; and from one whose address stopped being confirmed before
+  this release. For those, mark the address confirmed or have the person use the password reset instead.
   `UserInviteOperations`' public constructor now takes an `IMfaStore` and, optionally, an `IRevokedTokenStore`.
 - **A provisioning app is not told an organization the person is suspended in or removed from.** `/try` leaves
   `organizationId` out when the account's own value names such an organization; the account is not changed. Suspending

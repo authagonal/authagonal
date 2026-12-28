@@ -265,4 +265,39 @@ public partial class DuendeMigrationArchetypeTests
 
         GC.KeepAlive(tableClients);
     }
+
+    // An upsert writes the source's row over the target's. Where that leaves unconfirmed an address the target had
+    // confirmed, the record that its holder had the use of the account is written, and a later rerun keeps it, so
+    // that an invitation sent afterwards removes no sign-in method.
+    [Fact]
+    public async Task An_upsert_that_unconfirms_an_address_records_that_it_had_been_confirmed()
+    {
+        var source = await SeedAsync("Unconfirms", async conn =>
+        {
+            await AddUser(conn, "was-confirmed", "was-confirmed@rerun.test", null, twoFactor: false);
+            await AddUser(conn, "never-confirmed", "never-confirmed@rerun.test", null, twoFactor: false);
+            await Exec(conn, "UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'never-confirmed';");
+        });
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        await NewEngine(stores).RunAsync(RunOptions(source));
+        await using (var conn = new SqlConnection(source))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, "UPDATE AspNetUsers SET EmailConfirmed = 0;");
+        }
+
+        foreach (var rerun in new[] { 1, 2 })
+        {
+            var report = await NewEngine(stores).RunAsync(RunOptions(source, UsersMode.Upsert));
+            Assert.Empty(report.Errors);
+
+            var was = (await stores.Users.GetAsync("was-confirmed"))!;
+            Assert.False(was.EmailConfirmed, $"rerun {rerun}");
+            Assert.Contains(UserInviteOperations.ConfirmedByLinkAttribute, was.CustomAttributes.Keys);
+            var never = (await stores.Users.GetAsync("never-confirmed"))!;
+            Assert.DoesNotContain(UserInviteOperations.ConfirmedByLinkAttribute, never.CustomAttributes.Keys);
+        }
+
+        GC.KeepAlive(tableClients);
+    }
 }

@@ -2,6 +2,7 @@ using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Migration;
+using Authagonal.Server.Services;
 using Authagonal.SqlProvider.Sql;
 using Authagonal.SqlProvider.Stores;
 using Authagonal.Tests.Infrastructure;
@@ -434,6 +435,33 @@ public sealed class NdjsonUserImportEngineTests : IAsyncLifetime
 
         var updated = await _stores.Users.FindByEmailAsync("ada@example.com");
         Assert.Equal("New Name", updated!.CustomAttributes["displayName"]);
+    }
+
+    // A file that says unverified leaves a confirmed address unconfirmed. Whoever held it had the use of the account,
+    // and the record of that is what stops a later invitation removing their sign-in methods.
+    [Fact]
+    public async Task OnDuplicateUpdate_AConfirmedAddressSaidToBeUnverified_IsRecordedAsInUse()
+    {
+        await Engine().RunAsync(new NdjsonUserImportOptions
+        {
+            Input = WriteNdjson(
+                """{"email":"ada@example.com","emailVerified":true}""",
+                """{"email":"bob@example.com","emailVerified":false}"""),
+        });
+
+        await Engine().RunAsync(new NdjsonUserImportOptions
+        {
+            Input = WriteNdjson(
+                """{"email":"ada@example.com","emailVerified":false}""",
+                """{"email":"bob@example.com","emailVerified":false}"""),
+            OnDuplicate = OnDuplicateAction.Update,
+        });
+
+        var ada = (await _stores.Users.FindByEmailAsync("ada@example.com"))!;
+        Assert.False(ada.EmailConfirmed);
+        Assert.Contains(UserInviteOperations.ConfirmedByLinkAttribute, ada.CustomAttributes.Keys);
+        var bob = (await _stores.Users.FindByEmailAsync("bob@example.com"))!;
+        Assert.DoesNotContain(UserInviteOperations.ConfirmedByLinkAttribute, bob.CustomAttributes.Keys);
     }
 
     [Fact]

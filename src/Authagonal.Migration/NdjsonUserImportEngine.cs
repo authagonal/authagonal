@@ -1,5 +1,7 @@
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Migration;
 
@@ -41,7 +43,7 @@ public sealed class NdjsonUserImportEngine(NdjsonUserImportStores stores, ILogge
             if (line.Length == 0) continue; // blank lines: not counted anywhere in the report
 
             report.TotalLines++;
-            await ProcessLineAsync(lineNumber, line, options, stores, report, now, ct).ConfigureAwait(false);
+            await ProcessLineAsync(lineNumber, line, options, stores, report, now, (ILogger?)logger ?? NullLogger.Instance, ct).ConfigureAwait(false);
 
             sinceLastLog++;
             if (sinceLastLog >= batchSize)
@@ -62,7 +64,7 @@ public sealed class NdjsonUserImportEngine(NdjsonUserImportStores stores, ILogge
 
     private static async Task ProcessLineAsync(
         int lineNumber, string line, NdjsonUserImportOptions options, NdjsonUserImportStores stores,
-        NdjsonUserImportReport report, DateTimeOffset now, CancellationToken ct)
+        NdjsonUserImportReport report, DateTimeOffset now, ILogger logger, CancellationToken ct)
     {
         var parsed = NdjsonUserImportReader.ParseLine(line, options.AllowUnknownFields);
         if (!parsed.IsSuccess)
@@ -96,7 +98,12 @@ public sealed class NdjsonUserImportEngine(NdjsonUserImportStores stores, ILogge
             case OnDuplicateAction.Update:
                 if (!options.DryRun)
                 {
+                    var wasConfirmed = existing.EmailConfirmed;
                     NdjsonUserMapper.ApplyToExisting(existing, record, now);
+                    // Somebody whose address was confirmed had the use of the account, and an invitation sent after
+                    // this is to take nothing from them.
+                    if (wasConfirmed && !existing.EmailConfirmed)
+                        UserInviteOperations.NoteAccepted(existing, logger);
                     try
                     {
                         await stores.Users.UpdateAsync(existing, ct).ConfigureAwait(false);

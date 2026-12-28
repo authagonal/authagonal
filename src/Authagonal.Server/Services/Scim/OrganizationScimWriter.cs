@@ -951,6 +951,10 @@ internal sealed class OrganizationScimWriter(
         write.KeepsUserName = false;
         // The organisation vouches for addresses in its own domain, while that has not lapsed, and for no others.
         account.EmailConfirmed = await AdmitsAddressAsync(write.Organization, email, ct);
+        // Somebody whose address was confirmed had the use of the account, and an invitation sent to the new one is
+        // to take nothing from them.
+        if (oldConfirmed && !account.EmailConfirmed && UserInviteOperations.NoteAccepted(account, logger))
+            write.Undo.Add(a => a.CustomAttributes.Remove(UserInviteOperations.ConfirmedByLinkAttribute));
 
         bool Changes() =>
             email is not null || givenName != account.FirstName || familyName != account.LastName || locale != account.Locale;

@@ -492,6 +492,7 @@ public static class UserEndpoints
         IStringLocalizer<SharedMessages> localizer,
         IAuditLogger audit,
         HttpContext httpContext,
+        ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.UserId))
@@ -532,7 +533,13 @@ public static class UserEndpoints
                 && AccountWrite.Writes(confirmed, then.EmailConfirmed, account.EmailConfirmed)
                 // A confirmation is of the address the request read, not of one the account was moved to since.
                 && (!confirmed || string.Equals(account.Email, then.Email, StringComparison.OrdinalIgnoreCase)))
+            {
+                // Somebody whose address was confirmed had the use of the account, and an invitation sent after this
+                // is to take nothing from them.
+                if (account.EmailConfirmed && !confirmed)
+                    UserInviteOperations.NoteAccepted(account, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!));
                 account.EmailConfirmed = confirmed;
+            }
 
             var deactivated = false;
             if (request.IsActive is { } active && AccountWrite.Writes(active, then.IsActive, account.IsActive))

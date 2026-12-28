@@ -423,6 +423,56 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         Assert.Single(await mfa.GetCredentialsAsync(userId));
     }
 
+    // An address stops being confirmed when the directory moves it to a domain that vouches for nothing, or when an
+    // administrator says so. Somebody whose address was confirmed had the use of the account, so an invitation sent
+    // after that takes nothing from them, though nothing else records that they ever accepted one.
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("administrator")]
+    public async Task AConfirmedAddressThatStopsBeingConfirmed_KeepsTheSignInMethodsThroughAResend(string how)
+    {
+        var userId = (await OkAsync(_admin.PostAsJsonAsync("/api/v1/profile/",
+            new { email = Invited, password = Password, emailConfirmed = true }), HttpStatusCode.Created))
+            .GetProperty("id").GetString()!;
+        // The directory takes the account on as a member.
+        await CreateAsync(_directory, userId, true);
+        var mfa = _factory.Services.GetRequiredService<IMfaStore>();
+        await mfa.CreateCredentialAsync(new MfaCredential
+        {
+            Id = "factor-" + userId, UserId = userId, Type = MfaCredentialType.Totp, CreatedAt = DateTimeOffset.UtcNow,
+        });
+        await Accounts.AddLoginAsync(new ExternalLoginInfo { UserId = userId, Provider = "idp", ProviderKey = userId });
+        var account = (await Accounts.GetAsync(userId))!;
+        account.MfaEnabled = true;
+        await Accounts.UpdateAsync(account);
+        var hash = account.PasswordHash;
+
+        if (how == "directory")
+        {
+            var organizations = _factory.Services.GetRequiredService<IOrganizationStore>();
+            var acme = (await organizations.GetAsync(Acme))!;
+            acme.Domains.Single(d => d.Domain == "acme-two.test").LapsedAt = DateTimeOffset.UtcNow;
+            await organizations.UpsertAsync(acme);
+            // Saved through the API too, so that the domain snapshot is dropped.
+            await OkAsync(_admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}", new { name = Acme }));
+            await MoveAsync(userId);
+        }
+        else
+        {
+            await OkAsync(_admin.PutAsJsonAsync("/api/v1/profile/", new { userId, emailConfirmed = false }));
+        }
+
+        Assert.False((await Accounts.GetAsync(userId))!.EmailConfirmed);
+
+        await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
+
+        var after = (await Accounts.GetAsync(userId))!;
+        Assert.Equal(hash, after.PasswordHash);
+        Assert.True(after.MfaEnabled);
+        Assert.Single(await mfa.GetCredentialsAsync(userId));
+        Assert.Single(await Accounts.GetLoginsAsync(userId));
+    }
+
     // Automatic membership makes an invitee active at a refresh, and at a token an administrator asks for, too.
     // Nobody is signing in at either, so the invitation stays open until they do.
     [Theory]
