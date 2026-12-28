@@ -1648,6 +1648,12 @@ public static class AuthEndpoints
             return SignInRuleResults.Refused(signInRule);
         }
 
+        // Nothing is written for a deactivated account, so its link is not claimed: it is still there if the account
+        // is made active again within the link's lifetime. A deactivation by an administrator or a directory removes
+        // the account's links itself.
+        if (!user.IsActive)
+            return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
+
         // The link is claimed before the password is written, so one redemption at a time changes it, and is put
         // back where the password was not changed.
         if (!await grantStore.TryConsumeAsync(tokenHash, ct))

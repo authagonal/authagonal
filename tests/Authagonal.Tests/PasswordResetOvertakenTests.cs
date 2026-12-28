@@ -144,10 +144,26 @@ public abstract class PasswordResetOvertakenScenarios : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AnAccountDeactivatedBeforeTheLinkIsFollowed_KeepsItsPassword()
+    public async Task AnAccountDeactivatedBeforeTheLinkIsFollowed_KeepsItsPassword_AndTheLink()
     {
         var link = await LinkAsync();
         await ChangeAsync(a => a.IsActive = false);
+
+        await AssertNoLongerGoodAsync(await ResetAsync(link));
+        await AssertPasswordIsAsync(Before);
+
+        await ChangeAsync(a => a.IsActive = true);
+        var response = await ResetAsync(link);
+        Assert.True(response.IsSuccessStatusCode, await BodyAsync(response));
+        await AssertPasswordIsAsync(FromTheLink);
+    }
+
+    [Fact]
+    public async Task AnAdministratorsDeactivation_EndsTheLinkByItself()
+    {
+        var link = await LinkAsync();
+        await DeactivateAsync();
+        await ChangeAsync(a => a.IsActive = true);
 
         await AssertNoLongerGoodAsync(await ResetAsync(link));
 

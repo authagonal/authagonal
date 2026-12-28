@@ -651,7 +651,8 @@
 - **A password reset no longer writes over a change made while it ran.** Where an administrator set a password or
   reset the second factors, the account was deactivated, or the address moved, between the link being followed and the
   password being written, that change now stands: the reset answers `400 invalid_token` and the link is spent. A link
-  followed for a deactivated account is answered the same way and sets no password. A first MFA enrolment completed in
+  followed for a deactivated account is answered the same way and sets no password; where the account was deactivated
+  already when the link was followed, the link is not spent. A first MFA enrolment completed in
   between does not stop a reset; a reset that would write while one is still being completed answers the same way.
 - **On Azure Table, something that may be used once now goes to one caller.** A delete that finds no row answers
   `404` there without throwing, so callers that claimed the same thing at the same moment could all get it: password

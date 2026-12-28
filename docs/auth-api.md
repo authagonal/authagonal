@@ -193,7 +193,7 @@ Content-Type: application/json
 | `error` | Description |
 |---|---|
 | `weak_password` | Doesn't meet strength requirements |
-| `invalid_token` | Token is malformed or no longer good. That includes a deactivated account, and an account whose password, address or second factors somebody else changed while the reset ran: their change stands and a new link is needed. |
+| `invalid_token` | Token is malformed or no longer good. That includes a deactivated account, and an account whose password, address or second factors somebody else changed while the reset ran: their change stands and a new link is needed. A link followed for an account that is already deactivated is not spent: it works if the account is made active again within the link's lifetime. |
 | `token_expired` | Token has expired (default 60-minute validity, configurable via `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | The account kept changing while the password was being written (`409`). Nothing was changed and the link can still be used. |
 | `sign_in_method_not_allowed` | The stored user's organization does not allow a password (`403`, with `allowedMethods`). Asked when the token is redeemed, so a link sent before the rule existed is held too, and the token is not spent. |

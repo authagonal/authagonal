@@ -192,7 +192,7 @@ Content-Type: application/json
 | `error` | Descripción |
 |---|---|
 | `weak_password` | No cumple los requisitos de seguridad |
-| `invalid_token` | El token está mal formado. O el token ya no es válido. Eso incluye una cuenta desactivada y una cuenta cuya contraseña, dirección o segundos factores otra persona cambió mientras se hacía el restablecimiento: su cambio se mantiene y hace falta un enlace nuevo. |
+| `invalid_token` | El token está mal formado. O el token ya no es válido. Eso incluye una cuenta desactivada y una cuenta cuya contraseña, dirección o segundos factores otra persona cambió mientras se hacía el restablecimiento: su cambio se mantiene y hace falta un enlace nuevo. Un enlace abierto para una cuenta que ya está desactivada no se consume: funciona si la cuenta vuelve a activarse mientras el enlace sigue siendo válido. |
 | `token_expired` | El token ha caducado (validez predeterminada de 60 minutos, configurable mediante `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | La cuenta no dejó de cambiar mientras se escribía la contraseña (`409`). No se cambió nada y el enlace todavía se puede usar. |
 | `sign_in_method_not_allowed` | La organización del usuario almacenado no permite la contraseña (`403`, con `allowedMethods`). Se comprueba al canjear el token, así que también cubre un enlace enviado antes de la regla, y el token no se gasta. |
