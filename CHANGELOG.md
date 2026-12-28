@@ -405,10 +405,12 @@
   no further apart than the grace period, or than twice `IntervalHours` where that is longer, count towards it: after a
   longer gap the count and the start begin again, so where checks of a domain come further apart than that (too low a
   `MaxLookupsPerRun` for the number of domains) nothing lapses. The
-  organization still holds the domain and existing
-  members and sessions are untouched, except that a member of two organizations whose OIDC subject or SAML NameID changes is refused
-  by its connection while the domain is lapsed and let in while it is verified. The next check that finds the record,
-  or `verify`, lifts the lapse. A lookup that fails
+  organization still holds the domain, the lapse by itself removes nothing from existing members or their sessions,
+  and the next check that finds the record, or `verify`, lifts the lapse. A change to a member can still cost them
+  something while it lasts. A member of two organizations whose OIDC subject or SAML NameID changes is refused
+  by its connection while the domain is lapsed and let in while it is verified. A directory that moves a member to another address in the domain leaves that address unconfirmed: password sign-in
+  answers `403 email_not_confirmed` until it is confirmed, and a first sign-in through the organization's connection then
+  starts the account's sign-in methods afresh. A lookup that fails
   counts as a miss when a control name (`Organizations:DomainRecheck:ControlName`, default `example.com`) is answered.
   When the control lookup fails too, nothing changes and the domain stays due, so a later run checks it again. **After
   upgrading, a verified domain whose record has since been deleted stops letting people join by their address about a
