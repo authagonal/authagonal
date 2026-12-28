@@ -272,9 +272,6 @@ public sealed class TableOrganizationStore(
         }
     }
 
-    private static StoreItemTooLargeException TooLarge(RequestFailedException ex)
-        => new("The organization is larger than Azure Table Storage accepts.", ex);
-
     private sealed class DeletedMeanwhileException(string organizationId)
         : InvalidOperationException($"Organization '{organizationId}' was deleted while it was being updated.");
 
