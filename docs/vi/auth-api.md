@@ -199,6 +199,8 @@ Content-Type: application/json
 
 Đặt lại thành công cũng xóa cờ `password_change_required` trên người dùng.
 
+Liên kết được gửi qua thư, để đặt lại mật khẩu hoặc để mời, chỉ dùng được khi tài khoản vẫn giữ địa chỉ mà liên kết đã được gửi tới: khi địa chỉ đã đổi, câu trả lời là `400 invalid_token`. Liên kết do bản phát hành trước gửi không ghi nơi đã gửi tới và hoạt động như trước.
+
 ### Phiên {#session}
 
 ```

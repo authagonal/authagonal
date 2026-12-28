@@ -199,6 +199,8 @@ Content-Type: application/json
 
 重置成功也会清除用户身上的 `password_change_required` 标志。
 
+通过邮件发送的链接（用于重置密码或邀请），只有在账户仍使用收件地址时才能兑换：地址一旦更改，响应即为 `400 invalid_token`。早期版本发送的链接没有记录发往何处，仍按原来的方式使用。
+
 ### 会话 {#session}
 
 ```

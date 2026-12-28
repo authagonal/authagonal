@@ -485,6 +485,7 @@ public sealed class SqlGrantStore(
             ConsumedAt = grant.ConsumedAt,
             SessionId = grant.SessionId,
             Issuer = grant.Issuer,
+            SentToHash = grant.SentToHash,
         }, SqlJsonContext.Default.PersistedGrant);
 
     /// <summary>The grant type that leads a subject-index sort key.</summary>

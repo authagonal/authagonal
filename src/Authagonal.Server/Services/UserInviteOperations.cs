@@ -142,7 +142,7 @@ public sealed class UserInviteOperations(
                 $"user={user.Id}", OrganizationId: organization.Id), ct);
         }
 
-        var token = await MintSetupGrantAsync(user.Id, ct);
+        var token = await MintSetupGrantAsync(user, ct);
 
         foreach (var hook in hooks)
         {
@@ -206,7 +206,7 @@ public sealed class UserInviteOperations(
             user = reset;
         }
 
-        var token = await MintSetupGrantAsync(user.Id, ct);
+        var token = await MintSetupGrantAsync(user, ct);
         var organization = await PendingInviteOrganizationAsync(user.Id, ct);
 
         try
@@ -296,7 +296,7 @@ public sealed class UserInviteOperations(
     /// Mints the single-use password-setup grant an invite link redeems. It is the same "password_reset"
     /// grant the reset page uses, with a longer 7-day expiry because an invite can sit in an inbox.
     /// </summary>
-    private async Task<string> MintSetupGrantAsync(string userId, CancellationToken ct)
+    private async Task<string> MintSetupGrantAsync(AuthUser user, CancellationToken ct)
     {
         var bytes = RandomNumberGenerator.GetBytes(32);
         var token = Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -307,11 +307,12 @@ public sealed class UserInviteOperations(
         {
             Key = tokenHash,
             Type = "password_reset",
-            SubjectId = userId,
+            SubjectId = user.Id,
             ClientId = "auth",
-            Data = userId,
+            Data = user.Id,
             CreatedAt = now,
             ExpiresAt = now.Add(InviteLifetime),
+            SentToHash = PasswordResetTokens.AddressHash(user.Email),
         }, ct);
 
         return token;

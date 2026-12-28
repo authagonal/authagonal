@@ -199,6 +199,8 @@ Content-Type: application/json
 
 Ein erfolgreiches Zurücksetzen hebt auch ein Flag `password_change_required` am Benutzer auf.
 
+Ein per E-Mail versendeter Link, zum Zurücksetzen des Passworts oder als Einladung, wird nur eingelöst, solange das Konto noch die Adresse hat, an die er gesendet wurde: Sobald sich die Adresse geändert hat, lautet die Antwort `400 invalid_token`. Von einem früheren Release versendete Links vermerken nicht, wohin sie gingen, und funktionieren wie bisher.
+
 ### Sitzung {#session}
 
 ```

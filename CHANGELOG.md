@@ -501,6 +501,11 @@
   already linked to an external sign-in before this release; and from one whose address stopped being confirmed before
   this release. For those, mark the address confirmed or have the person use the password reset instead.
   `UserInviteOperations`' public constructor now takes an `IMfaStore` and, optionally, an `IRevokedTokenStore`.
+- **A mailed password or invitation link counts only for the address it was sent to.** Once the account's address has
+  changed, by a directory or anything else, the link answers `400 invalid_token`; it used to set the password and
+  confirm the new address. The grant now carries a digest of the address in the new `PersistedGrant.SentToHash`, which the
+  built-in stores keep. A host's own `IGrantStore` has to keep it too, or its links behave as before. Links mailed before
+  the upgrade, and links mailed while a node of an earlier release is serving, are not held to an address.
 - **A provisioning app is not told an organization the person is suspended in or removed from.** `/try` leaves
   `organizationId` out when the account's own value names such an organization; the account is not changed. Suspending
   or removing a member still sends apps nothing.

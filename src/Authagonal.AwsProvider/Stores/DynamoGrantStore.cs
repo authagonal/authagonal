@@ -493,6 +493,7 @@ public sealed class DynamoGrantStore(
             ConsumedAt = grant.ConsumedAt,
             SessionId = grant.SessionId,
             Issuer = grant.Issuer,
+            SentToHash = grant.SentToHash,
         }, AwsJsonContext.Default.PersistedGrant);
 
     /// <summary>The grant type that leads a subject-index sort key.</summary>

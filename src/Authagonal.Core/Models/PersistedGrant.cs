@@ -42,6 +42,13 @@ public sealed class PersistedGrant
     public string? Issuer { get; set; }
 
     /// <summary>
+    /// On the grant of a mailed password or invitation link, a SHA-256 digest of the address it was sent to: the link
+    /// is redeemed only while the account still has that address. Null on every other grant, and on rows written
+    /// before this field existed, whose links are not held to an address. A store keeps it as it is given.
+    /// </summary>
+    public string? SentToHash { get; set; }
+
+    /// <summary>
     /// Which state of the stored row this instance was read from. Set by a store's
     /// <see cref="Authagonal.Core.Stores.IGrantStore.GetAsync"/> and checked by its
     /// <see cref="Authagonal.Core.Stores.IGrantStore.TryUpdateDataIfUnconsumedAsync"/>.

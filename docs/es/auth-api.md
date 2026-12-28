@@ -199,6 +199,8 @@ Content-Type: application/json
 
 Un restablecimiento correcto también borra la marca `password_change_required` del usuario.
 
+Un enlace enviado por correo, para restablecer la contraseña o como invitación, solo se canjea mientras la cuenta conserve la dirección a la que se envió: en cuanto la dirección cambia, la respuesta es `400 invalid_token`. Los enlaces enviados por una versión anterior no indican adónde fueron y funcionan como antes.
+
 ### Sesión {#session}
 
 ```

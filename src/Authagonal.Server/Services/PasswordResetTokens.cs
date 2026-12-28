@@ -67,10 +67,23 @@ internal static class PasswordResetTokens
                 : clientPart is null ? user.Id : $"{user.Id}||{clientPart}",
             CreatedAt = DateTimeOffset.UtcNow,
             ExpiresAt = expiresAt,
+            SentToHash = gateMinted ? null : AddressHash(user.Email),
         }, ct);
 
         return resetToken;
     }
+
+    /// <summary>What <see cref="PersistedGrant.SentToHash"/> holds for a link mailed to <paramref name="email"/>.</summary>
+    public static string AddressHash(string email) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(email.ToUpperInvariant()))).ToLowerInvariant();
+
+    /// <summary>
+    /// Whether <paramref name="grant"/> counts for an account whose address is now <paramref name="email"/>. A link
+    /// proves control of the mailbox it was sent to and of no other; a grant that names none was not mailed, or was
+    /// stored before this was recorded.
+    /// </summary>
+    public static bool SentTo(PersistedGrant grant, string email) =>
+        grant.SentToHash is null || string.Equals(grant.SentToHash, AddressHash(email), StringComparison.Ordinal);
 
     /// <summary>
     /// Reads a grant's <c>Data</c>: the user id, the flow's originating client or null, and whether the token was

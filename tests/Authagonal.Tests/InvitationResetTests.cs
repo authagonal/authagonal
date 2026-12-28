@@ -174,6 +174,45 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
         await UnconfirmAndAssertAResendKeepsAsync(userId, logins: 2);
     }
 
+    // A mailed link proves control of the address it was sent to, and of no address the account moves to afterwards.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APasswordLink_CountsOnlyForTheAddressItWasSentTo(bool invitation)
+    {
+        var user = await SeedAsync(confirmed: !invitation);
+        var token = invitation ? await ResendAsync(user.Id) : await ForgotAsync(user.Email);
+        var hash = (await Users.GetAsync(user.Id))!.PasswordHash;
+        await MoveAsync(user.Id);
+
+        var response = await _client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "NewPass1234!" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("invalid_token", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        var after = (await Users.GetAsync(user.Id))!;
+        Assert.False(after.EmailConfirmed);
+        Assert.Equal(hash, after.PasswordHash);
+    }
+
+    // A link sent before the upgrade does not say where it went.
+    [Fact]
+    public async Task APasswordLinkThatDoesNotSayWhereItWent_IsGoodAsBefore()
+    {
+        var user = await SeedAsync(confirmed: true);
+        var token = Guid.NewGuid().ToString("N");
+        await Grants.StoreAsync(new PersistedGrant
+        {
+            Key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))).ToLowerInvariant(),
+            Type = "password_reset", SubjectId = user.Id, ClientId = "auth", Data = user.Id,
+            CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+        });
+        await MoveAsync(user.Id);
+
+        var response = await _client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "NewPass1234!" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     // ----- helpers -----
 
     private async Task UnconfirmAndAssertAResendKeepsAsync(string userId, int logins = 1)
@@ -299,6 +338,23 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
 
     private string LastToken() =>
         HttpUtility.ParseQueryString(new Uri(_factory.EmailService.SentEmails.Last().CallbackUrl).Query)["p"]!;
+
+    private async Task<string> ForgotAsync(string email)
+    {
+        var response = await _client.PostAsJsonAsync("/api/auth/forgot-password", new { email });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return LastToken();
+    }
+
+    // As a directory moves an account: to an address nobody has proved.
+    private async Task MoveAsync(string userId)
+    {
+        var user = (await Users.GetAsync(userId))!;
+        user.Email = $"{Guid.NewGuid():N}@elsewhere.test";
+        user.NormalizedEmail = user.Email.ToUpperInvariant();
+        user.EmailConfirmed = false;
+        await Users.UpdateAsync(user);
+    }
 
     private async Task<string> ResendAsync(string userId)
     {

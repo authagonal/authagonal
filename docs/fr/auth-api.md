@@ -199,6 +199,8 @@ Content-Type: application/json
 
 Une réinitialisation réussie efface aussi un indicateur `password_change_required` sur l'utilisateur.
 
+Un lien envoyé par courriel, pour réinitialiser un mot de passe ou pour une invitation, n'est utilisable que tant que le compte conserve l'adresse à laquelle il a été envoyé : dès que l'adresse a changé, la réponse est `400 invalid_token`. Les liens envoyés par une version antérieure n'indiquent pas où ils sont allés et fonctionnent comme avant.
+
 ### Session {#session}
 
 ```

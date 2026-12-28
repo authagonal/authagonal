@@ -200,6 +200,8 @@ Content-Type: application/json
 
 A successful reset also clears a `password_change_required` flag on the user.
 
+A mailed link, for a password reset or an invitation, is redeemed only while the account still has the address it was sent to: once the address has changed the answer is `400 invalid_token`. Links mailed by an earlier release do not say where they went and work as before.
+
 ### Session
 
 ```

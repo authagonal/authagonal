@@ -338,6 +338,7 @@ public sealed class InMemoryGrantStore : IGrantStore
         ConsumedAt = grant.ConsumedAt,
         SessionId = grant.SessionId,
         Issuer = grant.Issuer,
+        SentToHash = grant.SentToHash,
     };
 
     public Task ConsumeAsync(string key, CancellationToken ct = default)

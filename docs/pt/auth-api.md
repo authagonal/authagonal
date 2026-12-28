@@ -199,6 +199,8 @@ Content-Type: application/json
 
 Uma reposição bem-sucedida também limpa o indicador `password_change_required` do utilizador.
 
+Uma ligação enviada por e-mail, para repor a palavra-passe ou como convite, só é resgatada enquanto a conta mantiver o endereço para o qual foi enviada: depois de o endereço mudar, a resposta é `400 invalid_token`. As ligações enviadas por uma versão anterior não indicam para onde foram e funcionam como antes.
+
 ### Sessão {#session}
 
 ```

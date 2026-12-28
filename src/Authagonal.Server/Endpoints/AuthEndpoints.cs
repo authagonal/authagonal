@@ -1641,6 +1641,11 @@ public static class AuthEndpoints
             return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
         }
 
+        // A link proves the mailbox it was sent to, and the account may have moved to another address since: it would
+        // set the password and confirm an address whose reader never saw the link.
+        if (!PasswordResetTokens.SentTo(grant, user.Email))
+            return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
+
         // The stored address's organisation sign-in rule (D-7; the request carries no address): a password
         // it does not allow is not set, by a reset link or by an invitation, which redeems this route. Asked
         // at redemption, so a link sent before the rule existed is held by it too. The token is left

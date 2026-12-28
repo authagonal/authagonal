@@ -28,6 +28,9 @@ public sealed class GrantBySubjectEntity : ITableEntity
     /// <summary>The issuer the grant was minted under. Null on rows written before this column.</summary>
     public string? Issuer { get; set; }
 
+    /// <summary><see cref="PersistedGrant.SentToHash"/>. Null on rows written before this column.</summary>
+    public string? SentToHash { get; set; }
+
     public static GrantBySubjectEntity FromModel(PersistedGrant grant, string hashedKey) => new()
     {
         PartitionKey = grant.SubjectId ?? string.Empty,
@@ -41,6 +44,7 @@ public sealed class GrantBySubjectEntity : ITableEntity
         ConsumedAt = grant.ConsumedAt,
         SessionId = grant.SessionId,
         Issuer = grant.Issuer,
+        SentToHash = grant.SentToHash,
     };
 
     /// <remarks>
@@ -62,5 +66,6 @@ public sealed class GrantBySubjectEntity : ITableEntity
         ConsumedAt = ConsumedAt,
         SessionId = SessionId,
         Issuer = Issuer,
+        SentToHash = SentToHash,
     };
 }
