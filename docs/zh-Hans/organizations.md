@@ -78,7 +78,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 - 本人自己的一次登录中，[自动成员资格](#verified-domains-and-automatic-membership)将其加入，或发现其已是有效成员：该组织的邀请；
 - 管理员以 `active` 添加该成员，或将其设为 `active`：该组织的邀请。
 
-目录的任何操作（创建、`active: true`、`PUT`、`PATCH`）都不会结束邀请，移除成员（由目录或管理员）、再次添加或删除组织也不会。在邀请未接受期间，成员资格为 `invited`，或有 `InvitedAt` 而没有 `JoinedAt`。管理员把已接受的成员改回 `invited` 会产生一个新的未接受邀请。此时 `JoinedAt` 会被清空，并且账户会先被标记为已接受过，因此重新发送邀请不会改动其密码、认证因素和外部登录。当带有未接受邀请的成员资格消失时，账户会在属性 `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}` 中记录；如果账户已没有空间写入该记录，且没有保留已移除的成员资格，该记录会随成员资格一并丢失。
+目录的任何操作（创建、`active: true`、`PUT`、`PATCH`）都不会结束邀请，移除成员（由目录或管理员）、再次添加或删除组织也不会。在邀请未接受期间，成员资格为 `invited`，或有 `InvitedAt` 而没有 `JoinedAt`。管理员把已接受的成员改回 `invited` 会产生一个新的未接受邀请。此时 `JoinedAt` 会被清空，并且账户会先被标记为已接受过，因此重新发送邀请不会改动其密码、认证因素和外部登录。当带有未接受邀请的成员资格消失时，账户会在属性 `authagonal:server_record_no_registration_can_write:never_accepted:{organizationId}` 中记录；如果账户已没有空间写入该记录，或已记录了另外 20 个组织的未接受邀请，且没有保留已移除的成员资格，该记录会随成员资格一并丢失。
 
 `suspended` 行和 `removed` 行在所有这些情况下都保持原状态：接受邀请只会在其上记录 `JoinedAt`，不做其他改动。
 

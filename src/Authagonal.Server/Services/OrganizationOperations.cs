@@ -641,12 +641,16 @@ public sealed partial class OrganizationOperations(
         ChangeAccountAsync(userStore, userId,
             user => NoteRemoval(user, DirectoryHadAttribute, organizationId, "true", logger), ct);
 
-    /// <summary>How many organisations an account is remembered as removed from, the latest ones.</summary>
+    /// <summary>
+    /// How many organisations an account is remembered as removed from: those with an open invitation first, then the
+    /// latest.
+    /// </summary>
     private const int RemovalsRemembered = 20;
 
     /// <summary>
     /// Notes a removal from <paramref name="organizationId"/> as "{when, in ticks}|{value}", first dropping what was
-    /// noted of the organisations removed from longest ago where there would be too many.
+    /// noted of the organisations removed from longest ago where there would be too many, keeping those with an open
+    /// invitation before any other.
     /// </summary>
     internal static bool NoteRemoval(AuthUser user, string note, string organizationId, string value, ILogger logger)
     {
@@ -654,15 +658,25 @@ public sealed partial class OrganizationOperations(
             .Select(a => (a.Key, Organization: NotedOrganization(a.Key), At: a.Value.Split('|')[0]))
             .Where(a => a.Organization is not null && a.Organization != organizationId)
             .GroupBy(a => a.Organization)
-            .OrderByDescending(g => g.Max(a => long.TryParse(a.At, out var at) ? at : 0))
+            .OrderByDescending(g => g.Any(a => IsInvitation(a.Key)))
+            .ThenByDescending(g => g.Max(a => long.TryParse(a.At, out var at) ? at : 0))
             .Skip(RemovalsRemembered - 1)
             .SelectMany(g => g.Select(a => a.Key))
             .ToList();
         foreach (var key in dropped)
+        {
             user.CustomAttributes.Remove(key);
+            if (IsInvitation(key))
+                logger.LogWarning(
+                    "User {UserId} has notes of too many organizations: the open invitation of organization "
+                    + "{OrganizationId} is no longer remembered", user.Id, key[OpenInvitations.NoteAttribute.Length..]);
+        }
 
         return OwnMarks.TryAdd(user, note + organizationId, $"{DateTime.UtcNow.Ticks}|{value}", logger);
     }
+
+    private static bool IsInvitation(string attribute) =>
+        attribute.StartsWith(OpenInvitations.NoteAttribute, StringComparison.Ordinal);
 
     private static string? NotedOrganization(string attribute) =>
         attribute.StartsWith(ClearedTagAttribute, StringComparison.Ordinal) ? attribute[ClearedTagAttribute.Length..]

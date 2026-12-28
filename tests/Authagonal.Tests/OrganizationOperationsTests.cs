@@ -943,6 +943,23 @@ public sealed partial class OrganizationOperationsTests
         Assert.Equal(["Held"], item.GroupRoles);
     }
 
+    // The account remembers a bounded number of organizations. An invitation not yet accepted is the note that keeps
+    // the person's address where it is, so it outlasts the others however old it is.
+    [Fact]
+    public void AnOpenInvitationsNote_IsNotTheOneDroppedForANewerRemoval()
+    {
+        var user = new AuthUser { Id = "u", Email = "u@invite.test", NormalizedEmail = "U@INVITE.TEST" };
+        Assert.True(OrganizationOperations.NoteRemoval(
+            user, OpenInvitations.NoteAttribute, "invited-long-ago", "1", NullLogger.Instance));
+
+        for (var i = 0; i < 30; i++)
+            OrganizationOperations.NoteRemoval(
+                user, OrganizationOperations.ClearedTagAttribute, $"org-{i}", "true", NullLogger.Instance);
+
+        Assert.Contains(OpenInvitations.NoteAttribute + "invited-long-ago", user.CustomAttributes.Keys);
+        Assert.Equal(20, user.CustomAttributes.Count);
+    }
+
     private sealed class StaleByUser(IOrganizationMembershipStore inner) : IOrganizationMembershipStore
     {
         public Task<OrganizationMembership?> GetAsync(string organizationId, string userId, CancellationToken ct = default) =>
