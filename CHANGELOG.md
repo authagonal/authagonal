@@ -397,7 +397,7 @@
   failure should throw `FailedLoginNotRecordedException` rather than return false.
 - **Verified organization domains are re-checked, on by default.** About once a day the leader looks up the TXT record
   of every verified domain again. A domain whose record has been missing for seven days, over at least three checks,
-  lapses: nobody joins automatically by an address in it, the organization's SCIM token adds nobody new in it (by a
+  lapses: nobody joins automatically by an address in it, the organization's SCIM token adds nobody new in it or at its subdomains (by a
   `POST`, or by `active: true` on somebody invited, never admitted or left unfinished by a create, refused as a create
   is), and the
   organization's own SSO connection no longer adopts another organization's account on the strength of it. That connection still creates accounts at the domain,
@@ -558,8 +558,9 @@
 
 ### Fixed
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
-  domain removed, during `verify` or an add with `"verified": true` stays so, and a claim whose token changed during
-  the lookup is answered `409 verification_failed` rather than verified.
+  domain removed, during `verify`, or during an add with `"verified": true` of a domain the organization already claims,
+  stays so, and a claim whose token changed during the lookup is answered `409 verification_failed` rather than
+  verified.
 - **Denying consent answers the same redirect URIs that approving does.** A loopback address on another port, an explicit
   default port or a different host case was accepted by `/connect/authorize` and sent to `/` on Deny. An unregistered
   `redirect_uri` still goes to `/`.

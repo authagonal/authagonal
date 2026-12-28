@@ -40,8 +40,9 @@ public interface IOrganizationStore
     /// <exception cref="ArgumentException">The cursor is malformed. Callers map this to a 400.</exception>
     /// <remarks>
     /// The default implementation sorts and slices <see cref="ListAsync"/>, so it is correct for every
-    /// store but still reads every row. Providers with an ordered key range override it with a
-    /// server-side query that reads one page. A provider leaves out, and logs, a row it cannot read, so a page
+    /// store, but every page lists every organisation: a custom store in a large deployment should override it,
+    /// for the admin listing and the background domain re-check both walk the organisations a page at a time.
+    /// Providers with an ordered key range override it with a server-side query that reads one page. A provider leaves out, and logs, a row it cannot read, so a page
     /// can hold fewer than <paramref name="limit"/> organisations, or none, and still name a next one.
     /// </remarks>
     async Task<OrganizationPage> ListPageAsync(string? cursor, int limit, CancellationToken ct = default)
