@@ -287,7 +287,7 @@ Returns `200` with `{ "userId": "...", "email": "ada@acme.com" }` (the address l
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Mints a fresh link and sends it. Returns `200` with `{ "sent": true }`. `404 user_not_found` for an unknown user, `400 already_accepted` once the address is confirmed (use a password reset), and `502 invite_email_failed` when the email cannot be sent. When the address was never confirmed and no invitation has been accepted on the account, the password, external sign-ins, second factors, sessions and grants it holds are removed first.
+Mints a fresh link and sends it. Returns `200` with `{ "sent": true }`. `404 user_not_found` for an unknown user, `400 already_accepted` once the address is confirmed (use a password reset), and `502 invite_email_failed` when the email cannot be sent. When the address was never confirmed and no invitation has been accepted on the account, the password, external sign-ins, second factors, sessions, and grants other than the password and invitation links already mailed, are removed first.
 
 ## MFA Management
 

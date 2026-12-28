@@ -286,7 +286,7 @@ Renvoie `200` avec `{ "userId": "...", "email": "ada@acme.com" }` (adresse en mi
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Génère un nouveau lien et l'envoie. Renvoie `200` avec `{ "sent": true }`. `404 user_not_found` pour un utilisateur inconnu, `400 already_accepted` une fois l'adresse confirmée (utilisez une réinitialisation de mot de passe) et `502 invite_email_failed` lorsque l'e-mail ne peut pas être envoyé. Lorsque l'adresse n'a jamais été confirmée et qu'aucune invitation n'a été acceptée sur le compte, son mot de passe, ses connexions externes, ses seconds facteurs, ses sessions et ses grants sont d'abord retirés.
+Génère un nouveau lien et l'envoie. Renvoie `200` avec `{ "sent": true }`. `404 user_not_found` pour un utilisateur inconnu, `400 already_accepted` une fois l'adresse confirmée (utilisez une réinitialisation de mot de passe) et `502 invite_email_failed` lorsque l'e-mail ne peut pas être envoyé. Lorsque l'adresse n'a jamais été confirmée et qu'aucune invitation n'a été acceptée sur le compte, son mot de passe, ses connexions externes, ses seconds facteurs, ses sessions et ses grants, hormis les liens de mot de passe et d'invitation déjà envoyés, sont d'abord retirés.
 
 ## Gestion de la MFA {#mfa-management}
 
