@@ -641,6 +641,77 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         AssertNotSignedIn(response);
     }
 
+    // The same, where the deactivation lands as the tag is being given back.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnAccountDeactivatedAsItsOrganisationTagIsGivenBack_IsNotSignedIn(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var cleared = OrganizationOperations.ClearedTagAttribute + "org-acme";
+        var seeded = (await host.Users.GetAsync(account.Id))!;
+        seeded.CustomAttributes[cleared] = "1";
+        await host.Users.UpdateAsync(seeded);
+        var done = false;
+        host.Links.AfterUpdate = async written =>
+        {
+            if (done || written.CustomAttributes.ContainsKey(cleared)) return;
+            done = true;
+            await DeactivateAsync(host, account.Id);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        AssertNotSignedIn(response);
+    }
+
+    // A sign-in through the organisation's own connection accepts its invitation; one refused because the account
+    // has been deactivated meanwhile accepts nothing.
+    [Theory]
+    [InlineData("oidc", false)]
+    [InlineData("oidc", true)]
+    [InlineData("saml", false)]
+    [InlineData("saml", true)]
+    public async Task ASignInRefusedForADeactivation_LeavesTheOrganisationsInvitationOpen(string protocol, bool deactivated)
+    {
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var note = OpenInvitations.NoteAttribute + "org-acme";
+        var seeded = (await host.Users.GetAsync(account.Id))!;
+        seeded.CustomAttributes[note] = "1";
+        await host.Users.UpdateAsync(seeded);
+        var memberships = host.Factory.OrganizationMembershipStore.With("org-acme", account.Id, MembershipStatus.Invited);
+        var done = false;
+        host.Links.Add = async write =>
+        {
+            await write();
+            done = true;
+            if (deactivated) await DeactivateAsync(host, account.Id);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        var row = (await memberships.GetAsync("org-acme", account.Id))!;
+        var stored = (await host.Users.GetAsync(account.Id))!;
+        if (deactivated)
+        {
+            AssertNotSignedIn(response);
+            Assert.Equal(MembershipStatus.Invited, row.Status);
+            Assert.Null(row.JoinedAt);
+            Assert.True(stored.CustomAttributes.ContainsKey(note));
+        }
+        else
+        {
+            AssertSignedIn(response);
+            Assert.Equal(MembershipStatus.Active, row.Status);
+            Assert.NotNull(row.JoinedAt);
+            Assert.False(stored.CustomAttributes.ContainsKey(note));
+        }
+    }
+
     private static async Task DeactivateAsync(Host host, string userId)
     {
         var stored = (await host.Users.GetAsync(userId))!;

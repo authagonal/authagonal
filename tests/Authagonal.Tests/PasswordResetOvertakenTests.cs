@@ -369,6 +369,33 @@ public abstract class PasswordResetOvertakenScenarios : IAsyncLifetime
         Assert.Null(await _grants.GetAsync(hash));
     }
 
+    // ----- The account's open invitations, which a mailed link accepts with the password it writes -----
+
+    [Theory]
+    [InlineData("nothing", true)]
+    [InlineData("a password set by an administrator", false)]
+    [InlineData("a deactivation", false)]
+    [InlineData("every write lost", false)]
+    public async Task OnlyAResetThatWrites_AcceptsTheOpenInvitations(string meanwhile, bool accepts)
+    {
+        var note = OpenInvitations.NoteAttribute + "org-b";
+        await ChangeAsync(a => a.CustomAttributes[note] = "1");
+        var memberships = _factory.OrganizationMembershipStore.With("org-a", _user.Id, MembershipStatus.Invited);
+        var link = await LinkAsync();
+        if (meanwhile == "a password set by an administrator") BeforeTheNextAccountWrite(() => SetPasswordAsync());
+        if (meanwhile == "a deactivation") BeforeTheNextAccountWrite(() => DeactivateAsync());
+        if (meanwhile == "every write lost") LoseEveryAccountWrite();
+
+        var response = await ResetAsync(link);
+        _onUserCall = null;
+
+        Assert.Equal(accepts, response.IsSuccessStatusCode);
+        var row = (await memberships.GetAsync("org-a", _user.Id))!;
+        Assert.Equal(accepts ? MembershipStatus.Active : MembershipStatus.Invited, row.Status);
+        Assert.Equal(accepts, row.JoinedAt is not null);
+        Assert.Equal(!accepts, (await StoredAsync()).CustomAttributes.ContainsKey(note));
+    }
+
     // ----- helpers -----
 
     private Task AddUnfinishedSetUpAsync() => _factory.Services.GetRequiredService<IMfaStore>().CreateCredentialAsync(

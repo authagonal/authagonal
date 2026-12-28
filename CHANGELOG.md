@@ -539,8 +539,10 @@
   `redirect_uri` still goes to `/`.
 - **A federated sign-in is no longer answered 500 when the account is written from elsewhere while it writes it.** The names
   the provider fills in, and the note that a trusted provider accepted an invitation, are now written on the account as
-  stored. A sign-in during which the account is deactivated answers `account_disabled`; one during which its address
-  changes, or which keeps finding it changed, is sent back with `oidc_error` or `saml_error` to sign in again.
+  stored. A sign-in that finds the account deactivated there answers `account_disabled`; one that finds its address
+  changed, or keeps finding it changed, is sent back with `oidc_error` or `saml_error` to sign in again. A connection
+  with an organization reads the account once more before it accepts that organization's invitation or activates the
+  membership, and does neither where the account has been deactivated or deleted: the sign-in is refused.
 - **A login over a server-side session waits at most 2 seconds for its removal.** A store that did not answer the
   delete held the login. The removal carries on and the login goes ahead; until it is done the old cookie still opens
   the old session, and where it then fails, it does so until the session expires or is revoked. A removal that fails

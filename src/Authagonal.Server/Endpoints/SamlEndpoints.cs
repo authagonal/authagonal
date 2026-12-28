@@ -877,6 +877,20 @@ public static class SamlEndpoints
         // park/resume path, where the resumed sign-in mints org_id from exactly this claim.
         if (!string.IsNullOrWhiteSpace(config.OrganizationId))
         {
+            // The binding accepts the organisation's invitation and may activate the membership, so the account is
+            // asked for once more: a sign-in refused for a deactivation does neither.
+            var stored = await userStore.GetAsync(user.Id, ct);
+            if (stored is null)
+            {
+                logger.LogWarning("SAML login for user {UserId} stopped: the account was deleted meanwhile", user.Id);
+                return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.NotFound));
+            }
+            if (!stored.IsActive)
+            {
+                logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
+                return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
+            }
+
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
                 memberships, userStore, config.OrganizationId, user.Id, connectionId, logger,
                 httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
