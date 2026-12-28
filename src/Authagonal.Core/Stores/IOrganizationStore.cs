@@ -134,6 +134,15 @@ public interface IOrganizationStore
     /// can slip between: that write is overwritten, and an organisation deleted there is written again. A
     /// store with a conditional write should override it; the library's SQL, DynamoDB and Azure Table stores
     /// do.
+    /// <para>
+    /// The background domain re-check writes through this. A store that maps organisation fields itself has to
+    /// persist <see cref="Organization.DomainsCheckedAt"/> and, on each of <see cref="Organization.Domains"/>,
+    /// <see cref="OrganizationDomain.LastConfirmedAt"/>, <see cref="OrganizationDomain.FirstMissedAt"/>,
+    /// <see cref="OrganizationDomain.LastMissedAt"/>, <see cref="OrganizationDomain.MissedChecks"/> and
+    /// <see cref="OrganizationDomain.LapsedAt"/>. One that drops the claim's fields never lapses a domain, and
+    /// writes an <c>organization.domain_missed</c> audit row at every check that finds a record missing. One that
+    /// drops <see cref="Organization.DomainsCheckedAt"/> looks every healthy domain up again on every run.
+    /// </para>
     /// </remarks>
     async Task<bool> TryUpdateAsync(
         string organizationId, Func<Organization, bool> change, CancellationToken ct = default)

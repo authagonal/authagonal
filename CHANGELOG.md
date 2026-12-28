@@ -438,7 +438,10 @@
   Azure Table stores implement it conditionally, so there the re-check cannot undo an administrator's concurrent change
   and never creates a row. The default implementation reads and then upserts, which a concurrent write can still slip
   between (an organization deleted there is written again): a custom store should override it if it can write
-  conditionally. The library's stores refuse an update that changes the organization's slug or external SCIM tenants;
+  conditionally. **A custom store that maps organization fields itself has to persist `DomainsCheckedAt` and, on each
+  domain, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks` and `LapsedAt`.** One that drops the
+  domain's fields never lapses a domain and writes an `organization.domain_missed` audit row at every check that finds a
+  record missing; one that drops `DomainsCheckedAt` looks every healthy domain up again on every run. The library's stores refuse an update that changes the organization's slug or external SCIM tenants;
   `UpsertAsync` is what claims and releases those tenants.
 - A paged organization listing leaves out, and logs, a row it cannot read instead of failing.
 - A paging cursor whose key the store cannot hold (NUL on PostgreSQL, over 1024 bytes on DynamoDB, `/`, `\`, `#`, `?` or a
