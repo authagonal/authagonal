@@ -537,10 +537,16 @@
 - **Denying consent answers the same redirect URIs that approving does.** A loopback address on another port, an explicit
   default port or a different host case was accepted by `/connect/authorize` and sent to `/` on Deny. An unregistered
   `redirect_uri` still goes to `/`.
-- **A federated sign-in is no longer answered 500 when the account is written from elsewhere while it writes it.** The names
-  the provider fills in, and the note that a trusted provider accepted an invitation, are now written on the account as
-  stored. A sign-in that finds the account deactivated there answers `account_disabled`; one that finds its address
-  changed, or keeps finding it changed, is sent back with `oidc_error` or `saml_error` to sign in again. A connection
+- **A federated sign-in is no longer answered 500 when the account is written from elsewhere while it writes it.** The
+  names the provider fills in, the note that a trusted provider accepted an invitation, and the three writes that adopt
+  an account whose address was never confirmed (two clear its earlier sign-in methods, one remembers that they were
+  cleared) are now made on the account as stored, again where another write got there first. A sign-in that finds the
+  account deactivated there answers `account_disabled`. One that finds its address changed, or keeps finding it changed,
+  while writing the names or the note is sent back with `oidc_error` or `saml_error` to sign in again. **An adoption
+  still answers `500`, with nothing linked,** where the account is found confirmed, deactivated, at another address or
+  adopted by another sign-in as its password is about to be cleared (nothing is removed then), where the address changes
+  before the adoption is remembered, and where the account has changed again at every one of five attempts. Signing in
+  again judges the account as it then is. A directory's create that adopts an account writes it the same way. A connection
   with an organization reads the account once more before it accepts that organization's invitation or activates the
   membership, and does neither where the account has been deactivated or deleted: the sign-in is refused.
 - **A login over a server-side session waits at most 2 seconds for its removal.** A store that did not answer the

@@ -79,19 +79,58 @@ public static class FederatedAdoptionReset
         }
         else
         {
+            // Whether to clear is decided again on the account as read for that write: somebody who has confirmed
+            // the address in the meantime keeps their password.
             await RemoveEarlierSignInMethodsAsync(
-                account.Id, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks, ct);
+                account.Id, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks,
+                stored => !IsSpared(stored, organizationId)
+                    && SameAddress(stored, account)
+                    && (stored.IsActive || !account.IsActive)
+                    && (!stored.EmailConfirmed || account.EmailConfirmed),
+                ct);
         }
 
         // Written last: a removal that failed part way is not remembered, and runs again. So does one on an account
         // with no room for the record, at the next first-time link.
-        var user = await ReadAsync(userStore, account.Id, ct);
         var scope = trusted || string.IsNullOrWhiteSpace(organizationId) ? Trusted : OrganizationScope(organizationId);
-        if (!Remember(user, scope, logger))
-            return user;
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
+        AuthUser? stored = null;
+        var moved = false;
+        var (outcome, _) = await AccountWrite.ApplyAsync(userStore, account.Id, user =>
+        {
+            stored = user;
+            // The record says the address has been dealt with, which is not so of one the account has moved to.
+            moved = !SameAddress(user, account);
+            if (moved || !Remember(user, scope, logger))
+                return Task.FromResult(false);
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            return Task.FromResult(true);
+        }, ct);
+
+        // Declined for want of room: the account goes on as read.
+        if (outcome == AccountWriteOutcome.Declined && !moved)
+            return stored!;
+        ThrowUnlessWritten(outcome, account.Id);
         return await ReadAsync(userStore, account.Id, ct);
+    }
+
+    private static bool SameAddress(AuthUser a, AuthUser b) =>
+        string.Equals(a.NormalizedEmail, b.NormalizedEmail, StringComparison.Ordinal);
+
+    private static void ThrowUnlessWritten(AccountWriteOutcome outcome, string userId)
+    {
+        if (outcome == AccountWriteOutcome.NotFound)
+            throw new UserNotFoundException(userId);
+        if (outcome != AccountWriteOutcome.Written)
+            throw new InvalidOperationException($"User {userId} could not be written while being adopted: {outcome}");
+    }
+
+    // Made again on the account as stored where another write got there first. It throws unless written, so that
+    // nothing is linked to an account that still has what was to be removed.
+    private static async Task WriteAsync(
+        IUserStore userStore, string userId, Func<AuthUser, bool> change, CancellationToken ct)
+    {
+        var (outcome, _) = await AccountWrite.ApplyAsync(userStore, userId, user => Task.FromResult(change(user)), ct);
+        ThrowUnlessWritten(outcome, userId);
     }
 
     private static string OrganizationScope(string organizationId) => "organization:" + organizationId;
@@ -120,12 +159,17 @@ public static class FederatedAdoptionReset
         ILogger logger,
         CancellationToken ct = default) =>
         RemoveEarlierSignInMethodsAsync(
-            userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: false, ct);
+            userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: false,
+            stillCalledFor: null, ct);
 
     /// <param name="keepMailedPasswordLinks">
     /// Leaves the password links mailed to the address, an invitation's among them, redeemable. Where the account
     /// also holds a password token that a sign-in handed out instead, none is kept: the store removes grants by
     /// type, and that token is one of the earlier methods.
+    /// </param>
+    /// <param name="stillCalledFor">
+    /// Judges the account as read for the first write. Where it answers false nothing is removed and this throws.
+    /// Null removes whatever the account has become.
     /// </param>
     internal static async Task<AuthUser> RemoveEarlierSignInMethodsAsync(
         string userId,
@@ -135,24 +179,31 @@ public static class FederatedAdoptionReset
         IRevokedTokenStore? revokedTokenStore,
         ILogger logger,
         bool keepMailedPasswordLinks,
+        Func<AuthUser, bool>? stillCalledFor,
         CancellationToken ct)
     {
-        var user = await ReadAsync(userStore, userId, ct);
-        user.PasswordHash = null;
-        user.PendingPasswordHash = null;
-        user.PendingClaimJson = null;
-        user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
+        await WriteAsync(userStore, userId, user =>
+        {
+            if (stillCalledFor?.Invoke(user) == false)
+                return false;
+            user.PasswordHash = null;
+            user.PendingPasswordHash = null;
+            user.PendingClaimJson = null;
+            user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            return true;
+        }, ct);
 
         foreach (var login in await userStore.GetLoginsAsync(userId, ct))
             await userStore.RemoveLoginAsync(userId, login.Provider, login.ProviderKey, ct);
 
         await mfaStore.DeleteAllCredentialsAsync(userId, ct);
-        user = await ReadAsync(userStore, userId, ct);
-        user.MfaEnabled = false;
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
+        await WriteAsync(userStore, userId, user =>
+        {
+            user.MfaEnabled = false;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            return true;
+        }, ct);
 
         var grants = keepMailedPasswordLinks ? await grantStore.GetBySubjectAsync(userId, ct) : [];
         if (keepMailedPasswordLinks

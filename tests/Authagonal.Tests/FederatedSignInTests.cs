@@ -829,6 +829,185 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
             $"userRow={(user is null ? "none" : "exists")} link={link} body={body[..Math.Min(body.Length, 120)]}");
     }
 
+    // Adopting an account that was prepared with a password and a factor makes three writes to it: "password" and
+    // "factors" clear those, and "record" remembers that they were.
+    private static Func<AuthUser, bool> AdoptionWrite(string write) => writing => write switch
+    {
+        "password" => writing.PasswordHash is null && writing.MfaEnabled,
+        "factors" => writing.PasswordHash is null && !writing.MfaEnabled
+            && !writing.CustomAttributes.ContainsKey(FederatedAdoptionReset.Attribute),
+        _ => writing.CustomAttributes.ContainsKey(FederatedAdoptionReset.Attribute),
+    };
+
+    private static async Task<AuthUser> SeedPreparedAccountAsync(Host host)
+    {
+        var account = await SeedAccountAsync(host, confirmed: false);
+        var stored = (await host.Users.GetAsync(account.Id))!;
+        stored.PasswordHash = host.Factory.Services.GetRequiredService<PasswordHasher>().HashPassword("Somebody-Elses-1!");
+        stored.MfaEnabled = true;
+        await host.Users.UpdateAsync(stored);
+        return stored;
+    }
+
+    private static void AssertRefusedWithServerError(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.False(response.Headers.Contains("Set-Cookie")
+            && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".Authagonal.Auth=", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("oidc", "password")]
+    [InlineData("saml", "password")]
+    [InlineData("oidc", "factors")]
+    [InlineData("saml", "factors")]
+    [InlineData("oidc", "record")]
+    [InlineData("saml", "record")]
+    public async Task AnAdoptionWriteOvertakenFromElsewhere_IsMadeAgain(string protocol, string write)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedPreparedAccountAsync(host);
+        var overtaken = Overtake(host, AdoptionWrite(write), stored => stored.CompanyName = "Elsewhere");
+
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+
+        Assert.True(overtaken());
+        var after = (await host.Users.GetAsync(account.Id))!;
+        Assert.Equal("Elsewhere", after.CompanyName);
+        Assert.Null(after.PasswordHash);
+        Assert.False(after.MfaEnabled);
+        Assert.Contains(FederatedAdoptionReset.Attribute, after.CustomAttributes.Keys);
+        Assert.Equal(account.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+    }
+
+    [Theory]
+    [InlineData("oidc", "password")]
+    [InlineData("saml", "password")]
+    [InlineData("oidc", "factors")]
+    [InlineData("saml", "factors")]
+    [InlineData("oidc", "record")]
+    [InlineData("saml", "record")]
+    public async Task AnAccountDeactivatedAsAnAdoptionWritesIt_IsNotSignedIn(string protocol, string write)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedPreparedAccountAsync(host);
+        var overtaken = Overtake(host, AdoptionWrite(write), stored =>
+        {
+            stored.IsActive = false;
+            stored.SecurityStamp = Guid.NewGuid().ToString("N");
+        });
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(overtaken());
+        var after = (await host.Users.GetAsync(account.Id))!;
+        Assert.False(after.IsActive);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+        if (write == "password")
+        {
+            // Nothing has been removed yet, and nothing is.
+            AssertRefusedWithServerError(response);
+            Assert.Equal(account.PasswordHash, after.PasswordHash);
+        }
+        else
+        {
+            AssertNotSignedIn(response);
+            Assert.Contains("account_disabled", response.Headers.Location!.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("oidc", "confirmed")]
+    [InlineData("saml", "confirmed")]
+    [InlineData("oidc", "moved")]
+    [InlineData("saml", "moved")]
+    [InlineData("oidc", "adopted")]
+    [InlineData("saml", "adopted")]
+    public async Task AnAccountThatNoLongerCallsForTheRemoval_KeepsItsPassword(string protocol, string change)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedPreparedAccountAsync(host);
+        var overtaken = Overtake(host, AdoptionWrite("password"), stored =>
+        {
+            if (change == "confirmed")
+            {
+                stored.EmailConfirmed = true;
+            }
+            else if (change == "moved")
+            {
+                stored.Email = "moved@example.com";
+                stored.NormalizedEmail = "MOVED@EXAMPLE.COM";
+            }
+            else
+            {
+                stored.CustomAttributes[FederatedAdoptionReset.Attribute] = "trusted|" + stored.NormalizedEmail;
+            }
+        });
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(overtaken());
+        AssertRefusedWithServerError(response);
+        var after = (await host.Users.GetAsync(account.Id))!;
+        Assert.Equal(account.PasswordHash, after.PasswordHash);
+        Assert.True(after.MfaEnabled);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+    }
+
+    // A record made for an address the account has just been moved to would spare it at that address.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnAccountMovedAsTheAdoptionIsRemembered_IsNotLinked(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedPreparedAccountAsync(host);
+        var overtaken = Overtake(host, AdoptionWrite("record"), stored =>
+        {
+            stored.Email = "moved@example.com";
+            stored.NormalizedEmail = "MOVED@EXAMPLE.COM";
+        });
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(overtaken());
+        AssertRefusedWithServerError(response);
+        Assert.DoesNotContain(
+            FederatedAdoptionReset.Attribute, (await host.Users.GetAsync(account.Id))!.CustomAttributes.Keys);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+    }
+
+    [Theory]
+    [InlineData("oidc", "password")]
+    [InlineData("saml", "password")]
+    [InlineData("oidc", "factors")]
+    [InlineData("saml", "factors")]
+    [InlineData("oidc", "record")]
+    [InlineData("saml", "record")]
+    public async Task AnAdoptionWriteOvertakenEveryTime_LinksNothing(string protocol, string write)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedPreparedAccountAsync(host);
+        var matches = AdoptionWrite(write);
+        var overtakings = 0;
+        host.Links.BeforeUpdate = async writing =>
+        {
+            if (!matches(writing)) return;
+            var stored = (await host.Users.GetAsync(writing.Id))!;
+            stored.CompanyName = $"Elsewhere {++overtakings}";
+            await host.Users.UpdateAsync(stored);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        AssertRefusedWithServerError(response);
+        Assert.Equal(5, overtakings);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+        var after = (await host.Users.GetAsync(account.Id))!;
+        Assert.DoesNotContain(FederatedAdoptionReset.Attribute, after.CustomAttributes.Keys);
+        Assert.Equal(write == "password" ? account.PasswordHash : null, after.PasswordHash);
+    }
+
     private static void AssertSignedIn(HttpResponseMessage response)
     {
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);

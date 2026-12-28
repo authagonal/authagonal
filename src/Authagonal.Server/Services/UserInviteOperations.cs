@@ -235,7 +235,8 @@ public sealed class UserInviteOperations(
     private async Task<AuthUser> RemoveEarlierSignInMethodsAsync(string userId, CancellationToken ct)
     {
         var user = await FederatedAdoptionReset.RemoveEarlierSignInMethodsAsync(
-            userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: true, ct);
+            userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: true,
+            stillCalledFor: null, ct);
         // An account with no password at all is taken for one that signs in elsewhere, and is sent no reset link.
         user.PasswordHash = UnguessablePasswordHash();
         user.UpdatedAt = DateTimeOffset.UtcNow;
