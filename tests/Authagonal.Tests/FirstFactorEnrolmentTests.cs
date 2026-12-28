@@ -233,6 +233,30 @@ public sealed class FirstFactorEnrolmentTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData("totp")]
+    [InlineData("webauthn")]
+    public async Task APasswordSetAsAnotherSessionEnrolsInsideTheWindow_KeepsNoSession(string method)
+    {
+        var (_, _, confirm) = await BeginFirstFactorBesideAnotherSessionAsync(method);
+        var theirs = new VirtualAuthenticator(RpId, Origin);
+        _mfa.AfterFactorIsActivated = async () =>
+        {
+            var late = await PasswordSessionAsync();
+            (await (await BeginAsync("webauthn", late, theirs))()).EnsureSuccessStatusCode();
+            var account = await StoredUserAsync();
+            account.PasswordHash = _factory.Services.GetRequiredService<PasswordHasher>().HashPassword("Other-Passw0rd!");
+            account.SecurityStamp = Guid.NewGuid().ToString("N");
+            await _factory.UserStore.UpdateAsync(account);
+        };
+
+        var response = await confirm();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.NotEqual((await StoredUserAsync()).SecurityStamp,
+            SessionTickets.Read(_factory, response)?.Principal.FindFirst("security_stamp")?.Value);
+    }
+
+    [Theory]
     [InlineData("totp", false)]
     [InlineData("webauthn", false)]
     [InlineData("totp", true)]

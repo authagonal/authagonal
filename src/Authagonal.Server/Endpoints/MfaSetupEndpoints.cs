@@ -272,11 +272,13 @@ public static class MfaSetupEndpoints
     /// written, or null when there is none; whether the factor is still there: such a sign-in may have deleted it,
     /// and then multi-factor is switched off again, as the delete would have done a moment later; and whether
     /// somebody else ended the account's sessions since <paramref name="rotated"/> was written (a password set, a
-    /// reset of the factors) or deactivated it, in which case the enrolling session is not to be carried on.
+    /// reset of the factors) or deactivated it, in which case the enrolling session is not to be carried on. Another
+    /// sign-in turning on a factor of its own meanwhile changes the stamp too and does not count, as long as the
+    /// password and the address are as they were: the caller removes what that sign-in added.
     /// </summary>
     private static async Task<(AuthUser? User, bool Kept, bool Overtaken)> RequireSecondFactorFromNowOnAsync(
         IUserStore userStore, IMfaStore mfaStore, string userId, string credentialId, AuthUser rotated,
-        CancellationToken ct)
+        HashSet<string> heldBefore, CancellationToken ct)
     {
         var (user, replaced) = await SetMultiFactorAsync(userStore, userId, true, ct);
         if (user is null)
@@ -285,7 +287,18 @@ public static class MfaSetupEndpoints
 
         // Read after the write. A delete later than this read finds multi-factor on and switches it off itself.
         if (await mfaStore.GetCredentialAsync(userId, credentialId, ct) is not null)
+        {
+            if (overtaken && user.IsActive
+                && string.Equals(user.PasswordHash, rotated.PasswordHash, StringComparison.Ordinal)
+                && string.Equals(user.NormalizedEmail, rotated.NormalizedEmail, StringComparison.Ordinal))
+            {
+                overtaken = !(await mfaStore.GetCredentialsAsync(userId, ct)).Any(c =>
+                    c.Id != credentialId && !heldBefore.Contains(c.Id)
+                    && c.Type != MfaCredentialType.RecoveryCode && IsConfirmed(c));
+            }
+
             return (user, true, overtaken);
+        }
 
         var (off, replacedThen) = await SetMultiFactorAsync(userStore, userId, false, ct);
         overtaken |= !string.Equals(replacedThen, user.SecurityStamp, StringComparison.Ordinal);
@@ -652,7 +665,7 @@ public static class MfaSetupEndpoints
             }
 
             (user, var kept, overtaken) =
-                await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, cred.Id, rotated!, ct);
+                await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, cred.Id, rotated!, heldBefore, ct);
             await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, cred.Id, ct);
             if (!kept)
             {
@@ -932,7 +945,7 @@ public static class MfaSetupEndpoints
             }
 
             (user, var kept, overtaken) =
-                await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, credential.Id, rotated!, ct);
+                await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, credential.Id, rotated!, heldBefore, ct);
             await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, credential.Id, ct);
             if (!kept)
             {
