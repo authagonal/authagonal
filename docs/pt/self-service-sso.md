@@ -186,6 +186,12 @@ organização corresponda ou não à etiqueta. Um convite para a organização d
 sessão é recusado com `access_denied`, como acima, e também quando não é possível ler as associações. Uma conta já
 ligada à ligação inicia sessão como antes, e uma ligação que não pertence a nenhuma organização não é afetada.
 
+Enquanto a reivindicação estiver expirada, isto atinge os membros da própria organização: quem é membro ativo dela e de
+outra, e ainda não iniciou sessão através da ligação, é recusado. Quando uma
+[regra de login](organizations#sign-in-rules) do domínio só permite essa ligação, o seu login com palavra-passe e a
+reposição da palavra-passe também são recusados, pelo que não consegue entrar até o registro ser novamente encontrado ou
+a conta ser ligada à mão.
+
 Para que a ligação possa adotar uma conta assim, faça com que a sua organização
 [verifique o domínio](organizations#domain-verification). Um administrador também pode ligar uma conta específica à mão
 ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Um utilizador com sessão iniciada não tem forma de acrescentar a ligação.

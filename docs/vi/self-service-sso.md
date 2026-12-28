@@ -187,6 +187,12 @@ nối không gỡ bỏ quy tắc này. Lần đăng nhập bị từ chối vớ
 cách thành viên. Tài khoản đã liên kết với kết nối vẫn đăng nhập như trước, và kết nối không thuộc tổ chức nào thì
 không bị ảnh hưởng.
 
+Khi xác nhận đã hết hiệu lực, điều này ảnh hưởng đến chính thành viên của tổ chức: người là thành viên đang hoạt động
+của tổ chức này và của một tổ chức khác, và chưa từng đăng nhập qua kết nối, sẽ bị từ chối. Khi một
+[quy tắc đăng nhập](organizations#sign-in-rules) trên miền chỉ cho phép kết nối đó, đăng nhập bằng mật khẩu và đặt lại
+mật khẩu của họ cũng bị từ chối, nên họ không đăng nhập được cho đến khi bản ghi được tìm thấy lại hoặc tài khoản được
+liên kết thủ công.
+
 Để kết nối tiếp nhận được tài khoản như vậy, hãy để tổ chức của nó
 [xác minh tên miền](organizations#domain-verification). Quản trị viên cũng có thể liên kết thủ công từng tài khoản
 ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Người dùng đã đăng nhập không có cách nào tự thêm liên kết.

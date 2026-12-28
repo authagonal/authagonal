@@ -187,6 +187,12 @@ est refusée avec `access_denied`, comme ci-dessus, de même lorsque les apparte
 déjà lié à la connexion se connecte comme auparavant, et une connexion qui n'appartient à aucune organisation n'est pas
 concernée.
 
+Tant que la revendication est caduque, cela touche les membres de l'organisation elle-même : une personne qui en est
+membre actif, ainsi que d'une autre organisation, et qui ne s'est pas encore connectée par la connexion, est refusée.
+Lorsqu'une [règle de connexion](organizations#sign-in-rules) du domaine n'autorise que cette connexion, sa connexion par
+mot de passe et la réinitialisation de celui-ci sont refusées aussi : elle ne peut donc pas se connecter tant que
+l'enregistrement n'est pas retrouvé ou que le compte n'est pas lié à la main.
+
 Pour que la connexion puisse adopter un tel compte, faites
 [vérifier le domaine](organizations#domain-verification) par son organisation. Un administrateur peut aussi lier un
 compte en particulier à la main ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Un utilisateur connecté n'a aucun moyen d'ajouter le

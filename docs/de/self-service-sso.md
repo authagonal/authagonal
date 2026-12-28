@@ -187,6 +187,12 @@ Verbindung hebt das nicht auf. Die Anmeldung wird wie oben mit `access_denied` a
 Mitgliedschaften nicht lesen lassen. Ein bereits mit der Verbindung verknüpftes Konto meldet sich wie bisher an, und
 eine Verbindung, die zu keiner Organisation gehört, ist nicht betroffen.
 
+Solange der Anspruch verfallen ist, trifft das auch die eigenen Mitglieder der Organisation: Wer aktives Mitglied dieser
+und einer anderen Organisation ist und sich noch nie über die Verbindung angemeldet hat, wird abgelehnt. Erlaubt eine
+[Anmelderegel](organizations#sign-in-rules) für die Domain nur diese Verbindung, werden auch die Anmeldung per Passwort
+und das Zurücksetzen des Passworts abgelehnt, sodass eine Anmeldung erst wieder möglich ist, wenn der Eintrag erneut
+gefunden wird oder das Konto von Hand verknüpft wird.
+
 Damit die Verbindung ein solches Konto übernehmen kann, lassen Sie ihre Organisation
 [die Domain verifizieren](organizations#domain-verification). Ein Administrator kann auch ein einzelnes Konto von Hand
 verknüpfen ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Ein angemeldeter Benutzer kann die Verknüpfung nicht selbst hinzufügen.

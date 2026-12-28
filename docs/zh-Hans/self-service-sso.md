@@ -124,6 +124,8 @@ OIDC 还有一条规则：在 id_token 中（或者当 id_token 带有地址但�
 
 组织自己的连接不会接管属于其他组织的现有账户，除非该连接所属的组织已验证该地址的域名，且该认领未[失效](organizations#re-checking-a-verified-domain)。当账户在其他组织中有 `active`、`suspended` 或 `invited` 成员资格，或者其 `organizationId` 标记既不是本组织的 ID，也不是指代本组织的旧值（即[回填](organizations#backfill)时据以创建该组织的值；没有记录该值时为其显示名称）时，该账户即属于其他组织，无论是否有组织与该标记对应。向连接所属组织发出的邀请不会解除这一限制。登录会像上文那样以 `access_denied` 拒绝，无法读取成员资格时也是如此。已关联到该连接的账户照常登录，不属于任何组织的连接不受影响。
 
+认领处于失效状态时，这也会影响组织自己的成员：同时是本组织和另一个组织的活动成员、且此前从未通过该连接登录过的人会被拒绝。如果该域名上的[登录规则](organizations#sign-in-rules)只允许该连接，其密码登录和密码重置也会被拒绝，因此在重新找到记录或手动关联账户之前无法登录。
+
 要让连接能够接管这样的账户，请让其所属组织[验证该域名](organizations#domain-verification)。管理员也可以手动关联单个账户（[`POST /api/v1/profile/{userId}/identities`](admin-api)）。已登录的用户无法自行添加该关联。
 
 ## 接管从未确认过邮箱的账户 {#adopting-an-account-that-never-confirmed-its-email}

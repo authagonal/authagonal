@@ -410,7 +410,9 @@
   something while it lasts. A member of two organizations whose OIDC subject or SAML NameID changes is refused
   by its connection while the domain is lapsed and let in while it is verified. A directory that moves a member to another address in the domain leaves that address unconfirmed: password sign-in
   answers `403 email_not_confirmed` until it is confirmed, and a first sign-in through the organization's connection then
-  starts the account's sign-in methods afresh. A lookup that fails
+  starts the account's sign-in methods afresh. And the limit on adoption reaches the organization's own active member
+  who also belongs to another organization and has not used the connection before: that sign-in is refused, and where a
+  sign-in rule allows only that connection, so are their password sign-in and password reset. A lookup that fails
   counts as a miss when a control name (`Organizations:DomainRecheck:ControlName`, default `example.com`) is answered.
   When the control lookup fails too, nothing changes and the domain stays due, so a later run checks it again. **After
   upgrading, a verified domain whose record has since been deleted stops letting people join by their address about a

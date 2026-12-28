@@ -188,6 +188,12 @@ se rechaza con `access_denied`, como arriba, y también cuando no se pueden leer
 vinculada a la conexión inicia sesión como antes, y una conexión que no pertenece a ninguna organización no se ve
 afectada.
 
+Mientras la reclamación esté caducada, esto alcanza a los miembros de la propia organización: quien es miembro activo de
+ella y de otra, y aún no ha iniciado sesión a través de la conexión, es rechazado. Cuando una
+[regla de inicio de sesión](organizations#sign-in-rules) del dominio solo permite esa conexión, también se rechazan su
+inicio de sesión con contraseña y su restablecimiento, así que no puede entrar hasta que se vuelva a encontrar el
+registro o la cuenta se vincule a mano.
+
 Para que la conexión pueda adoptar una cuenta así, haga que su organización
 [verifique el dominio](organizations#domain-verification). Un administrador también puede vincular una cuenta concreta a
 mano ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Un usuario con la sesión iniciada no puede añadir el vínculo.

@@ -186,6 +186,11 @@ connection's organization does not lift this. The sign-in is refused with `acces
 where the memberships cannot be read. An account already linked to the connection signs in as before, and a connection
 that belongs to no organization is not affected.
 
+While the claim has lapsed, this reaches the organization's own members: somebody who is an active member of it and of
+another organization, and has not signed in through the connection before, is refused. Where a
+[sign-in rule](organizations#sign-in-rules) on the domain allows only that connection, their password sign-in and
+password reset are refused too, so they cannot sign in until the record is found again or the account is linked by hand.
+
 To let the connection adopt such an account, have its organization
 [verify the domain](organizations#domain-verification). An administrator can also link a single account by hand
 ([`POST /api/v1/profile/{userId}/identities`](admin-api)). A signed-in user has no way to add the link.

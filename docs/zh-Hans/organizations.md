@@ -151,7 +151,7 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 如果目录把某个成员改到已失效域名中的另一个地址（新的邮箱，或在旧 `userName` 就是邮箱时使用新的 `userName`），即使旧地址已经确认过，新地址也处于未确认状态，因为没有任何东西为它担保。当服务器要求使用已确认的地址登录时（默认如此），密码登录会返回 `403 email_not_confirmed`，直到该地址得到确认；发到该地址的密码重置链接即可完成确认。此后首次通过某个连接（包括组织自己的连接）登录时，该账户会被视为从未确认过邮箱：其登录方式会[重新开始](self-service-sso#adopting-an-account-that-never-confirmed-its-email)。
 
-组织自己的 SSO 连接不再凭已失效的域名接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。因此，同时属于两个组织的成员如果 OIDC subject 或 SAML NameID 发生变化，在域名失效期间会被本组织的连接拒绝，在域名已验证时则可以登录。来自其目录、用于启用某个从未创建完成的人员的 `PUT` 或 `PATCH`，会像创建一样以 `400 invalidValue` 拒绝。
+组织自己的 SSO 连接不再凭已失效的域名接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。因此，同时属于两个组织的成员如果 OIDC subject 或 SAML NameID 发生变化，在域名失效期间会被本组织的连接拒绝，在域名已验证时则可以登录。这也会影响组织自己的成员：同时属于另一个组织、且此前从未通过该连接登录过的活动成员，会以 `access_denied` 被拒绝。如果该域名上的[登录规则](#sign-in-rules)只允许该连接，密码登录和密码重置也会被拒绝，因此在重新找到记录或管理员关联该账户（[`POST /api/v1/profile/{userId}/identities`](admin-api)）之前，该成员无法登录。来自其目录、用于启用某个从未创建完成的人员的 `PUT` 或 `PATCH`，会像创建一样以 `400 invalidValue` 拒绝。
 
 **已知限制。** 在 DynamoDB 和 Azure Table 存储中，一个组织是一个有大小上限的单一项。如果存储的组织已接近该上限、放不下复查所需的字段，则不会记录任何缺失，域名也不会失效：每次运行都会记录一条检查未完成的警告。缩小该组织后，之后的运行即可记录。
 
