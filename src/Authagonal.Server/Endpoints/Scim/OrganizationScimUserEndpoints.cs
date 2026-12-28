@@ -131,11 +131,15 @@ internal static class OrganizationScimUserEndpoints
                 ? account.CustomAttributes.GetValueOrDefault(OrganizationScimWriter.PendingCreateAttribute) == organization.Id
                 : link is null && await writer.IsUnfinishedCreateAsync(organization.Id, account, ct));
 
+            // A lapse stops somebody being admitted, not the directory naming a member the organisation already has.
+            var lapsed = !OrganizationScimWriter.IsAdmittedMember(organization, account, row)
+                && !await writer.AdmitsAddressAsync(organization, userName, ct);
+
             // Somebody known here already, or somebody this organisation may not take in: an account elsewhere that
             // it neither holds the address of nor was made for, and did not have on file when an administrator
-            // removed them.
+            // removed them. Where the domain has lapsed, somebody with no link is told that instead.
             if ((link is not null && !unfinished)
-                || (account is not null && row is null && !resumes && !holdsEmail && account.OrganizationId != organization.Id
+                || (!lapsed && account is not null && row is null && !resumes && !holdsEmail && account.OrganizationId != organization.Id
                     && !account.CustomAttributes.ContainsKey(OrganizationOperations.DirectoryHadAttribute + organization.Id)))
             {
                 // The request before this one may have linked them and got no further than the row listed by user, or
@@ -148,10 +152,8 @@ internal static class OrganizationScimUserEndpoints
                 throw ScimRefusal.Taken($"User with userName '{userName}' already exists");
             }
             await directory.RefuseTakenAsync(userName, request.ExternalId.Value, account?.Id, ct);
-            // Only here, so that somebody already linked is still answered as taken. A lapse stops somebody being
-            // admitted, not the directory naming a member the organisation already has.
-            if (!OrganizationScimWriter.IsAdmittedMember(organization, account, row)
-                && !await writer.AdmitsAddressAsync(organization, userName, ct))
+            // Only here, so that somebody already linked is still answered as taken.
+            if (lapsed)
                 throw Lapsed(domain);
 
             var makes = account is null;

@@ -6,6 +6,7 @@ using System.Text.Json;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services;
 using Authagonal.Server.Services.Scim;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -156,11 +157,32 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         foreach (var userName in new[] { "new@acme.test", "invited@acme.test" })
             await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName }), HttpStatusCode.BadRequest, "invalidValue");
         Assert.Equal(MembershipStatus.Invited, (await RowAsync(invited.Id))!.Status);
-        await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName = "lin@acme.test" }), HttpStatusCode.Conflict, "uniqueness");
+        await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName = "lin@acme.test" }), HttpStatusCode.BadRequest, "invalidValue");
         await RefusedAsync(directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" }), HttpStatusCode.Conflict, "uniqueness");
 
         Assert.Null(await _factory.UserStore.FindByEmailAsync("new@acme.test"));
         Assert.Null(await RowAsync(stranger.Id));
+    }
+
+    /// <summary>Somebody the directory deleted is not linked any more, so sending them again asks what adding
+    /// anybody asks.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SomebodyTheDirectoryDeleted_SentAgainWhileTheDomainHasLapsed_IsRefusedForTheLapse(bool autoMembership)
+    {
+        var directory = await DirectoryAsync();
+        var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+        organization.AllowAutoMembership = autoMembership;
+        await _factory.OrganizationStore.UpsertAsync(organization);
+        var person = await SeedAccountAsync("ada@acme.test", Acme, link: new() { UserName = "ada@acme.test" });
+        await OkAsync(directory.DeleteAsync($"{Users}/{person.Id}"), HttpStatusCode.NoContent);
+        await LapseAsync();
+
+        var refused = await directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" });
+
+        Assert.Contains("has lapsed", await refused.Content.ReadAsStringAsync());
+        await RefusedAsync(Task.FromResult(refused), HttpStatusCode.BadRequest, "invalidValue");
     }
 
     [Theory]
@@ -239,6 +261,9 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
         organization.Domains.Single(d => d.VerifiedAt is not null).LapsedAt = DateTimeOffset.UtcNow;
         await _factory.OrganizationStore.UpsertAsync(organization);
+        // Written past the server, which otherwise keeps the domains it last read for a while.
+        using var scope = _factory.Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<SignInRuleService>().Invalidate();
     }
 
     /// <summary>Gives Acme a second domain it verified once and whose claim has since lapsed.</summary>
