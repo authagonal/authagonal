@@ -460,7 +460,8 @@
   accepted, so a resent invitation leaves its sign-in methods. **What changes for a host:** a confirmed account,
   one in use, or one the directory made is held too while an invitation is open, so an address that moved before may
   not; and a password reset link followed by somebody already confirmed now makes their `invited` memberships
-  `active`. Memberships written before the upgrade read as open where the status is `invited` or there is an
+  `active`, and a confirmation link on such an account shows its button, where the page said the address was already
+  confirmed, and pressing it does the same. Memberships written before the upgrade read as open where the status is `invited` or there is an
   `InvitedAt` with no `JoinedAt`, and as accepted where both are set, which includes an invitation a directory switched
   on under an earlier release. A host that calls `FederatedOrganizationBinding.BindAsync` itself ends the invitation
   on the membership, not on the account. Where the account write that drops the record fails, the acceptance and the

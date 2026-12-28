@@ -357,6 +357,36 @@ public sealed class UserInviteEndpointTests : IAsyncLifetime
         Assert.Equal(2, _factory.AuditLog.Entries.Count(e => e.Action == "organization.member.joined"));
     }
 
+    // A verification link can outlive the confirmation: the address was confirmed some other way before it was
+    // followed. It still accepts an open invitation, which takes the page's button; otherwise the page says so.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AConfirmationLinkOnAConfirmedAccount_AcceptsAnOpenInvitation(bool invitedToAnOrganization)
+    {
+        var org = await SeedOrgAsync("late-link");
+        var (userId, email, _) = await InviteAsync("late@invite.test",
+            invitedToAnOrganization ? new { organizationId = org.Id } : (object)new { });
+        var user = (await _factory.UserStore.GetAsync(userId))!;
+        user.EmailConfirmed = true;
+        // An invitation gives the account no stamp, and a verification link is bound to one.
+        user.SecurityStamp = "stamp-of-the-link";
+        await _factory.UserStore.UpdateAsync(user);
+        var expires = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
+        var link = "/api/auth/confirm-email?token=" + Uri.EscapeDataString(Convert.ToBase64String(
+            Encoding.UTF8.GetBytes($"{user.SecurityStamp}||{email}||{expires}")));
+
+        var page = await _client.GetStringAsync(link);
+
+        Assert.Equal(invitedToAnOrganization, page.Contains("type=\"submit\"", StringComparison.Ordinal));
+        if (!invitedToAnOrganization)
+            return;
+
+        Assert.Equal(MembershipStatus.Invited, (await _factory.OrganizationMembershipStore.GetAsync(org.Id, userId))!.Status);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync(link, null)).StatusCode);
+        Assert.Equal(MembershipStatus.Active, (await _factory.OrganizationMembershipStore.GetAsync(org.Id, userId))!.Status);
+    }
+
     [Fact]
     public async Task TheHostsOwnHookStillRuns_AndOnlyOneHookWasAddedByTheLibrary()
     {

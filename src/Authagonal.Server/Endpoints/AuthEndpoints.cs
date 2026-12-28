@@ -973,7 +973,10 @@ public static class AuthEndpoints
             && CryptographicOperations.FixedTimeEquals(
                 Encoding.UTF8.GetBytes(user.SecurityStamp), Encoding.UTF8.GetBytes(stamp ?? ""));
 
-        if (stampMatches && user!.EmailConfirmed && string.IsNullOrWhiteSpace(user.PendingPasswordHash))
+        if (stampMatches && user!.EmailConfirmed && string.IsNullOrWhiteSpace(user.PendingPasswordHash)
+            // Following the link accepts an invitation still open, which takes the button: a GET writes nothing.
+            && !(httpContext.RequestServices.GetService<IOrganizationMembershipStore>() is { } memberships
+                 && await OpenInvitations.AnyAsync(memberships, user, null, ct)))
             return ConfirmPage(httpContext.Request.PathBase, localizer, "ConfirmEmail_AlreadyHeading", "ConfirmEmail_AlreadyBody", null, signIn);
 
         // The address is not echoed back: it came from the caller, so repeating it confirms nothing
