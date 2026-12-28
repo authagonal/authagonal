@@ -1128,6 +1128,10 @@ public sealed partial class OrganizationOperations(
             if (org is null || claim is null)
                 return OperationResult<OrganizationDomainDto>.NotFound(
                     org is null ? "organization_not_found" : "domain_not_found");
+            // Verified since it was read, as by being added again as verified: nothing is left to prove, and such a
+            // claim holds no token, so there is no record to ask for.
+            if (claim.VerifiedAt is not null && claim.LapsedAt is null)
+                return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
             return OperationResult<OrganizationDomainDto>.Conflict("verification_failed",
                 string.Equals(claim.VerificationToken, token, StringComparison.Ordinal)
                     ? $"The check of {normalized} could not be recorded because the organization kept changing. Try again."

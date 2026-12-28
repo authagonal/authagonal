@@ -157,6 +157,25 @@ public sealed class OrganizationDomainVerifyRaceTests
         Assert.NotNull(stored.Domains.Single().VerifiedAt);
     }
 
+    [Fact]
+    public async Task AClaimAddedAgainAsVerifiedDuringTheLookup_IsAnsweredAsVerified()
+    {
+        await SeedAsync(token: "old");
+        _dns.Answer = OrganizationDomainRecord.Value("old");
+        _dns.WhileLookingUp = () => EditAsync(o =>
+        {
+            var claim = o.Domains.Single();
+            claim.VerificationToken = "";
+            claim.VerifiedAt = DateTimeOffset.UtcNow;
+        });
+
+        var result = await VerifyAsync();
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Value!.Verified);
+        Assert.Equal("", result.Value.RecordValue);
+    }
+
     private sealed class Resolver : ITxtResolver
     {
         public string? Answer { get; set; }
