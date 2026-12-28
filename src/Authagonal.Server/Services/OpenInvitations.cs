@@ -46,7 +46,8 @@ internal static class OpenInvitations
     /// <summary>
     /// The person, or somebody who may answer for them, has accepted: ends the open invitations of
     /// <paramref name="organizationId"/>, or all of the account's when it is null. A row still "invited" becomes
-    /// active. Returns the organisations whose rows did.
+    /// active. Returns the organisations whose rows did, and runs <paramref name="onActivated"/> for each as soon as
+    /// its row has, so that a failure on a later row leaves nothing undone for an earlier one.
     /// </summary>
     /// <remarks>
     /// The rows first, then the notes, so that a failure leaves an invitation open and never half ended. A note that
@@ -54,7 +55,7 @@ internal static class OpenInvitations
     /// </remarks>
     internal static async Task<IReadOnlyList<string>> CloseAsync(
         IOrganizationMembershipStore memberships, IUserStore? users, string userId, string? organizationId,
-        ILogger logger, CancellationToken ct)
+        ILogger logger, CancellationToken ct, Func<string, Task>? onActivated = null)
     {
         var activated = new List<string>();
         IReadOnlyList<OrganizationMembership> rows = organizationId is null
@@ -62,8 +63,12 @@ internal static class OpenInvitations
             : await memberships.GetAsync(organizationId, userId, ct) is { } own ? [own] : [];
         foreach (var row in rows)
         {
-            if (await CloseRowAsync(memberships, row, ct))
-                activated.Add(row.OrganizationId);
+            if (!await CloseRowAsync(memberships, row, ct))
+                continue;
+
+            activated.Add(row.OrganizationId);
+            if (onActivated is not null)
+                await onActivated(row.OrganizationId);
         }
 
         if (users is null)

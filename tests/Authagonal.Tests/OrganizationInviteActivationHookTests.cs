@@ -1,3 +1,4 @@
+using System.Reflection;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
@@ -156,6 +157,21 @@ public sealed class OrganizationInviteActivationHookTests
     }
 
     [Fact]
+    public async Task AStoreFailureOnALaterRow_LeavesTheEarlierOnesWhole()
+    {
+        await _members.UpsertAsync(Row("org_a", MembershipStatus.Invited));
+        await _members.UpsertAsync(Row("org_b", MembershipStatus.Invited));
+        var store = DispatchProxy.Create<IOrganizationMembershipStore, SecondReplaceFails>();
+        ((SecondReplaceFails)(object)store).Inner = _members;
+
+        await ScopeHook(Provider(store)).OnEmailConfirmedAsync(UserId, "u@invite.test");
+
+        var rows = await _members.ListByUserAsync(UserId);
+        var joined = Assert.Single(rows, r => r.Status == MembershipStatus.Active);
+        Assert.Equal(joined.OrganizationId, Assert.Single(_audit.Entries).EntityId);
+    }
+
+    [Fact]
     public async Task ACancellation_IsNotSwallowed()
     {
         using var provider = Provider(new ThrowingMembershipStore(new OperationCanceledException()));
@@ -175,6 +191,18 @@ public sealed class OrganizationInviteActivationHookTests
     private sealed class ThrowingScopeFactory : IServiceScopeFactory
     {
         public IServiceScope CreateScope() => throw new InvalidOperationException("a scope was opened despite a request");
+    }
+
+    public class SecondReplaceFails : DispatchProxy
+    {
+        private int _replaces;
+
+        public IOrganizationMembershipStore Inner { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+            targetMethod!.Name == nameof(IOrganizationMembershipStore.ReplaceIfUnchangedAsync) && ++_replaces == 2
+                ? Task.FromException<bool>(new InvalidOperationException("table down"))
+                : targetMethod.Invoke(Inner, args);
     }
 
     private sealed class ThrowingMembershipStore(Exception failure) : IOrganizationMembershipStore

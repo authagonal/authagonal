@@ -63,7 +63,7 @@ public sealed class OrganizationInviteActivationHook(
         var audit = services.GetService<IAuditLogger>();
         var accounts = services.GetService<IUserStore>();
 
-        foreach (var organizationId in await OpenInvitations.CloseAsync(memberships, accounts, userId, null, logger, ct))
+        await OpenInvitations.CloseAsync(memberships, accounts, userId, null, logger, ct, async organizationId =>
         {
             await RefreshGroupRolesAsync(services, organizationId, userId);
             // Somebody removed and since invited back gets what the removal took off, now that they are a member.
@@ -73,7 +73,7 @@ public sealed class OrganizationInviteActivationHook(
             if (audit is not null)
                 await audit.LogAsync(new AuditEntry(userId, "organization.member.joined", "organization", organizationId,
                     $"user={userId}", OrganizationId: organizationId), ct);
-        }
+        });
     }
 
     // The row just saved was read before it, with whatever group roles it held then. A failure is this
