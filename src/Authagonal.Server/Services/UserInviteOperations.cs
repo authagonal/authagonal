@@ -186,7 +186,8 @@ public sealed class UserInviteOperations(
     /// <para>
     /// An account whose address was never confirmed may hold sign-in methods somebody else set up, having
     /// registered the address first. Unless an invitation had already been accepted on it, they are removed,
-    /// with its second factors, sessions and grants, before the link is sent.
+    /// with its second factors, sessions and grants, before the link is sent. Somebody who accepts while that runs
+    /// keeps the password they set, and the answer is <c>already_accepted</c>.
     /// </para>
     /// </remarks>
     public async Task<OperationResult<SentResult>> ResendInviteAsync(
@@ -199,7 +200,11 @@ public sealed class UserInviteOperations(
             return OperationResult<SentResult>.Invalid("already_accepted");
 
         if (!await HasAcceptedAsync(user, ct))
-            user = await RemoveEarlierSignInMethodsAsync(user.Id, ct);
+        {
+            if (await RemoveEarlierSignInMethodsAsync(user.Id, ct) is not { } reset)
+                return OperationResult<SentResult>.Invalid("already_accepted");
+            user = reset;
+        }
 
         var token = await MintSetupGrantAsync(user.Id, ct);
         var organization = await PendingInviteOrganizationAsync(user.Id, ct);
@@ -231,17 +236,37 @@ public sealed class UserInviteOperations(
         user.CustomAttributes.ContainsKey(ConfirmedByLinkAttribute)
         || (await membershipStore.ListByUserAsync(user.Id, ct)).Any(m => m.InvitedAt is not null && m.JoinedAt is not null);
 
-    /// <summary>The account as a new invitation leaves one: nothing but the link about to be sent opens it.</summary>
-    private async Task<AuthUser> RemoveEarlierSignInMethodsAsync(string userId, CancellationToken ct)
+    /// <summary>
+    /// The account as a new invitation leaves one: nothing but the link about to be sent opens it. Null where its
+    /// person accepted in the meantime, through a link mailed before; what they set stays.
+    /// </summary>
+    private async Task<AuthUser?> RemoveEarlierSignInMethodsAsync(string userId, CancellationToken ct)
     {
-        var user = await FederatedAdoptionReset.RemoveEarlierSignInMethodsAsync(
-            userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: true,
-            stillCalledFor: null, ct);
+        var accepted = false;
+        try
+        {
+            await FederatedAdoptionReset.RemoveEarlierSignInMethodsAsync(
+                userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: true,
+                stillCalledFor: stored => !(accepted = stored.EmailConfirmed), ct);
+        }
+        catch (InvalidOperationException) when (accepted)
+        {
+            return null;
+        }
+
         // An account with no password at all is taken for one that signs in elsewhere, and is sent no reset link.
-        user.PasswordHash = UnguessablePasswordHash();
-        user.UpdatedAt = DateTimeOffset.UtcNow;
-        await userStore.UpdateAsync(user, ct);
-        return user;
+        var unguessable = UnguessablePasswordHash();
+        var (outcome, user) = await AccountWrite.ApplyAsync(userStore, userId, stored =>
+        {
+            if (stored.EmailConfirmed)
+                return Task.FromResult(false);
+            stored.PasswordHash = unguessable;
+            stored.UpdatedAt = DateTimeOffset.UtcNow;
+            return Task.FromResult(true);
+        }, ct);
+        if (outcome == AccountWriteOutcome.Declined)
+            return null;
+        return user ?? throw new InvalidOperationException($"User {userId} could not be written while being invited again: {outcome}");
     }
 
     private string UnguessablePasswordHash() =>

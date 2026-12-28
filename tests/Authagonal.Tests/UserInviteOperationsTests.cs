@@ -1,7 +1,9 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.Configuration;
@@ -32,8 +34,9 @@ public sealed class UserInviteOperationsTests
 
     private static CancellationToken Ct => CancellationToken.None;
 
-    private UserInviteOperations Build(IInviteLinkBuilder links, IDictionary<string, string?>? config = null) =>
-        new(_users, _orgs, _members, _grants, new PasswordHasher(), _email, links, [_hook], _audit,
+    private UserInviteOperations Build(
+        IInviteLinkBuilder links, IDictionary<string, string?>? config = null, IUserStore? users = null) =>
+        new(users ?? _users, _orgs, _members, _grants, new PasswordHasher(), _email, links, [_hook], _audit,
             new ConfigurationBuilder().AddInMemoryCollection(config ?? new Dictionary<string, string?>()).Build(),
             NullLogger<UserInviteOperations>.Instance, new InMemoryMfaStore());
 
@@ -317,6 +320,60 @@ public sealed class UserInviteOperationsTests
         AssertFailure(result, OperationOutcome.Invalid, "already_accepted");
         Assert.Empty(_email.Invites);
         Assert.Empty(_audit.Entries);
+    }
+
+    // Accepting while the resend runs, through the link mailed before: what was just set stays.
+    [Theory]
+    [InlineData(nameof(IUserStore.GetAsync))]
+    [InlineData(nameof(IUserStore.GetLoginsAsync))]
+    public async Task Resend_WhileTheInviteeAccepts_KeepsThePasswordJustSet(string during)
+    {
+        var userId = await InviteOkAsync("race@invite.test");
+        var ops = Build(new DefaultInviteLinkBuilder(new TestTenantContext(Issuer)),
+            users: AcceptedDuring.Wrap(_users, userId, during));
+
+        var result = await ops.ResendInviteAsync(userId, null, Actor, Ct);
+
+        AssertFailure(result, OperationOutcome.Invalid, "already_accepted");
+        var user = (await _users.GetAsync(userId))!;
+        Assert.True(user.EmailConfirmed);
+        Assert.Equal(AcceptedDuring.Password, user.PasswordHash);
+        Assert.Empty(_email.Invites);
+        Assert.Empty(_audit.Entries);
+    }
+
+    // The invitee accepts just before the resend's second read of the account, or between its writes.
+    public class AcceptedDuring : DispatchProxy
+    {
+        public const string Password = "the-password-just-set";
+
+        private IUserStore _inner = null!;
+        private string _userId = "";
+        private string _during = "";
+        private int _reads;
+        private bool _accepted;
+
+        public static IUserStore Wrap(IUserStore inner, string userId, string during)
+        {
+            var proxy = Create<IUserStore, AcceptedDuring>();
+            var self = (AcceptedDuring)(object)proxy;
+            (self._inner, self._userId, self._during) = (inner, userId, during);
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            var reached = method!.Name == _during && (_during != nameof(IUserStore.GetAsync) || ++_reads == 2);
+            if (reached && !_accepted)
+            {
+                _accepted = true;
+                var user = _inner.GetAsync(_userId).GetAwaiter().GetResult()!;
+                user.EmailConfirmed = true;
+                user.PasswordHash = Password;
+                _inner.UpdateAsync(user).GetAwaiter().GetResult();
+            }
+            return method.Invoke(_inner, args);
+        }
     }
 
     [Fact]

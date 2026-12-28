@@ -483,7 +483,8 @@
 - **An invitation sent again to an unconfirmed account removes what was set up before it.** `resend-invite`, for an
   account whose address was never confirmed and that had not accepted an invitation before, replaces its password,
   removes its second factors, passkeys and external sign-in links, and ends its sessions and grants before the link is
-  sent. An account that had accepted keeps them. Accounts that follow a mailed confirmation or password link now carry
+  sent. An account that had accepted keeps them, and somebody who accepts while the resend runs keeps what they set
+  (the resend answers `already_accepted`). Accounts that follow a mailed confirmation or password link now carry
   the custom attribute `authagonal:server_record_no_registration_can_write:address_confirmed_by_link`, which
   self-service callers cannot set and provisioning apps are not sent. A registration's attribute names have been
   limited to 64 characters since v0.22.0 and this name is longer, so no account registered on v0.22.0 or later can
