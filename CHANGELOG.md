@@ -461,7 +461,7 @@
   one in use, or one the directory made is held too while an invitation is open, so an address that moved before may
   not; and a password reset link followed by somebody already confirmed now makes their `invited` memberships
   `active`, and a confirmation link on such an account shows its button, where the page said the address was already
-  confirmed, and pressing it does the same without signing the person out. Memberships written before the upgrade read as open where the status is `invited` or there is an
+  confirmed, and pressing it does the same without signing the person out. On an account already confirmed, pressing the button does not use the link up, unless that press completes a passwordless-account claim: until the link expires, the account's address changes, or something else changes the account's security stamp (a password reset, for one), pressing it again accepts whatever invitation is open then. Memberships written before the upgrade read as open where the status is `invited` or there is an
   `InvitedAt` with no `JoinedAt`, and as accepted where both are set, which includes an invitation a directory switched
   on under an earlier release. A host that calls `FederatedOrganizationBinding.BindAsync` itself ends the invitation
   on the membership, not on the account. Where the account write that drops the record fails, the acceptance and the
