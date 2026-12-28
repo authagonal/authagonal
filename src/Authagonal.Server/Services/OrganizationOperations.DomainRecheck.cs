@@ -347,20 +347,22 @@ public sealed partial class OrganizationOperations
         OrganizationDomainRecheckOptions options, RecheckRun run, CancellationToken ct)
     {
         OrganizationDomain? claim = null;
+        DateTimeOffset? firstMissed = null;
         var wasMissing = false;
         var wasLapsed = false;
+        var smallest = false;
 
         // The row is replaced whole, so it is edited as it is stored now and not written over a change made since
         // then. Only the re-check's own fields change, and nothing is written when the claim is no longer the one
         // that was looked up.
-        var written = await TryRecordAsync(organizationId, org =>
+        bool Edit(Organization org)
         {
             var stored = org.Domains.FirstOrDefault(d => d?.Domain == read.Domain);
             if (stored is null || ClaimAsRead.Of(stored) != read) return false;
 
             var now = _clock.GetUtcNow();
             claim = stored;
-            wasMissing = stored.FirstMissedAt is not null;
+            wasMissing = stored.FirstMissedAt is not null || stored.LapsedAt is not null;
             wasLapsed = stored.LapsedAt is not null;
 
             if (found)
@@ -385,21 +387,54 @@ public sealed partial class OrganizationOperations
                     stored.MissedChecks = 0;
                 }
 
-                stored.FirstMissedAt ??= now;
+                // A lapse recorded in its smallest form kept no first miss and no count, and is given neither again.
+                if (!wasLapsed || stored.FirstMissedAt is not null)
+                {
+                    stored.FirstMissedAt ??= now;
+                    stored.MissedChecks++;
+                }
+
                 stored.LastMissedAt = now;
-                stored.MissedChecks++;
                 if (stored.LapsedAt is null
                     && stored.MissedChecks >= MinMissedChecksToLapse
                     && now - stored.FirstMissedAt >= grace)
                 {
                     stored.LapsedAt = now;
                 }
+
+                firstMissed = stored.FirstMissedAt;
+
+                // The smallest form, for a row with no room for the whole of it: a miss goes without the date the
+                // record was last found, and a lapse keeps only when it happened and when it was last missed, which
+                // takes less than the miss recorded before it.
+                if (smallest)
+                {
+                    stored.LastConfirmedAt = null;
+                    if (stored.LapsedAt is not null)
+                    {
+                        stored.FirstMissedAt = null;
+                        stored.MissedChecks = 0;
+                    }
+                }
             }
 
             // UpdatedAt moves when what the domain admits changes, not on every check.
             if (wasLapsed != (stored.LapsedAt is not null)) org.UpdatedAt = now;
             return true;
-        }, () => claim, ct);
+        }
+
+        bool written;
+        try
+        {
+            written = await TryRecordAsync(organizationId, Edit, () => claim, ct);
+        }
+        catch (StoreItemTooLargeException) when (!found && !ct.IsCancellationRequested)
+        {
+            // Once more in the smallest form; a row with no room for that either records nothing.
+            smallest = true;
+            claim = null;
+            written = await TryRecordAsync(organizationId, Edit, () => claim, ct);
+        }
 
         // A store can answer false for a write it made, as when the reply is lost and the retry finds the row
         // already changed. When the edit is there, the check is recorded like any other.
@@ -449,7 +484,7 @@ public sealed partial class OrganizationOperations
             logger.LogWarning(
                 "Domain {Domain} of organization {OrganizationId} has lapsed: its record {Record} {Problem}, and "
                 + "has not been found since {FirstMissedAt}. It admits no new members until the record is found again.",
-                claim.Domain, organizationId, OrganizationDomainRecord.Name(claim.Domain), problem, claim.FirstMissedAt);
+                claim.Domain, organizationId, OrganizationDomainRecord.Name(claim.Domain), problem, firstMissed);
             await AuditRecheckAsync("organization.domain_lapsed", organizationId, claim.Domain, ct);
         }
 

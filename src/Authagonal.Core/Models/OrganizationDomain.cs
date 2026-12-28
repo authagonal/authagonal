@@ -60,12 +60,13 @@ public sealed class OrganizationDomain
     /// a healthy claim whose check did not complete holds what it showed before, each until a run that finds the
     /// record stamps the organisation. A value here is the claim's own date and speaks for it. Null on a healthy
     /// claim otherwise, which was last confirmed at the later of <see cref="VerifiedAt"/> and the organisation's
-    /// stamp.
+    /// stamp, and on a miss or a lapse recorded on a row with no room for the date.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public DateTimeOffset? LastConfirmedAt { get; set; }
 
-    /// <summary>The first of the current run of checks that did not find the record; null while it is there.</summary>
+    /// <summary>The first of the current run of checks that did not find the record; null while it is there, and on a
+    /// lapse recorded on a row with no room for it (see <see cref="LapsedAt"/>).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public DateTimeOffset? FirstMissedAt { get; set; }
 
@@ -73,14 +74,16 @@ public sealed class OrganizationDomain
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public DateTimeOffset? LastMissedAt { get; set; }
 
-    /// <summary>How many checks in a row have not found the record.</summary>
+    /// <summary>How many checks in a row have not found the record; 0 on a lapse recorded on a row with no room for
+    /// the count.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int MissedChecks { get; set; }
 
     /// <summary>
     /// When the domain stopped admitting new members because its record stayed missing; null while it
     /// admits them. <see cref="VerifiedAt"/> stays set and the organisation keeps the claim, so no other
-    /// organisation can take the domain. Cleared when the record is found again.
+    /// organisation can take the domain. Cleared when the record is found again. On a row too full for the whole of
+    /// it, a lapse keeps only this and <see cref="LastMissedAt"/>.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public DateTimeOffset? LapsedAt { get; set; }

@@ -429,8 +429,9 @@
   `missedChecks` and `lapsedAt`, and the new audit actions are `organization.domain_missed`, `organization.domain_lapsed` and
   `organization.domain_recovered`. A host built on `AddAuthagonalCore` calls
   `OrganizationOperations.RevalidateDomainsAsync` itself, and a host that stamps `VerifiedAt` with a proof of its own
-  leaves `VerificationToken` empty to stay out of the re-check. Recording a miss takes room on the organization's row:
-  where there is none left the miss is not recorded and the domain does not lapse until there is room, and one with no
+  leaves `VerificationToken` empty to stay out of the re-check. Recording a miss takes room on the organization's row,
+  and one that does not fit is tried once more without `LastConfirmedAt`, a lapse as `LapsedAt` and `LastMissedAt` only,
+  which takes less than the miss before it. Where even that miss does not fit it is not recorded and the domain does not lapse until there is room, and one with no
   date of its own goes on reading as confirmed at `domainsCheckedAt`. A warning names each
   such domain, up to ten of an organization in a run, then counts the rest. An administrator's edit saves
   the organization as it read it, so one made while a check was being recorded can put the earlier check fields back.

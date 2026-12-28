@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Amazon.DynamoDBv2;
 using Authagonal.AwsProvider.Dynamo;
 using Authagonal.AwsProvider.Stores;
@@ -9,6 +11,7 @@ using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -243,6 +246,89 @@ public sealed class OrganizationDomainRecheckRowTests
     }
 
     [Fact]
+    public async Task AMissThatFitsOnlyWithoutTheDate_IsRecordedWithoutIt()
+    {
+        var inner = new WritableOrganizationStore();
+        var seed = HealthyMonth.Seed(2);
+        seed.DomainsCheckedAt = HealthyMonth.Start.AddHours(-30);
+        var smallest = HealthyMonth.Seed(2);
+        smallest.DomainsCheckedAt = seed.DomainsCheckedAt;
+        (smallest.Domains[0].FirstMissedAt, smallest.Domains[0].LastMissedAt, smallest.Domains[0].MissedChecks) =
+            (HealthyMonth.Start, HealthyMonth.Start, 1);
+        await inner.UpsertAsync(seed);
+        var dns = HealthyMonth.Published(2);
+        dns.Publish(OrganizationDomainRecord.Name(HealthyMonth.Name(0)));
+        var operations = HealthyMonth.Operations(
+            new SizeLimited(inner) { Limit = SizeLimited.Size(smallest) }, dns, new FakeTimeProvider(HealthyMonth.Start));
+
+        var result = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal((1, 0), (result.Missed, result.Failed));
+        var claim = (await inner.GetAsync(HealthyMonth.Id))!.Domains[0];
+        Assert.Equal((HealthyMonth.Start, HealthyMonth.Start, 1), (claim.FirstMissedAt, claim.LastMissedAt, claim.MissedChecks));
+        Assert.Null(claim.LastConfirmedAt);
+    }
+
+    [Fact]
+    public async Task ALapseFitsWhereTheMissDid()
+    {
+        var inner = new WritableOrganizationStore();
+        await inner.UpsertAsync(HealthyMonth.Seed(2));
+        var store = new SizeLimited(inner);
+        var dns = HealthyMonth.Published(2);
+        dns.Publish(OrganizationDomainRecord.Name(HealthyMonth.Name(0)));
+        var clock = new FakeTimeProvider(HealthyMonth.Start);
+        var audit = new RecordingAuditLogger();
+        var log = new List<(LogLevel Level, string Message)>();
+        var operations = new OrganizationOperations(
+            store, new WritableOrganizationMembershipStore(), new InMemoryUserStore(), audit,
+            dns, new ListLogger<OrganizationOperations>(log), timeProvider: clock);
+        async Task<OrganizationDomain> RunAsync()
+        {
+            await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+            return (await inner.GetAsync(HealthyMonth.Id))!.Domains[0];
+        }
+        int Audited(string action) => audit.Entries.Count(e => e.Action == action);
+
+        await RunAsync();
+        // Not a character to spare once the miss is recorded.
+        store.Limit = SizeLimited.Size((await inner.GetAsync(HealthyMonth.Id))!);
+
+        var claim = (await inner.GetAsync(HealthyMonth.Id))!.Domains[0];
+        for (var run = 0; run < 10 && claim.LapsedAt is null; run++)
+        {
+            clock.Advance(TimeSpan.FromHours(27));
+            claim = await RunAsync();
+        }
+
+        Assert.Equal((clock.GetUtcNow(), clock.GetUtcNow()), (claim.LapsedAt, claim.LastMissedAt));
+        Assert.Equal((null, 0, null), (claim.FirstMissedAt, claim.MissedChecks, claim.LastConfirmedAt));
+        var shown = (await operations.GetAsync(HealthyMonth.Id, default)).Value!.Domains[0];
+        Assert.Equal((claim.LapsedAt, null, 0, null), (shown.LapsedAt, shown.FirstMissedAt, shown.MissedChecks, shown.LastConfirmedAt));
+        Assert.Contains(
+            HealthyMonth.Start.ToString(CultureInfo.InvariantCulture),
+            Assert.Single(log, l => l.Message.Contains("has lapsed")).Message);
+
+        // A later miss of a domain lapsed like this is not a first one.
+        store.Limit = int.MaxValue;
+        clock.Advance(TimeSpan.FromHours(27));
+        var later = await RunAsync();
+
+        Assert.Equal((claim.LapsedAt, clock.GetUtcNow()), (later.LapsedAt, later.LastMissedAt));
+        Assert.Equal((null, 0), (later.FirstMissedAt, later.MissedChecks));
+        Assert.Equal((1, 1), (Audited("organization.domain_missed"), Audited("organization.domain_lapsed")));
+
+        dns.Publish(
+            OrganizationDomainRecord.Name(HealthyMonth.Name(0)),
+            OrganizationDomainRecord.Value(claim.VerificationToken));
+        clock.Advance(TimeSpan.FromHours(27));
+        var found = await RunAsync();
+
+        Assert.Equal((null, null, clock.GetUtcNow()), (found.LapsedAt, found.LastMissedAt, found.LastConfirmedAt));
+        Assert.Equal(1, Audited("organization.domain_recovered"));
+    }
+
+    [Fact]
     public async Task ADateOnEveryHealthyClaim_AsWrittenBeforeTheStamp_IsReadUntilTheRowIsStamped()
     {
         var store = new WritableOrganizationStore();
@@ -326,6 +412,37 @@ public sealed class OrganizationDomainRecheckRowTests
             inner.DeleteAsync(organizationId, ct);
     }
 
+    // Refuses a write that leaves the organization longer than the limit, as the DynamoDB and Azure Table stores do.
+    private sealed class SizeLimited(WritableOrganizationStore inner) : IOrganizationStore
+    {
+        public int Limit { get; set; } = int.MaxValue;
+
+        public static int Size(Organization organization) => JsonSerializer.SerializeToUtf8Bytes(organization).Length;
+
+        public Task<Organization?> GetAsync(string organizationId, CancellationToken ct = default) =>
+            inner.GetAsync(organizationId, ct);
+
+        public Task<Organization?> GetBySlugAsync(string slug, CancellationToken ct = default) =>
+            inner.GetBySlugAsync(slug, ct);
+
+        public Task<IReadOnlyList<Organization>> ListAsync(CancellationToken ct = default) => inner.ListAsync(ct);
+
+        public Task UpsertAsync(Organization organization, CancellationToken ct = default) =>
+            inner.UpsertAsync(organization, ct);
+
+        public Task<bool> TryUpdateAsync(
+            string organizationId, Func<Organization, bool> change, CancellationToken ct = default) =>
+            inner.TryUpdateAsync(organizationId, organization =>
+            {
+                var changed = change(organization);
+                if (changed && Size(organization) > Limit) throw new StoreItemTooLargeException("no room");
+                return changed;
+            }, ct);
+
+        public Task DeleteAsync(string organizationId, CancellationToken ct = default) =>
+            inner.DeleteAsync(organizationId, ct);
+    }
+
     private sealed class CountingStore(IOrganizationStore inner) : IOrganizationStore
     {
         public int Writes { get; private set; }
@@ -396,6 +513,66 @@ internal static class HealthyMonth
     public static OrganizationOperations Operations(IOrganizationStore store, FakeTxtResolver dns, TimeProvider clock) => new(
         store, new WritableOrganizationMembershipStore(), new InMemoryUserStore(), new RecordingAuditLogger(),
         dns, NullLogger<OrganizationOperations>.Instance, timeProvider: clock);
+
+    /// <summary>
+    /// The record of one domain is deleted on an organization stored <paramref name="room"/> characters short of what
+    /// the store takes, and <paramref name="remove"/> other domains are removed after the first run.
+    /// </summary>
+    public static async Task LapseOnAFullRowAsync(IOrganizationStore store, int domains, int room, int remove)
+    {
+        // The last domains' names are lengthened, the store saying how far.
+        Organization Lengthened(int extra)
+        {
+            var organization = Seed(domains);
+            for (var i = domains - 1; extra > 0; i--, extra -= 40)
+                organization.Domains[i].Domain = $"dom{i:D4}{new string('x', Math.Min(extra, 40))}.a.test";
+            return organization;
+        }
+
+        async Task<bool> TakesAsync(int extra)
+        {
+            try
+            {
+                await store.UpsertAsync(Lengthened(extra));
+                return true;
+            }
+            catch (StoreItemTooLargeException)
+            {
+                return false;
+            }
+        }
+
+        int low = 0, high = (domains - 10) * 40;
+        while (low < high)
+        {
+            var middle = (low + high + 1) / 2;
+            if (await TakesAsync(middle)) low = middle;
+            else high = middle - 1;
+        }
+
+        Assert.True(low >= room, $"{domains} domains do not fill the row");
+        var seed = Lengthened(low - room);
+        await store.UpsertAsync(seed);
+        var dns = new FakeTxtResolver();
+        foreach (var claim in seed.Domains.Skip(1))
+            dns.Publish(OrganizationDomainRecord.Name(claim.Domain), OrganizationDomainRecord.Value(claim.VerificationToken));
+        dns.Publish(OrganizationDomainRecord.Name(Name(0)));
+        var clock = new FakeTimeProvider(Start);
+        var operations = Operations(store, dns, clock);
+
+        await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+        for (var i = 1; i <= remove; i++)
+            Assert.True((await operations.RemoveDomainAsync(Id, Name(i), "admin", default)).Succeeded);
+
+        for (var hour = 0; hour < 12 * 24; hour++)
+        {
+            clock.Advance(TimeSpan.FromHours(1));
+            await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+        }
+
+        var lapsed = (await store.GetAsync(Id))!.Domains.Single(d => d.Domain == Name(0));
+        Assert.NotNull(lapsed.LapsedAt);
+    }
 
     /// <summary>How many more domains the organization takes before the store refuses one.</summary>
     private static async Task<int> RoomAsync(IOrganizationStore store)
@@ -476,6 +653,19 @@ public sealed class AzureHealthyMonthTests(AzuriteFixture azurite)
 
         await HealthyMonth.ExerciseAsync(store, Stores("b").Store, Stores("c").Store, 140, Size, stamp: 0);
     }
+
+    [Theory]
+    [InlineData(80, 1)]  // No room for the miss until a domain is removed.
+    [InlineData(194, 0)] // Room for the miss and not for the lapse beside it.
+    public async Task ADeletedRecordStillLapses_OnAFullRow(int room, int remove)
+    {
+        var prefix = $"fr{Guid.NewGuid():N}"[..16];
+        var store = new TableOrganizationStore(
+            AzureStores.Table(azurite.ConnectionString, prefix + "Orgs"),
+            AzureStores.Table(azurite.ConnectionString, prefix + "Slugs"), EnvPartitioner.Live);
+
+        await HealthyMonth.LapseOnAFullRowAsync(store, 160, room, remove);
+    }
 }
 
 [Collection("Dynamo")]
@@ -505,5 +695,18 @@ public sealed class DynamoHealthyMonthTests(DynamoFixture dynamo)
         // The time of the last check is in the same item as the domains, about 55 bytes once.
         await HealthyMonth.ExerciseAsync(
             store, (await Stores("b")).Store, (await Stores("c")).Store, 1_670, Size, stamp: 100);
+    }
+
+    [Fact]
+    public async Task ADeletedRecordStillLapses_OnAFullRow()
+    {
+        IAmazonDynamoDB db = dynamo.CreateClient();
+        var prefix = $"fr{Guid.NewGuid():N}"[..16];
+        await DynamoTableProvisioner.EnsureTableAsync(db, prefix + "Orgs");
+        await DynamoTableProvisioner.EnsureTableAsync(db, prefix + "Slugs");
+        var store = new DynamoOrganizationStore(
+            new DynamoTable(db, prefix + "Orgs"), new DynamoTable(db, prefix + "Slugs"), EnvPartitioner.Live);
+
+        await HealthyMonth.LapseOnAFullRowAsync(store, 2_100, room: 20, remove: 1);
     }
 }
