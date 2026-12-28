@@ -5,6 +5,8 @@ using Authagonal.SqlProvider;
 using Authagonal.SqlProvider.Sql;
 using Authagonal.SqlProvider.Stores;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Tests;
 
@@ -62,7 +64,7 @@ public abstract class SqlOrganizationStoreTestsBase : IAsyncLifetime
         return new SqlTable(_source, name);
     }
 
-    private async Task<SqlOrganizationStore> NewOrgStoreAsync(IChangeWriter? tombstones = null)
+    protected async Task<SqlOrganizationStore> NewOrgStoreAsync(IChangeWriter? tombstones = null)
         => new(await T("Organizations"), await T("OrganizationSlugs"), Live, tombstones);
 
     /// <summary>Same as <see cref="NewOrgStoreAsync"/>, but also hands back the two underlying tables
@@ -132,6 +134,111 @@ public abstract class SqlOrganizationStoreTestsBase : IAsyncLifetime
 
     // ── IOrganizationStore ───────────────────────────────────────────────────────
 
+    // ── TryUpdateAsync ───────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_WritesAndLogsTheUpsert()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateWritesAndLogs(await NewOrgStoreAsync(changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_Declined_WritesNothing()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateWritesNothingWhenDeclined(await NewOrgStoreAsync(changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_UnknownId_IsFalse()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateOfAnUnknownIdIsFalse(await NewOrgStoreAsync(changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_RefusesAChangedSlugOrId()
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateRefusesAChangedSlugOrId(await NewOrgStoreAsync(changes), changes);
+    }
+
+    [Theory]
+    [InlineData(CompetingWrite.Disable)]
+    [InlineData(CompetingWrite.RemoveDomain)]
+    [InlineData(CompetingWrite.Delete)]
+    public async Task OrganizationStore_TryUpdate_LosesToACompetingWrite(CompetingWrite competing)
+    {
+        var changes = new RecordingUpsertWriter();
+        await OrganizationStoreContract.TryUpdateLosesTo(competing, await NewOrgStoreAsync(changes), changes);
+    }
+
+    [Fact]
+    public async Task OrganizationStore_TryUpdate_RefusesChangedExternalTenants() =>
+        await OrganizationStoreContract.TryUpdateRefusesChangedExternalTenants(await NewOrgStoreAsync());
+
+    // ── ListPageAsync over a row that cannot be read ─────────────────────────────
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task OrganizationStore_ListPage_LeavesOutAnUnreadableRow_AtAnyPosition(int position)
+    {
+        var log = new RecordingErrorLogger<SqlOrganizationStore>();
+        var (_, organizations, slugs) = await NewOrgStoreWithTablesAsync();
+        var store = new SqlOrganizationStore(organizations, slugs, Live, logger: log);
+        Func<string, string, Task> write = (id, document) => organizations.PutAsync(new SqlRow(Live.PK("org"), id) { Data = document });
+        await OrganizationStoreContract.ListPageLeavesOutAnUnreadableRow(store, log, position, id => write(id, "{not json"));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("""{"domains":[{"domain":null}]}""")]
+    public async Task OrganizationStore_ListPage_LeavesOutEveryKindOfUnreadableRow(string document)
+    {
+        var log = new RecordingErrorLogger<SqlOrganizationStore>();
+        var (_, organizations, slugs) = await NewOrgStoreWithTablesAsync();
+        var store = new SqlOrganizationStore(organizations, slugs, Live, logger: log);
+        Func<string, string, Task> write = (id, document) => organizations.PutAsync(new SqlRow(Live.PK("org"), id) { Data = document });
+        await OrganizationStoreContract.ListPageLeavesOutAnUnreadableRow(store, log, 2, id => write(id, document));
+    }
+
+    [Fact]
+    public async Task OrganizationStore_ListPage_OfOnlyUnreadableRows_StillHasANextPage()
+    {
+        var log = new RecordingErrorLogger<SqlOrganizationStore>();
+        var (_, organizations, slugs) = await NewOrgStoreWithTablesAsync();
+        var store = new SqlOrganizationStore(organizations, slugs, Live, logger: log);
+        Func<string, string, Task> write = (id, document) => organizations.PutAsync(new SqlRow(Live.PK("org"), id) { Data = document });
+        await OrganizationStoreContract.ListPageOfOnlyUnreadableRowsHasANextPage(store, id => write(id, "{not json"));
+    }
+
+    // ── ListPageAsync and the cursor's key ───────────────────────────────────────
+
+    [Fact]
+    public async Task OrganizationStore_ListPage_FollowsItsOwnCursorPastAnIdOver1024Bytes() =>
+        await OrganizationStoreContract.ListPageFollowsItsOwnCursor(
+            await NewOrgStoreAsync(), new string('a', 1025), "b" + new string('é', 600), "c");
+
+    [Fact]
+    public async Task AddSqlStorage_GivesTheOrganizationStoreTheHostsLogger()
+    {
+        using var recorder = new RecordingLoggerProvider();
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.AddProvider(recorder));
+        services.AddSqlStorage(_source);
+        await using var provider = services.BuildServiceProvider();
+
+        await new SqlTable(_source, "Organizations").PutAsync(new SqlRow(Live.PK("org"), "o-wired") { Data = "{not json" });
+        await provider.GetRequiredService<Authagonal.Core.Stores.IOrganizationStore>().ListPageAsync(null, 10);
+
+        Assert.Contains(recorder.Messages, m => m.Contains("o-wired", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task OrganizationStore_RoundTripsDomains()
     {
@@ -157,6 +264,31 @@ public abstract class SqlOrganizationStoreTestsBase : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OrganizationStore_RoundTripsADomainsRecheckFields()
+    {
+        var store = await NewOrgStoreAsync();
+        var at = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        var org = Org("o-recheck", "recheck");
+        org.Domains =
+        [
+            new OrganizationDomain
+            {
+                Domain = "acme.com", VerificationToken = "tok", CreatedAt = at, VerifiedAt = at.AddHours(1),
+                LastConfirmedAt = at.AddHours(2), FirstMissedAt = at.AddHours(3), LastMissedAt = at.AddHours(4),
+                MissedChecks = 5, LapsedAt = at.AddHours(6),
+            },
+        ];
+        await store.UpsertAsync(org);
+
+        var read = (await store.GetAsync("o-recheck"))!.Domains.Single();
+        Assert.Equal(at.AddHours(2), read.LastConfirmedAt);
+        Assert.Equal(at.AddHours(3), read.FirstMissedAt);
+        Assert.Equal(at.AddHours(4), read.LastMissedAt);
+        Assert.Equal(5, read.MissedChecks);
+        Assert.Equal(at.AddHours(6), read.LapsedAt);
+    }
+
+    [Fact]
     public async Task OrganizationStore_RowWithoutDomains_ReadsBackEmpty()
     {
         var (store, organizations, _) = await NewOrgStoreWithTablesAsync();
@@ -173,7 +305,7 @@ public abstract class SqlOrganizationStoreTestsBase : IAsyncLifetime
     }
 
     [Fact]
-    public async Task OrganizationStore_PagesThroughTheDefaultImplementation()
+    public async Task OrganizationStore_PagesInIdOrder()
     {
         var store = await NewOrgStoreAsync();
         foreach (var i in Enumerable.Range(0, 5))
@@ -605,6 +737,11 @@ public sealed class SqliteOrganizationStoreTests : SqlOrganizationStoreTestsBase
 
     protected override SqlDataSource CreateSource() => new(new SqliteDialect(_connectionString));
     protected override SqlDataSource CreateSecondSourceAtSameLocation() => new(new SqliteDialect(_connectionString));
+
+    /// <summary>SQLite text holds NUL, so the store issues such a cursor and has to take it back.</summary>
+    [Fact]
+    public async Task OrganizationStore_ListPage_FollowsItsOwnCursorPastAnIdWithNul() =>
+        await OrganizationStoreContract.ListPageFollowsItsOwnCursor(await NewOrgStoreAsync(), "o\0a", "o\0b", "o_z");
 }
 
 /// <summary>
@@ -620,4 +757,11 @@ public sealed class PostgresOrganizationStoreTests(PostgresFixture postgres) : S
 
     protected override SqlDataSource CreateSource() => SqlTestSource.Postgres(postgres.ConnectionString, _schema);
     protected override SqlDataSource CreateSecondSourceAtSameLocation() => SqlTestSource.Postgres(postgres.ConnectionString, _schema);
+
+    /// <summary>PostgreSQL text cannot hold NUL.</summary>
+    [Theory]
+    [InlineData("\0")]
+    [InlineData("org\0_01")]
+    public async Task OrganizationStore_ListPage_RefusesACursorKeyWithNul(string key) =>
+        await OrganizationStoreContract.ListPageRefusesACursorKey(await NewOrgStoreAsync(), key);
 }

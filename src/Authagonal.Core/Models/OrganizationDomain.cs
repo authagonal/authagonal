@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Authagonal.Core.Models;
 
 /// <summary>
@@ -7,10 +9,14 @@ namespace Authagonal.Core.Models;
 /// controls.
 /// </summary>
 /// <remarks>
-/// The library stores the claim and reads <see cref="VerifiedAt"/>; it never performs the proof.
-/// Verification (typically a DNS TXT record carrying <see cref="VerificationToken"/>) is the host's
-/// job, because the host owns the resolver, the record naming convention and the retry policy, and
-/// stamps <see cref="VerifiedAt"/> when it succeeds.
+/// The server proves a claim with a DNS TXT record carrying <see cref="VerificationToken"/>, stamps
+/// <see cref="VerifiedAt"/>, and then looks for that record again on a schedule: a record that stays
+/// missing sets <see cref="LapsedAt"/>. A host with a proof of its own may stamp
+/// <see cref="VerifiedAt"/> itself; leaving <see cref="VerificationToken"/> empty keeps that claim out of
+/// the schedule, since there is no record to look for.
+/// <para/>
+/// The properties the schedule fills are left out of the stored form while they hold nothing: an organisation
+/// is one stored item, and one already as large as its store takes has to stay writable.
 /// </remarks>
 public sealed class OrganizationDomain
 {
@@ -46,6 +52,33 @@ public sealed class OrganizationDomain
     /// <see cref="Organization.AllowAutoMembership"/>.
     /// </summary>
     public DateTimeOffset? VerifiedAt { get; set; }
+
+    /// <summary>
+    /// When the record was last found carrying the token. Null on a claim no check has confirmed since it
+    /// was stored, which a re-check reads as <see cref="VerifiedAt"/>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DateTimeOffset? LastConfirmedAt { get; set; }
+
+    /// <summary>The first of the current run of checks that did not find the record; null while it is there.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DateTimeOffset? FirstMissedAt { get; set; }
+
+    /// <summary>The latest of those checks.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DateTimeOffset? LastMissedAt { get; set; }
+
+    /// <summary>How many checks in a row have not found the record.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int MissedChecks { get; set; }
+
+    /// <summary>
+    /// When the domain stopped admitting new members because its record stayed missing; null while it
+    /// admits them. <see cref="VerifiedAt"/> stays set and the organisation keeps the claim, so no other
+    /// organisation can take the domain. Cleared when the record is found again.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DateTimeOffset? LapsedAt { get; set; }
 
     /// <summary>
     /// The stored form of a domain: trimmed, lowercased (invariant), with any trailing dot removed.

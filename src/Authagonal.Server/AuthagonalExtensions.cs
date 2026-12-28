@@ -253,6 +253,9 @@ public static class AuthagonalExtensions
         services.AddHostedService<SigningKeyRotationService>();
         // Before the client seeder, which checks the set a client names.
         services.AddHostedService<BrandingSetSeedService>();
+        // Looks verified organization domains up again. Here and not in AddAuthagonalCore, like the services
+        // above: a multi-tenant host calls OrganizationOperations.RevalidateDomainsAsync per tenant itself.
+        services.AddHostedService<OrganizationDomainRecheckService>();
         services.AddHostedService<ClientSeedService>();
         services.AddHostedService<ProviderSeedService>();
         services.AddHostedService<ScopeSeedService>();
@@ -414,6 +417,30 @@ public static class AuthagonalExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ScimOptions>, ScimOptionsValidator>());
         services.TryAddSingleton<ScimExternalTokenValidator>();
         services.Configure<BackgroundServiceOptions>(configuration.GetSection("BackgroundServices"));
+        services.AddOptions<OrganizationDomainRecheckOptions>()
+            .Bind(configuration.GetSection(OrganizationDomainRecheckOptions.SectionName))
+            // The maxima too: PeriodicTimer and Task.Delay throw on a period of more than 49 days, which would
+            // otherwise happen while the host starts or after it had.
+            .Validate(
+                o => o is
+                {
+                    IntervalHours: >= 1 and <= OrganizationDomainRecheckOptions.MaximumIntervalHours,
+                    GraceDays: >= 0 and <= OrganizationDomainRecheckOptions.MaximumGraceDays,
+                    DelayMinutes: >= 0 and <= OrganizationDomainRecheckOptions.MaximumDelayMinutes,
+                    SweepIntervalMinutes: >= 1 and <= OrganizationDomainRecheckOptions.MaximumSweepIntervalMinutes,
+                    MaxLookupsPerRun: >= 1,
+                },
+                "Organizations:DomainRecheck needs IntervalHours from 1 to "
+                + $"{OrganizationDomainRecheckOptions.MaximumIntervalHours}, GraceDays from 0 to "
+                + $"{OrganizationDomainRecheckOptions.MaximumGraceDays}, DelayMinutes from 0 to "
+                + $"{OrganizationDomainRecheckOptions.MaximumDelayMinutes}, SweepIntervalMinutes from 1 to "
+                + $"{OrganizationDomainRecheckOptions.MaximumSweepIntervalMinutes}, and MaxLookupsPerRun of at least 1.")
+            .Validate(
+                o => OrganizationDomainRecheckOptions.IsDnsName(o.ControlName),
+                "Organizations:DomainRecheck:ControlName must be a DNS name that no claimant controls, example.com "
+                + "by default: labels of 1 to 63 ASCII letters, digits, hyphens or underscores with dots between "
+                + "them, 253 characters at most. Write an internationalised name in its xn-- form.")
+            .ValidateOnStart();
         // Cloudflare Turnstile — opt-in: verification on /login and /register is enforced
         // only when Turnstile:SecretKey is configured; otherwise the flow is unchanged.
         services.Configure<TurnstileOptions>(configuration.GetSection("Turnstile"));

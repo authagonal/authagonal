@@ -66,7 +66,7 @@ ASP.NET Core 的数据保护密钥环负责保护认证 Cookie，因此所有实
 
 多个实例通过**领导者选举**和**跨节点事件总线**进行协调，两者都基于可插拔的后端：
 
-- **领导者选举**：基于租约的选举（`Cluster:LeaseTtlSeconds`，默认 30 秒，大约每隔该值的一半续约一次）。恰好有一个节点持有租约；领导者宕机时，领导权会自动转移。需要领导者执行的工作只在领导者上运行：到期时*停用*签名密钥（当 `Auth:KeyRotationEnabled` 开启时）、授权协调清理（仅 Azure 后端）、静态数据回填（当 `Auth:AtRestBackfillEnabled` 开启时；非领导者会短暂等待领导权，然后跳过），以及速率限制计数器清理（启用了 `Auth:DurableRateLimiting` 的 Azure 后端）。当 `Cluster:Enabled=false` 时，单个节点就是永久的领导者，因此独立部署仍然会运行所有这些工作。
+- **领导者选举**：基于租约的选举（`Cluster:LeaseTtlSeconds`，默认 30 秒，大约每隔该值的一半续约一次）。恰好有一个节点持有租约；领导者宕机时，领导权会自动转移。需要领导者执行的工作只在领导者上运行：到期时*停用*签名密钥（当 `Auth:KeyRotationEnabled` 开启时）、授权协调清理（仅 Azure 后端）、静态数据回填（当 `Auth:AtRestBackfillEnabled` 开启时；非领导者会短暂等待领导权，然后跳过）、速率限制计数器清理（启用了 `Auth:DurableRateLimiting` 的 Azure 后端），以及[已验证域名的复查](organizations#re-checking-a-verified-domain)（当 `Organizations:DomainRecheck:Enabled` 开启时，默认开启）。当 `Cluster:Enabled=false` 时，单个节点就是永久的领导者，因此独立部署仍然会运行所有这些工作。
 - **事件总线**：跨节点通知（例如多租户宿主中的缓存失效），每隔 `Cluster:PollIntervalSeconds`（默认 3 秒）轮询一次。
 
 每个实例在启动时都会生成一个随机的 12 位十六进制节点 ID 来标识自己；该 ID 不会被持久化。
@@ -100,7 +100,7 @@ builder.Services.AddAuthagonal(builder.Configuration,
 
 ### 多租户部署 {#multi-tenant-deployments}
 
-在多租户模式（`AddAuthagonalCore()`）下，`TokenCleanupService`、`GrantReconciliationService`、`SigningKeyRotationService` 以及配置预置服务（客户端、提供方、作用域、角色）都不会被注册：它们属于单租户的 `AddAuthagonal()` 组合，这些工作由宿主按租户进行管理。
+在多租户模式（`AddAuthagonalCore()`）下，`TokenCleanupService`、`GrantReconciliationService`、`SigningKeyRotationService`、`OrganizationDomainRecheckService` 以及配置预置服务（客户端、提供方、作用域、角色）都不会被注册：它们属于单租户的 `AddAuthagonal()` 组合，这些工作由宿主按租户进行管理。对于[已验证域名的复查](organizations#re-checking-a-verified-domain)，宿主自行按租户调用 `OrganizationOperations.RevalidateDomainsAsync`。
 
 ## 名称索引热分区 {#name-index-hot-partition}
 

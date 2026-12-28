@@ -78,6 +78,15 @@ public sealed class SignInRuleService(
             : null;
 
     /// <summary>
+    /// <see cref="DomainHolderAsync"/> for admitting somebody: null as well where the claim that holds the address's
+    /// domain has lapsed (<see cref="OrganizationDomain.LapsedAt"/>).
+    /// </summary>
+    internal async Task<string?> AdmittingDomainHolderAsync(string? email, CancellationToken ct = default) =>
+        DomainOf(email) is { } domain
+            ? (await snapshots.GetAsync(organizations, tenant, ct).ConfigureAwait(false)).AdmittingHolderOf(domain)
+            : null;
+
+    /// <summary>
     /// Whether the person at <paramref name="email"/> may sign in by <paramref name="method"/>, and when not,
     /// why, in words.
     /// </summary>

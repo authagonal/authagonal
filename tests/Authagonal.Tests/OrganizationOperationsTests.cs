@@ -429,7 +429,8 @@ public sealed partial class OrganizationOperationsTests
         var race = false;
         var orgs = Intercept<IOrganizationStore>.Around(_orgs, (method, args, call) =>
         {
-            if (method.Name == nameof(IOrganizationStore.UpsertAsync) && !saved)
+            // An existing claim is stamped with a conditional update, a new one is saved whole.
+            if (method.Name is nameof(IOrganizationStore.UpsertAsync) or nameof(IOrganizationStore.TryUpdateAsync) && !saved)
             {
                 saved = true;
                 var result = call();
@@ -543,6 +544,21 @@ public sealed partial class OrganizationOperationsTests
         AssertFailure(result, OperationOutcome.Invalid, "invalid_cursor");
         Assert.NotNull(result.Message);
         Assert.NotEmpty(result.Message!);
+    }
+
+    [Theory]
+    [InlineData("org\0_01", 1)]
+    [InlineData("a", 1025)]
+    public async Task ListPage_CursorKeySomeStoreCannotHold_PagesOnTheDefaultStore(string unit, int count)
+    {
+        await CreateOkAsync("any");
+        var cursor = KeysetCursor.Encode(string.Concat(Enumerable.Repeat(unit, count)));
+
+        var result = await _ops.ListPageAsync(cursor, 2, Ct);
+
+        // Both keys sort before every generated "org_" id.
+        Assert.True(result.Succeeded);
+        Assert.Single(result.Value!.Items);
     }
 
     // -----------------------------------------------------------------------

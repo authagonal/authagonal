@@ -178,7 +178,7 @@ personne à l'écart d'une organisation tant que le lien subsiste, suspendez l'a
 ### Un compte qui appartient à une autre organisation {#an-account-that-belongs-to-another-organization}
 
 La connexion propre d'une organisation n'adopte pas un compte existant qui appartient à une autre organisation, sauf si
-l'organisation de la connexion a vérifié le domaine de l'adresse. Un compte appartient à une autre organisation lorsqu'il
+l'organisation de la connexion a vérifié le domaine de l'adresse et si cette revendication n'est pas [caduque](organizations#re-checking-a-verified-domain). Un compte appartient à une autre organisation lorsqu'il
 y a une appartenance `active`, `suspended` ou `invited`, ou lorsque son étiquette `organizationId` est autre chose que l'id de cette
 organisation ou que l'ancienne valeur qui la désigne (la valeur à partir de laquelle elle a été créée par le
 [rattrapage](organizations#backfill), ou son nom d'affichage si aucune valeur n'a été enregistrée), qu'une organisation
@@ -216,9 +216,9 @@ une première connexion ultérieure par une autre connexion de confiance pour ce
 seconds facteurs et ses sessions ; un facteur enregistré est demandé comme pour tout compte. Un lien vers une autre
 connexion reste traité comme pour tout compte : il est supprimé quand la nouvelle connexion fait autorité sur le
 domaine, sinon la connexion est refusée. Une connexion est de confiance pour une adresse quand elle n'appartient à
-aucune organisation, ou quand son organisation a vérifié le domaine.
+aucune organisation, ou quand son organisation a vérifié le domaine et que cette revendication n'est pas caduque.
 
-- Quand la connexion d'une organisation adopte un compte sur un domaine que personne n'a vérifié, cela n'est retenu que
+- Quand la connexion d'une organisation adopte un compte sur un domaine que personne n'a vérifié, ou que sa propre organisation détient au titre d'une revendication caduque, cela n'est retenu que
   pour cette organisation. Une autre connexion de confiance supprime toujours ce que détient le compte.
 - Un compte créé par une connexion n'appartenant à aucune organisation, et qui n'a jamais eu de mot de passe, n'est pas
   réinitialisé non plus.

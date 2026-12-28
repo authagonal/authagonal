@@ -16,7 +16,8 @@ namespace Authagonal.Server.Services;
 /// domain that no organisation has verified is outside this rule.
 /// <para>
 /// An organisation's own connection also may not adopt an account that belongs to another organisation
-/// unless its organisation has verified the address's domain: see <see cref="MayAdoptAsync"/>.
+/// unless its organisation has verified the address's domain and that claim has not lapsed: see
+/// <see cref="MayAdoptAsync"/>.
 /// </para>
 /// </remarks>
 public static class FederatedDomainTrust
@@ -37,10 +38,13 @@ public static class FederatedDomainTrust
         Refused,
         /// <summary>
         /// The connection is trusted for the address: it belongs to no organisation, or its organisation has
-        /// verified the domain.
+        /// verified the domain and that claim has not lapsed.
         /// </summary>
         Trusted,
-        /// <summary>An organisation's connection at a domain nobody has verified, its own organisation included.</summary>
+        /// <summary>
+        /// An organisation's connection at a domain nobody has verified, its own organisation included, or that its
+        /// own organisation holds on a lapsed claim.
+        /// </summary>
         ForItsOrganizationOnly,
     }
 
@@ -108,8 +112,8 @@ public static class FederatedDomainTrust
     /// <remarks>
     /// An account belongs to another organisation when it has an active, suspended or invited membership of one,
     /// or its <see cref="AuthUser.OrganizationId"/> tag is anything other than this organisation's id or the
-    /// legacy value it was migrated from. A domain this organisation has verified lifts that; an invitation
-    /// to this organisation does not. A connection that belongs to no organisation is not asked. When the
+    /// legacy value it was migrated from. A domain this organisation has verified, and whose claim has not lapsed,
+    /// lifts that; an invitation to this organisation does not. A connection that belongs to no organisation is not asked. When the
     /// organisations or the memberships cannot be read, the answer is no.
     /// </remarks>
     public static async Task<Adoption> MayAdoptAsync(
@@ -140,7 +144,8 @@ public static class FederatedDomainTrust
         try
         {
             var own = all.FirstOrDefault(o => string.Equals(o.Id, connectionOrganizationId, StringComparison.Ordinal));
-            if (own is not null && HasVerified(own, domain))
+            // Not one whose claim has lapsed: its DNS record is gone, so it proves nothing today.
+            if (own?.Domains.Any(d => d.VerifiedAt is not null && d.LapsedAt is null && NormalizeDomain(d.Domain) == domain) == true)
                 return Adoption.Trusted;
 
             var held = await memberships.ListByUserAsync(account.Id, ct);

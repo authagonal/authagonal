@@ -179,7 +179,7 @@ tổ chức trong khi liên kết vẫn còn, hãy tạm ngưng tư cách thành
 ### Tài khoản thuộc về một tổ chức khác {#an-account-that-belongs-to-another-organization}
 
 Kết nối riêng của một tổ chức không tiếp nhận tài khoản đã tồn tại thuộc về một tổ chức khác, trừ khi tổ chức của kết
-nối đã xác minh tên miền của địa chỉ. Một tài khoản thuộc về tổ chức khác khi nó có tư cách thành viên `active`,
+nối đã xác minh tên miền của địa chỉ và xác nhận đó chưa [hết hiệu lực](organizations#re-checking-a-verified-domain). Một tài khoản thuộc về tổ chức khác khi nó có tư cách thành viên `active`,
 `suspended` hoặc `invited` của một tổ chức đó, hoặc khi thẻ `organizationId` của nó là bất cứ giá trị nào khác với id của tổ chức này
 hoặc giá trị cũ chỉ tổ chức này (giá trị mà tổ chức được tạo ra từ đó khi [backfill](organizations#backfill), hoặc tên
 hiển thị nếu không ghi lại giá trị như vậy), dù có tổ chức nào ứng với thẻ đó hay không. Lời mời vào tổ chức của kết
@@ -215,9 +215,9 @@ chỉ liên quan, và lần đăng nhập đầu tiên sau đó qua một kết 
 yếu tố thứ hai và phiên đăng nhập; yếu tố đã đăng ký vẫn được yêu cầu như với mọi tài khoản. Liên kết tới một kết nối
 khác vẫn được xử lý như với mọi tài khoản: bị gỡ khi kết nối mới có thẩm quyền đối với tên miền, nếu không thì việc
 đăng nhập bị từ chối. Một kết nối được tin cậy cho một địa chỉ khi nó không thuộc tổ chức nào, hoặc tổ chức của nó đã
-xác minh tên miền.
+xác minh tên miền và xác nhận đó chưa hết hiệu lực.
 
-- Khi kết nối của một tổ chức tiếp nhận một tài khoản ở tên miền chưa ai xác minh, việc đó chỉ được ghi nhớ cho tổ chức
+- Khi kết nối của một tổ chức tiếp nhận một tài khoản ở tên miền chưa ai xác minh, hoặc tên miền mà chính tổ chức đó giữ bằng một xác nhận đã hết hiệu lực, việc đó chỉ được ghi nhớ cho tổ chức
   ấy. Một kết nối được tin cậy khác vẫn gỡ những gì tài khoản đang có.
 - Tài khoản do một kết nối không thuộc tổ chức nào tạo ra và chưa từng có mật khẩu cũng không bị đặt lại.
 - Tài khoản được chuẩn bị bằng tự đăng ký, hoặc tạo qua kết nối của tổ chức khác, sẽ bị đặt lại.

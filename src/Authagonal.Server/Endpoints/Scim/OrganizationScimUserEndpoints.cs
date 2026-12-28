@@ -119,7 +119,7 @@ internal static class OrganizationScimUserEndpoints
             var stored = account is null ? null : await directory.Memberships.GetAsync(organization.Id, account.Id, ct);
             // Somebody deleted before is added as anybody new to the organisation is; the write replaces the row.
             var row = stored?.Status == MembershipStatus.Removed ? null : stored;
-            var holdsEmail = await writer.HoldsDomainAsync(organization, email, ct);
+            var holdsEmail = await writer.AdmitsAddressAsync(organization, email, ct);
             var link = row?.Scim is { Unlinked: false } linked ? linked : null;
 
             // Linked, but by a request like this one that failed and could not take back what it had written.
@@ -148,6 +148,11 @@ internal static class OrganizationScimUserEndpoints
                 throw ScimRefusal.Taken($"User with userName '{userName}' already exists");
             }
             await directory.RefuseTakenAsync(userName, request.ExternalId.Value, account?.Id, ct);
+            // Only here, so that somebody already linked is still answered as taken. A lapse stops somebody being
+            // admitted, not the directory naming a member the organisation already has.
+            if (!OrganizationScimWriter.IsAdmittedMember(organization, account, row)
+                && !await writer.AdmitsAddressAsync(organization, userName, ct))
+                throw Lapsed(domain);
 
             var makes = account is null;
             // An account on another organisation's address is not signed in as this one's by default.
@@ -189,6 +194,9 @@ internal static class OrganizationScimUserEndpoints
             return ScimResults.Created(resource, resource.Meta.Location);
         });
 
+    private static ScimRefusal Lapsed(string domain) =>
+        ScimRefusal.Invalid($"The domain '{domain}' has lapsed: it admits nobody until its DNS record is found again");
+
     internal static Task<IResult> ReplaceAsync(HttpContext http, Organization organization, CancellationToken ct) =>
         ChangeAsync(http, organization, OrganizationScimVerb.Replace, "scim.user_replaced", OrganizationScimUserRequest.FromResource, ct);
 
@@ -228,6 +236,13 @@ internal static class OrganizationScimUserEndpoints
                 ? await writer.IsUnfinishedCreateAsync(organization.Id, account, ct)
                 : OrganizationScimWriter.IsUnfinishedAdmission(organization, account, row)
                     && account.CustomAttributes.GetValueOrDefault(OrganizationScimWriter.PendingCreateAttribute) == organization.Id);
+            // Taking it up takes somebody in, so it asks what the POST asks: of the name they were made under,
+            // and of the one this request gives them.
+            if (resumes)
+                foreach (var name in new[] { row.Scim?.UserName ?? account.Email, request.UserName })
+                    if (name is not null && await writer.HoldsDomainAsync(organization, name, ct)
+                        && !await writer.AdmitsAddressAsync(organization, name, ct))
+                        throw Lapsed(SignInRuleService.DomainOf(name)!);
             var write = new OrganizationScimWrite
             {
                 Organization = organization,

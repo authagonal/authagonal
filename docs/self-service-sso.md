@@ -178,7 +178,7 @@ person out of an organization while the link stands, suspend the membership rath
 ### An account that belongs to another organization
 
 An organization's own connection does not adopt an existing account that belongs to another organization, unless the
-connection's organization has verified the address's domain. An account belongs to another organization when it has an
+connection's organization has verified the address's domain and that claim has not [lapsed](organizations#re-checking-a-verified-domain). An account belongs to another organization when it has an
 `active`, `suspended` or `invited` membership of one, or when its `organizationId` tag is anything other than this organization's
 id or the legacy value that names it (the value it was [backfilled](organizations#backfill) from, or its display name
 where no such value was recorded), whether or not any organization answers to the tag. An invitation to the
@@ -213,9 +213,9 @@ does not itself mark the address confirmed.
 later first sign-in through another connection that is trusted for the address keeps its password, second factors and
 sessions; a factor on file is asked for as for any account. A link to another connection is still handled as for any
 account: removed where the new connection is the authority for the domain, otherwise the sign-in is refused. A
-connection is trusted for an address when it belongs to no organization, or its organization has verified the domain.
+connection is trusted for an address when it belongs to no organization, or its organization has verified the domain and that claim has not lapsed.
 
-- An organization's connection that adopts an account at a domain nobody has verified is remembered for that
+- An organization's connection that adopts an account at a domain nobody has verified, or that its own organization holds on a lapsed claim, is remembered for that
   organization only. Another trusted connection still removes what the account holds.
 - An account that a connection belonging to no organization created, and that has had no password, is not reset either.
 - An account prepared by self-registration, or made through another organization's connection, is reset.

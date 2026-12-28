@@ -163,6 +163,33 @@ public sealed class OrganizationScimAdoptionTests : IAsyncLifetime
         Assert.Equal(made.SecurityStamp, (await _factory.UserStore.GetAsync(made.Id))!.SecurityStamp);
     }
 
+    // A lapsed claim is no proof of an address: the directory still removes what was there before the link, and
+    // the account is not remembered as adopted by one trusted for the address.
+    [Fact]
+    public async Task LinkingAnAccountAtALapsedDomain_RemembersTheAdoptionForItsOrganizationOnly()
+    {
+        const string lapsed = "person@acme-old.test";
+        var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+        organization.Domains.Add(new OrganizationDomain
+        {
+            Domain = "acme-old.test",
+            VerifiedAt = DateTimeOffset.UtcNow.AddDays(-30),
+            LapsedAt = DateTimeOffset.UtcNow,
+        });
+        await _factory.OrganizationStore.UpsertAsync(organization);
+        var seeded = await _factory.SeedTestUserAsync(lapsed, Password, emailConfirmed: false);
+        seeded.OrganizationId = Acme;
+        await _factory.UserStore.UpdateAsync(seeded);
+
+        Assert.Equal(seeded.Id, await CreatesAsync(
+            new { userName = Email, emails = new[] { new { value = lapsed, type = "work" } } }));
+
+        var account = (await _factory.UserStore.GetAsync(seeded.Id))!;
+        Assert.Null(account.PasswordHash);
+        Assert.Equal($"organization:{Acme}|{account.NormalizedEmail}",
+            account.CustomAttributes[FederatedAdoptionReset.Attribute]);
+    }
+
     [Fact]
     public async Task ARefusedCreate_LeavesTheSignInMethods()
     {

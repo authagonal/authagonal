@@ -179,7 +179,7 @@ persona fuera de una organización mientras el vínculo se mantiene, suspenda la
 ### Una cuenta que pertenece a otra organización {#an-account-that-belongs-to-another-organization}
 
 La conexión propia de una organización no adopta una cuenta existente que pertenezca a otra organización, salvo que la
-organización de la conexión haya verificado el dominio de la dirección. Una cuenta pertenece a otra organización cuando
+organización de la conexión haya verificado el dominio de la dirección y esa reclamación no haya [caducado](organizations#re-checking-a-verified-domain). Una cuenta pertenece a otra organización cuando
 tiene en ella una pertenencia `active`, `suspended` o `invited`, o cuando su etiqueta `organizationId` es cualquier cosa distinta
 del id de esta organización o del valor heredado que la nombra (el valor a partir del cual se creó en el
 [backfill](organizations#backfill), o su nombre para mostrar si no se registró tal valor), responda o no alguna
@@ -216,9 +216,9 @@ la que se hizo, y un primer inicio de sesión posterior mediante otra conexión 
 su contraseña, segundos factores y sesiones; si hay un factor registrado, se pide como en cualquier cuenta. Un vínculo
 con otra conexión se sigue tratando como en cualquier cuenta: se elimina cuando la nueva conexión es la autoridad del
 dominio y, en caso contrario, el inicio de sesión se rechaza. Una conexión es de confianza para una dirección cuando no
-pertenece a ninguna organización o su organización ha verificado el dominio.
+pertenece a ninguna organización o su organización ha verificado el dominio y esa reclamación no ha caducado.
 
-- Cuando la conexión de una organización adopta una cuenta en un dominio que nadie ha verificado, se recuerda solo para
+- Cuando la conexión de una organización adopta una cuenta en un dominio que nadie ha verificado, o que su propia organización mantiene con una reclamación caducada, se recuerda solo para
   esa organización. Otra conexión de confianza sigue eliminando lo que la cuenta tenga.
 - Tampoco se restablece una cuenta creada por una conexión que no pertenece a ninguna organización y que nunca ha tenido
   contraseña.

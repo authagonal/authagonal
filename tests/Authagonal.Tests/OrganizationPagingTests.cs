@@ -135,6 +135,36 @@ public class OrganizationDefaultPagingTests
         Assert.Null(KeysetCursor.Decode(null));
         Assert.Null(KeysetCursor.Decode(""));
     }
+
+    [Theory]
+    [InlineData("\0", 1)]
+    [InlineData("org\0_01", 1)]
+    [InlineData("a", 1025)]
+    public void Cursor_round_trips_a_key_some_store_cannot_hold(string unit, int count)
+    {
+        var key = string.Concat(Enumerable.Repeat(unit, count));
+        Assert.Equal(key, KeysetCursor.Decode(KeysetCursor.Encode(key)));
+    }
+
+    [Fact]
+    public Task Organization_listing_follows_its_own_cursor_past_an_id_over_1024_bytes() =>
+        OrganizationStoreContract.ListPageFollowsItsOwnCursor(
+            new WritableOrganizationStore(), new string('a', 1025), "b" + new string('é', 600), "c");
+
+    [Fact]
+    public async Task Membership_listing_follows_its_own_cursor_past_a_user_id_over_1024_bytes()
+    {
+        var longId = new string('a', 1025);
+        IOrganizationMembershipStore members = new WritableOrganizationMembershipStore()
+            .With("org-a", longId)
+            .With("org-a", "b");
+
+        var first = await members.ListByOrganizationPageAsync("org-a", null, 1);
+        Assert.Equal([longId], first.Items.Select(m => m.UserId));
+        var second = await members.ListByOrganizationPageAsync("org-a", first.NextCursor, 1);
+        Assert.Equal(["b"], second.Items.Select(m => m.UserId));
+        Assert.Null(second.NextCursor);
+    }
 }
 
 /// <summary>
@@ -273,5 +303,34 @@ public class TableOrganizationPagingTests(AzuriteFixture azurite)
         Assert.NotNull(legacy.Domains);
         Assert.Empty(legacy.Domains);
         Assert.Contains(legacy.Id, (await store.ListPageAsync(null, 10)).Items.Select(o => o.Id));
+    }
+
+    [Fact]
+    public async Task A_domains_recheck_fields_round_trip()
+    {
+        var store = Orgs(Prefix(), EnvPartitioner.Live);
+        var at = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        await store.UpsertAsync(new Organization
+        {
+            Id = "org_recheck",
+            Slug = "recheck",
+            DisplayName = "Recheck",
+            Domains =
+            [
+                new OrganizationDomain
+                {
+                    Domain = "acme.com", VerificationToken = "tok", CreatedAt = at, VerifiedAt = at.AddHours(1),
+                    LastConfirmedAt = at.AddHours(2), FirstMissedAt = at.AddHours(3), LastMissedAt = at.AddHours(4),
+                    MissedChecks = 5, LapsedAt = at.AddHours(6),
+                },
+            ],
+        });
+
+        var read = (await store.GetAsync("org_recheck"))!.Domains.Single();
+        Assert.Equal(at.AddHours(2), read.LastConfirmedAt);
+        Assert.Equal(at.AddHours(3), read.FirstMissedAt);
+        Assert.Equal(at.AddHours(4), read.LastMissedAt);
+        Assert.Equal(5, read.MissedChecks);
+        Assert.Equal(at.AddHours(6), read.LapsedAt);
     }
 }

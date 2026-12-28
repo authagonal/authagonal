@@ -22,8 +22,8 @@ public static class FederatedAdoptionReset
     /// The custom attribute in which an account remembers that its address has been dealt with: the scope, a
     /// <c>|</c>, and the normalised address, so that it says nothing of an address the account moves to. The scope
     /// is <c>trusted</c> (adopted by a connection trusted for the address), <c>organization:{id}</c> (adopted by
-    /// that organisation's connection at a domain it has not verified, which spares it from that organisation's
-    /// only) or <c>created</c> (made by a connection that belongs to no organisation).
+    /// that organisation's connection or directory at a domain it has not verified, or whose claim has lapsed, which
+    /// spares it from that organisation's only) or <c>created</c> (made by a connection that belongs to no organisation).
     /// </summary>
     internal const string Attribute = OwnMarks.Record + "federated_adoption";
 

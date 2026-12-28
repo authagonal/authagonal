@@ -21,6 +21,9 @@ public static class KeysetCursor
     /// <summary>The largest page a caller can ask for. Larger requests are clamped, not refused.</summary>
     public const int MaxLimit = 200;
 
+    /// <summary>The message of the <see cref="ArgumentException"/> that refuses a cursor.</summary>
+    public const string MalformedMessage = "The paging cursor is malformed.";
+
     // Versioned so a future cursor shape can be told apart, and so an arbitrary base64url string a
     // caller made up is refused rather than read as a key.
     private const string Prefix = "k1:";
@@ -35,6 +38,11 @@ public static class KeysetCursor
     /// <summary>
     /// The key a cursor names, or null for a null/empty cursor (the first page).
     /// </summary>
+    /// <remarks>
+    /// A long key, or one holding NUL, decodes like any other, since a listing issues its cursors from whatever
+    /// keys its store holds. A store whose keys have a limit refuses a key past it itself, with
+    /// <see cref="ArgumentException"/>.
+    /// </remarks>
     /// <exception cref="ArgumentException">The cursor is not one this library issued.</exception>
     public static string? Decode(string? cursor)
     {
@@ -47,11 +55,11 @@ public static class KeysetCursor
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException)
         {
-            throw new ArgumentException("The paging cursor is malformed.", nameof(cursor), ex);
+            throw new ArgumentException(MalformedMessage, nameof(cursor), ex);
         }
 
         if (!text.StartsWith(Prefix, StringComparison.Ordinal) || text.Length == Prefix.Length)
-            throw new ArgumentException("The paging cursor is malformed.", nameof(cursor));
+            throw new ArgumentException(MalformedMessage, nameof(cursor));
 
         return text[Prefix.Length..];
     }

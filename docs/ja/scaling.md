@@ -66,7 +66,7 @@ AWS バックエンドでは、キーリングを S3 に永続化するために
 
 複数のインスタンスは、**リーダー選出**と**ノード間イベントバス**を通じて連携します。どちらも差し替え可能なバックエンドの背後にあります。
 
-- **リーダー選出**: リースベースの選出です (`Cluster:LeaseTtlSeconds`、既定値 30 秒で、その約半分の間隔で更新されます)。リースを保持するノードは常に 1 つだけで、リーダーが停止するとリーダーシップは自動的に移ります。リーダーに限定された処理はリーダー上でのみ実行されます。有効期限での署名鍵の*無効化* (`Auth:KeyRotationEnabled` が有効な場合)、グラントの整合性回復の一掃処理 (Azure バックエンドのみ)、保存データのバックフィル (`Auth:AtRestBackfillEnabled` が有効な場合。リーダーでないノードはリーダーシップを短時間待ってから省略します)、そしてレート制限カウンターの一掃処理 (`Auth:DurableRateLimiting` を使う Azure バックエンド) です。`Cluster:Enabled=false` の場合、単一ノードが恒久的なリーダーになるため、単独のデプロイでもこれらはすべて実行されます。
+- **リーダー選出**: リースベースの選出です (`Cluster:LeaseTtlSeconds`、既定値 30 秒で、その約半分の間隔で更新されます)。リースを保持するノードは常に 1 つだけで、リーダーが停止するとリーダーシップは自動的に移ります。リーダーに限定された処理はリーダー上でのみ実行されます。有効期限での署名鍵の*無効化* (`Auth:KeyRotationEnabled` が有効な場合)、グラントの整合性回復の一掃処理 (Azure バックエンドのみ)、保存データのバックフィル (`Auth:AtRestBackfillEnabled` が有効な場合。リーダーでないノードはリーダーシップを短時間待ってから省略します)、レート制限カウンターの一掃処理 (`Auth:DurableRateLimiting` を使う Azure バックエンド)、そして[検証済みドメインの再確認](organizations#re-checking-a-verified-domain) (`Organizations:DomainRecheck:Enabled` が有効な場合。既定で有効) です。`Cluster:Enabled=false` の場合、単一ノードが恒久的なリーダーになるため、単独のデプロイでもこれらはすべて実行されます。
 - **イベントバス**: ノード間の通知 (マルチテナントのホストでのキャッシュの無効化など) で、`Cluster:PollIntervalSeconds` (既定値 3 秒) ごとにポーリングされます。
 
 各インスタンスは、自身を識別するために起動時にランダムな 16 進数 12 文字のノード ID を生成します。これは永続化されません。
@@ -100,7 +100,7 @@ builder.Services.AddAuthagonal(builder.Configuration,
 
 ### マルチテナントのデプロイ {#multi-tenant-deployments}
 
-マルチテナントモード (`AddAuthagonalCore()`) では、`TokenCleanupService`、`GrantReconciliationService`、`SigningKeyRotationService`、および設定の初期投入サービス (クライアント、プロバイダー、スコープ、ロール) は登録されません。これらはシングルテナントの `AddAuthagonal()` の構成に含まれるもので、その処理はホストがテナントごとに管理します。
+マルチテナントモード (`AddAuthagonalCore()`) では、`TokenCleanupService`、`GrantReconciliationService`、`SigningKeyRotationService`、`OrganizationDomainRecheckService`、および設定の初期投入サービス (クライアント、プロバイダー、スコープ、ロール) は登録されません。これらはシングルテナントの `AddAuthagonal()` の構成に含まれるもので、その処理はホストがテナントごとに管理します。[検証済みドメインの再確認](organizations#re-checking-a-verified-domain)については、ホストがテナントごとに `OrganizationOperations.RevalidateDomainsAsync` を自分で呼び出します。
 
 ## 名前インデックスのホットパーティション {#name-index-hot-partition}
 

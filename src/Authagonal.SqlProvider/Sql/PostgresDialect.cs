@@ -23,6 +23,9 @@ public sealed class PostgresDialect : ISqlDialect
 
     public string Name => "postgres";
 
+    /// <summary>False: PostgreSQL's character types cannot store the character with code zero.</summary>
+    public bool KeysCanHoldNul => false;
+
     /// <summary>The schema the tables live in. Created on first provision if absent.</summary>
     public string Schema { get; }
 

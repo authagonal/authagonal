@@ -152,8 +152,9 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ISamlProviderStore>(new SqlSamlProviderStore(T(SamlProvidersTable), live, tombstones));
         services.TryAddSingleton<ISsoDomainStore>(new SqlSsoDomainStore(T(SsoDomainsTable), live, tombstones));
         services.TryAddSingleton<IScimTokenStore>(new SqlScimTokenStore(T(ScimTokensTable), live, tombstones));
-        services.TryAddSingleton<IOrganizationStore>(new SqlOrganizationStore(
-            T(OrganizationsTable), T(OrganizationSlugsTable), live, tombstones));
+        services.TryAddSingleton<IOrganizationStore>(sp => new SqlOrganizationStore(
+            T(OrganizationsTable), T(OrganizationSlugsTable), live, tombstones,
+            sp.GetService<ILogger<SqlOrganizationStore>>()));
         services.TryAddSingleton<IOrganizationMembershipStore>(new SqlOrganizationMembershipStore(
             T(OrganizationMembersTable), T(UserMembershipsTable), live, tombstones));
         // Registered unconditionally, as the rate-limit counters are, but its table is NOT in the provisioning

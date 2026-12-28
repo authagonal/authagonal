@@ -194,7 +194,8 @@ public static class ServiceCollectionExtensions
             new TableProvisioningAppStore(provisioningApps, live, changeWriter, sp.GetService<IFieldCipher>()));
         services.TryAddSingleton<IAgentProfileStore>(new TableAgentProfileStore(agentProfiles, live, changeWriter));
         services.TryAddSingleton<IUpstreamRefreshTokenStore>(sp => new TableUpstreamRefreshTokenStore(upstreamRefreshTokens, live, sp.GetService<IFieldCipher>()));
-        services.TryAddSingleton<IOrganizationStore>(new TableOrganizationStore(organizations, organizationSlugs, live, changeWriter));
+        services.TryAddSingleton<IOrganizationStore>(sp => new TableOrganizationStore(organizations, organizationSlugs, live, changeWriter,
+            sp.GetService<ILogger<TableOrganizationStore>>()));
         services.TryAddSingleton<IOrganizationMembershipStore>(new TableOrganizationMembershipStore(organizationMembers, userMemberships, live, changeWriter));
         // Registered unconditionally, as the rate-limit counters are, but unlike every table above its table
         // is NOT ensured here: the store creates it on first use, so a host that never turns organisation

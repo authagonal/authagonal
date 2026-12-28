@@ -165,6 +165,15 @@ internal sealed class OrganizationScimWriter(
         && account.CustomAttributes.ContainsKey(PendingAdmissionPrefix + organization.Id);
 
     /// <summary>
+    /// Whether the person is already a member <paramref name="organization"/> has admitted: active or suspended,
+    /// by an admission that was finished. Adding them to the directory's list then admits nobody.
+    /// </summary>
+    internal static bool IsAdmittedMember(Organization organization, AuthUser? account, OrganizationMembership? row) =>
+        account is not null
+        && row is { NeverAdmitted: false, Status: MembershipStatus.Active or MembershipStatus.Suspended }
+        && !account.CustomAttributes.ContainsKey(PendingAdmissionPrefix + organization.Id);
+
+    /// <summary>
     /// Whether <paramref name="account"/> was left by an unfinished create of <paramref name="organizationId"/>'s,
     /// and nobody has made it theirs since.
     /// </summary>
@@ -182,6 +191,14 @@ internal sealed class OrganizationScimWriter(
     /// </summary>
     internal async Task<bool> HoldsDomainAsync(Organization organization, string? email, CancellationToken ct) =>
         await signInRules.DomainHolderAsync(email, ct) == organization.Id;
+
+    /// <summary>
+    /// Whether <paramref name="organization"/> may take somebody in, or vouch for them, by <paramref name="email"/>:
+    /// it holds the domain (<see cref="HoldsDomainAsync"/>) and its claim has not lapsed. Managing the people it
+    /// already has asks only whether it holds the domain.
+    /// </summary>
+    internal async Task<bool> AdmitsAddressAsync(Organization organization, string? email, CancellationToken ct) =>
+        await signInRules.AdmittingDomainHolderAsync(email, ct) == organization.Id;
 
     /// <summary>
     /// Whether <paramref name="email"/> is in a domain another organisation holds. An address nobody holds is not.
@@ -493,7 +510,8 @@ internal sealed class OrganizationScimWriter(
         OrganizationScimWrite write, OrganizationMembership? stored, CancellationToken ct)
     {
         write.Account = await FederatedAdoptionReset.AdoptAsync(
-            write.Account, await HoldsDomainAsync(write.Organization, write.Account.Email, ct), write.Organization.Id,
+            // Trusted for the address only where the organisation may still vouch for it: a lapsed claim does not.
+            write.Account, await AdmitsAddressAsync(write.Organization, write.Account.Email, ct), write.Organization.Id,
             users, factors, grants, revokedTokens, logger,
             // An invitation is accepted with the link mailed to the address, which stays good.
             keepMailedPasswordLinks: stored?.Status == MembershipStatus.Invited, ct);
@@ -895,8 +913,8 @@ internal sealed class OrganizationScimWriter(
         write.Undo.Add(a => (a.Email, a.NormalizedEmail, a.EmailConfirmed) = (oldEmail, oldNormalized, oldConfirmed));
         account.Email = email;
         account.NormalizedEmail = email.ToUpperInvariant();
-        // The organisation vouches for addresses in its own domain and for no others.
-        account.EmailConfirmed = await HoldsDomainAsync(write.Organization, email, ct);
+        // The organisation vouches for addresses in its own domain, while that has not lapsed, and for no others.
+        account.EmailConfirmed = await AdmitsAddressAsync(write.Organization, email, ct);
 
         bool Changes() =>
             email is not null || givenName != account.FirstName || familyName != account.LastName || locale != account.Locale;

@@ -121,6 +121,32 @@ public sealed class OrganizationScopedFederationTests : IAsyncLifetime
         Assert.Equal("org-acme", (await AuthorizeAndReadIdTokenAsync(null))["org_id"]);
     }
 
+    /// A domain whose claim has lapsed is not a verified one here, so it does not let the connection take
+    /// an account that another party's tag is on.
+    [Theory]
+    [InlineData("saml")]
+    [InlineData("oidc")]
+    public async Task ALapsedDomainDoesNotLetItsConnectionAdoptAnAccountTaggedElsewhere(string protocol)
+    {
+        var acme = (await _factory.OrganizationStore.GetAsync("org-acme"))!;
+        acme.Domains.Add(new OrganizationDomain
+        {
+            Domain = "acme.test", VerificationToken = "t",
+            VerifiedAt = DateTimeOffset.UtcNow.AddDays(-30), LapsedAt = DateTimeOffset.UtcNow,
+        });
+
+        var user = await _factory.SeedTestUserAsync(email: _oidcMock.Email);
+        user.OrganizationId = "legacy-tag";
+        await _factory.UserStore.UpdateAsync(user);
+
+        var location = protocol == "saml"
+            ? await SamlLoginAsync(await CreateSamlConnectionAsync("org-acme"), _oidcMock.Email)
+            : await OidcLoginAsync(await CreateOidcConnectionAsync("org-acme"));
+
+        Assert.Contains("error=access_denied", location, StringComparison.Ordinal);
+        Assert.Null(await _factory.OrganizationMembershipStore.GetAsync("org-acme", user.Id));
+    }
+
     /// The precedence that the whole claim exists for: a relying party naming a different organisation
     /// is refused, not quietly handed the one it did not ask for.
     [Fact]
@@ -300,7 +326,11 @@ public sealed class OrganizationScopedFederationTests : IAsyncLifetime
         return created.GetProperty("connectionId").GetString()!;
     }
 
-    private async Task CompleteSamlLoginAsync(string connectionId, string subject)
+    private async Task CompleteSamlLoginAsync(string connectionId, string subject) =>
+        Assert.DoesNotContain("error=", await SamlLoginAsync(connectionId, subject), StringComparison.Ordinal);
+
+    /// <summary>Where the ACS sends the browser after a signed response for <paramref name="subject"/>.</summary>
+    private async Task<string> SamlLoginAsync(string connectionId, string subject)
     {
         var login = await _client.GetAsync($"/saml/{connectionId}/login");
         Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
@@ -317,7 +347,7 @@ public sealed class OrganizationScopedFederationTests : IAsyncLifetime
             new FormUrlEncodedContent(new Dictionary<string, string> { ["SAMLResponse"] = response }));
 
         Assert.Equal(HttpStatusCode.Redirect, acs.StatusCode);
-        Assert.DoesNotContain("error=", acs.Headers.Location!.ToString(), StringComparison.Ordinal);
+        return acs.Headers.Location!.ToString();
     }
 
     /// <summary>Pulls the AuthnRequest id out of the deflated SAMLRequest on the login redirect.</summary>
@@ -351,7 +381,10 @@ public sealed class OrganizationScopedFederationTests : IAsyncLifetime
         return created.GetProperty("connectionId").GetString()!;
     }
 
-    private async Task CompleteOidcLoginAsync(string connectionId)
+    private async Task CompleteOidcLoginAsync(string connectionId) =>
+        Assert.DoesNotContain("error=", await OidcLoginAsync(connectionId), StringComparison.Ordinal);
+
+    private async Task<string> OidcLoginAsync(string connectionId)
     {
         var login = await _client.GetAsync($"/oidc/{connectionId}/login?returnUrl=/");
         Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
@@ -363,7 +396,7 @@ public sealed class OrganizationScopedFederationTests : IAsyncLifetime
             $"/oidc/callback?code=test-auth-code&state={Uri.EscapeDataString(query["state"]!)}");
 
         Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
-        Assert.DoesNotContain("error=", callback.Headers.Location!.ToString(), StringComparison.Ordinal);
+        return callback.Headers.Location!.ToString();
     }
 
     // -----------------------------------------------------------------------

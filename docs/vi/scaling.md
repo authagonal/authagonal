@@ -66,7 +66,7 @@ Sự đánh đổi đó đúng với các giới hạn về khối lượng như
 
 Nhiều instance phối hợp với nhau qua **bầu chọn leader** và một **event bus giữa các node**, cả hai đều nằm sau các backend có thể thay thế:
 
-- **Bầu chọn leader**: bầu chọn dựa trên lease (`Cluster:LeaseTtlSeconds`, mặc định 30 giây, được gia hạn sau khoảng một nửa thời gian đó). Đúng một node giữ lease; quyền leader tự động chuyển giao khi leader ngừng hoạt động. Công việc giới hạn cho leader chỉ chạy trên leader: *vô hiệu hóa* khóa ký khi hết hạn (khi `Auth:KeyRotationEnabled` được bật), đợt quét đối soát grant (chỉ backend Azure), việc bổ sung dữ liệu khi lưu trữ (khi `Auth:AtRestBackfillEnabled` được bật; node không phải leader chờ quyền leader một lúc ngắn rồi bỏ qua), và đợt quét bộ đếm giới hạn tần suất (backend Azure với `Auth:DurableRateLimiting`). Với `Cluster:Enabled=false`, node duy nhất là leader vĩnh viễn, nên một bản triển khai độc lập vẫn chạy tất cả các việc đó.
+- **Bầu chọn leader**: bầu chọn dựa trên lease (`Cluster:LeaseTtlSeconds`, mặc định 30 giây, được gia hạn sau khoảng một nửa thời gian đó). Đúng một node giữ lease; quyền leader tự động chuyển giao khi leader ngừng hoạt động. Công việc giới hạn cho leader chỉ chạy trên leader: *vô hiệu hóa* khóa ký khi hết hạn (khi `Auth:KeyRotationEnabled` được bật), đợt quét đối soát grant (chỉ backend Azure), việc bổ sung dữ liệu khi lưu trữ (khi `Auth:AtRestBackfillEnabled` được bật; node không phải leader chờ quyền leader một lúc ngắn rồi bỏ qua), đợt quét bộ đếm giới hạn tần suất (backend Azure với `Auth:DurableRateLimiting`), và việc [kiểm tra lại miền đã xác minh](organizations#re-checking-a-verified-domain) (khi `Organizations:DomainRecheck:Enabled` được bật, là mặc định). Với `Cluster:Enabled=false`, node duy nhất là leader vĩnh viễn, nên một bản triển khai độc lập vẫn chạy tất cả các việc đó.
 - **Event bus**: thông báo giữa các node (ví dụ vô hiệu hóa cache trong các host multi-tenant), được thăm dò mỗi `Cluster:PollIntervalSeconds` (mặc định 3 giây).
 
 Mỗi instance tạo một node ID ngẫu nhiên gồm 12 ký tự hex lúc khởi động để tự định danh; ID này không được lưu bền vững.
@@ -100,7 +100,7 @@ Xem trang [Cấu hình](configuration#cluster) để biết mọi thiết lập 
 
 ### Triển khai multi-tenant {#multi-tenant-deployments}
 
-Ở chế độ multi-tenant (`AddAuthagonalCore()`), `TokenCleanupService`, `GrantReconciliationService`, `SigningKeyRotationService` và các dịch vụ nạp sẵn cấu hình (client, provider, scope, role) không được đăng ký: chúng thuộc về tổ hợp single-tenant `AddAuthagonal()`, và host tự quản lý công việc đó theo từng tenant.
+Ở chế độ multi-tenant (`AddAuthagonalCore()`), `TokenCleanupService`, `GrantReconciliationService`, `SigningKeyRotationService`, `OrganizationDomainRecheckService` và các dịch vụ nạp sẵn cấu hình (client, provider, scope, role) không được đăng ký: chúng thuộc về tổ hợp single-tenant `AddAuthagonal()`, và host tự quản lý công việc đó theo từng tenant. Đối với việc [kiểm tra lại miền đã xác minh](organizations#re-checking-a-verified-domain), host tự gọi `OrganizationOperations.RevalidateDomainsAsync` theo từng tenant.
 
 ## Partition nóng của chỉ mục tên {#name-index-hot-partition}
 

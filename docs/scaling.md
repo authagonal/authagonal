@@ -65,7 +65,7 @@ Set **`Auth:DurableRateLimiting=true`** to move the counters into the store you 
 
 Multiple instances coordinate through a **leader election** and a **cross-node event bus**, both behind pluggable backends:
 
-- **Leader election**: a lease-based election (`Cluster:LeaseTtlSeconds`, default 30s, renewed at roughly half that interval). Exactly one node holds the lease; leadership transfers automatically when the leader dies. Leader-gated work runs only on the leader: signing-key *deactivation* at expiry (when `Auth:KeyRotationEnabled` is on), the grant reconciliation sweep (Azure backend only), the at-rest backfill (when `Auth:AtRestBackfillEnabled` is on; a non-leader waits briefly for leadership, then skips), and the rate-limit counter sweep (Azure backend with `Auth:DurableRateLimiting`). With `Cluster:Enabled=false` the single node is a permanent leader, so a standalone deployment still runs all of them.
+- **Leader election**: a lease-based election (`Cluster:LeaseTtlSeconds`, default 30s, renewed at roughly half that interval). Exactly one node holds the lease; leadership transfers automatically when the leader dies. Leader-gated work runs only on the leader: signing-key *deactivation* at expiry (when `Auth:KeyRotationEnabled` is on), the grant reconciliation sweep (Azure backend only), the at-rest backfill (when `Auth:AtRestBackfillEnabled` is on; a non-leader waits briefly for leadership, then skips), the rate-limit counter sweep (Azure backend with `Auth:DurableRateLimiting`), and the [verified-domain re-check](organizations#re-checking-a-verified-domain) (when `Organizations:DomainRecheck:Enabled` is on, the default). With `Cluster:Enabled=false` the single node is a permanent leader, so a standalone deployment still runs all of them.
 - **Event bus**: cross-node notifications (e.g. cache invalidation in multi-tenant hosts), polled every `Cluster:PollIntervalSeconds` (default 3s).
 
 Each instance generates a random 12-hex-char node ID at startup to identify itself; it is not persisted.
@@ -103,7 +103,7 @@ See the [Configuration](configuration#cluster) page for all cluster settings.
 
 ### Multi-tenant deployments
 
-In multi-tenant mode (`AddAuthagonalCore()`), `TokenCleanupService`, `GrantReconciliationService`, `SigningKeyRotationService`, and the config seed services (clients, providers, scopes, roles) are not registered: they are part of the single-tenant `AddAuthagonal()` composition, and the host manages that work per tenant.
+In multi-tenant mode (`AddAuthagonalCore()`), `TokenCleanupService`, `GrantReconciliationService`, `SigningKeyRotationService`, `OrganizationDomainRecheckService`, and the config seed services (clients, providers, scopes, roles) are not registered: they are part of the single-tenant `AddAuthagonal()` composition, and the host manages that work per tenant. For the [verified-domain re-check](organizations#re-checking-a-verified-domain), the host calls `OrganizationOperations.RevalidateDomainsAsync` per tenant itself.
 
 ## Name-index hot partition
 

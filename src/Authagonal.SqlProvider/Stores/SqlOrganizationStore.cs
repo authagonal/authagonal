@@ -3,6 +3,7 @@ using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.SqlProvider.Sql;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.SqlProvider.Stores;
 
@@ -30,7 +31,8 @@ namespace Authagonal.SqlProvider.Stores;
 /// </para>
 /// </summary>
 public sealed class SqlOrganizationStore(
-    SqlTable organizations, SqlTable slugs, EnvPartitioner partitioner, IChangeWriter? tombstones = null)
+    SqlTable organizations, SqlTable slugs, EnvPartitioner partitioner, IChangeWriter? tombstones = null,
+    ILogger<SqlOrganizationStore>? logger = null)
     : IOrganizationStore
 {
     private const string OrgPartition = "org";
@@ -63,6 +65,36 @@ public sealed class SqlOrganizationStore(
         await foreach (var row in organizations.QueryPartitionAsync(partitioner.PK(OrgPartition), ct).ConfigureAwait(false))
             results.Add(Read(row));
         return results;
+    }
+
+    /// <summary>Server-side keyset page within the one organization partition: <c>sk &gt; after</c>, reading at
+    /// most one row past the page, which only proves a next page exists. A row that cannot be read is logged and
+    /// left out; the page and its cursor are cut by row key, so it costs no other row.</summary>
+    public async Task<OrganizationPage> ListPageAsync(string? cursor, int limit, CancellationToken ct = default)
+    {
+        var after = KeysetCursor.Decode(cursor);
+        // Where a key cannot hold NUL, this listing never issued such a cursor.
+        if (after is not null && after.Contains('\0') && !organizations.Source.Dialect.KeysCanHoldNul)
+            throw new ArgumentException(KeysetCursor.MalformedMessage, nameof(cursor));
+        var take = KeysetCursor.ClampLimit(limit);
+        var filter = SqlKeyFilter.Partition(partitioner.PK(OrgPartition)) with { SkAfter = after };
+
+        var (rows, _) = await organizations.ScanPageAsync(filter, null, take + 1, ct).ConfigureAwait(false);
+        var (page, next) = KeysetCursor.Page(rows.ToList(), r => r.Sk, take);
+
+        var items = new List<Organization>(page.Count);
+        foreach (var row in page)
+        {
+            try
+            {
+                items.Add(Read(row) ?? throw new JsonException("The document is null."));
+            }
+            catch (Exception ex)
+            {
+                logger?.LogError(ex, "Organization row {OrganizationId} could not be read and is left out of the listing.", row.Sk);
+            }
+        }
+        return new OrganizationPage(items, next);
     }
 
     public async Task UpsertAsync(Organization organization, CancellationToken ct = default)
@@ -187,6 +219,44 @@ public sealed class SqlOrganizationStore(
 
         public Task DeleteOrganizationAsync(CancellationToken ct)
             => organizations.DeleteIfExistsReturningAsync(organization.Pk, organization.Sk, ct);
+    }
+
+    /// <summary>A compare-and-set on the row version: <see cref="SqlTable.PutAsync"/> bumps it, so a write
+    /// since the read moves it, and <see cref="SqlTable.UpdateIfVersionAsync"/> never inserts.</summary>
+    public async Task<bool> TryUpdateAsync(
+        string organizationId, Func<Organization, bool> change, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+
+        var orgPk = partitioner.PK(OrgPartition);
+        var row = await organizations.GetAsync(orgPk, organizationId, ct: ct).ConfigureAwait(false);
+        if (row is null) return false;
+
+        var organization = Read(row);
+        var (id, slug) = (organization.Id, organization.Slug);
+        // A second copy: the change may edit the settings in place.
+        var scim = Read(row).Scim;
+        if (!change(organization)) return false;
+
+        if (!string.Equals(id, organization.Id, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Organization '{id}' id is immutable; cannot change it to '{organization.Id}'.");
+        if (!string.Equals(slug, organization.Slug, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Organization '{id}' slug is immutable; cannot change '{slug}' to '{organization.Slug}'.");
+        if (!ScimTenantClaims.SameTenants(scim, organization.Scim))
+            throw new InvalidOperationException(
+                $"Organization '{id}' external SCIM tenants are claimed by UpsertAsync and cannot be changed here.");
+
+        var updatedRow = new SqlRow(orgPk, organizationId)
+        {
+            Data = JsonSerializer.Serialize(organization, SqlJsonContext.Default.Organization),
+        };
+        if (!await organizations.UpdateIfVersionAsync(updatedRow, row.Version, ct).ConfigureAwait(false))
+            return false;
+
+        if (tombstones is not null)
+            await tombstones.WriteUpsertAsync("Organizations", orgPk, organizationId, ct).ConfigureAwait(false);
+        return true;
     }
 
     public async Task DeleteAsync(string organizationId, CancellationToken ct = default)

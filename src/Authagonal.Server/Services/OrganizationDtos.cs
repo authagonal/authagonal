@@ -89,10 +89,27 @@ public sealed class OrganizationDomainDto
     /// <summary>See <see cref="OrganizationDomain.CreatedAt"/>.</summary>
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>See <see cref="OrganizationDomain.LastConfirmedAt"/>.</summary>
+    public DateTimeOffset? LastConfirmedAt { get; set; }
+
+    /// <summary>See <see cref="OrganizationDomain.FirstMissedAt"/>.</summary>
+    public DateTimeOffset? FirstMissedAt { get; set; }
+
+    /// <summary>See <see cref="OrganizationDomain.LastMissedAt"/>.</summary>
+    public DateTimeOffset? LastMissedAt { get; set; }
+
+    /// <summary>See <see cref="OrganizationDomain.MissedChecks"/>.</summary>
+    public int MissedChecks { get; set; }
+
+    /// <summary>See <see cref="OrganizationDomain.LapsedAt"/>. <see cref="Verified"/> stays true on a lapsed domain.</summary>
+    public DateTimeOffset? LapsedAt { get; set; }
+
     /// <summary>The name of the TXT record to publish (<c>_authagonal-org.{domain}</c>).</summary>
     public string RecordName { get; set; } = "";
 
-    /// <summary>The exact TXT value to publish (<c>authagonal-org-verify={token}</c>).</summary>
+    /// <summary>The exact TXT value to publish (<c>authagonal-org-verify={token}</c>). Empty when the claim
+    /// holds no verification token, as one recorded as verified with no DNS proof: there is nothing to
+    /// publish then.</summary>
     public string RecordValue { get; set; } = "";
 
     /// <summary>The DTO for <paramref name="d"/>.</summary>
@@ -102,8 +119,15 @@ public sealed class OrganizationDomainDto
         Verified = d.VerifiedAt is not null,
         VerifiedAt = d.VerifiedAt,
         CreatedAt = d.CreatedAt,
+        LastConfirmedAt = d.LastConfirmedAt,
+        FirstMissedAt = d.FirstMissedAt,
+        LastMissedAt = d.LastMissedAt,
+        MissedChecks = d.MissedChecks,
+        LapsedAt = d.LapsedAt,
         RecordName = OrganizationDomainRecord.Name(d.Domain),
-        RecordValue = OrganizationDomainRecord.Value(d.VerificationToken),
+        RecordValue = string.IsNullOrWhiteSpace(d.VerificationToken)
+            ? ""
+            : OrganizationDomainRecord.Value(d.VerificationToken),
     };
 }
 

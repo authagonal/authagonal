@@ -130,15 +130,19 @@ internal sealed class SignInRuleSnapshot
 {
     public static SignInRuleSnapshot Empty { get; } = new(
         new Dictionary<string, SignInRuleMatch>(StringComparer.Ordinal),
-        new Dictionary<string, string>(StringComparer.Ordinal));
+        new Dictionary<string, string>(StringComparer.Ordinal),
+        new HashSet<string>(StringComparer.Ordinal));
 
     private readonly Dictionary<string, SignInRuleMatch> _byDomain;
     private readonly Dictionary<string, string> _holders;
+    private readonly HashSet<string> _lapsed;
 
-    private SignInRuleSnapshot(Dictionary<string, SignInRuleMatch> byDomain, Dictionary<string, string> holders)
+    private SignInRuleSnapshot(
+        Dictionary<string, SignInRuleMatch> byDomain, Dictionary<string, string> holders, HashSet<string> lapsed)
     {
         _byDomain = byDomain;
         _holders = holders;
+        _lapsed = lapsed;
     }
 
     /// <summary>True when no organisation has a rule on a verified domain: every sign-in is allowed.</summary>
@@ -155,10 +159,12 @@ internal sealed class SignInRuleSnapshot
     {
         var byDomain = new Dictionary<string, SignInRuleMatch>(StringComparer.Ordinal);
         var holders = new Dictionary<string, string>(StringComparer.Ordinal);
+        var lapsed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var organization in organizations.OrderBy(o => o.Id, StringComparer.Ordinal))
         {
+            // A stored list can hold a null, which is no claim.
             var verified = organization.Domains
-                .Where(d => d.VerifiedAt is not null)
+                .Where(d => d?.VerifiedAt is not null)
                 .Select(d => OrganizationDomain.Normalize(d.Domain))
                 .Where(d => d.Length > 0)
                 .ToHashSet(StringComparer.Ordinal);
@@ -166,7 +172,9 @@ internal sealed class SignInRuleSnapshot
                 continue;
 
             foreach (var domain in verified)
-                holders.TryAdd(domain, organization.Id);
+                if (holders.TryAdd(domain, organization.Id)
+                    && organization.Domains.Any(d => d?.Domain == domain && d.LapsedAt is not null))
+                    lapsed.Add(domain);
 
             if (organization.SignInRules is not { } rule)
                 continue;
@@ -176,7 +184,7 @@ internal sealed class SignInRuleSnapshot
                 byDomain.TryAdd(domain, match);
         }
 
-        return holders.Count == 0 ? Empty : new SignInRuleSnapshot(byDomain, holders);
+        return holders.Count == 0 ? Empty : new SignInRuleSnapshot(byDomain, holders, lapsed);
     }
 
     /// <summary>
@@ -197,11 +205,20 @@ internal sealed class SignInRuleSnapshot
     /// a domain here, so the two may name different organisations: one that verified <c>eng.acme.com</c> and set
     /// no rule holds it, although sign-in there still follows the rule of <c>acme.com</c>.
     /// </summary>
-    public string? HolderOf(string domain)
+    public string? HolderOf(string domain) => Held(domain)?.OrganizationId;
+
+    /// <summary>
+    /// The organisation that may admit somebody by <paramref name="domain"/>: <see cref="HolderOf"/>, but null where
+    /// the claim that holds it has lapsed. The domain is still held then, so the holder of a parent does not get it.
+    /// </summary>
+    public string? AdmittingHolderOf(string domain) =>
+        Held(domain) is { } held && !_lapsed.Contains(held.Domain) ? held.OrganizationId : null;
+
+    private (string Domain, string OrganizationId)? Held(string domain)
     {
         foreach (var candidate in SignInRuleService.DomainAndParents(domain))
             if (_holders.TryGetValue(candidate, out var organizationId))
-                return organizationId;
+                return (candidate, organizationId);
         return null;
     }
 }

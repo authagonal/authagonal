@@ -226,6 +226,49 @@ public sealed partial class OrganizationDomainTests
     }
 
     [Fact]
+    public async Task ADomainRecordedAsVerified_ShowsNoRecordValueToPublish()
+    {
+        var id = await CreateOrgAsync("acme");
+
+        var added = await _ops.AddDomainAsync(id, "acme.com", Actor, Ct, verified: true);
+
+        Assert.True(added.Succeeded, added.Error);
+        Assert.Equal("", added.Value!.RecordValue);
+        Assert.Equal("_authagonal-org.acme.com", added.Value.RecordName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Verify_ClaimWithNoToken_IsNotProvenByAValueNamingNone_AndIsGivenOne(bool lapsed)
+    {
+        var id = await CreateOrgAsync("acme");
+        await ClaimAsync(id, "acme.com");
+        var org = (await _orgs.GetAsync(id))!;
+        var stored = org.Domains.Single();
+        stored.VerificationToken = "";
+        if (lapsed) stored.VerifiedAt = stored.LapsedAt = DateTimeOffset.UtcNow.AddDays(-1);
+        await _orgs.UpsertAsync(org);
+        _dns.Publish("_authagonal-org.acme.com", "authagonal-org-verify=");
+
+        var refused = await _ops.VerifyDomainAsync(id, "acme.com", Actor, Ct);
+
+        AssertFailure(refused, OperationOutcome.Conflict, "verification_failed");
+        var claim = (await _orgs.GetAsync(id))!.Domains.Single();
+        Assert.Matches(Base64Url256(), claim.VerificationToken);
+        Assert.Equal(lapsed, claim.VerifiedAt is not null);
+        Assert.Equal(lapsed, claim.LapsedAt is not null);
+        var value = OrganizationDomainRecord.Value(claim.VerificationToken);
+        Assert.Contains(value, refused.Message);
+
+        _dns.Publish("_authagonal-org.acme.com", value);
+        var verified = await _ops.VerifyDomainAsync(id, "acme.com", Actor, Ct);
+
+        Assert.True(verified.Succeeded, verified.Error);
+        Assert.Null(verified.Value!.LapsedAt);
+    }
+
+    [Fact]
     public async Task Verify_UnknownDomainOrOrganization_AreNotFound()
     {
         var id = await CreateOrgAsync("acme");
@@ -288,6 +331,8 @@ public sealed partial class OrganizationDomainTests
         Assert.True(fast.Succeeded, fast.Error);
         AssertFailure(late, OperationOutcome.Conflict, "domain_taken");
         Assert.Null((await _orgs.GetAsync(first))!.Domains.SingleOrDefault(d => d.VerifiedAt is not null));
+        // Left unverified, the loser's claim has a token again: there is a record it can publish.
+        Assert.All((await _orgs.GetAsync(first))!.Domains, d => Assert.NotEmpty(d.VerificationToken));
         Assert.NotNull((await _orgs.GetAsync(second))!.Domains.Single().VerifiedAt);
     }
 

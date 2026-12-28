@@ -178,7 +178,7 @@ pessoa fora de uma organização enquanto a associação de identidade se mantiv
 ### Uma conta que pertence a outra organização {#an-account-that-belongs-to-another-organization}
 
 A ligação própria de uma organização não adota uma conta existente que pertença a outra organização, a menos que a
-organização da ligação tenha verificado o domínio do endereço. Uma conta pertence a outra organização quando tem nela
+organização da ligação tenha verificado o domínio do endereço e essa reivindicação não tenha [expirado](organizations#re-checking-a-verified-domain). Uma conta pertence a outra organização quando tem nela
 uma associação `active`, `suspended` ou `invited`, ou quando a sua etiqueta `organizationId` é qualquer coisa diferente do id desta
 organização ou do valor legado que a designa (o valor a partir do qual foi criada no
 [backfill](organizations#backfill), ou o seu nome de apresentação se não houver registo desse valor), quer alguma
@@ -214,9 +214,9 @@ feito, e um primeiro início de sessão posterior através de outra ligação de
 palavra-passe, os segundos fatores e as sessões; um fator registado é pedido como em qualquer conta. Uma associação a
 outra ligação continua a ser tratada como em qualquer conta: é removida quando a nova ligação é a autoridade do domínio
 e, caso contrário, o início de sessão é recusado. Uma ligação é de confiança para um endereço quando não pertence a
-nenhuma organização, ou quando a sua organização verificou o domínio.
+nenhuma organização, ou quando a sua organização verificou o domínio e essa reivindicação não expirou.
 
-- Quando a ligação de uma organização adota uma conta num domínio que ninguém verificou, isso é lembrado apenas para
+- Quando a ligação de uma organização adota uma conta num domínio que ninguém verificou, ou que a sua própria organização detém com uma reivindicação expirada, isso é lembrado apenas para
   essa organização. Outra ligação de confiança continua a remover o que a conta tiver.
 - Uma conta criada por uma ligação que não pertence a nenhuma organização, e que nunca teve palavra-passe, também não é
   reposta.

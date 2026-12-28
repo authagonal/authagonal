@@ -178,7 +178,7 @@ Person aus einer Organisation herauszuhalten, solange die Verknüpfung besteht, 
 ### Ein Konto, das einer anderen Organisation gehört {#an-account-that-belongs-to-another-organization}
 
 Die eigene Verbindung einer Organisation übernimmt kein bestehendes Konto, das einer anderen Organisation gehört, es sei
-denn, die Organisation der Verbindung hat die Domain der Adresse verifiziert. Ein Konto gehört einer anderen
+denn, die Organisation der Verbindung hat die Domain der Adresse verifiziert und dieser Anspruch ist nicht [verfallen](organizations#re-checking-a-verified-domain). Ein Konto gehört einer anderen
 Organisation, wenn es dort eine `active`-, `suspended`- oder `invited`-Mitgliedschaft hat oder wenn seine Markierung
 `organizationId` etwas anderes ist als die ID dieser Organisation oder der Altwert, der sie bezeichnet (der Wert, aus
 dem sie beim [Backfill](organizations#backfill) entstanden ist, oder ihr Anzeigename, wenn kein solcher Wert vermerkt
@@ -215,9 +215,9 @@ Adresse, für die es geschah. Eine spätere erste Anmeldung über eine andere Ve
 wird, behält Passwort, zweite Faktoren und Sitzungen; ein hinterlegter Faktor wird wie bei jedem Konto abgefragt. Eine
 Verknüpfung mit einer anderen Verbindung wird weiterhin wie bei jedem Konto behandelt: Sie wird entfernt, wenn die neue
 Verbindung für die Domain maßgeblich ist, andernfalls wird die Anmeldung abgelehnt. Einer Verbindung wird für eine
-Adresse vertraut, wenn sie zu keiner Organisation gehört oder ihre Organisation die Domain verifiziert hat.
+Adresse vertraut, wenn sie zu keiner Organisation gehört oder ihre Organisation die Domain verifiziert hat und dieser Anspruch nicht verfallen ist.
 
-- Übernimmt die Verbindung einer Organisation ein Konto in einer Domain, die niemand verifiziert hat, wird dies nur für
+- Übernimmt die Verbindung einer Organisation ein Konto in einer Domain, die niemand verifiziert hat oder die seine eigene Organisation nur mit einem verfallenen Anspruch hält, wird dies nur für
   diese Organisation vermerkt. Eine andere vertrauenswürdige Verbindung entfernt weiterhin, was das Konto besitzt.
 - Ein Konto, das eine Verbindung ohne Organisation angelegt hat und das nie ein Passwort hatte, wird ebenfalls nicht
   zurückgesetzt.

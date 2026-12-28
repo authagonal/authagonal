@@ -695,6 +695,46 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         Assert.Single(_factory.AuditLog.Entries, e => e.Action == "scim.user_created");
     }
 
+    /// <summary>Turning them on takes them in, so it asks what the POST asks.</summary>
+    [Theory]
+    [InlineData("patch", false)]
+    [InlineData("put", false)]
+    [InlineData("patch", true)]
+    [InlineData("put", true)]
+    public async Task SomebodyLeftByAFailedCreate_IsNotTurnedOnByAnUpdate_WhileTheDomainHasLapsed(string verb, bool stillLinked)
+    {
+        var directory = await DirectoryAsync();
+        _members.FailNextUpsert = Failure.AfterStoring;
+        _members.FailNextDelete = true;
+        if (stillLinked)
+            _members.ThenFailUpsert = Failure.BeforeStoring;
+        await DetailAsync(await LetInAsync(directory, "create", null), HttpStatusCode.ServiceUnavailable, null);
+        var id = (await _factory.UserStore.FindByEmailAsync("ada@acme.test"))!.Id;
+        var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+        organization.Domains[0].LapsedAt = DateTimeOffset.UtcNow;
+        await _factory.OrganizationStore.UpsertAsync(organization);
+        // Written past the server, which otherwise keeps the domains it last read for a while.
+        using (var scope = _factory.Services.CreateScope())
+            scope.ServiceProvider.GetRequiredService<SignInRuleService>().Invalidate();
+        var before = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        var asked = _app.Calls.Count;
+
+        // Nor under a new name outside that domain: what is taken up is still the create made under it.
+        foreach (var userName in new[] { "ada@acme.test", "ada@elsewhere.test" })
+        {
+            var refused = verb == "patch"
+                ? await PatchAsync(directory, id, ("active", "True"), ("userName", userName))
+                : await directory.PutAsJsonAsync($"{Users}/{id}", new { userName, active = true });
+            Assert.Contains("has lapsed", await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+        }
+
+        Assert.Equal(asked, _app.Calls.Count);
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((before.Status, before.NeverAdmitted), (row.Status, row.NeverAdmitted));
+        Assert.Empty(_factory.AuthHook.UserCreations);
+        Assert.NotEmpty((await _factory.UserStore.GetAsync(id))!.CustomAttributes);
+    }
+
     [Fact]
     public async Task AReactivationThatCouldNotBePutBack_AsksTheAppAgain_WhenSentAgain()
     {
