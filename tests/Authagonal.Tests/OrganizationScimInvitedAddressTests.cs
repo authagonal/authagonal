@@ -184,6 +184,44 @@ public sealed class OrganizationScimInvitedAddressTests : IAsyncLifetime
         Assert.Equal(Invited, (await _factory.UserStore.GetAsync(userId))!.Email);
     }
 
+    // A lapsed domain admits nobody, and the directory still names the members it has there. Naming one and turning
+    // them on accepts nothing, so the address stays theirs until they accept, whether or not the domain is back.
+    [Fact]
+    public async Task AMemberInvitedAtALapsedDomain_IsNamedAndTurnedOn_AndIsMovedOnlyOnceTheyAccept()
+    {
+        var (userId, _) = await InviteAsync(Invited, Acme);
+        await OkAsync(_admin.PutAsJsonAsync(
+            $"/api/v1/organizations/{Acme}/members/{userId}", new { status = MembershipStatus.Suspended }));
+        await SetLapsedAsync("acme.test", lapsed: true);
+
+        var created = await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created);
+
+        Assert.Equal(userId, created.GetProperty("id").GetString());
+        var row = await RowAsync(userId);
+        Assert.Equal(MembershipStatus.Suspended, row.Status);
+        Assert.Null(row.JoinedAt);
+        Assert.Equal(Invited, (await _factory.UserStore.GetAsync(userId))!.Email);
+
+        await OkAsync(PatchAsync(userId, Replace("active", true)));
+
+        row = await RowAsync(userId);
+        Assert.Equal(MembershipStatus.Active, row.Status);
+        Assert.Null(row.JoinedAt);
+        await AssertNotMovedAsync(userId, confirmed: false, await OkAsync(MoveAsync(userId, "put")));
+
+        await SetLapsedAsync("acme.test", lapsed: false);
+        await AssertNotMovedAsync(userId, confirmed: false, await OkAsync(MoveAsync(userId, "put")));
+        // The suspension ended the link first sent, so they accept the one sent again.
+        await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
+        var url = _factory.EmailService.SentEmails.Last().CallbackUrl;
+        var token = HttpUtility.ParseQueryString(new Uri(url).Query)["p"]!;
+        await OkAsync(_client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = Password }));
+        Assert.NotNull((await RowAsync(userId)).JoinedAt);
+        await OkAsync(MoveAsync(userId, "put"));
+
+        await AssertMovedAsync(userId);
+    }
+
     // ----- helpers -----
 
     private Task<HttpResponseMessage> RenameAsync(string id, string verb) => verb == "patch"
@@ -205,6 +243,15 @@ public sealed class OrganizationScimInvitedAddressTests : IAsyncLifetime
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return client;
+    }
+
+    private async Task SetLapsedAsync(string domain, bool lapsed)
+    {
+        var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+        organization.Domains.Single(d => d.Domain == domain).LapsedAt = lapsed ? DateTimeOffset.UtcNow : null;
+        await _factory.OrganizationStore.UpsertAsync(organization);
+        // Saved through the API too, so that the server reads the organization's domains again.
+        await OkAsync(_admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}", new { name = Acme }));
     }
 
     private async Task<(string UserId, string Token)> InviteAsync(string email, string organizationId)
