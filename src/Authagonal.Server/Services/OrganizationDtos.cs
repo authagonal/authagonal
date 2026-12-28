@@ -94,10 +94,9 @@ public sealed class OrganizationDomainDto
     /// <summary>See <see cref="OrganizationDomain.CreatedAt"/>.</summary>
     public DateTimeOffset CreatedAt { get; set; }
 
-    /// <summary>When the record was last found. On a healthy claim (verified, with a token, neither missed nor
-    /// lapsed) the latest of <see cref="VerifiedAt"/>, <see cref="Organization.DomainsCheckedAt"/> and
-    /// <see cref="OrganizationDomain.LastConfirmedAt"/>; on any other,
-    /// <see cref="OrganizationDomain.LastConfirmedAt"/> as stored.</summary>
+    /// <summary>When the record was last found: <see cref="OrganizationDomain.LastConfirmedAt"/> where the claim
+    /// has one. Without one, a healthy claim (verified, with a token, neither missed nor lapsed) shows the later of
+    /// <see cref="VerifiedAt"/> and <see cref="Organization.DomainsCheckedAt"/>, and any other shows nothing.</summary>
     public DateTimeOffset? LastConfirmedAt { get; set; }
 
     /// <summary>See <see cref="OrganizationDomain.FirstMissedAt"/>.</summary>

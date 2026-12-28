@@ -422,13 +422,16 @@
   12,000 domains are looked up a day: raise the limit where there are more. Where a run got to is lost on a restart. **After a rollback to an earlier version, lapsed domains admit again at once**: that
   version does not read the lapse. The healthy domains of an organization are looked up together, and finding them is
   one write a day to the organization however many it has: `Organization.DomainsCheckedAt`, new in every store, says
-  when they were last looked up, and nothing is written to a domain whose record is found. The admin API returns it as
+  when they were last looked up, and nothing is written to a healthy domain whose record is found. A healthy domain
+  whose check did not complete does not hold that write back: it is given a `LastConfirmedAt` of its own in it and is
+  due by that date, and where more than ten of an organization did not complete, nothing is written. The admin API returns it as
   `domainsCheckedAt`, and each domain's `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`,
   `missedChecks` and `lapsedAt`, and the new audit actions are `organization.domain_missed`, `organization.domain_lapsed` and
   `organization.domain_recovered`. A host built on `AddAuthagonalCore` calls
   `OrganizationOperations.RevalidateDomainsAsync` itself, and a host that stamps `VerifiedAt` with a proof of its own
   leaves `VerificationToken` empty to stay out of the re-check. Recording a miss takes room on the organization's row:
-  where there is none left the miss is not recorded and the domain does not lapse until there is room. A warning names each
+  where there is none left the miss is not recorded and the domain does not lapse until there is room, and one with no
+  date of its own goes on reading as confirmed at `domainsCheckedAt`. A warning names each
   such domain, up to ten of an organization in a run, then counts the rest. An administrator's edit saves
   the organization as it read it, so one made while a check was being recorded can put the earlier check fields back.
 - **A SCIM `PATCH` or `PUT` that turns on somebody who is not a member yet asks what the `POST` asks.** For anybody

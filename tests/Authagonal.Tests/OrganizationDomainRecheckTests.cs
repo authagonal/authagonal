@@ -607,8 +607,8 @@ public sealed class OrganizationDomainRecheckTests
         Assert.Null(claim.FirstMissedAt);
         Assert.Null(claim.LastMissedAt);
         Assert.Equal(0, claim.MissedChecks);
-        // Healthy again, so the organization's stamp speaks for it and the claim holds no date of its own.
-        Assert.Null(claim.LastConfirmedAt);
+        // Dated on the claim as `verify` dates one: the organization's stamp is from before this check.
+        Assert.Equal(_clock.GetUtcNow(), claim.LastConfirmedAt);
         Assert.Equal(1, result.Recovered);
         Assert.Equal("organization.domain_recovered", _audit.Entries[^1].Action);
     }
@@ -707,7 +707,7 @@ public sealed class OrganizationDomainRecheckTests
             default:
                 Assert.Equal((0, 0, 1), (result.Missed, result.Lapsed, result.Recovered));
                 Assert.Null(claim.FirstMissedAt);
-                Assert.Null(claim.LastConfirmedAt);
+                Assert.Equal(_clock.GetUtcNow(), claim.LastConfirmedAt);
                 break;
         }
 

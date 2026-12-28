@@ -56,10 +56,11 @@ public sealed class OrganizationDomainRecheckRowTests
     }
 
     [Fact]
-    public async Task ACheckThatDidNotComplete_HoldsTheStampBack_AndEveryHealthyDomainIsLookedUpAgain()
+    public async Task ACheckThatDidNotComplete_DoesNotHoldTheStampBack_AndIsTriedAgainByItself()
     {
-        var store = new WritableOrganizationStore();
-        await store.UpsertAsync(HealthyMonth.Seed(3));
+        var inner = new WritableOrganizationStore();
+        await inner.UpsertAsync(HealthyMonth.Seed(3));
+        var store = new CountingStore(inner);
         var dns = HealthyMonth.Published(3);
         // Neither this name nor the control name is answered, so the failure says nothing about the domain.
         dns.Fail(OrganizationDomainRecord.Name(HealthyMonth.Name(1)), new TimeoutException());
@@ -68,23 +69,120 @@ public sealed class OrganizationDomainRecheckRowTests
         var operations = HealthyMonth.Operations(store, dns, clock);
         Task<DomainRecheckResult> RunAsync() =>
             operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+        async Task<Organization> StoredAsync() => (await inner.GetAsync(HealthyMonth.Id))!;
+        var verified = HealthyMonth.Start.AddDays(-400);
 
         var first = await RunAsync();
+
+        Assert.Equal((3, 1), (first.Lookups, first.Failed));
+        Assert.Equal(HealthyMonth.Start, (await StoredAsync()).DomainsCheckedAt);
+        Assert.Equal([null, verified, null], (await StoredAsync()).Domains.Select(d => d.LastConfirmedAt));
+        var shown = (await operations.GetAsync(HealthyMonth.Id, default)).Value!;
+        Assert.Equal(
+            [HealthyMonth.Start, verified, HealthyMonth.Start], shown.Domains.Select(d => d.LastConfirmedAt!.Value));
+
         clock.Advance(TimeSpan.FromHours(1));
         var second = await RunAsync();
 
-        Assert.Equal((3, 1), (first.Lookups, first.Failed));
-        Assert.Equal((3, 1), (second.Lookups, second.Failed));
-        Assert.Null((await store.GetAsync(HealthyMonth.Id))!.DomainsCheckedAt);
+        Assert.Equal((1, 1), (second.Lookups, second.Failed));
+        Assert.Equal(1, store.Writes);
+        Assert.Equal(HealthyMonth.Start, (await StoredAsync()).DomainsCheckedAt);
 
+        // Found by itself, it is dated on its claim: the stamp speaks of lookups it was not among.
         dns.Publish(
             OrganizationDomainRecord.Name(HealthyMonth.Name(1)),
             OrganizationDomainRecord.Value(HealthyMonth.Seed(3).Domains[1].VerificationToken));
         clock.Advance(TimeSpan.FromHours(1));
-        await RunAsync();
-
-        Assert.Equal(clock.GetUtcNow(), (await store.GetAsync(HealthyMonth.Id))!.DomainsCheckedAt);
+        Assert.Equal(1, (await RunAsync()).Lookups);
+        Assert.Equal(HealthyMonth.Start, (await StoredAsync()).DomainsCheckedAt);
+        Assert.Equal(clock.GetUtcNow(), (await StoredAsync()).Domains[1].LastConfirmedAt);
         Assert.Equal(0, (await RunAsync()).Lookups);
+
+        // The next stamp whose run finds it clears its date.
+        clock.Advance(TimeSpan.FromHours(27));
+        Assert.Equal(3, (await RunAsync()).Lookups);
+        Assert.Equal(clock.GetUtcNow(), (await StoredAsync()).DomainsCheckedAt);
+        Assert.All((await StoredAsync()).Domains, claim => Assert.Null(claim.LastConfirmedAt));
+    }
+
+    [Theory]
+    [InlineData(10, true)]
+    [InlineData(11, false)]
+    public async Task MoreThanTenChecksThatDidNotComplete_WriteNoStamp(int incomplete, bool stamped)
+    {
+        var store = new WritableOrganizationStore();
+        await store.UpsertAsync(HealthyMonth.Seed(12));
+        var dns = HealthyMonth.Published(12);
+        for (var i = 0; i < incomplete; i++)
+            dns.Fail(OrganizationDomainRecord.Name(HealthyMonth.Name(i)), new TimeoutException());
+        dns.Fail(new OrganizationDomainRecheckOptions().ControlName, new TimeoutException());
+        var operations = HealthyMonth.Operations(store, dns, new FakeTimeProvider(HealthyMonth.Start));
+
+        await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        var stored = (await store.GetAsync(HealthyMonth.Id))!;
+        Assert.Equal(stamped ? HealthyMonth.Start : null, stored.DomainsCheckedAt);
+        Assert.Equal(stamped ? incomplete : 0, stored.Domains.Count(d => d.LastConfirmedAt is not null));
+    }
+
+    [Fact]
+    public async Task ADateOfItsOwn_SpeaksForTheClaim_OverALaterStamp()
+    {
+        var store = new WritableOrganizationStore();
+        var seed = HealthyMonth.Seed(2);
+        var stamp = HealthyMonth.Start.AddHours(-1);
+        var own = HealthyMonth.Start.AddHours(-30);
+        seed.DomainsCheckedAt = stamp;
+        seed.Domains[0].LastConfirmedAt = own;
+        await store.UpsertAsync(seed);
+        var operations = HealthyMonth.Operations(store, HealthyMonth.Published(2), new FakeTimeProvider(HealthyMonth.Start));
+        async Task<IEnumerable<DateTimeOffset?>> ShownAsync() =>
+            (await operations.GetAsync(HealthyMonth.Id, default)).Value!.Domains.Select(d => d.LastConfirmedAt);
+
+        Assert.Equal([own, stamp], await ShownAsync());
+
+        var result = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal(1, result.Lookups);
+        Assert.Equal([HealthyMonth.Start, stamp], await ShownAsync());
+        Assert.Equal(stamp, (await store.GetAsync(HealthyMonth.Id))!.DomainsCheckedAt);
+    }
+
+    [Fact]
+    public async Task WhereNoRecordWasFound_NothingIsStampedOrWritten()
+    {
+        var inner = new WritableOrganizationStore();
+        await inner.UpsertAsync(HealthyMonth.Seed(1));
+        var clock = new FakeTimeProvider(HealthyMonth.Start);
+        var operations = HealthyMonth.Operations(new NoRoomForAMiss(inner), HealthyMonth.Published(0), clock);
+        Task<DomainRecheckResult> RunAsync() =>
+            operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal(1, (await RunAsync()).Lookups);
+        clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(1, (await RunAsync()).Lookups);
+        Assert.Null((await inner.GetAsync(HealthyMonth.Id))!.DomainsCheckedAt);
+    }
+
+    [Fact]
+    public async Task AMissTheRowHasNoRoomFor_LeavesTheClaimTheDateItHas()
+    {
+        var inner = new WritableOrganizationStore();
+        var seed = HealthyMonth.Seed(3);
+        var confirmed = HealthyMonth.Start.AddHours(-30);
+        foreach (var claim in seed.Domains) claim.LastConfirmedAt = confirmed;
+        await inner.UpsertAsync(seed);
+        var dns = HealthyMonth.Published(3);
+        dns.Publish(OrganizationDomainRecord.Name(HealthyMonth.Name(0)));
+        var operations = HealthyMonth.Operations(new NoRoomForAMiss(inner), dns, new FakeTimeProvider(HealthyMonth.Start));
+
+        await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        var stored = (await inner.GetAsync(HealthyMonth.Id))!;
+        Assert.Equal(HealthyMonth.Start, stored.DomainsCheckedAt);
+        Assert.Equal([confirmed, null, null], stored.Domains.Select(d => d.LastConfirmedAt));
+        var shown = (await operations.GetAsync(HealthyMonth.Id, default)).Value!;
+        Assert.Equal(confirmed, shown.Domains[0].LastConfirmedAt);
     }
 
     [Fact]
@@ -106,7 +204,7 @@ public sealed class OrganizationDomainRecheckRowTests
     }
 
     [Fact]
-    public async Task TheFirstMiss_KeepsWhenTheDomainWasLastCheckedHealthy_AndARecoveryDropsIt()
+    public async Task TheFirstMiss_KeepsWhenTheDomainWasLastCheckedHealthy_AndARecoveryDatesTheClaim()
     {
         var store = new WritableOrganizationStore();
         await store.UpsertAsync(HealthyMonth.Seed(2));
@@ -138,7 +236,10 @@ public sealed class OrganizationDomainRecheckRowTests
         var found = await RunAsync();
 
         Assert.Null(found.FirstMissedAt);
-        Assert.Null(found.LastConfirmedAt);
+        Assert.Equal(clock.GetUtcNow(), found.LastConfirmedAt);
+
+        clock.Advance(TimeSpan.FromHours(27));
+        Assert.Null((await RunAsync()).LastConfirmedAt);
     }
 
     [Fact]

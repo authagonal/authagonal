@@ -32,6 +32,10 @@ public sealed partial class OrganizationOperations
     // The domains of one organisation a run names when there is no room to record their misses; the rest are counted.
     private const int MaxNamedWithoutRoom = 10;
 
+    // The claims a run dates one by one because their checks did not complete. With more than this the resolver or
+    // the store is failing, and nothing is stamped: a date on each claim would grow the row.
+    private const int MaxIncompleteToDate = 10;
+
     /// <summary>
     /// Looks up the TXT record of every verified domain that is due, a page of organisations at a time.
     /// A record that is found keeps the domain confirmed and lifts a lapse. A check that does not find it is a
@@ -42,8 +46,9 @@ public sealed partial class OrganizationOperations
     /// <remarks>
     /// An organisation's healthy domains are looked up together: when one of them is due, all of them are, and one
     /// write then sets <see cref="Organization.DomainsCheckedAt"/> to when those lookups started. A record that is
-    /// found writes nothing to its claim, so healthy checks take no room from the domains. The stamp is not set when
-    /// a healthy domain's check did not complete, and they are all looked up again on the next run. A missing or
+    /// found writes nothing to its claim, so healthy checks take no room from the domains. A healthy claim whose
+    /// check did not complete is given its own <see cref="OrganizationDomain.LastConfirmedAt"/> in that write, what
+    /// it showed before, and one that has its own date is due by it and makes no other claim due. A missing or
     /// lapsed domain is due by its own <see cref="OrganizationDomain.LastMissedAt"/>.
     /// <para/>
     /// A miss is a lookup answered without the record, or one that fails while the resolver still answers for
@@ -80,20 +85,23 @@ public sealed partial class OrganizationOperations
     {
         // A stored list can hold a null, which is no claim.
         var claims = org.Domains.Where(d => d is not null && HasRecordToLookFor(d)).ToList();
-        var healthyAreDue = claims.Any(d => IsHealthy(d) && IsHealthyClaimDue(org, d, options));
+        // The healthy claims the stamp speaks for: those with no date of their own.
+        var together = claims.Where(d => IsHealthy(d) && d.LastConfirmedAt is null).ToList();
+        var togetherAreDue = together.Any(d => IsHealthyClaimDue(org, d, options));
 
         // Copied out before any lookup: a lookup takes a while, and what is written afterwards is checked against
         // what was looked up.
         var due = claims
-            .Where(d => IsHealthy(d) ? healthyAreDue : IsMissingClaimDue(org.Id, d, options))
+            .Where(d => IsHealthy(d)
+                ? togetherAreDue || (d.LastConfirmedAt is not null && IsDatedClaimDue(d, options))
+                : IsMissingClaimDue(org.Id, d, options))
             .Select(d => (Claim: ClaimAsRead.Of(d), Healthy: IsHealthy(d),
                 Confirmed: LastConfirmed(d, org.DomainsCheckedAt) ?? d.VerifiedAt!.Value))
             .ToList();
 
         var startedAt = _clock.GetUtcNow();
-        var found = 0;
-        var refused = 0;
-        var complete = true;
+        var found = new HashSet<(string Domain, string Token)>();
+        var incomplete = new Dictionary<(string Domain, string Token), DateTimeOffset>();
         var withoutRoom = 0;
         foreach (var (claim, healthy, confirmed) in due)
         {
@@ -101,9 +109,8 @@ public sealed partial class OrganizationOperations
                 org.Id, claim, healthy, confirmed, nameIfNoRoom: withoutRoom < MaxNamedWithoutRoom, options, run, ct);
             if (check == ClaimCheck.NoRoom) withoutRoom++;
             if (!healthy) continue;
-            if (check == ClaimCheck.Found) found++;
-            else if (check == ClaimCheck.NoRoom) refused++;
-            else if (check == ClaimCheck.Incomplete) complete = false;
+            if (check == ClaimCheck.Found) found.Add((claim.Domain, claim.Token));
+            else if (check == ClaimCheck.Incomplete) incomplete[(claim.Domain, claim.Token)] = confirmed;
         }
 
         if (withoutRoom > MaxNamedWithoutRoom)
@@ -114,9 +121,14 @@ public sealed partial class OrganizationOperations
                 org.Id, withoutRoom - MaxNamedWithoutRoom);
         }
 
-        // With no healthy claim left there is nothing for a stamp to speak for.
-        if (complete && found + refused > 0)
-            await StampDomainsCheckedAsync(org.Id, startedAt, found, run, ct);
+        // Where none was found there is nothing to write.
+        if (found.Count > 0 && incomplete.Count <= MaxIncompleteToDate)
+        {
+            // A stamp speaks for every claim with no date of its own, so only a run that looked those up, or an
+            // organisation that has none, may move it.
+            await StampDomainsCheckedAsync(
+                org.Id, startedAt, stamp: togetherAreDue || together.Count == 0, found, incomplete, run, ct);
+        }
     }
 
     private static bool HasRecordToLookFor(OrganizationDomain claim) =>
@@ -125,14 +137,15 @@ public sealed partial class OrganizationOperations
     private static bool IsHealthy(OrganizationDomain claim) =>
         HasRecordToLookFor(claim) && claim.FirstMissedAt is null && claim.LapsedAt is null;
 
-    // When the claim's record was last found. The organisation's stamp speaks only for healthy claims.
+    // When the claim's record was last found. A date on the claim says it; a healthy claim with none was found
+    // when it was verified or when the organisation was last stamped, whichever is later.
     internal static DateTimeOffset? LastConfirmed(OrganizationDomain claim, DateTimeOffset? domainsCheckedAt)
     {
-        if (!IsHealthy(claim)) return claim.LastConfirmedAt;
+        if (claim.LastConfirmedAt is { } own) return own;
+        if (!IsHealthy(claim)) return null;
 
         var last = claim.VerifiedAt!.Value;
         if (domainsCheckedAt > last) last = domainsCheckedAt.Value;
-        if (claim.LastConfirmedAt > last) last = claim.LastConfirmedAt.Value;
         return last;
     }
 
@@ -142,6 +155,11 @@ public sealed partial class OrganizationOperations
         _clock.GetUtcNow() - LastConfirmed(claim, org.DomainsCheckedAt)!.Value >= Jittered(
             TimeSpan.FromHours(options.IntervalHours), org.Id, "", org.DomainsCheckedAt ?? default);
 
+    // The least the jitter allows, so that a claim looked up with the others whose check did not complete is due
+    // again on the next run.
+    private bool IsDatedClaimDue(OrganizationDomain claim, OrganizationDomainRecheckOptions options) =>
+        _clock.GetUtcNow() - claim.LastConfirmedAt!.Value >= TimeSpan.FromHours(options.IntervalHours) * 0.9;
+
     private bool IsMissingClaimDue(
         string organizationId, OrganizationDomain claim, OrganizationDomainRecheckOptions options)
     {
@@ -149,10 +167,12 @@ public sealed partial class OrganizationOperations
         return _clock.GetUtcNow() - last >= Jittered(TimeSpan.FromHours(options.IntervalHours), organizationId, claim.Domain, last);
     }
 
-    // One write for the organisation says when all of its healthy domains were looked up. A claim's own date is
-    // older from then on, so it goes: a row written before there was a stamp loses one for every domain.
+    // One write for the organisation says when its healthy domains were looked up. A claim found with them needs no
+    // date of its own from then on, so it goes; one whose check did not complete is given one, or the stamp would
+    // speak for it too. Without a stamp, the claims found say when on themselves.
     private async Task StampDomainsCheckedAsync(
-        string organizationId, DateTimeOffset startedAt, int found, RecheckRun run, CancellationToken ct)
+        string organizationId, DateTimeOffset startedAt, bool stamp, HashSet<(string Domain, string Token)> found,
+        Dictionary<(string Domain, string Token), DateTimeOffset> incomplete, RecheckRun run, CancellationToken ct)
     {
         try
         {
@@ -163,34 +183,54 @@ public sealed partial class OrganizationOperations
                 var written = await orgStore.TryUpdateAsync(organizationId, org =>
                 {
                     changed = false;
-                    if (org.DomainsCheckedAt >= startedAt) return false;
-                    org.DomainsCheckedAt = startedAt;
+                    if (stamp && org.DomainsCheckedAt >= startedAt) return false;
                     foreach (var claim in org.Domains)
-                        if (claim is not null && IsHealthy(claim) && claim.LastConfirmedAt <= startedAt)
-                            claim.LastConfirmedAt = null;
-                    changed = true;
-                    return true;
+                    {
+                        if (claim is null || !IsHealthy(claim)) continue;
+                        var key = (claim.Domain, claim.VerificationToken);
+                        if (found.Contains(key))
+                        {
+                            DateTimeOffset? date = stamp ? null : startedAt;
+                            if (claim.LastConfirmedAt <= startedAt)
+                            {
+                                claim.LastConfirmedAt = date;
+                                changed = true;
+                            }
+                        }
+                        else if (stamp && incomplete.TryGetValue(key, out var shown))
+                        {
+                            claim.LastConfirmedAt ??= shown;
+                        }
+                    }
+
+                    if (stamp)
+                    {
+                        org.DomainsCheckedAt = startedAt;
+                        changed = true;
+                    }
+
+                    return changed;
                 }, ct);
 
                 // Nothing to change when the organisation has gone, or holds this stamp or a later one.
                 if (written || !changed) return;
             }
 
-            run.Failed += found;
+            run.Failed += found.Count;
             logger.LogWarning(
                 "Organization {OrganizationId}: the store did not take the time its domains were checked, so they are "
                 + "looked up again on the next run.", organizationId);
         }
         catch (StoreItemTooLargeException ex) when (!ct.IsCancellationRequested)
         {
-            run.Failed += found;
+            run.Failed += found.Count;
             logger.LogWarning(ex,
                 "Organization {OrganizationId} has no room in the store to record when its domains were checked, so "
                 + "they are looked up again on every run. Remove domains that are no longer needed.", organizationId);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            run.Failed += found;
+            run.Failed += found.Count;
             logger.LogWarning(ex,
                 "Organization {OrganizationId}: the time its domains were checked could not be recorded, so they are "
                 + "looked up again on the next run.", organizationId);
@@ -325,8 +365,8 @@ public sealed partial class OrganizationOperations
 
             if (found)
             {
-                // Healthy again, so the organisation's stamp speaks for it from the next run.
-                MarkConfirmed(stored, null);
+                // Dated on the claim, being later than the organisation's stamp, until a stamp whose run finds it.
+                MarkConfirmed(stored, now);
             }
             else
             {
