@@ -966,6 +966,125 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
 
     // ----- doubles -----
 
+    // ----- somebody never admitted, at a domain whose claim has lapsed -----
+
+    private async Task LapseAsync(bool lapsed = true)
+    {
+        var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+        organization.Domains[0].LapsedAt = lapsed ? DateTimeOffset.UtcNow : null;
+        await _factory.OrganizationStore.UpsertAsync(organization);
+        // Written past the server, which otherwise keeps the domains it last read for a while.
+        using var scope = _factory.Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<SignInRuleService>().Invalidate();
+    }
+
+    /// <summary>Somebody invited who has not accepted, or left suspended by a join that let nobody in. Neither has
+    /// the mark of an unfinished create.</summary>
+    private async Task<string> NeverAdmittedAsync(string kind)
+    {
+        var id = (await BeforeAsync("invited"))!.Id;
+        if (kind == "neverAdmitted")
+        {
+            var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+            (row.Status, row.NeverAdmitted) = (MembershipStatus.Suspended, true);
+            await _factory.OrganizationMembershipStore.UpsertAsync(row);
+        }
+
+        return id;
+    }
+
+    private static Task<HttpResponseMessage> TurnOnAsync(HttpClient directory, string verb, string id) => verb == "patch"
+        ? PatchAsync(directory, id, ("active", "True"))
+        : directory.PutAsJsonAsync($"{Users}/{id}", new { userName = "ada@acme.test", active = true });
+
+    [Theory]
+    [InlineData("invited", "patch")]
+    [InlineData("invited", "put")]
+    [InlineData("neverAdmitted", "patch")]
+    [InlineData("neverAdmitted", "put")]
+    public async Task AtALapsedDomain_AnUpdateTurnsOnNobodyNeverAdmitted(string kind, string verb)
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync(kind);
+        await LapseAsync();
+        var before = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status;
+
+        var refused = await TurnOnAsync(directory, verb, id);
+
+        Assert.Contains("has lapsed", await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+        Assert.Equal(before, (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status);
+        Assert.Empty(_app.Calls);
+    }
+
+    [Theory]
+    [InlineData("invited", "off")]
+    [InlineData("neverAdmitted", "off")]
+    [InlineData("invited", "named")]
+    [InlineData("neverAdmitted", "named")]
+    public async Task AtALapsedDomain_AnEarlierUpdateDoesNotMakeThemSomebodyAdmitted(string kind, string first)
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync(kind);
+        await LapseAsync();
+        var earlier = first == "off"
+            ? await PatchAsync(directory, id, ("active", "False"))
+            : await PatchAsync(directory, id, ("externalId", "ext-9"));
+        Assert.True(earlier.IsSuccessStatusCode, await earlier.Content.ReadAsStringAsync());
+
+        var refused = await TurnOnAsync(directory, "patch", id);
+
+        Assert.Contains("has lapsed", await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+        Assert.NotEqual(MembershipStatus.Active, (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status);
+        Assert.Empty(_app.Calls);
+
+        // Once the record is found again the directory turns them on as it would anybody.
+        await LapseAsync(lapsed: false);
+        var on = await TurnOnAsync(directory, "patch", id);
+
+        Assert.True(on.IsSuccessStatusCode, await on.Content.ReadAsStringAsync());
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((MembershipStatus.Active, false), (row.Status, row.NeverAdmitted));
+        Assert.Equal(["/try", "/confirm"], _app.Calls.Select(c => c.Path));
+    }
+
+    /// <summary>Kept as somebody never admitted, the directory and an administrator still have them.</summary>
+    [Theory]
+    [InlineData("invited", "directory")]
+    [InlineData("neverAdmitted", "directory")]
+    [InlineData("invited", "administrator")]
+    [InlineData("neverAdmitted", "administrator")]
+    public async Task SomebodyTurnedOffWhileLapsed_IsStillShownChangedAndRemoved(string kind, string by)
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync(kind);
+        await LapseAsync();
+        var off = await PatchAsync(directory, id, ("active", "False"));
+        Assert.True(off.IsSuccessStatusCode, await off.Content.ReadAsStringAsync());
+
+        if (by == "directory")
+        {
+            var one = await directory.GetFromJsonAsync<JsonElement>($"{Users}/{id}");
+            Assert.False(one.GetProperty("active").GetBoolean());
+            var listed = await directory.GetFromJsonAsync<JsonElement>(Users);
+            Assert.Equal(id, Assert.Single(listed.GetProperty("Resources").EnumerateArray()).GetProperty("id").GetString());
+            var renamed = await PatchAsync(directory, id, ("name.givenName", "Adaeze"));
+            Assert.True(renamed.IsSuccessStatusCode, await renamed.Content.ReadAsStringAsync());
+            var removed = await directory.DeleteAsync($"{Users}/{id}");
+            Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
+            return;
+        }
+
+        using var scope = _factory.Services.CreateScope();
+        var operations = scope.ServiceProvider.GetRequiredService<OrganizationOperations>();
+        var members = (await operations.ListMembersPageAsync(Acme, null, null, default)).Value!.Items;
+        Assert.Equal((id, MembershipStatus.Suspended), (members.Single().UserId, members.Single().Status));
+        var on = await operations.UpdateMemberAsync(Acme, id, MembershipStatus.Active, null, "admin", default);
+        Assert.True(on.Succeeded, on.Error);
+        Assert.False((await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.NeverAdmitted);
+        var gone = await operations.RemoveMemberAsync(Acme, id, "admin", default);
+        Assert.True(gone.Succeeded, gone.Error);
+    }
+
     private sealed class OneApp(Func<ProvisioningApp> app) : IProvisioningAppProvider
     {
         public Task<IReadOnlyList<ProvisioningApp>> GetAppsAsync(CancellationToken ct = default) =>

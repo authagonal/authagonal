@@ -397,8 +397,9 @@
   failure should throw `FailedLoginNotRecordedException` rather than return false.
 - **Verified organization domains are re-checked, on by default.** About once a day the leader looks up the TXT record
   of every verified domain again. A domain whose record has been missing for seven days, over at least three checks,
-  lapses: nobody joins automatically by an address in it, the organization's SCIM token adds nobody new in it (turning on
-  somebody a create left unfinished is refused as a create is), and the
+  lapses: nobody joins automatically by an address in it, the organization's SCIM token adds nobody new in it (by a
+  `POST`, or by `active: true` on somebody invited, never admitted or left unfinished by a create, refused as a create
+  is), and the
   organization's own SSO connection no longer adopts another organization's account on the strength of it. That connection still creates accounts at the domain,
   with an active membership, as for a domain never verified. Only checks
   no further apart than the grace period, or than twice `IntervalHours` where that is longer, count towards it: after a

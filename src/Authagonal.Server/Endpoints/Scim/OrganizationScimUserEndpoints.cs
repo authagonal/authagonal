@@ -237,19 +237,26 @@ internal static class OrganizationScimUserEndpoints
                 ? await writer.IsUnfinishedCreateAsync(organization.Id, account, ct)
                 : OrganizationScimWriter.IsUnfinishedAdmission(organization, account, row)
                     && account.CustomAttributes.GetValueOrDefault(OrganizationScimWriter.PendingCreateAttribute) == organization.Id);
-            // Taking it up takes somebody in, so it asks what the POST asks: of the name they were made under,
-            // and of the one this request gives them.
-            if (resumes)
+            // Turning on somebody who is no member yet takes them in, so it asks what the POST asks: of the name
+            // they are known by, and of the one this request gives them.
+            string? lapsedName = null;
+            if (!OrganizationScimWriter.IsAdmittedMember(organization, account, row))
                 foreach (var name in new[] { row.Scim?.UserName ?? account.Email, request.UserName })
                     if (name is not null && await writer.HoldsDomainAsync(organization, name, ct)
                         && !await writer.AdmitsAddressAsync(organization, name, ct))
-                        throw Lapsed(SignInRuleService.DomainOf(name)!);
+                    {
+                        lapsedName = name;
+                        break;
+                    }
+            if (request.Active is true && lapsedName is not null)
+                throw Lapsed(SignInRuleService.DomainOf(lapsedName)!);
             var write = new OrganizationScimWrite
             {
                 Organization = organization,
                 Verb = verb,
                 Request = request,
                 Resumes = resumes,
+                AtLapsedDomain = lapsedName is not null,
                 MayUseAddress = address => OutsideTokenDomains(http, address) is null,
                 Account = account,
                 Membership = row,

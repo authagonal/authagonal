@@ -375,6 +375,33 @@ public sealed class OrganizationScimAdoptionTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, login.StatusCode);
     }
 
+    /// <summary>Accepting the mailed invitation answers the same for an invited member the directory turned off,
+    /// whether or not the domain had lapsed when it did.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcceptingAnInvitationAfterTheDirectoryTurnedThemOff_LeavesThemOff(bool lapsed)
+    {
+        var (userId, token) = await InviteAsync("newcomer@acme.test");
+        if (lapsed)
+        {
+            var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;
+            organization.Domains.Single(d => d.Domain == "acme.test").LapsedAt = DateTimeOffset.UtcNow;
+            await _factory.OrganizationStore.UpsertAsync(organization);
+            using var scope = _factory.Services.CreateScope();
+            scope.ServiceProvider.GetRequiredService<SignInRuleService>().Invalidate();
+        }
+
+        await OkAsync(_directory.PatchAsJsonAsync(
+            $"{Users}/{userId}", new { Operations = new[] { new { op = "Replace", path = "active", value = false } } }));
+
+        await OkAsync(_client.PostAsJsonAsync("/api/auth/reset-password", new { token, newPassword = "Another1234!" }));
+
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, userId))!;
+        Assert.Equal(MembershipStatus.Suspended, row.Status);
+        Assert.True((await _factory.UserStore.GetAsync(userId))!.EmailConfirmed);
+    }
+
     private async Task<(string UserId, string Token)> InviteAsync(string email)
     {
         var invited = await OkAsync(_admin.PostAsJsonAsync("/api/v1/profile/invite", new { email, organizationId = Acme }));

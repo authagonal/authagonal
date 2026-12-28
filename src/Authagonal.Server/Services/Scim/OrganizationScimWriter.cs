@@ -69,6 +69,12 @@ internal sealed class OrganizationScimWrite
     internal bool Resumes { get; init; }
 
     /// <summary>
+    /// Whether this is an update of somebody who is no member yet and is known by an address in a lapsed domain.
+    /// One it turns off is kept as never admitted, so that no later request takes them for a member.
+    /// </summary>
+    internal bool AtLapsedDomain { get; init; }
+
+    /// <summary>
     /// Whether the host is still to be told of the account as a new one: this write made it or took it up, and no
     /// other request has said so since.
     /// </summary>
@@ -1018,6 +1024,11 @@ internal sealed class OrganizationScimWriter(
         // Only what decides something about the person ends their being one never admitted: a status, or the link.
         if (write.Active is not null || (next.Scim is { Unlinked: false } && row?.Scim is not { Unlinked: false }))
             next.NeverAdmitted = false;
+        // Turned off while their domain has lapsed, somebody who was never a member does not become one by it: a
+        // suspended member is one the directory may turn on again whatever the domain says.
+        if (write.AtLapsedDomain && next.Status == MembershipStatus.Suspended
+            && !IsAdmittedMember(write.Organization, write.Account, row))
+            next.NeverAdmitted = true;
         next.Roles = Roles(write, next.Roles, next.Scim);
 
         if (row is null)
