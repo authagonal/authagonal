@@ -423,8 +423,8 @@
   `organization.domain_recovered`. A host built on `AddAuthagonalCore` calls
   `OrganizationOperations.RevalidateDomainsAsync` itself, and a host that stamps `VerifiedAt` with a proof of its own
   leaves `VerificationToken` empty to stay out of the re-check. Recording a miss takes room on the organization's row:
-  where there is none left the miss is not recorded, the organization is named in one warning a run, and the domain does
-  not lapse until there is room. An administrator's edit saves
+  where there is none left the miss is not recorded and the domain does not lapse until there is room. A warning names each
+  such domain, up to ten of an organization in a run, then counts the rest. An administrator's edit saves
   the organization as it read it, so one made while a check was being recorded can put the earlier check fields back.
 - The default `ITxtResolver` throws when a name server answers with an error or a referral, where it returned no
   records. An implementation of your own should return an empty list only when the record is known not to be there.

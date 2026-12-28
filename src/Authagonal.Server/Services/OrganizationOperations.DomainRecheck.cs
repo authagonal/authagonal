@@ -29,6 +29,9 @@ public sealed partial class OrganizationOperations
 
     private const int RecheckPageSize = 50;
 
+    // The domains of one organisation a run names when there is no room to record their misses; the rest are counted.
+    private const int MaxNamedWithoutRoom = 10;
+
     /// <summary>
     /// Looks up the TXT record of every verified domain that is due, a page of organisations at a time.
     /// A record that is found keeps the domain confirmed and lifts a lapse. A check that does not find it is a
@@ -91,13 +94,24 @@ public sealed partial class OrganizationOperations
         var found = 0;
         var refused = 0;
         var complete = true;
+        var withoutRoom = 0;
         foreach (var (claim, healthy, confirmed) in due)
         {
-            var check = await RecheckClaimAsync(org.Id, claim, healthy, confirmed, options, run, ct);
+            var check = await RecheckClaimAsync(
+                org.Id, claim, healthy, confirmed, nameIfNoRoom: withoutRoom < MaxNamedWithoutRoom, options, run, ct);
+            if (check == ClaimCheck.NoRoom) withoutRoom++;
             if (!healthy) continue;
             if (check == ClaimCheck.Found) found++;
             else if (check == ClaimCheck.NoRoom) refused++;
             else if (check == ClaimCheck.Incomplete) complete = false;
+        }
+
+        if (withoutRoom > MaxNamedWithoutRoom)
+        {
+            logger.LogWarning(
+                "Organization {OrganizationId} has no room in the store to record that the DNS records of {Count} more "
+                + "domains were not found, so those do not lapse either. Remove domains that are no longer needed.",
+                org.Id, withoutRoom - MaxNamedWithoutRoom);
         }
 
         // With no healthy claim left there is nothing for a stamp to speak for.
@@ -192,30 +206,34 @@ public sealed partial class OrganizationOperations
     }
 
     private async Task<ClaimCheck> RecheckClaimAsync(
-        string organizationId, ClaimAsRead read, bool healthy, DateTimeOffset confirmed,
+        string organizationId, ClaimAsRead read, bool healthy, DateTimeOffset confirmed, bool nameIfNoRoom,
         OrganizationDomainRecheckOptions options, RecheckRun run, CancellationToken ct)
     {
         run.Lookups++;
+        var found = false;
         try
         {
-            var (found, lookupFailure) = await LookUpRecordAsync(read, options.ControlName, run, ct);
+            (found, var lookupFailure) = await LookUpRecordAsync(read, options.ControlName, run, ct);
 
             // A healthy claim whose record is there has nothing to write: the organisation's stamp speaks for it.
             if (found && healthy) return ClaimCheck.Found;
 
             return await RecordRecheckAsync(organizationId, read, confirmed, found, lookupFailure, options, run, ct);
         }
-        catch (StoreItemTooLargeException ex) when (!ct.IsCancellationRequested)
+        catch (StoreItemTooLargeException ex) when (!found && !ct.IsCancellationRequested)
         {
             run.Failed++;
 
-            // Once for the organisation in a run: every one of its domains is refused alike. The claim stays as it
-            // was, and does not hold the organisation's stamp back: nothing would ever set it on a full row.
-            if (!run.Full.Add(organizationId)) return ClaimCheck.NoRoom;
-            logger.LogWarning(ex,
-                "Organization {OrganizationId} has no room in the store to record a domain check, so its domains are "
-                + "not marked as confirmed or missed and do not lapse. Remove domains it no longer needs, or shorten "
-                + "its metadata or branding.", organizationId);
+            // The claim stays as it was, and does not hold the organisation's stamp back: nothing would ever set it
+            // on a full row.
+            if (nameIfNoRoom)
+            {
+                logger.LogWarning(ex,
+                    "Organization {OrganizationId} has no room in the store to record that the DNS record for {Domain} "
+                    + "was not found, so that domain does not lapse. Remove domains that are no longer needed.",
+                    organizationId, read.Domain);
+            }
+
             return ClaimCheck.NoRoom;
         }
         catch (OutcomeUnknownException ex) when (!ct.IsCancellationRequested)
@@ -499,7 +517,6 @@ public sealed partial class OrganizationOperations
         public int Recovered;
         public int Failed;
         public bool ControlLookupFailed;
-        public readonly HashSet<string> Full = new(StringComparer.Ordinal);
 
         public DomainRecheckResult Result(string? nextCursor) =>
             new(Lookups, Missed, Lapsed, Recovered, Failed, nextCursor);

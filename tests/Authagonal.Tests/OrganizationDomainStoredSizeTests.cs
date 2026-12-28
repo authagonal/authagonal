@@ -21,7 +21,7 @@ namespace Authagonal.Tests;
 
 /// <summary>
 /// The re-check's fields take no room on a claim that has none of them, so an organization that was as large as
-/// its store holds can still be changed. One with no room left to record a check is named in a warning.
+/// its store holds can still be changed. A miss there is no room to record is warned about.
 /// </summary>
 public sealed class OrganizationDomainStoredShapeTests
 {
@@ -184,10 +184,14 @@ internal static class FullOrganization
             var result = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
 
             Assert.True(result.Failed > 0);
-            var warning = Assert.Single(log.Messages, m => m.Contains("no room"));
-            Assert.Contains(Id, warning);
-            Assert.Contains("do not lapse", warning);
-            Assert.Contains("Remove", warning);
+            var warnings = log.Messages.Where(m => m.Contains("no room")).ToList();
+            Assert.NotEmpty(warnings);
+            Assert.All(warnings, warning =>
+            {
+                Assert.Contains(Id, warning);
+                Assert.Contains("lapse", warning);
+                Assert.Contains("Remove", warning);
+            });
 
             // The domains with no room are not looked up again at every sweep.
             Assert.Equal(0, (await operations.RevalidateDomainsAsync(
