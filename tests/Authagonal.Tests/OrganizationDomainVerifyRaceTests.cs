@@ -125,6 +125,38 @@ public sealed class OrganizationDomainVerifyRaceTests
         Assert.Equal("", stored.Domains.Single().VerificationToken);
     }
 
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("deleted")]
+    public async Task AnEditLandingBetweenTheResultsReadAndItsWrite_Stands(string edit)
+    {
+        await SeedAsync(token: "tok");
+        _dns.Answer = OrganizationDomainRecord.Value("tok");
+        // Armed by the lookup, so that the write it lands in is the one that records the result.
+        _dns.WhileLookingUp = () =>
+        {
+            _orgs.BetweenReadAndWrite = edit == "deleted"
+                ? () => _orgs.DeleteAsync("org-a")
+                : () => EditAsync(o => o.Enabled = false);
+            return Task.CompletedTask;
+        };
+
+        var result = await VerifyAsync();
+
+        Assert.Null(_orgs.BetweenReadAndWrite);
+        var stored = await _orgs.GetAsync("org-a");
+        if (edit == "deleted")
+        {
+            Assert.Null(stored);
+            Assert.Equal("organization_not_found", result.Error);
+            return;
+        }
+
+        Assert.False(stored!.Enabled);
+        Assert.True(result.Succeeded, result.Error);
+        Assert.NotNull(stored.Domains.Single().VerifiedAt);
+    }
+
     private sealed class Resolver : ITxtResolver
     {
         public string? Answer { get; set; }
@@ -145,11 +177,28 @@ public sealed class OrganizationDomainVerifyRaceTests
         /// <summary>Run once, during the next listing.</summary>
         public Func<Task>? WhileListing { get; set; }
 
+        /// <summary>
+        /// Run once, after the next read a write could go on and before that write: a <see cref="GetAsync"/>, or the
+        /// read <see cref="TryUpdateAsync"/> makes for itself.
+        /// </summary>
+        public Func<Task>? BetweenReadAndWrite { get; set; }
+
+        private Func<Task>? Take()
+        {
+            var edit = BetweenReadAndWrite;
+            BetweenReadAndWrite = null;
+            return edit;
+        }
+
         private static Organization Copy(Organization organization) =>
             JsonSerializer.Deserialize<Organization>(JsonSerializer.Serialize(organization))!;
 
-        public async Task<Organization?> GetAsync(string organizationId, CancellationToken ct = default) =>
-            await _inner.GetAsync(organizationId, ct) is { } organization ? Copy(organization) : null;
+        public async Task<Organization?> GetAsync(string organizationId, CancellationToken ct = default)
+        {
+            var read = await _inner.GetAsync(organizationId, ct) is { } organization ? Copy(organization) : null;
+            if (Take() is { } edit) await edit();
+            return read;
+        }
 
         public async Task<Organization?> GetBySlugAsync(string slug, CancellationToken ct = default) =>
             await _inner.GetBySlugAsync(slug, ct) is { } organization ? Copy(organization) : null;
@@ -170,8 +219,16 @@ public sealed class OrganizationDomainVerifyRaceTests
             _inner.UpsertAsync(Copy(organization), ct);
 
         public Task<bool> TryUpdateAsync(
-            string organizationId, Func<Organization, bool> change, CancellationToken ct = default) =>
-            _inner.TryUpdateAsync(organizationId, change, ct);
+            string organizationId, Func<Organization, bool> change, CancellationToken ct = default)
+        {
+            if (Take() is not { } edit) return _inner.TryUpdateAsync(organizationId, change, ct);
+            return _inner.TryUpdateAsync(organizationId, organization =>
+            {
+                var changed = change(organization);
+                edit().GetAwaiter().GetResult();
+                return changed;
+            }, ct);
+        }
 
         public Task DeleteAsync(string organizationId, CancellationToken ct = default) =>
             _inner.DeleteAsync(organizationId, ct);
