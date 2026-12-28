@@ -424,7 +424,10 @@
   one write a day to the organization however many it has: `Organization.DomainsCheckedAt`, new in every store, says
   when they were last looked up, and nothing is written to a healthy domain whose record is found. A healthy domain
   whose check did not complete does not hold that write back: it is given a `LastConfirmedAt` of its own in it and is
-  due by that date, and where more than ten of an organization did not complete, nothing is written. The admin API returns it as
+  due by that date, and where more than ten of an organization did not complete, nothing is written. **A host that reads
+  `OrganizationDomain.LastConfirmedAt` from a store or an event gets null on a healthy domain as a rule: where it is null
+  there, the domain was last confirmed at `VerifiedAt` or `Organization.DomainsCheckedAt`, whichever is later.** The
+  admin API works the date out. It returns
   `domainsCheckedAt`, and each domain's `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`,
   `missedChecks` and `lapsedAt`, and the new audit actions are `organization.domain_missed`, `organization.domain_lapsed` and
   `organization.domain_recovered`. A host built on `AddAuthagonalCore` calls

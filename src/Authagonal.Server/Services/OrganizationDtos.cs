@@ -70,7 +70,9 @@ public sealed class OrganizationDto
         CreatedAt = org.CreatedAt,
         UpdatedAt = org.UpdatedAt,
         DomainsCheckedAt = org.DomainsCheckedAt,
-        Domains = org.Domains.Select(d => OrganizationDomainDto.From(d, org.DomainsCheckedAt)).ToList(),
+        // A stored list can hold a null, which is no claim.
+        Domains = org.Domains.Where(d => d is not null)
+            .Select(d => OrganizationDomainDto.From(d, org.DomainsCheckedAt)).ToList(),
         SignInRules = org.SignInRules,
         Scim = org.Scim,
     };

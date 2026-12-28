@@ -364,7 +364,10 @@ public sealed class OrganizationDomainRecheckRowTests
             store, new WritableOrganizationMembershipStore(), new InMemoryUserStore(), new RecordingAuditLogger(),
             new Resolver(() =>
             {
-                if (++lookups < 2) return [];
+                // The first finds its record, which alone would be stamped; the second misses.
+                if (++lookups == 1)
+                    return [OrganizationDomainRecord.Value(HealthyMonth.Seed(1).Domains[0].VerificationToken)];
+                if (lookups == 2) return [];
                 stopping.Cancel();
                 throw new OperationCanceledException(stopping.Token);
             }),
@@ -375,7 +378,41 @@ public sealed class OrganizationDomainRecheckRowTests
 
         var stored = (await store.GetAsync(HealthyMonth.Id))!;
         Assert.Null(stored.DomainsCheckedAt);
-        Assert.Equal(HealthyMonth.Start, stored.Domains[0].FirstMissedAt);
+        Assert.Equal(HealthyMonth.Start, stored.Domains[1].FirstMissedAt);
+    }
+
+    [Fact]
+    public async Task TheStamp_IsWhenTheLookupsStarted_NotWhenTheyEnded()
+    {
+        var store = new WritableOrganizationStore();
+        await store.UpsertAsync(HealthyMonth.Seed(1));
+        var clock = new FakeTimeProvider(HealthyMonth.Start);
+        var operations = new OrganizationOperations(
+            store, new WritableOrganizationMembershipStore(), new InMemoryUserStore(), new RecordingAuditLogger(),
+            new Resolver(() =>
+            {
+                clock.Advance(TimeSpan.FromMinutes(1));
+                return [OrganizationDomainRecord.Value(HealthyMonth.Seed(1).Domains[0].VerificationToken)];
+            }),
+            NullLogger<OrganizationOperations>.Instance, timeProvider: clock);
+
+        await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal(HealthyMonth.Start, (await store.GetAsync(HealthyMonth.Id))!.DomainsCheckedAt);
+    }
+
+    [Fact]
+    public async Task ANullInTheStoredList_IsNotShown()
+    {
+        var store = new WritableOrganizationStore();
+        var seed = HealthyMonth.Seed(1);
+        seed.Domains.Add(null!);
+        await store.UpsertAsync(seed);
+        var operations = HealthyMonth.Operations(store, HealthyMonth.Published(1), new FakeTimeProvider(HealthyMonth.Start));
+
+        var shown = (await operations.GetAsync(HealthyMonth.Id, default)).Value!;
+
+        Assert.Equal(HealthyMonth.Name(0), Assert.Single(shown.Domains).Domain);
     }
 
     private sealed class Resolver(Func<IReadOnlyList<string>> answer) : ITxtResolver

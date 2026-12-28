@@ -1115,7 +1115,9 @@ public sealed partial class OrganizationOperations(
                 // Found already, by another request or the re-check, or by an earlier attempt of this one whose
                 // reply was lost. Nothing is added to it, which a full row would refuse; the row is written as it
                 // is only to finish this request's own attempt.
-                if (held is { VerifiedAt: not null, LapsedAt: null }) return applied;
+                // Only an earlier attempt of this one left this check's own time on it.
+                if (held is { VerifiedAt: not null, LapsedAt: null })
+                    return applied && (held.VerifiedAt == now || held.LastConfirmedAt == now);
                 applied = true;
                 action = held.LapsedAt is null ? "organization.domain_verified" : "organization.domain_recovered";
                 // A first verification is its own date. A recovery keeps the time of this check, which is later

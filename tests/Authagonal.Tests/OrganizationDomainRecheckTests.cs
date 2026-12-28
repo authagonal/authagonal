@@ -652,6 +652,65 @@ public sealed class OrganizationDomainRecheckTests
     }
 
     [Fact]
+    public async Task Recovery_AVerifyWhoseReplyIsLost_IsStillAudited()
+    {
+        await SeedAsync();
+        await LapseAsync();
+        Publish();
+        var before = _audit.Entries.Count;
+
+        var verified = await Operations(orgs: new FirstWriteThrough(new WriteThatAnswersFalse(_orgs), _orgs))
+            .VerifyDomainAsync("org-a", Domain, "admin", default);
+
+        Assert.True(verified.Succeeded);
+        Assert.Equal("organization.domain_recovered", Assert.Single(_audit.Entries.Skip(before)).Action);
+    }
+
+    [Fact]
+    public async Task Recovery_TwoOverlappingVerifies_WriteOneAuditRow()
+    {
+        await SeedAsync();
+        await LapseAsync();
+        Publish();
+        var before = _audit.Entries.Count;
+        var other = new WriteThatLoses(_orgs, meanwhile: async () =>
+        {
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.True((await Operations().VerifyDomainAsync("org-a", Domain, "admin", default)).Succeeded);
+        });
+
+        var verified = await Operations(orgs: new FirstWriteThrough(other, _orgs))
+            .VerifyDomainAsync("org-a", Domain, "admin", default);
+
+        Assert.True(verified.Succeeded);
+        Assert.Equal("organization.domain_recovered", Assert.Single(_audit.Entries.Skip(before)).Action);
+    }
+
+    /// <summary>The first write goes to one store and the rest to another: one lost race, then none.</summary>
+    private sealed class FirstWriteThrough(IOrganizationStore first, IOrganizationStore rest) : IOrganizationStore
+    {
+        private int _writes;
+
+        public Task<bool> TryUpdateAsync(
+            string organizationId, Func<Organization, bool> change, CancellationToken ct = default) =>
+            (_writes++ == 0 ? first : rest).TryUpdateAsync(organizationId, change, ct);
+
+        public Task<Organization?> GetAsync(string organizationId, CancellationToken ct = default) =>
+            rest.GetAsync(organizationId, ct);
+
+        public Task<Organization?> GetBySlugAsync(string slug, CancellationToken ct = default) =>
+            rest.GetBySlugAsync(slug, ct);
+
+        public Task<IReadOnlyList<Organization>> ListAsync(CancellationToken ct = default) => rest.ListAsync(ct);
+
+        public Task UpsertAsync(Organization organization, CancellationToken ct = default) =>
+            rest.UpsertAsync(organization, ct);
+
+        public Task DeleteAsync(string organizationId, CancellationToken ct = default) =>
+            rest.DeleteAsync(organizationId, ct);
+    }
+
+    [Fact]
     public async Task Recovery_VerifyOfALapsedDomainWithoutTheRecordIsRefused_AndTheLapseStays()
     {
         await SeedAsync();
