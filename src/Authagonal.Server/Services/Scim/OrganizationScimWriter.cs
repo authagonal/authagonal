@@ -48,6 +48,11 @@ internal sealed class OrganizationScimWrite
     /// </summary>
     internal bool KeepsUserName { get; set; }
 
+    /// <summary>
+    /// Whether that userName is another account's address: it is that person's, so it is not remembered for this one.
+    /// </summary>
+    internal bool UserNameIsAnothers { get; set; }
+
     /// <summary>The account; for one being made, the row to create.</summary>
     internal required AuthUser Account { get; set; }
 
@@ -914,6 +919,8 @@ internal sealed class OrganizationScimWriter(
         var (asked, follows) = AskedAddress(write, account);
         // Until the address is moved below.
         write.KeepsUserName = follows && asked is not null && string.Equals(request.UserName, asked, StringComparison.OrdinalIgnoreCase);
+        write.UserNameIsAnothers = write.KeepsUserName && StorageKeySafety.IsPlausibleEmail(asked!)
+            && await users.FindByEmailAsync(asked!, ct) is { } holder && holder.Id != account.Id;
         var email = asked is not null && write.MayUseAddress(asked) ? asked : null;
         if (!Changes())
             return;
@@ -1053,7 +1060,7 @@ internal sealed class OrganizationScimWriter(
         {
             UserName = write.KeepsUserName ? held?.UserName : request.UserName ?? held?.UserName,
             // Remembered while refused, so that the directory still finds the person by it.
-            RefusedUserName = write.KeepsUserName ? request.UserName
+            RefusedUserName = write.KeepsUserName ? (write.UserNameIsAnothers ? null : request.UserName)
                 : request.UserName is null ? held?.RefusedUserName : null,
             ExternalId = request.ExternalId.Given || write.Verb == OrganizationScimVerb.Replace
                 ? request.ExternalId.Value

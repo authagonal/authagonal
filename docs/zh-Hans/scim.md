@@ -442,7 +442,7 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 - `active: false` 暂停成员资格；`active: true` 使其变为 `active`。
 - `PUT` 会清除它省略的姓名、语言和 `externalId`；`PATCH` 则保留它们。两者都不会清除 `userName`，并且只有发送了 `roles` 时角色才会改变。
 - `PATCH` 支持带或不带 `path` 的 `add` 和 `replace`、必须带 `path` 的 `remove`，也支持 `emails[type eq "work"].value` 这样的过滤路径。移除 `userName` 或 `active`，或写入 `id`、`meta` 或 `groups`，返回 `400 mutability`。
-- 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。如果此时地址不被移动（本人尚未接受邀请、域名认领已失效，或下面的其他规则或令牌自身的域名拒绝它），该 `userName` 也不会保存：响应显示先前的值，拒绝原因消除后发送的同一请求会移动地址。成员资格把被拒绝的名称记为 `scim.refusedUserName`，因此不保存 `externalId` 的目录仍能找到此人：`userName eq` 既匹配先前的值也匹配该名称，对该名称的 `POST`，或把另一位成员改成该名称，都返回 `409`。当该名称被应用或目录发送了另一个名称时，它会被丢弃。如果请求同时给出新的 `userName` 和一个与之不同的新 `emails` 值，则即使地址保持不变，`userName` 也按发送的值保存；拒绝原因消除后发送的同一请求会把地址移到 `emails` 的值。
+- 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。如果此时地址不被移动（本人尚未接受邀请、域名认领已失效，或下面的其他规则或令牌自身的域名拒绝它），该 `userName` 也不会保存：响应显示先前的值，拒绝原因消除后发送的同一请求会移动地址。成员资格把被拒绝的名称记为 `scim.refusedUserName`，因此不保存 `externalId` 的目录仍能找到此人：`userName eq` 既匹配先前的值也匹配该名称，对该名称的 `POST`，或把另一位成员改成该名称，都返回 `409`。如果该名称是另一个账户的地址，则不会记住它；之后成为某个账户地址的名称也不再匹配：它属于那个人，用它发出 `POST` 会创建此人。当该名称被应用或目录发送了另一个名称时，它会被丢弃。如果请求同时给出新的 `userName` 和一个与之不同的新 `emails` 值，则即使地址保持不变，`userName` 也按发送的值保存；拒绝原因消除后发送的同一请求会把地址移到 `emails` 的值。
 - 别人已经使用的 `userName`、`externalId` 或邮箱返回 `409`。例外是带有 `active: false` 的 `PUT` 或 `PATCH`:其他成员已占用的 `userName` 或 `externalId` 保持原样、不予应用,其他账户已占用或格式无效的邮箱也同样保持原样(不返回 `400 invalidValue`),请求的其余部分照常生效,响应显示实际存储的值。
 - 对从未创建完成的人员设置 `active: true`，在其域名认领[已失效](organizations#re-checking-a-verified-domain)期间会像创建一样以 `400 invalidValue` 拒绝。
 - 只要某人有未接受的邀请（无论来自本组织还是其他组织），其地址就不会被移动。会移动地址的请求既不写入姓名、语言，也不写入邮箱，响应显示已保存的内容。目录永远不会结束邀请：启用或停用此人、移除后再创建，邀请都保持未接受（结束邀请的方式见[邀请](organizations#invitations)）。

@@ -344,6 +344,42 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         Assert.Null((await RowAsync(userId)).Scim!.RefusedUserName);
     }
 
+    // The refused name can be somebody else's address. It is theirs, not another name of this member, so the directory
+    // can still create them; also where their account is made after the refusal.
+    [Theory]
+    [InlineData("put", true, false, false)]
+    [InlineData("patch", true, false, false)]
+    [InlineData("put", true, true, false)]
+    [InlineData("put", false, true, false)]
+    [InlineData("put", true, false, true)]
+    public async Task ARefusedUserNameThatIsAnotherAccountsAddress_LeavesThatPersonCreatable(
+        string verb, bool invited, bool turnsOff, bool madeAfter)
+    {
+        var userId = invited
+            ? await InviteAsync(Invited, Acme)
+            : (await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created))
+                .GetProperty("id").GetString()!;
+        if (invited)
+            await CreateAsync(_directory, userId, null);
+        async Task<string> OtherAsync() =>
+            (await OkAsync(_admin.PostAsJsonAsync("/api/v1/profile/",
+                new { email = Moved, password = Password, emailConfirmed = true }), HttpStatusCode.Created))
+            .GetProperty("id").GetString()!;
+        var other = madeAfter ? null : await OtherAsync();
+
+        await OkAsync(turnsOff
+            ? _directory.PutAsJsonAsync($"{Users}/{userId}", new { userName = Moved, active = false })
+            : RenameAsync(userId, verb, Moved));
+        other ??= await OtherAsync();
+
+        if (!madeAfter)
+            Assert.Null((await RowAsync(userId)).Scim!.RefusedUserName);
+        Assert.Equal(userId, Assert.Single(await NamedAsync(Invited)));
+        Assert.Empty(await NamedAsync(Moved));
+        var created = await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Moved }), HttpStatusCode.Created);
+        Assert.Equal(other, created.GetProperty("id").GetString());
+    }
+
     // ----- helpers -----
 
     private Task<HttpResponseMessage> RenameAsync(string userId, string verb, string userName) => verb == "patch"

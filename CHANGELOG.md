@@ -474,7 +474,8 @@
   members API; new property `OrganizationMembershipScim.RefusedUserName`, stored inside the existing record, no schema
   change): a `userName eq` filter matches it as well as the earlier one, and a `POST` of it answers `409`. It is
   dropped when the name is applied or another is sent; a node on an earlier version that rewrites the membership drops
-  it too. A new `userName`
+  it too. A name that is another account's address is not remembered, nor matched once it becomes one, so that person
+  can still be created. A new `userName`
   given together with a different new `emails` value is stored as before, the address stays, and the same request moves it
   once the refusal has passed. A `userName` that was not the email is stored as before.
 - **An invitation sent again to an unconfirmed account removes what was set up before it.** `resend-invite`, for an
