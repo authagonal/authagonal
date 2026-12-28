@@ -470,6 +470,19 @@ public static class ScimUserEndpoints
         {
             await ProvisioningRollback.RollBackAsync(user, userStore, httpContext.RequestServices.GetService<IUserProvisionStore>());
             logger.LogWarning(ex, "Provisioning rejected SCIM user {UserId}", user.Id);
+
+            // The record of an invitation never accepted was carried onto the account just removed: the deleted one
+            // goes back holding it, for the next create to carry.
+            var noted = user.CustomAttributes
+                .Where(a => a.Key.StartsWith(OpenInvitations.NoteAttribute, StringComparison.Ordinal))
+                .ToList();
+            if (reclaiming && noted.Count > 0)
+            {
+                foreach (var (key, value) in noted)
+                    existing!.CustomAttributes[key] = value;
+                await userStore.CreateAsync(existing!, CancellationToken.None);
+            }
+
             // A SCIM error body, not an ad-hoc one, and with a fixed message. The exception text comes
             // from a downstream provisioning app, so echoing it returned an internal message to an
             // external provisioning client — and it was the one response on this endpoint that was not

@@ -389,6 +389,33 @@ public sealed class UserInviteEndpointTests : IAsyncLifetime
         Assert.Equal("stamp-of-the-link", (await _factory.UserStore.GetAsync(userId))!.SecurityStamp);
     }
 
+    // A directory creating a deleted person again replaces the deleted account. Where an app refuses that create, the
+    // record of an invitation never accepted is still there for the next one.
+    [Fact]
+    public async Task AnOpenInvitation_IsStillRecordedAfterAnAppRefusesToHaveThePersonCreatedAgain()
+    {
+        var org = await SeedOrgAsync("refused-again");
+        var (_, token) = await _factory.SeedScimClientAsync("directory");
+        var directory = _factory.CreateClient();
+        directory.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        Task<HttpResponseMessage> CreateAsync() =>
+            directory.PostAsJsonAsync("/scim/v2/Users", new { userName = "again@example.com" });
+        var userId = (await JsonAsync(await CreateAsync())).GetProperty("id").GetString()!;
+        var added = await AdminAsync(HttpMethod.Post, $"/api/v1/organizations/{org.Id}/members",
+            new { userId, status = "invited" });
+        Assert.True(added.IsSuccessStatusCode, await added.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.NoContent, (await directory.DeleteAsync($"/scim/v2/Users/{userId}")).StatusCode);
+
+        _factory.RefuseAfterARecord();
+        Assert.Equal(HttpStatusCode.BadRequest, (await CreateAsync()).StatusCode);
+        _factory.ProvisionSuccessfully();
+        var made = await CreateAsync();
+
+        Assert.Equal(HttpStatusCode.Created, made.StatusCode);
+        var account = (await _factory.UserStore.GetAsync((await JsonAsync(made)).GetProperty("id").GetString()!))!;
+        Assert.Contains(account.CustomAttributes.Keys, k => k.EndsWith("never_accepted:" + org.Id, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task TheHostsOwnHookStillRuns_AndOnlyOneHookWasAddedByTheLibrary()
     {
