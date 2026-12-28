@@ -101,10 +101,7 @@ internal static class OrganizationScimUserEndpoints
             RefuseUnusable(request);
 
             var writer = http.RequestServices.GetRequiredService<OrganizationScimWriter>();
-            if (SignInRuleService.DomainOf(userName) is not { } domain)
-                throw ScimRefusal.Invalid("userName must end in a domain, as an email address does");
-            if (!await writer.HoldsDomainAsync(organization, userName, ct))
-                throw ScimRefusal.Invalid($"The domain '{domain}' is not a verified domain of this organization");
+            var domain = await OwnDomainAsync(writer, organization, userName, ct);
 
             var email = (request.Email ?? userName).ToLowerInvariant();
             if (!StorageKeySafety.IsPlausibleEmail(email))
@@ -197,6 +194,31 @@ internal static class OrganizationScimUserEndpoints
             return ScimResults.Created(resource, resource.Meta.Location);
         });
 
+    // The domain of a name or an address somebody is to be taken in by, which has to be a verified one of this
+    // organisation's: the most specific domain anybody has verified decides.
+    private static async Task<string> OwnDomainAsync(
+        OrganizationScimWriter writer, Organization organization, string name, CancellationToken ct)
+    {
+        if (SignInRuleService.DomainOf(name) is not { } domain)
+            throw ScimRefusal.Invalid("userName must end in a domain, as an email address does");
+        if (!await writer.HoldsDomainAsync(organization, name, ct))
+            throw ScimRefusal.Invalid($"The domain '{domain}' is not a verified domain of this organization");
+        return domain;
+    }
+
+    // What the POST asks of a name before it takes somebody new in by it, asked of one that an update would take
+    // them in by. Null where it passes; a refusal of the organisation's domains is thrown, as the POST throws it.
+    private static async Task<IResult?> RefuseToTakeInAsync(
+        HttpContext http, OrganizationScimWriter writer, Organization organization, string name, CancellationToken ct)
+    {
+        var domain = await OwnDomainAsync(writer, organization, name, ct);
+        if (OutsideTokenDomains(http, name) is { } refused)
+            return refused;
+        if (!await writer.AdmitsAddressAsync(organization, name, ct))
+            throw Lapsed(domain);
+        return null;
+    }
+
     private static ScimRefusal Lapsed(string domain) =>
         ScimRefusal.Invalid($"The domain '{domain}' has lapsed: it admits nobody until its DNS record is found again");
 
@@ -239,26 +261,33 @@ internal static class OrganizationScimUserEndpoints
                 ? await writer.IsUnfinishedCreateAsync(organization.Id, account, ct)
                 : OrganizationScimWriter.IsUnfinishedAdmission(organization, account, row)
                     && account.CustomAttributes.GetValueOrDefault(OrganizationScimWriter.PendingCreateAttribute) == organization.Id);
-            // Turning on somebody who is no member yet takes them in, so it asks what the POST asks: of the name
-            // they are known by, and of the one this request gives them.
-            string? lapsedName = null;
+            // Turning on somebody who is no member yet takes them in, so it asks what the POST asks: of the address
+            // their account has, of the names the row keeps for them, and of the one this request gives.
+            var admissible = true;
             if (!OrganizationScimWriter.IsAdmittedMember(organization, account, row))
-                foreach (var name in new[] { row.Scim?.UserName ?? account.Email, request.UserName })
-                    if (name is not null && await writer.HoldsDomainAsync(organization, name, ct)
-                        && !await writer.AdmitsAddressAsync(organization, name, ct))
+                foreach (var name in new[] { account.Email, row.Scim?.UserName, row.Scim?.RefusedUserName, request.UserName }
+                             .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    try
                     {
-                        lapsedName = name;
-                        break;
+                        if (await RefuseToTakeInAsync(http, writer, organization, name, ct) is not { } refused)
+                            continue;
+                        if (request.Active is true)
+                            return refused;
                     }
-            if (request.Active is true && lapsedName is not null)
-                throw Lapsed(SignInRuleService.DomainOf(lapsedName)!);
+                    catch (ScimRefusal) when (request.Active is not true)
+                    {
+                    }
+                    admissible = false;
+                    break;
+                }
             var write = new OrganizationScimWrite
             {
                 Organization = organization,
                 Verb = verb,
                 Request = request,
                 Resumes = resumes,
-                AtLapsedDomain = lapsedName is not null,
+                NotAdmissible = !admissible,
                 MayUseAddress = address => OutsideTokenDomains(http, address) is null,
                 Account = account,
                 Membership = row,

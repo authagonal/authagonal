@@ -69,10 +69,11 @@ internal sealed class OrganizationScimWrite
     internal bool Resumes { get; init; }
 
     /// <summary>
-    /// Whether this is an update of somebody who is no member yet and is known by an address in a lapsed domain.
-    /// One it turns off is kept as never admitted, so that no later request takes them for a member.
+    /// Whether this is an update of somebody who is no member yet and whom it may not take in: a POST's checks
+    /// refuse their address or a name of theirs. One it turns off is kept as never admitted, so that no later
+    /// request takes them for a member.
     /// </summary>
-    internal bool AtLapsedDomain { get; init; }
+    internal bool NotAdmissible { get; init; }
 
     /// <summary>
     /// Whether the host is still to be told of the account as a new one: this write made it or took it up, and no
@@ -86,9 +87,16 @@ internal sealed class OrganizationScimWrite
     /// <summary>
     /// What the write makes of <c>active</c>, or null where it leaves it as it is. A POST that adds somebody and
     /// says nothing about it means true: the person takes a seat, and one who then could not sign in would hold it
-    /// for nothing.
+    /// for nothing. One who was turned off before they were ever let in stays off.
     /// </summary>
-    internal bool? Active => Request.Active ?? (Joins ? true : null);
+    internal bool? Active => Request.Active ?? (Joins && !KeptOff ? true : null);
+
+    /// <summary>
+    /// Whether this is a POST that says nothing about <c>active</c>, for somebody a directory turned off while it
+    /// could not have taken them in.
+    /// </summary>
+    internal bool KeptOff => Verb == OrganizationScimVerb.Create && Request.Active is null
+        && Membership is { NeverAdmitted: true, Scim.TurnedOff: true };
 
     /// <summary>Whether an account that already existed was written, and the change stands.</summary>
     internal bool AccountChanged { get; set; }
@@ -1022,13 +1030,19 @@ internal sealed class OrganizationScimWriter(
 
         next.Scim = Link(write, row?.Scim);
         // Only what decides something about the person ends their being one never admitted: a status, or the link.
-        if (write.Active is not null || (next.Scim is { Unlinked: false } && row?.Scim is not { Unlinked: false }))
+        if (write.Active is not null
+            || (!write.KeptOff && next.Scim is { Unlinked: false } && row?.Scim is not { Unlinked: false }))
             next.NeverAdmitted = false;
-        // Turned off while their domain has lapsed, somebody who was never a member does not become one by it: a
-        // suspended member is one the directory may turn on again whatever the domain says.
-        if (write.AtLapsedDomain && next.Status == MembershipStatus.Suspended
+        // Turned off while it could not take them in, somebody who was never a member does not become one by it: a
+        // suspended member is one the directory may turn on again without those questions.
+        if (write.NotAdmissible && next.Status == MembershipStatus.Suspended
             && !IsAdmittedMember(write.Organization, write.Account, row))
+        {
             next.NeverAdmitted = true;
+            // Nobody suspended them, so only this says that a directory has turned them off.
+            if (request.Active is false)
+                next.Scim = TurnedOff(next.Scim);
+        }
         next.Roles = Roles(write, next.Roles, next.Scim);
 
         if (row is null)
@@ -1040,6 +1054,7 @@ internal sealed class OrganizationScimWriter(
             && next.Scim?.RefusedUserName == row.Scim?.RefusedUserName
             && next.Scim?.ExternalId == row.Scim?.ExternalId
             && next.Scim?.CreatedAccount == row.Scim?.CreatedAccount
+            && next.Scim?.TurnedOff == row.Scim?.TurnedOff
             && (next.Scim?.RoleNames is { } names
                 ? row.Scim?.RoleNames is { } was && names.ToHashSet(StringComparer.Ordinal).SetEquals(was)
                 : row.Scim?.RoleNames is null)
@@ -1049,6 +1064,18 @@ internal sealed class OrganizationScimWriter(
         next.UpdatedAt = now;
         return next;
     }
+
+    // A copy, the link given being the stored row's where the request changed none of it.
+    private static OrganizationMembershipScim TurnedOff(OrganizationMembershipScim? held) => new()
+    {
+        UserName = held?.UserName,
+        RefusedUserName = held?.RefusedUserName,
+        ExternalId = held?.ExternalId,
+        CreatedAccount = held is { CreatedAccount: true },
+        RoleNames = held?.RoleNames,
+        Unlinked = held?.Unlinked ?? true,
+        TurnedOff = true,
+    };
 
     // A PUT or a PATCH of somebody the directory never claimed links them only when it says what it calls them:
     // turning a person off does not take them under its management.
@@ -1060,7 +1087,9 @@ internal sealed class OrganizationScimWriter(
             && request.UserName is null && request.ExternalId.Value is null)
         {
             // The names it assigns are kept all the same, or a later removal could not tell what they gave.
-            return request.Roles.Count == 0 ? held : new OrganizationMembershipScim { Unlinked = true, RoleNames = held?.RoleNames };
+            return request.Roles.Count == 0
+                ? held
+                : new OrganizationMembershipScim { Unlinked = true, RoleNames = held?.RoleNames, TurnedOff = held is { TurnedOff: true } };
         }
 
         return new OrganizationMembershipScim
@@ -1074,6 +1103,7 @@ internal sealed class OrganizationScimWriter(
                 : held?.ExternalId,
             CreatedAccount = write.Makes || write.Resumes || held is { CreatedAccount: true },
             RoleNames = held?.RoleNames,
+            TurnedOff = held is { TurnedOff: true },
         };
     }
 

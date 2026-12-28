@@ -431,6 +431,16 @@
   where there is none left the miss is not recorded and the domain does not lapse until there is room. A warning names each
   such domain, up to ten of an organization in a run, then counts the rest. An administrator's edit saves
   the organization as it read it, so one made while a check was being recorded can put the earlier check fields back.
+- **A SCIM `PATCH` or `PUT` that turns on somebody who is not a member yet asks what the `POST` asks.** For anybody
+  who is not already an active or suspended member of the organization, `active: true` is `400 invalidValue` unless the
+  account's address, every `userName` the membership keeps and the one the request gives are each in a domain the
+  organization has verified (the most specific verified domain decides), one the token's own domains allow, and not on
+  a lapsed claim. So a directory can no longer turn on somebody invited at a domain the organization does not hold, or
+  at a subdomain another organization has verified, or under a `userName` with no domain. Where a kept `userName` is the
+  one refused, send the new name in a request of its own first. Somebody turned off while a check refuses them stays
+  never admitted (`scim.turnedOff`, a new member of `OrganizationMembershipScim`, which a custom membership store has
+  to keep with the rest of the link), and a `POST` that does not mention `active` leaves them off. A member, active or
+  suspended, is turned on as before.
 - The default `ITxtResolver` throws when a name server answers with an error or a referral, where it returned no
   records. An implementation of your own should return an empty list only when the record is known not to be there.
 - The default `ITxtResolver` does not cache, and a cancelled lookup throws as a cancellation.

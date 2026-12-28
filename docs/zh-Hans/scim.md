@@ -440,7 +440,7 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 对非成员执行 `PUT` 和 `PATCH` 返回 `404`。
 
 - `active: false` 暂停成员资格；`active: true` 使其变为 `active`。
-- 如果该人员的 `userName` 或请求给出的 `userName` 属于已[失效](organizations#re-checking-a-verified-domain)的域名，除非其已是活动或已停用的成员，否则 `active: true` 与 `POST` 一样返回 `400 invalidValue`：这包括尚未接受邀请的受邀者，以及因一次未接纳任何人的加入而停留在停用状态的人。停用这样的人后，其仍属于从未被接纳的人。 在已失效的域名内更改地址会使新地址处于未确认状态，成员也不例外：参见[重新检查已验证的域名](organizations#re-checking-a-verified-domain)。
+- 对尚不是活动或已停用成员的人员，通过 `PUT` 或 `PATCH` 设置 `active: true` 时，会按 `POST` 的要求检查账户当前的地址、成员资格保留的任何 `userName`（包括被拒绝的），以及请求给出的 `userName`：每一个都必须属于本组织已验证的域名（以最具体的已验证域名为准，因此由其他组织验证的子域名不属于本组织），为令牌自身的域名限制所允许，且其声明未[失效](organizations#re-checking-a-verified-domain)。否则与 `POST` 一样返回 `400 invalidValue`。这包括尚未接受邀请的受邀者，以及因一次未接纳任何人的加入而停留在停用状态的人。在其中某项检查拒绝该人员时停用此类人员，其仍属于从未被接纳的人，之后未提及 `active` 的 `POST` 会让其保持停用。已停用但本身是成员的人（包括由目录创建或邀请、并在这些检查通过时停用的人）仍然是成员：即使其域名此后已失效，`active: true` 也会不经这些检查将其重新启用。这是有意为之：重新启用成员不是一次新的接纳。 在已失效的域名内更改地址会使新地址处于未确认状态，成员也不例外：参见[重新检查已验证的域名](organizations#re-checking-a-verified-domain)。
 - `PUT` 会清除它省略的姓名、语言和 `externalId`；`PATCH` 则保留它们。两者都不会清除 `userName`，并且只有发送了 `roles` 时角色才会改变。
 - `PATCH` 支持带或不带 `path` 的 `add` 和 `replace`、必须带 `path` 的 `remove`，也支持 `emails[type eq "work"].value` 这样的过滤路径。移除 `userName` 或 `active`，或写入 `id`、`meta` 或 `groups`，返回 `400 mutability`。
 - 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。如果此时地址不被移动（本人尚未接受邀请、域名认领已失效，或下面的其他规则或令牌自身的域名拒绝它），该 `userName` 也不会保存：响应显示先前的值，拒绝原因消除后发送的同一请求会移动地址。成员资格把被拒绝的名称记为 `scim.refusedUserName`，因此不保存 `externalId` 的目录仍能找到此人：`userName eq` 既匹配先前的值也匹配该名称，对该名称的 `POST`，或把另一位成员改成该名称，都返回 `409`。如果该名称是另一个账户的地址，则不会记住它；之后成为某个账户地址的名称也不再匹配：它属于那个人，用它发出 `POST` 会创建此人。当该名称被应用或目录发送了另一个名称时，它会被丢弃。如果请求同时给出新的 `userName` 和一个与之不同的新 `emails` 值，则即使地址保持不变，`userName` 也按发送的值保存；拒绝原因消除后发送的同一请求会把地址移到 `emails` 的值。

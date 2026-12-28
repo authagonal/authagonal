@@ -1085,6 +1085,219 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         Assert.True(gone.Succeeded, gone.Error);
     }
 
+    // ----- turning on somebody who is no member asks what the POST asks -----
+
+    private static Task<HttpResponseMessage> SendAsync(
+        HttpClient directory, string verb, string id, string userName, bool? active)
+    {
+        if (verb == "put")
+        {
+            return directory.PutAsJsonAsync($"{Users}/{id}", active is { } on
+                ? new { userName, active = on }
+                : (object)new { userName });
+        }
+
+        var edits = new List<(string, object)> { ("userName", userName) };
+        if (active is { } value)
+            edits.Add(("active", value ? "True" : "False"));
+        return PatchAsync(directory, id, [.. edits]);
+    }
+
+    private static async Task SucceedsAsync(HttpResponseMessage response) =>
+        Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
+
+    private async Task<OrganizationMembership> RowOfAsync(string id) =>
+        (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+
+    /// <summary>Somebody invited who has not accepted, at <paramref name="email"/>.</summary>
+    private async Task<string> InvitedAtAsync(string email)
+    {
+        var account = new AuthUser
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Email = email,
+            NormalizedEmail = email.ToUpperInvariant(),
+            OrganizationId = "org_other",
+            SecurityStamp = "stamp",
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+        await _factory.UserStore.CreateAsync(account);
+        _factory.OrganizationMembershipStore.With(Acme, account.Id, MembershipStatus.Invited, "Editor");
+        return account.Id;
+    }
+
+    // With the address the account has sent beside the new name, the name is taken and the account stays where it is.
+    [Theory]
+    [InlineData("invited", "patch", "ada@unheld.test", true)]
+    [InlineData("invited", "put", "ada@unheld.test", true)]
+    [InlineData("neverAdmitted", "patch", "ada@unheld.test", true)]
+    [InlineData("neverAdmitted", "put", "ada@unheld.test", true)]
+    [InlineData("invited", "patch", "opaque-ada", true)]
+    [InlineData("invited", "put", "opaque-ada", true)]
+    [InlineData("invited", "patch", "ada@unheld.test", false)]
+    [InlineData("invited", "put", "ada@unheld.test", false)]
+    public async Task AtALapsedDomain_ARenameOutOfTheOrganizationsDomains_DoesNotLetThemBeTurnedOn(
+        string kind, string verb, string name, bool sendsAddress)
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync(kind);
+        await LapseAsync();
+        var emails = new[] { new { value = "ada@acme.test", primary = true } };
+        var renamed = verb == "put"
+            ? await directory.PutAsJsonAsync($"{Users}/{id}", sendsAddress
+                ? new { userName = name, emails }
+                : (object)new { userName = name })
+            : await PatchAsync(directory, id, sendsAddress
+                ? [("userName", name), ("emails", emails)]
+                : [("userName", name)]);
+        await SucceedsAsync(renamed);
+
+        var refused = verb == "put"
+            ? await SendAsync(directory, verb, id, name, true)
+            : await PatchAsync(directory, id, ("active", "True"));
+
+        await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue");
+        Assert.NotEqual(MembershipStatus.Active, (await RowOfAsync(id)).Status);
+        Assert.Empty(_app.Calls);
+    }
+
+    [Theory]
+    [InlineData("patch", "ada@eng.acme.test", "ada@eng.acme.test")]
+    [InlineData("put", "ada@eng.acme.test", "ada@eng.acme.test")]
+    [InlineData("patch", "ada@acme.test", "ada@unheld.test")]
+    [InlineData("put", "ada@acme.test", "ada@unheld.test")]
+    [InlineData("patch", "ada@unheld.test", "ada@acme.test")]
+    [InlineData("put", "ada@unheld.test", "ada@acme.test")]
+    [InlineData("patch", "ada@acme.test", "ada")]
+    public async Task AnUpdate_TurnsOnNobodyNew_ByANameThePostWouldRefuse(string verb, string address, string userName)
+    {
+        var directory = await DirectoryAsync();
+        await _factory.OrganizationStore.UpsertAsync(new Organization
+        {
+            Id = "org_labs", Slug = "labs", DisplayName = "Labs", CreatedAt = DateTimeOffset.UtcNow,
+            Domains = [new OrganizationDomain { Domain = "eng.acme.test", VerifiedAt = DateTimeOffset.UtcNow }],
+        });
+        var id = await InvitedAtAsync(address);
+        // The name the POST refuses: the one the request gives, else the account's address.
+        var refusedName = userName == "ada@acme.test" ? address : userName;
+        var post = await directory.PostAsJsonAsync(Users, new { userName = refusedName, active = true });
+        var expected = await DetailAsync(post, HttpStatusCode.BadRequest, "invalidValue");
+
+        var refused = await SendAsync(directory, verb, id, userName, true);
+
+        Assert.Equal(expected, await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+        Assert.Equal(MembershipStatus.Invited, (await RowOfAsync(id)).Status);
+        Assert.Empty(_app.Calls);
+    }
+
+    [Theory]
+    [InlineData("patch")]
+    [InlineData("put")]
+    public async Task AnUpdate_TurnsOnNobodyNew_OutsideTheTokensDomains(string verb)
+    {
+        await DirectoryAsync();
+        var (_, token) = await _factory.SeedScimClientAsync(
+            "directory-bound", Acme, allowedEmailDomains: ["second.test"], organizationScoped: true);
+        var bound = _factory.CreateClient();
+        bound.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var id = await InvitedAtAsync("ada@acme.test");
+
+        var refused = await SendAsync(bound, verb, id, "ada@acme.test", true);
+
+        Assert.Contains("not permitted", await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+        Assert.Equal(MembershipStatus.Invited, (await RowOfAsync(id)).Status);
+        Assert.Empty(_app.Calls);
+    }
+
+    [Theory]
+    [InlineData("patch")]
+    [InlineData("put")]
+    public async Task TurningThemOffFirst_DoesNotMakeThemSomebodyTheDirectoryMayTurnOn(string verb)
+    {
+        var directory = await DirectoryAsync();
+        var id = await InvitedAtAsync("ada@unheld.test");
+        await SucceedsAsync(await SendAsync(directory, verb, id, "ada@unheld.test", false));
+
+        var refused = await SendAsync(directory, verb, id, "ada@unheld.test", true);
+
+        await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue");
+        Assert.Equal(MembershipStatus.Suspended, (await RowOfAsync(id)).Status);
+        Assert.Empty(_app.Calls);
+    }
+
+    // An admitted member is the organization's to turn on again, wherever their address is.
+    [Theory]
+    [InlineData("patch")]
+    [InlineData("put")]
+    public async Task ASuspendedMember_IsTurnedOn_AtAnAddressThePostWouldRefuse(string verb)
+    {
+        var directory = await DirectoryAsync();
+        var id = await InvitedAtAsync("ada@unheld.test");
+        var row = await RowOfAsync(id);
+        row.Status = MembershipStatus.Suspended;
+        await _factory.OrganizationMembershipStore.UpsertAsync(row);
+
+        await SucceedsAsync(await SendAsync(directory, verb, id, "ada@unheld.test", true));
+
+        Assert.Equal(MembershipStatus.Active, (await RowOfAsync(id)).Status);
+    }
+
+    [Theory]
+    [InlineData("invited")]
+    [InlineData("neverAdmitted")]
+    public async Task SomebodyTurnedOffWhileLapsed_IsKeptOffByAPostThatDoesNotSayActive(string kind)
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync(kind);
+        await LapseAsync();
+        await SucceedsAsync(await PatchAsync(directory, id, ("active", "False")));
+        await LapseAsync(lapsed: false);
+
+        var posted = await directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" });
+
+        Assert.Equal(HttpStatusCode.Created, posted.StatusCode);
+        Assert.False((await posted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("active").GetBoolean());
+        Assert.Equal(MembershipStatus.Suspended, (await RowOfAsync(id)).Status);
+        Assert.Empty(_app.Calls);
+
+        // Nor did the POST make them a member: after another lapse they are still refused.
+        await LapseAsync();
+        await DetailAsync(await PatchAsync(directory, id, ("active", "True")), HttpStatusCode.BadRequest, "invalidValue");
+        await LapseAsync(lapsed: false);
+        await SucceedsAsync(await PatchAsync(directory, id, ("active", "True")));
+        Assert.Equal(MembershipStatus.Active, (await RowOfAsync(id)).Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SomebodyLeftByAFailedCreate_IsKeptOffByAPost_OnlyWhereTheDirectoryTurnedThemOff(bool turnedOff)
+    {
+        var directory = await DirectoryAsync();
+        _members.FailNextUpsert = Failure.AfterStoring;
+        _members.FailNextDelete = true;
+        await DetailAsync(await LetInAsync(directory, "create", null), HttpStatusCode.ServiceUnavailable, null);
+        var id = (await _factory.UserStore.FindByEmailAsync("ada@acme.test"))!.Id;
+        if (turnedOff)
+        {
+            await LapseAsync();
+            await SucceedsAsync(await PatchAsync(directory, id, ("active", "False")));
+            await LapseAsync(lapsed: false);
+        }
+
+        var posted = await directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test" });
+
+        Assert.Equal(HttpStatusCode.Created, posted.StatusCode);
+        Assert.Equal(
+            turnedOff ? MembershipStatus.Suspended : MembershipStatus.Active, (await RowOfAsync(id)).Status);
+        if (!turnedOff)
+            return;
+
+        await SucceedsAsync(await PatchAsync(directory, id, ("active", "True")));
+        Assert.Equal(MembershipStatus.Active, (await RowOfAsync(id)).Status);
+        Assert.Single(_factory.AuthHook.UserCreations);
+    }
+
     private sealed class OneApp(Func<ProvisioningApp> app) : IProvisioningAppProvider
     {
         public Task<IReadOnlyList<ProvisioningApp>> GetAppsAsync(CancellationToken ct = default) =>

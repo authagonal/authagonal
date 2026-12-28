@@ -85,6 +85,7 @@ public sealed class OrganizationMembership
         && Scim?.RefusedUserName == other.Scim?.RefusedUserName
         && Scim?.ExternalId == other.Scim?.ExternalId
         && Scim?.CreatedAccount == other.Scim?.CreatedAccount
+        && Scim?.TurnedOff == other.Scim?.TurnedOff
         && (Scim?.RoleNames ?? []).SequenceEqual(other.Scim?.RoleNames ?? [], StringComparer.Ordinal)
         && (Scim?.RoleNames is null) == (other.Scim?.RoleNames is null)
         && Status == other.Status
@@ -171,6 +172,14 @@ public sealed class OrganizationMembershipScim
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Unlinked { get; set; }
+
+    /// <summary>
+    /// Set where the directory sent <c>active: false</c> for somebody who was never a member and whom it could not
+    /// have taken in. While <see cref="OrganizationMembership.NeverAdmitted"/> stands, a POST that does not mention
+    /// <c>active</c> leaves them off.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TurnedOff { get; set; }
 }
 
 /// <summary>
