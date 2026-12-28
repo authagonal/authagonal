@@ -123,7 +123,7 @@ Bản ghi của mọi miền tổ chức đã xác minh được truy vấn lạ
 |---|---|---|
 | `Organizations:DomainRecheck:Enabled` | `true` | `false` dừng việc kiểm tra lại. Miền đã hết hiệu lực vẫn giữ trạng thái đó cho đến khi được xác minh lại |
 | `Organizations:DomainRecheck:IntervalHours` | `24` | Tần suất truy vấn mỗi miền, xê dịch trong khoảng một phần mười. Từ 1 đến 8760 |
-| `Organizations:DomainRecheck:GraceDays` | `7` | Bản ghi phải thiếu bao lâu, qua ít nhất ba lần kiểm tra, thì miền mới hết hiệu lực, tính qua các lần kiểm tra cách nhau không quá khoảng này. Từ 0 đến 365 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | Bản ghi phải thiếu bao lâu, qua ít nhất ba lần kiểm tra, thì miền mới hết hiệu lực, tính qua các lần kiểm tra cách nhau không quá khoảng này, hoặc hai lần `IntervalHours` khi khoảng đó dài hơn. Từ 0 đến 365 |
 | `Organizations:DomainRecheck:DelayMinutes` | `10` | Độ trễ ban đầu trước lần chạy đầu tiên. Từ 0 đến 43200 |
 | `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | Tần suất dịch vụ tìm các miền đến hạn. Từ 1 đến 43200 |
 | `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | Số truy vấn mà khi đạt đến, một lần chạy không lấy thêm trang tổ chức nào; lần sau tiếp tục từ đó. Ít nhất là 1 |
@@ -133,7 +133,7 @@ Một giá trị nằm ngoài khoảng cho phép sẽ khiến máy chủ dừng 
 
 Bản ghi được tìm thấy không tốn lần ghi riêng nào: tổ chức có các miền khỏe mạnh được ghi một lần mỗi ngày, dù có bao nhiêu miền, để đặt `DomainsCheckedAt`. Một lần thiếu, một lần hết hiệu lực và một lần khôi phục đều được ghi cho miền liên quan.
 
-Một lượt chạy không lấy thêm trang tổ chức nào khi đã thực hiện `MaxLookupsPerRun` lần tra cứu, nên với giá trị mặc định (mỗi giờ một lượt, 500 lần tra cứu) mỗi ngày tra cứu được khoảng 12.000 miền. Khi số miền đã xác minh nhiều hơn thế, mỗi miền được tra cứu thưa hơn mức `IntervalHours` yêu cầu, và khi các lần kiểm tra một miền cách nhau lâu hơn `GraceDays` thì miền đó không còn có thể hết hiệu lực: hãy tăng `MaxLookupsPerRun` hoặc giảm `SweepIntervalMinutes` trước khi số miền đạt tới mức đó. Vị trí mà một lượt chạy đã tới được giữ trong bộ nhớ và mất khi khởi động lại; sau đó lượt tiếp theo bắt đầu lại từ tổ chức đầu tiên chứ không phải từ miền đã lâu nhất chưa được kiểm tra. Nếu máy chủ khởi động lại thường xuyên hơn thời gian cần để duyệt hết, các miền ở cuối danh sách sẽ không được tra cứu.
+Một lượt chạy không lấy thêm trang tổ chức nào khi đã thực hiện `MaxLookupsPerRun` lần tra cứu, nên với giá trị mặc định (mỗi giờ một lượt, 500 lần tra cứu) mỗi ngày tra cứu được khoảng 12.000 miền. Khi số miền đã xác minh nhiều hơn thế, mỗi miền được tra cứu thưa hơn mức `IntervalHours` yêu cầu, và khi các lần kiểm tra một miền cách nhau lâu hơn cả `GraceDays` lẫn hai lần `IntervalHours` thì miền đó không còn có thể hết hiệu lực: hãy tăng `MaxLookupsPerRun` hoặc giảm `SweepIntervalMinutes` trước khi số miền đạt tới mức đó. Vị trí mà một lượt chạy đã tới được giữ trong bộ nhớ và mất khi khởi động lại; sau đó lượt tiếp theo bắt đầu lại từ tổ chức đầu tiên chứ không phải từ miền đã lâu nhất chưa được kiểm tra. Nếu máy chủ khởi động lại thường xuyên hơn thời gian cần để duyệt hết, các miền ở cuối danh sách sẽ không được tra cứu.
 
 ### Quét dữ liệu hết hạn (Azure Table) {#expiry-sweeps-azure-table}
 

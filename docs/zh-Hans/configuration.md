@@ -123,7 +123,7 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 |---|---|---|
 | `Organizations:DomainRecheck:Enabled` | `true` | `false` 停止复查。已经失效的域名保持失效，直到重新验证 |
 | `Organizations:DomainRecheck:IntervalHours` | `24` | 每个域名的查询间隔，上下浮动十分之一。范围 1 到 8760 |
-| `Organizations:DomainRecheck:GraceDays` | `7` | 记录在至少三次检查中缺失多长时间后域名失效，仅按间隔不超过该时长的各次检查计算。范围 0 到 365 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | 记录在至少三次检查中缺失多长时间后域名失效，仅按间隔不超过该时长（如果 `IntervalHours` 的两倍更长，则以它为准）的各次检查计算。范围 0 到 365 |
 | `Organizations:DomainRecheck:DelayMinutes` | `10` | 首次运行前的初始延迟。范围 0 到 43200 |
 | `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | 服务查找到期域名的间隔。范围 1 到 43200 |
 | `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | 一次运行达到该查询数后不再读取下一页组织；下一次运行从那里继续。至少为 1 |
@@ -133,7 +133,7 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 
 找到记录本身不产生写入：域名健康的组织无论有多少个域名，每天只为设置其 `DomainsCheckedAt` 写入一次。缺失、失效和恢复则各自针对相应的域名写入。
 
-一次运行在完成 `MaxLookupsPerRun` 次查询后不再获取下一页组织，因此按默认值（每小时运行一次，每次 500 次查询），每天大约查询 12,000 个域名。如果已验证的域名更多，每个域名的查询频率会低于 `IntervalHours` 的要求；一旦某个域名两次检查的间隔超过 `GraceDays`，它就不会再失效：请在域名数量达到该规模之前调大 `MaxLookupsPerRun` 或调小 `SweepIntervalMinutes`。运行进度保存在内存中，重启后丢失；之后的下一次运行从第一个组织重新开始，而不是从最久未检查的域名开始。如果服务器重启的间隔短于完整遍历一遍所需的时间，列表靠后的域名就不会被查询。
+一次运行在完成 `MaxLookupsPerRun` 次查询后不再获取下一页组织，因此按默认值（每小时运行一次，每次 500 次查询），每天大约查询 12,000 个域名。如果已验证的域名更多，每个域名的查询频率会低于 `IntervalHours` 的要求；一旦某个域名两次检查的间隔同时超过 `GraceDays` 和 `IntervalHours` 的两倍，它就不会再失效：请在域名数量达到该规模之前调大 `MaxLookupsPerRun` 或调小 `SweepIntervalMinutes`。运行进度保存在内存中，重启后丢失；之后的下一次运行从第一个组织重新开始，而不是从最久未检查的域名开始。如果服务器重启的间隔短于完整遍历一遍所需的时间，列表靠后的域名就不会被查询。
 
 ### 过期清扫（Azure Table） {#expiry-sweeps-azure-table}
 

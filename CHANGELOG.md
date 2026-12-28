@@ -401,9 +401,9 @@
   somebody a create left unfinished is refused as a create is), and the
   organization's own SSO connection no longer adopts another organization's account on the strength of it. That connection still creates accounts at the domain,
   with an active membership, as for a domain never verified. Only checks
-  no further apart than the grace period count towards it: after a longer gap the count and the start begin again, so
-  where checks of a domain come further apart than that (too low a `MaxLookupsPerRun` for the number of domains, or an
-  `IntervalHours` longer than the grace period) nothing lapses. The
+  no further apart than the grace period, or than twice `IntervalHours` where that is longer, count towards it: after a
+  longer gap the count and the start begin again, so where checks of a domain come further apart than that (too low a
+  `MaxLookupsPerRun` for the number of domains) nothing lapses. The
   organization still holds the domain and existing
   members and sessions are untouched, except that a member of two organizations whose OIDC subject or SAML NameID changes is refused
   by its connection while the domain is lapsed and let in while it is verified. The next check that finds the record,

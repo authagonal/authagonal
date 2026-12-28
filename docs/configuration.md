@@ -124,7 +124,7 @@ The record of every verified organization domain is looked up again about once a
 |---|---|---|
 | `Organizations:DomainRecheck:Enabled` | `true` | `false` stops the re-check. A domain that has already lapsed stays lapsed until it is verified again |
 | `Organizations:DomainRecheck:IntervalHours` | `24` | How often each domain is looked up, give or take a tenth. 1 to 8760 |
-| `Organizations:DomainRecheck:GraceDays` | `7` | How long a record has to be missing, over at least three checks, before the domain lapses, counted across checks no further apart than this. 0 to 365 |
+| `Organizations:DomainRecheck:GraceDays` | `7` | How long a record has to be missing, over at least three checks, before the domain lapses, counted across checks no further apart than this, or than twice `IntervalHours` where that is longer. 0 to 365 |
 | `Organizations:DomainRecheck:DelayMinutes` | `10` | Initial delay before the first run. 0 to 43200 |
 | `Organizations:DomainRecheck:SweepIntervalMinutes` | `60` | How often the service looks for domains that are due. 1 to 43200 |
 | `Organizations:DomainRecheck:MaxLookupsPerRun` | `500` | Lookups after which a run takes no further page of organizations; the next run carries on from there. At least 1 |
@@ -134,7 +134,7 @@ A value outside its range stops the server at startup.
 
 A record that is found costs no write of its own: an organization whose domains are healthy is written to once a day, however many it has, to set its `DomainsCheckedAt`. A miss, a lapse and a recovery are each written for the domain concerned.
 
-A run takes no further page of organizations once it has made `MaxLookupsPerRun` lookups, so with the defaults (a run every hour, 500 lookups) about 12,000 domains are looked up a day. With more verified domains than that, each is looked up less often than `IntervalHours` asks, and once the checks of a domain come further apart than `GraceDays` it can no longer lapse: raise `MaxLookupsPerRun`, or lower `SweepIntervalMinutes`, before the number of domains gets there. Where a run got to is held in memory and lost on a restart, after which the next run starts from the first organization again rather than from the domain checked longest ago; where the server restarts more often than it takes to get through all of them, domains late in the listing are not looked up.
+A run takes no further page of organizations once it has made `MaxLookupsPerRun` lookups, so with the defaults (a run every hour, 500 lookups) about 12,000 domains are looked up a day. With more verified domains than that, each is looked up less often than `IntervalHours` asks, and once the checks of a domain come further apart than `GraceDays`, and than twice `IntervalHours`, it can no longer lapse: raise `MaxLookupsPerRun`, or lower `SweepIntervalMinutes`, before the number of domains gets there. Where a run got to is held in memory and lost on a restart, after which the next run starts from the first organization again rather than from the domain checked longest ago; where the server restarts more often than it takes to get through all of them, domains late in the listing are not looked up.
 
 ### Expiry sweeps (Azure Table)
 

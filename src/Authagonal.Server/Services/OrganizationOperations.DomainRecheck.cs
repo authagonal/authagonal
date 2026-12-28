@@ -333,10 +333,13 @@ public sealed partial class OrganizationOperations
                 // At the first miss the claim leaves what the stamp speaks for, and keeps its own date.
                 if (!wasMissing && !wasLapsed) stored.LastConfirmedAt = LastConfirmed(stored, org.DomainsCheckedAt);
 
-                // Nothing is known of a gap longer than the grace period, so the misses before it do not count
-                // towards this run of them. A grace period of nothing has no gap to measure.
+                // Nothing is known of a gap this long, so the misses before it do not count towards this run of them.
+                // Twice the interval at least: jitter and the sweep put ordinary checks more than one interval apart.
+                // A grace period of nothing has no gap to measure.
                 var grace = TimeSpan.FromDays(options.GraceDays);
-                if (stored.LapsedAt is null && grace > TimeSpan.Zero && now - stored.LastMissedAt > grace)
+                var interval = TimeSpan.FromHours(options.IntervalHours);
+                var longestGap = grace > 2 * interval ? grace : 2 * interval;
+                if (stored.LapsedAt is null && grace > TimeSpan.Zero && now - stored.LastMissedAt > longestGap)
                 {
                     stored.FirstMissedAt = null;
                     stored.MissedChecks = 0;
