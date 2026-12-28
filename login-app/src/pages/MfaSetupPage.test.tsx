@@ -219,7 +219,7 @@ describe('MfaSetupPage', () => {
   it('sends a session that has not proved the second factor to sign in again', async () => {
     vi.mocked(api.mfaTotpSetup).mockRejectedValue(refusal());
     render(
-      <MemoryRouter initialEntries={['/mfa-setup']}>
+      <MemoryRouter basename="/login" initialEntries={['/login/mfa-setup']}>
         <Routes>
           <Route path="/" element={<SignInProbe />} />
           <Route path="/mfa-setup" element={<MfaSetupPage />} />
@@ -232,11 +232,27 @@ describe('MfaSetupPage', () => {
     expect(await screen.findByText('sign-in ?returnUrl=%2Flogin%2Fmfa-setup')).toBeTruthy();
   });
 
+  it('comes back under the path base the app is served at', async () => {
+    vi.mocked(api.mfaTotpSetup).mockRejectedValue(refusal());
+    render(
+      <MemoryRouter basename="/auth/login" initialEntries={['/auth/login/mfa-setup']}>
+        <Routes>
+          <Route path="/" element={<SignInProbe />} />
+          <Route path="/mfa-setup" element={<MfaSetupPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'mfaSetupTotp' }));
+
+    expect(await screen.findByText('sign-in ?returnUrl=%2Fauth%2Flogin%2Fmfa-setup')).toBeTruthy();
+  });
+
   it("keeps the page's own returnUrl and backUrl on the way back from signing in", async () => {
     vi.mocked(api.mfaTotpSetup).mockRejectedValue(refusal());
     const query = `?returnUrl=${encodeURIComponent('/connect/authorize?client_id=app&state=a%26b')}&backUrl=%2Fsettings`;
     render(
-      <MemoryRouter initialEntries={[`/mfa-setup${query}`]}>
+      <MemoryRouter basename="/login" initialEntries={[`/login/mfa-setup${query}`]}>
         <Routes>
           <Route path="/" element={<SignInProbe />} />
           <Route path="/mfa-setup" element={<MfaSetupPage />} />

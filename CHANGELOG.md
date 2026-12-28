@@ -558,6 +558,9 @@
 - **The email confirmation page works under a path base.** Its Confirm button posted to the root of the origin, so for
   a server mounted under a path it did not reach it. The form, the page it lands on and the page's sign-in link are now
   under the path base. The server's other redirects to `/login` are as before.
+- **The login app shows under a path base.** At `{pathBase}/login` it rendered nothing, its router being fixed at
+  `/login`. It now takes its basename from the address, and the MFA set-up page's way back from signing in is under it
+  too. The app's API calls and the invitation page's sign-in link go where they did.
 - **A failed revocation at BFF sign-out is tried again and logged.** Both BFFs ignored a 5xx answer to the refresh-token
   revocation, so the token stayed valid with nothing to show it. A revocation answered 5xx, or not at all, is now tried
   once more and then logged as a warning, without the token. The session still ends here whatever happens, and the

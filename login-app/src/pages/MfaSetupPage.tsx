@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams, useLocation, useNavigate, Link } from 'react-router';
+import { useSearchParams, useLocation, useNavigate, Link, useHref } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { mfaStatus, mfaTotpSetup, mfaTotpConfirm, mfaWebAuthnSetup, mfaWebAuthnConfirm, mfaRecoveryGenerate, mfaDeleteCredential, ApiRequestError } from '../api';
 import type { MfaMethod } from '../types';
@@ -44,6 +44,8 @@ export default function MfaSetupPage() {
   const returnUrl = searchParams.get('returnUrl') || '';
   const continueClient = searchParams.get('continue_client') || '';
   const backUrl = searchParams.get('backUrl') || '';
+  // A returnUrl is a browser location, so it carries the router's basename.
+  const setupPath = useHref('/mfa-setup');
   const [enabled, setEnabled] = useState(false);
   const [methods, setMethods] = useState<MfaMethod[]>([]);
   const [offered, setOffered] = useState(true);
@@ -97,7 +99,7 @@ export default function MfaSetupPage() {
     if (!(err instanceof ApiRequestError)) return false;
     if (err.error !== 'mfa_required' && !(forced && err.error === 'not_authenticated')) return false;
     if (forced) setSignInRequired(true);
-    else navigate(signInPath('/', '/login/mfa-setup' + location.search, continueClient));
+    else navigate(signInPath('/', setupPath + location.search, continueClient));
     return true;
   }
 

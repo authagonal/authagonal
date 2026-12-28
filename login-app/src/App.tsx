@@ -28,13 +28,21 @@ function NotFoundRedirect() {
 }
 
 /**
+ * Where the app is mounted: everything up to and including the first `/login` segment of the address, so a host
+ * behind a path base (`/auth/login`) keeps the person under it.
+ */
+function basenameFromAddress(): string {
+  return window.location.pathname.match(/^.*?\/login(?=\/|$)/i)?.[0] ?? '/login';
+}
+
+/**
  * The login SPA. `extraRoutes` lets the host app inject product-specific routes
  * (e.g. the cloud's /support page) that render inside AuthLayout alongside the
  * auth routes — so those surfaces live in the consumer, not in this auth library.
  */
 export default function App({ extraRoutes }: { extraRoutes?: ReactNode }) {
   return (
-    <BrowserRouter basename="/login">
+    <BrowserRouter basename={basenameFromAddress()}>
       <AuthLayout>
         <Routes>
           <Route path="/" element={<LoginPage />} />
