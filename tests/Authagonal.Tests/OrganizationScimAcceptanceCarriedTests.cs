@@ -423,6 +423,29 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         Assert.Single(await mfa.GetCredentialsAsync(userId));
     }
 
+    // A tenant's own directory deleting the account takes every membership with it, and keeps the account. An open
+    // invitation stays open, through that delete and through the directory creating the person again.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATenantDirectorysDelete_IsNotAcceptance(bool createsThemAgain)
+    {
+        var tenant = await TenantDirectoryAsync();
+        var userId = (await OkAsync(tenant.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created))
+            .GetProperty("id").GetString()!;
+        await OkAsync(_admin.PostAsJsonAsync($"/api/v1/organizations/{Acme}/members",
+            new { email = Invited, status = MembershipStatus.Invited }), HttpStatusCode.Created);
+
+        await DeleteAsync(tenant, userId);
+        if (createsThemAgain)
+            userId = (await OkAsync(tenant.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created))
+                .GetProperty("id").GetString()!;
+        await CreateAsync(_directory, userId, true);
+
+        await AssertNeverAcceptedAsync(userId);
+        await AssertNotMovedAsync(userId);
+    }
+
     // An address stops being confirmed when the directory moves it to a domain that vouches for nothing, or when an
     // administrator says so. Somebody whose address was confirmed had the use of the account, so an invitation sent
     // after that takes nothing from them, though nothing else records that they ever accepted one.
@@ -566,6 +589,10 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
 
     private string InviteToken() =>
         HttpUtility.ParseQueryString(new Uri(_factory.EmailService.SentEmails.Last().CallbackUrl).Query)["p"]!;
+
+    // A directory whose token names no organization.
+    private async Task<HttpClient> TenantDirectoryAsync() =>
+        Bearer((await _factory.SeedScimClientAsync("directory-of-the-tenant", null)).RawToken);
 
     private async Task<string> InviteAsync(string email, string organizationId)
     {

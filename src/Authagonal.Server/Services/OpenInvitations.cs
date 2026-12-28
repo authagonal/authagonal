@@ -124,10 +124,43 @@ internal static class OpenInvitations
         IUserStore users, OrganizationMembership row, ILogger logger, CancellationToken ct) =>
         OrganizationOperations.ChangeAccountAsync(users, row.UserId, account =>
             IsOpen(row)
-                ? OrganizationOperations.NoteRemoval(account, NoteAttribute, row.OrganizationId,
-                    (row.InvitedAt ?? row.CreatedAt).UtcTicks.ToString(CultureInfo.InvariantCulture), logger)
+                ? OrganizationOperations.NoteRemoval(account, NoteAttribute, row.OrganizationId, Invited(row), logger)
                 : row is { InvitedAt: not null, JoinedAt: not null }
                     && account.CustomAttributes.Remove(NoteAttribute + row.OrganizationId), ct);
+
+    /// <summary><see cref="RememberAsync"/> for every membership of the account, for when all of them are about to
+    /// go.</summary>
+    internal static async Task RememberAllAsync(
+        IOrganizationMembershipStore memberships, IUserStore users, string userId, ILogger logger,
+        CancellationToken ct)
+    {
+        foreach (var row in await memberships.ListByUserAsync(userId, ct))
+            await RememberAsync(users, row, logger, ct);
+    }
+
+    /// <summary>
+    /// For an account about to be replaced by <paramref name="next"/>, not yet stored: carries its open invitations
+    /// over, from the notes on it and from the rows still there.
+    /// </summary>
+    internal static async Task CarryAsync(
+        IOrganizationMembershipStore memberships, AuthUser replaced, AuthUser next, ILogger logger,
+        CancellationToken ct)
+    {
+        foreach (var (key, value) in replaced.CustomAttributes)
+        {
+            if (key.StartsWith(NoteAttribute, StringComparison.Ordinal))
+                OwnMarks.TryAdd(next, key, value, logger);
+        }
+
+        foreach (var row in await memberships.ListByUserAsync(replaced.Id, ct))
+        {
+            if (IsOpen(row))
+                OrganizationOperations.NoteRemoval(next, NoteAttribute, row.OrganizationId, Invited(row), logger);
+        }
+    }
+
+    private static string Invited(OrganizationMembership row) =>
+        (row.InvitedAt ?? row.CreatedAt).UtcTicks.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
     /// When the person was invited to the organisation, where that invitation is open and the row for it has gone or

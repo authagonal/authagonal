@@ -453,7 +453,8 @@
   nothing. While one is open, a SCIM `PUT` or `PATCH` that
   would move the address writes none of name, language or email, and the answer shows what is stored. Nothing a
   directory does ends an invitation, and neither does removing the person, adding them again or deleting the
-  organization; the account records it when its membership goes. `JoinedAt` is empty while an invitation is open: a
+  organization; the account records it when its membership goes, a SCIM `DELETE` of the user included, and creating
+  the person again carries the record to the new account. `JoinedAt` is empty while an invitation is open: a
   directory turning an invited member on or off no longer stamps it, and an administrator setting a member who had
   accepted back to `invited` clears it and stamps a new `InvitedAt`, having first marked the account as having
   accepted, so a resent invitation leaves its sign-in methods. **What changes for a host:** a confirmed account,

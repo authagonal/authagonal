@@ -434,6 +434,10 @@ public static class ScimUserEndpoints
 
         if (reclaiming)
         {
+            // Making the person again accepts nothing for them, and the purge below takes the rows.
+            if (memberships is not null)
+                await OpenInvitations.CarryAsync(memberships, existing!, user, logger, ct);
+
             // Purge again before the old row goes: a row tombstoned by a version that did not clean up still
             // carries the previous holder's passkeys and group memberships, and this is the moment they would
             // otherwise become the new resource's.
@@ -833,6 +837,17 @@ public static class ScimUserEndpoints
         if (!IsVisibleTo(user, clientId))
             return ScimResults.NotFound($"User '{id}' not found");
         user = user!;
+
+        // The delete accepts nothing for the person, and the purge below takes the membership rows: an invitation
+        // not yet accepted is noted on the account first. Read again, or the write below would lose the note.
+        if (memberships is not null)
+        {
+            await OpenInvitations.RememberAllAsync(memberships, userStore, user.Id, logger, ct);
+            user = await userStore.GetAsync(user.Id, ct);
+            if (!IsVisibleTo(user, clientId))
+                return ScimResults.NotFound($"User '{id}' not found");
+            user = user!;
+        }
 
         // Second factors and group memberships do not survive the delete. Both are keyed on the user id, the
         // create path reclaims this row, and RetainOwnedMembersAsync deliberately keeps tombstoned members —

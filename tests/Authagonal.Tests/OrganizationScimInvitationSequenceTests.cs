@@ -38,6 +38,8 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
     {
         InviteX, DirDelete, AdminRemove, DirPost, DirPostActive, DirOff, DirOn, SignIn, MailedLink,
         AdminActive, AdminInvited, DeleteX, InviteY, DirAddsInvitedY, Registers, AutoSignIn,
+        // The directory of the tenant, which belongs to no organisation: it sees only the accounts it created.
+        TenantPost, TenantDelete,
     }
 
     /// <summary>The kinds of sign-in the connection step runs through.</summary>
@@ -67,6 +69,10 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
         [Step.Registers, Step.InviteX, Step.DirPost, Step.AutoSignIn],
         [Step.DirPost, Step.AdminInvited, Step.AdminRemove, Step.AutoSignIn],
         [Step.Registers, Step.InviteX, Step.AutoSignIn],
+        [Step.TenantPost, Step.AdminInvited, Step.TenantDelete],
+        [Step.TenantPost, Step.InviteY, Step.TenantDelete],
+        [Step.TenantPost, Step.InviteX, Step.TenantDelete, Step.TenantPost],
+        [Step.TenantPost, Step.AdminInvited, Step.AdminRemove, Step.TenantDelete],
     ];
 
     /// <summary>Every sequence of up to <paramref name="length"/> events, and of the next length one in
@@ -215,6 +221,7 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
         private readonly string _n = Guid.NewGuid().ToString("N")[..12];
         private readonly HashSet<string> _open = [];
         private HttpClient? _directory;
+        private HttpClient? _tenant;
         private string? _connection;
 
         private string X => "x" + _n;
@@ -255,9 +262,13 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
             scope.ServiceProvider.GetRequiredService<SignInRuleService>().Invalidate();
         }
 
-        private async Task<HttpClient> DirectoryAsync(string organizationId)
+        private bool IsTenants(AuthUser account) => account.ScimProvisionedByClientId == "tenant-" + _n;
+
+        private async Task<HttpClient> DirectoryAsync(string? organizationId)
         {
-            var (_, token) = await world.Factory.SeedScimClientAsync("scim-" + organizationId, organizationId, organizationScoped: true);
+            var (_, token) = organizationId is null
+                ? await world.Factory.SeedScimClientAsync("tenant-" + _n, null)
+                : await world.Factory.SeedScimClientAsync("scim-" + organizationId, organizationId, organizationScoped: true);
             var client = world.Factory.CreateClient();
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
             return client;
@@ -315,10 +326,23 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
                     await Users.CreateAsync(user);
                     return true;
 
+                case Step.TenantPost:
+                    // It creates the person, and creates them again after its own delete of them.
+                    if (account is not null && !(account.ScimDeletedAt is not null && IsTenants(account)))
+                        return false;
+                    _tenant ??= await DirectoryAsync(null);
+                    await ExpectAsync(_tenant.PostAsJsonAsync(users, new { userName = Email }), HttpStatusCode.Created);
+                    return true;
+
+                case Step.TenantDelete:
+                    if (account is null || account.ScimDeletedAt is not null || !IsTenants(account)) return false;
+                    await ExpectAsync(_tenant!.DeleteAsync($"{users}/{account.Id}"), HttpStatusCode.NoContent);
+                    return true;
+
                 case Step.AutoSignIn:
                     // Only a confirmed address is admitted. However they came by it, they sign in: here with a
                     // password, then an authorize that names X.
-                    if (!x || account is not { EmailConfirmed: true }) return false;
+                    if (!x || account is not { EmailConfirmed: true, IsActive: true }) return false;
                     // It takes a newcomer or an invitee and finds a member; it leaves a suspension or a removal be,
                     // and X, which lets in members only, then refuses them.
                     var admits = row is null or { Status: MembershipStatus.Active or MembershipStatus.Invited };
