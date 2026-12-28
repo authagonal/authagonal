@@ -491,8 +491,10 @@
   for accounts with attributes beginning `authagonal:server_record_no_registration_can_write:` before upgrading. An
   administrator's `POST /api/v1/profile/confirm-email`, and a first sign-in through a connection trusted for the
   address that takes over an unconfirmed account, record it too. So does an address that was confirmed and stops being
-  so: a directory's move to a domain the organization does not vouch for, an administrator's `emailConfirmed: false`,
-  and an import or migration that says the address is unverified. An invitation accepted before this release is
+  so by an administrator's `emailConfirmed: false`, or by an import or migration that says the address is unverified. A
+  directory's move to an address nothing vouches for records nothing: the address may now be somebody else's, so unless
+  an acceptance is on record from before, resend-invite after such a move starts the account afresh (password, factors
+  and external sign-ins are removed), and the person sets them again through the mailed link. An invitation accepted before this release is
   recognised only where it was into an organization. **Before pressing resend:** it still removes all of the above from
   an account that was imported, or created by an administrator, and never confirmed, even one in daily use; from one
   already linked to an external sign-in before this release; and from one whose address stopped being confirmed before

@@ -482,13 +482,15 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await AssertNotMovedAsync(userId);
     }
 
-    // An address stops being confirmed when the directory moves it to a domain that vouches for nothing, or when an
-    // administrator says so. Somebody whose address was confirmed had the use of the account, so an invitation sent
-    // after that takes nothing from them, though nothing else records that they ever accepted one.
+    // An address stops being confirmed when an administrator says so, and somebody whose address was confirmed had the
+    // use of the account, so an invitation sent after that takes nothing from them. A directory's move to an address
+    // nothing vouches for records no such thing: the address may now be anybody's, so an invitation sent there starts
+    // the account afresh, unless an acceptance is on record from before.
     [Theory]
-    [InlineData("directory")]
-    [InlineData("administrator")]
-    public async Task AConfirmedAddressThatStopsBeingConfirmed_KeepsTheSignInMethodsThroughAResend(string how)
+    [InlineData("directory", false, false)]
+    [InlineData("directory", true, true)]
+    [InlineData("administrator", false, true)]
+    public async Task AConfirmedAddressThatStopsBeingConfirmed_AndAResend(string how, bool acceptedBefore, bool kept)
     {
         var userId = (await OkAsync(_admin.PostAsJsonAsync("/api/v1/profile/",
             new { email = Invited, password = Password, emailConfirmed = true }), HttpStatusCode.Created))
@@ -503,6 +505,8 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await Accounts.AddLoginAsync(new ExternalLoginInfo { UserId = userId, Provider = "idp", ProviderKey = userId });
         var account = (await Accounts.GetAsync(userId))!;
         account.MfaEnabled = true;
+        if (acceptedBefore)
+            account.CustomAttributes[UserInviteOperations.ConfirmedByLinkAttribute] = DateTimeOffset.UtcNow.ToString("O");
         await Accounts.UpdateAsync(account);
         var hash = account.PasswordHash;
 
@@ -526,10 +530,10 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
 
         var after = (await Accounts.GetAsync(userId))!;
-        Assert.Equal(hash, after.PasswordHash);
-        Assert.True(after.MfaEnabled);
-        Assert.Single(await mfa.GetCredentialsAsync(userId));
-        Assert.Single(await Accounts.GetLoginsAsync(userId));
+        Assert.Equal(kept, hash == after.PasswordHash);
+        Assert.Equal(kept, after.MfaEnabled);
+        Assert.Equal(kept ? 1 : 0, (await mfa.GetCredentialsAsync(userId)).Count);
+        Assert.Equal(kept ? 1 : 0, (await Accounts.GetLoginsAsync(userId)).Count);
     }
 
     // Automatic membership makes an invitee active at a refresh, and at a token an administrator asks for, too.
