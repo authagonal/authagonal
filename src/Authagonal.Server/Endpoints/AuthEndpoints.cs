@@ -1368,9 +1368,13 @@ public static class AuthEndpoints
                 : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
         }
 
+        // The stamp moves, ending every session, when the click changes what signs in or what is vouched for. On a
+        // confirmed account with nothing staged it only accepts an invitation.
+        var rotates = !confirmed.EmailConfirmed || promotedStagedCredential;
         confirmed.EmailConfirmed = true;
         NoteConfirmedByLink(confirmed, logger);
-        confirmed.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        if (rotates)
+            confirmed.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         confirmed.UpdatedAt = DateTimeOffset.UtcNow;
         try
         {

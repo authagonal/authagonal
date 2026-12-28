@@ -385,6 +385,8 @@ public sealed class UserInviteEndpointTests : IAsyncLifetime
         Assert.Equal(MembershipStatus.Invited, (await _factory.OrganizationMembershipStore.GetAsync(org.Id, userId))!.Status);
         Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync(link, null)).StatusCode);
         Assert.Equal(MembershipStatus.Active, (await _factory.OrganizationMembershipStore.GetAsync(org.Id, userId))!.Status);
+        // The address was confirmed already, so accepting signs nobody out.
+        Assert.Equal("stamp-of-the-link", (await _factory.UserStore.GetAsync(userId))!.SecurityStamp);
     }
 
     [Fact]
