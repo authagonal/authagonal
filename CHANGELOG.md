@@ -645,8 +645,8 @@
   keeps changing.
 - **A password reset and an administrator's password, unlock and user changes that meet another write no longer answer
   `500`.** Each is made again on the account as read again, and answers `409 concurrent_update` if it keeps changing.
-  A password reset spent its link before the write that failed: the link is now kept if the account is still as the
-  reset found it. An organization change or a deactivation that answers `409` has already ended the account's grants,
+  A password reset spent its link before the write that failed: the link is now kept if the account can be read and is
+  still as the reset found it. An organization change or a deactivation that answers `409` has already ended the account's grants,
   and a set password that answers it has already ended the account's password-reset links.
 - **A password reset no longer writes over a change made while it ran.** Where an administrator set a password or
   reset the second factors, the account was deactivated, or the address moved, between the link being followed and the
