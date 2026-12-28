@@ -600,7 +600,7 @@ Tổ chức, thành viên và miền email của chúng (xem [Tổ chức](organ
 
 Danh sách được phân trang bằng `?cursor={cursor}&limit={limit}`: `limit` bị giới hạn trong 1..200 (mặc định 50) và phản hồi là `{ "items": [...], "nextCursor": "..." }`, với `nextCursor` là null ở trang cuối. Hãy gửi lại `nextCursor` nguyên vẹn; một cursor mà danh sách không phát ra là `400 invalid_cursor`.
 
-Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật. `scim`, tức [cài đặt SCIM](#scim-settings) của tổ chức, được bỏ ra khi không có, và cũng chỉ thay đổi qua các route riêng của nó.
+Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật. `domainsCheckedAt`, thời điểm [kiểm tra lại](organizations#re-checking-a-verified-domain) lần cuối tra cứu các miền khỏe mạnh của tổ chức và mọi lần tra cứu đó đều hoàn tất, bị bỏ qua cho đến khi lần kiểm tra lại đặt nó; một lần cập nhật không thể thay đổi nó. `scim`, tức [cài đặt SCIM](#scim-settings) của tổ chức, được bỏ ra khi không có, và cũng chỉ thay đổi qua các route riêng của nó.
 
 ### Liệt kê tổ chức {#list-organizations}
 

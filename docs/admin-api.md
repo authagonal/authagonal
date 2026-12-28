@@ -601,7 +601,7 @@ Organizations, their members and their email domains (see [Organizations](organi
 
 Lists are paged with `?cursor={cursor}&limit={limit}`: `limit` is clamped to 1..200 (default 50), and the answer is `{ "items": [...], "nextCursor": "..." }` with a null `nextCursor` on the last page. Pass `nextCursor` back unchanged; a cursor the listing did not issue is `400 invalid_cursor`.
 
-An organization is `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` is the organization's [sign-in rule](#sign-in-rules), `null` when it has none; it changes only through those routes, never through an update. `scim`, the organization's [SCIM settings](#scim-settings), is left out when there are none, and also changes only through its own routes.
+An organization is `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` is the organization's [sign-in rule](#sign-in-rules), `null` when it has none; it changes only through those routes, never through an update. `domainsCheckedAt`, when the [re-check](organizations#re-checking-a-verified-domain) last looked up the organization's healthy domains and every one of those lookups completed, is left out until the re-check has set it, and an update cannot change it. `scim`, the organization's [SCIM settings](#scim-settings), is left out when there are none, and also changes only through its own routes.
 
 ### List Organizations
 

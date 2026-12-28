@@ -982,7 +982,7 @@ public sealed partial class OrganizationOperations(
                         return OperationResult<OrganizationDomainDto>.NotFound(
                             org is null ? "organization_not_found" : "domain_not_found");
                     return existing.VerifiedAt is not null
-                        ? OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(existing))
+                        ? OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(existing, org.DomainsCheckedAt))
                         : OperationResult<OrganizationDomainDto>.Conflict("domain_exists",
                             $"{normalized} could not be marked verified because the organization kept changing. Try again.");
                 }
@@ -996,7 +996,7 @@ public sealed partial class OrganizationOperations(
                     $"domain={normalized} verified=true proof=none", OrganizationId: org.Id), CancellationToken.None);
             }
 
-            return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(existing));
+            return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(existing, org.DomainsCheckedAt));
         }
 
         var claim = new OrganizationDomain
@@ -1049,7 +1049,7 @@ public sealed partial class OrganizationOperations(
             return OperationResult<OrganizationDomainDto>.NotFound("domain_not_found");
 
         if (claim.VerifiedAt is not null && claim.LapsedAt is null)
-            return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
+            return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim, org.DomainsCheckedAt));
 
         // AddDomainAsync refuses a domain another organisation holds, but that check is read-then-write;
         // re-asking here means a lost race can never end with two organisations VERIFIED on one domain.
@@ -1088,7 +1088,7 @@ public sealed partial class OrganizationOperations(
                 return OperationResult<OrganizationDomainDto>.NotFound(
                     org is null ? "organization_not_found" : "domain_not_found");
             if (claim.VerifiedAt is not null && claim.LapsedAt is null)
-                return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
+                return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim, org.DomainsCheckedAt));
             if (string.IsNullOrWhiteSpace(claim.VerificationToken))
                 return OperationResult<OrganizationDomainDto>.Conflict("verification_failed",
                     $"{normalized} could not be given a record to publish because the organization kept changing. Try again.");
@@ -1103,15 +1103,25 @@ public sealed partial class OrganizationOperations(
         // only into the claim whose record was found: removed and added again, a claim has another token.
         var now = _clock.GetUtcNow();
         var action = "organization.domain_verified";
+        var applied = false;
         OrganizationDomain? confirmed;
+        DateTimeOffset? checkedAt = null;
         try
         {
             confirmed = await TryEditClaimAsync(org.Id, normalized, (stored, held) =>
             {
                 if (!string.Equals(held.VerificationToken, token, StringComparison.Ordinal)) return false;
+                checkedAt = stored.DomainsCheckedAt;
+                // Found already, by another request or the re-check, or by an earlier attempt of this one whose
+                // reply was lost. Nothing is added to it, which a full row would refuse; the row is written as it
+                // is only to finish this request's own attempt.
+                if (held is { VerifiedAt: not null, LapsedAt: null }) return applied;
+                applied = true;
                 action = held.LapsedAt is null ? "organization.domain_verified" : "organization.domain_recovered";
+                // A first verification is its own date. A recovery keeps the time of this check, which is later
+                // than the organisation's stamp.
+                MarkConfirmed(held, held.VerifiedAt is null ? null : now);
                 held.VerifiedAt ??= now;
-                MarkConfirmed(held, now);
                 stored.UpdatedAt = now;
                 return true;
             }, ct);
@@ -1128,10 +1138,10 @@ public sealed partial class OrganizationOperations(
             if (org is null || claim is null)
                 return OperationResult<OrganizationDomainDto>.NotFound(
                     org is null ? "organization_not_found" : "domain_not_found");
-            // Verified since it was read, as by being added again as verified: nothing is left to prove, and such a
-            // claim holds no token, so there is no record to ask for.
+            // Verified since it was read, as by the re-check or by being added again as verified: nothing is left to
+            // prove. A claim added so holds no token, so there is no record to ask for.
             if (claim.VerifiedAt is not null && claim.LapsedAt is null)
-                return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim));
+                return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(claim, org.DomainsCheckedAt));
             return OperationResult<OrganizationDomainDto>.Conflict("verification_failed",
                 string.Equals(claim.VerificationToken, token, StringComparison.Ordinal)
                     ? $"The check of {normalized} could not be recorded because the organization kept changing. Try again."
@@ -1146,7 +1156,7 @@ public sealed partial class OrganizationOperations(
 
         await audit.LogAsync(new AuditEntry(actor, action, "organization", org.Id, $"domain={normalized}", OrganizationId: org.Id), CancellationToken.None);
 
-        return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(confirmed));
+        return OperationResult<OrganizationDomainDto>.Ok(OrganizationDomainDto.From(confirmed, checkedAt));
     }
 
     // Edits a claim in the organisation as it is stored now, so that nothing changed since an earlier read is

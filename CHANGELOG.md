@@ -415,12 +415,16 @@
   Publish the record again, or set `Organizations:DomainRecheck:Enabled=false` before it lapses: turning the re-check
   off does not lift a lapse. A run takes about 500 lookups (`MaxLookupsPerRun`) and there is one an hour, so about
   12,000 domains are looked up a day: raise the limit where there are more. Where a run got to is lost on a restart. **After a rollback to an earlier version, lapsed domains admit again at once**: that
-  version does not read the lapse. The admin API returns `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`,
+  version does not read the lapse. The healthy domains of an organization are looked up together, and finding them is
+  one write a day to the organization however many it has: `Organization.DomainsCheckedAt`, new in every store, says
+  when they were last looked up, and nothing is written to a domain whose record is found. The admin API returns it as
+  `domainsCheckedAt`, and each domain's `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`,
   `missedChecks` and `lapsedAt`, and the new audit actions are `organization.domain_missed`, `organization.domain_lapsed` and
   `organization.domain_recovered`. A host built on `AddAuthagonalCore` calls
   `OrganizationOperations.RevalidateDomainsAsync` itself, and a host that stamps `VerifiedAt` with a proof of its own
-  leaves `VerificationToken` empty to stay out of the re-check. An organization whose row has no room left to record a
-  check is named in one warning a run, and its domains do not lapse until it has room. An administrator's edit saves
+  leaves `VerificationToken` empty to stay out of the re-check. Recording a miss takes room on the organization's row:
+  where there is none left the miss is not recorded, the organization is named in one warning a run, and the domain does
+  not lapse until there is room. An administrator's edit saves
   the organization as it read it, so one made while a check was being recorded can put the earlier check fields back.
 - The default `ITxtResolver` throws when a name server answers with an error or a referral, where it returned no
   records. An implementation of your own should return an empty list only when the record is known not to be there.

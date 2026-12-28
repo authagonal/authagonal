@@ -145,6 +145,15 @@ public sealed class Organization
     public DateTimeOffset? UpdatedAt { get; set; }
 
     /// <summary>
+    /// When the scheduled re-check last looked up every healthy domain claim of this organisation: verified, with a
+    /// token, neither missed nor lapsed. It is the time those lookups started, and one value is true of all of them,
+    /// so a check that finds a record writes nothing to the claim. Null until a run has stamped it. A store has to
+    /// persist it: without it every healthy domain is looked up again at every sweep.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? DomainsCheckedAt { get; set; }
+
+    /// <summary>
     /// Which sign-in methods this organisation's people may use. Null is no rule: every method the host
     /// offers is allowed, as before the property existed, and a stored row written before it reads back null.
     /// </summary>

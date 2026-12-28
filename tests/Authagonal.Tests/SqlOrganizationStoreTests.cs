@@ -278,9 +278,12 @@ public abstract class SqlOrganizationStoreTestsBase : IAsyncLifetime
                 MissedChecks = 5, LapsedAt = at.AddHours(6),
             },
         ];
+        org.DomainsCheckedAt = at.AddHours(7);
         await store.UpsertAsync(org);
 
-        var read = (await store.GetAsync("o-recheck"))!.Domains.Single();
+        var stored = (await store.GetAsync("o-recheck"))!;
+        Assert.Equal(at.AddHours(7), stored.DomainsCheckedAt);
+        var read = stored.Domains.Single();
         Assert.Equal(at.AddHours(2), read.LastConfirmedAt);
         Assert.Equal(at.AddHours(3), read.FirstMissedAt);
         Assert.Equal(at.AddHours(4), read.LastMissedAt);

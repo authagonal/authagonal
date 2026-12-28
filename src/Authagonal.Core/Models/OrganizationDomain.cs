@@ -54,8 +54,11 @@ public sealed class OrganizationDomain
     public DateTimeOffset? VerifiedAt { get; set; }
 
     /// <summary>
-    /// When the record was last found carrying the token. Null on a claim no check has confirmed since it
-    /// was stored, which a re-check reads as <see cref="VerifiedAt"/>.
+    /// When the record was last found carrying the token, kept on a claim only where
+    /// <see cref="Organization.DomainsCheckedAt"/> cannot say it: a missing or lapsed claim holds the time it was
+    /// last checked healthy, and a claim whose lapse <c>verify</c> lifted holds the time of that check until the
+    /// next run stamps the organisation. Null on a healthy claim otherwise. A claim was last confirmed at the latest
+    /// of this, <see cref="VerifiedAt"/> and, while it is healthy, the organisation's stamp.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public DateTimeOffset? LastConfirmedAt { get; set; }

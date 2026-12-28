@@ -315,6 +315,7 @@ public class TableOrganizationPagingTests(AzuriteFixture azurite)
             Id = "org_recheck",
             Slug = "recheck",
             DisplayName = "Recheck",
+            DomainsCheckedAt = at.AddHours(7),
             Domains =
             [
                 new OrganizationDomain
@@ -326,7 +327,9 @@ public class TableOrganizationPagingTests(AzuriteFixture azurite)
             ],
         });
 
-        var read = (await store.GetAsync("org_recheck"))!.Domains.Single();
+        var stored = (await store.GetAsync("org_recheck"))!;
+        Assert.Equal(at.AddHours(7), stored.DomainsCheckedAt);
+        var read = stored.Domains.Single();
         Assert.Equal(at.AddHours(2), read.LastConfirmedAt);
         Assert.Equal(at.AddHours(3), read.FirstMissedAt);
         Assert.Equal(at.AddHours(4), read.LastMissedAt);

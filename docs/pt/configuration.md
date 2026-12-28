@@ -131,6 +131,8 @@ O registro de cada domínio de organização verificado é consultado de novo ce
 
 Um valor fora do seu intervalo impede o servidor de arrancar.
 
+Um registro encontrado não custa nenhuma escrita própria: uma organização cujos domínios estão sãos é escrita uma vez por dia, por muitos que tenha, para definir o seu `DomainsCheckedAt`. Uma ausência, uma expiração e uma recuperação são cada uma escritas para o domínio em causa.
+
 Uma execução não vai buscar outra página de organizações depois de ter feito `MaxLookupsPerRun` consultas, pelo que, com os valores predefinidos (uma execução por hora, 500 consultas), são consultados cerca de 12 000 domínios por dia. Com mais domínios verificados, cada um é consultado com menos frequência do que `IntervalHours` pede, e quando as verificações de um domínio ficam mais afastadas do que `GraceDays` ele deixa de poder expirar: aumente `MaxLookupsPerRun`, ou reduza `SweepIntervalMinutes`, antes de o número de domínios lá chegar. A posição a que uma execução chegou é mantida em memória e perde-se num reinício; a execução seguinte volta a começar pela primeira organização e não pelo domínio verificado há mais tempo. Se o servidor reiniciar com mais frequência do que o tempo necessário para as percorrer todas, os domínios no fim da listagem não são consultados.
 
 ### Varreduras de expiração (Azure Table) {#expiry-sweeps-azure-table}

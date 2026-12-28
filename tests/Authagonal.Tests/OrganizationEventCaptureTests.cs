@@ -1207,6 +1207,14 @@ public sealed class OrganizationEventCaptureTests
 
         Assert.True(await rig.Orgs.TryUpdateAsync(Org, row =>
         {
+            row.DomainsCheckedAt = at;
+            return true;
+        }));
+        await rig.PumpAsync();
+        Assert.Empty(rig.Types);
+
+        Assert.True(await rig.Orgs.TryUpdateAsync(Org, row =>
+        {
             row.Domains[0].LapsedAt = at;
             return true;
         }));

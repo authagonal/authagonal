@@ -600,7 +600,7 @@ As organizações, seus membros e seus domínios de e-mail (veja [Organizações
 
 As listagens são paginadas com `?cursor={cursor}&limit={limit}`: `limit` é limitado a 1..200 (padrão 50) e a resposta é `{ "items": [...], "nextCursor": "..." }`, com `nextCursor` nulo na última página. Devolva `nextCursor` sem modificação; um cursor que a listagem não emitiu é `400 invalid_cursor`.
 
-Uma organização é `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` é a [regra de login](#sign-in-rules) da organização, `null` quando não há nenhuma; ela só muda por estas rotas, nunca por uma atualização. `scim`, as [configurações SCIM](#scim-settings) da organização, é omitido quando não há nenhuma, e também só muda pelas suas próprias rotas.
+Uma organização é `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` é a [regra de login](#sign-in-rules) da organização, `null` quando não há nenhuma; ela só muda por estas rotas, nunca por uma atualização. `domainsCheckedAt`, quando a [nova verificação](organizations#re-checking-a-verified-domain) consultou pela última vez os domínios sãos da organização e todas essas consultas foram concluídas, é omitido até a verificação o definir; uma atualização não o pode alterar. `scim`, as [configurações SCIM](#scim-settings) da organização, é omitido quando não há nenhuma, e também só muda pelas suas próprias rotas.
 
 ### Listar organizações {#list-organizations}
 

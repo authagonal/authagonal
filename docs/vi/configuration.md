@@ -131,6 +131,8 @@ Bản ghi của mọi miền tổ chức đã xác minh được truy vấn lạ
 
 Một giá trị nằm ngoài khoảng cho phép sẽ khiến máy chủ dừng ngay khi khởi động.
 
+Bản ghi được tìm thấy không tốn lần ghi riêng nào: tổ chức có các miền khỏe mạnh được ghi một lần mỗi ngày, dù có bao nhiêu miền, để đặt `DomainsCheckedAt`. Một lần thiếu, một lần hết hiệu lực và một lần khôi phục đều được ghi cho miền liên quan.
+
 Một lượt chạy không lấy thêm trang tổ chức nào khi đã thực hiện `MaxLookupsPerRun` lần tra cứu, nên với giá trị mặc định (mỗi giờ một lượt, 500 lần tra cứu) mỗi ngày tra cứu được khoảng 12.000 miền. Khi số miền đã xác minh nhiều hơn thế, mỗi miền được tra cứu thưa hơn mức `IntervalHours` yêu cầu, và khi các lần kiểm tra một miền cách nhau lâu hơn `GraceDays` thì miền đó không còn có thể hết hiệu lực: hãy tăng `MaxLookupsPerRun` hoặc giảm `SweepIntervalMinutes` trước khi số miền đạt tới mức đó. Vị trí mà một lượt chạy đã tới được giữ trong bộ nhớ và mất khi khởi động lại; sau đó lượt tiếp theo bắt đầu lại từ tổ chức đầu tiên chứ không phải từ miền đã lâu nhất chưa được kiểm tra. Nếu máy chủ khởi động lại thường xuyên hơn thời gian cần để duyệt hết, các miền ở cuối danh sách sẽ không được tra cứu.
 
 ### Quét dữ liệu hết hạn (Azure Table) {#expiry-sweeps-azure-table}

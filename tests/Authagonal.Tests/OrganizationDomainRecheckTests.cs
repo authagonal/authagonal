@@ -90,10 +90,11 @@ public sealed class OrganizationDomainRecheckTests
         var result = await CheckAsync();
 
         var claim = await StoredAsync();
-        Assert.Equal(Start, claim.LastConfirmedAt);
+        Assert.Null(claim.LastConfirmedAt);
         Assert.Equal(LongAgo, claim.VerifiedAt);
         Assert.Null(claim.FirstMissedAt);
         Assert.Null(claim.LapsedAt);
+        Assert.Equal(Start, (await _orgs.GetAsync("org-a"))!.DomainsCheckedAt);
         Assert.Null((await _orgs.GetAsync("org-a"))!.UpdatedAt);
         Assert.Equal(1, result.Lookups);
         Assert.Empty(_audit.Entries);
@@ -606,7 +607,8 @@ public sealed class OrganizationDomainRecheckTests
         Assert.Null(claim.FirstMissedAt);
         Assert.Null(claim.LastMissedAt);
         Assert.Equal(0, claim.MissedChecks);
-        Assert.Equal(_clock.GetUtcNow(), claim.LastConfirmedAt);
+        // Healthy again, so the organization's stamp speaks for it and the claim holds no date of its own.
+        Assert.Null(claim.LastConfirmedAt);
         Assert.Equal(1, result.Recovered);
         Assert.Equal("organization.domain_recovered", _audit.Entries[^1].Action);
     }
@@ -705,7 +707,7 @@ public sealed class OrganizationDomainRecheckTests
             default:
                 Assert.Equal((0, 0, 1), (result.Missed, result.Lapsed, result.Recovered));
                 Assert.Null(claim.FirstMissedAt);
-                Assert.Equal(_clock.GetUtcNow(), claim.LastConfirmedAt);
+                Assert.Null(claim.LastConfirmedAt);
                 break;
         }
 
@@ -1092,7 +1094,7 @@ public sealed class OrganizationDomainRecheckTests
         Assert.Equal(1, result.Lookups);
         Assert.Null(result.NextCursor);
         Assert.Equal([RecordName], _dns.Queried);
-        Assert.Equal(Start, (await StoredAsync("org-99")).LastConfirmedAt);
+        Assert.Equal(Start, (await _orgs.GetAsync("org-99"))!.DomainsCheckedAt);
     }
 
     // ---- the hosted service -------------------------------------------------------------------------

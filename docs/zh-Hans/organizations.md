@@ -84,7 +84,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 ### 已验证域名与自动成员资格 {#verified-domains-and-automatic-membership}
 
-`Organization.Domains` 保存组织已申领的邮箱域名,每一项是 `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`，另有[复查](#re-checking-a-verified-domain)维护的值（`LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`）。`Domain` 以小写存储,不含空格和末尾的点。管理 API 存储被申领的域名,通过携带 `VerificationToken` 的 DNS TXT 记录证明控制权,并设置 `VerifiedAt`([域名验证](#domain-verification));该记录需要一直保持发布，因为它会被[复查](#re-checking-a-verified-domain)。拥有自己验证流程的主机可以用 `"verified": true` 将域名记为已验证，这会在不做 DNS 检查的情况下设置 `VerifiedAt`，并且不保留 `VerificationToken`，因此不会去查找记录；自行设置 `VerifiedAt` 的主机出于同样的原因让 `VerificationToken` 保持为空。
+`Organization.Domains` 保存组织已申领的邮箱域名,每一项是 `OrganizationDomain { Domain, VerificationToken, CreatedAt, VerifiedAt }`，另有[复查](#re-checking-a-verified-domain)维护的值（`LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`）。复查最近一次查询健康申领的时间是整个组织的一个日期 `Organization.DomainsCheckedAt`。`Domain` 以小写存储,不含空格和末尾的点。管理 API 存储被申领的域名,通过携带 `VerificationToken` 的 DNS TXT 记录证明控制权,并设置 `VerifiedAt`([域名验证](#domain-verification));该记录需要一直保持发布，因为它会被[复查](#re-checking-a-verified-domain)。拥有自己验证流程的主机可以用 `"verified": true` 将域名记为已验证，这会在不做 DNS 检查的情况下设置 `VerifiedAt`，并且不保留 `VerificationToken`，因此不会去查找记录；自行设置 `VerifiedAt` 的主机出于同样的原因让 `VerificationToken` 保持为空。
 
 `Organization.AllowAutoMembership`（默认关闭）允许用户无需邀请即可加入。当组织被**显式**选中（携带而来的刷新授权、`organization` 参数、组织范围的连接，或恰好被限制到该组织的客户端），且用户没有活跃的成员资格时，如果以下条件**全部**成立，用户就会成为成员：
 
@@ -141,10 +141,10 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 ### 已验证域名的复查 {#re-checking-a-verified-domain}
 
-域名可能易主，因此一次证明并非永久有效。服务器大约每天重新查询一次每个已验证域名的记录。一次查询有三种结果：
+域名可能易主，因此一次证明并非永久有效。服务器大约每天重新查询一次每个已验证域名的记录。既未缺失也未失效的域名称为健康域名。一个组织的健康域名一起查询：其中任何一个到期时，它们都在同一次运行中查询。缺失或已失效的域名按自己最后一次缺失的时间到期。一次查询有三种结果：
 
-- **找到**：记录存在且带有该申领的令牌。设置 `LastConfirmedAt`，并清除此前的缺失记录。
-- **缺失**：DNS 答复该名称不存在、没有 TXT 记录，或没有任何一条记录包含该令牌。失败的查询也可能计为缺失（见下文）。第一次缺失时设置 `FirstMissedAt`，`MissedChecks` 记录次数。当记录在整个宽限期（默认 7 天）内一直缺失，并且至少有三次检查未找到它时，域名**失效**（`LapsedAt`）。宽限期从 `FirstMissedAt` 起计算，到之后某次同样未找到记录的检查为止，且只跨越间隔不超过宽限期的各次检查：如果上一次未找到距今超过宽限期，`FirstMissedAt` 和 `MissedChecks` 会重新开始。因此，当某个域名两次检查的间隔超过宽限期时（因为相对于域名数量，每次运行处理得太少，或者 `IntervalHours` 长于宽限期），任何域名都不会失效：请调大 `Organizations:DomainRecheck:MaxLookupsPerRun` 或宽限期。当 `GraceDays` 为 `0` 时，无论间隔多久，三次未找到都会使域名失效。
+- **找到**：记录存在且带有该申领的令牌。原本就健康的域名不会被写入任何内容：组织的查询全部完成后，一次写入把组织的 `DomainsCheckedAt` 设为这些查询开始的时间，因此一天的健康检查对该组织只是一次写入，无论它有多少个域名。如果其中某个域名的检查未能完成（未计数的查询失败，或存储出错），则不设置该值，下一次运行会重新查询全部域名。曾经缺失或失效的域名会清除缺失记录。
+- **缺失**：DNS 答复该名称不存在、没有 TXT 记录，或没有任何一条记录包含该令牌。失败的查询也可能计为缺失（见下文）。第一次缺失时设置 `FirstMissedAt`，同时把最后一次找到记录的时间作为 `LastConfirmedAt` 保存在申领上，`MissedChecks` 记录次数。当记录在整个宽限期（默认 7 天）内一直缺失，并且至少有三次检查未找到它时，域名**失效**（`LapsedAt`）。宽限期从 `FirstMissedAt` 起计算，到之后某次同样未找到记录的检查为止，且只跨越间隔不超过宽限期的各次检查：如果上一次未找到距今超过宽限期，`FirstMissedAt` 和 `MissedChecks` 会重新开始。因此，当某个域名两次检查的间隔超过宽限期时（因为相对于域名数量，每次运行处理得太少，或者 `IntervalHours` 长于宽限期），任何域名都不会失效：请调大 `Organizations:DomainRecheck:MaxLookupsPerRun` 或宽限期。当 `GraceDays` 为 `0` 时，无论间隔多久，三次未找到都会使域名失效。
 - **查询失败**：超时、`SERVFAIL`、`REFUSED`、没有解析器、转介（referral），或任何对该名称没有给出结论的情况。这时服务器会查询一个对照名称 `Organizations:DomainRecheck:ControlName`（默认 `example.com`），任何申领者都无法控制它。如果对照名称得到答复，说明服务器的 DNS 正常，只有该域名的名称查询失败：本次检查计为缺失，宽限期和审计记录与缺失相同。如果对照查询也失败，则不做任何改变，该域名仍处于到期状态，之后的运行会再次检查它。这没有时间限制：只要对照名称得不到答复，失败的查询就永远不会被计数，任何域名都不会因此失效，无论持续多久；每次运行都会为每个这样的域名记录一条警告。因此，无法发出 DNS 查询的服务器永远不会让域名失效，域名的持有者也无法通过破坏查询来让旧的证明继续有效。最后这一点只在解析器迟早会停止提供过期记录时成立：如果解析器配置为无限期提供过期记录，查询被破坏后它仍会用旧记录作答，该记录即视为已找到。
 
 域名失效后，不再有人仅凭邮箱地址自动加入，组织的目录也不会据此添加任何新人。无论登录规则是否将它们固定到某个租户或托管域名，组织自己的 OIDC 和 SAML 连接都照常添加成员。组织原有的内容保持不变：组织仍持有该域名，因此其他组织无法申领；`VerifiedAt` 保留；现有成员及其会话和成员资格不受影响（唯一的限制见下一段）。重新发布记录后，下一次检查会解除失效；调用 `POST /api/v1/organizations/{id}/domains/{domain}/verify` 可立即解除。如果用户的 `userName` 属于该域名且该用户尚不是活动或已停用的成员，组织的 SCIM 令牌会拒绝添加；它也不会凭该域名下的地址把别处的账户纳入，也不会确认这样的地址。目录尚未指明的成员会与目录建立关联。该域名上的[登录规则](#sign-in-rules)仍然适用。
@@ -155,7 +155,7 @@ DNS 读取通过 `ITxtResolver`(`Authagonal.Core.Services`)进行:`ResolveTxtAsy
 
 记录发布期间，令牌是公开的，这是任何 DNS 证明都有的局限。域名的后任持有者如果记下了它，可以再次发布：记录随即被找到，失效也会随之解除。从组织中删除该域名会彻底终结这一申领，因为重新申领会生成新的令牌。递归解析器也可能在记录的 TTL 到期之前一直用缓存作答，因此已删除的记录在这段时间内仍可能被找到。配置为提供过期记录的解析器在 TTL 之后也会继续作答；如果对此不设上限，旧记录可能永远都能被找到：服务器所用的解析器必须设置上限。
 
-第一次缺失和失效都会以警告级别记录日志并写入审计（`organization.domain_missed`、`organization.domain_lapsed`），重新找到记录时写入 `organization.domain_recovered`。管理 API 返回该域名的 `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`, `missedChecks`, `lapsedAt`。失效域名的 `verified` 仍为 `true`。每次未能完成的检查都会以警告级别记录日志，并附上该域名的组织和上次确认时间。例外是记录大小已达到存储上限的组织：没有空间记录检查结果，因此其域名既不会被标记为已确认，也不会被记为未找到，在腾出空间之前不会失效。每次运行会记录一条指明该组织的警告；请删除不再需要的域名，或缩短其元数据或品牌设置。管理员的编辑会按读取时的内容保存组织，因此在记录某次检查或 `verify` 的过程中进行的编辑，可能撤销刚刚记录的内容：下一次检查会重新记录，`verify` 也可以再次调用。
+第一次缺失和失效都会以警告级别记录日志并写入审计（`organization.domain_missed`、`organization.domain_lapsed`），重新找到记录时写入 `organization.domain_recovered`。管理 API 返回该域名的 `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`, `missedChecks`, `lapsedAt`，以及组织的 `domainsCheckedAt`。`lastConfirmedAt` 是最后一次找到记录的时间：对健康域名而言是组织的 `domainsCheckedAt`；如果域名的 `verifiedAt`，或某次重新找到缺失记录的 `verify` 更晚，则取后者。失效域名的 `verified` 仍为 `true`。每次未能完成的检查都会以警告级别记录日志，并附上该域名的组织和上次确认时间。找到记录不占用组织记录的空间，但记下一次缺失需要空间。当记录大小已达到存储上限时，缺失不会被记下，在腾出空间之前该域名不会失效；每次运行会记录一条指明该组织的警告。如果连 `DomainsCheckedAt` 的空间都没有，会有警告说明，并且每次运行都重新查询这些域名。请删除不再需要的域名。管理员的编辑会按读取时的内容保存组织，因此在记录某次检查或 `verify` 的过程中进行的编辑，可能撤销刚刚记录的内容：下一次检查会重新记录，`verify` 也可以再次调用。
 
 只有同时具有 `VerifiedAt` 和 `VerificationToken` 的申领才会被复查。如果主机在带有令牌的申领上自行设置了 `VerifiedAt`，它会像其他申领一样被复查：请清除令牌，或关闭复查。在 SQL、DynamoDB 和 Azure Table 存储中，无法读取的组织行会被跳过并记录日志，在修复之前不会复查其域名。
 

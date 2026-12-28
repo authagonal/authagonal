@@ -39,6 +39,10 @@ public sealed class OrganizationDto
     /// <summary>See <see cref="Organization.UpdatedAt"/>.</summary>
     public DateTimeOffset? UpdatedAt { get; set; }
 
+    /// <summary>See <see cref="Organization.DomainsCheckedAt"/>. Left out until the re-check has set it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? DomainsCheckedAt { get; set; }
+
     /// <summary>See <see cref="Organization.Domains"/>. Read-only through this DTO: domains change only
     /// through the domain operations, never through an organisation update.</summary>
     public List<OrganizationDomainDto> Domains { get; set; } = [];
@@ -65,7 +69,8 @@ public sealed class OrganizationDto
         AllowAutoMembership = org.AllowAutoMembership,
         CreatedAt = org.CreatedAt,
         UpdatedAt = org.UpdatedAt,
-        Domains = org.Domains.Select(OrganizationDomainDto.From).ToList(),
+        DomainsCheckedAt = org.DomainsCheckedAt,
+        Domains = org.Domains.Select(d => OrganizationDomainDto.From(d, org.DomainsCheckedAt)).ToList(),
         SignInRules = org.SignInRules,
         Scim = org.Scim,
     };
@@ -89,7 +94,10 @@ public sealed class OrganizationDomainDto
     /// <summary>See <see cref="OrganizationDomain.CreatedAt"/>.</summary>
     public DateTimeOffset CreatedAt { get; set; }
 
-    /// <summary>See <see cref="OrganizationDomain.LastConfirmedAt"/>.</summary>
+    /// <summary>When the record was last found. On a healthy claim (verified, with a token, neither missed nor
+    /// lapsed) the latest of <see cref="VerifiedAt"/>, <see cref="Organization.DomainsCheckedAt"/> and
+    /// <see cref="OrganizationDomain.LastConfirmedAt"/>; on any other,
+    /// <see cref="OrganizationDomain.LastConfirmedAt"/> as stored.</summary>
     public DateTimeOffset? LastConfirmedAt { get; set; }
 
     /// <summary>See <see cref="OrganizationDomain.FirstMissedAt"/>.</summary>
@@ -112,14 +120,18 @@ public sealed class OrganizationDomainDto
     /// publish then.</summary>
     public string RecordValue { get; set; } = "";
 
-    /// <summary>The DTO for <paramref name="d"/>.</summary>
-    public static OrganizationDomainDto From(OrganizationDomain d) => new()
+    /// <summary>The DTO for <paramref name="d"/> alone, as of an organisation no re-check has stamped.</summary>
+    public static OrganizationDomainDto From(OrganizationDomain d) => From(d, null);
+
+    /// <summary>The DTO for <paramref name="d"/>, a claim of an organisation whose
+    /// <see cref="Organization.DomainsCheckedAt"/> is <paramref name="domainsCheckedAt"/>.</summary>
+    public static OrganizationDomainDto From(OrganizationDomain d, DateTimeOffset? domainsCheckedAt) => new()
     {
         Domain = d.Domain,
         Verified = d.VerifiedAt is not null,
         VerifiedAt = d.VerifiedAt,
         CreatedAt = d.CreatedAt,
-        LastConfirmedAt = d.LastConfirmedAt,
+        LastConfirmedAt = OrganizationOperations.LastConfirmed(d, domainsCheckedAt),
         FirstMissedAt = d.FirstMissedAt,
         LastMissedAt = d.LastMissedAt,
         MissedChecks = d.MissedChecks,

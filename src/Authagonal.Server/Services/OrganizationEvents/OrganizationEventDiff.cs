@@ -220,13 +220,14 @@ internal static class OrganizationEventDiff
 
     /// <summary>
     /// The organisation serialised with the fields D-4 ignores or compares separately blanked: its
-    /// timestamps, its domains (matched by name instead), and the order of its metadata keys.
+    /// timestamps (when the re-check last looked its domains up among them), its domains (matched by name instead), and the order of its metadata keys.
     /// </summary>
     private static byte[] CanonicalOrganization(Organization o)
     {
         var c = Clone(o)!;
         c.CreatedAt = default;
         c.UpdatedAt = null;
+        c.DomainsCheckedAt = null;
         c.Domains = [];
         var sorted = new Dictionary<string, string>(StringComparer.Ordinal);
         if (o.Metadata is not null)

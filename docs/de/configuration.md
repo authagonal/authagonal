@@ -131,6 +131,8 @@ Der Eintrag jeder verifizierten Organisations-Domain wird etwa einmal am Tag auf
 
 Ein Wert außerhalb seines Bereichs verhindert den Start des Servers.
 
+Ein gefundener Eintrag kostet keinen eigenen Schreibvorgang: Eine Organisation, deren Domains fehlerfrei sind, wird einmal am Tag geschrieben, wie viele sie auch hat, um ihr `DomainsCheckedAt` zu setzen. Ein Fehltreffer, ein Verfall und eine Wiederherstellung werden jeweils für die betroffene Domain geschrieben.
+
 Ein Lauf holt keine weitere Seite von Organisationen, sobald er `MaxLookupsPerRun` Abfragen ausgeführt hat; mit den Standardwerten (ein Lauf pro Stunde, 500 Abfragen) werden also etwa 12.000 Domains pro Tag abgefragt. Bei mehr verifizierten Domains wird jede seltener abgefragt, als `IntervalHours` verlangt, und sobald die Prüfungen einer Domain weiter auseinanderliegen als `GraceDays`, kann sie nicht mehr verfallen: Erhöhen Sie `MaxLookupsPerRun` oder senken Sie `SweepIntervalMinutes`, bevor die Zahl der Domains so weit ist. Wie weit ein Lauf gekommen ist, wird im Arbeitsspeicher gehalten und geht bei einem Neustart verloren; danach beginnt der nächste Lauf wieder bei der ersten Organisation und nicht bei der am längsten nicht geprüften Domain. Startet der Server häufiger neu, als ein vollständiger Durchgang dauert, werden Domains am Ende der Liste nicht abgefragt.
 
 ### Bereinigung abgelaufener Einträge (Azure Table) {#expiry-sweeps-azure-table}

@@ -37,6 +37,12 @@ public sealed partial class OrganizationOperations
     /// token has no record to look for and is left alone.
     /// </summary>
     /// <remarks>
+    /// An organisation's healthy domains are looked up together: when one of them is due, all of them are, and one
+    /// write then sets <see cref="Organization.DomainsCheckedAt"/> to when those lookups started. A record that is
+    /// found writes nothing to its claim, so healthy checks take no room from the domains. The stamp is not set when
+    /// a healthy domain's check did not complete, and they are all looked up again on the next run. A missing or
+    /// lapsed domain is due by its own <see cref="OrganizationDomain.LastMissedAt"/>.
+    /// <para/>
     /// A miss is a lookup answered without the record, or one that fails while the resolver still answers for
     /// <see cref="OrganizationDomainRecheckOptions.ControlName"/>: whoever runs a domain's DNS can make its
     /// lookup fail for good, and that must not keep it admitting. When the control name cannot be looked up
@@ -57,15 +63,7 @@ public sealed partial class OrganizationOperations
         {
             var page = await orgStore.ListPageAsync(cursor, RecheckPageSize, ct);
             foreach (var org in page.Items)
-            {
-                // Copied out before any lookup: a lookup takes a while, and what is written afterwards is
-                // checked against what was looked up.
-                // A stored list can hold a null, which is no claim.
-                var due = org.Domains.Where(d => d is not null && IsDueForRecheck(org.Id, d, options))
-                    .Select(ClaimAsRead.Of).ToList();
-                foreach (var claim in due)
-                    await RecheckClaimAsync(org.Id, claim, options, run, ct);
-            }
+                await RecheckOrganizationAsync(org, options, run, ct);
 
             cursor = page.NextCursor;
         }
@@ -74,13 +72,115 @@ public sealed partial class OrganizationOperations
         return run.Result(cursor);
     }
 
-    private bool IsDueForRecheck(string organizationId, OrganizationDomain claim, OrganizationDomainRecheckOptions options)
+    private async Task RecheckOrganizationAsync(
+        Organization org, OrganizationDomainRecheckOptions options, RecheckRun run, CancellationToken ct)
     {
-        if (claim.VerifiedAt is not { } verifiedAt || string.IsNullOrWhiteSpace(claim.VerificationToken))
-            return false;
+        // A stored list can hold a null, which is no claim.
+        var claims = org.Domains.Where(d => d is not null && HasRecordToLookFor(d)).ToList();
+        var healthyAreDue = claims.Any(d => IsHealthy(d) && IsHealthyClaimDue(org, d, options));
 
-        var last = claim.LastMissedAt ?? claim.LastConfirmedAt ?? verifiedAt;
+        // Copied out before any lookup: a lookup takes a while, and what is written afterwards is checked against
+        // what was looked up.
+        var due = claims
+            .Where(d => IsHealthy(d) ? healthyAreDue : IsMissingClaimDue(org.Id, d, options))
+            .Select(d => (Claim: ClaimAsRead.Of(d), Healthy: IsHealthy(d),
+                Confirmed: LastConfirmed(d, org.DomainsCheckedAt) ?? d.VerifiedAt!.Value))
+            .ToList();
+
+        var startedAt = _clock.GetUtcNow();
+        var found = 0;
+        var refused = 0;
+        var complete = true;
+        foreach (var (claim, healthy, confirmed) in due)
+        {
+            var check = await RecheckClaimAsync(org.Id, claim, healthy, confirmed, options, run, ct);
+            if (!healthy) continue;
+            if (check == ClaimCheck.Found) found++;
+            else if (check == ClaimCheck.NoRoom) refused++;
+            else if (check == ClaimCheck.Incomplete) complete = false;
+        }
+
+        // With no healthy claim left there is nothing for a stamp to speak for.
+        if (complete && found + refused > 0)
+            await StampDomainsCheckedAsync(org.Id, startedAt, found, run, ct);
+    }
+
+    private static bool HasRecordToLookFor(OrganizationDomain claim) =>
+        claim.VerifiedAt is not null && !string.IsNullOrWhiteSpace(claim.VerificationToken);
+
+    private static bool IsHealthy(OrganizationDomain claim) =>
+        HasRecordToLookFor(claim) && claim.FirstMissedAt is null && claim.LapsedAt is null;
+
+    // When the claim's record was last found. The organisation's stamp speaks only for healthy claims.
+    internal static DateTimeOffset? LastConfirmed(OrganizationDomain claim, DateTimeOffset? domainsCheckedAt)
+    {
+        if (!IsHealthy(claim)) return claim.LastConfirmedAt;
+
+        var last = claim.VerifiedAt!.Value;
+        if (domainsCheckedAt > last) last = domainsCheckedAt.Value;
+        if (claim.LastConfirmedAt > last) last = claim.LastConfirmedAt.Value;
+        return last;
+    }
+
+    // Jittered by organisation and stamp, so that organisations first looked up together drift apart while the
+    // domains of one stay together.
+    private bool IsHealthyClaimDue(Organization org, OrganizationDomain claim, OrganizationDomainRecheckOptions options) =>
+        _clock.GetUtcNow() - LastConfirmed(claim, org.DomainsCheckedAt)!.Value >= Jittered(
+            TimeSpan.FromHours(options.IntervalHours), org.Id, "", org.DomainsCheckedAt ?? default);
+
+    private bool IsMissingClaimDue(
+        string organizationId, OrganizationDomain claim, OrganizationDomainRecheckOptions options)
+    {
+        var last = claim.LastMissedAt ?? claim.LastConfirmedAt ?? claim.VerifiedAt!.Value;
         return _clock.GetUtcNow() - last >= Jittered(TimeSpan.FromHours(options.IntervalHours), organizationId, claim.Domain, last);
+    }
+
+    // One write for the organisation says when all of its healthy domains were looked up. A claim's own date is
+    // older from then on, so it goes: a row written before there was a stamp loses one for every domain.
+    private async Task StampDomainsCheckedAsync(
+        string organizationId, DateTimeOffset startedAt, int found, RecheckRun run, CancellationToken ct)
+    {
+        try
+        {
+            // The store refuses a write when the row changes underneath it, and the stamp is then tried again.
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                var changed = false;
+                var written = await orgStore.TryUpdateAsync(organizationId, org =>
+                {
+                    changed = false;
+                    if (org.DomainsCheckedAt >= startedAt) return false;
+                    org.DomainsCheckedAt = startedAt;
+                    foreach (var claim in org.Domains)
+                        if (claim is not null && IsHealthy(claim) && claim.LastConfirmedAt <= startedAt)
+                            claim.LastConfirmedAt = null;
+                    changed = true;
+                    return true;
+                }, ct);
+
+                // Nothing to change when the organisation has gone, or holds this stamp or a later one.
+                if (written || !changed) return;
+            }
+
+            run.Failed += found;
+            logger.LogWarning(
+                "Organization {OrganizationId}: the store did not take the time its domains were checked, so they are "
+                + "looked up again on the next run.", organizationId);
+        }
+        catch (StoreItemTooLargeException ex) when (!ct.IsCancellationRequested)
+        {
+            run.Failed += found;
+            logger.LogWarning(ex,
+                "Organization {OrganizationId} has no room in the store to record when its domains were checked, so "
+                + "they are looked up again on every run. Remove domains that are no longer needed.", organizationId);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            run.Failed += found;
+            logger.LogWarning(ex,
+                "Organization {OrganizationId}: the time its domains were checked could not be recorded, so they are "
+                + "looked up again on the next run.", organizationId);
+        }
     }
 
     // Up to a tenth either side, fixed for one claim and one previous check, so that domains first looked up
@@ -91,46 +191,55 @@ public sealed partial class OrganizationOperations
         return interval * (0.9 + 0.2 * (BinaryPrimitives.ReadUInt32LittleEndian(hash) / (double)uint.MaxValue));
     }
 
-    private async Task RecheckClaimAsync(
-        string organizationId, ClaimAsRead read, OrganizationDomainRecheckOptions options, RecheckRun run,
-        CancellationToken ct)
+    private async Task<ClaimCheck> RecheckClaimAsync(
+        string organizationId, ClaimAsRead read, bool healthy, DateTimeOffset confirmed,
+        OrganizationDomainRecheckOptions options, RecheckRun run, CancellationToken ct)
     {
         run.Lookups++;
         try
         {
             var (found, lookupFailure) = await LookUpRecordAsync(read, options.ControlName, run, ct);
-            await RecordRecheckAsync(organizationId, read, found, lookupFailure, options, run, ct);
+
+            // A healthy claim whose record is there has nothing to write: the organisation's stamp speaks for it.
+            if (found && healthy) return ClaimCheck.Found;
+
+            return await RecordRecheckAsync(organizationId, read, confirmed, found, lookupFailure, options, run, ct);
         }
         catch (StoreItemTooLargeException ex) when (!ct.IsCancellationRequested)
         {
             run.Failed++;
 
-            // Once for the organisation in a run: every one of its domains is refused alike.
-            if (!run.Full.Add(organizationId)) return;
+            // Once for the organisation in a run: every one of its domains is refused alike. The claim stays as it
+            // was, and does not hold the organisation's stamp back: nothing would ever set it on a full row.
+            if (!run.Full.Add(organizationId)) return ClaimCheck.NoRoom;
             logger.LogWarning(ex,
                 "Organization {OrganizationId} has no room in the store to record a domain check, so its domains are "
                 + "not marked as confirmed or missed and do not lapse. Remove domains it no longer needs, or shorten "
                 + "its metadata or branding.", organizationId);
+            return ClaimCheck.NoRoom;
         }
         catch (OutcomeUnknownException ex) when (!ct.IsCancellationRequested)
         {
             run.Failed++;
-            WarnAboutCheck(ex.InnerException, organizationId, read,
+            WarnAboutCheck(ex.InnerException, organizationId, read, confirmed,
                 "may have been recorded: the store failed and could not then be read to tell, and a check that "
                 + "was not recorded is tried again");
+            return ClaimCheck.Incomplete;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             run.Failed++;
-            WarnAboutCheck(ex, organizationId, read, "did not complete: the domain is unchanged and is tried again");
+            WarnAboutCheck(ex, organizationId, read, confirmed,
+                "did not complete: the domain is unchanged and is tried again");
+            return ClaimCheck.Incomplete;
         }
     }
 
     // One line for each domain whose check went wrong, in every run, so that one which keeps failing is seen by
     // name, and by how long it has been since it was confirmed.
-    private void WarnAboutCheck(Exception? error, string organizationId, ClaimAsRead read, string outcome)
+    private void WarnAboutCheck(
+        Exception? error, string organizationId, ClaimAsRead read, DateTimeOffset confirmed, string outcome)
     {
-        var confirmed = read.LastConfirmedAt ?? read.VerifiedAt!.Value;
         logger.LogWarning(error,
             "The re-check of domain {Domain} of organization {OrganizationId} {Outcome}. It was last confirmed "
             + "{LastConfirmedAt}, {DaysSinceConfirmed} days ago.",
@@ -175,8 +284,8 @@ public sealed partial class OrganizationOperations
         }
     }
 
-    private async Task RecordRecheckAsync(
-        string organizationId, ClaimAsRead read, bool found, Exception? lookupFailure,
+    private async Task<ClaimCheck> RecordRecheckAsync(
+        string organizationId, ClaimAsRead read, DateTimeOffset confirmed, bool found, Exception? lookupFailure,
         OrganizationDomainRecheckOptions options, RecheckRun run, CancellationToken ct)
     {
         OrganizationDomain? claim = null;
@@ -198,10 +307,14 @@ public sealed partial class OrganizationOperations
 
             if (found)
             {
-                MarkConfirmed(stored, now);
+                // Healthy again, so the organisation's stamp speaks for it from the next run.
+                MarkConfirmed(stored, null);
             }
             else
             {
+                // At the first miss the claim leaves what the stamp speaks for, and keeps its own date.
+                if (!wasMissing && !wasLapsed) stored.LastConfirmedAt = LastConfirmed(stored, org.DomainsCheckedAt);
+
                 // Nothing is known of a gap longer than the grace period, so the misses before it do not count
                 // towards this run of them. A grace period of nothing has no gap to measure.
                 var grace = TimeSpan.FromDays(options.GraceDays);
@@ -232,30 +345,30 @@ public sealed partial class OrganizationOperations
         if (!written && !(claim is not null && await WasRecordedAsync(organizationId, ClaimAsRead.Of(claim), null, ct)))
         {
             // Also false when the organisation or the claim has gone or changed, which leaves nothing to record.
-            if (!await IsStoredAsync(organizationId, read, ct)) return;
+            if (!await IsStoredAsync(organizationId, read, ct)) return ClaimCheck.Recorded;
             run.Failed++;
-            WarnAboutCheck(null, organizationId, read,
+            WarnAboutCheck(null, organizationId, read, confirmed,
                 "was not recorded, because the store did not take the write: the domain is unchanged and is tried again");
-            return;
+            return ClaimCheck.Incomplete;
         }
 
-        if (claim is null) return;
+        if (claim is null) return ClaimCheck.Recorded;
         if (wasLapsed != (claim.LapsedAt is not null)) DropSignInRuleSnapshot();
 
         if (found)
         {
-            if (!wasMissing && !wasLapsed) return;
+            if (!wasMissing && !wasLapsed) return ClaimCheck.Recorded;
             run.Recovered++;
             logger.LogInformation(
                 "The record of domain {Domain} of organization {OrganizationId} was found again", claim.Domain, organizationId);
             await AuditRecheckAsync("organization.domain_recovered", organizationId, claim.Domain, ct);
-            return;
+            return ClaimCheck.Recorded;
         }
 
         run.Missed++;
         if (lookupFailure is not null)
         {
-            WarnAboutCheck(lookupFailure, organizationId, read,
+            WarnAboutCheck(lookupFailure, organizationId, read, confirmed,
                 "was counted as a miss: the record could not be looked up although other names can");
         }
 
@@ -278,6 +391,8 @@ public sealed partial class OrganizationOperations
                 claim.Domain, organizationId, OrganizationDomainRecord.Name(claim.Domain), problem, claim.FirstMissedAt);
             await AuditRecheckAsync("organization.domain_lapsed", organizationId, claim.Domain, ct);
         }
+
+        return ClaimCheck.Recorded;
     }
 
     // Whether the re-check's write was made. A store can also throw after making it, as when its change log fails,
@@ -341,13 +456,29 @@ public sealed partial class OrganizationOperations
         }
     }
 
-    private static void MarkConfirmed(OrganizationDomain claim, DateTimeOffset now)
+    private static void MarkConfirmed(OrganizationDomain claim, DateTimeOffset? confirmedAt)
     {
-        claim.LastConfirmedAt = now;
+        claim.LastConfirmedAt = confirmedAt;
         claim.FirstMissedAt = null;
         claim.LastMissedAt = null;
         claim.MissedChecks = 0;
         claim.LapsedAt = null;
+    }
+
+    // What one claim's check left, as far as the organisation's stamp is concerned.
+    private enum ClaimCheck
+    {
+        // The record of a healthy claim is there, and the organisation's stamp is to say so.
+        Found,
+
+        // The row had no room for what the check found, so the claim reads as it did.
+        NoRoom,
+
+        // A miss or a recovery was written, or there was nothing left to write.
+        Recorded,
+
+        // A lookup or a write failed, so the claim is still due.
+        Incomplete,
     }
 
     /// <summary>What a re-check read from a claim before its lookup.</summary>

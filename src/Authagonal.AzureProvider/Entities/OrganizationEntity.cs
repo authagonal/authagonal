@@ -32,6 +32,12 @@ public sealed class OrganizationEntity : ITableEntity
     public DateTimeOffset? UpdatedAt { get; set; }
 
     /// <summary>
+    /// <see cref="Organization.DomainsCheckedAt"/>, in a column of its own so that it takes no room from
+    /// <see cref="DomainsJson"/>. Absent until the re-check has stamped the organisation.
+    /// </summary>
+    public DateTimeOffset? DomainsCheckedAt { get; set; }
+
+    /// <summary>
     /// <see cref="Organization.SignInRules"/> as JSON. Null when the organisation has no rule, and absent
     /// on every row written before the property existed; both read back as no rule.
     /// </summary>
@@ -62,6 +68,7 @@ public sealed class OrganizationEntity : ITableEntity
         RequireMembershipForTokens = org.RequireMembershipForTokens,
         CreatedAt = org.CreatedAt,
         UpdatedAt = org.UpdatedAt,
+        DomainsCheckedAt = org.DomainsCheckedAt,
         SignInRulesJson = org.SignInRules is null
             ? null
             : JsonSerializer.Serialize(org.SignInRules, AzureJsonContext.Default.OrganizationSignInRules),
@@ -87,6 +94,7 @@ public sealed class OrganizationEntity : ITableEntity
         RequireMembershipForTokens = RequireMembershipForTokens,
         CreatedAt = CreatedAt,
         UpdatedAt = UpdatedAt,
+        DomainsCheckedAt = DomainsCheckedAt,
         SignInRules = string.IsNullOrEmpty(SignInRulesJson)
             ? null
             : JsonSerializer.Deserialize(SignInRulesJson, AzureJsonContext.Default.OrganizationSignInRules),

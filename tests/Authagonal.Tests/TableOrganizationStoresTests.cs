@@ -117,7 +117,11 @@ public class TableOrganizationStoresTests(AzuriteFixture azurite)
     [Fact]
     public async Task OrganizationStore_KeepsWhatTheDomainReCheckRecorded()
     {
-        var store = NewOrgStore(Prefix());
+        var prefix = Prefix();
+        var store = NewOrgStore(prefix);
+        // The stamp has a column of its own, and there is none until it is set.
+        async Task<bool> HasStampColumnAsync() => (await T(prefix, "Organizations").GetEntityAsync<TableEntity>(
+            EnvPartitioner.Live.PK(OrganizationEntity.OrganizationsPartition), "org-a")).Value.ContainsKey("DomainsCheckedAt");
         var verifiedAt = new DateTimeOffset(2026, 1, 3, 3, 4, 5, TimeSpan.Zero);
         await store.UpsertAsync(new Organization
         {
@@ -125,8 +129,10 @@ public class TableOrganizationStoresTests(AzuriteFixture azurite)
             Domains = [new OrganizationDomain { Domain = "acme.com", VerificationToken = "tok", VerifiedAt = verifiedAt }],
         });
 
+        Assert.False(await HasStampColumnAsync());
         Assert.True(await store.TryUpdateAsync("org-a", organization =>
         {
+            organization.DomainsCheckedAt = verifiedAt.AddDays(10);
             var claim = organization.Domains.Single();
             claim.LastConfirmedAt = verifiedAt.AddDays(1);
             claim.FirstMissedAt = verifiedAt.AddDays(2);
@@ -136,7 +142,10 @@ public class TableOrganizationStoresTests(AzuriteFixture azurite)
             return true;
         }));
 
-        var read = (await store.GetAsync("org-a"))!.Domains.Single();
+        Assert.True(await HasStampColumnAsync());
+        var stored = (await store.GetAsync("org-a"))!;
+        Assert.Equal(verifiedAt.AddDays(10), stored.DomainsCheckedAt);
+        var read = stored.Domains.Single();
         Assert.Equal(verifiedAt.AddDays(1), read.LastConfirmedAt);
         Assert.Equal(verifiedAt.AddDays(2), read.FirstMissedAt);
         Assert.Equal(verifiedAt.AddDays(3), read.LastMissedAt);

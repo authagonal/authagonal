@@ -176,6 +176,26 @@ public sealed class OrganizationDomainVerifyRaceTests
         Assert.Equal("", result.Value.RecordValue);
     }
 
+    [Fact]
+    public async Task ALapseLiftedByTheReCheckDuringTheLookup_IsAnsweredAsVerified_WithNothingMoreWritten()
+    {
+        await SeedAsync(token: "tok", verifiedAt: DateTimeOffset.UtcNow.AddDays(-30));
+        await EditAsync(o => o.Domains.Single().LapsedAt = DateTimeOffset.UtcNow.AddDays(-1));
+        _dns.Answer = OrganizationDomainRecord.Value("tok");
+        // The lapse is lifted while this request looks the record up, and the row then takes no more.
+        _dns.WhileLookingUp = async () =>
+        {
+            await EditAsync(o => o.Domains.Single().LapsedAt = null);
+            _orgs.Full = true;
+        };
+
+        var result = await VerifyAsync();
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Null(result.Value!.LapsedAt);
+        Assert.Null((await _orgs.GetAsync("org-a"))!.Domains.Single().LastConfirmedAt);
+    }
+
     private sealed class Resolver : ITxtResolver
     {
         public string? Answer { get; set; }
@@ -201,6 +221,9 @@ public sealed class OrganizationDomainVerifyRaceTests
         /// read <see cref="TryUpdateAsync"/> makes for itself.
         /// </summary>
         public Func<Task>? BetweenReadAndWrite { get; set; }
+
+        /// <summary>When set, every write is refused as too large.</summary>
+        public bool Full { get; set; }
 
         private Func<Task>? Take()
         {
@@ -235,11 +258,14 @@ public sealed class OrganizationDomainVerifyRaceTests
         }
 
         public Task UpsertAsync(Organization organization, CancellationToken ct = default) =>
-            _inner.UpsertAsync(Copy(organization), ct);
+            Full ? throw new StoreItemTooLargeException("no room") : _inner.UpsertAsync(Copy(organization), ct);
 
         public Task<bool> TryUpdateAsync(
             string organizationId, Func<Organization, bool> change, CancellationToken ct = default)
         {
+            if (Full)
+                return _inner.TryUpdateAsync(organizationId, organization =>
+                    change(organization) ? throw new StoreItemTooLargeException("no room") : false, ct);
             if (Take() is not { } edit) return _inner.TryUpdateAsync(organizationId, change, ct);
             return _inner.TryUpdateAsync(organizationId, organization =>
             {

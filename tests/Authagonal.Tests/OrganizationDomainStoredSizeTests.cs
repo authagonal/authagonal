@@ -89,6 +89,21 @@ public sealed class OrganizationDomainStoredShapeTests
         Assert.Equal(json, Write(context, claim));
     }
 
+    [Fact]
+    public void AnOrganizationNoRunHasStamped_IsWrittenWithoutTheStamp()
+    {
+        var organization = With(Unchecked());
+
+        Assert.All(
+            new[]
+            {
+                JsonSerializer.Serialize(organization, SqlJsonContext.Default.Organization),
+                JsonSerializer.Serialize(organization, AwsJsonContext.Default.Organization),
+                JsonSerializer.Serialize(organization, OrganizationEventJsonContext.Default.Organization),
+            },
+            json => Assert.DoesNotContain("domainsCheckedAt", json, StringComparison.OrdinalIgnoreCase));
+    }
+
     [Theory]
     [MemberData(nameof(Contexts))]
     public void TheReCheckFields_RoundTripWhenSet(string context)
@@ -153,26 +168,35 @@ internal static class FullOrganization
         var removed = await operations.RemoveDomainAsync(Id, DomainName(count - 1), "admin", default);
         Assert.True(removed.Succeeded, removed.Error);
 
-        // There is room for a few confirmations and no more.
+        // A run that finds every record writes no claim, so a full row is refused nothing.
+        var healthy = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal(0, healthy.Failed);
+        Assert.Empty(log.Messages);
+        Assert.Equal(clock.GetUtcNow(), (await store.GetAsync(Id))!.DomainsCheckedAt);
+
+        // The records of the due domains go. There is room to record a few of the misses and no more.
+        for (var i = 0; i < due; i++) dns.Publish(OrganizationDomainRecord.Name(DomainName(i)));
         for (var run = 0; run < 2; run++)
         {
+            clock.Advance(TimeSpan.FromHours(27));
             log.Messages.Clear();
             var result = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
 
             Assert.True(result.Failed > 0);
-            var warning = Assert.Single(log.Messages);
+            var warning = Assert.Single(log.Messages, m => m.Contains("no room"));
             Assert.Contains(Id, warning);
-            Assert.Contains("no room", warning);
             Assert.Contains("do not lapse", warning);
             Assert.Contains("Remove", warning);
+
+            // The domains with no room are not looked up again at every sweep.
+            Assert.Equal(0, (await operations.RevalidateDomainsAsync(
+                new OrganizationDomainRecheckOptions(), null, default)).Lookups);
         }
 
-        Assert.InRange(Confirmed(await store.GetAsync(Id), clock), 1, due - 1);
+        Assert.InRange((await store.GetAsync(Id))!.Domains.Count(d => d.FirstMissedAt is not null), 1, due - 1);
         return clock;
     }
-
-    private static int Confirmed(Organization? organization, TimeProvider clock) =>
-        organization!.Domains.Count(d => d.LastConfirmedAt == clock.GetUtcNow());
 
     private sealed class Warnings : ILogger<OrganizationOperations>
     {

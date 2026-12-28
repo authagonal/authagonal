@@ -131,6 +131,8 @@ El registro de cada dominio de organización verificado se vuelve a consultar ap
 
 Un valor fuera de su rango impide que el servidor arranque.
 
+Un registro encontrado no cuesta ninguna escritura propia: una organización cuyos dominios están sanos se escribe una vez al día, tenga los que tenga, para poner su `DomainsCheckedAt`. Un fallo, una caducidad y una recuperación se escriben cada uno para el dominio afectado.
+
 Una ejecución no toma otra página de organizaciones una vez que ha hecho `MaxLookupsPerRun` consultas, así que con los valores por defecto (una ejecución por hora, 500 consultas) se consultan unos 12.000 dominios al día. Con más dominios verificados, cada uno se consulta con menos frecuencia de la que pide `IntervalHours`, y cuando las comprobaciones de un dominio se separan más que `GraceDays` ya no puede caducar: aumente `MaxLookupsPerRun`, o reduzca `SweepIntervalMinutes`, antes de que el número de dominios llegue a ese punto. La posición alcanzada por una ejecución se guarda en memoria y se pierde al reiniciar; después la siguiente ejecución empieza de nuevo por la primera organización y no por el dominio comprobado hace más tiempo. Si el servidor se reinicia con más frecuencia de lo que tarda en recorrerlas todas, los dominios del final del listado no se consultan.
 
 ### Barridos de caducidad (Azure Table) {#expiry-sweeps-azure-table}

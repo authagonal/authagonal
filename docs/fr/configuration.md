@@ -131,6 +131,8 @@ L'enregistrement de chaque domaine d'organisation vérifié est interrogé de no
 
 Une valeur hors de sa plage empêche le serveur de démarrer.
 
+Un enregistrement trouvé ne coûte aucune écriture à lui seul : une organisation dont les domaines sont sains est écrite une fois par jour, quel qu'en soit le nombre, pour renseigner son `DomainsCheckedAt`. Une absence, une caducité et un rétablissement sont chacun écrits pour le domaine concerné.
+
 Une exécution ne prend plus de nouvelle page d'organisations une fois qu'elle a fait `MaxLookupsPerRun` requêtes : avec les valeurs par défaut (une exécution par heure, 500 requêtes), environ 12 000 domaines sont interrogés par jour. Au-delà, chaque domaine est interrogé moins souvent que ne le demande `IntervalHours`, et dès que les vérifications d'un domaine sont plus espacées que `GraceDays`, il ne peut plus devenir caduc : augmentez `MaxLookupsPerRun`, ou réduisez `SweepIntervalMinutes`, avant que le nombre de domaines n'en arrive là. La position atteinte par une exécution est gardée en mémoire et perdue au redémarrage ; l'exécution suivante repart alors de la première organisation et non du domaine vérifié depuis le plus longtemps. Si le serveur redémarre plus souvent qu'il ne faut de temps pour tout parcourir, les domaines en fin de liste ne sont pas interrogés.
 
 ### Purges des éléments expirés (Azure Table) {#expiry-sweeps-azure-table}
