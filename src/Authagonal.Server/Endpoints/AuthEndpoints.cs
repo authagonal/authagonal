@@ -1670,7 +1670,7 @@ public static class AuthEndpoints
         bool SameAddressAndActive(AuthUser account) =>
             account.IsActive && string.Equals(account.Email, email, StringComparison.OrdinalIgnoreCase);
         bool AsTheLinkWasMadeFor(AuthUser account) =>
-            SameAddressAndActive(account) && string.Equals(account.SecurityStamp, stampThen, StringComparison.Ordinal);
+            SameAddressAndActive(account) && SameStamp(account.SecurityStamp, stampThen);
 
         // A first enrolment changes the security stamp too, and takes nothing from a reset: multi-factor was off and is
         // now on with a factor that was confirmed, and the password, address and organisation are as they were. A
@@ -2413,6 +2413,12 @@ public static class AuthEndpoints
         "email", "email_verified",
         UserInviteOperations.ConfirmedByLinkAttribute,
     };
+
+    /// <summary>Whether two security stamps are one and the same, compared in fixed time.</summary>
+    internal static bool SameStamp(string? left, string? right) =>
+        left is null || right is null
+            ? ReferenceEquals(left, right)
+            : CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(left), Encoding.UTF8.GetBytes(right));
 
     // Left off an account with no room for it, so that the link still does what it was mailed for.
     private static void NoteConfirmedByLink(AuthUser user, ILogger logger)

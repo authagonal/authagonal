@@ -283,7 +283,7 @@ public static class MfaSetupEndpoints
         var (user, replaced) = await SetMultiFactorAsync(userStore, userId, true, ct);
         if (user is null)
             return (null, true, false);
-        var overtaken = !user.IsActive || !string.Equals(replaced, rotated.SecurityStamp, StringComparison.Ordinal);
+        var overtaken = !user.IsActive || !AuthEndpoints.SameStamp(replaced, rotated.SecurityStamp);
 
         // Read after the write. A delete later than this read finds multi-factor on and switches it off itself.
         if (await mfaStore.GetCredentialAsync(userId, credentialId, ct) is not null)
@@ -301,7 +301,7 @@ public static class MfaSetupEndpoints
         }
 
         var (off, replacedThen) = await SetMultiFactorAsync(userStore, userId, false, ct);
-        overtaken |= !string.Equals(replacedThen, user.SecurityStamp, StringComparison.Ordinal);
+        overtaken |= !AuthEndpoints.SameStamp(replacedThen, user.SecurityStamp);
         return (off, false, overtaken);
     }
 
