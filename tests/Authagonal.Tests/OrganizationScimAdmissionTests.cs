@@ -1047,6 +1047,137 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         Assert.Equal(["/try", "/confirm"], _app.Calls.Select(c => c.Path));
     }
 
+    // Linking says what the directory calls somebody. It does not let in one it turned off before they ever were.
+    [Theory]
+    [InlineData("invited", "patch")]
+    [InlineData("invited", "put")]
+    [InlineData("neverAdmitted", "patch")]
+    [InlineData("neverAdmitted", "put")]
+    public async Task ALinkMadeAfterTheyWereTurnedOff_DoesNotMakeThemSomebodyAdmitted(string kind, string verb)
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync(kind);
+        await LapseAsync();
+        var off = await PatchAsync(directory, id, ("active", "False"));
+        Assert.True(off.IsSuccessStatusCode, await off.Content.ReadAsStringAsync());
+        await LapseAsync(lapsed: false);
+
+        var linked = verb == "patch"
+            ? await PatchAsync(directory, id, ("externalId", "ext-9"))
+            : await directory.PutAsJsonAsync($"{Users}/{id}", new { userName = "ada@acme.test", externalId = "ext-9" });
+        Assert.True(linked.IsSuccessStatusCode, await linked.Content.ReadAsStringAsync());
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((MembershipStatus.Suspended, true, "ext-9"), (row.Status, row.NeverAdmitted, row.Scim!.ExternalId));
+        await LapseAsync();
+
+        var refused = await TurnOnAsync(directory, "patch", id);
+
+        Assert.Contains("has lapsed", await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+        Assert.Empty(_app.Calls);
+
+        await LapseAsync(lapsed: false);
+        var on = await TurnOnAsync(directory, "patch", id);
+
+        Assert.True(on.IsSuccessStatusCode, await on.Content.ReadAsStringAsync());
+        row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((MembershipStatus.Active, false), (row.Status, row.NeverAdmitted));
+        Assert.Equal(["/try", "/confirm"], _app.Calls.Select(c => c.Path));
+    }
+
+    // The healthy write may itself say they are off, as a directory's PUT does: it admits them no more for that.
+    [Theory]
+    [InlineData("invited", "patch")]
+    [InlineData("invited", "put")]
+    [InlineData("invited", "post")]
+    [InlineData("invited", "offAgain")]
+    [InlineData("neverAdmitted", "patch")]
+    [InlineData("neverAdmitted", "put")]
+    [InlineData("neverAdmitted", "post")]
+    [InlineData("neverAdmitted", "offAgain")]
+    public async Task AHealthyWriteThatSaysTheyAreOff_DoesNotMakeThemSomebodyAdmitted(string kind, string write)
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync(kind);
+        await LapseAsync();
+        var off = await PatchAsync(directory, id, ("active", "False"));
+        Assert.True(off.IsSuccessStatusCode, await off.Content.ReadAsStringAsync());
+        await LapseAsync(lapsed: false);
+
+        var again = write switch
+        {
+            "patch" => await PatchAsync(directory, id, ("externalId", "ext-9"), ("active", "False")),
+            "put" => await directory.PutAsJsonAsync($"{Users}/{id}",
+                new { userName = "ada@acme.test", externalId = "ext-9", active = false }),
+            "post" => await directory.PostAsJsonAsync(Users, new { userName = "ada@acme.test", active = false }),
+            _ => await PatchAsync(directory, id, ("active", "False")),
+        };
+        Assert.True(again.IsSuccessStatusCode, await again.Content.ReadAsStringAsync());
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((MembershipStatus.Suspended, true), (row.Status, row.NeverAdmitted));
+        await LapseAsync();
+
+        var refused = await TurnOnAsync(directory, "patch", id);
+
+        Assert.Contains("has lapsed", await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+        Assert.Empty(_app.Calls);
+
+        await LapseAsync(lapsed: false);
+        var on = await TurnOnAsync(directory, "patch", id);
+
+        Assert.True(on.IsSuccessStatusCode, await on.Content.ReadAsStringAsync());
+        row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((MembershipStatus.Active, false), (row.Status, row.NeverAdmitted));
+        Assert.Equal(["/try", "/confirm"], _app.Calls.Select(c => c.Path));
+    }
+
+    // A write with no status, by a directory that never turned them off: making the link is what ends their being one
+    // never admitted. A write that makes none does not, and neither does one on a link already there.
+    [Fact]
+    public async Task ALinkMadeForSomebodyNeverAdmittedAndNotTurnedOff_EndsThat()
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync("neverAdmitted");
+
+        var linked = await PatchAsync(directory, id, ("externalId", "ext-9"));
+
+        Assert.True(linked.IsSuccessStatusCode, await linked.Content.ReadAsStringAsync());
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((MembershipStatus.Suspended, false, "ext-9"), (row.Status, row.NeverAdmitted, row.Scim!.ExternalId));
+    }
+
+    [Fact]
+    public async Task AWriteThatMakesNoLink_LeavesSomebodyNeverAdmitted()
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync("neverAdmitted");
+
+        var renamed = await PatchAsync(directory, id, ("name.givenName", "Augusta"));
+
+        Assert.True(renamed.IsSuccessStatusCode, await renamed.Content.ReadAsStringAsync());
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((MembershipStatus.Suspended, true), (row.Status, row.NeverAdmitted));
+    }
+
+    [Fact]
+    public async Task AWriteOnALinkAlreadyThere_LeavesSomebodyNeverAdmitted()
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync("neverAdmitted");
+        // Linked while the domain had lapsed, which admits nobody and turns nobody off.
+        await LapseAsync();
+        var linked = await PatchAsync(directory, id, ("externalId", "ext-9"));
+        Assert.True(linked.IsSuccessStatusCode, await linked.Content.ReadAsStringAsync());
+        await LapseAsync(lapsed: false);
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((true, false), (row.NeverAdmitted, row.Scim!.Unlinked || row.Scim.TurnedOff));
+
+        var again = await PatchAsync(directory, id, ("externalId", "ext-10"));
+
+        Assert.True(again.IsSuccessStatusCode, await again.Content.ReadAsStringAsync());
+        row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        Assert.Equal((MembershipStatus.Suspended, true, "ext-10"), (row.Status, row.NeverAdmitted, row.Scim!.ExternalId));
+    }
+
     /// <summary>Kept as somebody never admitted, the directory and an administrator still have them.</summary>
     [Theory]
     [InlineData("invited", "directory")]
@@ -1083,6 +1214,159 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
         Assert.False((await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.NeverAdmitted);
         var gone = await operations.RemoveMemberAsync(Acme, id, "admin", default);
         Assert.True(gone.Succeeded, gone.Error);
+    }
+
+    // An add that failed part way leaves the account marked as not let in yet. An administrator who makes the person
+    // an active member has finished it, so no mark may go on saying otherwise once the domain lapses.
+    [Theory]
+    [InlineData("create", "set")]
+    [InlineData("join", "set")]
+    [InlineData("invited", "set")]
+    [InlineData("create", "add")]
+    public async Task SomebodyAnAdministratorMadeActiveAfterAFailedAdd_IsTurnedOnAsAnyMember(string way, string by)
+    {
+        var directory = await DirectoryAsync();
+        await BeforeAsync(way);
+        // Stored and then thrown, and nothing can be put back: the row says they are in.
+        _members.FailNextUpsert = Failure.AfterStoring;
+        _members.ThenFailUpsert = Failure.BeforeStoring;
+        _members.FailNextDelete = true;
+        var id = way == "create" ? null : (await _factory.UserStore.FindByEmailAsync("ada@acme.test"))!.Id;
+        await DetailAsync(await LetInAsync(directory, way, id), HttpStatusCode.ServiceUnavailable, null);
+        (_members.FailNextUpsert, _members.ThenFailUpsert, _members.FailNextDelete) = (Failure.None, Failure.None, false);
+        id = (await _factory.UserStore.FindByEmailAsync("ada@acme.test"))!.Id;
+        Assert.Contains((await _factory.UserStore.GetAsync(id))!.CustomAttributes.Keys, k => k.Contains("scim_pending_admission"));
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var operations = scope.ServiceProvider.GetRequiredService<OrganizationOperations>();
+            if (by == "add")
+            {
+                var gone = await operations.RemoveMemberAsync(Acme, id, "admin", default);
+                Assert.True(gone.Succeeded, gone.Error);
+                var added = await operations.AddMemberAsync(Acme, id, null, MembershipStatus.Active, null, "admin", default);
+                Assert.True(added.Succeeded, added.Error);
+            }
+            else
+            {
+                var on = await operations.UpdateMemberAsync(Acme, id, MembershipStatus.Active, null, "admin", default);
+                Assert.True(on.Succeeded, on.Error);
+            }
+        }
+
+        await LapseAsync();
+        var off = await PatchAsync(directory, id, ("active", "False"));
+        Assert.True(off.IsSuccessStatusCode, await off.Content.ReadAsStringAsync());
+
+        var again = await TurnOnAsync(directory, "patch", id);
+
+        Assert.True(again.IsSuccessStatusCode, await again.Content.ReadAsStringAsync());
+        Assert.Equal(MembershipStatus.Active, (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status);
+    }
+
+    // The administrator's own request asks no app and announces nobody, so the directory's next write still has to.
+    [Theory]
+    [InlineData("create", false)]
+    [InlineData("create", true)]
+    [InlineData("join", false)]
+    [InlineData("join", true)]
+    public async Task AFailedAddAnAdministratorFinished_IsStillTakenUpByTheDirectorysNextWrite(string way, bool lapsed)
+    {
+        var directory = await DirectoryAsync();
+        var id = await FailPartWayAsync(directory, way);
+        await ActivateAsAdministratorAsync(id);
+        if (lapsed)
+            await LapseAsync();
+        _app.Calls.Clear();
+
+        var again = await TurnOnAsync(directory, "patch", id);
+
+        Assert.True(again.IsSuccessStatusCode, await again.Content.ReadAsStringAsync());
+        Assert.Equal(["/try", "/confirm"], _app.Calls.Select(c => c.Path));
+        Assert.Equal(way == "create" ? 1 : 0, _factory.AuthHook.UserCreations.Count);
+        Assert.DoesNotContain((await _factory.UserStore.GetAsync(id))!.CustomAttributes.Keys, k => k.Contains("scim_pending"));
+    }
+
+    // What an administrator said of one membership says nothing of the next.
+    [Fact]
+    public async Task AnAddThatFailsAgain_AfterTheAdministratorsMemberWasRemoved_HasLetNobodyIn()
+    {
+        var directory = await DirectoryAsync();
+        var id = await FailPartWayAsync(directory, "join");
+        await ActivateAsAdministratorAsync(id);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var operations = scope.ServiceProvider.GetRequiredService<OrganizationOperations>();
+            var gone = await operations.RemoveMemberAsync(Acme, id, "admin", default);
+            Assert.True(gone.Succeeded, gone.Error);
+        }
+        await FailPartWayAsync(directory, "join", seed: false);
+        await LapseAsync();
+        var off = await PatchAsync(directory, id, ("active", "False"));
+        Assert.True(off.IsSuccessStatusCode, await off.Content.ReadAsStringAsync());
+
+        var refused = await TurnOnAsync(directory, "patch", id);
+
+        Assert.Contains("has lapsed", await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+    }
+
+    // Stored and then thrown, and nothing can be put back: the row says they are in and the mark that they are not.
+    private async Task<string> FailPartWayAsync(HttpClient directory, string way, bool seed = true)
+    {
+        if (seed)
+            await BeforeAsync(way);
+        var id = (await _factory.UserStore.FindByEmailAsync("ada@acme.test"))?.Id;
+        _members.FailNextUpsert = Failure.AfterStoring;
+        _members.ThenFailUpsert = Failure.BeforeStoring;
+        _members.FailNextDelete = true;
+        await DetailAsync(await LetInAsync(directory, way, id), HttpStatusCode.ServiceUnavailable, null);
+        (_members.FailNextUpsert, _members.ThenFailUpsert, _members.FailNextDelete) = (Failure.None, Failure.None, false);
+        id = (await _factory.UserStore.FindByEmailAsync("ada@acme.test"))!.Id;
+        Assert.Contains((await _factory.UserStore.GetAsync(id))!.CustomAttributes.Keys, k => k.Contains("scim_pending_admission"));
+        return id;
+    }
+
+    private async Task ActivateAsAdministratorAsync(string id)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var operations = scope.ServiceProvider.GetRequiredService<OrganizationOperations>();
+        var on = await operations.UpdateMemberAsync(Acme, id, MembershipStatus.Active, null, "admin", default);
+        Assert.True(on.Succeeded, on.Error);
+    }
+
+    // A name refused earlier and kept on the row is still one the person would be let in under.
+    [Fact]
+    public async Task ARefusedNameTheRowKeeps_IsAskedAboutBeforeTheyAreTurnedOn()
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync("neverAdmitted");
+        var row = (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!;
+        row.Scim = new OrganizationMembershipScim { UserName = "ada@acme.test", RefusedUserName = "ada@elsewhere.test" };
+        await _factory.OrganizationMembershipStore.UpsertAsync(row);
+
+        var refused = await TurnOnAsync(directory, "patch", id);
+
+        Assert.Contains("elsewhere.test", await DetailAsync(refused, HttpStatusCode.BadRequest, "invalidValue"));
+        Assert.Equal(MembershipStatus.Suspended, (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status);
+        Assert.Empty(_app.Calls);
+    }
+
+    // Turned off while every check passed, somebody invited is a member like any other.
+    [Theory]
+    [InlineData("patch")]
+    [InlineData("put")]
+    public async Task SomebodyTurnedOffWhileTheChecksPassed_IsTurnedOnOnceTheDomainHasLapsed(string verb)
+    {
+        var directory = await DirectoryAsync();
+        var id = await NeverAdmittedAsync("invited");
+        var off = await PatchAsync(directory, id, ("active", "False"));
+        Assert.True(off.IsSuccessStatusCode, await off.Content.ReadAsStringAsync());
+        await LapseAsync();
+
+        var on = await TurnOnAsync(directory, verb, id);
+
+        Assert.True(on.IsSuccessStatusCode, await on.Content.ReadAsStringAsync());
+        Assert.Equal(MembershipStatus.Active, (await _factory.OrganizationMembershipStore.GetAsync(Acme, id))!.Status);
     }
 
     // ----- turning on somebody who is no member asks what the POST asks -----

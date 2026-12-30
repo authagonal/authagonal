@@ -44,20 +44,35 @@ public sealed class UserInviteOperations(
     public static readonly TimeSpan InviteLifetime = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// The custom attribute on an account whose holder has followed a link mailed to it, and so accepted any
-    /// invitation in it; also written where an administrator confirmed the address, or a provider trusted for it
-    /// signed the person in (<see cref="NoteAccepted"/>). This server's own note: no self-service caller may set it
-    /// and no app is sent it.
+    /// The custom attribute on an account naming the address it was last confirmed for, or that a provider trusted for
+    /// it signed its holder in with; an invitation at that address counts as accepted. It holds
+    /// <see cref="PasswordResetTokens.AddressHash"/> of the address, so it says nothing of one the account moves to,
+    /// and counts again if the account moves back. It is written when an address is confirmed (by a mailed link, a
+    /// verification token or an administrator), at a sign-in through a trusted provider, and by a write that takes a
+    /// confirmed address or the confirmation away. Changing a membership says nothing of the address and writes
+    /// nothing. This server's own note: no self-service caller may set it and no app is sent it.
     /// </summary>
     internal const string ConfirmedByLinkAttribute = OwnMarks.Record + "address_confirmed_by_link";
 
     /// <summary>
-    /// Records on <paramref name="user"/> that its address has been vouched for other than by a mailed link, so a
-    /// later invitation takes nothing from it. Returns whether the account changed and is to be saved.
+    /// Records <paramref name="address"/> on <paramref name="user"/> as the one the account was confirmed for, or signed
+    /// in to through a trusted provider. Returns whether the account changed and is to be saved; an account with no room
+    /// for the record is left as it was.
     /// </summary>
-    internal static bool NoteAccepted(AuthUser user, ILogger logger) =>
-        !user.CustomAttributes.ContainsKey(ConfirmedByLinkAttribute)
-        && OwnMarks.TryAdd(user, ConfirmedByLinkAttribute, DateTimeOffset.UtcNow.ToString("O"), logger);
+    internal static bool NoteAccepted(AuthUser user, string address, ILogger logger) =>
+        !IsAcceptedFor(user, address)
+        && OwnMarks.TryAdd(user, ConfirmedByLinkAttribute, PasswordResetTokens.AddressHash(address), logger);
+
+    /// <summary>Whether the account has room for a record of an acceptance of the address it has now.</summary>
+    internal static bool HasRoomToNoteAccepted(AuthUser user, ILogger logger) =>
+        OwnMarks.Fits(user, ConfirmedByLinkAttribute, PasswordResetTokens.AddressHash(user.Email), logger);
+
+    /// <summary>Whether the account records an acceptance for the address it has now.</summary>
+    internal static bool HasAccepted(AuthUser user) => IsAcceptedFor(user, user.Email);
+
+    private static bool IsAcceptedFor(AuthUser user, string address) =>
+        user.CustomAttributes.TryGetValue(ConfirmedByLinkAttribute, out var held)
+        && string.Equals(held, PasswordResetTokens.AddressHash(address), StringComparison.Ordinal);
 
     /// <summary>
     /// Invites someone by email. The account exists immediately but cannot be signed into: an unguessable
@@ -185,9 +200,12 @@ public sealed class UserInviteOperations(
     /// </para>
     /// <para>
     /// An account whose address was never confirmed may hold sign-in methods somebody else set up, having
-    /// registered the address first. Unless an invitation had already been accepted on it, they are removed,
+    /// registered the address first. Unless an invitation had already been accepted at its address, they are removed,
     /// with its second factors, sessions and grants, before the link is sent. Somebody who accepts while that runs
-    /// keeps the password they set, and the answer is <c>already_accepted</c>.
+    /// makes the answer <c>already_accepted</c>, with no mail. A password set by following a mailed link is kept.
+    /// A sign-in through a trusted connection that completes after the password was cleared and before the external
+    /// sign-in links were removed is left with neither; sending the invitation again then mails a link and removes
+    /// nothing.
     /// </para>
     /// </remarks>
     public async Task<OperationResult<SentResult>> ResendInviteAsync(
@@ -199,7 +217,7 @@ public sealed class UserInviteOperations(
         if (user.EmailConfirmed)
             return OperationResult<SentResult>.Invalid("already_accepted");
 
-        if (!await HasAcceptedAsync(user, ct))
+        if (!HasAccepted(user))
         {
             if (await RemoveEarlierSignInMethodsAsync(user.Id, ct) is not { } reset)
                 return OperationResult<SentResult>.Invalid("already_accepted");
@@ -228,17 +246,8 @@ public sealed class UserInviteOperations(
     }
 
     /// <summary>
-    /// Whether the person has accepted before: by what <see cref="ConfirmedByLinkAttribute"/> records, or by a
-    /// membership they were invited to and joined. The address being unconfirmed now does not say so, since a directory or an administrator can
-    /// change it afterwards.
-    /// </summary>
-    private async Task<bool> HasAcceptedAsync(AuthUser user, CancellationToken ct) =>
-        user.CustomAttributes.ContainsKey(ConfirmedByLinkAttribute)
-        || (await membershipStore.ListByUserAsync(user.Id, ct)).Any(m => m.InvitedAt is not null && m.JoinedAt is not null);
-
-    /// <summary>
     /// The account as a new invitation leaves one: nothing but the link about to be sent opens it. Null where its
-    /// person accepted in the meantime, through a link mailed before; what they set stays.
+    /// person accepted in the meantime; nothing more is removed or set then.
     /// </summary>
     private async Task<AuthUser?> RemoveEarlierSignInMethodsAsync(string userId, CancellationToken ct)
     {
@@ -247,7 +256,7 @@ public sealed class UserInviteOperations(
         {
             await FederatedAdoptionReset.RemoveEarlierSignInMethodsAsync(
                 userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: true,
-                stillCalledFor: stored => !(accepted = stored.EmailConfirmed), ct);
+                stillCalledFor: stored => !(accepted = IsAccepted(stored)), ct);
         }
         catch (InvalidOperationException) when (accepted)
         {
@@ -258,7 +267,7 @@ public sealed class UserInviteOperations(
         var unguessable = UnguessablePasswordHash();
         var (outcome, user) = await AccountWrite.ApplyAsync(userStore, userId, stored =>
         {
-            if (stored.EmailConfirmed)
+            if (IsAccepted(stored))
                 return Task.FromResult(false);
             stored.PasswordHash = unguessable;
             stored.UpdatedAt = DateTimeOffset.UtcNow;
@@ -268,6 +277,9 @@ public sealed class UserInviteOperations(
             return null;
         return user ?? throw new InvalidOperationException($"User {userId} could not be written while being invited again: {outcome}");
     }
+
+    // A mailed link confirms the address; a sign-in through a trusted connection only records it.
+    private static bool IsAccepted(AuthUser account) => account.EmailConfirmed || HasAccepted(account);
 
     private string UnguessablePasswordHash() =>
         passwordHasher.HashPassword(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));

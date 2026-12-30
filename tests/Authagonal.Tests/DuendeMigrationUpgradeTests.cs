@@ -300,4 +300,80 @@ public partial class DuendeMigrationArchetypeTests
 
         GC.KeepAlive(tableClients);
     }
+
+    // The same write can take the address away too. What is recorded is the address the target had confirmed, which
+    // is not the one the account is left with.
+    [Fact]
+    public async Task An_upsert_that_changes_a_confirmed_address_records_the_one_that_was_confirmed()
+    {
+        var source = await SeedAsync("Renames", async conn =>
+        {
+            await AddUser(conn, "renamed", "renamed@rerun.test", null, twoFactor: false);
+            await AddUser(conn, "renamed-unconfirmed", "renamed-unconfirmed@rerun.test", null, twoFactor: false);
+        });
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        await NewEngine(stores).RunAsync(RunOptions(source));
+        await using (var conn = new SqlConnection(source))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, "UPDATE AspNetUsers SET Email = 'moved-' + Email, NormalizedEmail = 'MOVED-' + NormalizedEmail;");
+            await Exec(conn, "UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'renamed-unconfirmed';");
+        }
+
+        foreach (var rerun in new[] { 1, 2 })
+        {
+            var report = await NewEngine(stores).RunAsync(RunOptions(source, UsersMode.Upsert));
+            Assert.Empty(report.Errors);
+
+            foreach (var id in new[] { "renamed", "renamed-unconfirmed" })
+            {
+                var user = (await stores.Users.GetAsync(id))!;
+                Assert.Equal($"moved-{id}@rerun.test", user.Email);
+                Assert.Equal(
+                    PasswordResetTokens.AddressHash($"{id}@rerun.test"),
+                    user.CustomAttributes.GetValueOrDefault(UserInviteOperations.ConfirmedByLinkAttribute));
+                Assert.False(UserInviteOperations.HasAccepted(user), $"{id}, rerun {rerun}");
+            }
+        }
+
+        GC.KeepAlive(tableClients);
+    }
+
+    // A record of the address the account ends up with is not written over by one of the address it leaves.
+    [Fact]
+    public async Task An_upsert_keeps_the_record_of_the_address_the_account_ends_up_with()
+    {
+        var source = await SeedAsync("KeepsRecord", async conn =>
+        {
+            await AddUser(conn, "kept", "kept@rerun.test", null, twoFactor: false);
+            await AddUser(conn, "kept-unconfirmed", "kept-unconfirmed@rerun.test", null, twoFactor: false);
+        });
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        await NewEngine(stores).RunAsync(RunOptions(source));
+        var ids = new[] { "kept", "kept-unconfirmed" };
+        foreach (var id in ids)
+        {
+            var user = (await stores.Users.GetAsync(id))!;
+            user.CustomAttributes[UserInviteOperations.ConfirmedByLinkAttribute] =
+                PasswordResetTokens.AddressHash($"moved-{id}@rerun.test");
+            await stores.Users.UpdateAsync(user);
+        }
+        await using (var conn = new SqlConnection(source))
+        {
+            await conn.OpenAsync();
+            await Exec(conn, "UPDATE AspNetUsers SET Email = 'moved-' + Email, NormalizedEmail = 'MOVED-' + NormalizedEmail;");
+            await Exec(conn, "UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'kept-unconfirmed';");
+        }
+
+        foreach (var rerun in new[] { 1, 2 })
+        {
+            var report = await NewEngine(stores).RunAsync(RunOptions(source, UsersMode.Upsert));
+            Assert.Empty(report.Errors);
+
+            foreach (var id in ids)
+                Assert.True(UserInviteOperations.HasAccepted((await stores.Users.GetAsync(id))!), $"{id}, rerun {rerun}");
+        }
+
+        GC.KeepAlive(tableClients);
+    }
 }

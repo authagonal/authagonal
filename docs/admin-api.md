@@ -287,7 +287,7 @@ Returns `200` with `{ "userId": "...", "email": "ada@acme.com" }` (the address l
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Mints a fresh link and sends it. Returns `200` with `{ "sent": true }`. `404 user_not_found` for an unknown user, `400 already_accepted` once the address is confirmed (use a password reset), and `502 invite_email_failed` when the email cannot be sent. When the address was never confirmed and no invitation has been accepted on the account, the password, external sign-ins, second factors, sessions, and grants other than the password and invitation links already mailed, are removed first.
+Mints a fresh link and sends it. Returns `200` with `{ "sent": true }`. `404 user_not_found` for an unknown user, `400 already_accepted` once the address is confirmed (use a password reset), and `502 invite_email_failed` when the email cannot be sent. When the address was never confirmed and no acceptance is recorded on the account for the address it has now, the password, external sign-ins, second factors, sessions, and grants other than the password and invitation links already mailed, are removed first. An account from an earlier release that is still unconfirmed has no such record, unless a sign-in through a trusted connection since the upgrade recorded one; until then that includes one that accepted an invitation on v0.32.0 only by signing in through a connection: a resend starts it afresh, and the person accepts again from the mail. See [Organizations](organizations).
 
 ## MFA Management
 
@@ -601,7 +601,7 @@ Organizations, their members and their email domains (see [Organizations](organi
 
 Lists are paged with `?cursor={cursor}&limit={limit}`: `limit` is clamped to 1..200 (default 50), and the answer is `{ "items": [...], "nextCursor": "..." }` with a null `nextCursor` on the last page. Pass `nextCursor` back unchanged; a cursor the listing did not issue is `400 invalid_cursor`.
 
-An organization is `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` is the organization's [sign-in rule](#sign-in-rules), `null` when it has none; it changes only through those routes, never through an update. `domainsCheckedAt`, when the [re-check](organizations#re-checking-a-verified-domain) last looked up the organization's healthy domains and every one of those lookups completed, is left out until the re-check has set it, and an update cannot change it. `scim`, the organization's [SCIM settings](#scim-settings), is left out when there are none, and also changes only through its own routes.
+An organization is `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` is the organization's [sign-in rule](#sign-in-rules), `null` when it has none; it changes only through those routes, never through an update. `domainsCheckedAt`, when the [re-check](organizations#re-checking-a-verified-domain) last looked up together the healthy domains that have no date of their own, is left out until the re-check has set it, and an update cannot change it. A domain whose check did not complete has a `lastConfirmedAt` of its own where the organization's row had room for it. `scim`, the organization's [SCIM settings](#scim-settings), is left out when there are none, and also changes only through its own routes.
 
 ### List Organizations
 

@@ -286,7 +286,7 @@ Trả về `200` với `{ "userId": "...", "email": "ada@acme.com" }` (địa ch
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Tạo một liên kết mới và gửi đi. Trả về `200` với `{ "sent": true }`. `404 user_not_found` với người dùng không rõ, `400 already_accepted` sau khi địa chỉ đã được xác nhận (hãy dùng đặt lại mật khẩu), và `502 invite_email_failed` khi không thể gửi email. Khi địa chỉ chưa từng được xác nhận và chưa có lời mời nào được chấp nhận trên tài khoản, mật khẩu, đăng nhập bên ngoài, yếu tố thứ hai, phiên và grant của tài khoản (trừ các liên kết mật khẩu và liên kết mời đã gửi) sẽ bị xóa trước.
+Tạo một liên kết mới và gửi đi. Trả về `200` với `{ "sent": true }`. `404 user_not_found` với người dùng không rõ, `400 already_accepted` sau khi địa chỉ đã được xác nhận (hãy dùng đặt lại mật khẩu), và `502 invite_email_failed` khi không thể gửi email. Khi địa chỉ chưa từng được xác nhận và tài khoản chưa ghi nhận lần chấp nhận nào cho địa chỉ hiện tại, mật khẩu, đăng nhập bên ngoài, yếu tố thứ hai, phiên và grant của tài khoản (trừ các liên kết mật khẩu và liên kết mời đã gửi) sẽ bị xóa trước. Tài khoản từ bản trước mà vẫn chưa xác nhận thì không có ghi nhận này, trừ khi một lần đăng nhập qua kết nối được tin cậy đã ghi nhận kể từ khi nâng cấp; cho đến lúc đó, trong số này có tài khoản đã chấp nhận lời mời trên v0.32.0 chỉ bằng cách đăng nhập qua một kết nối: gửi lại sẽ bắt đầu tài khoản lại từ đầu, và người đó chấp nhận lại từ thư. Xem [Tổ chức](organizations).
 
 ## Quản lý MFA {#mfa-management}
 
@@ -600,7 +600,7 @@ Tổ chức, thành viên và miền email của chúng (xem [Tổ chức](organ
 
 Danh sách được phân trang bằng `?cursor={cursor}&limit={limit}`: `limit` bị giới hạn trong 1..200 (mặc định 50) và phản hồi là `{ "items": [...], "nextCursor": "..." }`, với `nextCursor` là null ở trang cuối. Hãy gửi lại `nextCursor` nguyên vẹn; một cursor mà danh sách không phát ra là `400 invalid_cursor`.
 
-Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật. `domainsCheckedAt`, thời điểm [kiểm tra lại](organizations#re-checking-a-verified-domain) lần cuối tra cứu các miền khỏe mạnh của tổ chức và mọi lần tra cứu đó đều hoàn tất, bị bỏ qua cho đến khi lần kiểm tra lại đặt nó; một lần cập nhật không thể thay đổi nó. `scim`, tức [cài đặt SCIM](#scim-settings) của tổ chức, được bỏ ra khi không có, và cũng chỉ thay đổi qua các route riêng của nó.
+Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật. `domainsCheckedAt`, thời điểm [kiểm tra lại](organizations#re-checking-a-verified-domain) lần cuối tra cứu cùng lúc các miền khỏe mạnh không có ngày riêng, bị bỏ qua cho đến khi lần kiểm tra lại đặt nó; một lần cập nhật không thể thay đổi nó. Miền mà lần kiểm tra không hoàn tất có `lastConfirmedAt` riêng khi dòng của tổ chức còn chỗ cho nó. `scim`, tức [cài đặt SCIM](#scim-settings) của tổ chức, được bỏ ra khi không có, và cũng chỉ thay đổi qua các route riêng của nó.
 
 ### Liệt kê tổ chức {#list-organizations}
 

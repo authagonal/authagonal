@@ -129,7 +129,7 @@ São executadas mais três verificações antes de criar qualquer utilizador des
   managed by a different identity provider").
 - **Apenas OIDC: o fornecedor a montante tem de ter verificado o email.** Quando o fornecedor a montante não indica `email_verified` como verdadeiro (lido do id_token, ou da
   resposta userinfo, quando o email veio de lá), o início de sessão é
-  recusado com `access_denied`. Uma asserção SAML não tem esse indicador, pelo que o SAML se apoia antes em `AllowedDomains`.
+  recusado com `access_denied`. O mesmo acontece quando o id_token diz `email_verified: false` e não indica nenhum email, mesmo que o userinfo forneça o endereço e o dê como verificado. Uma asserção SAML não tem esse indicador, pelo que o SAML se apoia antes em `AllowedDomains`.
 - **O domínio não pode estar verificado por outra organização.** Consulte
   [Domínios que uma organização verificou](#domains-an-organization-has-verified).
 
@@ -164,8 +164,10 @@ o id_token traz o endereço sem a claim, no endpoint userinfo, não pode adotar 
 início de sessão de outra ligação, digam o que disserem os domínios da ligação. Um fornecedor a montante que não envie
 essa claim não é tratado dessa forma.
 
-A verificação lê a lista completa de organizações, pelo que só é executada em primeiros inícios de sessão federados, nunca
-para um utilizador associado que regressa. Se a lista não puder ser lida, o domínio é tratado como verificado por outra organização.
+A verificação lê a lista completa de organizações. É executada nos primeiros inícios de sessão federados e, num início de sessão
+posterior de uma conta associada, apenas para decidir se regista o endereço da conta como aceite (ver
+[Organizações](organizations)): quando não há nenhuma aceitação registada para ele e o início de sessão o afirma. Aí a
+verificação não recusa ninguém, e se um armazenamento não puder ser lido ou escrito, o início de sessão prossegue e não regista nada. Se a lista não puder ser lida, o domínio é tratado como verificado por outra organização.
 Uma ligação ao nível do inquilino cujos `AllowedDomains` indicam o domínio não precisa de lista e não é afetada.
 
 Uma conta já associada ao sujeito a montante não é avaliada de novo. Inicia sessão como antes e, através de uma
@@ -213,7 +215,7 @@ sessão falha e o seguinte tenta novamente. Uma sessão de browser emitida anter
 verificação do carimbo de segurança (`Auth:SecurityStampRevalidationMinutes`, 30 por predefinição). Até lá, já é
 recusada em `/connect/authorize`, na aprovação de dispositivo e no consentimento. A conta fica então sem palavra-passe,
 e o fluxo de reposição de palavra-passe não envia email a uma conta sem ela, pelo que o titular inicia sessão através do
-fornecedor de identidade. A adoção não marca, por si só, o endereço como confirmado.
+fornecedor de identidade. A adoção não marca, por si só, o endereço como confirmado. Se o endereço for confirmado enquanto esse primeiro início de sessão está em curso e antes de a remoção ter começado, este falha sem remover nem ligar nada, e o seguinte adota uma conta confirmada. Uma remoção já começada é levada até ao fim e a identidade é ligada; uma palavra-passe definida depois de ela começar é mantida.
 
 **Uma conta é adotada desta forma uma única vez.** A conta regista que isso foi feito, com o endereço para o qual foi
 feito, e um primeiro início de sessão posterior através de outra ligação de confiança para o endereço mantém a

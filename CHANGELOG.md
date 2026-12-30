@@ -264,7 +264,10 @@
   accounts: a tag no organization answers to counts as another's.
 - **An OIDC provider that sends `email_verified: false` no longer adopts an existing account.** A provider that sends no
   such claim is unaffected. The claim is read from the id_token and, when the id_token carries the address without it,
-  from the userinfo endpoint, which a first sign-in that would adopt an account now calls.
+  from the userinfo endpoint, which a first sign-in that would adopt an account, and a later one that would record the
+  account's address, now call. Nor does one create an account
+  where the id_token says `email_verified: false` and names no address, and userinfo supplies the address and says it is
+  verified: that first sign-in, let through before, is answered `access_denied`.
 - **Adopting an account that never confirmed its address now removes what could sign in to it before:** its password and
   staged password, second factors and recovery codes, other external logins, refresh tokens, tracked access tokens and
   other grants. Its security stamp is rotated, which ends its cookie sessions at their next revalidation
@@ -422,11 +425,13 @@
   12,000 domains are looked up a day: raise the limit where there are more. Where a run got to is lost on a restart. **After a rollback to an earlier version, lapsed domains admit again at once**: that
   version does not read the lapse. The healthy domains of an organization are looked up together, and finding them is
   one write a day to the organization however many it has: `Organization.DomainsCheckedAt`, new in every store, says
-  when they were last looked up, and nothing is written to a healthy domain whose record is found. A healthy domain
+  when they were last looked up, and nothing is written to a healthy domain with no date of its own whose record is found. A healthy domain
   whose check did not complete does not hold that write back: it is given a `LastConfirmedAt` of its own in it and is
-  due by that date, and where more than ten of an organization did not complete, nothing is written. **A host that reads
+  due by that date (where the row has no room for that date, the time of the run is written without it, and the domain reads as
+  confirmed then), and where more than ten of an organization did not complete, nothing is written. **A host that reads
   `OrganizationDomain.LastConfirmedAt` from a store or an event gets null on a healthy domain as a rule: where it is null
-  there, the domain was last confirmed at `VerifiedAt` or `Organization.DomainsCheckedAt`, whichever is later.** The
+  there, the domain was last confirmed at `VerifiedAt` or `Organization.DomainsCheckedAt`, whichever is later.** (A claim made
+  with `verified: true` has no token, is never looked up, and has no such date.) The
   admin API works the date out. It returns
   `domainsCheckedAt`, and each domain's `lastConfirmedAt`, `firstMissedAt`, `lastMissedAt`,
   `missedChecks` and `lapsedAt`, and the new audit actions are `organization.domain_missed`, `organization.domain_lapsed` and
@@ -446,8 +451,15 @@
   at a subdomain another organization has verified, or under a `userName` with no domain. Where a kept `userName` is the
   one refused, send the new name in a request of its own first. Somebody turned off while a check refuses them stays
   never admitted (`scim.turnedOff`, a new member of `OrganizationMembershipScim`, which a custom membership store has
-  to keep with the rest of the link), and a `POST` that does not mention `active` leaves them off. A member, active or
-  suspended, is turned on as before.
+  to keep with the rest of the link), and a `POST` that does not mention `active` leaves them off. Linking them
+  afterwards, by a `PUT` or by a `PATCH` of `externalId` or `userName`, does not make them admitted, and neither does
+  being told again that they are off. A member, active or suspended, is turned on as before.
+- **An administrator who makes somebody an active member lets in one a directory's add had left part way.** After
+  adding or setting them active, they count as a member for that membership, so a later lapse does not leave the
+  directory unable to turn them back on. The add itself stays unfinished until the directory turns them on again or
+  sends the create again: that write still asks the host's apps and, where they were not removed in between, fires
+  `OnUserCreatedAsync` for an account the add had made. Where the directory turns them off first, turning them back on
+  asks the apps and fires nothing.
 - The default `ITxtResolver` throws when a name server answers with an error or a referral, where it returned no
   records. An implementation of your own should return an empty list only when the record is known not to be there.
 - The default `ITxtResolver` does not cache, and a cancelled lookup throws as a cancellation.
@@ -481,24 +493,30 @@
   asks for, signs nobody in: it still promotes an `invited` membership, now without a `JoinedAt`, and accepts
   nothing. While one is open, a SCIM `PUT` or `PATCH` that
   would move the address writes none of name, language or email, and the answer shows what is stored. Nothing a
-  directory does ends an invitation, and neither does removing the person, adding them again or deleting the
-  organization; the account records it when its membership goes, a SCIM `DELETE` of the user included, and creating
-  the person again carries the record to the new account, one a provisioning app first refuses included. `JoinedAt` is empty while an invitation is open: a
+  directory does ends an invitation, and neither does removing the person or adding them again; the account records it
+  when its membership goes, a SCIM `DELETE` of the user included, and creating the person again carries the record to
+  the new account, one a provisioning app first refuses included. `JoinedAt` is empty while an invitation is open: a
   directory turning an invited member on or off no longer stamps it, and an administrator setting a member who had
-  accepted back to `invited` clears it and stamps a new `InvitedAt`, having first marked the account as having
-  accepted, so a resent invitation leaves its sign-in methods. **What changes for a host:** a confirmed account,
-  one in use, or one the directory made is held too while an invitation is open, so an address that moved before may
-  not; and a password reset link followed by somebody already confirmed now makes their `invited` memberships
-  `active`, and a confirmation link on such an account shows its button, where the page said the address was already
-  confirmed, and pressing it does the same without signing the person out. On an account already confirmed, pressing the button does not use the link up, unless that press completes a passwordless-account claim: until the link expires, the account's address changes, or something else changes the account's security stamp (a password reset, for one), pressing it again accepts whatever invitation is open then. Memberships written before the upgrade read as open where the status is `invited` or there is an
-  `InvitedAt` with no `JoinedAt`, and as accepted where both are set, which includes an invitation a directory switched
-  on under an earlier release. A host that calls `FederatedOrganizationBinding.BindAsync` itself ends the invitation
-  on the membership, not on the account. Where the account write that drops the record fails, the acceptance and the
-  administrator's add still succeed: the failure is logged, the account reads as invited, and the next of these events
-  drops it. Known limits: where the account has no room left for the note and no removed membership is kept, the record
-  goes with the membership; and an account notes at most 20 organizations, so with 20 others already noted for open
-  invitations the one noted longest ago is dropped to make room for the new one. Notes of open invitations are kept
-  before the account's other removal notes.
+  accepted back to `invited` clears it and stamps a new `InvitedAt`; whether a resent invitation then leaves their
+  sign-in methods turns on the acceptance recorded for their address (see the entry on invitations sent again). Deleting
+  the organization leaves it open too, except for an account that records an acceptance for its present address, or that
+  an organization's directory made and is still linked to: no note of it is kept then, where the account still has a
+  membership row there; where the row went earlier, the note it left stays. **What changes for a host:** a
+  confirmed account, one in use, or one the directory made is held too while an invitation is open, so an address that
+  moved before may not; and a password reset link followed by somebody already confirmed now makes their `invited`
+  memberships `active`, and a confirmation link on such an account shows its button, where the page said the address was
+  already confirmed, and pressing it does the same without signing the person out. On an account already confirmed,
+  pressing the button does not use the link up, unless that press completes a passwordless-account claim: until the link
+  expires, the account's address changes, or something else changes the account's security stamp (a password reset, for
+  one), pressing it again accepts whatever invitation is open then. Memberships written before the upgrade read as open
+  where the status is `invited` or there is an `InvitedAt` with no `JoinedAt`, and as accepted where both are set, which
+  includes an invitation a directory switched on under an earlier release. A host that calls
+  `FederatedOrganizationBinding.BindAsync` itself ends the invitation on the membership, not on the account. Where the
+  account write that drops the record fails, the acceptance and the administrator's add still succeed: the failure is
+  logged, the account reads as invited, and the next of these events drops it. Known limits: where the account has no
+  room left for the note and no removed membership is kept, the record goes with the membership; and an account notes at
+  most 20 organizations, so with 20 others already noted for open invitations the one noted longest ago is dropped to
+  make room for the new one. Notes of open invitations are kept before the account's other removal notes.
 - **A `userName` whose address is not moved is not stored.** Where the `userName` was the account's email and a `PUT`
   or `PATCH` gives a new one that is then refused (an unaccepted invitation, a lapsed domain, another organization's
   person or domain, the token's own domains), the answer shows the earlier `userName`, and the same request moves the
@@ -511,26 +529,36 @@
   given together with a different new `emails` value is stored as before, the address stays, and the same request moves it
   once the refusal has passed. A `userName` that was not the email is stored as before.
 - **An invitation sent again to an unconfirmed account removes what was set up before it.** `resend-invite`, for an
-  account whose address was never confirmed and that had not accepted an invitation before, replaces its password,
-  removes its second factors, passkeys and external sign-in links, and ends its sessions, and grants other than the password and invitation links already mailed, before the link is
-  sent. An account that had accepted keeps them, and somebody who accepts while the resend runs keeps what they set
-  (the resend answers `already_accepted`). Accounts that follow a mailed confirmation or password link now carry
-  the custom attribute `authagonal:server_record_no_registration_can_write:address_confirmed_by_link`, which
-  self-service callers cannot set and provisioning apps are not sent. A registration's attribute names have been
-  limited to 64 characters since v0.22.0 and this name is longer, so no account registered on v0.22.0 or later can
-  carry it from before the upgrade. Releases up to v0.21.0 stored names of any length: if the deployment ran one, look
-  for accounts with attributes beginning `authagonal:server_record_no_registration_can_write:` before upgrading. An
-  administrator's `POST /api/v1/profile/confirm-email`, and a first sign-in through a connection trusted for the
-  address that takes over an unconfirmed account, record it too. So does an address that was confirmed and stops being
-  so by an administrator's `emailConfirmed: false`, or by an import or migration that says the address is unverified. A
-  directory's move to an address nothing vouches for records nothing: the address may now be somebody else's, so unless
-  an acceptance is on record from before, resend-invite after such a move starts the account afresh (password, factors
-  and external sign-ins are removed), and the person sets them again through the mailed link. An invitation accepted before this release is
-  recognised only where it was into an organization. **Before pressing resend:** it still removes all of the above from
-  an account that was imported, or created by an administrator, and never confirmed, even one in daily use; from one
-  already linked to an external sign-in before this release; and from one whose address stopped being confirmed before
-  this release. For those, mark the address confirmed or have the person use the password reset instead.
-  `UserInviteOperations`' public constructor now takes an `IMfaStore` and, optionally, an `IRevokedTokenStore`.
+  account whose address was never confirmed and that records no acceptance for the address it has now, replaces its
+  password, removes its second factors, passkeys and external sign-in links, and ends its sessions, and grants other
+  than the password and invitation links already mailed, before the link is sent. An account that records one keeps
+  them. Where somebody accepts while the resend is removing those, it answers `already_accepted` and mails
+  nothing: one who followed a mailed password or invitation link keeps the password set through it, while a sign-in
+  through a trusted connection that
+  completes after the password was cleared and before the external sign-in links were removed leaves neither, and
+  sending the invitation again then mails a link and removes nothing. Somebody who accepts after the resend's last write
+  to the account keeps what they accepted with, and the mail still goes out. The record is the custom attribute
+  `authagonal:server_record_no_registration_can_write:address_confirmed_by_link`, holding a digest of the address. It is
+  written when a mailed confirmation or password link is followed; when an administrator confirms the address (`POST
+  /api/v1/profile/confirm-email`, or `emailConfirmed: true`); at a sign-in through a connection trusted for the address
+  the account has, where the sign-in asserts that address, the provider does not say `email_verified: false` and the
+  domain is not routed to another connection; and when a confirmed address is taken away, by `emailConfirmed: false`, a
+  directory's rename, or an import or migration. It counts for that address only: an account moved to another address
+  has to accept again, and one moved back is recognised again only if nothing was recorded for another address in
+  between, as an account holds one such record. Adding somebody to an organization, or setting a membership active,
+  records nothing. Self-service callers cannot set the attribute and provisioning apps are not sent it. A registration's
+  attribute names have been limited to 64 characters since v0.22.0 and this name is longer, so no account registered on
+  v0.22.0 or later can carry it from before the upgrade. Releases up to v0.21.0 stored names of any length: if the
+  deployment ran one, look for accounts with attributes beginning `authagonal:server_record_no_registration_can_write:`
+  before upgrading. **Before pressing resend:** no earlier release wrote the record, so a resend starts afresh any
+  account from an earlier release that is still unconfirmed, and the person accepts again from the mail. That includes
+  somebody invited on v0.32.0 who accepted only by signing in through their organization's OIDC or SAML connection,
+  never following the mailed link, unless a sign-in since the upgrade has recorded their address as above (signing in
+  records nothing where the connection is not trusted for it, or the provider asserts another address); an account that
+  accepted by the link and whose address an administrator later set unconfirmed; and one imported or created by an
+  administrator and never confirmed, even one in daily use. To keep what such an account has, mark the address confirmed
+  or have the person use the password reset instead. `UserInviteOperations`' public constructor now takes an `IMfaStore`
+  and, optionally, an `IRevokedTokenStore`.
 - **A mailed password or invitation link counts only for the address it was sent to.** Once the account's address has
   changed, by a directory or anything else, the link answers `400 invalid_token`; it used to set the password and
   confirm the new address. The grant now carries a digest of the address in the new `PersistedGrant.SentToHash`, which the
@@ -586,7 +614,9 @@
   an account whose address was never confirmed (two clear its earlier sign-in methods, one remembers that they were
   cleared) are now made on the account as stored, again where another write got there first. A sign-in that finds the
   account deactivated there answers `account_disabled`. One that finds its address changed, or keeps finding it changed,
-  while writing the names or the note is sent back with `oidc_error` or `saml_error` to sign in again. **An adoption
+  while writing the names or the note is sent back with `oidc_error` or `saml_error` to sign in again. So is a first
+  sign-in that was to adopt an unconfirmed account and finds it confirmed as it writes the names: nothing is removed or
+  linked, so a password its owner has just set stays, and the next sign-in adopts a confirmed account. **An adoption
   still answers `500`, with nothing linked,** where the account is found confirmed, deactivated, at another address or
   adopted by another sign-in as its password is about to be cleared (nothing is removed then), where the address changes
   before the adoption is remembered, and where the account has changed again at every one of five attempts. Signing in

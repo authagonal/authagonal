@@ -25,6 +25,8 @@ public sealed class OrganizationScimMovedAccountTests : IAsyncLifetime
     private const string Outside = "somebody@elsewhere.test";
     private const string Lapsed = "somebody@later.test";
     private const string Password = "Test1234!";
+    private const string AcceptedRecord =
+        "authagonal:server_record_no_registration_can_write:address_confirmed_by_link";
 
     private readonly OidcMockHandler _oidc = new() { Email = Email, Subject = "upstream-person" };
     private SqlDataSource _state = null!;
@@ -105,6 +107,66 @@ public sealed class OrganizationScimMovedAccountTests : IAsyncLifetime
         await AssertStartsAfreshAsync(kind, connection, userId, Lapsed);
     }
 
+    // Accepted through the connection by the person at one address, and moved by the directory to another's.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnInvitationAcceptedThroughTheConnection_IsNotAcceptedForTheNextAddress(string kind)
+    {
+        var created = await OkAsync(_directory.PostAsJsonAsync("/scim/v2/Users", new { userName = Email }), HttpStatusCode.Created);
+        var userId = created.GetProperty("id").GetString()!;
+        await OkAsync(_admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}/members/{userId}", new { status = "invited" }));
+        var connection = await ConnectionAsync(kind);
+        Assert.Equal("/", await FederateAsync(kind, connection));
+        Assert.Single(await _factory.UserStore.GetLoginsAsync(userId));
+        await MoveAsync(userId, "bob@partner.test");
+        Assert.Equal("bob@partner.test", (await _factory.UserStore.GetAsync(userId))!.Email);
+        // Still linked, and signing in asserts the address the account has left, which says nothing of the new one.
+        await FederateAsync(kind, connection);
+
+        await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
+        Assert.Empty(await _factory.UserStore.GetLoginsAsync(userId));
+        await AcceptLastInvitationAsync();
+        await FederateAsync(kind, connection);
+
+        Assert.Empty(await _factory.UserStore.GetLoginsAsync(userId));
+        Assert.NotEqual(userId, (await _factory.UserStore.FindByEmailAsync(Email))?.Id);
+    }
+
+    // A sign-in through the connection is the holder of the address showing they hold it: the one that made the
+    // account, and a later one alike.
+    [Theory]
+    [InlineData("oidc", false)]
+    [InlineData("oidc", true)]
+    [InlineData("saml", false)]
+    [InlineData("saml", true)]
+    public async Task AnAccountThatSignedInThroughTheConnection_KeepsWhatItHas_OnceItsAddressIsUnconfirmed(
+        string kind, bool signsInAgain)
+    {
+        var connection = await ConnectionAsync(kind);
+        Assert.Equal("/", await FederateAsync(kind, connection));
+        var userId = (await _factory.UserStore.FindByEmailAsync(Email))!.Id;
+        var user = (await _factory.UserStore.GetAsync(userId))!;
+        user.EmailConfirmed = false;
+        // Nothing on record, as on an account from a release that wrote no such record.
+        if (signsInAgain)
+            user.CustomAttributes.Remove(AcceptedRecord);
+        await _factory.UserStore.UpdateAsync(user);
+        if (signsInAgain)
+            Assert.Equal("/", await FederateAsync(kind, connection));
+
+        await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
+
+        Assert.Single(await _factory.UserStore.GetLoginsAsync(userId));
+    }
+
+    private Task<JsonElement> AcceptLastInvitationAsync()
+    {
+        var url = _factory.EmailService.SentEmails.Last().CallbackUrl;
+        var invitation = HttpUtility.ParseQueryString(new Uri(url).Query)["p"]!;
+        return OkAsync(_client.PostAsJsonAsync("/api/auth/reset-password", new { token = invitation, newPassword = Password }));
+    }
+
     private async Task AssertStartsAfreshAsync(string kind, string connection, string userId, string address)
     {
         await MoveAsync(userId, address);
@@ -113,9 +175,7 @@ public sealed class OrganizationScimMovedAccountTests : IAsyncLifetime
         Assert.False(moved.EmailConfirmed);
 
         await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
-        var url = _factory.EmailService.SentEmails.Last().CallbackUrl;
-        var invitation = HttpUtility.ParseQueryString(new Uri(url).Query)["p"]!;
-        await OkAsync(_client.PostAsJsonAsync("/api/auth/reset-password", new { token = invitation, newPassword = Password }));
+        await AcceptLastInvitationAsync();
         await FederateAsync(kind, connection);
 
         Assert.Empty(await _factory.UserStore.GetLoginsAsync(userId));

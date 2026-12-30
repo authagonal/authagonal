@@ -675,8 +675,6 @@ public sealed class OrganizationSelector(
             OpenInvitations.KeepOpen(next, existing);
             if (existing is null && next.InvitedAt is not null)
                 next.JoinedAt = null;
-            if (existing is not null && users is not null)
-                await OpenInvitations.KeepAcceptanceAsync(users, existing, next, logger, ct);
             return next;
         }
 

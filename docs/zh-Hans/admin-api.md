@@ -286,7 +286,7 @@ Content-Type: application/json
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-生成新链接并发送。返回 `200`,内容为 `{ "sent": true }`。用户未知时为 `404 user_not_found`,地址确认后为 `400 already_accepted`(请使用密码重置),邮件无法发送时为 `502 invite_email_failed`。如果该地址从未确认过，且账户上还没有任何邀请被接受，会先移除账户的密码、外部登录、第二因素、会话和授权(已经发出的密码链接和邀请链接除外)。
+生成新链接并发送。返回 `200`,内容为 `{ "sent": true }`。用户未知时为 `404 user_not_found`,地址确认后为 `400 already_accepted`(请使用密码重置),邮件无法发送时为 `502 invite_email_failed`。如果该地址从未确认过，且账户上没有为其当前地址记录过接受，会先移除账户的密码、外部登录、第二因素、会话和授权(已经发出的密码链接和邀请链接除外)。来自旧版本且仍未确认的账户没有这条记录,除非升级后通过受信任连接的登录已经记录下来;在此之前,这包括在 v0.32.0 上仅通过连接登录接受邀请的账户:重新发送会让账户从头开始,本人需从邮件中重新接受。参见[组织](organizations)。
 
 ## MFA 管理 {#mfa-management}
 
@@ -600,7 +600,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 列表使用 `?cursor={cursor}&limit={limit}` 分页:`limit` 限制在 1..200(默认 50),响应为 `{ "items": [...], "nextCursor": "..." }`,最后一页的 `nextCursor` 为 null。请原样传回 `nextCursor`;列表未发出过的游标返回 `400 invalid_cursor`。
 
-组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。`domainsCheckedAt` 是[复查](organizations#re-checking-a-verified-domain)最近一次查询该组织的健康域名且这些查询全部完成的时间;在复查设置它之前省略,更新无法改变它。`scim`,即组织的 [SCIM 设置](#scim-settings),在没有设置时省略,也只通过它自己的路由改变。
+组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。`domainsCheckedAt` 是[复查](organizations#re-checking-a-verified-domain)最近一次一起查询没有自己日期的健康域名的时间；在复查设置它之前省略，更新无法改变它。检查未能完成的域名，在组织的行有空间时带有自己的 `lastConfirmedAt`。`scim`,即组织的 [SCIM 设置](#scim-settings),在没有设置时省略,也只通过它自己的路由改变。
 
 ### 列出组织 {#list-organizations}
 

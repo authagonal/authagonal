@@ -11,11 +11,12 @@ namespace Authagonal.Server.Services;
 /// </summary>
 /// <remarks>
 /// <para>
-/// An invitation is open from the invite until the person accepts it. Removal by a directory or an administrator,
-/// adding them again and deleting the organisation leave it open. <see cref="CloseAsync"/> ends it, and is called by
-/// the person following a mailed link (all of the account's), by a sign-in through the organisation's own connection
-/// (that organisation's), and by an administrator adding the member or setting them active (that organisation's).
-/// Nothing a directory does ends one.
+/// An invitation is open from the invite until the person accepts it. Removal by a directory or an administrator and
+/// adding them again leave it open, and so does deleting the organisation, but for an account with an acceptance on
+/// record or one an organisation's directory made and is still linked to (<see cref="RememberDeletedAsync"/>).
+/// <see cref="CloseAsync"/> ends it, and is called by the person following a mailed link (all of the account's), by a
+/// sign-in through the organisation's own connection (that organisation's), and by an administrator adding the member
+/// or setting them active (that organisation's). Nothing a directory does ends one.
 /// </para>
 /// <para>
 /// A membership row holds an open invitation when its status is invited, or it has an InvitedAt and no JoinedAt.
@@ -133,6 +134,24 @@ internal static class OpenInvitations
                 : row is { InvitedAt: not null, JoinedAt: not null }
                     && account.CustomAttributes.Remove(NoteAttribute + row.OrganizationId), ct);
 
+    /// <summary>
+    /// For an open invitation whose row is going with its organisation. It stays noted for somebody who was only ever
+    /// invited. An account with an acceptance on record for its address, or one that an organisation's directory made
+    /// and is still linked to (this one's or another's), goes back to what it was before the invitation: no note of
+    /// this organisation's.
+    /// </summary>
+    internal static async Task RememberDeletedAsync(
+        IOrganizationMembershipStore memberships, IUserStore users, OrganizationMembership row, ILogger logger,
+        CancellationToken ct)
+    {
+        var madeByDirectory = (await memberships.ListByUserAsync(row.UserId, ct)).Append(row)
+            .Any(m => m.Scim is { CreatedAccount: true, Unlinked: false });
+        await OrganizationOperations.ChangeAccountAsync(users, row.UserId, account =>
+            UserInviteOperations.HasAccepted(account) || madeByDirectory
+                ? account.CustomAttributes.Remove(NoteAttribute + row.OrganizationId)
+                : OrganizationOperations.NoteRemoval(account, NoteAttribute, row.OrganizationId, Invited(row), logger), ct);
+    }
+
     /// <summary><see cref="RememberAsync"/> for every membership of the account, for when all of them are about to
     /// go.</summary>
     internal static async Task RememberAllAsync(
@@ -191,19 +210,6 @@ internal static class OpenInvitations
         row.InvitedAt ??= was.CreatedAt;
         row.JoinedAt = null;
     }
-
-    /// <summary>
-    /// For a write about to take JoinedAt off <paramref name="was"/>, whose two dates say its person accepted: the
-    /// account is marked so first, as following a mailed link marks it. <see cref="UserInviteOperations"/> reads
-    /// that before an invitation is sent again, and takes the sign-in methods off an account that shows neither.
-    /// </summary>
-    internal static Task KeepAcceptanceAsync(
-        IUserStore users, OrganizationMembership was, OrganizationMembership row, ILogger logger,
-        CancellationToken ct) =>
-        was is { InvitedAt: not null, JoinedAt: not null } && row.JoinedAt is null
-            ? OrganizationOperations.ChangeAccountAsync(
-                users, was.UserId, account => UserInviteOperations.NoteAccepted(account, logger), ct)
-            : Task.CompletedTask;
 
     /// <summary>
     /// For an administrator setting the member "invited", before the status is changed: a new invitation, where the

@@ -214,6 +214,16 @@ internal sealed class SignInRuleSnapshot
     public string? AdmittingHolderOf(string domain) =>
         Held(domain) is { } held && !_lapsed.Contains(held.Domain) ? held.OrganizationId : null;
 
+    /// <summary>
+    /// The organisation that has verified <paramref name="domain"/> itself, not a parent of it, and whether that
+    /// claim has lapsed; null when none has.
+    /// </summary>
+    public (string OrganizationId, bool Lapsed)? VerifiedClaimOn(string domain)
+    {
+        var key = OrganizationDomain.Normalize(domain);
+        return _holders.TryGetValue(key, out var organizationId) ? (organizationId, _lapsed.Contains(key)) : null;
+    }
+
     private (string Domain, string OrganizationId)? Held(string domain)
     {
         foreach (var candidate in SignInRuleService.DomainAndParents(domain))

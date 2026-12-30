@@ -400,7 +400,7 @@ public sealed class OrganizationDomainRecheckRowTests
         var lookups = 0;
         var operations = new OrganizationOperations(
             store, new WritableOrganizationMembershipStore(), new InMemoryUserStore(), new RecordingAuditLogger(),
-            new Resolver(() =>
+            new Resolver(async _ =>
             {
                 // The first finds its record, which alone would be stamped; the second misses.
                 if (++lookups == 1)
@@ -427,7 +427,7 @@ public sealed class OrganizationDomainRecheckRowTests
         var clock = new FakeTimeProvider(HealthyMonth.Start);
         var operations = new OrganizationOperations(
             store, new WritableOrganizationMembershipStore(), new InMemoryUserStore(), new RecordingAuditLogger(),
-            new Resolver(() =>
+            new Resolver(async _ =>
             {
                 clock.Advance(TimeSpan.FromMinutes(1));
                 return [OrganizationDomainRecord.Value(HealthyMonth.Seed(1).Domains[0].VerificationToken)];
@@ -453,11 +453,117 @@ public sealed class OrganizationDomainRecheckRowTests
         Assert.Equal(HealthyMonth.Name(0), Assert.Single(shown.Domains).Domain);
     }
 
-    private sealed class Resolver(Func<IReadOnlyList<string>> answer) : ITxtResolver
+    private sealed class Resolver(Func<string, Task<IReadOnlyList<string>>> answer) : ITxtResolver
     {
-        public Task<IReadOnlyList<string>> ResolveTxtAsync(string name, CancellationToken ct = default) =>
-            Task.FromResult(answer());
+        public Task<IReadOnlyList<string>> ResolveTxtAsync(string name, CancellationToken ct = default) => answer(name);
     }
+
+    // The date a claim whose check did not complete is given takes room the row may not have.
+    [Fact]
+    public async Task AStampThatDoesNotFitWithTheDateOfAnIncompleteCheck_IsWrittenWithoutIt()
+    {
+        var inner = new WritableOrganizationStore();
+        await inner.UpsertAsync(HealthyMonth.Seed(3));
+        var stamped = HealthyMonth.Seed(3);
+        stamped.DomainsCheckedAt = HealthyMonth.Start;
+        var dns = HealthyMonth.Published(3);
+        dns.Fail(OrganizationDomainRecord.Name(HealthyMonth.Name(1)), new TimeoutException());
+        dns.Fail(new OrganizationDomainRecheckOptions().ControlName, new TimeoutException());
+        var operations = HealthyMonth.Operations(
+            new SizeLimited(inner) { Limit = SizeLimited.Size(stamped) + 10 }, dns, new FakeTimeProvider(HealthyMonth.Start));
+
+        var result = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        var stored = (await inner.GetAsync(HealthyMonth.Id))!;
+        Assert.Equal(HealthyMonth.Start, stored.DomainsCheckedAt);
+        Assert.All(stored.Domains, claim => Assert.Null(claim.LastConfirmedAt));
+        Assert.Equal((3, 1), (result.Lookups, result.Failed));
+    }
+
+    // The stamp speaks for no claim with a date of its own, so where all have one a refused miss writes nothing.
+    [Fact]
+    public async Task WhereEveryClaimHasADateOfItsOwn_ARefusedMissStampsNothing()
+    {
+        var inner = new WritableOrganizationStore();
+        var seed = HealthyMonth.Seed(2);
+        foreach (var claim in seed.Domains) claim.LastConfirmedAt = HealthyMonth.Start.AddHours(-30);
+        await inner.UpsertAsync(seed);
+        var store = new CountingStore(new NoRoomForAMiss(inner));
+        var operations = HealthyMonth.Operations(store, HealthyMonth.Published(0), new FakeTimeProvider(HealthyMonth.Start));
+
+        var result = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal((2, 2), (result.Lookups, result.Failed));
+        Assert.Equal(0, store.Writes);
+    }
+
+    [Theory]
+    [InlineData(0.95, 1)]
+    [InlineData(0.85, 0)]
+    public async Task ADatedClaim_IsLookedUpFromNineTenthsOfTheInterval(double intervals, int lookups)
+    {
+        var store = new WritableOrganizationStore();
+        var seed = HealthyMonth.Seed(1);
+        var interval = TimeSpan.FromHours(new OrganizationDomainRecheckOptions().IntervalHours);
+        seed.Domains[0].LastConfirmedAt = HealthyMonth.Start - interval * intervals;
+        await store.UpsertAsync(seed);
+        var operations = HealthyMonth.Operations(store, HealthyMonth.Published(1), new FakeTimeProvider(HealthyMonth.Start));
+
+        var result = await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        Assert.Equal(lookups, result.Lookups);
+    }
+
+    [Fact]
+    public async Task ACheckThatDidNotComplete_LeavesADateTheClaimWasGivenMeanwhile()
+    {
+        var store = new WritableOrganizationStore();
+        await store.UpsertAsync(HealthyMonth.Seed(2));
+        var dns = HealthyMonth.Published(2);
+        dns.Fail(OrganizationDomainRecord.Name(HealthyMonth.Name(1)), new TimeoutException());
+        dns.Fail(new OrganizationDomainRecheckOptions().ControlName, new TimeoutException());
+        var meanwhile = HealthyMonth.Start.AddHours(-1);
+        var operations = WhileLookingUp(store, dns, 1, claim => claim.LastConfirmedAt = meanwhile);
+
+        await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        var stored = (await store.GetAsync(HealthyMonth.Id))!;
+        Assert.Equal(HealthyMonth.Start, stored.DomainsCheckedAt);
+        Assert.Equal(meanwhile, stored.Domains[1].LastConfirmedAt);
+    }
+
+    [Fact]
+    public async Task ARecordFound_LeavesADateLaterThanWhenItsLookupStarted()
+    {
+        var store = new WritableOrganizationStore();
+        var seed = HealthyMonth.Seed(1);
+        seed.Domains[0].LastConfirmedAt = HealthyMonth.Start.AddHours(-30);
+        await store.UpsertAsync(seed);
+        var later = HealthyMonth.Start.AddHours(1);
+        var operations = WhileLookingUp(store, HealthyMonth.Published(1), 0, claim => claim.LastConfirmedAt = later);
+
+        await operations.RevalidateDomainsAsync(new OrganizationDomainRecheckOptions(), null, default);
+
+        var stored = (await store.GetAsync(HealthyMonth.Id))!;
+        Assert.Equal(HealthyMonth.Start, stored.DomainsCheckedAt);
+        Assert.Equal(later, stored.Domains[0].LastConfirmedAt);
+    }
+
+    // Operations over a resolver that changes the looked-up claim, as another writer might, before it answers.
+    private static OrganizationOperations WhileLookingUp(
+        WritableOrganizationStore store, FakeTxtResolver dns, int index, Action<OrganizationDomain> change) => new(
+        store, new WritableOrganizationMembershipStore(), new InMemoryUserStore(), new RecordingAuditLogger(),
+        new Resolver(async name =>
+        {
+            if (name == OrganizationDomainRecord.Name(HealthyMonth.Name(index)))
+                await store.TryUpdateAsync(HealthyMonth.Id, org =>
+                {
+                    change(org.Domains[index]);
+                    return true;
+                });
+            return await dns.ResolveTxtAsync(name);
+        }),
+        NullLogger<OrganizationOperations>.Instance, timeProvider: new FakeTimeProvider(HealthyMonth.Start));
 
     // Refuses any write that leaves a miss on a claim, as a row with no room left does.
     private sealed class NoRoomForAMiss(WritableOrganizationStore inner) : IOrganizationStore

@@ -800,12 +800,17 @@ public sealed class DuendeMigrationEngine(
                     // The source's flag says nothing about a factor enrolled here, so a rerun does not turn MFA
                     // off over one.
                     if (!user.MfaEnabled) user.MfaEnabled = await HasMfaHereAsync(user.Id, options, ct);
-                    // The row written over is the only record that its holder had the use of the account: a
-                    // confirmed address, or the mark an earlier change left. The source's row carries neither.
-                    if (!user.EmailConfirmed
-                        && await stores.Users.GetAsync(user.Id, ct) is { } held
-                        && (held.EmailConfirmed || held.CustomAttributes.ContainsKey(UserInviteOperations.ConfirmedByLinkAttribute)))
-                        UserInviteOperations.NoteAccepted(user, _logger);
+                    // The row written over is the only record of which address was confirmed: the source's row carries
+                    // none. A note already there stays. Where this write takes the confirmation or the address away,
+                    // that address is noted instead, unless the note is of the address the account ends up with.
+                    if (await stores.Users.GetAsync(user.Id, ct) is { } held)
+                    {
+                        if (held.CustomAttributes.TryGetValue(UserInviteOperations.ConfirmedByLinkAttribute, out var accepted))
+                            OwnMarks.TryAdd(user, UserInviteOperations.ConfirmedByLinkAttribute, accepted, _logger);
+                        if (held.EmailConfirmed && !UserInviteOperations.HasAccepted(user)
+                            && (!user.EmailConfirmed || !string.Equals(held.Email, user.Email, StringComparison.OrdinalIgnoreCase)))
+                            UserInviteOperations.NoteAccepted(user, held.Email, _logger);
+                    }
 
                     try
                     {

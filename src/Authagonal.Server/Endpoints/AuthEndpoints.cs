@@ -1372,7 +1372,8 @@ public static class AuthEndpoints
         // confirmed account with nothing staged it only accepts an invitation.
         var rotates = !confirmed.EmailConfirmed || promotedStagedCredential;
         confirmed.EmailConfirmed = true;
-        NoteConfirmedByLink(confirmed, logger);
+        // Left off an account with no room for it, so that the link still does what it was mailed for.
+        UserInviteOperations.NoteAccepted(confirmed, confirmed.Email, logger);
         if (rotates)
             confirmed.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         confirmed.UpdatedAt = DateTimeOffset.UtcNow;
@@ -1721,7 +1722,7 @@ public static class AuthEndpoints
             if (mailed)
             {
                 account.EmailConfirmed = true;
-                NoteConfirmedByLink(account, logger);
+                UserInviteOperations.NoteAccepted(account, account.Email, logger);
             }
             // Refresh the stored locale from the reset page's UI language (optional, no extra write).
             if (resetLocale is not null) account.Locale = resetLocale;
@@ -2428,13 +2429,6 @@ public static class AuthEndpoints
         left is null || right is null
             ? ReferenceEquals(left, right)
             : CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(left), Encoding.UTF8.GetBytes(right));
-
-    // Left off an account with no room for it, so that the link still does what it was mailed for.
-    private static void NoteConfirmedByLink(AuthUser user, ILogger logger)
-    {
-        if (!user.CustomAttributes.ContainsKey(UserInviteOperations.ConfirmedByLinkAttribute))
-            OwnMarks.TryAdd(user, UserInviteOperations.ConfirmedByLinkAttribute, DateTimeOffset.UtcNow.ToString("O"), logger);
-    }
 
     /// <summary>
     /// The custom attributes a self-service caller may set: allow-listed by key, bounded in count and

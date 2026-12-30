@@ -534,10 +534,9 @@ public static class UserEndpoints
                 // A confirmation is of the address the request read, not of one the account was moved to since.
                 && (!confirmed || string.Equals(account.Email, then.Email, StringComparison.OrdinalIgnoreCase)))
             {
-                // Somebody whose address was confirmed had the use of the account, and an invitation sent after this
-                // is to take nothing from them.
-                if (account.EmailConfirmed && !confirmed)
-                    UserInviteOperations.NoteAccepted(account, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!));
+                // Either way this address is one that was confirmed: from now on, or until now.
+                if (confirmed || account.EmailConfirmed)
+                    UserInviteOperations.NoteAccepted(account, account.Email, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!));
                 account.EmailConfirmed = confirmed;
             }
 
@@ -705,8 +704,7 @@ public static class UserEndpoints
         user.EmailConfirmed = true;
         user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         user.UpdatedAt = DateTimeOffset.UtcNow;
-        // Confirmed by hand, the account counts as accepted: a later invitation removes nothing from it.
-        UserInviteOperations.NoteAccepted(user, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!));
+        UserInviteOperations.NoteAccepted(user, user.Email, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!));
 
         await userStore.UpdateAsync(user, ct);
 

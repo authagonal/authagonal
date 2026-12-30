@@ -8,6 +8,7 @@ using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Services.OrganizationEvents;
+using Authagonal.Server.Services.Scim;
 
 namespace Authagonal.Server.Services;
 
@@ -262,11 +263,11 @@ public sealed partial class OrganizationOperations(
         return OperationResult<bool>.Ok(true);
     }
 
-    // Deleting the organisation is not its people's accepting: an open invitation is noted before its row goes.
+    // Deleting the organisation is not its people's accepting: somebody only invited is noted before the row goes.
     private async Task DeleteWithOrganizationAsync(OrganizationMembership membership, CancellationToken ct)
     {
         if (OpenInvitations.IsOpen(membership))
-            await OpenInvitations.RememberAsync(userStore, membership, logger, ct);
+            await OpenInvitations.RememberDeletedAsync(membershipStore, userStore, membership, logger, ct);
         await DeleteMembershipAsync(membership.OrganizationId, membership.UserId, ct);
     }
 
@@ -452,7 +453,6 @@ public sealed partial class OrganizationOperations(
             }
 
             membership.UpdatedAt = DateTimeOffset.UtcNow;
-            await OpenInvitations.KeepAcceptanceAsync(userStore, read, membership, logger, ct);
             if (await membershipStore.ReplaceIfUnchangedAsync(read, membership, ct))
                 break;
             if (attempt == 5)
@@ -476,20 +476,25 @@ public sealed partial class OrganizationOperations(
             MembershipDto.From(membership, await userStore.GetAsync(userId, ct)));
     }
 
-    // An administrator adding or setting the member active ends the organisation's invitation. The membership is
-    // written by now, so a store's failure here does not fail the request.
+    // An administrator adding or setting the member active ends the organisation's invitation, and lets in one a
+    // directory's unfinished add had not. The membership is written by now, so a store's failure here does not fail
+    // the request.
     private async Task CloseForAdministratorAsync(string organizationId, string userId)
     {
         try
         {
+            // The row as stored: the mark names it.
+            if (await membershipStore.GetAsync(organizationId, userId, CancellationToken.None) is { } row)
+                await ChangeAccountAsync(userStore, userId,
+                    account => OrganizationScimWriter.MarkAdmittedByAdministrator(account, row), CancellationToken.None);
             await OpenInvitations.CloseAsync(
                 membershipStore, userStore, userId, organizationId, logger, CancellationToken.None);
         }
         catch (Exception ex)
         {
             logger.LogError(ex,
-                "Could not end the invitation of {UserId} to organization {OrganizationId}, who is a member now; "
-                + "setting them active again ends it", userId, organizationId);
+                "Could not end the invitation or the unfinished add of {UserId} to organization {OrganizationId}, "
+                + "who is a member now; setting them active again ends it", userId, organizationId);
         }
     }
 

@@ -456,6 +456,24 @@ public static class OidcEndpoints
 
         email = email.ToLowerInvariant();
 
+        // Whether the provider disowns the address: the token's word, and, where the token named the address and said
+        // nothing of email_verified, userinfo's. An address the token did not carry has had userinfo read for it above.
+        // Asked at most once, and only by a sign-in about to adopt an account or to record its address.
+        var userinfoAsked = false;
+        async Task<bool> EmailDisownedAsync()
+        {
+            if (!emailDenied && !userinfoAsked && tokenCarriedEmail && !validationResult.Claims.ContainsKey("email_verified")
+                && !string.IsNullOrEmpty(accessToken) && !string.IsNullOrEmpty(discovery.UserinfoEndpoint))
+            {
+                userinfoAsked = true;
+                emailDenied = await UserinfoDisownsEmailAsync(
+                    httpClientFactory, discovery.UserinfoEndpoint, accessToken, sub, email,
+                    stateData.ConnectionId, logger, ct);
+            }
+
+            return emailDenied;
+        }
+
         // Derive first/last name from "name" if given_name/family_name are not present
         if (string.IsNullOrEmpty(givenName) && !string.IsNullOrEmpty(name))
         {
@@ -520,21 +538,10 @@ public static class OidcEndpoints
                     return RedirectWithError(returnUrl, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
                 }
 
-                // A token that names the address and says nothing of email_verified leaves userinfo to disown
-                // it. Asked only here, so no other sign-in gains the call; and an address the token did not
-                // carry has had userinfo read for it above.
-                if (tokenCarriedEmail && !validationResult.Claims.ContainsKey("email_verified")
-                    && !string.IsNullOrEmpty(accessToken) && !string.IsNullOrEmpty(discovery.UserinfoEndpoint))
-                {
-                    emailDenied = await UserinfoDisownsEmailAsync(
-                        httpClientFactory, discovery.UserinfoEndpoint, accessToken, sub, email,
-                        stateData.ConnectionId, logger, ct);
-                }
-
                 // Adoption also needs an upstream that has not disowned the address, a connection that may
                 // speak for its domain given which organisation has verified it, and, for an organisation's
                 // own connection, an account that is not another organisation's.
-                if (!emailDenied)
+                if (!await EmailDisownedAsync())
                     adoption = await FederatedDomainTrust.MayAdoptAsync(
                         organizationStore, memberships, stateData.ConnectionId, config.OrganizationId,
                         config.AllowedDomains, emailDomain, existingByEmail, logger, ct);
@@ -626,7 +633,8 @@ public static class OidcEndpoints
             // and neither does the domain-routing check below — at squat time the victim domain has not
             // onboarded, so it has no row and the check passes. What closes the takeover is that adoption no
             // longer inherits another connection's login binding; see FederationAdoptionPolicy.
-            if (!emailVerified)
+            // The token's denial stands too where it named no address and userinfo, which supplied one, says it is verified.
+            if (!emailVerified || emailDenied)
             {
                 logger.LogWarning(
                     "JIT rejected for OIDC connection {ConnectionId}: upstream did not verify email {Email}",
@@ -682,6 +690,12 @@ public static class OidcEndpoints
 
             if (string.IsNullOrWhiteSpace(config.OrganizationId) && standing == FederatedDomainTrust.Standing.Vouches)
                 FederatedAdoptionReset.RememberCreated(user, logger);
+            if (await FederatedDomainTrust.IsTrustedForAsync(
+                organizationStore, config.OrganizationId, config.AllowedDomains, jitEmailDomain, logger, ct))
+            {
+                user.CustomAttributesRoom ??= OwnMarks.RoomBeforeItIsRead;
+                UserInviteOperations.NoteAccepted(user, email, logger);
+            }
 
             await userStore.CreateAsync(user, ct);
             createdUser = true;
@@ -746,6 +760,13 @@ public static class OidcEndpoints
         // Before the link below, so a removal that fails leaves the account unadopted.
         if (adoptedUnconfirmed)
         {
+            // Confirmed since that was decided, as the name write found: whoever confirmed the address may have just
+            // set the password, so nothing is removed or linked, and the next sign-in is judged on the account as it is.
+            if (user.EmailConfirmed)
+            {
+                logger.LogWarning("OIDC login for user {UserId} stopped: its address was confirmed while signing in", user.Id);
+                return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+            }
             user = await FederatedAdoptionReset.AdoptAsync(
                 user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
                 userStore, mfaStore, grantStore,
@@ -754,7 +775,9 @@ public static class OidcEndpoints
             if (adoption == FederatedDomainTrust.Adoption.Trusted)
             {
                 var (outcome, current) = await FederatedSignInWrite.ApplyAsync(
-                    userStore, user, account => UserInviteOperations.NoteAccepted(account, logger), ct);
+                    userStore, user,
+                    account => string.Equals(account.Email, email, StringComparison.OrdinalIgnoreCase)
+                        && UserInviteOperations.NoteAccepted(account, email, logger), ct);
                 if (current is null)
                 {
                     logger.LogWarning("OIDC login for user {UserId} stopped while the account was being adopted: {Outcome}", user.Id, outcome);
@@ -768,6 +791,24 @@ public static class OidcEndpoints
                 logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
                 return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
             }
+        }
+        // A later sign-in through such a provider accepts too, where it asserts the address the account has and no
+        // acceptance is on record for that address. It asks of the address what adoption asks.
+        else if (!createdUser && !emailDenied && !UserInviteOperations.HasAccepted(user)
+            && string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase)
+            && UserInviteOperations.HasRoomToNoteAccepted(user, logger)
+            && await FederatedDomainTrust.MayRecordLaterSignInAsync(
+                signInRules, organizationStore, ssoDomainStore, stateData.ConnectionId,
+                config.OrganizationId, config.AllowedDomains, emailDomain, logger, ct)
+            && !await EmailDisownedAsync())
+        {
+            var (outcome, current) = await FederatedSignInWrite.NoteAcceptedAsync(userStore, user, email, logger, ct);
+            if (current is null)
+            {
+                logger.LogWarning("OIDC login for user {UserId} stopped while its acceptance was being written: {Outcome}", user.Id, outcome);
+                return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(outcome));
+            }
+            user = current;
         }
 
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or

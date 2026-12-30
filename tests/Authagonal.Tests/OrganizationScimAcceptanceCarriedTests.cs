@@ -27,6 +27,7 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
 {
     private const string Acme = "org-acme";
     private const string Beta = "org-beta";
+    private const string Gamma = "org-gamma";
     private const string Users = "/scim/v2/Users";
     private const string Invited = "person@acme.test";
     private const string Moved = "person@acme-two.test";
@@ -55,6 +56,146 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
     }
 
     public virtual async Task DisposeAsync() => await _factory.DisposeAsync();
+
+    // The deletion takes the row that held the invitation. It is noted on the account only for somebody with nothing
+    // more than the invitation: no acceptance on record for the address, and no directory of the organization that made
+    // the account and is still linked to it.
+    [Theory]
+    [InlineData("only invited", true)]
+    [InlineData("accepted", false)]
+    [InlineData("accepted at another organization", false)]
+    [InlineData("accepted at an address it has left", true)]
+    [InlineData("removed while open, then confirmed and invited again", false)]
+    [InlineData("made by the directory", false)]
+    [InlineData("linked by the directory to their own account", true)]
+    [InlineData("made by the directory, deleted by it and invited again", true)]
+    public async Task ADeletedOrganization_NotesItsInvitation_OnlyForSomebodyOnlyInvited(string who, bool noted)
+    {
+        string userId;
+        var members = $"/api/v1/organizations/{Acme}/members";
+        Task InvitedAgainAsync() => OkAsync(_admin.PutAsJsonAsync(
+            $"{members}/{userId}", new { status = MembershipStatus.Invited }));
+        async Task<string> DirectoryMadeAsync() =>
+            (await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created))
+                .GetProperty("id").GetString()!;
+
+        switch (who)
+        {
+            case "only invited":
+                userId = await InviteAsync(Invited, Acme);
+                break;
+            case "accepted" or "accepted at an address it has left":
+                userId = await InviteAsync(Invited, Acme);
+                await AcceptAsync();
+                await InvitedAgainAsync();
+                if (who != "accepted")
+                {
+                    var account = (await Accounts.GetAsync(userId))!;
+                    (account.Email, account.NormalizedEmail) = (Moved, Moved.ToUpperInvariant());
+                    await Accounts.UpdateAsync(account);
+                }
+                break;
+            case "accepted at another organization":
+                userId = await InviteAsync(Invited, Beta);
+                await AcceptAsync();
+                await OkAsync(_admin.PostAsJsonAsync(members, new { userId, status = MembershipStatus.Invited }),
+                    HttpStatusCode.Created);
+                break;
+            case "removed while open, then confirmed and invited again":
+                userId = await InviteAsync(Invited, Acme);
+                await RemoveByAdminAsync(userId, Acme);
+                await OkAsync(_admin.PutAsJsonAsync("/api/v1/profile/", new { userId, emailConfirmed = true }));
+                await OkAsync(_admin.PostAsJsonAsync(members, new { userId, status = MembershipStatus.Invited }),
+                    HttpStatusCode.Created);
+                break;
+            case "made by the directory":
+                userId = await DirectoryMadeAsync();
+                await InvitedAgainAsync();
+                break;
+            case "linked by the directory to their own account":
+                userId = await AddAsInvitedAsync();
+                await CreateAsync(_directory, userId, true);
+                break;
+            default:
+                userId = await DirectoryMadeAsync();
+                await DeleteAsync(_directory, userId);
+                await OkAsync(_admin.PostAsJsonAsync(members, new { userId, status = MembershipStatus.Invited }),
+                    HttpStatusCode.Created);
+                break;
+        }
+
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Acme}"), HttpStatusCode.NoContent);
+
+        Assert.Equal(noted, (await Accounts.GetAsync(userId))!.CustomAttributes.ContainsKey(OpenInvitations.NoteAttribute + Acme));
+    }
+
+    // The directory that made an account and is still linked to it goes on moving its address after another
+    // organization, which had invited the account, is deleted. (With a sign-in first: LaterSignInAcceptanceTests.)
+    [Theory]
+    [InlineData("patch")]
+    [InlineData("put")]
+    public async Task DeletingAnOrganizationThatInvitedTheDirectorysAccount_LeavesTheDirectoryItsAddress(string verb)
+    {
+        var created = await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created);
+        var userId = created.GetProperty("id").GetString()!;
+        await OkAsync(_admin.PostAsJsonAsync(
+            $"/api/v1/organizations/{Beta}/members", new { userId, status = MembershipStatus.Invited }),
+            HttpStatusCode.Created);
+
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Beta}"), HttpStatusCode.NoContent);
+        await OkAsync(RenameAsync(userId, verb, Moved));
+
+        Assert.Equal(Moved, (await Accounts.GetAsync(userId))!.Email);
+    }
+
+    // Only the organization whose directory made the account speaks for it. One that added or linked it, and one whose
+    // directory has since unlinked it, leave the invitation noted.
+    [Theory]
+    [InlineData("added by an administrator")]
+    [InlineData("linked by its directory")]
+    [InlineData("made by its directory, which has since removed it")]
+    public async Task ADeletedOrganization_NotesItsInvitation_WhereAnotherDidNotMakeTheAccount(string other)
+    {
+        const string Theirs = "person@gamma.test";
+        await SeedOrganizationAsync(Gamma, "gamma.test", "gamma-two.test");
+        var (_, token) = await _factory.SeedScimClientAsync("directory-gamma", Gamma, organizationScoped: true);
+        var gamma = Bearer(token);
+        // With automatic membership on, a removal leaves a row behind, unlinked.
+        var organization = (await _factory.OrganizationStore.GetAsync(Gamma))!;
+        organization.AllowAutoMembership = true;
+        await _factory.OrganizationStore.UpsertAsync(organization);
+        var members = $"/api/v1/organizations/{Gamma}/members";
+
+        string userId;
+        if (other == "made by its directory, which has since removed it")
+        {
+            var created = await OkAsync(gamma.PostAsJsonAsync(Users, new { userName = Theirs }), HttpStatusCode.Created);
+            userId = created.GetProperty("id").GetString()!;
+            await DeleteAsync(gamma, userId);
+            await OkAsync(_admin.PostAsJsonAsync(
+                $"/api/v1/organizations/{Beta}/members", new { userId, status = MembershipStatus.Invited }),
+                HttpStatusCode.Created);
+        }
+        else
+        {
+            userId = await InviteAsync(Theirs, Beta);
+            if (other == "added by an administrator")
+                await OkAsync(_admin.PostAsJsonAsync(members, new { userId, status = MembershipStatus.Active }),
+                    HttpStatusCode.Created);
+            else
+                await OkAsync(gamma.PostAsJsonAsync(Users, new { userName = Theirs }), HttpStatusCode.Created);
+        }
+
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Beta}"), HttpStatusCode.NoContent);
+
+        Assert.True((await Accounts.GetAsync(userId))!.CustomAttributes.ContainsKey(OpenInvitations.NoteAttribute + Beta));
+        await gamma.PutAsJsonAsync($"{Users}/{userId}", new
+        {
+            userName = "person@gamma-two.test",
+            emails = new[] { new { value = "person@gamma-two.test", type = "work", primary = true } },
+        });
+        Assert.Equal(Theirs, (await Accounts.GetAsync(userId))!.Email);
+    }
 
     [Theory]
     [InlineData(false, false)]
@@ -406,14 +547,19 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
             Domains = [.. domains.Select(d => new OrganizationDomain { Domain = d, VerifiedAt = DateTimeOffset.UtcNow })],
         });
 
-    // An account that accepted before the acceptance was marked on it, or by signing in, shows it only by the two
-    // dates on its row. The row loses JoinedAt when it is set "invited" again, or suspended or removed from there.
+    // The record of an acceptance is on the account and names the address. The row's two dates say nothing about it,
+    // so an account with no record is started afresh, and what becomes of the row, which loses JoinedAt when it is set
+    // "invited" again, or suspended or removed from there, takes nothing from one that has it.
     [Theory]
-    [InlineData("an administrator sets invited")]
-    [InlineData("an administrator suspends it, stored as invited with both dates")]
-    [InlineData("the directory suspends it, stored as invited with both dates")]
-    [InlineData("the directory removes it, stored as invited with both dates")]
-    public async Task AnAcceptedMemberInvitedAgain_KeepsTheirSignInMethods(string then)
+    [InlineData("an administrator sets invited", true)]
+    [InlineData("an administrator suspends it, stored as invited with both dates", true)]
+    [InlineData("the directory suspends it, stored as invited with both dates", true)]
+    [InlineData("the directory removes it, stored as invited with both dates", true)]
+    [InlineData("an administrator sets invited", false)]
+    [InlineData("an administrator suspends it, stored as invited with both dates", false)]
+    [InlineData("the directory suspends it, stored as invited with both dates", false)]
+    [InlineData("the directory removes it, stored as invited with both dates", false)]
+    public async Task AnAcceptedMemberInvitedAgain_KeepsWhatTheAccountRecords(string then, bool recorded)
     {
         var mfa = _factory.Services.GetRequiredService<IMfaStore>();
         // Keeps a removed row, which is then what says they accepted.
@@ -422,7 +568,8 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await AcceptAsync();
         await CreateAsync(_directory, userId, null);
         var account = (await Accounts.GetAsync(userId))!;
-        account.CustomAttributes.Remove(UserInviteOperations.ConfirmedByLinkAttribute);
+        if (!recorded)
+            account.CustomAttributes.Remove(UserInviteOperations.ConfirmedByLinkAttribute);
         account.EmailConfirmed = false;
         account.MfaEnabled = true;
         var hash = account.PasswordHash;
@@ -454,9 +601,9 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await OkAsync(_admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
 
         var after = (await Accounts.GetAsync(userId))!;
-        Assert.Equal(hash, after.PasswordHash);
-        Assert.True(after.MfaEnabled);
-        Assert.Single(await mfa.GetCredentialsAsync(userId));
+        Assert.Equal(recorded, hash == after.PasswordHash);
+        Assert.Equal(recorded, after.MfaEnabled);
+        Assert.Equal(recorded ? 1 : 0, (await mfa.GetCredentialsAsync(userId)).Count);
     }
 
     // A tenant's own directory deleting the account takes every membership with it, and keeps the account. An open
@@ -482,13 +629,12 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         await AssertNotMovedAsync(userId);
     }
 
-    // An address stops being confirmed when an administrator says so, and somebody whose address was confirmed had the
-    // use of the account, so an invitation sent after that takes nothing from them. A directory's move to an address
-    // nothing vouches for records no such thing: the address may now be anybody's, so an invitation sent there starts
-    // the account afresh, unless an acceptance is on record from before.
+    // An address stops being confirmed when an administrator says so, or a directory moves it where nothing vouches
+    // for it. Either records which address was confirmed, so an invitation sent after that keeps what the account has
+    // where it is still at that address, and starts it afresh where it has been moved to another.
     [Theory]
     [InlineData("directory", false, false)]
-    [InlineData("directory", true, true)]
+    [InlineData("directory", true, false)]
     [InlineData("administrator", false, true)]
     public async Task AConfirmedAddressThatStopsBeingConfirmed_AndAResend(string how, bool acceptedBefore, bool kept)
     {
@@ -506,7 +652,7 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         var account = (await Accounts.GetAsync(userId))!;
         account.MfaEnabled = true;
         if (acceptedBefore)
-            account.CustomAttributes[UserInviteOperations.ConfirmedByLinkAttribute] = DateTimeOffset.UtcNow.ToString("O");
+            UserInviteOperations.NoteAccepted(account, account.Email, NullLogger.Instance);
         await Accounts.UpdateAsync(account);
         var hash = account.PasswordHash;
 
@@ -519,6 +665,9 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
             // Saved through the API too, so that the domain snapshot is dropped.
             await OkAsync(_admin.PutAsJsonAsync($"/api/v1/organizations/{Acme}", new { name = Acme }));
             await MoveAsync(userId);
+            Assert.Equal(
+                PasswordResetTokens.AddressHash(Invited),
+                (await Accounts.GetAsync(userId))!.CustomAttributes.GetValueOrDefault(UserInviteOperations.ConfirmedByLinkAttribute));
         }
         else
         {

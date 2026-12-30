@@ -129,7 +129,7 @@ Antes de crear cualquier usuario desconocido se ejecutan tres comprobaciones má
   managed by a different identity provider").
 - **Solo OIDC: el IdP de origen debe haber verificado el correo.** Cuando el IdP de origen no indica `email_verified` como verdadero (leído del id_token o de la
   respuesta de userinfo cuando el correo procede de ahí), el inicio de sesión se
-  rechaza con `access_denied`. Una aserción SAML no tiene ese indicador, así que SAML se apoya en `AllowedDomains`
+  rechaza con `access_denied`. Lo mismo ocurre cuando el id_token dice `email_verified: false` y no indica ningún correo, aunque userinfo aporte la dirección y diga que está verificada. Una aserción SAML no tiene ese indicador, así que SAML se apoya en `AllowedDomains`
   en su lugar.
 - **El dominio no debe estar verificado por otra organización.** Consulte
   [Dominios que una organización ha verificado](#domains-an-organization-has-verified).
@@ -165,8 +165,10 @@ id_token trae la dirección sin el claim, en el endpoint userinfo, no puede adop
 inicio de sesión de otra conexión, digan lo que digan los dominios de la conexión. Un IdP de origen que no envía ese
 claim no se trata así.
 
-La comprobación lee la lista completa de organizaciones, así que solo se ejecuta en los primeros inicios de sesión federados, nunca para un
-usuario vinculado que vuelve. Si la lista no se puede leer, el dominio se trata como verificado por otra organización.
+La comprobación lee la lista completa de organizaciones. Se ejecuta en los primeros inicios de sesión federados y, en un inicio
+de sesión posterior de una cuenta vinculada, solo para decidir si se registra como aceptada la dirección de la cuenta (véase
+[Organizaciones](organizations)): cuando no consta ninguna aceptación para ella y el inicio de sesión la afirma. Ahí la
+comprobación no rechaza a nadie, y si un almacén no se puede leer o escribir, el inicio de sesión continúa y no registra nada. Si la lista no se puede leer, el dominio se trata como verificado por otra organización.
 Una conexión de nivel de inquilino cuyo `AllowedDomains` incluye el dominio no necesita ninguna lista y no se ve afectada.
 
 Una cuenta ya vinculada al sujeto del IdP de origen no se vuelve a evaluar. Inicia sesión como antes, y a través de una
@@ -215,7 +217,7 @@ sesión falla y el siguiente vuelve a intentarlo. Una sesión de navegador emiti
 comprobación del sello de seguridad (`Auth:SecurityStampRevalidationMinutes`, 30 por defecto). Hasta entonces ya se la
 rechaza en `/connect/authorize`, en la aprobación de dispositivo y en el consentimiento. La cuenta queda entonces sin
 contraseña, y el flujo de restablecimiento de contraseña no envía correo a una cuenta sin ella, así que su propietario
-inicia sesión a través del proveedor de identidad. La adopción no marca por sí misma la dirección como confirmada.
+inicia sesión a través del proveedor de identidad. La adopción no marca por sí misma la dirección como confirmada. Si la dirección se confirma mientras ese primer inicio de sesión está en curso y antes de que empiece la eliminación, este falla sin eliminar ni vincular nada, y el siguiente adopta una cuenta confirmada. Una eliminación ya empezada se termina y la identidad se vincula; una contraseña puesta después de empezada se conserva.
 
 **Una cuenta se adopta de este modo una sola vez.** La cuenta registra que ya se ha hecho, junto con la dirección para
 la que se hizo, y un primer inicio de sesión posterior mediante otra conexión de confianza para esa dirección conserva

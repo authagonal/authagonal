@@ -736,6 +736,12 @@ public static class SamlEndpoints
 
             if (string.IsNullOrWhiteSpace(config.OrganizationId) && standing == FederatedDomainTrust.Standing.Vouches)
                 FederatedAdoptionReset.RememberCreated(user, logger);
+            if (await FederatedDomainTrust.IsTrustedForAsync(
+                organizationStore, config.OrganizationId, config.AllowedDomains, jitEmailDomain, logger, ct))
+            {
+                user.CustomAttributesRoom ??= OwnMarks.RoomBeforeItIsRead;
+                UserInviteOperations.NoteAccepted(user, email, logger);
+            }
 
             await userStore.CreateAsync(user, ct);
             createdUser = true;
@@ -800,6 +806,13 @@ public static class SamlEndpoints
         // Before the link below, so a removal that fails leaves the account unadopted.
         if (adoptedUnconfirmed)
         {
+            // Confirmed since that was decided, as the name write found: whoever confirmed the address may have just
+            // set the password, so nothing is removed or linked, and the next sign-in is judged on the account as it is.
+            if (user.EmailConfirmed)
+            {
+                logger.LogWarning("SAML login for user {UserId} stopped: its address was confirmed while signing in", user.Id);
+                return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+            }
             user = await FederatedAdoptionReset.AdoptAsync(
                 user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
                 userStore, mfaStore, grantStore,
@@ -808,7 +821,9 @@ public static class SamlEndpoints
             if (adoption == FederatedDomainTrust.Adoption.Trusted)
             {
                 var (outcome, current) = await FederatedSignInWrite.ApplyAsync(
-                    userStore, user, account => UserInviteOperations.NoteAccepted(account, logger), ct);
+                    userStore, user,
+                    account => string.Equals(account.Email, email, StringComparison.OrdinalIgnoreCase)
+                        && UserInviteOperations.NoteAccepted(account, email, logger), ct);
                 if (current is null)
                 {
                     logger.LogWarning("SAML login for user {UserId} stopped while the account was being adopted: {Outcome}", user.Id, outcome);
@@ -822,6 +837,23 @@ public static class SamlEndpoints
                 logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
                 return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
             }
+        }
+        // A later sign-in through such a provider accepts too, where it asserts the address the account has and no
+        // acceptance is on record for that address. It asks of the address what adoption asks.
+        else if (!createdUser && !UserInviteOperations.HasAccepted(user)
+            && string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase)
+            && UserInviteOperations.HasRoomToNoteAccepted(user, logger)
+            && await FederatedDomainTrust.MayRecordLaterSignInAsync(
+                signInRules, organizationStore, ssoDomainStore, connectionId,
+                config.OrganizationId, config.AllowedDomains, emailDomain, logger, ct))
+        {
+            var (outcome, current) = await FederatedSignInWrite.NoteAcceptedAsync(userStore, user, email, logger, ct);
+            if (current is null)
+            {
+                logger.LogWarning("SAML login for user {UserId} stopped while its acceptance was being written: {Outcome}", user.Id, outcome);
+                return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(outcome));
+            }
+            user = current;
         }
 
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or

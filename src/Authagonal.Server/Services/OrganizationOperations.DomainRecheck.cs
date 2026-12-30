@@ -125,7 +125,9 @@ public sealed partial class OrganizationOperations
 
         // Where none was found there is nothing to write, unless every check completed and a miss was refused for
         // room: with no stamp, those of them with no date of their own would be looked up again at every sweep.
-        if ((found.Count > 0 || (refused > 0 && incomplete.Count == 0)) && incomplete.Count <= MaxIncompleteToDate)
+        // Where every claim has a date of its own the stamp speaks for none, and a refused miss writes nothing.
+        if ((found.Count > 0 || (refused > 0 && incomplete.Count == 0 && together.Count > 0))
+            && incomplete.Count <= MaxIncompleteToDate)
         {
             // A stamp speaks for every claim with no date of its own, so only a run that looked those up, or an
             // organisation that has none, may move it.
@@ -223,6 +225,12 @@ public sealed partial class OrganizationOperations
             logger.LogWarning(
                 "Organization {OrganizationId}: the store did not take the time its domains were checked, so they are "
                 + "looked up again on the next run.", organizationId);
+        }
+        catch (StoreItemTooLargeException) when (stamp && incomplete.Count > 0 && !ct.IsCancellationRequested)
+        {
+            // The dates for the checks that did not complete take room too. Without them the stamp speaks for those
+            // claims as well, which is better than no date moving while any one check fails.
+            await StampDomainsCheckedAsync(organizationId, startedAt, stamp, found, [], run, ct);
         }
         catch (StoreItemTooLargeException ex) when (!ct.IsCancellationRequested)
         {

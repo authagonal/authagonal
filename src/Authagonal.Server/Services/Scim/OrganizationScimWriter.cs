@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
@@ -192,12 +193,36 @@ internal sealed class OrganizationScimWriter(
 
     /// <summary>
     /// Whether the person is already a member <paramref name="organization"/> has admitted: active or suspended,
-    /// by an admission that was finished. Adding them to the directory's list then admits nobody.
+    /// by an admission that was finished, or one an administrator has since made active
+    /// (<see cref="MarkAdmittedByAdministrator"/>). Adding them to the directory's list then admits nobody.
     /// </summary>
     internal static bool IsAdmittedMember(Organization organization, AuthUser? account, OrganizationMembership? row) =>
         account is not null
         && row is { NeverAdmitted: false, Status: MembershipStatus.Active or MembershipStatus.Suspended }
-        && !account.CustomAttributes.ContainsKey(PendingAdmissionPrefix + organization.Id);
+        && (!account.CustomAttributes.TryGetValue(PendingAdmissionPrefix + organization.Id, out var mark)
+            || mark == AdmittedByAdministrator(row));
+
+    /// <summary>
+    /// Says on the mark of a directory's unfinished add that an administrator has since made the person an active
+    /// member on <paramref name="row"/>, so that for as long as that row is theirs they count as let in
+    /// (<see cref="IsAdmittedMember"/>). The mark stays: the directory turning them on again, or sending the create
+    /// again, still takes the add up and asks the apps; where they were not removed in between, it announces an account
+    /// the add made. Where the directory turns them off first, turning them back on asks the
+    /// apps and announces nobody.
+    /// </summary>
+    internal static bool MarkAdmittedByAdministrator(AuthUser account, OrganizationMembership row)
+    {
+        var mark = PendingAdmissionPrefix + row.OrganizationId;
+        var word = AdmittedByAdministrator(row);
+        if (!account.CustomAttributes.TryGetValue(mark, out var held) || held == word)
+            return false;
+        account.CustomAttributes[mark] = word;
+        return true;
+    }
+
+    // Names the row, so that it says nothing of one written after that row is removed.
+    private static string AdmittedByAdministrator(OrganizationMembership row) =>
+        "administrator:" + row.CreatedAt.UtcTicks.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Whether <paramref name="account"/> was left by an unfinished create of <paramref name="organizationId"/>'s,
@@ -540,7 +565,6 @@ internal sealed class OrganizationScimWriter(
             UpdatedAt = DateTimeOffset.UtcNow,
         };
         OpenInvitations.KeepOpen(removed, row);
-        await OpenInvitations.KeepAcceptanceAsync(users, row, removed, logger, ct);
         await memberships.UpsertAsync(removed, ct);
     }
 
@@ -743,8 +767,6 @@ internal sealed class OrganizationScimWriter(
                     before = stored;
                     write.MadeMembership = row is null;
                     write.Written = next;
-                    if (row is not null)
-                        await OpenInvitations.KeepAcceptanceAsync(users, row, next, logger, ct);
                     if (await memberships.ReplaceIfUnchangedAsync(stored, next, ct))
                         return;
 
@@ -972,6 +994,10 @@ internal sealed class OrganizationScimWriter(
         write.KeepsUserName = false;
         // The organisation vouches for addresses in its own domain, while that has not lapsed, and for no others.
         account.EmailConfirmed = await AdmitsAddressAsync(write.Organization, email, ct);
+        // Which address had been confirmed is kept, so that the confirmation is not taken for the new one. A write
+        // that is put back leaves the note: it is true of the address the account then has.
+        if (oldConfirmed)
+            UserInviteOperations.NoteAccepted(account, oldEmail, logger);
 
         bool Changes() =>
             email is not null || givenName != account.FirstName || familyName != account.LastName || locale != account.Locale;
@@ -1030,8 +1056,11 @@ internal sealed class OrganizationScimWriter(
 
         next.Scim = Link(write, row?.Scim);
         // Only what decides something about the person ends their being one never admitted: a status, or the link.
-        if (write.Active is not null
-            || (!write.KeptOff && next.Scim is { Unlinked: false } && row?.Scim is not { Unlinked: false }))
+        // Somebody a directory turned off before they ever were is different: that decided they stay off, so only
+        // being turned on ends it. Neither a link nor being told again that they are off does.
+        if (write.Active is true
+            || (row is not { NeverAdmitted: true, Scim.TurnedOff: true }
+                && (write.Active is false || (next.Scim is { Unlinked: false } && row?.Scim is not { Unlinked: false }))))
             next.NeverAdmitted = false;
         // Turned off while it could not take them in, somebody who was never a member does not become one by it: a
         // suspended member is one the directory may turn on again without those questions.

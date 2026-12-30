@@ -129,7 +129,7 @@ Bevor ein unbekannter Benutzer angelegt wird, laufen unabhängig von der gewähl
   managed by a different identity provider").
 - **Nur OIDC: Der Upstream muss die E-Mail-Adresse verifiziert haben.** Meldet der Upstream `email_verified` nicht als true (gelesen aus dem id_token oder aus der
   Userinfo-Antwort, wenn die E-Mail-Adresse von dort stammt), wird die Anmeldung
-  mit `access_denied` abgelehnt. Eine SAML-Assertion hat kein solches Flag, daher stützt sich SAML stattdessen auf `AllowedDomains`.
+  mit `access_denied` abgelehnt. Dasselbe gilt, wenn das id_token `email_verified: false` sagt und keine E-Mail-Adresse nennt, auch wenn Userinfo die Adresse liefert und sie als verifiziert bezeichnet. Eine SAML-Assertion hat kein solches Flag, daher stützt sich SAML stattdessen auf `AllowedDomains`.
 - **Die Domain darf nicht von einer anderen Organisation verifiziert sein.** Siehe
   [Domains, die eine Organisation verifiziert hat](#domains-an-organization-has-verified).
 
@@ -164,8 +164,10 @@ id_token die Adresse ohne den Claim enthält, am Userinfo-Endpunkt, kann weder e
 Anmeldung einer anderen Verbindung davon entfernen, was auch immer die Domains der Verbindung besagen. Ein Upstream, der
 keinen solchen Claim sendet, wird nicht so behandelt.
 
-Die Prüfung liest die gesamte Organisationsliste und läuft daher nur bei erstmaligen föderierten Anmeldungen, nie bei einem
-wiederkehrenden verknüpften Benutzer. Kann die Liste nicht gelesen werden, wird die Domain so behandelt, als sei sie von einer anderen Organisation verifiziert.
+Die Prüfung liest die gesamte Organisationsliste. Sie läuft bei erstmaligen föderierten Anmeldungen und bei einer späteren
+Anmeldung eines verknüpften Kontos nur, um zu entscheiden, ob die Adresse des Kontos als angenommen vermerkt wird (siehe
+[Organisationen](organizations)): wenn dafür noch keine Annahme vermerkt ist und die Anmeldung sie angibt. Dort weist die
+Prüfung niemanden ab, und wenn ein Speicher nicht gelesen oder geschrieben werden kann, läuft die Anmeldung weiter und vermerkt nichts. Kann die Liste nicht gelesen werden, wird die Domain so behandelt, als sei sie von einer anderen Organisation verifiziert.
 Eine Verbindung auf Mandantenebene, deren `AllowedDomains` die Domain aufführen, braucht keine Liste und ist nicht betroffen.
 
 Ein Konto, das bereits mit dem Upstream-Subjekt verknüpft ist, wird nicht erneut beurteilt. Es meldet sich wie bisher an, und über eine
@@ -214,7 +216,7 @@ Anmeldung fehl, und die nächste versucht es erneut. Eine früher ausgestellte B
 Security-Stamp-Prüfung (`Auth:SecurityStampRevalidationMinutes`, standardmäßig 30). Bis dahin wird sie bereits bei
 `/connect/authorize`, bei der Gerätezulassung und bei der Zustimmung abgewiesen. Das Konto hat dann kein Passwort, und
 der Ablauf zum Zurücksetzen des Passworts sendet an ein Konto ohne Passwort keine E-Mail; sein Inhaber meldet sich daher
-über den Identitätsanbieter an. Die Übernahme selbst markiert die Adresse nicht als bestätigt.
+über den Identitätsanbieter an. Die Übernahme selbst markiert die Adresse nicht als bestätigt. Wird die Adresse bestätigt, während diese erste Anmeldung noch läuft und bevor das Entfernen begonnen hat, scheitert die Anmeldung, ohne etwas zu entfernen oder zu verknüpfen, und die nächste übernimmt ein bestätigtes Konto. Ein bereits begonnenes Entfernen wird zu Ende geführt und die Identität verknüpft; ein danach gesetztes Passwort bleibt erhalten.
 
 **Ein Konto wird auf diese Weise nur einmal übernommen.** Es vermerkt, dass dies geschehen ist, zusammen mit der
 Adresse, für die es geschah. Eine spätere erste Anmeldung über eine andere Verbindung, der für die Adresse vertraut

@@ -618,6 +618,7 @@ public static class ScimUserEndpoints
         }
 
         user.UpdatedAt = DateTimeOffset.UtcNow;
+        NoteConfirmedAddressLeft(before, user, logger);
         await userStore.UpdateAsync(user, ct);
 
         // Before anything acts on the change: a lost race for the externalId takes the change back.
@@ -736,6 +737,7 @@ public static class ScimUserEndpoints
         }
 
         user.UpdatedAt = DateTimeOffset.UtcNow;
+        NoteConfirmedAddressLeft(before, user, logger);
         await userStore.UpdateAsync(user, ct);
 
         // Before anything acts on the change: a lost race for the externalId takes the change back.
@@ -756,6 +758,15 @@ public static class ScimUserEndpoints
         }
 
         return ScimResults.Success(ScimUserResource.FromUser(user, baseUrl));
+    }
+
+    /// <summary>
+    /// A rename keeps which address had been confirmed, so that the confirmation is not taken for the new one.
+    /// </summary>
+    private static void NoteConfirmedAddressLeft(AuthUser before, AuthUser user, ILogger logger)
+    {
+        if (before.EmailConfirmed && !string.Equals(before.Email, user.Email, StringComparison.OrdinalIgnoreCase))
+            UserInviteOperations.NoteAccepted(user, before.Email, logger);
     }
 
     /// <summary>

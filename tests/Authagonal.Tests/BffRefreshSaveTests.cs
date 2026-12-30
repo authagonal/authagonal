@@ -169,13 +169,20 @@ public sealed class BffRefreshSaveTests
     {
         var store = new Store();
         var leases = new ExpiringLeases();
+        leases.StopClock(); // a lease runs out only as this test moves the clock, however late a renewal is
         var tokens = new Tokens { Hold = true };
-        var replicaA = Impatient(store, tokens, leases, TimeSpan.FromMilliseconds(900));
-        var replicaB = Impatient(store, tokens, leases, TimeSpan.FromMilliseconds(900));
+        var ttl = TimeSpan.FromMilliseconds(300);
+        var replicaA = Impatient(store, tokens, leases, ttl);
+        var replicaB = Impatient(store, tokens, leases, ttl);
         var session = await SeedAsync(store);
 
         await replicaA.EnsureFreshAsync(session).WaitAsync(Patience);
-        await Task.Delay(TimeSpan.FromSeconds(2)); // past the lease as first taken
+        for (var step = 0; step < 4; step++) // well past the lease as first taken
+        {
+            var granted = leases.Grants;
+            await Until(() => Task.FromResult(leases.Grants > granted));
+            leases.Advance(ttl * 2 / 3);
+        }
         Assert.Equal("access-1", (await replicaB.EnsureFreshAsync(session).WaitAsync(Patience))?.AccessToken);
         Assert.Equal(["refresh-1"], tokens.Presented);
 
@@ -1397,24 +1404,31 @@ public sealed class BffRefreshSaveTests
     {
         private readonly object _l = new();
         private (string Node, DateTimeOffset Until)? _held;
+        private DateTimeOffset? _stopped;
         private int _calls;
+        private int _grants;
         public bool RenewalFails { get; init; }
         public int Calls => Volatile.Read(ref _calls);
-        public bool IsHeld { get { lock (_l) return _held is { } h && h.Until > DateTimeOffset.UtcNow; } }
+        public int Grants => Volatile.Read(ref _grants);
+        public bool IsHeld { get { lock (_l) return _held is { } h && h.Until > Now; } }
+        private DateTimeOffset Now => _stopped ?? DateTimeOffset.UtcNow;
+        public void StopClock() { lock (_l) _stopped = DateTimeOffset.UtcNow; }
+        public void Advance(TimeSpan by) { lock (_l) _stopped += by; }
 
         public Task<bool> TryAcquireOrRenewAsync(string resource, string nodeId, TimeSpan ttl, CancellationToken ct = default)
         {
             Interlocked.Increment(ref _calls);
             lock (_l)
             {
-                if (_held is { } h && h.Until > DateTimeOffset.UtcNow)
+                if (_held is { } h && h.Until > Now)
                 {
                     if (h.Node != nodeId)
                         return Task.FromResult(false);
                     if (RenewalFails)
                         throw new InvalidOperationException("lease backend down");
                 }
-                _held = (nodeId, DateTimeOffset.UtcNow + ttl);
+                _held = (nodeId, Now + ttl);
+                _grants++;
                 return Task.FromResult(true);
             }
         }

@@ -128,7 +128,7 @@ Three more checks run before any unknown user is created, whichever posture you 
   managed by a different identity provider").
 - **OIDC only: the upstream must have verified the email.** When the upstream does not report `email_verified` as true (read from the id_token, or from the
   userinfo response when the email came from there), the login is
-  refused with `access_denied`. A SAML assertion has no such flag, so SAML relies on `AllowedDomains`
+  refused with `access_denied`. So is one whose id_token says `email_verified: false` and names no address, even where userinfo supplies the address and says it is verified. A SAML assertion has no such flag, so SAML relies on `AllowedDomains`
   instead.
 - **The domain must not be verified by another organization.** See
   [Domains an organization has verified](#domains-an-organization-has-verified).
@@ -164,8 +164,11 @@ the id_token carries the address without the claim, at the userinfo endpoint, ca
 or remove another connection's login from it, whatever the connection's domains say. An upstream that sends no
 such claim is not treated that way.
 
-The check reads the whole organization list, so it runs only on first-time federated sign-ins, never for a
-returning linked user. If the list cannot be read, the domain is treated as verified by another organization.
+The check reads the whole organization list. It runs on first-time federated sign-ins, and at a later
+sign-in of a linked account only to decide whether to record the account's address as accepted (see
+[Organizations](organizations)): where no acceptance is on record for it and the sign-in asserts it. There
+the check refuses nobody, and where a store cannot be read or written the sign-in goes on and records nothing.
+If the list cannot be read, the domain is treated as verified by another organization.
 A tenant-level connection whose `AllowedDomains` lists the domain needs no list and is unaffected.
 
 An account already linked to the upstream subject is not judged again. It signs in as before, and through an
@@ -212,7 +215,7 @@ the next one tries again. A browser session issued earlier ends at its next secu
 (`Auth:SecurityStampRevalidationMinutes`, 30 by default). Until then it is already refused at
 `/connect/authorize`, device approval and consent. The account then has no password, and the password reset
 flow sends no mail to an account without one, so its owner signs in through the identity provider. Adoption
-does not itself mark the address confirmed.
+does not itself mark the address confirmed. Where the address is confirmed while that first sign-in is under way and before the removal has begun, the sign-in fails with nothing removed or linked, and the next one adopts a confirmed account. A removal already begun is finished and the identity linked; a password set after it began is kept.
 
 **An account is adopted this way once.** It records that this has been done, with the address it was done for, and a
 later first sign-in through another connection that is trusted for the address keeps its password, second factors and

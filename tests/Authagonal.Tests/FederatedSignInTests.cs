@@ -856,6 +856,36 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
             && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".Authagonal.Auth=", StringComparison.Ordinal)));
     }
 
+    // The name write reads the account again, so it can come back confirmed although the take-over of its sign-in
+    // methods was decided while it was not.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnOwnerWhoConfirmsDuringTheFirstSignIn_KeepsThePasswordJustSet(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedAccountAsync(host, confirmed: false);
+        var owners = host.Factory.Services.GetRequiredService<PasswordHasher>().HashPassword("The-Owners-1!");
+        var overtaken = Overtake(host, writing => !string.IsNullOrEmpty(writing.FirstName), stored =>
+        {
+            stored.EmailConfirmed = true;
+            stored.PasswordHash = owners;
+            stored.SecurityStamp = Guid.NewGuid().ToString("N");
+        });
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(overtaken());
+        AssertNotSignedIn(response);
+        Assert.Equal(owners, (await host.Users.GetAsync(account.Id))!.PasswordHash);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+
+        // Judged afresh, on an account that is confirmed now.
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+        Assert.Equal(owners, (await host.Users.GetAsync(account.Id))!.PasswordHash);
+        Assert.Equal(account.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+    }
+
     [Theory]
     [InlineData("oidc", "password")]
     [InlineData("saml", "password")]

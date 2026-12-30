@@ -43,14 +43,24 @@ internal static class OwnMarks
     /// <returns>Whether the account has the mark with this value.</returns>
     public static bool TryAdd(AuthUser account, string mark, string value, ILogger logger)
     {
-        var had = account.CustomAttributes.TryGetValue(mark, out var before);
+        if (!Fits(account, mark, value, logger))
+            return false;
+
         account.CustomAttributes[mark] = value;
-        var size = JsonSerializer.Serialize(account.CustomAttributes, AuthagonalJsonContext.Default.DictionaryStringString).Length;
+        return true;
+    }
+
+    /// <summary>Whether <see cref="TryAdd"/> would put the mark on the account; logs a warning where it would not.</summary>
+    public static bool Fits(AuthUser account, string mark, string value, ILogger logger)
+    {
+        var with = new Dictionary<string, string>(account.CustomAttributes, account.CustomAttributes.Comparer)
+        {
+            [mark] = value,
+        };
+        var size = JsonSerializer.Serialize(with, AuthagonalJsonContext.Default.DictionaryStringString).Length;
         if (size <= (account.CustomAttributesRoom ?? RoomForAttributes))
             return true;
 
-        if (had) account.CustomAttributes[mark] = before!;
-        else account.CustomAttributes.Remove(mark);
         logger.LogWarning(
             "The custom attributes of {UserId} leave no room to note {Mark}; the account is saved without it",
             account.Id, mark);

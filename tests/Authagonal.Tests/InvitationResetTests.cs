@@ -32,11 +32,11 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
     private const string Password = "Test1234!";
 
     private readonly OidcMockHandler _oidcMock = new() { Subject = "upstream-person" };
-    private readonly AuthagonalTestFactory _factory;
+    protected readonly AuthagonalTestFactory _factory;
     private HttpClient _client = null!;
     private HttpClient _admin = null!;
 
-    private IUserStore Users => _factory.Services.GetRequiredService<IUserStore>();
+    protected IUserStore Users => _factory.Services.GetRequiredService<IUserStore>();
     private IMfaStore Mfa => _factory.Services.GetRequiredService<IMfaStore>();
     private IGrantStore Grants => _factory.Services.GetRequiredService<IGrantStore>();
 
@@ -158,6 +158,47 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
         await UnconfirmAndAssertAResendKeepsAsync(user.Id);
     }
 
+    // The same, confirmed by an administrator's edit of the account.
+    [Fact]
+    public async Task AnAddressAnAdministratorSaidWasConfirmed_IsRecorded()
+    {
+        var user = await SeedAsync(confirmed: false);
+        await SetUpAsync(user.Id);
+        var said = await _admin.PutAsJsonAsync("/api/v1/profile/", new { userId = user.Id, emailConfirmed = true });
+        Assert.True(said.IsSuccessStatusCode, await said.Content.ReadAsStringAsync());
+
+        await UnconfirmAndAssertAResendKeepsAsync(user.Id);
+    }
+
+    // A directory's rename leaves the account marked confirmed, at an address nobody confirmed. What was confirmed is
+    // the address it left.
+    [Theory]
+    [InlineData("PUT")]
+    [InlineData("PATCH")]
+    public async Task ADirectoryRename_LeavesOnRecordTheAddressThatWasConfirmed(string verb)
+    {
+        var (_, token) = await _factory.SeedScimClientAsync("directory-of-the-tenant", null);
+        var directory = _factory.CreateClient();
+        directory.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var (email, moved) = ($"{Guid.NewGuid():N}@rename.test", $"{Guid.NewGuid():N}@renamed.test");
+        var created = await directory.PostAsJsonAsync("/scim/v2/Users", new { userName = email });
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var userId = (await Users.FindByEmailAsync(email))!.Id;
+
+        var renamed = verb == "PUT"
+            ? await directory.PutAsJsonAsync($"/scim/v2/Users/{userId}", new { userName = moved })
+            : await directory.PatchAsJsonAsync($"/scim/v2/Users/{userId}",
+                new { Operations = new[] { new { op = "Replace", path = "userName", value = moved } } });
+        Assert.True(renamed.IsSuccessStatusCode, await renamed.Content.ReadAsStringAsync());
+
+        var stored = (await Users.GetAsync(userId))!;
+        Assert.Equal(moved, stored.Email);
+        Assert.Equal(
+            PasswordResetTokens.AddressHash(email),
+            stored.CustomAttributes.GetValueOrDefault(UserInviteOperations.ConfirmedByLinkAttribute));
+        Assert.False(UserInviteOperations.HasAccepted(stored));
+    }
+
     [Theory]
     [InlineData("oidc")]
     [InlineData("saml")]
@@ -213,6 +254,72 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    // A link mailed to an address shows who holds that address, and nothing of one the account moves to afterwards.
+    [Fact]
+    public async Task AnAcceptance_DoesNotCountForAnAddressTheAccountMovedTo()
+    {
+        var userId = await InviteAndAcceptAsync();
+        await SetUpAsync(userId);
+        await MoveAsync(userId);
+        var before = (await Users.GetAsync(userId))!;
+
+        await ResendAsync(userId);
+
+        await AssertRemovedAsync(userId, before);
+    }
+
+    [Fact]
+    public async Task AnAddressChangedAndChangedBack_CountsAgain()
+    {
+        var userId = await InviteAndAcceptAsync();
+        await SetUpAsync(userId);
+        var (email, normalized) = ((await Users.GetAsync(userId))!.Email, (await Users.GetAsync(userId))!.NormalizedEmail);
+        await MoveAsync(userId);
+        var user = (await Users.GetAsync(userId))!;
+        (user.Email, user.NormalizedEmail) = (email, normalized);
+        await Users.UpdateAsync(user);
+
+        await UnconfirmAndAssertAResendKeepsAsync(userId);
+    }
+
+    // What releases of this mark before it named an address wrote: the time.
+    [Fact]
+    public async Task ARecordThatNamesNoAddress_IsNoAcceptance()
+    {
+        var user = await SeedAsync(confirmed: false);
+        await SetUpAsync(user.Id);
+        var stored = (await Users.GetAsync(user.Id))!;
+        stored.CustomAttributes["authagonal:server_record_no_registration_can_write:address_confirmed_by_link"] =
+            DateTimeOffset.UtcNow.ToString("O");
+        await Users.UpdateAsync(stored);
+        var before = (await Users.GetAsync(user.Id))!;
+
+        await ResendAsync(user.Id);
+
+        await AssertRemovedAsync(user.Id, before);
+    }
+
+    // An administrator vouches for a membership, not for whoever set the password or linked a sign-in.
+    [Fact]
+    public async Task AnAccountAnAdministratorMadeAnActiveMember_IsStillResetByAnInvitation()
+    {
+        _factory.OrganizationStore.With("org-a", "acme", "Acme");
+        var user = await SeedAsync(confirmed: false);
+        await SetUpAsync(user.Id);
+        var added = await _admin.PostAsJsonAsync("/api/v1/organizations/org-a/members", new { userId = user.Id });
+        Assert.True(added.IsSuccessStatusCode, await added.Content.ReadAsStringAsync());
+        foreach (var status in new[] { "invited", "active" })
+        {
+            var set = await _admin.PutAsJsonAsync($"/api/v1/organizations/org-a/members/{user.Id}", new { status });
+            Assert.True(set.IsSuccessStatusCode, await set.Content.ReadAsStringAsync());
+        }
+        var before = (await Users.GetAsync(user.Id))!;
+
+        await ResendAsync(user.Id);
+
+        await AssertRemovedAsync(user.Id, before);
+    }
+
     // ----- helpers -----
 
     private async Task UnconfirmAndAssertAResendKeepsAsync(string userId, int logins = 1)
@@ -227,8 +334,31 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
         await AssertKeptAsync(userId, user.PasswordHash, user.SecurityStamp, logins);
     }
 
+    private async Task<string> InviteAndAcceptAsync()
+    {
+        var email = $"{Guid.NewGuid():N}@invite.test";
+        var response = await _admin.PostAsJsonAsync("/api/v1/profile/invite", new { email });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var accepted = await _client.PostAsJsonAsync(
+            "/api/auth/reset-password", new { token = LastToken(), newPassword = Password });
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        return (await Users.FindByEmailAsync(email))!.Id;
+    }
+
+    /// <summary>Nothing of what <see cref="SetUpAsync"/> and <paramref name="before"/> held signs in any more.</summary>
+    private async Task AssertRemovedAsync(string userId, AuthUser before)
+    {
+        var after = (await Users.GetAsync(userId))!;
+        Assert.NotEqual(before.PasswordHash, after.PasswordHash);
+        Assert.NotEqual(before.SecurityStamp, after.SecurityStamp);
+        Assert.False(after.MfaEnabled);
+        Assert.Empty(await Mfa.GetCredentialsAsync(userId));
+        Assert.Empty(await Users.GetLoginsAsync(userId));
+        Assert.DoesNotContain(await Grants.GetBySubjectAsync(userId), g => g.Type == PersistedGrantTypes.RefreshToken);
+    }
+
     /// <summary>A first sign-in through a connection of no organisation that is trusted for the address.</summary>
-    private async Task SignInThroughAsync(string protocol, string email)
+    protected async Task SignInThroughAsync(string protocol, string email)
     {
         var browser = _factory.CreateClient(new() { AllowAutoRedirect = false });
         HttpResponseMessage callback;
@@ -311,7 +441,7 @@ public abstract class InvitationResetScenarios : IAsyncLifetime
         await Users.UpdateAsync(user);
     }
 
-    private async Task<AuthUser> SeedAsync(bool confirmed)
+    protected async Task<AuthUser> SeedAsync(bool confirmed)
     {
         var email = $"{Guid.NewGuid():N}@invite.test";
         var user = new AuthUser
@@ -391,6 +521,45 @@ public abstract class SqlInvitationResetScenarios(AzuriteFixture states) : Invit
             .AddSingleton<IMfaStore>(new SqlMfaStore(T("Factors"), T("Challenges"), T("WebAuthn"), EnvPartitioner.Live))
             .AddSingleton<IGrantStore>(new SqlGrantStore(T("Grants"), T("BySubject"), T("ByExpiry"),
                 EnvPartitioner.Live, NullLogger<SqlGrantStore>.Instance));
+    }
+
+    // On a store that refuses a stale write, so what the resend writes is judged again on what the sign-in left.
+    [Theory]
+    [InlineData("oidc", 1)]
+    [InlineData("saml", 1)]
+    [InlineData("oidc", 3)]
+    [InlineData("saml", 3)]
+    public async Task ASignInThroughATrustedConnectionThatCompletesDuringAResend_IsAccepted(string protocol, int overWrite)
+    {
+        var user = await SeedAsync(confirmed: false);
+        var writes = 0;
+        var users = Intercept<IUserStore>.Around(Users, (method, args, call) =>
+        {
+            // The first write clears the password; the third, the last, gives the account one nobody knows.
+            if (method.Name != nameof(IUserStore.UpdateAsync) || ++writes != overWrite)
+                return call();
+            return SignInFirst();
+
+            async Task SignInFirst()
+            {
+                await SignInThroughAsync(protocol, user.Email);
+                await (Task)call()!;
+            }
+        });
+        var invites = _factory.EmailService.SentEmails.Count;
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var result = await ActivatorUtilities.CreateInstance<UserInviteOperations>(scope.ServiceProvider, users)
+            .ResendInviteAsync(user.Id, null, "admin", CancellationToken.None);
+
+        Assert.True(writes >= overWrite);
+        Assert.Equal("already_accepted", result.Error);
+        Assert.Equal(invites, _factory.EmailService.SentEmails.Count);
+        var login = Assert.Single(await Users.GetLoginsAsync(user.Id));
+        Assert.StartsWith(protocol + ":", login.Provider);
+        var after = (await Users.GetAsync(user.Id))!;
+        Assert.Null(after.PasswordHash);
+        Assert.False(after.EmailConfirmed);
     }
 
     public override async Task DisposeAsync()

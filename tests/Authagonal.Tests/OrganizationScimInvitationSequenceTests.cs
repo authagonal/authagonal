@@ -73,6 +73,8 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
         [Step.TenantPost, Step.InviteY, Step.TenantDelete],
         [Step.TenantPost, Step.InviteX, Step.TenantDelete, Step.TenantPost],
         [Step.TenantPost, Step.AdminInvited, Step.AdminRemove, Step.TenantDelete],
+        [Step.TenantPost, Step.SignIn, Step.AdminInvited, Step.DeleteX],
+        [Step.DirPost, Step.AdminInvited, Step.DeleteX],
     ];
 
     /// <summary>Every sequence of up to <paramref name="length"/> events, and of the next length one in
@@ -220,6 +222,8 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
     {
         private readonly string _n = Guid.NewGuid().ToString("N")[..12];
         private readonly HashSet<string> _open = [];
+        // Whether the person has shown they hold the address: a mailed link, or a sign-in through the connection.
+        private bool _accepted;
         private HttpClient? _directory;
         private HttpClient? _tenant;
         private string? _connection;
@@ -404,6 +408,10 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
                 case Step.DeleteX:
                     if (!x) return false;
                     await ExpectAsync(world.Admin.DeleteAsync($"/api/v1/organizations/{X}"), HttpStatusCode.NoContent, HttpStatusCode.OK);
+                    // The deletion leaves no invitation noted where the membership it takes is of somebody who has
+                    // accepted at their address, or of an account X's directory made and is still linked to.
+                    if (row is not null && (_accepted || row.Scim is { CreatedAccount: true, Unlinked: false }))
+                        _open.Remove(X);
                     return true;
 
                 case Step.SignIn:
@@ -415,12 +423,16 @@ public abstract class OrganizationScimInvitationSequenceScenarios(ITestOutputHel
                         world.Factory, world.Upstream, world.Kind, _connection, "https://sp.test/sequence");
                     // A sign-in the server refuses makes, binds and meets nothing.
                     if (!location.Contains("error=", StringComparison.Ordinal))
+                    {
                         _open.Remove(X);
+                        _accepted = true;
+                    }
                     return true;
 
                 case Step.MailedLink:
                     if (account is null || !await FollowMailedLinkAsync(account)) return false;
                     _open.Clear();
+                    _accepted = true;
                     return true;
 
                 default:

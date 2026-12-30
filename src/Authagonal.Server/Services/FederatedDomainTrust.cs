@@ -49,9 +49,11 @@ public static class FederatedDomainTrust
     }
 
     /// <summary>
-    /// Decides what a connection may do with an address in <paramref name="emailDomain"/>. Asked only on a
-    /// first-time federated sign-in, never for an account already linked to the upstream subject, because it
-    /// reads the whole organisation list. When that list cannot be read, the domain is treated as held by
+    /// Decides what a connection may do with an address in <paramref name="emailDomain"/>. Asked on a
+    /// first-time federated sign-in, and for an account already linked to the upstream subject, confirmed or not,
+    /// while it has no acceptance on record for its address (<see cref="IsTrustedForAsync"/>). It reads the whole
+    /// organisation list, so the second asks first what can refuse without it
+    /// (<see cref="MayRecordLaterSignInAsync"/>). When that list cannot be read, the domain is treated as held by
     /// another organisation.
     /// </summary>
     /// <param name="connectionOrganizationId">The organisation the connection belongs to, or null.</param>
@@ -101,6 +103,98 @@ public static class FederatedDomainTrust
         return string.IsNullOrWhiteSpace(connectionOrganizationId) ? Standing.UnconfirmedOnly : Standing.Refused;
     }
 
+    /// <summary>
+    /// Whether a connection is trusted for addresses in <paramref name="emailDomain"/>, as
+    /// <see cref="Adoption.Trusted"/> has it, for an account it needs no leave to adopt: one it has just made, or is
+    /// already linked to. False when the organizations cannot be read.
+    /// </summary>
+    public static async Task<bool> IsTrustedForAsync(
+        IOrganizationStore organizations,
+        string? connectionOrganizationId,
+        IReadOnlyCollection<string>? allowedDomains,
+        string emailDomain,
+        ILogger logger,
+        CancellationToken ct = default)
+    {
+        var domain = NormalizeDomain(emailDomain);
+        if (await EvaluateAsync(organizations, connectionOrganizationId, allowedDomains, domain, logger, ct)
+            != Standing.Vouches)
+            return false;
+        if (string.IsNullOrWhiteSpace(connectionOrganizationId))
+            return true;
+
+        try
+        {
+            return HoldsToday(await organizations.GetAsync(connectionOrganizationId, ct), domain);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Could not read organization {OrganizationId} to check who holds domain {Domain}",
+                connectionOrganizationId, domain);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether a later sign-in, of an account already linked to the connection, may record the account's address in
+    /// <paramref name="emailDomain"/> as accepted: <see cref="IsTrustedForAsync"/>, at a domain not routed to another
+    /// connection. Asked at every such sign-in while no record is there, so what can refuse without listing the
+    /// organizations is asked first. <paramref name="rules"/>' copy of who has verified what only refuses here: a
+    /// domain verified since the copy was taken is recorded by a later sign-in. False too where a store throws: the
+    /// record is a side note to the sign-in, which goes on without it.
+    /// </summary>
+    internal static async Task<bool> MayRecordLaterSignInAsync(
+        SignInRuleService rules,
+        IOrganizationStore organizations,
+        ISsoDomainStore routes,
+        string connectionId,
+        string? connectionOrganizationId,
+        IReadOnlyCollection<string>? allowedDomains,
+        string emailDomain,
+        ILogger logger,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var domain = NormalizeDomain(emailDomain);
+            if (!string.IsNullOrWhiteSpace(connectionOrganizationId))
+            {
+                if (await rules.VerifiedClaimAsync(domain, ct) is not { Lapsed: false } claim
+                    || !string.Equals(claim.OrganizationId, connectionOrganizationId, StringComparison.Ordinal))
+                    return false;
+            }
+            else if (!Lists(allowedDomains, domain) && await rules.VerifiedClaimAsync(domain, ct) is not null)
+            {
+                return false;
+            }
+
+            return !await IsRoutedElsewhereAsync(routes, connectionId, emailDomain, ct)
+                && await IsTrustedForAsync(organizations, connectionOrganizationId, allowedDomains, domain, logger, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "Could not check whether a sign-in through connection {ConnectionId} may record its address; nothing "
+                + "is recorded and the sign-in goes on", connectionId);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether the tenant's routing gives <paramref name="emailDomain"/> to a connection other than this one, which
+    /// then neither adopts nor creates an account there, and records no address there.
+    /// </summary>
+    public static async Task<bool> IsRoutedElsewhereAsync(
+        ISsoDomainStore routes, string connectionId, string emailDomain, CancellationToken ct = default) =>
+        // An address with no domain is routed nowhere, and DynamoDB refuses an empty key.
+        emailDomain.Length > 0 && await routes.GetAsync(emailDomain.ToLowerInvariant(), ct) is { } route
+        && !string.Equals(route.ConnectionId, connectionId, StringComparison.Ordinal);
+
+    // Not one whose claim has lapsed: its DNS record is gone, so it proves nothing today.
+    private static bool HoldsToday(Organization? organization, string domain) =>
+        organization?.Domains.Any(d =>
+            d.VerifiedAt is not null && d.LapsedAt is null && NormalizeDomain(d.Domain) == domain) == true;
+
     private static bool HasVerified(Organization organization, string domain) =>
         organization.Domains.Any(d => d.VerifiedAt is not null && NormalizeDomain(d.Domain) == domain);
 
@@ -144,8 +238,7 @@ public static class FederatedDomainTrust
         try
         {
             var own = all.FirstOrDefault(o => string.Equals(o.Id, connectionOrganizationId, StringComparison.Ordinal));
-            // Not one whose claim has lapsed: its DNS record is gone, so it proves nothing today.
-            if (own?.Domains.Any(d => d.VerifiedAt is not null && d.LapsedAt is null && NormalizeDomain(d.Domain) == domain) == true)
+            if (HoldsToday(own, domain))
                 return Adoption.Trusted;
 
             var held = await memberships.ListByUserAsync(account.Id, ct);

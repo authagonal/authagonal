@@ -98,12 +98,12 @@ public sealed class NdjsonUserImportEngine(NdjsonUserImportStores stores, ILogge
             case OnDuplicateAction.Update:
                 if (!options.DryRun)
                 {
-                    var wasConfirmed = existing.EmailConfirmed;
+                    var (wasConfirmed, confirmedAt) = (existing.EmailConfirmed, existing.Email);
                     NdjsonUserMapper.ApplyToExisting(existing, record, now);
-                    // Somebody whose address was confirmed had the use of the account, and an invitation sent after
-                    // this is to take nothing from them.
+                    // A file that says unverified takes the confirmation away. Which address had it is kept, so that
+                    // an invitation sent after this takes nothing from whoever confirmed it.
                     if (wasConfirmed && !existing.EmailConfirmed)
-                        UserInviteOperations.NoteAccepted(existing, logger);
+                        UserInviteOperations.NoteAccepted(existing, confirmedAt, logger);
                     try
                     {
                         await stores.Users.UpdateAsync(existing, ct).ConfigureAwait(false);

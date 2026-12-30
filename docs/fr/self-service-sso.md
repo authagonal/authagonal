@@ -129,7 +129,7 @@ Trois contrôles supplémentaires s'exécutent avant la création de tout utilis
   géré par un autre fournisseur d'identité »).
 - **OIDC uniquement : l'amont doit avoir vérifié l'e-mail.** Lorsque l'amont n'indique pas `email_verified` à true (lu dans l'id_token, ou dans la
   réponse userinfo lorsque l'e-mail en provient), la connexion est
-  refusée avec `access_denied`. Une assertion SAML ne comporte pas d'indicateur de ce type ; SAML s'appuie donc plutôt sur `AllowedDomains`.
+  refusée avec `access_denied`. Il en va de même lorsque l'id_token dit `email_verified: false` et ne nomme aucune adresse, même si userinfo fournit l'adresse et la dit vérifiée. Une assertion SAML ne comporte pas d'indicateur de ce type ; SAML s'appuie donc plutôt sur `AllowedDomains`.
 - **Le domaine ne doit pas être vérifié par une autre organisation.** Voir
   [Domaines qu'une organisation a vérifiés](#domains-an-organization-has-verified).
 
@@ -164,8 +164,10 @@ porte l'adresse sans la revendication, au point de terminaison userinfo, ne peut
 retirer la connexion d'une autre connexion, quoi que disent les domaines de la connexion. Un amont qui n'envoie pas
 cette revendication n'est pas traité ainsi.
 
-Le contrôle lit la liste complète des organisations ; il ne s'exécute donc que lors des premières connexions fédérées, jamais pour un
-utilisateur lié qui revient. Si la liste ne peut pas être lue, le domaine est traité comme vérifié par une autre organisation.
+Le contrôle lit la liste complète des organisations. Il s'exécute lors des premières connexions fédérées et, lors d'une connexion
+ultérieure d'un compte lié, uniquement pour décider s'il faut enregistrer l'adresse du compte comme acceptée (voir
+[Organisations](organizations)) : quand aucune acceptation n'est enregistrée pour elle et que la connexion l'affirme. Là, le
+contrôle ne refuse personne, et si un magasin ne peut pas être lu ou écrit, la connexion continue sans rien enregistrer. Si la liste ne peut pas être lue, le domaine est traité comme vérifié par une autre organisation.
 Une connexion au niveau du locataire dont les `AllowedDomains` mentionnent le domaine n'a besoin d'aucune liste et n'est pas concernée.
 
 Un compte déjà lié au sujet amont n'est pas réévalué. Il se connecte comme avant, et par une connexion limitée à une
@@ -215,7 +217,7 @@ suivante réessaie. Une session de navigateur émise auparavant prend fin lors d
 sécurité (`Auth:SecurityStampRevalidationMinutes`, 30 par défaut). D'ici là, elle est déjà refusée à
 `/connect/authorize`, à l'approbation d'un appareil et au consentement. Le compte n'a alors plus de mot de passe, et la
 procédure de réinitialisation n'envoie aucun e-mail à un compte sans mot de passe : son propriétaire se connecte donc
-par le fournisseur d'identité. L'adoption ne marque pas à elle seule l'adresse comme confirmée.
+par le fournisseur d'identité. L'adoption ne marque pas à elle seule l'adresse comme confirmée. Si l'adresse est confirmée pendant que cette première connexion est en cours et avant que la suppression ait commencé, la connexion échoue sans rien supprimer ni lier, et la suivante adopte un compte confirmé. Une suppression déjà commencée est menée à son terme et l'identité est liée ; un mot de passe défini après son début est conservé.
 
 **Un compte n'est adopté ainsi qu'une seule fois.** Il enregistre que cela a été fait, avec l'adresse concernée, et
 une première connexion ultérieure par une autre connexion de confiance pour cette adresse conserve son mot de passe, ses

@@ -129,7 +129,7 @@ Ba bước kiểm tra nữa chạy trước khi bất kỳ người dùng chưa 
   managed by a different identity provider").
 - **Chỉ OIDC: upstream phải đã xác minh email.** Khi upstream không báo `email_verified` là true (đọc từ id_token, hoặc từ
   response userinfo khi email đến từ đó), lần đăng nhập bị
-  từ chối với `access_denied`. Assertion SAML không có cờ như vậy, nên SAML dựa vào `AllowedDomains`
+  từ chối với `access_denied`. Trường hợp id_token ghi `email_verified: false` mà không nêu địa chỉ cũng vậy, kể cả khi userinfo cung cấp địa chỉ và cho là đã xác minh. Assertion SAML không có cờ như vậy, nên SAML dựa vào `AllowedDomains`
   thay thế.
 - **Tên miền không được là tên miền đã được một tổ chức khác xác minh.** Xem
   [Tên miền mà một tổ chức đã xác minh](#domains-an-organization-has-verified).
@@ -165,8 +165,10 @@ mà không có claim này, tại userinfo endpoint, không thể tiếp nhận t
 khác khỏi tài khoản đó, bất kể tên miền của kết nối quy định gì. Một upstream không gửi claim này thì không bị đối xử
 như vậy.
 
-Bước kiểm tra này đọc toàn bộ danh sách tổ chức, nên nó chỉ chạy ở các lần đăng nhập liên kết đầu tiên, không bao giờ chạy cho
-người dùng đã liên kết quay lại. Nếu không đọc được danh sách, tên miền được coi là đã được một tổ chức khác xác minh.
+Bước kiểm tra này đọc toàn bộ danh sách tổ chức. Nó chạy ở các lần đăng nhập liên kết đầu tiên, và ở lần đăng nhập sau của
+một tài khoản đã liên kết thì chỉ để quyết định có ghi nhận địa chỉ của tài khoản là đã được chấp nhận hay không (xem
+[Tổ chức](organizations)): khi chưa có ghi nhận chấp nhận nào cho địa chỉ đó và lần đăng nhập khẳng định địa chỉ đó. Ở đó
+bước kiểm tra không từ chối ai, và nếu không đọc hoặc ghi được một kho lưu trữ thì lần đăng nhập vẫn tiếp tục và không ghi nhận gì. Nếu không đọc được danh sách, tên miền được coi là đã được một tổ chức khác xác minh.
 Một kết nối cấp tenant có `AllowedDomains` liệt kê tên miền thì không cần danh sách và không bị ảnh hưởng.
 
 Một tài khoản đã được liên kết với subject upstream không bị xét lại. Nó đăng nhập như trước, và qua một kết nối theo
@@ -214,7 +216,7 @@ Danh tính liên kết chỉ được liên kết sau khi tất cả những vi�
 tiếp theo (`Auth:SecurityStampRevalidationMinutes`, mặc định 30). Cho đến lúc đó, phiên này đã bị từ chối tại
 `/connect/authorize`, khi chấp thuận thiết bị và khi chấp thuận quyền. Khi đó tài khoản không còn mật khẩu, và luồng đặt
 lại mật khẩu không gửi email cho tài khoản không có mật khẩu, nên chủ sở hữu đăng nhập qua nhà cung cấp danh tính. Bản
-thân việc tiếp nhận không đánh dấu địa chỉ là đã xác nhận.
+thân việc tiếp nhận không đánh dấu địa chỉ là đã xác nhận. Nếu địa chỉ được xác nhận trong khi lần đăng nhập đầu tiên đó đang diễn ra và trước khi việc xóa bắt đầu, lần đăng nhập thất bại mà không xóa hay liên kết gì, và lần đăng nhập tiếp theo tiếp nhận một tài khoản đã xác nhận. Việc xóa đã bắt đầu thì được làm cho xong và danh tính được liên kết; mật khẩu đặt sau khi việc xóa bắt đầu được giữ lại.
 
 **Một tài khoản chỉ được tiếp nhận theo cách này một lần.** Tài khoản ghi lại rằng việc đó đã được thực hiện, kèm địa
 chỉ liên quan, và lần đăng nhập đầu tiên sau đó qua một kết nối khác được tin cậy cho địa chỉ này vẫn giữ mật khẩu,

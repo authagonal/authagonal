@@ -87,6 +87,13 @@ public sealed class SignInRuleService(
             : null;
 
     /// <summary>
+    /// <see cref="SignInRuleSnapshot.VerifiedClaimOn"/>, from the snapshot the rules are judged by, so up to its age
+    /// out of date.
+    /// </summary>
+    internal async Task<(string OrganizationId, bool Lapsed)?> VerifiedClaimAsync(string domain, CancellationToken ct) =>
+        (await snapshots.GetAsync(organizations, tenant, ct).ConfigureAwait(false)).VerifiedClaimOn(domain);
+
+    /// <summary>
     /// Whether the person at <paramref name="email"/> may sign in by <paramref name="method"/>, and when not,
     /// why, in words.
     /// </summary>

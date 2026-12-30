@@ -1,5 +1,6 @@
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Server.Services;
 
@@ -28,6 +29,27 @@ internal static class FederatedSignInWrite
 
         var goesOn = outcome == AccountWriteOutcome.Written || (outcome == AccountWriteOutcome.Declined && !moved);
         return (outcome, goesOn ? stored : null);
+    }
+
+    /// <summary>
+    /// <see cref="ApplyAsync"/> for a later sign-in's record of its address. The record is a side note to that
+    /// sign-in: where the user store throws, the sign-in goes on with the account as it was read, without the record,
+    /// and the next one tries again. A write refused as stale is retried and can stop the sign-in, as any other.
+    /// </summary>
+    public static async Task<(AccountWriteOutcome Outcome, AuthUser? Account)> NoteAcceptedAsync(
+        IUserStore users, AuthUser read, string address, ILogger logger, CancellationToken ct)
+    {
+        try
+        {
+            return await ApplyAsync(
+                users, read, account => UserInviteOperations.NoteAccepted(account, address, logger), ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "Could not record the address of user {UserId}; nothing is recorded and the sign-in goes on", read.Id);
+            return (AccountWriteOutcome.Declined, read);
+        }
     }
 
     /// <summary>What the browser is told where <see cref="ApplyAsync"/> returns no account.</summary>

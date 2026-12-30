@@ -267,7 +267,7 @@ Content-Type: application/json
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-新しいリンクを生成して送信します。`200` で `{ "sent": true }` を返します。不明なユーザーは `404 user_not_found`、アドレスが確認済みの場合は `400 already_accepted`(パスワードリセットを使用してください)、メールを送信できない場合は `502 invite_email_failed` です。アドレスが一度も確認されておらず、アカウントで招待がまだ一度も受諾されていない場合は、先にそのパスワード、外部サインイン、第二要素、セッション、グラント (送信済みのパスワードリンクと招待リンクを除く) が削除されます。
+新しいリンクを生成して送信します。`200` で `{ "sent": true }` を返します。不明なユーザーは `404 user_not_found`、アドレスが確認済みの場合は `400 already_accepted`(パスワードリセットを使用してください)、メールを送信できない場合は `502 invite_email_failed` です。アドレスが一度も確認されておらず、アカウントに現在のアドレスに対する受諾の記録がない場合は、先にそのパスワード、外部サインイン、第二要素、セッション、グラント (送信済みのパスワードリンクと招待リンクを除く) が削除されます。以前のリリースからの未確認のアカウントには、アップグレード後に信頼された接続を通じたサインインで記録されていない限り、この記録がありません。v0.32.0 で接続からのサインインだけで招待を受諾したアカウントも、そのようなサインインがあるまではその 1 つで、再送すると最初からやり直しになり、本人はメールから改めて受諾します。[組織](organizations) を参照してください。
 
 ## MFA の管理 {#mfa-management}
 
@@ -575,7 +575,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 一覧は `?cursor={cursor}&limit={limit}` でページ分割されます。`limit` は 1..200 に制限され(既定は 50)、応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null になります。`nextCursor` はそのまま返してください。一覧が発行していないカーソルは `400 invalid_cursor` です。
 
-組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。`domainsCheckedAt` は、[再確認](organizations#re-checking-a-verified-domain)が組織の正常なドメインを最後に照会し、そのすべての照会が完了した日時です。再確認が設定するまでは省かれ、更新では変更できません。組織の [SCIM 設定](#scim-settings)である `scim` は、設定がない場合は省略され、これも専用のルートでのみ変わります。
+組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。`domainsCheckedAt` は、[再確認](organizations#re-checking-a-verified-domain)が独自の日時を持たない正常なドメインを最後にまとめて照会した日時です。再確認が設定するまでは省略され、更新では変更できません。確認が完了しなかったドメインは、組織の行に空きがあった場合、独自の `lastConfirmedAt` を持ちます。`scim` は組織の [SCIM 設定](#scim-settings)で、設定がない場合は省略され、これも専用のルートでのみ変わります。
 
 ### 組織の一覧 {#list-organizations}
 
