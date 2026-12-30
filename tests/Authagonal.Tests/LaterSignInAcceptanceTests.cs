@@ -41,6 +41,7 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
     private readonly DynamoFixture _dynamo;
     private ISsoDomainStore? _routeReads;
     private string? _fault;
+    private bool _timesOut;
     private string? _cancelAt;
     private bool _routeRead;
     private bool _staleWrites;
@@ -64,12 +65,12 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
                 if (method.Name == nameof(IUserStore.GetAsync) && _routeRead)
                 {
                     CancelHere("user read", (CancellationToken)args[1]!);
-                    if (Fails("user read")) throw new IOException("the user store cannot be read");
+                    if (Fails("user read")) throw Failure("the user store cannot be read");
                 }
 
                 if (method.Name == nameof(IUserStore.UpdateAsync) && UserInviteOperations.HasAccepted((AuthUser)args[0]!))
                 {
-                    if (Fails("user write")) throw new IOException("the user store cannot be written");
+                    if (Fails("user write")) throw Failure("the user store cannot be written");
                     if (_staleWrites)
                     {
                         _refusedWrites++;
@@ -83,7 +84,7 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
             {
                 if (method.Name == nameof(IOrganizationStore.ListAsync) && ++_organizationLists == 2
                     && Fails("organization list"))
-                    throw new IOException("the organizations cannot be listed");
+                    throw Failure("the organizations cannot be listed");
                 if (method.Name == nameof(IOrganizationStore.GetAsync)) _organizationReads++;
                 return call();
             }));
@@ -93,7 +94,7 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
                     return call();
                 _routeRead = true;
                 CancelHere("route read", (CancellationToken)args[1]!);
-                if (Fails("route read")) throw new IOException("the route store cannot be read");
+                if (Fails("route read")) throw Failure("the route store cannot be read");
                 return _routeReads is { } other
                     ? other.GetAsync((string)args[0]!, (CancellationToken)args[1]!)
                     : call();
@@ -482,22 +483,32 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
     }
 
     // The record is a side note to a later sign-in: a store that throws while it is decided on or written leaves the
-    // sign-in as it was, with nothing recorded, and the next one tries again.
+    // sign-in as it was, with nothing recorded, and the next one tries again. A store's own timeout can arrive as a
+    // cancellation while the request is still wanted, and is such a throw too.
     [Theory]
-    [InlineData("oidc", "route read")]
-    [InlineData("saml", "route read")]
-    [InlineData("oidc", "organization list")]
-    [InlineData("saml", "organization list")]
-    [InlineData("oidc", "user read")]
-    [InlineData("saml", "user read")]
-    [InlineData("oidc", "user write")]
-    [InlineData("saml", "user write")]
-    public async Task AStoreThatThrowsAtALaterSignIn_RecordsNothingAndLetsItGoOn(string protocol, string fault)
+    [InlineData("oidc", "route read", false)]
+    [InlineData("oidc", "route read", true)]
+    [InlineData("saml", "route read", false)]
+    [InlineData("saml", "route read", true)]
+    [InlineData("oidc", "organization list", false)]
+    [InlineData("oidc", "organization list", true)]
+    [InlineData("saml", "organization list", false)]
+    [InlineData("saml", "organization list", true)]
+    [InlineData("oidc", "user read", false)]
+    [InlineData("oidc", "user read", true)]
+    [InlineData("saml", "user read", false)]
+    [InlineData("saml", "user read", true)]
+    [InlineData("oidc", "user write", false)]
+    [InlineData("oidc", "user write", true)]
+    [InlineData("saml", "user write", false)]
+    [InlineData("saml", "user write", true)]
+    public async Task AStoreThatThrowsAtALaterSignIn_RecordsNothingAndLetsItGoOn(
+        string protocol, string fault, bool timesOut)
     {
         var (connection, id) = await LinkedToATenantConnectionAsync(protocol);
         if (fault == "organization list")
             _factory.Services.GetRequiredService<IOptions<CacheOptions>>().Value.SignInRulesCacheSeconds = 0;
-        (_fault, _organizationLists, _routeRead) = (fault, 0, false);
+        (_fault, _timesOut, _organizationLists, _routeRead) = (fault, timesOut, 0, false);
 
         Assert.Equal(id, await SignInAsync(protocol, connection, Email));
 
@@ -550,6 +561,9 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
         return (connection,
             await LinkedAsync($"{protocol}:{connection}", protocol == "oidc" ? "upstream-ceo" : "saml-subject"));
     }
+
+    private Exception Failure(string message) =>
+        _timesOut ? new TaskCanceledException(message) : new IOException(message);
 
     private bool Fails(string fault)
     {

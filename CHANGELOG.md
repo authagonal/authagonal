@@ -556,9 +556,11 @@
   never following the mailed link, unless a sign-in since the upgrade has recorded their address as above (signing in
   records nothing where the connection is not trusted for it, or the provider asserts another address); an account that
   accepted by the link and whose address an administrator later set unconfirmed; and one imported or created by an
-  administrator and never confirmed, even one in daily use. To keep what such an account has, mark the address confirmed
-  or have the person use the password reset instead. `UserInviteOperations`' public constructor now takes an `IMfaStore`
-  and, optionally, an `IRevokedTokenStore`.
+  administrator and never confirmed, even one in daily use. To keep what such an account has, have an administrator mark the
+  address confirmed (`emailConfirmed: true` on `PUT /api/v1/profile`) before anyone sends the invitation again: the
+  resend then answers `already_accepted` and removes nothing. The person can use the password reset instead only where
+  the account has a password and no sign-in rule on the address's domain forbids one: otherwise nothing is mailed.
+  `UserInviteOperations`' public constructor now takes an `IMfaStore` and, optionally, an `IRevokedTokenStore`.
 - **A mailed password or invitation link counts only for the address it was sent to.** Once the account's address has
   changed, by a directory or anything else, the link answers `400 invalid_token`; it used to set the password and
   confirm the new address. The grant now carries a digest of the address in the new `PersistedGrant.SentToHash`, which the

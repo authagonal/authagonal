@@ -801,7 +801,10 @@ internal static class HealthyMonth
         }
 
         await copy.UpsertAsync((await store.GetAsync(Id))!);
-        Assert.Equal(await RoomAsync(untouched), await RoomAsync(copy));
+        // One either way: an added domain's creation time is the real one, stored without its trailing zeros, so the
+        // same domains do not always take the same number of bytes. A time kept per domain costs far more than one.
+        var room = await RoomAsync(untouched);
+        Assert.InRange(await RoomAsync(copy), room - 1, room + 1);
 
         dns.Publish(OrganizationDomainRecord.Name(Name(0)));
         dns.Publish(OrganizationDomainRecord.Name(Name(domains - 1)));

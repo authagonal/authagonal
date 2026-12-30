@@ -194,6 +194,29 @@ public sealed class BffRefreshSaveTests
         Assert.Equal("refresh-2", (await store.GetAsync(session.SessionId))?.RefreshToken);
     }
 
+    // On the real clock, to notice a renewal that is due too late. The lease is long, so that only a renewal later
+    // than the lease itself fails this, and not one a busy machine runs a few seconds behind.
+    [Fact]
+    public async Task TheLeaseIsRenewedBeforeItRunsOut()
+    {
+        var store = new Store();
+        var leases = new ExpiringLeases();
+        var tokens = new Tokens { Hold = true };
+        var replica = Impatient(store, tokens, leases, TimeSpan.FromSeconds(9)); // renewed every 3
+        var session = await SeedAsync(store);
+
+        await replica.EnsureFreshAsync(session).WaitAsync(Patience);
+        for (var renewal = 0; renewal < 2; renewal++)
+        {
+            var granted = leases.Grants;
+            await Until(() => Task.FromResult(leases.Grants > granted || !leases.IsHeld));
+            Assert.True(leases.IsHeld && leases.Lapses == 0, "the lease ran out before it was renewed");
+        }
+
+        tokens.Release();
+        await Until(() => Task.FromResult(!leases.IsHeld));
+    }
+
     [Fact]
     public async Task ALeaseThatCannotBeRenewed_DoesNotCostTheRedemption()
     {
@@ -1407,9 +1430,12 @@ public sealed class BffRefreshSaveTests
         private DateTimeOffset? _stopped;
         private int _calls;
         private int _grants;
+        private int _lapses;
         public bool RenewalFails { get; init; }
         public int Calls => Volatile.Read(ref _calls);
         public int Grants => Volatile.Read(ref _grants);
+        /// <summary>Requests from the holder that came after its lease had run out.</summary>
+        public int Lapses => Volatile.Read(ref _lapses);
         public bool IsHeld { get { lock (_l) return _held is { } h && h.Until > Now; } }
         private DateTimeOffset Now => _stopped ?? DateTimeOffset.UtcNow;
         public void StopClock() { lock (_l) _stopped = DateTimeOffset.UtcNow; }
@@ -1426,6 +1452,10 @@ public sealed class BffRefreshSaveTests
                         return Task.FromResult(false);
                     if (RenewalFails)
                         throw new InvalidOperationException("lease backend down");
+                }
+                else if (_held?.Node == nodeId)
+                {
+                    _lapses++;
                 }
                 _held = (nodeId, Now + ttl);
                 _grants++;

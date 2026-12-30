@@ -135,7 +135,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 - **nonce 验证**：nonce 与 state 一起存储，必须出现在 id_token 中并且一致
 - **state 验证**：一次性使用（通过 `IOidcStateStore` 原子消费，带过期时间持久化）**并且绑定浏览器**：登录时会设置一个作用于 `/oidc` 的 `SameSite=Lax` Cookie，它必须与回调中的 `state` 一致，因此攻击者无法把自己发起的联合流程的回调 URL 交给受害者来完成（登录 CSRF）
 - **id_token 签名验证**：密钥从 IdP 的 JWKS 端点获取；验证签发者、受众和有效期
-- **userinfo 后备**：如果 id_token 中不含邮箱，会尝试 userinfo 端点。userinfo 的 `sub` 必须与 id_token 的 `sub` 一致（OIDC Core 5.3.2），否则忽略该响应。当 id_token 带有邮箱但没有 `email_verified` 时，在首次登录接管现有账户之前、以及之后的登录将账户地址记录为已接受之前，也会读取该端点。如果首次登录的 id_token 声明 `email_verified: false` 且未给出邮箱，即使 userinfo 提供了地址并称其已验证，也不会创建账户
+- **userinfo 后备**：如果 id_token 中不含邮箱，会尝试 userinfo 端点。userinfo 的 `sub` 必须与 id_token 的 `sub` 一致（OIDC Core 5.3.2），否则忽略该响应。当 id_token 带有邮箱但没有 `email_verified` 时，在首次登录接管现有账户之前、以及之后的登录将账户地址记录为已接受之前，也会读取该端点。如果此时无法读取 userinfo（出错、超时、`sub` 不一致），则不视为否认：首次登录仍会接管账户，之后的登录仍会记录地址。如果首次登录的 id_token 声明 `email_verified: false` 且未给出邮箱，即使 userinfo 提供了地址并称其已验证，也不会创建账户
 - **稳定的身份关联**：回访用户按提供方 + `sub` 解析，绝不仅凭邮箱。要按邮箱将联合身份关联到**已存在的**本地账户，需要连接的 `AllowedDomains` 覆盖该邮箱的域名（即管理员明确担保该 IdP 拥有该域名），或者在第一方连接上设置 `AutoLinkExistingByEmail`；当该域名被路由到其他连接时，关联会被拒绝。已经绑定到其他连接联合身份的账户，只有在当前连接是该域名的权威连接时才会被接管，此时旧的绑定会被移除。上游声明的 `email_verified` *不足以*夺取一个现有账户，而明确的 `false` 则排除接管。接管和创建还都受[其他组织已验证的域名](self-service-sso#domains-an-organization-has-verified)限制。此外，属于某个组织的连接不会在其所属组织未验证的域名下接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。接管一个从未确认过邮箱的账户会[移除其先前的登录方式](self-service-sso#adopting-an-account-that-never-confirmed-its-email)
 - **域名强制**：设置了 `AllowedDomains` 时，该连接只能声明这些域名内的身份（否则返回 `access_denied`）
 - **JIT 需显式启用**：除非连接设置了 `JitProvisioningEnabled`，否则未知用户会以 `access_denied` 被拒绝。即使 JIT 适用，不声明 `email_verified` 的上游也无法创建账户，邮箱域名被路由到其他连接的连接同样不能
