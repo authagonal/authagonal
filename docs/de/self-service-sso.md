@@ -165,12 +165,16 @@ Anmeldung einer anderen Verbindung davon entfernen, was auch immer die Domains d
 keinen solchen Claim sendet, wird nicht so behandelt.
 
 Die Prüfung liest die gesamte Organisationsliste. Sie läuft bei erstmaligen föderierten Anmeldungen und bei einer späteren
-Anmeldung eines verknüpften Kontos nur, um zu entscheiden, ob die Adresse des Kontos als angenommen vermerkt wird (siehe
+Anmeldung eines verknüpften Kontos, um zu entscheiden, ob die Adresse des Kontos als angenommen vermerkt wird (siehe
 [Organisationen](organizations)): wenn dafür noch keine Annahme vermerkt ist und die Anmeldung sie angibt. Dort weist die
-Prüfung niemanden ab, und wenn ein Speicher nicht gelesen oder geschrieben werden kann, läuft die Anmeldung weiter und vermerkt nichts. Kann die Liste nicht gelesen werden, wird die Domain so behandelt, als sei sie von einer anderen Organisation verifiziert.
+Prüfung niemanden ab, und wenn ein Speicher nicht gelesen oder geschrieben werden kann, läuft die Anmeldung weiter und vermerkt nichts.
+Sie läuft auch für ein verknüpftes Konto, dessen [geänderte Adresse](scim#a-change-of-address) nicht nachgewiesen ist.
+Dort entscheidet sie, ob die Anmeldung die Adresse nachweist, und eine, die das nicht tut, wird abgelehnt.
+Kann die Liste nicht gelesen werden, wird die Domain so behandelt, als sei sie von einer anderen Organisation verifiziert.
 Eine Verbindung auf Mandantenebene, deren `AllowedDomains` die Domain aufführen, braucht keine Liste und ist nicht betroffen.
 
-Ein Konto, das bereits mit dem Upstream-Subjekt verknüpft ist, wird nicht erneut beurteilt. Es meldet sich wie bisher an, und über eine
+Solange kein [Wechsel der Adresse](scim#a-change-of-address) durch ein Verzeichnis unnachgewiesen ist, wird ein Konto, das bereits mit
+dem Upstream-Subjekt verknüpft ist, nicht erneut beurteilt. Es meldet sich wie bisher an, und über eine
 organisationsgebundene Verbindung erhält es eine aktive Mitgliedschaft in dieser Organisation, sofern es keine Zeile hat (eine
 `suspended`-Zeile bleibt gesperrt). Das Verifizieren einer Domain oder das Entfernen einer Mitgliedschaft beendet daher keine
 früher hergestellte Verknüpfung. Um sie zu beenden, heben Sie die Verknüpfung der Identität auf
@@ -186,14 +190,17 @@ Organisation, wenn es dort eine `active`-, `suspended`- oder `invited`-Mitglieds
 dem sie beim [Backfill](organizations#backfill) entstanden ist, oder ihr Anzeigename, wenn kein solcher Wert vermerkt
 ist), unabhängig davon, ob irgendeine Organisation zu der Markierung passt. Eine Einladung in die Organisation der
 Verbindung hebt das nicht auf. Die Anmeldung wird wie oben mit `access_denied` abgelehnt, ebenso wenn sich die
-Mitgliedschaften nicht lesen lassen. Ein bereits mit der Verbindung verknüpftes Konto meldet sich wie bisher an, und
-eine Verbindung, die zu keiner Organisation gehört, ist nicht betroffen.
+Mitgliedschaften nicht lesen lassen. Ein bereits mit der Verbindung verknüpftes Konto meldet sich wie bisher an, solange seine
+[geänderte Adresse](scim#a-change-of-address) nicht unnachgewiesen ist. Eine Verbindung, die zu keiner Organisation gehört,
+ist von dieser Regel nicht betroffen.
 
 Solange der Anspruch verfallen ist, trifft das auch die eigenen Mitglieder der Organisation: Wer aktives Mitglied dieser
 und einer anderen Organisation ist und sich noch nie über die Verbindung angemeldet hat, wird abgelehnt. Erlaubt eine
 [Anmelderegel](organizations#sign-in-rules) für die Domain nur diese Verbindung, werden auch die Anmeldung per Passwort
 und das Zurücksetzen des Passworts abgelehnt, sodass eine Anmeldung erst wieder möglich ist, wenn der Eintrag erneut
 gefunden wird oder das Konto von Hand verknüpft wird.
+Ein Mitglied beider, dessen Adresse ein Verzeichnis geändert hat, wird auch mit einer Anmeldung abgelehnt, die das Konto
+schon hat, bis die Adresse auf anderem Weg [nachgewiesen](scim#a-change-of-address) ist.
 
 Damit die Verbindung ein solches Konto übernehmen kann, lassen Sie ihre Organisation
 [die Domain verifizieren](organizations#domain-verification). Ein Administrator kann auch ein einzelnes Konto von Hand
@@ -202,7 +209,8 @@ verknüpfen ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Ein angem
 ## Ein Konto übernehmen, das seine E-Mail-Adresse nie bestätigt hat {#adopting-an-account-that-never-confirmed-its-email}
 
 Eine föderierte Anmeldung, die sich anhand der E-Mail-Adresse an ein bestehendes Konto anhängt, **übernimmt** es. War die Adresse des
-Kontos bestätigt (`EmailConfirmed`), behält es alles, was es hatte. War sie es nicht, funktioniert alles, womit man sich
+Kontos bestätigt (`EmailConfirmed`), behält es alles, was es hatte. War sie es nicht, oder hat ein Verzeichnis
+[die Adresse geändert](scim#a-change-of-address) und niemand die neue nachgewiesen, funktioniert alles, womit man sich
 zuvor bei ihm anmelden konnte, ab dem Moment der Übernahme nicht mehr, für SAML und OIDC und für organisationsgebundene wie
 automatisch verknüpfende Verbindungen gleichermaßen:
 
@@ -232,7 +240,9 @@ Adresse vertraut, wenn sie zu keiner Organisation gehört oder ihre Organisation
   bürgt, wird von der nächsten Verbindung oder dem nächsten Verzeichnis zurückgesetzt, das es tut.
 - Ein durch Selbstregistrierung vorbereitetes oder über die Verbindung einer anderen Organisation angelegtes Konto wird
   zurückgesetzt.
-- Der Vermerk gilt für die Adresse: Wechselt das Konto zu einer anderen Adresse, zählt er nicht mehr.
+- Der Vermerk gilt für die Adresse: Wechselt das Konto zu einer anderen Adresse, zählt er nicht mehr. Solange ein
+  [Wechsel der Adresse](scim#a-change-of-address) durch ein Verzeichnis nicht nachgewiesen ist, setzt eine erstmalige
+  Verknüpfung das Konto zurück, was auch immer vermerkt ist.
 - [`POST /scim/v2/Users`](scim#adding-people) eines Organisationsverzeichnisses folgt derselben Regel.
 
 Der Vermerk ist das benutzerdefinierte Attribut `authagonal:server_record_no_registration_can_write:federated_adoption` am Konto, das die Speicher für Azure

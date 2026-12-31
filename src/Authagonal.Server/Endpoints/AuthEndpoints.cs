@@ -271,6 +271,13 @@ public static class AuthEndpoints
         if (!user.IsActive)
             return JsonResults.Error("account_disabled", 403);
 
+        // A directory moved the account to this address and nobody has proven it since: whose password this is cannot
+        // be told, so it opens nothing, and a link mailed to the address does: a password can sign in at it, or the
+        // request was answered above. Before the check below, whose answer sends the person for a link that confirms
+        // the address and would leave them here.
+        if (MovedAddress.IsMarked(user))
+            return JsonResults.Error(MovedAddress.ErrorCode, MovedAddress.ResetMessage, 403);
+
         // Control-plane (admin) tenants relax this so a freshly provisioned owner can sign in and
         // verify from inside the portal; every other tenant still blocks unconfirmed logins.
         if (tenantContext.RequireConfirmedEmailForLogin && !user.EmailConfirmed)
@@ -634,6 +641,7 @@ public static class AuthEndpoints
         TurnstileVerifier turnstile,
         IOptions<AuthOptions> authOptions,
         SignInRuleService signInRules,
+        ISsoDomainStore ssoDomainStore,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -731,7 +739,11 @@ public static class AuthEndpoints
         // guest → standard-user conversion). An account that ALREADY has a password is untouched — a
         // re-register can never overwrite a real credential. A fresh account and a claim share the
         // provisioning + verification tail.
-        var isUpgrade = ao.AllowPasswordlessAccountClaim && existing is { PasswordHash: null or "" };
+        // Not an account a directory moved to this address, where no password can sign in at it: completing the claim
+        // would take the account's company login off it and leave a password that opens nothing.
+        var isUpgrade = ao.AllowPasswordlessAccountClaim && existing is { PasswordHash: null or "" }
+            && !(MovedAddress.IsMarked(existing)
+                && !await MovedAddress.PasswordCanSignInAsync(existing.Email, ssoDomainStore, signInRules, ct));
         if (existing is not null && !isUpgrade)
         {
             // Don't reveal that the email is already taken (account enumeration). Notify the real
@@ -1078,9 +1090,14 @@ public static class AuthEndpoints
         HttpContext httpContext,
         IUserStore userStore,
         IClientStore clientStore,
+        IMfaStore? mfaStore,
+        IGrantStore grantStore,
+        IRevokedTokenStore? revokedTokenStore,
         IEnumerable<IAuthHook> authHooks,
         IProvisioningOrchestrator provisioning,
         IRateLimiter rateLimiter,
+        SignInRuleService signInRules,
+        ISsoDomainStore ssoDomainStore,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1202,6 +1219,8 @@ public static class AuthEndpoints
         // then promote the staged credential. Side effects run to completion regardless of the
         // caller's abort token (same shielding as registration).
         var promotedStagedCredential = false;
+        // The claim removed what a moved account had before (see MovedAddress).
+        var startedAfresh = false;
         // The staged claim JSON, kept across the provisioning round-trip so the rebase below can re-apply
         // the claimed profile onto the row it re-reads.
         string? stagedClaimJson = null;
@@ -1233,6 +1252,18 @@ public static class AuthEndpoints
                     ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "error=claim_superseded"))
                     : JsonResults.Error("claim_superseded",
                         "Another claim was submitted for this account. Request a new verification link.");
+            }
+
+            // Moved to this address by a directory, and no password can sign in at it since the claim was made: its
+            // company login would go for a password that opens nothing. Nothing is removed, and the link stays good.
+            if (MovedAddress.IsMarked(user)
+                && !await MovedAddress.PasswordCanSignInAsync(user.Email, ssoDomainStore, signInRules, ct))
+            {
+                logger.LogInformation(
+                    "Passwordless claim of user {UserId} refused: no password can sign in at its new address", user.Id);
+                return wantsHtml
+                    ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, $"error={MovedAddress.ContactAdminErrorCode}"))
+                    : JsonResults.Error(MovedAddress.ContactAdminErrorCode, MovedAddress.ContactAdminMessage, 403);
             }
 
             // This click IS the fresh ownership proof. Apply the staged profile/attributes (in memory)
@@ -1277,6 +1308,27 @@ public static class AuthEndpoints
                     ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, $"error=provisioning_rejected&error_description={Uri.EscapeDataString(ex.Message)}"))
                     : JsonResults.Error("provisioning_rejected", ex.Message);
             }
+
+            // A directory moved the account to this address, and this click is somebody new proving it, with a password
+            // of their own: what the account had before goes, as at a reset. The mark stands until the write below.
+            if (MovedAddress.IsMarked(user))
+            {
+                var unproven = true;
+                try
+                {
+                    await FederatedAdoptionReset.RemoveEarlierSignInMethodsAsync(
+                        user.Id, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: false,
+                        stillCalledFor: account => unproven = MovedAddress.IsMarked(account)
+                            && string.Equals(account.NormalizedEmail, user.NormalizedEmail, StringComparison.Ordinal),
+                        CancellationToken.None);
+                }
+                catch (InvalidOperationException) when (!unproven)
+                {
+                    return ChangedMidConfirmation();
+                }
+                startedAfresh = true;
+            }
+
             user.PasswordHash = user.PendingPasswordHash;
             user.PendingPasswordHash = null;
             // Kept for the rebase below, which re-applies the staged profile onto the re-read row. Nulling
@@ -1294,10 +1346,13 @@ public static class AuthEndpoints
             logger.LogWarning(
                 "Email confirmation for user {UserId} found no stored row — the account was deleted while "
                 + "the confirmation was in flight. Nothing written.", user.Id);
-            return wantsHtml
-                ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "error=invalid_token"))
-                : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
+            return ChangedMidConfirmation();
         }
+
+        // The answer when the account is no longer the one the link was followed for.
+        IResult ChangedMidConfirmation() => wantsHtml
+            ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "error=invalid_token"))
+            : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
 
         // Rebase onto the stored row before writing, rather than writing the instance held across the
         // provisioning round-trip.
@@ -1363,10 +1418,16 @@ public static class AuthEndpoints
             logger.LogWarning(
                 "Email confirmation for user {UserId} was issued for a different address than the account now "
                 + "holds; refusing to mark the current address verified.", user.Id);
-            return wantsHtml
-                ? Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "error=invalid_token"))
-                : JsonResults.Error("invalid_token", "This verification link is no longer valid.");
+            return ChangedMidConfirmation();
         }
+
+        // A claim's password goes only on an account whose earlier sign-in methods went first, where it was moved here.
+        if (promotedStagedCredential && !startedAfresh && MovedAddress.IsMarked(confirmed))
+            return ChangedMidConfirmation();
+        // With a claim, somebody new has proven the address. Without one the click does not say who clicked: the address
+        // is confirmed, and what the account had before still does not open it.
+        if (startedAfresh)
+            MovedAddress.Clear(confirmed);
 
         // The stamp moves, ending every session, when the click changes what signs in or what is vouched for. On a
         // confirmed account with nothing staged it only accepts an invitation.
@@ -1462,6 +1523,7 @@ public static class AuthEndpoints
         IRateLimiter rateLimiter,
         IOptions<AuthOptions> authOptions,
         SignInRuleService signInRules,
+        ISsoDomainStore ssoDomainStore,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1533,10 +1595,17 @@ public static class AuthEndpoints
         // local password then satisfies sign-in for the same `sub` at every relying party, bypassing the
         // upstream IdP and whatever conditional access it enforces. Enumeration-neutral: same success
         // response, no email sent.
-        if (string.IsNullOrEmpty(user.PasswordHash) && string.IsNullOrEmpty(user.PendingPasswordHash))
+        // An account a directory moved to this address, which nobody has proven since, is sent one all the same: its
+        // company login may never assert the new address, and the reset leaves none of the account's earlier sign-in
+        // methods beside the password it sets. Not where that password could not sign in, as at a domain routed to a
+        // connection: the reset would only take the company login away. An administrator opens the account there.
+        if (MovedAddress.IsMarked(user)
+            ? !await MovedAddress.PasswordCanSignInAsync(user.Email, ssoDomainStore, signInRules, ct)
+            : string.IsNullOrEmpty(user.PasswordHash) && string.IsNullOrEmpty(user.PendingPasswordHash))
         {
             logger.LogInformation(
-                "Password reset requested for SSO-only account {UserId}; no local password exists to reset", user.Id);
+                "Password reset requested for user {UserId}, who has no password to reset or could not sign in with a new one",
+                user.Id);
             await Task.Delay(TimeSpan.FromMilliseconds(100 + RandomNumberGenerator.GetInt32(200)), ct);
             return TypedResults.Json(new SuccessResponse(), AuthagonalJsonContext.Default.SuccessResponse);
         }
@@ -1593,6 +1662,7 @@ public static class AuthEndpoints
         IStringLocalizer<SharedMessages> localizer,
         IEnumerable<IAuthHook> authHooks,
         SignInRuleService signInRules,
+        ISsoDomainStore ssoDomainStore,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1647,6 +1717,12 @@ public static class AuthEndpoints
         if (!PasswordResetTokens.SentTo(grant, user.Email))
             return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
 
+        // Moved to this address by a directory, and nobody has proven it since. Only a link known to have been mailed
+        // there does: neither the sign-in gate's token nor one that does not say where it went.
+        var movedHere = MovedAddress.IsMarked(user);
+        if (movedHere && (!mailed || grant.SentToHash is null))
+            return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
+
         // The stored address's organisation sign-in rule (D-7; the request carries no address): a password
         // it does not allow is not set, by a reset link or by an invitation, which redeems this route. Asked
         // at redemption, so a link sent before the rule existed is held by it too. The token is left
@@ -1667,6 +1743,20 @@ public static class AuthEndpoints
         if (!user.IsActive)
             return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
 
+        // The domain has been routed to a connection since the link was sent, so the password it sets could not sign
+        // in: the company login or the second factors it would take off an account moved here are left, and the link
+        // unspent, as above. An invitation sent again has taken them off already, and its link has nothing to take: it
+        // goes on, as it proves the address and leaves the account to be opened by the connection's sign-in.
+        if (movedHere
+            && !await MovedAddress.PasswordCanSignInAsync(user.Email, ssoDomainStore, signInRules, ct)
+            && ((await userStore.GetLoginsAsync(userId, ct)).Count > 0
+                || (mfaStore is not null && (await mfaStore.GetCredentialsAsync(userId, ct)).Count > 0)))
+        {
+            logger.LogInformation(
+                "Password reset for user {UserId} refused: no password can sign in at its new address", user.Id);
+            return JsonResults.Error(MovedAddress.ContactAdminErrorCode, MovedAddress.ContactAdminMessage, 403);
+        }
+
         // The link is claimed before the password is written, so one redemption at a time changes it, and is put
         // back where the password was not changed.
         if (!await grantStore.TryConsumeAsync(tokenHash, ct))
@@ -1679,8 +1769,13 @@ public static class AuthEndpoints
         // Deactivation is asked for by itself: a directory's does not change the security stamp.
         bool SameAddressAndActive(AuthUser account) =>
             account.IsActive && string.Equals(account.Email, email, StringComparison.OrdinalIgnoreCase);
+        // On an account moved here the stamp says nothing, as the reset itself replaces it before the password is
+        // written. It is still to be proven, or, where somebody proved it since the earlier password went, has none.
         bool AsTheLinkWasMadeFor(AuthUser account) =>
-            SameAddressAndActive(account) && SameStamp(account.SecurityStamp, stampThen);
+            SameAddressAndActive(account)
+            && (movedHere
+                ? MovedAddress.IsMarked(account) || string.IsNullOrEmpty(account.PasswordHash)
+                : SameStamp(account.SecurityStamp, stampThen));
 
         // A first enrolment changes the security stamp too, and takes nothing from a reset: multi-factor was off and is
         // now on with a factor that was confirmed, and the password, address and organisation are as they were. A
@@ -1688,7 +1783,7 @@ public static class AuthEndpoints
         // factors turns multi-factor off. A set-up that was never finished is no enrolment. Half way through one, before
         // multi-factor is on, it cannot be told from another change of the stamp, so the reset writes nothing.
         async Task<bool> OnlyEnrolledSinceAsync(AuthUser account) =>
-            mfaStore is not null && !multiFactorThen && account.MfaEnabled && SameAddressAndActive(account)
+            !movedHere && mfaStore is not null && !multiFactorThen && account.MfaEnabled && SameAddressAndActive(account)
             && string.Equals(account.PasswordHash, hashThen, StringComparison.Ordinal)
             && string.Equals(account.OrganizationId, organizationThen, StringComparison.Ordinal)
             && (await mfaStore.GetCredentialsAsync(account.Id, ct))
@@ -1705,6 +1800,11 @@ public static class AuthEndpoints
             // sign-in rule above and the proof the link gives are both about the address it had.
             if (!AsTheLinkWasMadeFor(account) && !await OnlyEnrolledSinceAsync(account))
                 return false;
+
+            // The mark of a moved address goes in the write that sets the password, after everything the account had
+            // before. It goes ahead of the record below, for which it makes room.
+            if (movedHere)
+                MovedAddress.Clear(account);
 
             // Reset password and rotate security stamp (invalidates all existing sessions)
             account.PasswordHash = passwordHash;
@@ -1734,6 +1834,24 @@ public static class AuthEndpoints
         AuthUser? written;
         try
         {
+            // Whoever has the new address may be somebody else than who had the account: what it had goes first, and
+            // the mark stands until it has, so a reset that fails part way leaves the account closed to all of it.
+            // Where somebody has proven the address since the account was read, nothing is removed or set.
+            if (movedHere)
+            {
+                var unproven = true;
+                try
+                {
+                    await FederatedAdoptionReset.RemoveEarlierSignInMethodsAsync(
+                        userId, userStore, mfaStore, grantStore, revokedTokenStore, logger, keepMailedPasswordLinks: true,
+                        stillCalledFor: account => unproven = SameAddressAndActive(account) && MovedAddress.IsMarked(account), ct);
+                }
+                catch (InvalidOperationException) when (!unproven)
+                {
+                    return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
+                }
+            }
+
             (outcome, written) = await AccountWrite.ApplyAsync(userStore, userId, Reset, ct);
         }
         catch

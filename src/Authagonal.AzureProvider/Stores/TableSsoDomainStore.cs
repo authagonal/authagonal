@@ -10,8 +10,13 @@ namespace Authagonal.AzureProvider.Stores;
 public sealed class TableSsoDomainStore(TableClient ssoDomainsTable, EnvPartitioner partitioner, IChangeWriter? tombstoneWriter = null) : ISsoDomainStore
 {
     public async Task<SsoDomain?> GetAsync(string domain, CancellationToken ct = default)
-        => await ReadAsync(EmailDomain.Normalize(domain), ct)
-           ?? (EmailDomain.EarlierKey(domain) is { } earlier ? await ReadAsync(earlier, ct) : null);
+    {
+        // No route has an empty domain.
+        if (domain is "") return null;
+
+        return await ReadAsync(EmailDomain.Normalize(domain), ct)
+               ?? (EmailDomain.EarlierKey(domain) is { } earlier ? await ReadAsync(earlier, ct) : null);
+    }
 
     private async Task<SsoDomain?> ReadAsync(string key, CancellationToken ct)
     {

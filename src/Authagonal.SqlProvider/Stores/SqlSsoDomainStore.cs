@@ -16,6 +16,9 @@ public sealed class SqlSsoDomainStore(SqlTable table, EnvPartitioner partitioner
 
     public async Task<SsoDomain?> GetAsync(string domain, CancellationToken ct = default)
     {
+        // No route has an empty domain.
+        if (domain is "") return null;
+
         var row = await table.GetAsync(partitioner.PK(EmailDomain.Normalize(domain)), MappingSk, ct: ct).ConfigureAwait(false);
         if (row is null && EmailDomain.EarlierKey(domain) is { } earlier)
             row = await table.GetAsync(partitioner.PK(earlier), MappingSk, ct: ct).ConfigureAwait(false);

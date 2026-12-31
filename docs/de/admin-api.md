@@ -121,7 +121,9 @@ Content-Type: application/json
 
 `isActive` deaktiviert oder reaktiviert das Konto. `emailConfirmed` (auch als `emailVerified`
 akzeptiert) markiert die Adresse als bestätigt, ohne eine Bestätigungsmail zu senden, für den Fall, dass der Besitz
-auf anderem Weg nachgewiesen wurde.
+auf anderem Weg nachgewiesen wurde. Es öffnet auch ein Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address),
+und behält seine Anmeldemethoden, auch wo das Konto schon als bestätigt gilt. Ein Formular, das
+`emailConfirmed: true` bei jedem Speichern zurücksendet, bestätigt eine solche Adresse deshalb.
 
 Eine Änderung von `organizationId` oder eine Deaktivierung löst Folgendes aus:
 - Rotation des SecurityStamp (macht alle Cookie-Sitzungen innerhalb von 30 Minuten ungültig)
@@ -192,7 +194,8 @@ Content-Type: application/json
 
 Der Support-Weg für jemanden, der aus einem Konto ausgesperrt ist, dessen Adresse ihn nicht mehr erreicht. Unterliegt
 der Passwortrichtlinie. Widerruft jedes Refresh Token und rotiert den Security Stamp: Eine Passwortänderung, die die alten
-Sitzungen weiterlaufen lässt, hat nicht geändert, wer als diese Person handeln kann.
+Sitzungen weiterlaufen lässt, hat nicht geändert, wer als diese Person handeln kann. Eine [Adresse, die ein Verzeichnis geändert hat](scim#a-change-of-address),
+weist es nicht nach: Ein solches Konto bleibt geschlossen, bis die Adresse nachgewiesen ist.
 
 ### Einen Benutzer entsperren {#unlock-a-user}
 
@@ -219,11 +222,15 @@ Löscht den Benutzer, widerruft alle Grants und deprovisioniert ihn aus allen na
 POST /api/v1/profile/confirm-email?token={token}
 ```
 
+Markiert die Adresse als bestätigt, mit dem Token einer Bestätigungsmail. Es öffnet auch ein Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address), und behält seine Anmeldemethoden.
+
 ### Bestätigungs-E-Mail senden {#send-verification-email}
 
 ```
 POST /api/v1/profile/{userId}/send-verification-email
 ```
+
+Verschickt den Link, der die Adresse bestätigt; `400 already_confirmed`, wo sie schon bestätigt ist. Der Link geht an das öffentliche `/api/auth/confirm-email`; ihm zu folgen öffnet deshalb kein Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address).
 
 ### Externe Identität verknüpfen {#link-external-identity}
 
@@ -286,7 +293,7 @@ Liefert `200` mit `{ "userId": "...", "email": "ada@acme.com" }` (die Adresse in
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Erzeugt einen neuen Link und sendet ihn. Liefert `200` mit `{ "sent": true }`. `404 user_not_found` bei einem unbekannten Benutzer, `400 already_accepted`, sobald die Adresse bestätigt ist (verwenden Sie eine Passwortzurücksetzung; deren E-Mail geht nur an ein Konto, das ein Passwort hat), und `502 invite_email_failed`, wenn die E-Mail nicht gesendet werden kann. Wurde die Adresse nie bestätigt und auf dem Konto für seine jetzige Adresse keine Annahme vermerkt, werden zuerst das Passwort, externe Anmeldungen, zweite Faktoren, Sitzungen sowie Grants des Kontos entfernt, mit Ausnahme der bereits verschickten Passwort- und Einladungslinks. Ein noch unbestätigtes Konto aus einem früheren Release hat keinen solchen Vermerk, sofern nicht seit dem Upgrade eine Anmeldung über eine vertrauenswürdige Verbindung einen angelegt hat; bis dahin gilt das auch für eines, das unter v0.32.0 eine Einladung nur durch Anmeldung über eine Verbindung angenommen hat: Erneutes Senden beginnt es von vorn, und die Person nimmt erneut aus der E-Mail an. Siehe [Organisationen](organizations).
+Erzeugt einen neuen Link und sendet ihn. Liefert `200` mit `{ "sent": true }`. `404 user_not_found` bei einem unbekannten Benutzer, `400 already_accepted`, sobald die Adresse bestätigt ist (verwenden Sie eine Passwortzurücksetzung; deren E-Mail geht nur an ein Konto, das ein Passwort hat), und `502 invite_email_failed`, wenn die E-Mail nicht gesendet werden kann. Solange ein [Wechsel der Adresse](scim#a-change-of-address) durch ein Verzeichnis nicht nachgewiesen ist, gibt es kein `already_accepted`, ob bestätigt oder nicht: Was das Konto hatte, wird entfernt, und der Link wird an die neue Adresse geschickt. Wurde die Adresse nie bestätigt und auf dem Konto für seine jetzige Adresse keine Annahme vermerkt, werden zuerst das Passwort, externe Anmeldungen, zweite Faktoren, Sitzungen sowie Grants des Kontos entfernt, mit Ausnahme der bereits verschickten Passwort- und Einladungslinks. Ein noch unbestätigtes Konto aus einem früheren Release hat keinen solchen Vermerk, sofern nicht seit dem Upgrade eine Anmeldung über eine vertrauenswürdige Verbindung einen angelegt hat; bis dahin gilt das auch für eines, das unter v0.32.0 eine Einladung nur durch Anmeldung über eine Verbindung angenommen hat: Erneutes Senden beginnt es von vorn, und die Person nimmt erneut aus der E-Mail an. Siehe [Organisationen](organizations).
 
 ## MFA-Verwaltung {#mfa-management}
 

@@ -534,6 +534,10 @@ public static class UserEndpoints
                 // A confirmation is of the address the request read, not of one the account was moved to since.
                 && (!confirmed || string.Equals(account.Email, then.Email, StringComparison.OrdinalIgnoreCase)))
             {
+                // The administrator's word that whoever has the account has this address. It counts where the
+                // address already read as confirmed: a directory's change of address leaves that as it was.
+                if (confirmed)
+                    await OpenMovedAsync(account, grantStore, revokedTokenStore, loggerFactory, ct);
                 // Either way this address is one that was confirmed: from now on, or until now.
                 if (confirmed || account.EmailConfirmed)
                     UserInviteOperations.NoteAccepted(account, account.Email, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!));
@@ -641,6 +645,8 @@ public static class UserEndpoints
     private static async Task<IResult> ConfirmEmail(
         HttpContext httpContext,
         IUserStore userStore,
+        IGrantStore grantStore,
+        IRevokedTokenStore? revokedTokenStore,
         IStringLocalizer<SharedMessages> localizer,
         IAuditLogger audit,
         ILoggerFactory loggerFactory,
@@ -702,6 +708,8 @@ public static class UserEndpoints
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_token", ErrorDescription = localizer["Admin_TokenInvalidOrExpired"].Value }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
         user.EmailConfirmed = true;
+        // An administrator redeems the token here, unlike the person the link is mailed to, at the public route.
+        await OpenMovedAsync(user, grantStore, revokedTokenStore, loggerFactory, ct);
         user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         user.UpdatedAt = DateTimeOffset.UtcNow;
         UserInviteOperations.NoteAccepted(user, user.Email, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!));
@@ -711,6 +719,21 @@ public static class UserEndpoints
         // Audited: an admin write on someone else's account, and this group produced no trail at all.
         await audit.LogAsync(AdminActor.Of(httpContext), "user.email_confirmed", "user", user.Id, user.Email, ct);
         return TypedResults.Json(new MessageResponse { Message = localizer["Auth_EmailConfirmed"].Value }, AuthagonalJsonContext.Default.MessageResponse);
+    }
+
+    /// <summary>
+    /// Takes the mark of a moved address off the account, for the write that confirms the address, once the grants the
+    /// move may have left behind have ended: where that fails nothing is written, and the request sent again does both.
+    /// See <see cref="FederatedAccountAdoption.OpenMovedAsync"/>.
+    /// </summary>
+    private static async Task OpenMovedAsync(
+        AuthUser account, IGrantStore grantStore, IRevokedTokenStore? revokedTokenStore, ILoggerFactory loggerFactory, CancellationToken ct)
+    {
+        if (!MovedAddress.IsMarked(account))
+            return;
+        await FederatedAdoptionReset.RevokeAllButMailedPasswordLinksAsync(
+            account.Id, grantStore, revokedTokenStore, loggerFactory.CreateLogger(typeof(UserEndpoints).FullName!), ct);
+        MovedAddress.Clear(account);
     }
 
     private static async Task<IResult> SendVerificationEmail(

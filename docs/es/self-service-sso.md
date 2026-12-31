@@ -166,12 +166,16 @@ inicio de sesión de otra conexión, digan lo que digan los dominios de la conex
 claim no se trata así.
 
 La comprobación lee la lista completa de organizaciones. Se ejecuta en los primeros inicios de sesión federados y, en un inicio
-de sesión posterior de una cuenta vinculada, solo para decidir si se registra como aceptada la dirección de la cuenta (véase
+de sesión posterior de una cuenta vinculada, para decidir si se registra como aceptada la dirección de la cuenta (véase
 [Organizaciones](organizations)): cuando no consta ninguna aceptación para ella y el inicio de sesión la afirma. Ahí la
-comprobación no rechaza a nadie, y si un almacén no se puede leer o escribir, el inicio de sesión continúa y no registra nada. Si la lista no se puede leer, el dominio se trata como verificado por otra organización.
+comprobación no rechaza a nadie, y si un almacén no se puede leer o escribir, el inicio de sesión continúa y no registra nada.
+También se ejecuta para una cuenta vinculada cuya [dirección cambiada](scim#a-change-of-address) está sin demostrar. Ahí
+decide si el inicio de sesión demuestra la dirección, y el que no lo hace se rechaza.
+Si la lista no se puede leer, el dominio se trata como verificado por otra organización.
 Una conexión de nivel de inquilino cuyo `AllowedDomains` incluye el dominio no necesita ninguna lista y no se ve afectada.
 
-Una cuenta ya vinculada al sujeto del IdP de origen no se vuelve a evaluar. Inicia sesión como antes, y a través de una
+Salvo que un [cambio de dirección](scim#a-change-of-address) hecho por un directorio esté sin demostrar, una cuenta ya
+vinculada al sujeto del IdP de origen no se vuelve a evaluar. Inicia sesión como antes, y a través de una
 conexión limitada a una organización recibe una pertenencia activa a esa organización si no tiene ninguna fila (una fila
 `suspended` sigue suspendida). Por lo tanto, verificar un dominio, o eliminar una pertenencia, no pone fin a un vínculo
 creado antes. Para ponerle fin, desvincule la identidad
@@ -187,14 +191,16 @@ del id de esta organización o del valor heredado que la nombra (el valor a part
 [backfill](organizations#backfill), o su nombre para mostrar si no se registró tal valor), responda o no alguna
 organización a la etiqueta. Una invitación a la organización de la conexión no levanta esta regla. El inicio de sesión
 se rechaza con `access_denied`, como arriba, y también cuando no se pueden leer las pertenencias. Una cuenta ya
-vinculada a la conexión inicia sesión como antes, y una conexión que no pertenece a ninguna organización no se ve
-afectada.
+vinculada a la conexión inicia sesión como antes, salvo que su [dirección cambiada](scim#a-change-of-address) esté sin
+demostrar. Una conexión que no pertenece a ninguna organización no se ve afectada por esta regla.
 
 Mientras la reclamación esté caducada, esto alcanza a los miembros de la propia organización: quien es miembro activo de
 ella y de otra, y aún no ha iniciado sesión a través de la conexión, es rechazado. Cuando una
 [regla de inicio de sesión](organizations#sign-in-rules) del dominio solo permite esa conexión, también se rechazan su
 inicio de sesión con contraseña y su restablecimiento, así que no puede entrar hasta que se vuelva a encontrar el
 registro o la cuenta se vincule a mano.
+A un miembro de ambas cuya dirección ha cambiado un directorio se le rechaza también con un inicio de sesión que la
+cuenta ya tiene, hasta que la dirección se [demuestre](scim#a-change-of-address) de otro modo.
 
 Para que la conexión pueda adoptar una cuenta así, haga que su organización
 [verifique el dominio](organizations#domain-verification). Un administrador también puede vincular una cuenta concreta a
@@ -203,7 +209,8 @@ mano ([`POST /api/v1/profile/{userId}/identities`](admin-api)). Un usuario con l
 ## Adoptar una cuenta que nunca confirmó su correo {#adopting-an-account-that-never-confirmed-its-email}
 
 Un inicio de sesión federado que se adjunta a una cuenta existente por correo la **adopta**. Si la dirección de la cuenta estaba
-confirmada (`EmailConfirmed`), conserva todo lo que tenía. Si no lo estaba, todo lo que antes permitía iniciar sesión en ella
+confirmada (`EmailConfirmed`), conserva todo lo que tenía. Si no lo estaba, o un directorio
+[cambió la dirección](scim#a-change-of-address) y nadie ha demostrado la nueva, todo lo que antes permitía iniciar sesión en ella
 deja de funcionar en el momento de la adopción, tanto para SAML como para OIDC y tanto para conexiones limitadas a una organización como para
 las de vinculación automática:
 
@@ -232,7 +239,9 @@ pertenece a ninguna organización o su organización ha verificado el dominio y 
   que esa conexión avala, y que nunca ha tenido contraseña. La creada en una dirección que la conexión no avala la
   restablece la siguiente conexión o directorio que sí la avale.
 - Una cuenta preparada mediante autorregistro, o creada mediante la conexión de otra organización, se restablece.
-- El registro se refiere a la dirección: si la cuenta pasa a otra dirección, deja de contar.
+- El registro se refiere a la dirección: si la cuenta pasa a otra dirección, deja de contar. Mientras un
+  [cambio de dirección](scim#a-change-of-address) hecho por un directorio está sin demostrar, un vínculo por primera vez
+  restablece la cuenta, conste lo que conste.
 - [`POST /scim/v2/Users`](scim#adding-people) del directorio de una organización sigue la misma regla.
 
 El registro es el atributo personalizado `authagonal:server_record_no_registration_can_write:federated_adoption` de la cuenta, que conservan los almacenes de

@@ -417,6 +417,8 @@ export default function MyLoginPage() {
 }
 ```
 
+ディレクトリによる[アドレスの変更](scim#a-change-of-address)が未証明の間、`login` は `403` と `err.error` の `address_changed` で失敗します。これには独自の文を表示し、パスワードを忘れた場合のページへのリンクを示してください。会社のサインインの後は、代わりにログインページが `?error=address_changed` を受け取ります。パスワードのリセットが[入る手段にならない](scim#how-the-person-gets-back-in)場合、会社のサインインの後、パスワードを認めないサインインルールのもとでのパスキーの後、そして `resetPassword` からは、代わりにコードが `address_changed_contact_admin` になります。このコードには別の文を表示し、管理者に連絡するよう伝えて、リセットは案内しないでください。独自のログインページには両方の文が必要です。
+
 ### カスタムレイアウト {#custom-layout}
 
 ベースの `AuthLayout` をラップして、独自のブランディングを追加します。

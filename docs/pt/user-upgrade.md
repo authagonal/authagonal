@@ -106,7 +106,9 @@ Depois disso, o utilizador inicia sessão normalmente com a sua nova palavra-pas
    credencial *atualmente* preparada, aplica o perfil/atributos preparados, executa **`ReprovisionAsync`** (consulte a
    secção seguinte) e depois promove `PendingPasswordHash` a `PasswordHash` e roda de novo o security stamp.
    Se o aprovisionamento rejeitar a promoção, a credencial e o perfil preparados são descartados e a
-   conta continua sem palavra-passe e pode voltar a ser reivindicada, pelo que nada fica persistido pela metade.
+   conta continua sem palavra-passe e pode voltar a ser reivindicada, pelo que nada fica persistido pela metade. Numa conta cujo
+    [endereço um diretório mudou](scim#a-change-of-address) e que ninguém comprovou, a confirmação remove primeiro os segundos
+    fatores, as passkeys, os inícios de sessão da empresa e as sessões anteriores: quem a reivindica é tomado por alguém novo. Quando no endereço não é possível iniciar sessão com palavra-passe (o seu domínio está encaminhado para uma ligação, ou uma regra de login exclui a palavra-passe), uma conta assim não pode ser reivindicada, e uma reivindicação feita antes é recusada no clique com `address_changed_contact_admin`.
 
 Se for submetida uma segunda reivindicação antes de a primeira ser confirmada, esta substitui a credencial preparada e a
 primeira hiperligação deixa de funcionar: confirmá-la responde `claim_superseded` (JSON `400`, ou um redirecionamento para

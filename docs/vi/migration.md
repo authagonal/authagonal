@@ -170,7 +170,7 @@ Với người dùng đã có ở đích, một lần chạy lại với `Upsert
 - **Khóa tài khoản và số lần sai**: thời điểm hết khóa, việc có áp dụng khóa hay không và số lần đăng nhập sai là của nguồn, nên khóa đặt ở đây được gỡ.
 - **Việc vô hiệu hóa bị hoàn tác**: người dùng hoạt động trừ khi nguồn đặt `IsBlocked` hoặc `IsDeleted` cho họ.
 - **Việc xóa qua SCIM bị hoàn tác**: dấu xóa được gỡ, cùng với external id và thông tin client SCIM nào đã tạo người dùng, nên client đó không còn thấy họ trên các endpoint SCIM toàn tenant.
-- **Email và việc xác nhận**: địa chỉ và `EmailConfirmed` của nguồn.
+- **Email và việc xác nhận**: địa chỉ và `EmailConfirmed` của nguồn. Một tài khoản đang chờ [địa chỉ đã đổi](scim#a-change-of-address) bởi một thư mục được chứng minh thì tiếp tục chờ, trừ khi nguồn có địa chỉ mà nó đã được chứng minh lần gần nhất.
 - **Trường hồ sơ**: tên, họ, công ty, id tổ chức và thuộc tính tùy chỉnh là theo cột và claim của nguồn, nên thuộc tính thêm ở đây bị xóa. Số điện thoại, việc xác nhận nó và yêu cầu đổi mật khẩu cũng theo nguồn. Locale và thời điểm đăng nhập gần nhất bị xóa, và ngày tạo là `DateCreated` của nguồn, hoặc thời điểm chạy.
 - **Vai trò**: theo `AspNetUserRoles` của nguồn. Vai trò cấp ở đây bị gỡ, và vai trò đã gỡ ở đây quay lại.
 - **Việc đặt lại MFA bị hoàn tác**: với người dùng đang bật xác thực hai yếu tố ở nguồn và chưa đăng ký yếu tố nào ở đây kể từ khi đặt lại, khóa authenticator và mã khôi phục của nguồn được ghi lại và MFA được bật. Mã khôi phục đã dùng ở đây lại dùng được.

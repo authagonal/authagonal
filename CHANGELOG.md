@@ -28,6 +28,11 @@
 - **Finish the upgrade to stop two things v0.32.0 nodes still do.** They send the attributes beginning `authagonal:`,
   the server's own notes on an account, to provisioning apps with the account's other attributes. A member removed
   from an organization on such a node stays in that organization's SCIM groups.
+- **Before a directory moves a whole company to a new domain, add that domain to their connection.** A SCIM change of
+  address now signs the person out, and they get back in by a company sign-in that proves the new address (see "An
+  address a directory changes" under Changed). A connection whose `AllowedDomains` does not list the new domain
+  refuses them, as it refuses anybody at a domain it does not list. For an organization, verify the domain too: its
+  directory leaves an address at a domain it has not verified unconfirmed.
 
 ### Added
 - **`alreadyExists` in a provisioning app's `/try` answer.** An approved answer with `alreadyExists: true` says the app
@@ -198,6 +203,56 @@
   `IOrganizationMembershipStore.SetGroupRolesAsync` and `IScimGroupStore.TryUpdateAsync`.
 
 ### Changed
+- **An address a directory changes has to be proven before the account opens again.** A SCIM `PUT` or `PATCH`, from a
+  tenant's directory or an organization's, that gives an account another email address does not say whether one person
+  was renamed or the account was handed to somebody else. It now signs the person out: sessions, refresh tokens and
+  links already mailed end, as at a deactivation. From then on nothing the account had before opens it, neither its
+  password, a passkey, a company login nor a token, until the new address is proven. A change of letter case is not a
+  move, and an account moved back to the address it was last proven for opens as before. `EmailConfirmed` and
+  `email_verified` are decided as they were.
+  - **What people do next.** Somebody with a company login signs in through it once. Where the provider sends the new
+    address, and the connection could attach a login it has never sent before to the account at that address, or is
+    trusted for the address, the account opens with its password, passkeys, second factors and logins as they were.
+    Anybody else asks for a password reset, which is mailed to the new address, for an account with no password too. A
+    reset, a first sign-in by a login the account did not have, or a password claimed by registering counts as
+    somebody new: the earlier password, second factors, passkeys and company logins are removed first. A company
+    login being removed that way opens no session, also where its sign-in ran at the same moment.
+  - **Where no password can sign in at the new address, those others need an administrator to confirm it.** That is
+    where its domain is routed to a company connection, or the organization's sign-in rule leaves out password. A
+    reset would only take the company login away there. So none is mailed, and the answer is the one any address there
+    gets; registering claims nothing; and a link mailed before the domain was routed is refused with
+    `address_changed_contact_admin` while the account has a company login or a second factor to lose. It removes
+    nothing then, and stays good. The link of `resend-invite` works there as before.
+  - **What they are answered until then.** The right password, or a passkey, gets `403` with the new error
+    `address_changed` and a message saying to reset the password. A wrong one is answered as before. A company login
+    that does not prove the address comes back to the sign-in page with `error=address_changed`, or to the
+    application, with an `error_description`, where the application or its organization chose the connection. A login
+    page of your own needs a text for that code. A token from before is refused with `invalid_grant`, and by
+    `/connect/userinfo` with `401`; an API that checks access tokens by itself accepts one until it expires. The
+    login app shows the `address_changed` answer with a link to the password reset. Where no password can sign in at
+    the new address, a company login or a passkey gets `address_changed_contact_admin` instead, with a message saying
+    to contact the administrator, and the login app shows no link with it; a login page of your own needs a text for
+    that code too.
+  - **What an administrator can do.** Confirm the address: `PUT /api/v1/profile` with `emailConfirmed: true`, also
+    where it already reads as confirmed, or `POST /api/v1/profile/confirm-email` with the token mailed to it. That
+    opens the account again and keeps everything on it. Sessions and refresh tokens are not kept: here, and at the
+    company login that opens the account, any that outlasted the change of address is ended first, with the access
+    tokens it gave. Where that fails the account stays closed and the next try does it again. Confirm it where the
+    provider goes on sending the old address, or where the person also belongs to another organization and their
+    connection's domain is not verified. A form that sends `emailConfirmed: true` back with every save does the same.
+    `resend-invite` starts the account afresh and mails the link, where it answered `already_accepted`. A password an
+    administrator sets does not prove the address, nor does the link of `send-verification-email` when the person
+    follows it.
+  - **Give a new person a new directory entry.** An entry renamed from one person to another can keep the identifier
+    the provider signs in with, and is then taken for one person's new name: the first company sign-in opens the
+    account with the earlier person's password, passkeys and second factors still on it. Remove the entry of whoever
+    left and add another.
+  - The account carries the custom attribute
+    `authagonal:server_record_no_registration_can_write:address_moved_not_proven` meanwhile. Where its other
+    attributes leave no room for that, the change of address is refused with SCIM `400` `invalidValue` and nothing is
+    written, except that a request which sets the person inactive still does, and the address stays. A tenant's
+    directory has the rest of such a request applied also where the person was inactive already. Accounts a directory
+    moved before the upgrade are left as they are.
 - **A failed Try sends `/cancel` to every app already tried.** The app whose Try was refused, failed or timed out is
   now cancelled as well as the apps whose Try succeeded: it may have done work before the answer reached us. A
   `/cancel` that fails is sent once more and then logged, as the app's own expiry of unconfirmed records covers it.
@@ -411,9 +466,9 @@
   organization still holds the domain, the lapse by itself removes nothing from existing members or their sessions,
   and the next check that finds the record, or `verify`, lifts the lapse. A change to a member can still cost them
   something while it lasts. A member of two organizations whose OIDC subject or SAML NameID changes is refused
-  by its connection while the domain is lapsed and let in while it is verified. A directory that moves a member to another address in the domain leaves that address unconfirmed: password sign-in
-  answers `403 email_not_confirmed` until it is confirmed, and a first sign-in through the organization's connection then
-  starts the account's sign-in methods afresh. And the limit on adoption reaches the organization's own active member
+  by its connection while the domain is lapsed and let in while it is verified. A directory that moves a
+  member to another address in the domain leaves that address unconfirmed, besides waiting to be proven as after any
+  directory's change of address (see that entry above). And the limit on adoption reaches the organization's own active member
   who also belongs to another organization and has not used the connection before: that sign-in is refused, and where a
   sign-in rule allows only that connection, so are their password sign-in and password reset. A lookup that fails
   counts as a miss when a control name (`Organizations:DomainRecheck:ControlName`, default `example.com`) is answered.
@@ -604,6 +659,9 @@
   find and reset them.
 
 ### Fixed
+- **A first federated sign-in with an address that has no domain part (`ada@`) no longer answers `500` on DynamoDB.** No
+  route is looked up for it, and the account is created, or linked where the connection links by email, as on the other
+  stores.
 - **Verifying a domain no longer writes over a change made while it ran.** An organization disabled or deleted, or a
   domain removed, during `verify`, or during an add with `"verified": true` of a domain the organization already claims,
   stays so, and a claim whose token changed during the lookup is answered `409 verification_failed` rather than

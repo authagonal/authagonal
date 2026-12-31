@@ -185,6 +185,8 @@ Trang đăng nhập được host sẵn nối tính năng này vào trường em
 
 Passkey là xác thực mạnh chống phishing, nên phiên tạo ra mang dấu MFA và không bị thử thách lại. Nếu tên miền email của người dùng được định tuyến tới một IdP bên ngoài qua SSO bắt buộc, đăng nhập không mật khẩu bị từ chối với response 409 `sso_required` kèm URL chuyển hướng SSO, nên passkey cục bộ không thể đi vòng qua IdP.
 
+Chừng nào [việc đổi địa chỉ](scim#a-change-of-address) của một thư mục chưa được chứng minh, đăng nhập bằng passkey được trả lời `403 address_changed`, hoặc `403 address_changed_contact_admin` khi một [quy tắc đăng nhập](organizations#sign-in-rules) loại mật khẩu.
+
 ## Quản lý MFA {#managing-mfa}
 
 ### Người dùng tự phục vụ {#user-self-service}

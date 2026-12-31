@@ -113,7 +113,9 @@ Ensuite, l'utilisateur se connecte normalement avec son nouveau mot de passe.
    l'identifiant *actuellement* en attente, applique le profil et les attributs en attente, exécute
    **`ReprovisionAsync`** (voir la section suivante), puis promeut `PendingPasswordHash` en `PasswordHash` et
    renouvelle de nouveau le tampon de sécurité. Si le provisionnement rejette la promotion, l'identifiant et le profil
-   en attente sont abandonnés, et le compte reste sans mot de passe et réclamable : rien de partiel ne subsiste.
+   en attente sont abandonnés, et le compte reste sans mot de passe et réclamable : rien de partiel ne subsiste. Sur un compte dont
+    [un annuaire a changé l'adresse](scim#a-change-of-address) sans que personne l'ait prouvée, la confirmation retire d'abord les
+    anciens seconds facteurs, passkeys, authentifications d'entreprise et sessions : qui le revendique est pris pour quelqu'un de nouveau. Lorsqu'on ne peut pas se connecter avec un mot de passe à l'adresse (son domaine est routé vers une connexion, ou une règle de connexion exclut le mot de passe), un tel compte ne peut pas être revendiqué, et une revendication faite auparavant est refusée au clic avec `address_changed_contact_admin`.
 
 Si une seconde réclamation est soumise avant que la première ne soit confirmée, elle remplace l'identifiant en
 attente et le premier lien cesse de fonctionner : sa confirmation répond `claim_superseded` (`400` en JSON, ou une

@@ -166,12 +166,16 @@ khác khỏi tài khoản đó, bất kể tên miền của kết nối quy đ�
 như vậy.
 
 Bước kiểm tra này đọc toàn bộ danh sách tổ chức. Nó chạy ở các lần đăng nhập liên kết đầu tiên, và ở lần đăng nhập sau của
-một tài khoản đã liên kết thì chỉ để quyết định có ghi nhận địa chỉ của tài khoản là đã được chấp nhận hay không (xem
+một tài khoản đã liên kết thì để quyết định có ghi nhận địa chỉ của tài khoản là đã được chấp nhận hay không (xem
 [Tổ chức](organizations)): khi chưa có ghi nhận chấp nhận nào cho địa chỉ đó và lần đăng nhập khẳng định địa chỉ đó. Ở đó
-bước kiểm tra không từ chối ai, và nếu không đọc hoặc ghi được một kho lưu trữ thì lần đăng nhập vẫn tiếp tục và không ghi nhận gì. Nếu không đọc được danh sách, tên miền được coi là đã được một tổ chức khác xác minh.
+bước kiểm tra không từ chối ai, và nếu không đọc hoặc ghi được một kho lưu trữ thì lần đăng nhập vẫn tiếp tục và không ghi nhận gì.
+Nó cũng chạy cho một tài khoản đã liên kết có [địa chỉ đã đổi](scim#a-change-of-address) chưa được chứng minh. Ở đó
+nó quyết định lần đăng nhập có chứng minh được địa chỉ hay không, và lần không chứng minh được sẽ bị từ chối.
+Nếu không đọc được danh sách, tên miền được coi là đã được một tổ chức khác xác minh.
 Một kết nối cấp tenant có `AllowedDomains` liệt kê tên miền thì không cần danh sách và không bị ảnh hưởng.
 
-Một tài khoản đã được liên kết với subject upstream không bị xét lại. Nó đăng nhập như trước, và qua một kết nối theo
+Trừ khi [việc đổi địa chỉ](scim#a-change-of-address) của một thư mục chưa được chứng minh, một tài khoản đã được liên kết
+với subject upstream không bị xét lại. Nó đăng nhập như trước, và qua một kết nối theo
 phạm vi tổ chức, nó được cấp tư cách thành viên đang hoạt động của tổ chức đó nếu chưa có hàng nào (một hàng
 `suspended` vẫn bị tạm ngưng). Vì vậy việc xác minh một tên miền, hay gỡ bỏ một tư cách thành viên, không chấm dứt
 một liên kết đã tạo trước đó. Để chấm dứt, hãy hủy liên kết danh tính
@@ -186,14 +190,17 @@ nối đã xác minh tên miền của địa chỉ và xác nhận đó chưa [
 hoặc giá trị cũ chỉ tổ chức này (giá trị mà tổ chức được tạo ra từ đó khi [backfill](organizations#backfill), hoặc tên
 hiển thị nếu không ghi lại giá trị như vậy), dù có tổ chức nào ứng với thẻ đó hay không. Lời mời vào tổ chức của kết
 nối không gỡ bỏ quy tắc này. Lần đăng nhập bị từ chối với `access_denied` như trên, kể cả khi không đọc được các tư
-cách thành viên. Tài khoản đã liên kết với kết nối vẫn đăng nhập như trước, và kết nối không thuộc tổ chức nào thì
-không bị ảnh hưởng.
+cách thành viên. Tài khoản đã liên kết với kết nối vẫn đăng nhập như trước, trừ khi
+[địa chỉ đã đổi](scim#a-change-of-address) của nó chưa được chứng minh. Kết nối không thuộc tổ chức nào thì không bị quy
+tắc này ảnh hưởng.
 
 Khi xác nhận đã hết hiệu lực, điều này ảnh hưởng đến chính thành viên của tổ chức: người là thành viên đang hoạt động
 của tổ chức này và của một tổ chức khác, và chưa từng đăng nhập qua kết nối, sẽ bị từ chối. Khi một
 [quy tắc đăng nhập](organizations#sign-in-rules) trên miền chỉ cho phép kết nối đó, đăng nhập bằng mật khẩu và đặt lại
 mật khẩu của họ cũng bị từ chối, nên họ không đăng nhập được cho đến khi bản ghi được tìm thấy lại hoặc tài khoản được
 liên kết thủ công.
+Một thành viên của cả hai mà thư mục đã đổi địa chỉ cũng bị từ chối với đăng nhập mà tài khoản đã có, cho đến khi địa chỉ
+được [chứng minh](scim#a-change-of-address) bằng cách khác.
 
 Để kết nối tiếp nhận được tài khoản như vậy, hãy để tổ chức của nó
 [xác minh tên miền](organizations#domain-verification). Quản trị viên cũng có thể liên kết thủ công từng tài khoản
@@ -202,7 +209,8 @@ liên kết thủ công.
 ## Tiếp nhận một tài khoản chưa từng xác nhận email {#adopting-an-account-that-never-confirmed-its-email}
 
 Một lần đăng nhập liên kết gắn vào tài khoản đã tồn tại theo email sẽ **tiếp nhận** tài khoản đó. Nếu địa chỉ của tài khoản
-đã được xác nhận (`EmailConfirmed`), tài khoản giữ nguyên mọi thứ nó có. Nếu chưa, mọi thứ trước đó có thể dùng để đăng nhập vào
+đã được xác nhận (`EmailConfirmed`), tài khoản giữ nguyên mọi thứ nó có. Nếu chưa, hoặc một thư mục
+[đã đổi địa chỉ](scim#a-change-of-address) và chưa ai chứng minh địa chỉ mới, mọi thứ trước đó có thể dùng để đăng nhập vào
 nó sẽ ngừng hoạt động ngay tại thời điểm tiếp nhận, áp dụng như nhau cho SAML và OIDC, cho kết nối theo phạm vi tổ chức lẫn
 kết nối tự động liên kết:
 
@@ -231,7 +239,9 @@ xác minh tên miền và xác nhận đó chưa hết hiệu lực.
   cũng không bị đặt lại. Tài khoản được tạo ở địa chỉ mà kết nối không bảo đảm sẽ bị kết nối hoặc thư mục tiếp theo
   bảo đảm được địa chỉ đó đặt lại.
 - Tài khoản được chuẩn bị bằng tự đăng ký, hoặc tạo qua kết nối của tổ chức khác, sẽ bị đặt lại.
-- Bản ghi gắn với địa chỉ: khi tài khoản chuyển sang địa chỉ khác, nó không còn hiệu lực.
+- Bản ghi gắn với địa chỉ: khi tài khoản chuyển sang địa chỉ khác, nó không còn hiệu lực. Chừng nào
+  [việc đổi địa chỉ](scim#a-change-of-address) của một thư mục chưa được chứng minh, lần liên kết đầu tiên đặt lại tài
+  khoản bất kể đã ghi nhận gì.
 - [`POST /scim/v2/Users`](scim#adding-people) của thư mục tổ chức tuân theo cùng quy tắc.
 
 Bản ghi là thuộc tính tùy chỉnh `authagonal:server_record_no_registration_can_write:federated_adoption` trên tài khoản, được cả kho Azure Table, SQL và DynamoDB

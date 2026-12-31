@@ -185,6 +185,8 @@ FIDO2 のリライングパーティー ID とオリジンは、リクエスト�
 
 パスキーはフィッシング耐性のある強力な認証なので、結果として得られるセッションには MFA のマーカーが付き、再度チャレンジされることはありません。強制 SSO によってユーザーのメールドメインが外部 IdP にルーティングされている場合、パスワードレスログインは SSO のリダイレクト URL を含む 409 `sso_required` レスポンスで拒否されるため、ローカルのパスキーで IdP を迂回することはできません。
 
+ディレクトリによる[アドレスの変更](scim#a-change-of-address)が未証明の間、パスキーによるサインインには `403 address_changed` が返り、[サインインルール](organizations#sign-in-rules)がパスワードを認めていない場合は `403 address_changed_contact_admin` が返ります。
+
 ## MFA の管理 {#managing-mfa}
 
 ### ユーザーのセルフサービス {#user-self-service}

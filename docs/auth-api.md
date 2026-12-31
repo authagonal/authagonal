@@ -67,6 +67,7 @@ The client should redirect to an MFA setup page. The setup token authenticates t
 | `invalid_credentials` | 401 | Wrong email or password. Deliberately identical for unknown emails (anti-enumeration). |
 | `locked_out` | 423 | Too many failed attempts. `retryAfter` (seconds) is included. |
 | `account_disabled` | 403 | Account is deactivated (only surfaced after a correct password) |
+| `address_changed` | 403 | A directory [changed the account's address](scim#a-change-of-address) and nobody has proven the new one (only surfaced after a correct password). `message` says to reset the password |
 | `email_not_confirmed` | 403 | Email not yet verified (only surfaced after a correct password) |
 | `password_change_required` | 403 | The password was right, but the user must change it before they get a session (only surfaced after a correct password and any MFA step). The body carries `resetToken`, a single-use reset token. See below. |
 | `sso_required` | 409 | Domain requires SSO. `redirectUrl` points to the SSO login. |
@@ -166,7 +167,7 @@ Content-Type: application/json
 }
 ```
 
-Always returns `200` (anti-enumeration). If the user exists and has a password, sends a reset email.
+Always returns `200` (anti-enumeration). If the user exists and has a password, or a directory [changed the account's address](scim#a-change-of-address) and nobody has proven it, sends a reset email. Such an account is mailed nothing where a password reset is [no way in](scim#how-the-person-gets-back-in).
 
 The optional `returnUrl` query parameter (`POST /api/auth/forgot-password?returnUrl=...`) is the sign-in the person is leaving. The default login UI sends it. The reset link carries it on:
 
@@ -197,6 +198,9 @@ Content-Type: application/json
 | `token_expired` | Token has expired (default 60-minute validity, configurable via `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | The account kept changing while the password was being written (`409`). Nothing was changed and the link can still be used. |
 | `sign_in_method_not_allowed` | The stored user's organization does not allow a password (`403`, with `allowedMethods`). Asked when the token is redeemed, so a link sent before the rule existed is held too, and the token is not spent. |
+| `address_changed_contact_admin` | The domain of the address is [routed to a connection](scim#how-the-person-gets-back-in), and the account, whose [address a directory changed](scim#a-change-of-address) and nobody has proven, still has a company sign-in, a passkey or a second factor (`403`). Nothing is removed and the token is not spent. The link of a resent invitation works. |
+
+On an account whose [address a directory changed](scim#a-change-of-address) and nobody has proven, only a link mailed to the new address works; any other token is `invalid_token`. Redeeming it first removes the earlier password, second factors, passkeys, company sign-ins and sessions, then sets the password and confirms the address.
 
 A successful reset also clears a `password_change_required` flag on the user.
 
@@ -341,6 +345,8 @@ When an organization's [sign-in rule](organizations#sign-in-rules) refuses a sig
 `allowedMethods` lists what the rule allows in the shape of the lookup above: connections first, then the passkey, then password. `error_description` is English, so a login UI should show its own translation of `error`.
 
 The OIDC callback and the SAML ACS refuse by redirect, before any user is created, to the sign-in's own return address. In the ordinary flow that is `/connect/authorize`, which sends the login app `?error=<code>` without the description, so a login UI of your own should show its own sentence for the code. A sign-in started with `idp_hint`, or routed to an organization's connection before anyone signed in, returns the error to the application instead, on its `redirect_uri`.
+
+A company sign-in that an account already has, and that does not prove its [changed address](scim#a-change-of-address), comes back the same way, with `error=address_changed`: to the login app as `?error=address_changed`, or to the application on its `redirect_uri`, with an `error_description`. Where a password reset is [no way in](scim#how-the-person-gets-back-in), the code is `address_changed_contact_admin` in both places.
 
 An existing session is checked against the rule again. At `/connect/authorize` a session whose method is no longer allowed is signed out and sent to sign in (`login_required` under `prompt=none`), and a refresh is refused with `invalid_grant` while the grant is kept, so the session returns when the rule allows the session's method again. A token minted by `POST /api/v1/token` is exempt. See [A session is checked again](organizations#a-session-is-checked-again).
 
@@ -496,6 +502,8 @@ POST /api/auth/mfa/passwordless/complete
 Discoverable-credential (resident passkey) login with no prior user context: `begin` issues an assertion challenge with an empty `allowCredentials` list, and `complete` resolves the user **from** the chosen passkey, verifies the assertion, and signs them in (the session carries the MFA marker, a passkey is phishing-resistant strong auth). Because no user was identified before the ceremony, WebAuthn §7.2 step 6 makes the authenticator's user handle mandatory here: an assertion without one is refused with `401 user_handle_required`, and one naming an account other than the credential's owner with `401 credential_not_found`. If the resolved user's email domain is SSO-routed, the login is refused with `409 sso_required` + `redirectUrl` so a local passkey can't sidestep a forced IdP.
 
 If the user's organization [sign-in rule](organizations#sign-in-rules) leaves out the passkey, `complete` is refused with the `403` of [Sign-in Rule Refusals](#sign-in-rule-refusals), after the `sso_required` check. A passkey sign-in counts as `passkey`.
+
+While a directory's [change of address](scim#a-change-of-address) is unproven, a passkey that passes these checks is answered `403 address_changed`, or `403 address_changed_contact_admin` where a [sign-in rule](organizations#sign-in-rules) leaves out password.
 
 ## Device Authorization (RFC 8628)
 

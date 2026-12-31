@@ -805,9 +805,11 @@ public sealed class DuendeMigrationEngine(
                     // that address is noted instead, unless the note is of the address the account ends up with.
                     if (await stores.Users.GetAsync(user.Id, ct) is { } held)
                     {
+                        // Nor does the source say that an address a directory moved the account to has been proven.
+                        MovedAddress.Carry(held, user);
                         if (held.CustomAttributes.TryGetValue(UserInviteOperations.ConfirmedByLinkAttribute, out var accepted))
                             OwnMarks.TryAdd(user, UserInviteOperations.ConfirmedByLinkAttribute, accepted, _logger);
-                        if (held.EmailConfirmed && !UserInviteOperations.HasAccepted(user)
+                        if (held.EmailConfirmed && !MovedAddress.IsMarked(held) && !UserInviteOperations.HasAccepted(user)
                             && (!user.EmailConfirmed || !string.Equals(held.Email, user.Email, StringComparison.OrdinalIgnoreCase)))
                             UserInviteOperations.NoteAccepted(user, held.Email, _logger);
                     }

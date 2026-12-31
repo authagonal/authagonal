@@ -68,6 +68,7 @@ Le client doit rediriger vers une page de configuration de la MFA. Le jeton de c
 | `invalid_credentials` | 401 | Adresse e-mail ou mot de passe incorrect. Délibérément identique pour les adresses inconnues (protection contre l'énumération). |
 | `locked_out` | 423 | Trop de tentatives échouées. `retryAfter` (en secondes) est inclus. |
 | `account_disabled` | 403 | Le compte est désactivé (signalé uniquement après un mot de passe correct) |
+| `address_changed` | 403 | Un annuaire [a changé l'adresse du compte](scim#a-change-of-address) et personne n'a prouvé la nouvelle (signalé uniquement après un mot de passe correct). `message` dit de réinitialiser le mot de passe |
 | `email_not_confirmed` | 403 | Adresse e-mail pas encore vérifiée (signalé uniquement après un mot de passe correct) |
 | `password_change_required` | 403 | Le mot de passe était correct, mais l'utilisateur doit le changer avant d'obtenir une session (signalé uniquement après un mot de passe correct et une éventuelle étape MFA). Le corps contient `resetToken`, un jeton de réinitialisation à usage unique. Voir plus bas. |
 | `sso_required` | 409 | Le domaine exige le SSO. `redirectUrl` pointe vers la connexion SSO. |
@@ -165,7 +166,7 @@ Content-Type: application/json
 }
 ```
 
-Renvoie toujours `200` (protection contre l'énumération). Si l'utilisateur existe et a un mot de passe, un e-mail de réinitialisation lui est envoyé.
+Renvoie toujours `200` (protection contre l'énumération). Si l'utilisateur existe et a un mot de passe, ou si un annuaire [a changé l'adresse du compte](scim#a-change-of-address) et que personne ne l'a prouvée, un e-mail de réinitialisation lui est envoyé. Rien n'est envoyé à un tel compte lorsqu'une réinitialisation de mot de passe [ne permet pas d'entrer](scim#how-the-person-gets-back-in).
 
 Le paramètre de requête facultatif `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) est la connexion que la personne est en train de quitter. L'interface de connexion par défaut l'envoie. Le lien de réinitialisation la reporte :
 
@@ -196,6 +197,9 @@ Content-Type: application/json
 | `token_expired` | Le jeton a expiré (validité de 60 minutes par défaut, configurable via `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | Le compte n'a cessé de changer pendant l'écriture du mot de passe (`409`). Rien n'a été modifié et le lien reste utilisable. |
 | `sign_in_method_not_allowed` | L'organisation de l'utilisateur enregistré n'autorise pas le mot de passe (`403`, avec `allowedMethods`). Contrôlé à l'utilisation du jeton, il couvre donc aussi un lien envoyé avant la règle, et le jeton n'est pas consommé. |
+| `address_changed_contact_admin` | Le domaine de l'adresse est [routé vers une connexion](scim#how-the-person-gets-back-in), et le compte, dont [un annuaire a changé l'adresse](scim#a-change-of-address) sans que personne l'ait prouvée, a encore une authentification d'entreprise, une passkey ou un second facteur (`403`). Rien n'est retiré et le jeton n'est pas consommé. Le lien d'une invitation renvoyée fonctionne. |
+
+Sur un compte dont [un annuaire a changé l'adresse](scim#a-change-of-address) sans que personne l'ait prouvée, seul un lien envoyé à la nouvelle adresse fonctionne ; tout autre jeton donne `invalid_token`. Son utilisation retire d'abord l'ancien mot de passe, les seconds facteurs, les passkeys, les authentifications d'entreprise et les sessions, puis définit le mot de passe et confirme l'adresse.
 
 Une réinitialisation réussie efface aussi un indicateur `password_change_required` sur l'utilisateur.
 
@@ -340,6 +344,8 @@ Quand la [règle de connexion](organizations#sign-in-rules) d'une organisation r
 `allowedMethods` énumère ce que la règle permet, dans la forme de la consultation ci-dessus : d'abord les connexions, puis la passkey, puis le mot de passe. `error_description` est en anglais ; une interface de connexion devrait donc afficher sa propre traduction de `error`.
 
 Le rappel OIDC et l'ACS SAML refusent par une redirection, avant la création d'un utilisateur, vers l'adresse de retour de la connexion elle-même. Dans le flux ordinaire, il s'agit de `/connect/authorize`, qui envoie à l'application de connexion `?error=<code>` sans la description : une interface de connexion propre doit donc afficher sa propre phrase pour le code. Une connexion lancée avec `idp_hint`, ou dirigée vers la connexion d'une organisation avant que quiconque se soit connecté, renvoie plutôt l'erreur à l'application, sur son `redirect_uri`.
+
+Une authentification d'entreprise qu'un compte possède déjà, et qui ne prouve pas son [adresse changée](scim#a-change-of-address), revient de la même façon, avec `error=address_changed` : à l'application de connexion sous la forme `?error=address_changed`, ou à l'application sur son `redirect_uri`, avec une `error_description`. Lorsqu'une réinitialisation de mot de passe [ne permet pas d'entrer](scim#how-the-person-gets-back-in), le code est `address_changed_contact_admin` aux deux endroits.
 
 Une session existante est contrôlée de nouveau selon la règle. Sur `/connect/authorize`, une session dont la méthode n'est plus permise est déconnectée et envoyée se connecter (`login_required` avec `prompt=none`), et un refresh est refusé avec `invalid_grant` en conservant l'autorisation, la session revient donc quand la règle autorise de nouveau la méthode de la session. Un jeton émis par `POST /api/v1/token` est exempté. Voir [Une session est contrôlée de nouveau](organizations#a-session-is-checked-again).
 
@@ -495,6 +501,8 @@ POST /api/auth/mfa/passwordless/complete
 Connexion par credential découvrable (passkey résidente) sans contexte utilisateur préalable : `begin` émet un défi d'assertion avec une liste `allowCredentials` vide, et `complete` résout l'utilisateur **à partir de** la passkey choisie, vérifie l'assertion et le connecte (la session porte le marqueur MFA, une passkey étant une authentification forte résistante à l'hameçonnage). Comme aucun utilisateur n'a été identifié avant la cérémonie, l'étape 6 du §7.2 de WebAuthn rend ici obligatoire le user handle de l'authentificateur : une assertion qui n'en comporte pas est refusée avec `401 user_handle_required`, et une assertion qui désigne un autre compte que le propriétaire du credential l'est avec `401 credential_not_found`. Si le domaine de messagerie de l'utilisateur résolu est routé vers le SSO, la connexion est refusée avec `409 sso_required` + `redirectUrl`, afin qu'une passkey locale ne puisse pas contourner un IdP imposé.
 
 Si la [règle de connexion](organizations#sign-in-rules) de l'organisation de l'utilisateur exclut la passkey, `complete` est refusé avec le `403` de [Refus des règles de connexion](#sign-in-rule-refusals), après le contrôle `sso_required`. Une connexion par passkey compte comme `passkey`.
+
+Tant qu'un [changement d'adresse](scim#a-change-of-address) fait par un annuaire n'est pas prouvé, une passkey qui passe ces contrôles reçoit la réponse `403 address_changed`, ou `403 address_changed_contact_admin` lorsqu'une [règle de connexion](organizations#sign-in-rules) exclut le mot de passe.
 
 ## Autorisation d'appareil (RFC 8628) {#device-authorization-rfc-8628}
 

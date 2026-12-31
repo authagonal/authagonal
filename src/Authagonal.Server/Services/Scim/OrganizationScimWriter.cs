@@ -585,7 +585,7 @@ internal sealed class OrganizationScimWriter(
         write.Account = await FederatedAdoptionReset.AdoptAsync(
             // Trusted for the address only where the organisation may still vouch for it: a lapsed claim does not.
             write.Account, await AdmitsAddressAsync(write.Organization, write.Account.Email, ct), write.Organization.Id,
-            users, factors, grants, revokedTokens, logger,
+            users, factors, grants, revokedTokens, logger, provesAddress: false,
             // An invitation is accepted with the link mailed to the address, which stays good.
             keepMailedPasswordLinks: stored?.Status == MembershipStatus.Invited, ct);
         write.RemovedSignInMethods = write.AccountChanged = true;
@@ -875,10 +875,14 @@ internal sealed class OrganizationScimWriter(
         }
     }
 
-    /// <summary>Writes what of the request reaches the account, and ends its sessions when it is closed.</summary>
+    /// <summary>
+    /// Writes what of the request reaches the account, and ends its sessions when it is closed or moved to another
+    /// address.
+    /// </summary>
     private async Task SaveAccountAsync(OrganizationScimWrite write, bool admitted, CancellationToken ct)
     {
         var closes = false;
+        var moves = false;
         for (var attempt = 1; ; attempt++)
         {
             // A create finds nobody only when the request that made the account has just taken it back.
@@ -893,8 +897,10 @@ internal sealed class OrganizationScimWriter(
             if (turns && !closes && !write.Account.IsActive && !admitted)
                 throw ScimRefusal.Unavailable();
 
+            var address = write.Account.NormalizedEmail;
             if (write.Verb != OrganizationScimVerb.Delete)
                 await EditProfileAsync(write, write.Account, ct);
+            moves = !string.Equals(address, write.Account.NormalizedEmail, StringComparison.Ordinal);
             if (turns)
                 Turn(write.Account, write.Active is true, write.Undo);
             if (write.Undo.Count == 0)
@@ -918,8 +924,9 @@ internal sealed class OrganizationScimWriter(
         }
 
         // Also when the account was closed already: the request before this one may have closed it and got no
-        // further.
-        if (closes)
+        // further. Not so for a move made already: a link may be on its way to the new address by then, and nothing
+        // issued before the move is honoured while its mark stands.
+        if (closes || moves)
             await GrantRevocation.RevokeAllSubjectGrantsAsync(grants, revokedTokens, write.Account.Id, null, ct);
     }
 
@@ -987,20 +994,35 @@ internal sealed class OrganizationScimWriter(
         if (email is null)
             return;
 
-        var (oldEmail, oldNormalized, oldConfirmed) = (account.Email, account.NormalizedEmail, account.EmailConfirmed);
-        write.Undo.Add(a => (a.Email, a.NormalizedEmail, a.EmailConfirmed) = (oldEmail, oldNormalized, oldConfirmed));
-        account.Email = email;
-        account.NormalizedEmail = email.ToUpperInvariant();
-        write.KeepsUserName = false;
         // The organisation vouches for addresses in its own domain, while that has not lapsed, and for no others.
-        account.EmailConfirmed = await AdmitsAddressAsync(write.Organization, email, ct);
-        // Which address had been confirmed is kept, so that the confirmation is not taken for the new one. A write
-        // that is put back leaves the note: it is true of the address the account then has.
-        if (oldConfirmed)
-            UserInviteOperations.NoteAccepted(account, oldEmail, logger);
+        var confirmed = await AdmitsAddressAsync(write.Organization, email, ct);
+        var (oldEmail, oldConfirmed) = (account.Email, account.EmailConfirmed);
+        if (!TryMove(account, email, confirmed))
+        {
+            // Nor is turning somebody off refused for want of room to record the move.
+            if (request.Active is false)
+                return;
+            throw ScimRefusal.Invalid(MovedAddress.NoRoomMessage);
+        }
+        // Put back as a move of its own, from whatever the account has become: a proof of the address given in the
+        // meantime is none of the old one's. Where that leaves no room either, the address stays as it then is.
+        write.Undo.Add(a => TryMove(a, oldEmail, oldConfirmed));
+        write.KeepsUserName = false;
 
         bool Changes() =>
             email is not null || givenName != account.FirstName || familyName != account.LastName || locale != account.Locale;
+    }
+
+    // The address, the mark that nobody has proven it yet and the end of the sessions, for one write. False, with the
+    // account as it was, where it has no room for the mark.
+    private bool TryMove(AuthUser account, string email, bool confirmed)
+    {
+        var (oldEmail, oldNormalized, oldConfirmed) = (account.Email, account.NormalizedEmail, account.EmailConfirmed);
+        (account.Email, account.NormalizedEmail, account.EmailConfirmed) = (email, email.ToUpperInvariant(), confirmed);
+        if (MovedAddress.TryNote(account, oldEmail, oldConfirmed, logger))
+            return true;
+        (account.Email, account.NormalizedEmail, account.EmailConfirmed) = (oldEmail, oldNormalized, oldConfirmed);
+        return false;
     }
 
     private static string? Name(OrganizationScimUserRequest.Sent sent, string? fromWhole, string? held, bool replaces)

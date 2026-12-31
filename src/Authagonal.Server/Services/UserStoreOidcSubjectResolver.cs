@@ -57,6 +57,11 @@ public sealed class UserStoreOidcSubjectResolver(
         if (user is null || !user.IsActive)
             return OidcSubjectResult.Reject(OidcRejection.AccessDenied, "User not found or inactive");
 
+        // Moved to another address by a directory, and nobody has proven it since. The move ended the account's
+        // sessions and grants; this, like the same check at a refresh, is for one that was not ended.
+        if (MovedAddress.IsMarked(user))
+            return OidcSubjectResult.Reject(OidcRejection.LoginRequired, AddressMoved);
+
         // The organisation sign-in rule, again (D-6): a session whose way in the user's organisation no longer
         // allows must sign in again. login_required, the answer for a session that is not good enough. The
         // Server's own /connect/authorize has already signed such a session out before reaching here; this is
@@ -155,6 +160,8 @@ public sealed class UserStoreOidcSubjectResolver(
         }
     }
 
+    private const string AddressMoved = "The email address of this account has changed and has not been proven since";
+
     private const string FederationClaimPrefix = "federated:";
 
     private static Dictionary<string, string> ExtractFederationClaims(ClaimsPrincipal principal)
@@ -179,6 +186,11 @@ public sealed class UserStoreOidcSubjectResolver(
         var user = await userStore.GetAsync(priorSubject.SubjectId, ct);
         if (user is null || !user.IsActive)
             return OidcSubjectResult.Reject(OidcRejection.AccessDenied, "User not found or inactive");
+
+        // A token an administrator minted is that administrator's own act, on an account moved to another address too.
+        if (MovedAddress.IsMarked(user)
+            && !string.Equals(priorSubject.SignInMethod, SignInRuleService.AdminSignInMethod, StringComparison.Ordinal))
+            return OidcSubjectResult.Reject(OidcRejection.AccessDenied, AddressMoved);
 
         // The organisation sign-in rule, again (D-6), against the way in this grant's session signed in. Refuses
         // this refresh and revokes nothing, on a grace-window retry too (KeepsGrant, which the deactivated user

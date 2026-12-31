@@ -187,6 +187,8 @@ The hosted login page wires this into the email field via conditional mediation 
 
 A passkey is phishing-resistant strong auth, so the resulting session carries the MFA marker and is not re-challenged. If the user's email domain is routed to an external IdP via forced SSO, passwordless login is refused with a 409 `sso_required` response that includes the SSO redirect URL, so a local passkey can't sidestep the IdP.
 
+While a directory's [change of address](scim#a-change-of-address) is unproven, a passkey sign-in is answered `403 address_changed`, or `403 address_changed_contact_admin` where a [sign-in rule](organizations#sign-in-rules) leaves out password.
+
 ## Managing MFA
 
 ### User Self-Service

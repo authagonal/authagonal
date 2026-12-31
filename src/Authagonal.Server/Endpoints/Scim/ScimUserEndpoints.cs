@@ -618,7 +618,9 @@ public static class ScimUserEndpoints
         }
 
         user.UpdatedAt = DateTimeOffset.UtcNow;
-        NoteConfirmedAddressLeft(before, user, logger);
+        // The address, the mark that nobody has proven it yet and the end of the sessions are one write.
+        if (!NoteMoveOrKeepAddress(user, before, logger))
+            return ScimResults.Error(400, "invalidValue", MovedAddress.NoRoomMessage);
         await userStore.UpdateAsync(user, ct);
 
         // Before anything acts on the change: a lost race for the externalId takes the change back.
@@ -633,14 +635,11 @@ public static class ScimUserEndpoints
         // Deactivating must REVOKE, not merely mark. PATCH and DELETE already do this; PUT did not, so
         // deprovisioning through the replace path left every refresh token and stored consent live and the
         // user kept working until each token expired on its own.
-        // Also where the account was already inactive: the same request again finishes one that stopped part-way.
-        if (!user.IsActive)
-        {
-            await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, user.Id, null, ct);
-            if (wasActive)
-                logger.LogInformation(
-                    "SCIM user {UserId} deactivated via PUT by client {ClientId}; grants revoked", user.Id, clientId);
-        }
+        // A change of address revokes too: whether the new one is the same person's is not known yet.
+        if (await EndGrantsAsync(grantStore, revokedTokenStore, before, user, ct) && wasActive)
+            logger.LogInformation(
+                "SCIM user {UserId} {Change} via PUT by client {ClientId}; grants revoked",
+                user.Id, user.IsActive ? "moved to another address" : "deactivated", clientId);
 
         return ScimResults.Success(ScimUserResource.FromUser(user, baseUrl));
     }
@@ -737,7 +736,9 @@ public static class ScimUserEndpoints
         }
 
         user.UpdatedAt = DateTimeOffset.UtcNow;
-        NoteConfirmedAddressLeft(before, user, logger);
+        // The address, the mark that nobody has proven it yet and the end of the sessions are one write.
+        if (!NoteMoveOrKeepAddress(user, before, logger))
+            return ScimResults.Error(400, "invalidValue", MovedAddress.NoRoomMessage);
         await userStore.UpdateAsync(user, ct);
 
         // Before anything acts on the change: a lost race for the externalId takes the change back.
@@ -749,24 +750,44 @@ public static class ScimUserEndpoints
             ScimActor.Of(httpContext), "scim.user_patched", "user", user.Id,
             user.IsActive ? "active" : "deactivated", ct);
 
-        // If deactivated, revoke all grants. Also where it already was, so a repeated request finishes the job.
-        if (!user.IsActive)
-        {
-            await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, user.Id, null, ct);
-            if (wasActive)
-                logger.LogInformation("SCIM deactivated user {UserId}, grants revoked", user.Id);
-        }
+        // If deactivated or moved to another address, revoke all grants.
+        if (await EndGrantsAsync(grantStore, revokedTokenStore, before, user, ct) && wasActive)
+            logger.LogInformation("SCIM {Change} user {UserId}, grants revoked",
+                user.IsActive ? "changed the address of" : "deactivated", user.Id);
 
         return ScimResults.Success(ScimUserResource.FromUser(user, baseUrl));
     }
 
     /// <summary>
-    /// A rename keeps which address had been confirmed, so that the confirmation is not taken for the new one.
+    /// Notes a change of address on the account (<see cref="MovedAddress.TryNote"/>). Where there is no room for the
+    /// mark, an account the request leaves inactive keeps the address it had, so that turning somebody off is not
+    /// refused for it. False where the request is to be refused.
     /// </summary>
-    private static void NoteConfirmedAddressLeft(AuthUser before, AuthUser user, ILogger logger)
+    private static bool NoteMoveOrKeepAddress(AuthUser user, AuthUser before, ILogger logger)
     {
-        if (before.EmailConfirmed && !string.Equals(before.Email, user.Email, StringComparison.OrdinalIgnoreCase))
-            UserInviteOperations.NoteAccepted(user, before.Email, logger);
+        if (MovedAddress.TryNote(user, before.Email, before.EmailConfirmed, logger))
+            return true;
+        if (user.IsActive)
+            return false;
+
+        (user.Email, user.NormalizedEmail) = (before.Email, before.NormalizedEmail);
+        return true;
+    }
+
+    /// <summary>
+    /// Ends the grants of an account that a request closed, or moved to another address, once that is stored. A closed
+    /// account's are ended again by the same request sent again, which finishes one that stopped part-way. A moved
+    /// account's are not: by then a link may be on its way to the new address, and while the mark stands nothing
+    /// issued before is honoured anyway.
+    /// </summary>
+    private static async Task<bool> EndGrantsAsync(
+        IGrantStore grantStore, IRevokedTokenStore? revokedTokenStore, AuthUser before, AuthUser user, CancellationToken ct)
+    {
+        if (user.IsActive && string.Equals(before.NormalizedEmail, user.NormalizedEmail, StringComparison.Ordinal))
+            return false;
+
+        await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, user.Id, null, ct);
+        return true;
     }
 
     /// <summary>

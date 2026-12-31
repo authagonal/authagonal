@@ -251,7 +251,7 @@ PATCH 都是如此。Entra 和 Okta 的默认属性映射中包含其中几项�
 - 通过 SCIM 预配的用户在创建时带有 `EmailConfirmed = true`（仅 SSO，无密码）。
 - `ScimProvisionedByClientId` 字段记录是哪个 SCIM 客户端创建了该用户。
 - 如果客户端配置了 `ProvisioningApps`，会自动触发 TCC 预配。如果预配拒绝了该用户，SCIM 创建会被回滚，响应为 SCIM `400`，带有 `scimType: invalidValue` 和一条固定消息（有意不把下游应用自己的文本回显给 SCIM 客户端）。
-- 创建一个 `userName` 或 `externalId` 已存在的用户会返回 SCIM `409` 冲突。通过 PUT 或 PATCH 修改邮箱时，也以同样的方式检查冲突。
+- 创建一个 `userName` 或 `externalId` 已存在的用户会返回 SCIM `409` 冲突。通过 PUT 或 PATCH 修改邮箱时，也以同样的方式检查冲突。地址变更后，账户还要等新地址[得到证明](#a-change-of-address)才会重新打开。
 - `externalId` 索引在账户之后写入。中途停止的请求重新发送即可完成：`PUT` 或 `PATCH` 照常完成，`POST` 虽然仍对 `userName` 返回 `409`，但同样会完成。如果在检查与该写入之间另一个账户占用了这个 `externalId`，响应为 `409`，账户会在任何授权被撤销、任何钩子运行或任何审计条目写入之前恢复原状。未改变 `externalId` 的请求不会因它而被拒绝：如果它的索引行已丢失，而另一个账户恰好在此刻占用了它，请求照常执行，索引仍归另一个账户。使账户处于停用状态的 `PUT` 或 `PATCH` 会撤销其授权，即使该账户此前已经停用。按 `externalId eq` 过滤的 `GET` 只在该索引与账户一致时才返回结果。如果是 SCIM 以外的操作（例如重新运行迁移）修改了账户的 `externalId`，则无论按旧值还是新值都查不到任何内容，直到发送新值的 `PUT` 或任意一次 `PATCH` 写入索引。
 
 ### 用户停用 {#user-deactivation}
@@ -443,7 +443,7 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 - 对尚不是活动或已停用成员的人员，通过 `PUT` 或 `PATCH` 设置 `active: true` 时，会按 `POST` 的要求检查账户当前的地址、成员资格保留的任何 `userName`（包括被拒绝的），以及请求给出的 `userName`：每一个都必须属于本组织已验证的域名（以最具体的已验证域名为准，因此由其他组织验证的子域名不属于本组织），为令牌自身的域名限制所允许，且其声明未[失效](organizations#re-checking-a-verified-domain)。否则与 `POST` 一样返回 `400 invalidValue`。这包括尚未接受邀请的受邀者，以及因一次未接纳任何人的加入而停留在停用状态的人。在其中某项检查拒绝该人员时停用此类人员，其仍属于从未被接纳的人，之后未提及 `active` 的 `POST` 会让其保持停用。之后通过 `PUT`，或对 `externalId`、`userName` 的 `PATCH` 进行链接，或再次被告知其处于停用状态，都不会改变这一点。因此，以本组织域名之外的地址受邀、之后又被目录链接的人员，目录无法启用：通过 `PUT` 或 `PATCH` 设置 `active: true` 返回 `400`，`POST` 返回 `409`。其本人接受邀请，或管理员将其设为活动后，才会成为活动状态。一旦目录停用了该人员，邀请便无法再接受，只有管理员能启用。已停用但本身是成员的人（包括由目录创建或邀请、并在这些检查通过时停用的人）仍然是成员：即使其域名此后已失效，`active: true` 也会不经这些检查将其重新启用。这是有意为之：重新启用成员不是一次新的接纳。 在已失效的域名内更改地址会使新地址处于未确认状态，成员也不例外：参见[重新检查已验证的域名](organizations#re-checking-a-verified-domain)。
 - `PUT` 会清除它省略的姓名、语言和 `externalId`；`PATCH` 则保留它们。两者都不会清除 `userName`，并且只有发送了 `roles` 时角色才会改变。
 - `PATCH` 支持带或不带 `path` 的 `add` 和 `replace`、必须带 `path` 的 `remove`，也支持 `emails[type eq "work"].value` 这样的过滤路径。移除 `userName` 或 `active`，或写入 `id`、`meta` 或 `groups`，返回 `400 mutability`。
-- 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。如果此时地址不被移动（本人尚未接受邀请、域名认领已失效，或下面的其他规则或令牌自身的域名拒绝它），该 `userName` 也不会保存：响应显示先前的值，拒绝原因消除后发送的同一请求会移动地址。成员资格把被拒绝的名称记为 `scim.refusedUserName`，因此不保存 `externalId` 的目录仍能找到此人：`userName eq` 既匹配先前的值也匹配该名称，对该名称的 `POST`，或把另一位成员改成该名称，都返回 `409`。如果该名称是另一个账户的地址，则不会记住它；之后成为某个账户地址的名称也不再匹配：它属于那个人，用它发出 `POST` 会创建此人。当该名称被应用或目录发送了另一个名称时，它会被丢弃。如果请求同时给出新的 `userName` 和一个与之不同的新 `emails` 值，则即使地址保持不变，`userName` 也按发送的值保存；拒绝原因消除后发送的同一请求会把地址移到 `emails` 的值。
+- 只有当旧的 `userName` 就是邮箱时，邮箱才会跟随新的 `userName`。如果此时地址不被移动（本人尚未接受邀请、域名认领已失效，或下面的其他规则或令牌自身的域名拒绝它），该 `userName` 也不会保存：响应显示先前的值，拒绝原因消除后发送的同一请求会移动地址。成员资格把被拒绝的名称记为 `scim.refusedUserName`，因此不保存 `externalId` 的目录仍能找到此人：`userName eq` 既匹配先前的值也匹配该名称，对该名称的 `POST`，或把另一位成员改成该名称，都返回 `409`。如果该名称是另一个账户的地址，则不会记住它；之后成为某个账户地址的名称也不再匹配：它属于那个人，用它发出 `POST` 会创建此人。当该名称被应用或目录发送了另一个名称时，它会被丢弃。如果请求同时给出新的 `userName` 和一个与之不同的新 `emails` 值，则即使地址保持不变，`userName` 也按发送的值保存；拒绝原因消除后发送的同一请求会把地址移到 `emails` 的值。确实移动了的地址必须[得到证明](#a-change-of-address)。
 - 别人已经使用的 `userName`、`externalId` 或邮箱返回 `409`。例外是带有 `active: false` 的 `PUT` 或 `PATCH`:其他成员已占用的 `userName` 或 `externalId` 保持原样、不予应用,其他账户已占用或格式无效的邮箱也同样保持原样(不返回 `400 invalidValue`),请求的其余部分照常生效,响应显示实际存储的值。
 - 对从未创建完成的人员设置 `active: true`，在其域名认领[已失效](organizations#re-checking-a-verified-domain)期间会像创建一样以 `400 invalidValue` 拒绝。
 - 只要某人有未接受的邀请（无论来自本组织还是其他组织），其地址就不会被移动。会移动地址的请求既不写入姓名、语言，也不写入邮箱，响应显示已保存的内容。目录永远不会结束邀请：启用或停用此人、移除后再创建，邀请都保持未接受（结束邀请的方式见[邀请](organizations#invitations)）。
@@ -508,6 +508,64 @@ SCIM 组的成员资格可以授予应用角色。映射按每个（组，角色
 库令牌的审计操作者是 `scim:{clientId}/token/{tokenId}`，外部令牌的是 `scim:organization:{orgId}`。操作有 `scim.organization_member_added`、`scim.organization_member_linked`、`scim.user_created`、`scim.user_replaced`、`scim.user_patched`、`scim.user_deleted`、`scim.group_created`、`scim.group_replaced`、`scim.group_patched` 和 `scim.group_deleted`，每一条都带有组织的 ID。
 
 `IAuthHook` 会获知新账户和发生变更的账户，但从不获知删除。成员资格的变更会触发[组织事件](organizations#organization-events)。仅更改 `userName` 或 `externalId` 不会触发任何事件，被拒绝的请求也不会。
+
+## 地址变更 {#a-change-of-address}
+
+目录给某个人改名时发送的请求，和把账户交给另一个人时发送的请求是一样的。因此，一旦 SCIM 的 `PUT` 或 `PATCH` 给账户换了另一个邮箱地址，在新地址得到证明之前，账户原有的任何东西都打不开它。客户端范围的令牌是如此；组织的目录在它[可以写入地址](#changing-people)时也是如此。
+
+仅改变字母大小写不算地址变更。如果在新地址尚未得到证明时，账户被改回最后一次得到证明的地址，它会像以前一样打开。已经结束的会话仍然是结束的。
+
+如果使用客户端范围令牌的目录在分开的 `PATCH` 请求中，在 `userName` 里发送一个地址、在 `emails` 里发送另一个地址，账户的地址每次都会改变，而每次改变都会让该用户登出。
+
+### 在地址得到证明之前 {#until-the-address-is-proven}
+
+- 该用户会被登出。刷新令牌、授权码、设备代码和已经发出的链接不再可用。`/connect/authorize`、设备批准、给出同意、答复审批请求和更改第二因素会立即拒绝此前的会话。在其他地方，该会话会一直有效到下一次安全戳检查（`Auth:SecurityStampRevalidationMinutes`，默认 30），在那之前仍可读取和修改个人资料、列出和撤销同意与授权，以及登出。
+- `/connect/userinfo` 以 `401` 拒绝此前的访问令牌，令牌交换以 `invalid_grant` 拒绝它。没有任何刷新令牌记录的访问令牌（请求时未带 `offline_access`，或在变更之前通过令牌交换获得），只在地址得到证明之前会在这些地方被拒绝，之后又会被接受，直到过期。内省根本不会拒绝这样的令牌。自行校验访问令牌的 API 会一直接受其中任何一个，直到过期。
+- 正确的密码或通行密钥会得到 `403 address_changed`。错误密码得到的响应和以前一样。
+- 账户已有的公司登录如果不能证明该地址，会带着 [`error=address_changed`](auth-api#sign-in-rule-refusals) 返回。
+- 如果密码重置[无法让人进入](#how-the-person-gets-back-in)，公司登录改为返回 `address_changed_contact_admin`，在不允许使用密码的登录规则下的通行密钥也是如此。那里的密码，以及被路由域名上的通行密钥，得到的响应与任何账户一样。登录应用显示新代码时不带重置链接。
+- `EmailConfirmed` 和 `email_verified` 并不表示地址是否已得到证明。客户端范围的令牌做出的变更不改动它们。组织的目录只在新地址位于该组织已验证的域名中、且该认领未[失效](organizations#re-checking-a-verified-domain)时，才确认新地址。
+
+### 用户如何重新进入 {#how-the-person-gets-back-in}
+
+账户已有的公司登录，以及管理员的确认，会保留账户的登录方式，并再次撤销它的授权，但保留发到新地址的密码链接。
+
+**使用账户已有的公司登录。** 通过它登录一次就会打开账户，账户保留其密码、通行密钥、第二因素和公司登录。提供方必须发送新地址，并且不得声明 `email_verified: false`。该域名不能被路由到其他连接。而且该连接必须是能够凭该地址[接管该账户](self-service-sso#domains-an-organization-has-verified)的连接，或是对该地址受信任的连接：它属于验证了该域名且认领未失效的组织；或者它不属于任何组织，并且要么在 `AllowedDomains` 中列出了该域名，要么没有任何组织验证过该域名。
+
+如果连接不属于任何组织且没有 `AllowedDomains`，而域名未经任何组织验证，这种证明就只是提供方的一面之词，即使提供方没有说明该地址是否已验证也是如此。如果提供方允许用户修改自己的地址，请为该连接设置 `AllowedDomains`，或验证该域名。
+
+**使用密码重置。** [忘记密码](auth-api#forgot-password)会把链接发到新地址，没有密码的账户也一样。如果新地址的域名被路由到某个连接，或[登录规则](organizations#sign-in-rules)不允许使用密码，密码重置就无法让人进入：在那里不能用密码登录，也不发送任何邮件。重置会先移除此前的密码、第二因素、通行密钥和公司登录，因此该用户需要重新设置它们。
+
+**作为新的人。** 密码重置、用账户原来没有的公司登录方式首次登录，以及通过[注册认领](user-upgrade)设置的密码，都算作一个新的人：先移除账户原有的内容，然后账户才打开。如果密码重置无法让人进入，也不能通过注册来认领该账户。按地址识别用户的提供方（SAML 的 `emailAddress` NameID，或本身就是该地址的 `sub`）在地址变更后会发送一个新的登录身份，因此它的用户走的就是这条路。如果该连接不能接管账户，这次登录会以 `access_denied` 拒绝。
+
+在以下情况下，公司登录无法让用户进入：
+
+- 提供方发送的地址与账户的地址不同：仍是旧地址，或它一直发送的某个别名。请在任何密码重置之前以管理员身份确认该地址，因为密码重置会连公司登录一起移除。在被路由的域名上，这时确认就是重新进入的唯一途径。
+- 连接的 `AllowedDomains` 没有列出新域名。在列出之前，登录会以 `access_denied` 拒绝，确认地址也不会改变这一点。
+- 该用户同时属于另一个组织，而连接所属的组织尚未验证新域名，或该认领已经失效。请确认该地址，或在密码重置能让人进入时让用户重置密码。
+- 提供方按地址识别用户，而该连接不能接管账户。新的标识符是一个新的登录身份，因此只做确认没有用；确认之后，没有密码的账户也收不到重置邮件了。如果密码重置能让人进入，请先重置；或者[关联新的标识符](admin-api#link-external-identity)（`POST /api/v1/profile/{userId}/identities`）。
+
+### 管理员能做什么 {#what-an-administrator-can-do}
+
+**确认地址**，前提是账户仍然属于同一个人。发送带 `emailConfirmed: true` 的 `PUT /api/v1/profile`，账户已经显示为已确认时也一样。每次保存都把 `emailConfirmed: true` 原样发回的表单同样会确认该地址。`POST /api/v1/profile/confirm-email` 用验证邮件中的令牌做同样的事。
+
+如果提供方按地址识别用户，旧地址会作为一个登录身份留在账户上。在该地址交给别人之前，请[移除这个登录身份](admin-api#unlink-external-identity)（`DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}`），否则那个人的公司登录会打开这个账户。
+
+**[重新发送邀请](admin-api#resend-invite)**，让账户从头开始：账户原有的内容会被移除，链接发到新地址。如果密码重置无法让人进入，该链接不会给用户提供可用于登录的密码：该用户需要一个会发送新地址的公司登录。
+
+管理员设置的密码不能证明地址。用户点击管理员通过 [`send-verification-email`](admin-api#send-verification-email) 发出的链接也不能，该接口只向未确认的地址发信。
+
+### 在公司迁移到新域名之前 {#before-a-company-moves-to-a-new-domain}
+
+先在他们的连接上设置新域名。如果连接有 `AllowedDomains`，把新域名加进去；对于组织，还要[验证它](organizations#domain-verification)。然后再在目录中修改地址。带有 `AllowedDomains` 但其中没有新域名的连接，会拒绝该域名下的所有人。
+
+### 换了人就要新建条目 {#a-new-person-needs-a-new-entry}
+
+当账户要交给另一个人时，不要重命名目录条目。请为新的人添加一个新条目，并删除旧条目。重命名后的条目可能保留提供方用于登录的标识符（OIDC 的 `sub`，或 SAML 的 persistent NameID）。这样它会被当作同一个人的新名字：新的人第一次用公司登录时就会打开账户，而前一个人的密码、通行密钥和第二因素仍在账户上。
+
+### 存储了什么 {#what-is-stored}
+
+在地址未得到证明期间，账户带有自定义属性 `authagonal:server_record_no_registration_can_write:address_moved_not_proven`。使用自有 `IUserStore` 的主机必须持久化 `CustomAttributes`。如果账户的其他自定义属性没有给它留下空间，地址变更会以 SCIM `400 invalidValue` 拒绝，且不写入任何内容。将用户设为停用的请求不会因此被拒绝：地址保持不变，其余部分照常应用。对于原本已停用且保持停用的用户，客户端范围令牌的请求也以同样方式应用。
 
 ## 已知限制 {#known-limitations}
 

@@ -186,9 +186,14 @@ public static class FederatedDomainTrust
     /// </summary>
     public static async Task<bool> IsRoutedElsewhereAsync(
         ISsoDomainStore routes, string connectionId, string emailDomain, CancellationToken ct = default) =>
-        // An address with no domain is routed nowhere, and DynamoDB refuses an empty key.
-        emailDomain.Length > 0 && await routes.GetAsync(emailDomain.ToLowerInvariant(), ct) is { } route
+        await RouteOfAsync(routes, emailDomain, ct) is { } route
         && !string.Equals(route.ConnectionId, connectionId, StringComparison.Ordinal);
+
+    /// <summary>The tenant's route for <paramref name="emailDomain"/>, or null when it has none.</summary>
+    internal static async Task<SsoDomain?> RouteOfAsync(
+        ISsoDomainStore routes, string emailDomain, CancellationToken ct = default) =>
+        // An address with no domain is routed nowhere, and DynamoDB refuses an empty key.
+        emailDomain.Length > 0 ? await routes.GetAsync(emailDomain.ToLowerInvariant(), ct) : null;
 
     // Not one whose claim has lapsed: its DNS record is gone, so it proves nothing today.
     private static bool HoldsToday(Organization? organization, string domain) =>

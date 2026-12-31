@@ -12,7 +12,8 @@ namespace Authagonal.Server.Services;
 /// to it before stops working. Shared by the SAML ACS, the OIDC callback and an organisation directory's create.
 /// </summary>
 /// <remarks>
-/// An account with a confirmed address is not passed here and keeps everything. Adoption does not confirm the
+/// An account with a confirmed address is not passed here and keeps everything, unless a directory changed that
+/// address and nobody has proven the new one (<see cref="MovedAddress"/>). Adoption does not confirm the
 /// address, so the account remembers that this has been done (<see cref="Attribute"/>), and what it holds
 /// afterwards is not removed by the next connection to adopt it.
 /// </remarks>
@@ -36,13 +37,22 @@ public static class FederatedAdoptionReset
     /// that belongs to no organisation) leaves its sign-in methods as they are.
     /// </summary>
     internal static bool IsSpared(AuthUser account, string? organizationId) =>
-        Remembers(account, Trusted)
-        // Never had a local password, set or staged: nobody prepared it.
-        || (Remembers(account, Created)
-            && string.IsNullOrEmpty(account.PasswordHash)
-            && string.IsNullOrEmpty(account.PendingPasswordHash)
-            && string.IsNullOrEmpty(account.PendingClaimJson))
-        || (!string.IsNullOrWhiteSpace(organizationId) && Remembers(account, OrganizationScope(organizationId)));
+        // What was remembered of an address before a directory moved the account back to it says nothing of who has
+        // it now.
+        !MovedAddress.IsMarked(account)
+        && (Remembers(account, Trusted)
+            // Never had a local password, set or staged: nobody prepared it.
+            || (Remembers(account, Created)
+                && string.IsNullOrEmpty(account.PasswordHash)
+                && string.IsNullOrEmpty(account.PendingPasswordHash)
+                && string.IsNullOrEmpty(account.PendingClaimJson))
+            || (!string.IsNullOrWhiteSpace(organizationId) && Remembers(account, OrganizationScope(organizationId))));
+
+    /// <summary>
+    /// Whether a first sign-in that adopts the account by its address starts the account's sign-in methods afresh:
+    /// nobody has confirmed the address, or not since a directory moved the account to it.
+    /// </summary>
+    internal static bool StartsAfresh(AuthUser account) => !account.EmailConfirmed || MovedAddress.IsMarked(account);
 
     /// <summary>
     /// Notes on an account that a connection belonging to no organisation, and vouching for the address, is about to
@@ -55,11 +65,14 @@ public static class FederatedAdoptionReset
     }
 
     /// <summary>
-    /// Removes the earlier sign-in methods of an unconfirmed account being adopted, unless it remembers that
-    /// there is nothing to remove, and has it remember this adoption. Returns the account as it now stands.
+    /// Removes the earlier sign-in methods of an account being adopted whose address nobody has proven, unless it
+    /// remembers that there is nothing to remove, and has it remember this adoption. Returns the account as it now
+    /// stands.
     /// </summary>
     /// <param name="trusted">The connection, or directory, is trusted for the account's address.</param>
     /// <param name="organizationId">The organisation it belongs to, or null.</param>
+    /// <param name="provesAddress">A person has signed in asserting the address, so one a directory moved the account
+    /// to is proven. A directory's own request proves nothing of it.</param>
     internal static async Task<AuthUser> AdoptAsync(
         AuthUser account,
         bool trusted,
@@ -69,6 +82,7 @@ public static class FederatedAdoptionReset
         IGrantStore grantStore,
         IRevokedTokenStore? revokedTokenStore,
         ILogger logger,
+        bool provesAddress,
         bool keepMailedPasswordLinks = false,
         CancellationToken ct = default)
     {
@@ -86,7 +100,7 @@ public static class FederatedAdoptionReset
                 stored => !IsSpared(stored, organizationId)
                     && SameAddress(stored, account)
                     && (stored.IsActive || !account.IsActive)
-                    && (!stored.EmailConfirmed || account.EmailConfirmed),
+                    && (StartsAfresh(stored) || !StartsAfresh(account)),
                 ct);
         }
 
@@ -100,7 +114,10 @@ public static class FederatedAdoptionReset
             stored = user;
             // The record says the address has been dealt with, which is not so of one the account has moved to.
             moved = !SameAddress(user, account);
-            if (moved || !Remember(user, scope, logger))
+            // The mark of a moved address goes only here, once everything from before the move has: until then the
+            // account stays closed to it. It goes first, which also makes room for the record.
+            var proven = !moved && provesAddress && MovedAddress.Clear(user);
+            if (moved || !(Remember(user, scope, logger) | proven))
                 return Task.FromResult(false);
             user.UpdatedAt = DateTimeOffset.UtcNow;
             return Task.FromResult(true);
@@ -174,7 +191,7 @@ public static class FederatedAdoptionReset
     internal static async Task<AuthUser> RemoveEarlierSignInMethodsAsync(
         string userId,
         IUserStore userStore,
-        IMfaStore mfaStore,
+        IMfaStore? mfaStore,
         IGrantStore grantStore,
         IRevokedTokenStore? revokedTokenStore,
         ILogger logger,
@@ -197,33 +214,49 @@ public static class FederatedAdoptionReset
         foreach (var login in await userStore.GetLoginsAsync(userId, ct))
             await userStore.RemoveLoginAsync(userId, login.Provider, login.ProviderKey, ct);
 
-        await mfaStore.DeleteAllCredentialsAsync(userId, ct);
+        // The stamp again, now that the logins have gone: a session one of them opened since the write above ends here,
+        // and with it goes what that session enrolled.
         await WriteAsync(userStore, userId, user =>
         {
             user.MfaEnabled = false;
+            user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
             user.UpdatedAt = DateTimeOffset.UtcNow;
             return true;
         }, ct);
+        if (mfaStore is not null)
+            await mfaStore.DeleteAllCredentialsAsync(userId, ct);
 
-        var grants = keepMailedPasswordLinks ? await grantStore.GetBySubjectAsync(userId, ct) : [];
-        if (keepMailedPasswordLinks
-            && grants.Where(g => g.Type == PasswordResetTokens.GrantType).All(g => PasswordResetTokens.Read(g.Data).Mailed))
-        {
-            foreach (var grant in grants.Where(g => g.Type == PersistedGrantTypes.RefreshToken))
-                await GrantRevocation.RevokeTrackedAccessTokensAsync(revokedTokenStore, grant, logger, ct);
-            await grantStore.RemoveBySubjectAsync(userId,
-                [.. grants.Select(g => g.Type).Union(PersistedGrantTypes.SessionBound).Where(t => t != PasswordResetTokens.GrantType)],
-                ct: ct);
-        }
+        if (keepMailedPasswordLinks)
+            await RevokeAllButMailedPasswordLinksAsync(userId, grantStore, revokedTokenStore, logger, ct);
         else
-        {
             await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, userId, logger, ct);
-        }
 
         logger.LogWarning(
-            "Removed the earlier sign-in methods of user {UserId}, whose unconfirmed account is being adopted by its address",
+            "Removed the earlier sign-in methods of user {UserId}, whose address nobody had proven",
             userId);
         return await ReadAsync(userStore, userId, ct);
+    }
+
+    /// <summary>
+    /// Ends the grants of <paramref name="userId"/>, and the access tokens they gave, but not the password links mailed
+    /// to the address, an invitation's among them. Where the account also holds a password token that a sign-in handed
+    /// out instead, those go too: the store removes grants by type.
+    /// </summary>
+    internal static async Task RevokeAllButMailedPasswordLinksAsync(
+        string userId, IGrantStore grantStore, IRevokedTokenStore? revokedTokenStore, ILogger logger, CancellationToken ct)
+    {
+        var grants = await grantStore.GetBySubjectAsync(userId, ct);
+        if (grants.Any(g => g.Type == PasswordResetTokens.GrantType && !PasswordResetTokens.Read(g.Data).Mailed))
+        {
+            await GrantRevocation.RevokeAllSubjectGrantsAsync(grantStore, revokedTokenStore, userId, logger, ct);
+            return;
+        }
+
+        foreach (var grant in grants.Where(g => g.Type == PersistedGrantTypes.RefreshToken))
+            await GrantRevocation.RevokeTrackedAccessTokensAsync(revokedTokenStore, grant, logger, ct);
+        await grantStore.RemoveBySubjectAsync(userId,
+            [.. grants.Select(g => g.Type).Union(PersistedGrantTypes.SessionBound).Where(t => t != PasswordResetTokens.GrantType)],
+            ct: ct);
     }
 
     private static async Task<AuthUser> ReadAsync(IUserStore userStore, string userId, CancellationToken ct) =>

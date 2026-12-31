@@ -8,6 +8,7 @@ import { useBranding } from '../branding';
 import { rememberMfaSetupToken } from '@/lib/mfaSetupToken';
 import type { ExternalProvider, SignInMethodOption, SignInMethodsResponse } from '../types';
 import { signInRefusalMessage, isSignInRefusal } from '@/lib/signInRefusal';
+import { ADDRESS_CHANGED, ADDRESS_CHANGED_CONTACT_ADMIN, addressChangedMessage } from '@/lib/addressChanged';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -53,16 +54,20 @@ export default function LoginPage() {
   // password at ...". Error codes are a closed set, so they are safe to show and are what the user
   // can actually act on.
   const oidcErrorCode = searchParams.get('error') || '';
-  // The two sign-in-rule refusals have a sentence of their own (translated from the code, as the API's
-  // refusals are); any other code keeps the generic one.
+  // The two sign-in-rule refusals and a changed address have a sentence of their own (translated from the
+  // code, as the API's refusals are); any other code keeps the generic one.
   const oidcError = !oidcErrorCode ? ''
-    : isSignInRefusal(oidcErrorCode) ? (signInRefusalMessage(t, i18n.language, oidcErrorCode) ?? '')
-    : t(`oidcError.${oidcErrorCode}`, { defaultValue: t('oidcErrorGeneric') });
+    : addressChangedMessage(t, oidcErrorCode, true)
+    ?? (isSignInRefusal(oidcErrorCode) ? (signInRefusalMessage(t, i18n.language, oidcErrorCode) ?? '')
+      : t(`oidcError.${oidcErrorCode}`, { defaultValue: t('oidcErrorGeneric') }));
   const messageParam = searchParams.get('message') || '';
 
   const [email, setEmail] = useState(loginHint);
   const [password, setPassword] = useState('');
-  const [error, setError] = useState(oidcError);
+  // The alert's text, and whether it carries its own link to the forgotten-password page: the page's other one
+  // is only there beside the password field. Held together, so whatever replaces the text drops the link.
+  const [{ error, offerReset }, setAlert] = useState({ error: oidcError, offerReset: oidcErrorCode === ADDRESS_CHANGED });
+  const setError = (message: string, withReset = false) => setAlert({ error: message, offerReset: withReset });
   const emailConfirmedParam = searchParams.get('email_confirmed') === '1';
   const [successMessage] = useState(() =>
     emailConfirmedParam ? t('emailVerified')
@@ -219,11 +224,17 @@ export default function LoginPage() {
     }
   }
 
-  // Shows an API answer's sign-in-rule refusal (403 `sign_in_method_not_allowed`) in the page's language,
+  // Shows an API answer's refusal in the page's language: a changed address (403 `address_changed`, with a reset
+  // link, or `address_changed_contact_admin`, without one), or a sign-in rule's (403 `sign_in_method_not_allowed`),
   // and, with `narrow`, narrows the page to the methods the refusal lists, so the person is not left at a form
   // that cannot succeed. Only the password submit narrows: a passkey's refusal is judged on the passkey's own
   // user, who need not be the typed address. Returns whether `err` was one.
   function showRefusal(err: ApiRequestError, narrow = false): boolean {
+    const changed = addressChangedMessage(t, err.error);
+    if (changed !== null) {
+      setError(changed, err.error === ADDRESS_CHANGED);
+      return true;
+    }
     const message = signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods);
     if (message === null) return false;
     setError(message);
@@ -349,6 +360,8 @@ export default function LoginPage() {
             break;
           case 'sign_in_method_not_allowed':
           case 'sign_in_account_not_managed':
+          case ADDRESS_CHANGED:
+          case ADDRESS_CHANGED_CONTACT_ADMIN:
             showRefusal(err, true);
             break;
           default:
@@ -405,7 +418,8 @@ export default function LoginPage() {
         await passkeyLoginComplete(challengeId, serializeAssertion(credential));
         window.location.href = await resolveRedirect(returnUrl, continueDestination);
       } catch (err) {
-        // A rule refusal of the passkey (403) is shown, as the explicit button shows it. Anything else —
+        // A refusal of the passkey (403: a sign-in rule, or a changed address) is shown, as the explicit button
+        // shows it. Anything else —
         // no passkey, user ignored the autofill, aborted, or SSO-routed — leaves normal password login.
         if (err instanceof ApiRequestError && !ac.signal.aborted) showRefusal(err);
       }
@@ -516,7 +530,19 @@ export default function LoginPage() {
       )}
 
       {successMessage && <Alert variant="success">{successMessage}</Alert>}
-      {error && <Alert variant="error">{error}</Alert>}
+      {error && (
+        <Alert variant="error">
+          {error}
+          {offerReset && (
+            <>
+              {' '}
+              <Link to={forgotPasswordLink} className="font-medium underline">
+                {t('resetPassword')}
+              </Link>
+            </>
+          )}
+        </Alert>
+      )}
 
       <form onSubmit={handleSubmit} data-auth="login-form">
         <div className="mb-4" data-auth="email-field">

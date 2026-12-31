@@ -177,7 +177,7 @@ For a user who is already in the target, an `Upsert` rerun replaces the user rec
 - **Lockout and failed count**: the lockout end, whether lockout applies and the failed sign-in count are the source's, so a lockout set here is lifted.
 - **Deactivation is undone**: the user is active unless the source has `IsBlocked` or `IsDeleted` set for them.
 - **SCIM deletion is undone**: the deletion mark is cleared, and so are the external id and the record of which SCIM client created the user, so that client no longer sees them on the tenant-wide SCIM endpoints.
-- **E-mail and its confirmation**: the source's address and `EmailConfirmed`.
+- **E-mail and its confirmation**: the source's address and `EmailConfirmed`. An account waiting for a directory's [changed address](scim#a-change-of-address) to be proven goes on waiting, unless the source has the address it was last proven for.
 - **Profile fields**: first name, last name, company, organization id and custom attributes are those of the source's columns and claims, so a custom attribute added here is removed. The phone number, its confirmation and the required password change are the source's too. The locale and the last sign-in time are cleared, and the creation date is the source's `DateCreated`, or the time of the run.
 - **Roles**: those of the source's `AspNetUserRoles`. A role granted here is removed, and one taken away here comes back.
 - **An MFA reset is undone**: for a user with two-factor on in the source who has enrolled no factor here since the reset, the source's authenticator key and recovery codes are written again and MFA is turned on. A recovery code already used here works again.

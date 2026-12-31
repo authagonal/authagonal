@@ -580,85 +580,36 @@ public static class SamlEndpoints
             return RedirectWithError(relayState == "/" ? "/login" : relayState, signInRule.Error!, signInRule.ErrorDescription!);
         }
 
-        // Match an existing local account by email only when the connection is explicitly authorised
-        // for that email's domain (AllowedDomains vouches the IdP owns it). Without that vouching we
-        // refuse to attach this IdP to a pre-existing account, preventing account takeover.
-        var adoptedUnconfirmed = false;
-        var adoption = FederatedDomainTrust.Adoption.Refused;
-        if (user is null)
+        var accountAdoption = new FederatedAccountAdoption(
+            "SAML", connectionId, config.OrganizationId, provider, config.AllowedDomains, domainAllowed,
+            linksByAddress: false, email, emailDomain, static () => Task.FromResult(false),
+            userStore, organizationStore, memberships, ssoDomainStore, signInRules, grantStore,
+            httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger);
+
+        // A directory changed this account's address and nobody has proven the new one: a login from before opens the
+        // account only by proving it. A deactivated account is answered as one, below.
+        if (user is { IsActive: true } && MovedAddress.IsMarked(user))
         {
-            var existingByEmail = await userStore.FindByEmailAsync(email, ct);
-            if (existingByEmail is not null)
-            {
-                if (!domainAllowed)
-                {
-                    logger.LogWarning("SAML login rejected: email {Email} matches an existing account but connection {ConnectionId} is not authorised for its domain", email, connectionId);
-                    return RedirectWithError(relayState, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
-                }
+            var (opened, error, description) = await accountAdoption.OpenMovedAsync(user, "saml_error", ct);
+            if (opened is null)
+                return RedirectWithError(relayState, error!, description!);
+            user = opened;
+        }
 
-                // The connection must also be able to speak for the domain given which organisation has
-                // verified it, and an organisation's own connection may not take another's account.
-                adoption = await FederatedDomainTrust.MayAdoptAsync(
-                    organizationStore, memberships, connectionId, config.OrganizationId,
-                    config.AllowedDomains, emailDomain, existingByEmail, logger, ct);
-                if (adoption == FederatedDomainTrust.Adoption.Refused)
-                {
-                    logger.LogWarning("SAML adoption rejected: connection {ConnectionId} may not adopt the existing account for {Email}", connectionId, email);
-                    return RedirectWithError(relayState, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
-                }
+        // Attach this IdP to an existing local account by email only where the connection may adopt it, which is
+        // never on the upstream's word alone: see FederatedAccountAdoption.
+        var startsAfresh = false;
+        var adoption = FederatedDomainTrust.Adoption.Refused;
+        if (user is null && await userStore.FindByEmailAsync(email, ct) is { } existingByEmail)
+        {
+            var decided = await accountAdoption.DecideAsync(existingByEmail, ct);
+            if (decided.Refusal is { } refusal)
+                return RedirectWithError(relayState, "access_denied", refusal);
+            await accountAdoption.EvictAsync(decided, ct);
 
-                // AllowedDomains is this connection's own claim about which domains it speaks for, and
-                // adoption is the step that hands it a pre-existing account — so a claim is not enough
-                // when the routing table says the domain belongs to someone else. Refusing here is the
-                // second half of the squatting fix: it stops the adoption that turns a squatted account
-                // into a takeover, whichever connection created it.
-                var adoptDomain = email.Split('@').Last().ToLowerInvariant();
-                var adoptOwner = await ssoDomainStore.GetAsync(adoptDomain, ct);
-                if (adoptOwner is not null && !string.Equals(adoptOwner.ConnectionId, connectionId, StringComparison.Ordinal))
-                {
-                    logger.LogWarning(
-                        "SAML adoption rejected: domain {Domain} is routed to connection {Owner}, not {ConnectionId}",
-                        adoptDomain, adoptOwner.ConnectionId, connectionId);
-                    return RedirectWithError(relayState, "access_denied",
-                        "This email domain is managed by a different identity provider. Contact your administrator.");
-                }
-
-                // The check above asks whether this connection owns the domain. The squat turns on a different
-                // question — who else can already sign in to this account — and at squat time the domain has no
-                // row, so every gate here passes. Same decision as the OIDC host; see
-                // FederationAdoptionPolicy.
-                var adoptAuthority = domainAllowed
-                    || (adoptOwner is not null
-                        && string.Equals(adoptOwner.ConnectionId, connectionId, StringComparison.Ordinal));
-                var foreignBindings = FederationAdoptionPolicy.ForeignBindings(
-                    await userStore.GetLoginsAsync(existingByEmail.Id, ct), provider);
-
-                switch (FederationAdoptionPolicy.Evaluate(adoptAuthority, foreignBindings.Count))
-                {
-                    case FederationAdoptionPolicy.Decision.Refuse:
-                        logger.LogWarning(
-                            "SAML adoption rejected: account {Email} carries {Count} federation binding(s) from "
-                            + "other connection(s) and {ConnectionId} is not the authority for domain {Domain}",
-                            email, foreignBindings.Count, connectionId, adoptDomain);
-                        return RedirectWithError(relayState, "access_denied",
-                            "This email already belongs to an account linked to a different identity provider. "
-                            + "Contact your administrator.");
-
-                    case FederationAdoptionPolicy.Decision.EvictForeignBindingsThenAdopt:
-                        foreach (var stale in foreignBindings)
-                        {
-                            logger.LogWarning(
-                                "SAML adoption evicting federation binding {Provider} from account {Email}: "
-                                + "connection {ConnectionId} is the authority for domain {Domain}",
-                                stale.Provider, email, connectionId, adoptDomain);
-                            await userStore.RemoveLoginAsync(stale.UserId, stale.Provider, stale.ProviderKey, ct);
-                        }
-                        break;
-                }
-
-                user = existingByEmail;
-                adoptedUnconfirmed = !existingByEmail.EmailConfirmed;
-            }
+            user = existingByEmail;
+            adoption = decided.Adoption;
+            startsAfresh = FederatedAdoptionReset.StartsAfresh(existingByEmail);
         }
 
         if (user is null)
@@ -693,7 +644,7 @@ public static class SamlEndpoints
             // the domain — the SAML assertion is the vouching — which is why that authority has to be
             // established before the assertion is allowed to mean it.
             var jitEmailDomain = email.Split('@').Last().ToLowerInvariant();
-            var jitDomainOwner = await ssoDomainStore.GetAsync(jitEmailDomain, ct);
+            var jitDomainOwner = await FederatedDomainTrust.RouteOfAsync(ssoDomainStore, jitEmailDomain, ct);
             if (jitDomainOwner is not null && !string.Equals(jitDomainOwner.ConnectionId, connectionId, StringComparison.Ordinal))
             {
                 logger.LogWarning(
@@ -804,11 +755,11 @@ public static class SamlEndpoints
         }
 
         // Before the link below, so a removal that fails leaves the account unadopted.
-        if (adoptedUnconfirmed)
+        if (startsAfresh)
         {
             // Confirmed since that was decided, as the name write found: whoever confirmed the address may have just
             // set the password, so nothing is removed or linked, and the next sign-in is judged on the account as it is.
-            if (user.EmailConfirmed)
+            if (!FederatedAdoptionReset.StartsAfresh(user))
             {
                 logger.LogWarning("SAML login for user {UserId} stopped: its address was confirmed while signing in", user.Id);
                 return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
@@ -816,7 +767,7 @@ public static class SamlEndpoints
             user = await FederatedAdoptionReset.AdoptAsync(
                 user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
                 userStore, mfaStore, grantStore,
-                httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, ct: ct);
+                httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, provesAddress: true, ct: ct);
             // A sign-in through a provider trusted for the address accepts an invitation as a mailed link does.
             if (adoption == FederatedDomainTrust.Adoption.Trusted)
             {
@@ -882,6 +833,14 @@ public static class SamlEndpoints
             logger.LogInformation("Linked external login {Provider}:{ProviderKey} to user {UserId}",
                 provider, providerKey, user.Id);
         }
+        // Somebody new proving the address of an account a directory moved takes this login off it, and replaces the
+        // security stamp once it is off. Found still there after the last read of the account above, the login is
+        // taken off later, and the stamp replaced later than the one this session is given.
+        else if ((await userStore.FindLoginAsync(provider, providerKey, ct))?.UserId != user.Id)
+        {
+            logger.LogWarning("SAML login for user {UserId} stopped: the login was taken off the account meanwhile", user.Id);
+            return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+        }
 
         // F42: federation proves the FIRST factor only. If the user's effective policy requires MFA, route
         // through the local MFA challenge/setup rather than signing a fully-authenticated session — else a
@@ -910,7 +869,7 @@ public static class SamlEndpoints
         if (!string.IsNullOrWhiteSpace(config.OrganizationId))
         {
             // The binding accepts the organisation's invitation and may activate the membership, so the account is
-            // asked for once more: a sign-in refused for a deactivation does neither.
+            // asked for once more: a sign-in refused for a deactivation or a change of address does neither.
             var stored = await userStore.GetAsync(user.Id, ct);
             if (stored is null)
             {
@@ -922,6 +881,14 @@ public static class SamlEndpoints
                 logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
                 return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
             }
+            // Moved to another address since it was read above: this sign-in proved nothing of that one.
+            if (MovedAddress.IsMarked(stored))
+            {
+                logger.LogWarning("SAML login for user {UserId} stopped: its address was changed meanwhile", user.Id);
+                var (refusalCode, refusalMessage) = await MovedAddress.RefusalAsync(
+                    stored, MovedAddress.CompanyLoginMessage, ssoDomainStore, signInRules, ct);
+                return RedirectWithError(relayState, refusalCode, refusalMessage);
+            }
 
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
                 memberships, userStore, config.OrganizationId, user.Id, connectionId, logger,
@@ -932,11 +899,19 @@ public static class SamlEndpoints
             {
                 await OrganizationOperations.RestoreTagAsync(
                     organizationStore, userStore, memberships, config.OrganizationId, user.Id, logger, CancellationToken.None);
+                var stampThen = user.SecurityStamp;
                 user = await userStore.GetAsync(user.Id, ct) ?? user;
                 if (!user.IsActive)
                 {
                     logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
                     return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
+                }
+                // Replaced since the login was found on the account: the session would carry the stamp of whoever
+                // the account is for now.
+                if (!AuthEndpoints.SameStamp(user.SecurityStamp, stampThen))
+                {
+                    logger.LogWarning("SAML login for user {UserId} stopped: the account's sessions were ended meanwhile", user.Id);
+                    return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
                 }
             }
         }

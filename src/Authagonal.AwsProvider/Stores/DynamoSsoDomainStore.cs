@@ -15,6 +15,9 @@ public sealed class DynamoSsoDomainStore(DynamoTable table, EnvPartitioner parti
 
     public async Task<SsoDomain?> GetAsync(string domain, CancellationToken ct = default)
     {
+        // No route has an empty domain, and DynamoDB refuses an empty key.
+        if (domain is "") return null;
+
         var item = await table.GetAsync(partitioner.PK(EmailDomain.Normalize(domain)), MappingSk, ct).ConfigureAwait(false);
         if (item is null && EmailDomain.EarlierKey(domain) is { } earlier)
             item = await table.GetAsync(partitioner.PK(earlier), MappingSk, ct).ConfigureAwait(false);

@@ -14,8 +14,8 @@ vi.mock('../api', () => ({
   getProviders: vi.fn().mockResolvedValue({}),
   ApiRequestError: class ApiRequestError extends Error {
     error: string;
-    constructor(apiError: { error: string }) {
-      super(apiError.error);
+    constructor(apiError: { error: string; message?: string }) {
+      super(apiError.message || apiError.error);
       this.error = apiError.error;
     }
   },
@@ -89,5 +89,22 @@ describe('ResetPasswordPage when the account keeps changing', () => {
     await screen.findByText('An unexpected error occurred. Please try again.');
     expect(screen.queryByText('concurrent_update')).toBeNull();
     expect(document.querySelector('form')).not.toBeNull();
+  });
+});
+
+describe('ResetPasswordPage when the address changed and a password cannot sign in there', () => {
+  it('says to contact the administrator, in the page\'s words', async () => {
+    const serverText = 'Server English text that must not be what is shown.';
+    vi.mocked(resetPassword).mockRejectedValue(
+      new ApiRequestError({ error: 'address_changed_contact_admin', message: serverText }, 403));
+    renderReset({ p: 'token' });
+    for (const id of ['newPassword', 'confirmPassword']) {
+      fireEvent.change(document.getElementById(id)!, { target: { value: 'Passw0rd!x1' } });
+    }
+    fireEvent.submit(document.querySelector('form')!);
+
+    await screen.findByText(
+      'The email address of this account has changed, and this sign-in did not confirm the new one. Contact your administrator.');
+    expect(screen.queryByText(serverText)).toBeNull();
   });
 });

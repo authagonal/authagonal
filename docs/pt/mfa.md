@@ -185,6 +185,8 @@ A página de início de sessão alojada integra isto no campo de email através 
 
 Uma chave de acesso é uma autenticação forte resistente a phishing, pelo que a sessão resultante transporta a marca de MFA e não volta a ser desafiada. Se o domínio de email do utilizador for encaminhado para um IdP externo através de SSO forçado, o início de sessão sem palavra-passe é recusado com uma resposta 409 `sso_required` que inclui o URL de redirecionamento SSO, para que uma chave de acesso local não possa contornar o IdP.
 
+Enquanto uma [mudança de endereço](scim#a-change-of-address) feita por um diretório não está comprovada, um início de sessão com chave de acesso recebe a resposta `403 address_changed`, ou `403 address_changed_contact_admin` quando uma [regra de login](organizations#sign-in-rules) exclui a palavra-passe.
+
 ## Gerir a MFA {#managing-mfa}
 
 ### Self-service do utilizador {#user-self-service}

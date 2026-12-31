@@ -417,6 +417,8 @@ export default function MyLoginPage() {
 }
 ```
 
+Enquanto uma [mudança de endereço](scim#a-change-of-address) feita por um diretório não está comprovada, `login` falha com `403` e um `err.error` de `address_changed`: mostre o seu próprio texto para ele e ligue à página de palavra-passe esquecida. Depois de um início de sessão da empresa, a página de login recebe antes `?error=address_changed`. Quando uma reposição de palavra-passe [não é uma via de entrada](scim#how-the-person-gets-back-in), o código é antes `address_changed_contact_admin` depois de um início de sessão da empresa, depois de uma passkey sob uma regra de login que exclui a palavra-passe e a partir de `resetPassword`: mostre para ele um segundo texto, que diga para contactar o administrador e não ofereça nenhuma reposição. Uma página de login sua precisa dos dois textos.
+
 ### Layout personalizado {#custom-layout}
 
 Envolva o `AuthLayout` base para adicionar a sua própria identidade visual:

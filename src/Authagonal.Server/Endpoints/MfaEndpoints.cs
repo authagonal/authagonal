@@ -524,6 +524,14 @@ public static class MfaEndpoints
         if (!await mfaStore.TryRecordWebAuthnUseAsync(userId, cred.Id, newSignCount, ct))
             return JsonResults.Error("assertion_failed", 401);
 
+        // As after a right password: a directory moved the account, and whose passkey this is cannot be told.
+        if (MovedAddress.IsMarked(user))
+        {
+            var (code, message) = await MovedAddress.RefusalAsync(
+                user, MovedAddress.ResetMessage, ssoDomainStore, signInRules, ct);
+            return JsonResults.Error(code, message, 403);
+        }
+
         // Enforcement hook before the session (an enforced onUserAuthenticated can reject the login).
         await authHooks.RunOnUserAuthenticatedAsync(user.Id, user.Email, "passkey", challenge.ClientId, ct);
         // The sign-in is complete, so the failure count is cleared, as after the other completed sign-ins.

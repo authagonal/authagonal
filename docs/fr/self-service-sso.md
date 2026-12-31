@@ -165,12 +165,16 @@ retirer la connexion d'une autre connexion, quoi que disent les domaines de la c
 cette revendication n'est pas traité ainsi.
 
 Le contrôle lit la liste complète des organisations. Il s'exécute lors des premières connexions fédérées et, lors d'une connexion
-ultérieure d'un compte lié, uniquement pour décider s'il faut enregistrer l'adresse du compte comme acceptée (voir
+ultérieure d'un compte lié, pour décider s'il faut enregistrer l'adresse du compte comme acceptée (voir
 [Organisations](organizations)) : quand aucune acceptation n'est enregistrée pour elle et que la connexion l'affirme. Là, le
-contrôle ne refuse personne, et si un magasin ne peut pas être lu ou écrit, la connexion continue sans rien enregistrer. Si la liste ne peut pas être lue, le domaine est traité comme vérifié par une autre organisation.
+contrôle ne refuse personne, et si un magasin ne peut pas être lu ou écrit, la connexion continue sans rien enregistrer.
+Il s'exécute aussi pour un compte lié dont l'[adresse changée](scim#a-change-of-address) n'est pas prouvée. Là, il décide
+si la connexion prouve l'adresse, et celle qui ne la prouve pas est refusée.
+Si la liste ne peut pas être lue, le domaine est traité comme vérifié par une autre organisation.
 Une connexion au niveau du locataire dont les `AllowedDomains` mentionnent le domaine n'a besoin d'aucune liste et n'est pas concernée.
 
-Un compte déjà lié au sujet amont n'est pas réévalué. Il se connecte comme avant, et par une connexion limitée à une
+Sauf si un [changement d'adresse](scim#a-change-of-address) fait par un annuaire n'est pas prouvé, un compte déjà lié au
+sujet amont n'est pas réévalué. Il se connecte comme avant, et par une connexion limitée à une
 organisation, il reçoit une appartenance active à cette organisation s'il n'a aucune ligne (une ligne `suspended` reste
 suspendue). Vérifier un domaine, ou supprimer une appartenance, ne met donc pas fin à un lien établi auparavant.
 Pour y mettre fin, dissociez l'identité
@@ -186,14 +190,16 @@ organisation ou que l'ancienne valeur qui la désigne (la valeur à partir de la
 [rattrapage](organizations#backfill), ou son nom d'affichage si aucune valeur n'a été enregistrée), qu'une organisation
 réponde ou non à l'étiquette. Une invitation dans l'organisation de la connexion ne lève pas cette règle. La connexion
 est refusée avec `access_denied`, comme ci-dessus, de même lorsque les appartenances ne peuvent pas être lues. Un compte
-déjà lié à la connexion se connecte comme auparavant, et une connexion qui n'appartient à aucune organisation n'est pas
-concernée.
+déjà lié à la connexion se connecte comme auparavant, sauf si son [adresse changée](scim#a-change-of-address) n'est pas
+prouvée. Une connexion qui n'appartient à aucune organisation n'est pas concernée par cette règle.
 
 Tant que la revendication est caduque, cela touche les membres de l'organisation elle-même : une personne qui en est
 membre actif, ainsi que d'une autre organisation, et qui ne s'est pas encore connectée par la connexion, est refusée.
 Lorsqu'une [règle de connexion](organizations#sign-in-rules) du domaine n'autorise que cette connexion, sa connexion par
 mot de passe et la réinitialisation de celui-ci sont refusées aussi : elle ne peut donc pas se connecter tant que
 l'enregistrement n'est pas retrouvé ou que le compte n'est pas lié à la main.
+Un membre des deux dont un annuaire a changé l'adresse est refusé aussi avec une authentification que le compte possède
+déjà, tant que l'adresse n'est pas [prouvée](scim#a-change-of-address) d'une autre manière.
 
 Pour que la connexion puisse adopter un tel compte, faites
 [vérifier le domaine](organizations#domain-verification) par son organisation. Un administrateur peut aussi lier un
@@ -203,7 +209,8 @@ lien.
 ## Adopter un compte qui n'a jamais confirmé son e-mail {#adopting-an-account-that-never-confirmed-its-email}
 
 Une connexion fédérée qui se rattache à un compte existant par l'e-mail l'**adopte**. Si l'adresse du compte était
-confirmée (`EmailConfirmed`), il conserve tout ce qu'il avait. Si elle ne l'était pas, tout ce qui permettait auparavant de s'y
+confirmée (`EmailConfirmed`), il conserve tout ce qu'il avait. Si elle ne l'était pas, ou si un annuaire
+[a changé l'adresse](scim#a-change-of-address) et que personne n'a prouvé la nouvelle, tout ce qui permettait auparavant de s'y
 connecter cesse de fonctionner au moment de l'adoption, pour SAML comme pour OIDC, et pour les connexions limitées à une organisation
 comme pour les connexions à liaison automatique :
 
@@ -232,7 +239,9 @@ aucune organisation, ou quand son organisation a vérifié le domaine et que cet
   garante, et qui n'a jamais eu de mot de passe, n'est pas réinitialisé non plus. Celui créé à une adresse dont la
   connexion ne se porte pas garante est réinitialisé par la prochaine connexion ou le prochain annuaire qui le fait.
 - Un compte préparé par auto-inscription, ou créé par la connexion d'une autre organisation, est réinitialisé.
-- L'enregistrement porte sur l'adresse : si le compte passe à une autre adresse, il ne compte plus.
+- L'enregistrement porte sur l'adresse : si le compte passe à une autre adresse, il ne compte plus. Tant qu'un
+  [changement d'adresse](scim#a-change-of-address) fait par un annuaire n'est pas prouvé, une première liaison
+  réinitialise le compte, quoi qui soit enregistré.
 - [`POST /scim/v2/Users`](scim#adding-people) de l'annuaire d'une organisation suit la même règle.
 
 L'enregistrement est l'attribut personnalisé `authagonal:server_record_no_registration_can_write:federated_adoption` du compte, que les magasins Azure Table,

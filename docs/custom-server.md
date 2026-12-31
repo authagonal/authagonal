@@ -416,6 +416,8 @@ export default function MyLoginPage() {
 }
 ```
 
+While a directory's [change of address](scim#a-change-of-address) is unproven, `login` fails with `403` and `err.error` of `address_changed`: show your own text for it and link to the forgot-password page. After a company sign-in the login page gets `?error=address_changed` instead. Where a password reset is [no way in](scim#how-the-person-gets-back-in), the code is `address_changed_contact_admin` instead after a company sign-in, after a passkey under a sign-in rule that leaves out password, and from `resetPassword`: show a second text for it, which says to contact the administrator and offers no reset. A login page of your own needs both texts.
+
 ### Custom layout
 
 Wrap the base `AuthLayout` to add your own branding:

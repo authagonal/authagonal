@@ -24,6 +24,7 @@ public sealed class OwnMarksTests : IAsyncLifetime
     private static readonly string[] Marks =
     [
         FederatedAdoptionReset.Attribute,
+        MovedAddress.Attribute,
         OrganizationOperations.ClearedTagAttribute + "org-a",
         OrganizationOperations.DirectoryHadAttribute + "org-a",
     ];
@@ -50,6 +51,7 @@ public sealed class OwnMarksTests : IAsyncLifetime
             (string[])
             [
                 FederatedAdoptionReset.Attribute,
+                MovedAddress.Attribute,
                 OrganizationOperations.ClearedTagAttribute,
                 OrganizationOperations.DirectoryHadAttribute,
             ],

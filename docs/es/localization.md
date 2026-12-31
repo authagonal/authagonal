@@ -42,6 +42,7 @@ El servidor usa la localización integrada de ASP.NET Core con `IStringLocalizer
 ### Qué NO se localiza {#what-is-not-localized}
 
 - Los códigos `error` legibles por máquina (`"email_required"`, `"invalid_credentials"`, etc.): son contratos de la API y no cambian
+- El `message` que acompaña a `address_changed` o a `address_changed_contact_admin`: una interfaz de inicio de sesión muestra su propia traducción del código
 - Los códigos de error de OAuth/OIDC y las descripciones de error dirigidas a desarrolladores en los endpoints de token, autorización y revocación
 - Los mensajes internos de registro y los mensajes de excepción
 

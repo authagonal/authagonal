@@ -146,6 +146,8 @@ export default function AcmeLoginPage() {
           case 'invalid_credentials': setError('Invalid email or password'); break;
           case 'locked_out': setError(`Account locked. Try again in ${err.retryAfter ?? '?'} seconds`); break;
           case 'email_not_confirmed': setError('Please check your email to verify your account'); break;
+          case 'address_changed': setError('The email address of this account has changed. To sign in, reset your password: the link is sent to the new address.'); break;
+          case 'address_changed_contact_admin': setError('The email address of this account has changed, and this sign-in did not confirm the new one. Contact your administrator.'); break;
           case 'sso_required':
             if (err.redirectUrl) {
               const ssoUrl = new URL(`${API_URL}${err.redirectUrl}`, window.location.origin);

@@ -417,6 +417,8 @@ export default function MyLoginPage() {
 }
 ```
 
+Mientras un [cambio de dirección](scim#a-change-of-address) hecho por un directorio está sin demostrar, `login` falla con `403` y un `err.error` de `address_changed`: muestre su propio texto para él y enlace a la página de contraseña olvidada. Tras un inicio de sesión de empresa, la página de inicio de sesión recibe en su lugar `?error=address_changed`. Cuando un restablecimiento de contraseña [no es una vía de entrada](scim#how-the-person-gets-back-in), el código es en su lugar `address_changed_contact_admin` tras un inicio de sesión de empresa, tras una passkey bajo una regla de inicio de sesión que excluye la contraseña y desde `resetPassword`: muestre para él un segundo texto, que diga que se contacte con el administrador y no ofrezca ningún restablecimiento. Una página de inicio de sesión propia necesita los dos textos.
+
 ### Diseño personalizado {#custom-layout}
 
 Envuelva el `AuthLayout` base para añadir su propia marca:

@@ -4,6 +4,7 @@ using Authagonal.Protocol;
 using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Tests;
 
@@ -74,6 +75,25 @@ public sealed class UserStoreOidcSubjectResolverTests
 
         var subject = Assert.IsType<OidcSubjectResult.Allowed>(result).Subject;
         Assert.Null(subject.FederationClaims);
+    }
+
+    /// <summary>
+    /// The account's sessions ended when a directory moved it. A host that serves authorize with this resolver alone has
+    /// nothing else to say so.
+    /// </summary>
+    [Fact]
+    public async Task Resolve_AfterADirectoryChangedTheAddress_AsksForAnotherSignIn()
+    {
+        var user = ActiveUser();
+        var context = new OidcSubjectResolutionContext("client-1", ["openid"], []);
+        Assert.IsType<OidcSubjectResult.Allowed>(await BuildResolver(user).ResolveAsync(Principal(user.Id), context));
+
+        user.Email = "moved@example.com";
+        user.NormalizedEmail = "MOVED@EXAMPLE.COM";
+        Assert.True(MovedAddress.TryNote(user, "u@example.com", leftConfirmed: true, NullLogger.Instance));
+
+        var refused = Assert.IsType<OidcSubjectResult.Rejected>(await BuildResolver(user).ResolveAsync(Principal(user.Id), context));
+        Assert.Equal(OidcRejection.LoginRequired, refused.Reason);
     }
 
     [Fact]

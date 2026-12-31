@@ -185,6 +185,8 @@ La page de connexion hébergée intègre ce mécanisme au champ e-mail via la m�
 
 Une passkey est une authentification forte résistante à l'hameçonnage ; la session obtenue porte donc le marqueur MFA et n'est pas soumise à un nouveau défi. Si le domaine de messagerie de l'utilisateur est acheminé vers un IdP externe via le SSO imposé, la connexion sans mot de passe est refusée par une réponse 409 `sso_required` qui inclut l'URL de redirection SSO, afin qu'une passkey locale ne puisse pas contourner l'IdP.
 
+Tant qu'un [changement d'adresse](scim#a-change-of-address) fait par un annuaire n'est pas prouvé, une connexion par passkey reçoit la réponse `403 address_changed`, ou `403 address_changed_contact_admin` lorsqu'une [règle de connexion](organizations#sign-in-rules) exclut le mot de passe.
+
 ## Gestion de la MFA {#managing-mfa}
 
 ### Libre-service utilisateur {#user-self-service}

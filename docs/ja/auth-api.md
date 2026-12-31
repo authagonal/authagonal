@@ -68,6 +68,7 @@ Content-Type: application/json
 | `invalid_credentials` | 401 | メールアドレスまたはパスワードが間違っています。未登録のメールアドレスでも意図的に同じ応答になります (列挙対策)。 |
 | `locked_out` | 423 | 失敗した試行が多すぎます。`retryAfter` (秒) が含まれます。 |
 | `account_disabled` | 403 | アカウントが無効化されています (正しいパスワードの後にのみ表示) |
+| `address_changed` | 403 | ディレクトリが[アカウントのアドレスを変更](scim#a-change-of-address)し、新しいアドレスを誰も証明していません (正しいパスワードの後にのみ表示)。`message` はパスワードをリセットするように伝えます |
 | `email_not_confirmed` | 403 | メールアドレスがまだ確認されていません (正しいパスワードの後にのみ表示) |
 | `password_change_required` | 403 | パスワードは正しかったものの、セッションを得る前にユーザーがパスワードを変更する必要があります (正しいパスワードと、MFA の手順がある場合はその通過の後にのみ表示)。ボディには、1 回限り有効なリセットトークン `resetToken` が含まれます。以下を参照してください。 |
 | `sso_required` | 409 | ドメインで SSO が必須です。`redirectUrl` は SSO ログインを指します。 |
@@ -165,7 +166,7 @@ Content-Type: application/json
 }
 ```
 
-常に `200` を返します (列挙対策)。ユーザーが存在し、パスワードを持つ場合は、リセット用のメールを送信します。
+常に `200` を返します (列挙対策)。ユーザーが存在し、パスワードを持つ場合、またはディレクトリが[アカウントのアドレスを変更](scim#a-change-of-address)して誰もそれを証明していない場合は、リセット用のメールを送信します。そのようなアカウントでも、パスワードのリセットが[入る手段にならない](scim#how-the-person-gets-back-in)場合は、何も送られません。
 
 省略可能なクエリパラメーター `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) は、その人が離れようとしているサインインです。既定のログイン UI はこれを送ります。リセットリンクはこれを引き継ぎます。
 
@@ -196,6 +197,9 @@ Content-Type: application/json
 | `token_expired` | トークンの有効期限が切れています (既定の有効期間は 60 分で、`Auth:PasswordResetExpiryMinutes` で構成できます) |
 | `concurrent_update` | パスワードの書き込み中にアカウントが変わり続けました (`409`)。何も変更されておらず、リンクは引き続き使用できます。 |
 | `sign_in_method_not_allowed` | 保存されたユーザーの組織がパスワードを許可していません(`403`、`allowedMethods` 付き)。トークンの使用時に確認されるので、ルールより前に送られたリンクにも及び、トークンは消費されません。 |
+| `address_changed_contact_admin` | アドレスのドメインが[接続にルーティングされていて](scim#how-the-person-gets-back-in)、[ディレクトリがアドレスを変更](scim#a-change-of-address)し誰も証明していないアカウントに、会社のサインイン、パスキー、または第二要素がまだあります (`403`)。何も削除されず、トークンは消費されません。再送した招待のリンクは使えます。 |
+
+[ディレクトリがアドレスを変更](scim#a-change-of-address)し、誰も証明していないアカウントでは、新しいアドレスに送られたリンクだけが使えます。それ以外のトークンは `invalid_token` です。リンクを使うと、まず以前のパスワード、第二要素、パスキー、会社のサインイン、セッションが削除され、その後でパスワードが設定されてアドレスが確認済みになります。
 
 リセットに成功すると、ユーザーの `password_change_required` フラグも解除されます。
 
@@ -340,6 +344,8 @@ SSO の確認と同様に匿名で、メールのドメインだけから読み�
 `allowedMethods` は、上の照会と同じ形で、ルールが許可するものを列挙します。接続が先、次にパスキー、最後にパスワードの順です。`error_description` は英語なので、サインイン画面は `error` に対する独自の翻訳を表示してください。
 
 OIDC コールバックと SAML ACS は、ユーザーを作る前に、サインイン自身の戻り先アドレスへのリダイレクトで拒否します。通常のフローではそれは `/connect/authorize` で、そこからサインインアプリには説明なしの `?error=<code>` が送られるため、独自のログイン UI はコードに対して独自の文を表示してください。`idp_hint` で開始したサインイン、または誰もサインインする前に組織の接続へルーティングされたサインインでは、代わりにアプリケーションの `redirect_uri` にエラーが返されます。
+
+アカウントがすでに持っている会社のサインインで、その[変更されたアドレス](scim#a-change-of-address)を証明しないものも、同じように `error=address_changed` を付けて戻されます。サインインアプリには `?error=address_changed` として、アプリケーションには `redirect_uri` に `error_description` を付けて返されます。パスワードのリセットが[入る手段にならない](scim#how-the-person-gets-back-in)場合、どちらの場合もコードは `address_changed_contact_admin` です。
 
 既存のセッションもルールに対して再確認されます。`/connect/authorize` では、方法がもう許可されないセッションはサインアウトされてサインインに送られ(`prompt=none` なら `login_required`)、リフレッシュはグラントを残したまま `invalid_grant` で拒否されるので、ルールがそのセッションの方法を再び許可すれば、セッションは戻ります。`POST /api/v1/token` が発行したトークンは対象外です。[セッションの再確認](organizations#a-session-is-checked-again)を参照してください。
 
@@ -495,6 +501,8 @@ POST /api/auth/mfa/passwordless/complete
 事前のユーザーコンテキストなしで行う、検出可能な資格情報 (常駐型のパスキー) によるログインです。`begin` は空の `allowCredentials` リストを含むアサーションのチャレンジを発行し、`complete` は選ばれたパスキー**から**ユーザーを特定し、アサーションを検証して、そのユーザーをサインインさせます (セッションには MFA のマーカーが付きます。パスキーはフィッシング耐性のある強力な認証だからです)。セレモニーの前にユーザーが特定されていないため、WebAuthn §7.2 のステップ 6 により、ここでは認証器のユーザーハンドルが必須になります。ユーザーハンドルのないアサーションは `401 user_handle_required` で拒否され、資格情報の所有者以外のアカウントを示すものは `401 credential_not_found` で拒否されます。特定されたユーザーのメールアドレスのドメインが SSO にルーティングされる場合、ログインは `409 sso_required` と `redirectUrl` で拒否されるため、ローカルのパスキーで強制された IdP を回避することはできません。
 
 ユーザーの組織の[サインインルール](organizations#sign-in-rules)がパスキーを除外している場合、`complete` は `sso_required` の確認の後、[サインインルールによる拒否](#sign-in-rule-refusals)の `403` で拒否されます。パスキーによるサインインは `passkey` として扱われます。
+
+ディレクトリによる[アドレスの変更](scim#a-change-of-address)が未証明の間、これらのチェックを通ったパスキーには `403 address_changed` が返り、[サインインルール](organizations#sign-in-rules)がパスワードを認めていない場合は `403 address_changed_contact_admin` が返ります。
 
 ## デバイス認可 (RFC 8628) {#device-authorization-rfc-8628}
 

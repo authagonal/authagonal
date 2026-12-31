@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { signInRefusalMessage } from '@/lib/signInRefusal';
+import { ADDRESS_CHANGED_CONTACT_ADMIN, addressChangedMessage } from '@/lib/addressChanged';
 import { signInPath } from '@/lib/signInPath';
 import { resetPassword, getProviders, ApiRequestError } from '../api';
 import type { PasswordPolicyRule } from '../types';
@@ -107,6 +108,10 @@ export default function ResetPasswordPage() {
           case 'sign_in_method_not_allowed':
             // The address's organization leaves password out of its sign-in rule: the reset is refused.
             setError(signInRefusalMessage(t, i18n.language, err.error, err.allowedMethods) ?? t('errorUnexpected'));
+            break;
+          case ADDRESS_CHANGED_CONTACT_ADMIN:
+            // A password cannot sign in at the account's new address: the reset is refused.
+            setError(addressChangedMessage(t, err.error) ?? t('errorUnexpected'));
             break;
           case 'concurrent_update':
             // The account kept changing while the password was written. The link is still good: send again.

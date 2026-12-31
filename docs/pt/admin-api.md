@@ -121,7 +121,9 @@ Content-Type: application/json
 
 `isActive` desativa ou reativa a conta. `emailConfirmed` (também aceite como `emailVerified`)
 marca o endereço como confirmado sem enviar um email de verificação, para quando a posse
-tiver sido comprovada de outra forma.
+tiver sido comprovada de outra forma. Também abre uma conta cujo [endereço um diretório mudou](scim#a-change-of-address),
+mantendo os seus métodos de início de sessão, também quando a conta já aparece como confirmada. Por isso, um formulário que devolve
+`emailConfirmed: true` em cada gravação confirma um endereço assim.
 
 Alterar `organizationId`, ou desativar a conta, desencadeia:
 - A rotação do SecurityStamp (invalida todas as sessões por cookie no prazo de 30 minutos)
@@ -192,7 +194,8 @@ Content-Type: application/json
 
 O caminho de suporte para alguém que ficou sem acesso a uma conta cujo endereço já não lhe chega. Sujeito
 à política de palavras-passe. Revoga todos os tokens de atualização e roda o security stamp: uma alteração de
-palavra-passe que deixa as sessões antigas em funcionamento não mudou quem pode agir como essa pessoa.
+palavra-passe que deixa as sessões antigas em funcionamento não mudou quem pode agir como essa pessoa. Não comprova um
+[endereço que um diretório mudou](scim#a-change-of-address): essa conta continua fechada até o endereço ser comprovado.
 
 ### Desbloquear um utilizador {#unlock-a-user}
 
@@ -219,11 +222,15 @@ Elimina o utilizador, revoga todas as concessões e desaprovisiona-o de todas as
 POST /api/v1/profile/confirm-email?token={token}
 ```
 
+Marca o endereço como confirmado, com o token de um email de verificação. Também abre uma conta cujo [endereço um diretório mudou](scim#a-change-of-address), mantendo os seus métodos de início de sessão.
+
 ### Enviar email de verificação {#send-verification-email}
 
 ```
 POST /api/v1/profile/{userId}/send-verification-email
 ```
+
+Envia por email a ligação que confirma o endereço; `400 already_confirmed` quando já está confirmado. A ligação vai para o endpoint público `/api/auth/confirm-email`, pelo que segui-la não abre uma conta cujo [endereço um diretório mudou](scim#a-change-of-address).
 
 ### Associar identidade externa {#link-external-identity}
 
@@ -286,7 +293,7 @@ Devolve `200` com `{ "userId": "...", "email": "ada@acme.com" }` (endereço em m
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Gera um link novo e o envia. Devolve `200` com `{ "sent": true }`. `404 user_not_found` para um usuário desconhecido, `400 already_accepted` depois que o endereço é confirmado (use uma redefinição de senha, cujo e-mail só é enviado a uma conta que tem senha) e `502 invite_email_failed` quando o e-mail não pode ser enviado. Quando o endereço nunca foi confirmado e não há na conta nenhuma aceitação registada para o endereço que tem agora, são primeiro removidos a palavra-passe, os inícios de sessão externos, os segundos fatores, as sessões e os grants que ela tenha, exceto as ligações de palavra-passe e de convite já enviadas. Uma conta de uma versão anterior ainda por confirmar não tem esse registo, a não ser que um início de sessão através de uma ligação de confiança o tenha feito desde a atualização; até lá, isso inclui a que aceitou um convite na v0.32.0 apenas iniciando sessão através de uma ligação: o reenvio recomeça-a do zero e a pessoa volta a aceitar a partir do e-mail. Ver [Organizações](organizations).
+Gera um link novo e o envia. Devolve `200` com `{ "sent": true }`. `404 user_not_found` para um usuário desconhecido, `400 already_accepted` depois que o endereço é confirmado (use uma redefinição de senha, cujo e-mail só é enviado a uma conta que tem senha) e `502 invite_email_failed` quando o e-mail não pode ser enviado. Enquanto uma [mudança de endereço](scim#a-change-of-address) feita por um diretório não está comprovada, não há `already_accepted`, confirmado ou não: o que a conta tinha é removido e o link é enviado ao novo endereço. Quando o endereço nunca foi confirmado e não há na conta nenhuma aceitação registada para o endereço que tem agora, são primeiro removidos a palavra-passe, os inícios de sessão externos, os segundos fatores, as sessões e os grants que ela tenha, exceto as ligações de palavra-passe e de convite já enviadas. Uma conta de uma versão anterior ainda por confirmar não tem esse registo, a não ser que um início de sessão através de uma ligação de confiança o tenha feito desde a atualização; até lá, isso inclui a que aceitou um convite na v0.32.0 apenas iniciando sessão através de uma ligação: o reenvio recomeça-a do zero e a pessoa volta a aceitar a partir do e-mail. Ver [Organizações](organizations).
 
 ## Gestão de MFA {#mfa-management}
 

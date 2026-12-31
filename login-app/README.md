@@ -131,6 +131,8 @@ try {
       case 'locked_out':          /* account locked, err.retryAfter has seconds */ break;
       case 'email_not_confirmed': /* email verification pending */ break;
       case 'sso_required':        /* must use SSO, err.redirectUrl has the URL */ break;
+      case 'address_changed':     /* the address changed: send them to /forgot-password */ break;
+      case 'address_changed_contact_admin': /* the address changed and a password cannot sign in there: contact the administrator */ break;
     }
   }
 }

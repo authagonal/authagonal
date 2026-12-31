@@ -42,6 +42,7 @@ locale: ja
 ### ローカライズされないもの {#what-is-not-localized}
 
 - 機械可読の `error` コード (`"email_required"`、`"invalid_credentials"` など)。これらは API の契約であり、変わりません
+- `address_changed` または `address_changed_contact_admin` に付く `message`: ログイン UI はコードに対する独自の翻訳を表示します
 - OAuth/OIDC のエラーコードと、トークン、認可、失効の各エンドポイントにおける開発者向けのエラーの説明
 - 内部のログメッセージと例外メッセージ
 

@@ -42,6 +42,7 @@ Máy chủ dùng cơ chế bản địa hóa dựng sẵn của ASP.NET Core v�
 ### Những gì KHÔNG được bản địa hóa {#what-is-not-localized}
 
 - Mã `error` dành cho máy đọc (`"email_required"`, `"invalid_credentials"`, v.v.), đây là hợp đồng API và giữ nguyên
+- `message` đi kèm `address_changed` hoặc `address_changed_contact_admin`: giao diện đăng nhập hiển thị bản dịch riêng của nó cho mã này
 - Mã lỗi OAuth/OIDC và mô tả lỗi dành cho lập trình viên trên các endpoint token, authorize và revocation
 - Thông điệp log nội bộ và thông điệp ngoại lệ
 

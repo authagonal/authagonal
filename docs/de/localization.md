@@ -42,6 +42,7 @@ Der Server nutzt die eingebaute Lokalisierung von ASP.NET Core mit `IStringLocal
 ### Was NICHT lokalisiert ist {#what-is-not-localized}
 
 - Maschinenlesbare `error`-Codes (`"email_required"`, `"invalid_credentials"` usw.); sie sind Teil des API-Vertrags und bleiben konstant
+- Die `message`, die mit `address_changed` oder `address_changed_contact_admin` kommt: Eine Login-UI zeigt ihre eigene Übersetzung des Codes
 - OAuth-/OIDC-Fehlercodes und an Entwickler gerichtete Fehlerbeschreibungen an Token-, Autorisierungs- und Widerrufsendpunkt
 - Interne Protokollmeldungen und Ausnahmemeldungen
 

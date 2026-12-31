@@ -417,6 +417,8 @@ export default function MyLoginPage() {
 }
 ```
 
+Solange ein [Wechsel der Adresse](scim#a-change-of-address) durch ein Verzeichnis nicht nachgewiesen ist, schlägt `login` mit `403` und dem `err.error` `address_changed` fehl: Zeigen Sie dazu Ihren eigenen Text und verlinken Sie die Seite für vergessene Passwörter. Nach einer Unternehmensanmeldung erhält die Anmeldeseite stattdessen `?error=address_changed`. Wo das Zurücksetzen des Passworts [kein Weg hinein](scim#how-the-person-gets-back-in) ist, lautet der Code nach einer Unternehmensanmeldung, nach einem Passkey unter einer Anmelderegel, die das Passwort ausschließt, und von `resetPassword` stattdessen `address_changed_contact_admin`: Zeigen Sie dafür einen zweiten Text, der sagt, man solle sich an den Administrator wenden, und kein Zurücksetzen anbietet. Eine eigene Anmeldeseite braucht beide Texte.
+
 ### Eigenes Layout {#custom-layout}
 
 Umschließen Sie das Basis-`AuthLayout`, um Ihr eigenes Branding hinzuzufügen:

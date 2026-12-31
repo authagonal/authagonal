@@ -68,6 +68,7 @@ O cliente deve redirecionar para uma página de configuração de MFA. O token d
 | `invalid_credentials` | 401 | Email ou palavra-passe errados. Deliberadamente idêntico para emails desconhecidos (proteção contra enumeração). |
 | `locked_out` | 423 | Demasiadas tentativas falhadas. É incluído `retryAfter` (em segundos). |
 | `account_disabled` | 403 | A conta está desativada (só é revelado depois de uma palavra-passe correta) |
+| `address_changed` | 403 | Um diretório [mudou o endereço da conta](scim#a-change-of-address) e ninguém comprovou o novo (só é revelado depois de uma palavra-passe correta). `message` diz para repor a palavra-passe |
 | `email_not_confirmed` | 403 | O email ainda não foi verificado (só é revelado depois de uma palavra-passe correta) |
 | `password_change_required` | 403 | A palavra-passe estava correta, mas o utilizador tem de a alterar antes de obter uma sessão (só é revelado depois de uma palavra-passe correta e de qualquer passo de MFA). O corpo inclui `resetToken`, um token de reposição de utilização única. Ver abaixo. |
 | `sso_required` | 409 | O domínio exige SSO. `redirectUrl` aponta para o início de sessão SSO. |
@@ -165,7 +166,7 @@ Content-Type: application/json
 }
 ```
 
-Devolve sempre `200` (proteção contra enumeração). Se o utilizador existir e tiver palavra-passe, envia um email de reposição.
+Devolve sempre `200` (proteção contra enumeração). Se o utilizador existir e tiver palavra-passe, ou se um diretório [mudou o endereço da conta](scim#a-change-of-address) e ninguém o comprovou, envia um email de reposição. A uma conta assim nada é enviado quando uma reposição de palavra-passe [não é uma via de entrada](scim#how-the-person-gets-back-in).
 
 O parâmetro de consulta opcional `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) é o início de sessão que a pessoa está a deixar. A interface de início de sessão predefinida envia-o. A ligação de reposição leva-o consigo:
 
@@ -196,6 +197,9 @@ Content-Type: application/json
 | `token_expired` | O token expirou (validade predefinida de 60 minutos, configurável através de `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | A conta continuou a mudar enquanto a palavra-passe era escrita (`409`). Nada foi alterado e a ligação continua a poder ser usada. |
 | `sign_in_method_not_allowed` | A organização do usuário armazenado não permite senha (`403`, com `allowedMethods`). É verificado no resgate do token, então também cobre um link enviado antes da regra, e o token não é gasto. |
+| `address_changed_contact_admin` | O domínio do endereço está [encaminhado para uma ligação](scim#how-the-person-gets-back-in), e a conta, cujo [endereço um diretório mudou](scim#a-change-of-address) e que ninguém comprovou, ainda tem um início de sessão da empresa, uma passkey ou um segundo fator (`403`). Nada é removido e o token não é gasto. A ligação de um convite reenviado funciona. |
+
+Em uma conta cujo [endereço um diretório mudou](scim#a-change-of-address) e que ninguém comprovou, só funciona um link enviado ao novo endereço; qualquer outro token é `invalid_token`. Resgatá-lo remove primeiro a senha anterior, os segundos fatores, as passkeys, os logins da empresa e as sessões, e depois define a senha e confirma o endereço.
 
 Uma reposição bem-sucedida também limpa o indicador `password_change_required` do utilizador.
 
@@ -340,6 +344,8 @@ Quando a [regra de login](organizations#sign-in-rules) de uma organização recu
 `allowedMethods` lista o que a regra permite, na forma da consulta acima: primeiro as conexões, depois a passkey, depois a senha. `error_description` está em inglês; uma interface de login deve mostrar a própria tradução de `error`.
 
 O callback OIDC e o ACS do SAML recusam por redirecionamento, antes de criar qualquer usuário, para o endereço de retorno do próprio login. No fluxo normal esse endereço é `/connect/authorize`, que envia ao aplicativo de login `?error=<code>` sem a descrição, portanto uma interface de login própria deve mostrar a sua própria frase para o código. Um login iniciado com `idp_hint`, ou encaminhado para a conexão de uma organização antes de alguém ter feito login, devolve o erro à aplicação, no `redirect_uri` dela.
+
+Um login da empresa que uma conta já tem, e que não comprova o seu [endereço alterado](scim#a-change-of-address), volta do mesmo modo, com `error=address_changed`: ao aplicativo de login como `?error=address_changed`, ou à aplicação no `redirect_uri` dela, com um `error_description`. Quando uma redefinição de senha [não é uma via de entrada](scim#how-the-person-gets-back-in), o código é `address_changed_contact_admin` nos dois lugares.
 
 Uma sessão existente é verificada de novo contra a regra. Em `/connect/authorize`, uma sessão cujo método já não é permitido é desconectada e enviada para o login (`login_required` com `prompt=none`), e um refresh é recusado com `invalid_grant` mantendo a concessão, então a sessão volta quando a regra voltar a permitir o método da sessão. Um token emitido por `POST /api/v1/token` é isento. Veja [Uma sessão é verificada de novo](organizations#a-session-is-checked-again).
 
@@ -495,6 +501,8 @@ POST /api/auth/mfa/passwordless/complete
 Início de sessão com credencial detetável (chave de acesso residente) sem contexto de utilizador prévio: `begin` emite um desafio de asserção com uma lista `allowCredentials` vazia, e `complete` resolve o utilizador **a partir da** chave de acesso escolhida, verifica a asserção e inicia a sessão (a sessão contém o marcador de MFA, já que uma chave de acesso é uma autenticação forte resistente a phishing). Como nenhum utilizador foi identificado antes da cerimónia, o passo 6 da WebAuthn §7.2 torna aqui obrigatório o user handle do autenticador: uma asserção sem ele é recusada com `401 user_handle_required`, e uma que indique uma conta diferente da do titular da credencial com `401 credential_not_found`. Se o domínio de email do utilizador resolvido for encaminhado para SSO, o início de sessão é recusado com `409 sso_required` + `redirectUrl`, para que uma chave de acesso local não possa contornar um IdP obrigatório.
 
 Se a [regra de login](organizations#sign-in-rules) da organização do usuário exclui a passkey, `complete` é recusado com o `403` de [Recusas por regras de login](#sign-in-rule-refusals), depois da verificação `sso_required`. Um login com passkey conta como `passkey`.
+
+Enquanto uma [mudança de endereço](scim#a-change-of-address) feita por um diretório não está comprovada, uma passkey que passa estas verificações recebe a resposta `403 address_changed`, ou `403 address_changed_contact_admin` quando uma [regra de login](organizations#sign-in-rules) exclui a palavra-passe.
 
 ## Autorização de dispositivos (RFC 8628) {#device-authorization-rfc-8628}
 

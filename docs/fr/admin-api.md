@@ -121,7 +121,9 @@ Content-Type: application/json
 
 `isActive` désactive ou réactive le compte. `emailConfirmed` (également accepté sous la forme `emailVerified`)
 marque l'adresse comme confirmée sans envoyer d'e-mail de vérification, lorsque la possession de l'adresse a été
-établie d'une autre manière.
+établie d'une autre manière. Cela ouvre aussi un compte dont [un annuaire a changé l'adresse](scim#a-change-of-address),
+en conservant ses moyens de connexion, y compris lorsque le compte apparaît déjà comme confirmé. Un formulaire qui renvoie
+`emailConfirmed: true` à chaque enregistrement confirme donc une telle adresse.
 
 Modifier `organizationId`, ou désactiver le compte, déclenche :
 - la rotation du SecurityStamp (invalide toutes les sessions par cookie dans un délai de 30 minutes)
@@ -192,7 +194,8 @@ Content-Type: application/json
 
 La procédure de support pour une personne qui n'a plus accès à son compte parce que l'adresse associée ne lui parvient plus. Soumis
 à la politique de mot de passe. Révoque tous les jetons de rafraîchissement et fait tourner le security stamp : un changement de
-mot de passe qui laisse les anciennes sessions actives n'a pas changé qui peut agir au nom de cette personne.
+mot de passe qui laisse les anciennes sessions actives n'a pas changé qui peut agir au nom de cette personne. Cela ne prouve pas une
+[adresse qu'un annuaire a changée](scim#a-change-of-address) : un tel compte reste fermé tant que l'adresse n'est pas prouvée.
 
 ### Déverrouiller un utilisateur {#unlock-a-user}
 
@@ -219,11 +222,15 @@ Supprime l'utilisateur, révoque tous ses octrois et le déprovisionne de toutes
 POST /api/v1/profile/confirm-email?token={token}
 ```
 
+Marque l'adresse comme confirmée, avec le jeton d'un e-mail de vérification. Cela ouvre aussi un compte dont [un annuaire a changé l'adresse](scim#a-change-of-address), en conservant ses moyens de connexion.
+
 ### Envoyer l'e-mail de vérification {#send-verification-email}
 
 ```
 POST /api/v1/profile/{userId}/send-verification-email
 ```
+
+Envoie par e-mail le lien qui confirme l'adresse ; `400 already_confirmed` lorsqu'elle est déjà confirmée. Le lien mène à l'endpoint public `/api/auth/confirm-email` : le suivre n'ouvre donc pas un compte dont [un annuaire a changé l'adresse](scim#a-change-of-address).
 
 ### Lier une identité externe {#link-external-identity}
 
@@ -286,7 +293,7 @@ Renvoie `200` avec `{ "userId": "...", "email": "ada@acme.com" }` (adresse en mi
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Génère un nouveau lien et l'envoie. Renvoie `200` avec `{ "sent": true }`. `404 user_not_found` pour un utilisateur inconnu, `400 already_accepted` une fois l'adresse confirmée (utilisez une réinitialisation de mot de passe, dont l'e-mail n'est envoyé qu'à un compte qui a un mot de passe) et `502 invite_email_failed` lorsque l'e-mail ne peut pas être envoyé. Lorsque l'adresse n'a jamais été confirmée et qu'aucune acceptation n'est enregistrée sur le compte pour son adresse actuelle, son mot de passe, ses connexions externes, ses seconds facteurs, ses sessions et ses grants, hormis les liens de mot de passe et d'invitation déjà envoyés, sont d'abord retirés. Un compte d'une version antérieure encore non confirmé n'a pas cet enregistrement, sauf si une authentification par une connexion de confiance l'a créé depuis la mise à niveau ; jusque-là, cela vaut aussi pour celui qui a accepté une invitation sous v0.32.0 uniquement en se connectant par une connexion : un nouvel envoi le fait repartir de zéro et la personne accepte de nouveau depuis l'e-mail. Voir [Organisations](organizations).
+Génère un nouveau lien et l'envoie. Renvoie `200` avec `{ "sent": true }`. `404 user_not_found` pour un utilisateur inconnu, `400 already_accepted` une fois l'adresse confirmée (utilisez une réinitialisation de mot de passe, dont l'e-mail n'est envoyé qu'à un compte qui a un mot de passe) et `502 invite_email_failed` lorsque l'e-mail ne peut pas être envoyé. Tant qu'un [changement d'adresse](scim#a-change-of-address) fait par un annuaire n'est pas prouvé, il n'y a pas d'`already_accepted`, que l'adresse soit confirmée ou non : ce que le compte avait est retiré et le lien est envoyé à la nouvelle adresse. Lorsque l'adresse n'a jamais été confirmée et qu'aucune acceptation n'est enregistrée sur le compte pour son adresse actuelle, son mot de passe, ses connexions externes, ses seconds facteurs, ses sessions et ses grants, hormis les liens de mot de passe et d'invitation déjà envoyés, sont d'abord retirés. Un compte d'une version antérieure encore non confirmé n'a pas cet enregistrement, sauf si une authentification par une connexion de confiance l'a créé depuis la mise à niveau ; jusque-là, cela vaut aussi pour celui qui a accepté une invitation sous v0.32.0 uniquement en se connectant par une connexion : un nouvel envoi le fait repartir de zéro et la personne accepte de nouveau depuis l'e-mail. Voir [Organisations](organizations).
 
 ## Gestion de la MFA {#mfa-management}
 

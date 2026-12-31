@@ -42,6 +42,7 @@ locale: zh-Hans
 ### 不本地化的内容 {#what-is-not-localized}
 
 - 机器可读的 `error` 代码（`"email_required"`、`"invalid_credentials"` 等），它们属于 API 契约，保持不变
+- 随 `address_changed` 或 `address_changed_contact_admin` 返回的 `message`：登录界面应显示它自己对该代码的翻译
 - 令牌、授权和撤销端点上的 OAuth/OIDC 错误代码及面向开发者的错误描述
 - 内部日志消息和异常消息
 

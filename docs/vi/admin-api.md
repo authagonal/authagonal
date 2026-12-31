@@ -121,7 +121,9 @@ Content-Type: application/json
 
 `isActive` vô hiệu hóa hoặc kích hoạt lại tài khoản. `emailConfirmed` (cũng chấp nhận dưới tên `emailVerified`)
 đánh dấu địa chỉ là đã xác nhận mà không gửi thư xác minh, dùng khi quyền sở hữu địa chỉ đã được
-xác lập bằng cách khác.
+xác lập bằng cách khác. Nó cũng mở tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address),
+giữ lại các phương thức đăng nhập của nó, kể cả khi tài khoản đã hiển thị là đã xác nhận. Vì vậy, một biểu mẫu gửi lại
+`emailConfirmed: true` mỗi lần lưu sẽ xác nhận địa chỉ như thế.
 
 Thay đổi `organizationId`, hoặc vô hiệu hóa, sẽ kích hoạt:
 - Xoay vòng SecurityStamp (vô hiệu hóa mọi phiên cookie trong vòng 30 phút)
@@ -192,7 +194,8 @@ Content-Type: application/json
 
 Đường hỗ trợ cho người bị khóa khỏi tài khoản mà địa chỉ email không còn tới được họ nữa. Tuân theo
 chính sách mật khẩu. Thu hồi mọi refresh token và xoay vòng security stamp: một lần đổi mật khẩu
-mà để các phiên cũ tiếp tục chạy thì chưa hề thay đổi ai có thể hành động với tư cách người đó.
+mà để các phiên cũ tiếp tục chạy thì chưa hề thay đổi ai có thể hành động với tư cách người đó. Nó không chứng minh một
+[địa chỉ mà thư mục đã đổi](scim#a-change-of-address): tài khoản như vậy vẫn đóng cho đến khi địa chỉ được chứng minh.
 
 ### Mở khóa người dùng {#unlock-a-user}
 
@@ -219,11 +222,15 @@ Xóa người dùng, thu hồi mọi grant, và thu hồi cấp phát khỏi m�
 POST /api/v1/profile/confirm-email?token={token}
 ```
 
+Đánh dấu địa chỉ là đã xác nhận, bằng token của một thư xác minh. Nó cũng mở tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address), giữ lại các phương thức đăng nhập của nó.
+
 ### Gửi email xác minh {#send-verification-email}
 
 ```
 POST /api/v1/profile/{userId}/send-verification-email
 ```
+
+Gửi qua thư liên kết xác nhận địa chỉ; `400 already_confirmed` khi địa chỉ đã được xác nhận. Liên kết trỏ đến endpoint công khai `/api/auth/confirm-email`, nên mở nó không mở được tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address).
 
 ### Liên kết danh tính bên ngoài {#link-external-identity}
 
@@ -286,7 +293,7 @@ Trả về `200` với `{ "userId": "...", "email": "ada@acme.com" }` (địa ch
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Tạo một liên kết mới và gửi đi. Trả về `200` với `{ "sent": true }`. `404 user_not_found` với người dùng không rõ, `400 already_accepted` sau khi địa chỉ đã được xác nhận (hãy dùng đặt lại mật khẩu; thư này chỉ được gửi cho tài khoản có mật khẩu), và `502 invite_email_failed` khi không thể gửi email. Khi địa chỉ chưa từng được xác nhận và tài khoản chưa ghi nhận lần chấp nhận nào cho địa chỉ hiện tại, mật khẩu, đăng nhập bên ngoài, yếu tố thứ hai, phiên và grant của tài khoản (trừ các liên kết mật khẩu và liên kết mời đã gửi) sẽ bị xóa trước. Tài khoản từ bản trước mà vẫn chưa xác nhận thì không có ghi nhận này, trừ khi một lần đăng nhập qua kết nối được tin cậy đã ghi nhận kể từ khi nâng cấp; cho đến lúc đó, trong số này có tài khoản đã chấp nhận lời mời trên v0.32.0 chỉ bằng cách đăng nhập qua một kết nối: gửi lại sẽ bắt đầu tài khoản lại từ đầu, và người đó chấp nhận lại từ thư. Xem [Tổ chức](organizations).
+Tạo một liên kết mới và gửi đi. Trả về `200` với `{ "sent": true }`. `404 user_not_found` với người dùng không rõ, `400 already_accepted` sau khi địa chỉ đã được xác nhận (hãy dùng đặt lại mật khẩu; thư này chỉ được gửi cho tài khoản có mật khẩu), và `502 invite_email_failed` khi không thể gửi email. Chừng nào [việc đổi địa chỉ](scim#a-change-of-address) của một thư mục chưa được chứng minh thì không có `already_accepted`, dù đã xác nhận hay chưa: những gì tài khoản có bị gỡ và liên kết được gửi đến địa chỉ mới. Khi địa chỉ chưa từng được xác nhận và tài khoản chưa ghi nhận lần chấp nhận nào cho địa chỉ hiện tại, mật khẩu, đăng nhập bên ngoài, yếu tố thứ hai, phiên và grant của tài khoản (trừ các liên kết mật khẩu và liên kết mời đã gửi) sẽ bị xóa trước. Tài khoản từ bản trước mà vẫn chưa xác nhận thì không có ghi nhận này, trừ khi một lần đăng nhập qua kết nối được tin cậy đã ghi nhận kể từ khi nâng cấp; cho đến lúc đó, trong số này có tài khoản đã chấp nhận lời mời trên v0.32.0 chỉ bằng cách đăng nhập qua một kết nối: gửi lại sẽ bắt đầu tài khoản lại từ đầu, và người đó chấp nhận lại từ thư. Xem [Tổ chức](organizations).
 
 ## Quản lý MFA {#mfa-management}
 

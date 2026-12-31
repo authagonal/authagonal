@@ -105,7 +105,9 @@ After it, the user signs in normally with their new password.
    *currently* staged credential, applies the staged profile/attributes, runs **`ReprovisionAsync`** (see
    next section), then promotes `PendingPasswordHash` to `PasswordHash` and rotates the security stamp
    again. If provisioning rejects the upgrade, the staged credential and profile are discarded and the
-   account stays passwordless and re-claimable, so nothing partial persists.
+   account stays passwordless and re-claimable, so nothing partial persists. On an account whose
+   [address a directory changed](scim#a-change-of-address) and nobody has proven, the confirmation first removes the
+   earlier second factors, passkeys, company logins and sessions: whoever claims it is taken for somebody new. Where no password can sign in at the address (its domain is routed to a connection, or a sign-in rule leaves out password), such an account cannot be claimed, and a claim made earlier is refused at the click with `address_changed_contact_admin`.
 
 If a second claim is submitted before the first is confirmed, it replaces the staged credential and the
 first link stops working: confirming it answers `claim_superseded` (JSON `400`, or a redirect to

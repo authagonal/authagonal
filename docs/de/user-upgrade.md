@@ -112,7 +112,9 @@ Danach meldet sich der Benutzer ganz normal mit seinem neuen Passwort an.
    **`ReprovisionAsync`** aus (siehe nächster Abschnitt), hebt dann `PendingPasswordHash` zu `PasswordHash` an und
    rotiert den Security Stamp erneut. Lehnt die Provisionierung das Upgrade ab, werden der hinterlegte
    Berechtigungsnachweis und das Profil verworfen, und das Konto bleibt passwortlos und erneut übernehmbar; es bleibt
-   also nichts halb Fertiges zurück.
+   also nichts halb Fertiges zurück. Bei einem Konto, dessen
+    [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address) und niemand nachgewiesen hat, entfernt die Bestätigung zuerst die
+    früheren zweiten Faktoren, Passkeys, Unternehmensanmeldungen und Sitzungen: Wer es beansprucht, gilt als jemand Neues. Wo man sich unter der Adresse nicht mit einem Passwort anmelden kann (ihre Domain wird an eine Verbindung geleitet, oder eine Anmelderegel schließt das Passwort aus), kann ein solches Konto nicht beansprucht werden, und ein früher gestellter Anspruch wird beim Klick mit `address_changed_contact_admin` abgelehnt.
 
 Wird eine zweite Übernahme eingereicht, bevor die erste bestätigt ist, ersetzt sie den hinterlegten
 Berechtigungsnachweis, und der erste Link funktioniert nicht mehr: Seine Bestätigung liefert `claim_superseded`

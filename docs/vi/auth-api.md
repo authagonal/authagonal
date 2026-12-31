@@ -68,6 +68,7 @@ Client nên chuyển hướng tới một trang thiết lập MFA. Setup token x
 | `invalid_credentials` | 401 | Sai email hoặc mật khẩu. Cố ý giống hệt nhau với email không tồn tại (chống dò tìm tài khoản). |
 | `locked_out` | 423 | Quá nhiều lần thử thất bại. Có kèm `retryAfter` (giây). |
 | `account_disabled` | 403 | Tài khoản đã bị vô hiệu hóa (chỉ được báo sau khi nhập đúng mật khẩu) |
+| `address_changed` | 403 | Một thư mục [đã đổi địa chỉ của tài khoản](scim#a-change-of-address) và chưa ai chứng minh địa chỉ mới (chỉ được báo sau khi nhập đúng mật khẩu). `message` yêu cầu đặt lại mật khẩu |
 | `email_not_confirmed` | 403 | Email chưa được xác minh (chỉ được báo sau khi nhập đúng mật khẩu) |
 | `password_change_required` | 403 | Mật khẩu đúng, nhưng người dùng phải đổi nó trước khi được cấp phiên (chỉ được báo sau khi nhập đúng mật khẩu và hoàn tất mọi bước MFA). Body mang `resetToken`, một token đặt lại dùng một lần. Xem bên dưới. |
 | `sso_required` | 409 | Tên miền yêu cầu SSO. `redirectUrl` trỏ tới trang đăng nhập SSO. |
@@ -165,7 +166,7 @@ Content-Type: application/json
 }
 ```
 
-Luôn trả về `200` (chống dò tìm tài khoản). Nếu người dùng tồn tại và có mật khẩu, một email đặt lại mật khẩu sẽ được gửi.
+Luôn trả về `200` (chống dò tìm tài khoản). Nếu người dùng tồn tại và có mật khẩu, hoặc một thư mục [đã đổi địa chỉ của tài khoản](scim#a-change-of-address) và chưa ai chứng minh địa chỉ đó, một email đặt lại mật khẩu sẽ được gửi. Tài khoản như vậy không được gửi gì khi việc đặt lại mật khẩu [không phải là đường vào](scim#how-the-person-gets-back-in).
 
 Tham số query tùy chọn `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) là lần đăng nhập mà người dùng đang rời đi. Giao diện đăng nhập mặc định gửi tham số này. Liên kết đặt lại mang nó theo:
 
@@ -196,6 +197,9 @@ Content-Type: application/json
 | `token_expired` | Token đã hết hạn (mặc định có hiệu lực 60 phút, có thể cấu hình qua `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | Tài khoản thay đổi liên tục trong khi mật khẩu đang được ghi (`409`). Không có gì bị thay đổi và liên kết vẫn dùng được. |
 | `sign_in_method_not_allowed` | Tổ chức của người dùng đã lưu không cho phép mật khẩu (`403`, kèm `allowedMethods`). Được kiểm tra khi dùng token, nên cũng bao phủ liên kết gửi trước quy tắc, và token không bị tiêu hao. |
+| `address_changed_contact_admin` | Tên miền của địa chỉ được [định tuyến đến một kết nối](scim#how-the-person-gets-back-in), và tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address) và chưa ai chứng minh vẫn còn một đăng nhập công ty, một passkey hoặc một yếu tố thứ hai (`403`). Không có gì bị gỡ và token không bị tiêu hao. Liên kết của lời mời được gửi lại vẫn dùng được. |
+
+Trên tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address) và chưa ai chứng minh, chỉ liên kết gửi đến địa chỉ mới mới dùng được; mọi token khác là `invalid_token`. Dùng liên kết đó trước tiên gỡ mật khẩu cũ, yếu tố thứ hai, passkey, các đăng nhập công ty và các phiên, rồi đặt mật khẩu và xác nhận địa chỉ.
 
 Đặt lại thành công cũng xóa cờ `password_change_required` trên người dùng.
 
@@ -340,6 +344,8 @@ Khi [quy tắc đăng nhập](organizations#sign-in-rules) của một tổ ch�
 `allowedMethods` liệt kê những gì quy tắc cho phép, theo dạng của truy vấn ở trên: kết nối trước, rồi passkey, rồi mật khẩu. `error_description` bằng tiếng Anh; giao diện đăng nhập nên hiển thị bản dịch riêng của `error`.
 
 Callback OIDC và ACS của SAML từ chối bằng chuyển hướng, trước khi tạo bất kỳ người dùng nào, đến địa chỉ quay về của chính lần đăng nhập đó. Trong luồng thông thường, đó là `/connect/authorize`, nơi gửi cho ứng dụng đăng nhập `?error=<code>` mà không kèm mô tả, nên giao diện đăng nhập tự xây dựng phải hiển thị câu của riêng nó cho mã đó. Lần đăng nhập bắt đầu bằng `idp_hint`, hoặc được định tuyến đến kết nối của một tổ chức trước khi có ai đăng nhập, thì trả lỗi về cho ứng dụng, trên `redirect_uri` của nó.
+
+Một đăng nhập công ty mà tài khoản đã có, và không chứng minh được [địa chỉ đã đổi](scim#a-change-of-address) của tài khoản, cũng quay về theo cách đó, với `error=address_changed`: về ứng dụng đăng nhập dưới dạng `?error=address_changed`, hoặc về ứng dụng trên `redirect_uri` của nó, kèm `error_description`. Khi việc đặt lại mật khẩu [không phải là đường vào](scim#how-the-person-gets-back-in), mã ở cả hai nơi là `address_changed_contact_admin`.
 
 Một phiên hiện có được kiểm tra lại theo quy tắc. Tại `/connect/authorize`, phiên có phương thức không còn được phép sẽ bị đăng xuất và chuyển đến đăng nhập (`login_required` với `prompt=none`), và refresh bị từ chối bằng `invalid_grant` mà vẫn giữ grant, nên phiên quay lại khi quy tắc cho phép lại phương thức của phiên. Token do `POST /api/v1/token` phát hành được miễn. Xem [Phiên được kiểm tra lại](organizations#a-session-is-checked-again).
 
@@ -495,6 +501,8 @@ POST /api/auth/mfa/passwordless/complete
 Đăng nhập bằng thông tin xác thực có thể khám phá (passkey lưu trên thiết bị) mà không cần ngữ cảnh người dùng từ trước: `begin` phát hành một thử thách assertion với danh sách `allowCredentials` rỗng, và `complete` phân giải người dùng **từ** passkey được chọn, xác minh assertion, rồi đăng nhập cho họ (phiên mang dấu MFA, vì passkey là xác thực mạnh chống phishing). Vì chưa có người dùng nào được xác định trước nghi thức này, bước 6 của WebAuthn §7.2 khiến user handle của authenticator trở thành bắt buộc ở đây: một assertion không có user handle bị từ chối với `401 user_handle_required`, và một assertion nêu một tài khoản khác với chủ sở hữu của thông tin xác thực bị từ chối với `401 credential_not_found`. Nếu tên miền email của người dùng được phân giải định tuyến qua SSO, việc đăng nhập bị từ chối với `409 sso_required` + `redirectUrl` để một passkey cục bộ không thể lách qua một IdP bắt buộc.
 
 Nếu [quy tắc đăng nhập](organizations#sign-in-rules) của tổ chức người dùng loại passkey, `complete` bị từ chối với `403` ở [Từ chối do quy tắc đăng nhập](#sign-in-rule-refusals), sau bước kiểm tra `sso_required`. Đăng nhập bằng passkey được tính là `passkey`.
+
+Chừng nào [việc đổi địa chỉ](scim#a-change-of-address) của một thư mục chưa được chứng minh, passkey vượt qua các bước kiểm tra này được trả lời `403 address_changed`, hoặc `403 address_changed_contact_admin` khi một [quy tắc đăng nhập](organizations#sign-in-rules) loại mật khẩu.
 
 ## Ủy quyền thiết bị (RFC 8628) {#device-authorization-rfc-8628}
 

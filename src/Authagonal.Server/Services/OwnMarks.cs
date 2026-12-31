@@ -53,17 +53,23 @@ internal static class OwnMarks
     /// <summary>Whether <see cref="TryAdd"/> would put the mark on the account; logs a warning where it would not.</summary>
     public static bool Fits(AuthUser account, string mark, string value, ILogger logger)
     {
-        var with = new Dictionary<string, string>(account.CustomAttributes, account.CustomAttributes.Comparer)
-        {
-            [mark] = value,
-        };
-        var size = JsonSerializer.Serialize(with, AuthagonalJsonContext.Default.DictionaryStringString).Length;
-        if (size <= (account.CustomAttributesRoom ?? RoomForAttributes))
+        if (HasRoomFor(account, mark, value))
             return true;
 
         logger.LogWarning(
             "The custom attributes of {UserId} leave no room to note {Mark}; the account is saved without it",
             account.Id, mark);
         return false;
+    }
+
+    /// <summary><see cref="Fits"/>, for a caller that does not save the account without the mark.</summary>
+    public static bool HasRoomFor(AuthUser account, string mark, string value)
+    {
+        var with = new Dictionary<string, string>(account.CustomAttributes, account.CustomAttributes.Comparer)
+        {
+            [mark] = value,
+        };
+        var size = JsonSerializer.Serialize(with, AuthagonalJsonContext.Default.DictionaryStringString).Length;
+        return size <= (account.CustomAttributesRoom ?? RoomForAttributes);
     }
 }

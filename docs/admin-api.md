@@ -120,7 +120,9 @@ Content-Type: application/json
 
 `isActive` deactivates or reactivates the account. `emailConfirmed` (accepted as `emailVerified`
 too) marks the address confirmed without sending a verification mail, for when possession has been
-established some other way.
+established some other way. It also opens an account whose [address a directory changed](scim#a-change-of-address),
+keeping its sign-in methods, also where the account already reads as confirmed. A form that sends
+`emailConfirmed: true` back with every save therefore confirms such an address.
 
 Changing `organizationId`, or deactivating, triggers:
 - SecurityStamp rotation (invalidates all cookie sessions within 30 minutes)
@@ -191,7 +193,9 @@ Content-Type: application/json
 
 The support path for someone locked out of an account whose address no longer reaches them. Subject
 to the password policy. Revokes every refresh token and rotates the security stamp: a password
-change that leaves the old sessions running has not changed who can act as that person.
+change that leaves the old sessions running has not changed who can act as that person. It does not
+prove an [address a directory changed](scim#a-change-of-address): such an account stays closed until
+the address is proven.
 
 ### Unlock a User
 
@@ -218,11 +222,15 @@ Deletes the user, revokes all grants, and deprovisions from all downstream apps 
 POST /api/v1/profile/confirm-email?token={token}
 ```
 
+Marks the address confirmed, with the token of a verification mail. It also opens an account whose [address a directory changed](scim#a-change-of-address), keeping its sign-in methods.
+
 ### Send Verification Email
 
 ```
 POST /api/v1/profile/{userId}/send-verification-email
 ```
+
+Mails the link that confirms the address; `400 already_confirmed` where it is confirmed already. The link goes to the public `/api/auth/confirm-email`, so following it does not open an account whose [address a directory changed](scim#a-change-of-address).
 
 ### Link External Identity
 
@@ -287,7 +295,7 @@ Returns `200` with `{ "userId": "...", "email": "ada@acme.com" }` (the address l
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Mints a fresh link and sends it. Returns `200` with `{ "sent": true }`. `404 user_not_found` for an unknown user, `400 already_accepted` once the address is confirmed (use a password reset, which is mailed only to an account that has a password), and `502 invite_email_failed` when the email cannot be sent. When the address was never confirmed and no acceptance is recorded on the account for the address it has now, the password, external sign-ins, second factors, sessions, and grants other than the password and invitation links already mailed, are removed first. An account from an earlier release that is still unconfirmed has no such record, unless a sign-in through a trusted connection since the upgrade recorded one; until then that includes one that accepted an invitation on v0.32.0 only by signing in through a connection: a resend starts it afresh, and the person accepts again from the mail. See [Organizations](organizations).
+Mints a fresh link and sends it. Returns `200` with `{ "sent": true }`. `404 user_not_found` for an unknown user, `400 already_accepted` once the address is confirmed (use a password reset, which is mailed only to an account that has a password), and `502 invite_email_failed` when the email cannot be sent. While a directory's [change of address](scim#a-change-of-address) is unproven there is no `already_accepted`, confirmed or not: what the account had is removed and the link is mailed to the new address. When the address was never confirmed and no acceptance is recorded on the account for the address it has now, the password, external sign-ins, second factors, sessions, and grants other than the password and invitation links already mailed, are removed first. An account from an earlier release that is still unconfirmed has no such record, unless a sign-in through a trusted connection since the upgrade recorded one; until then that includes one that accepted an invitation on v0.32.0 only by signing in through a connection: a resend starts it afresh, and the person accepts again from the mail. See [Organizations](organizations).
 
 ## MFA Management
 

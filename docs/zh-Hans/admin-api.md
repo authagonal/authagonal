@@ -121,7 +121,7 @@ Content-Type: application/json
 
 `isActive` 用于停用或重新激活账户。`emailConfirmed`（也接受 `emailVerified`）
 会在不发送验证邮件的情况下将地址标记为已确认，适用于已通过其他方式确认
-地址归属的情况。
+地址归属的情况。它还会打开[目录修改了地址](scim#a-change-of-address)的账户，并保留其登录方式，账户已经显示为已确认时也一样。因此，每次保存都把 `emailConfirmed: true` 原样发回的表单会确认这样的地址。
 
 修改 `organizationId` 或停用账户会触发：
 - SecurityStamp 轮换（在 30 分钟内使所有 Cookie 会话失效）
@@ -192,7 +192,7 @@ Content-Type: application/json
 
 这是一条支持路径，用于帮助那些被锁在账户之外、而账户邮箱已无法联系到本人的用户。
 受密码策略约束。会撤销所有刷新令牌并轮换安全戳：如果修改密码后旧会话仍在运行，
-那么能以该用户身份行事的人其实并没有改变。
+那么能以该用户身份行事的人其实并没有改变。它不能证明[目录修改过的地址](scim#a-change-of-address)：在地址得到证明之前，这样的账户保持关闭。
 
 ### 解锁用户 {#unlock-a-user}
 
@@ -219,11 +219,15 @@ DELETE /api/v1/profile/{userId}
 POST /api/v1/profile/confirm-email?token={token}
 ```
 
+用验证邮件中的令牌将地址标记为已确认。它还会打开[目录修改了地址](scim#a-change-of-address)的账户，并保留其登录方式。
+
 ### 发送验证邮件 {#send-verification-email}
 
 ```
 POST /api/v1/profile/{userId}/send-verification-email
 ```
+
+通过邮件发送确认地址的链接；地址已经确认时为 `400 already_confirmed`。该链接指向公开的 `/api/auth/confirm-email`，因此点击它不会打开[目录修改了地址](scim#a-change-of-address)的账户。
 
 ### 关联外部身份 {#link-external-identity}
 
@@ -286,7 +290,7 @@ Content-Type: application/json
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-生成新链接并发送。返回 `200`,内容为 `{ "sent": true }`。用户未知时为 `404 user_not_found`,地址确认后为 `400 already_accepted`(请使用密码重置;重置邮件只发给有密码的账户),邮件无法发送时为 `502 invite_email_failed`。如果该地址从未确认过，且账户上没有为其当前地址记录过接受，会先移除账户的密码、外部登录、第二因素、会话和授权(已经发出的密码链接和邀请链接除外)。来自旧版本且仍未确认的账户没有这条记录,除非升级后通过受信任连接的登录已经记录下来;在此之前,这包括在 v0.32.0 上仅通过连接登录接受邀请的账户:重新发送会让账户从头开始,本人需从邮件中重新接受。参见[组织](organizations)。
+生成新链接并发送。返回 `200`,内容为 `{ "sent": true }`。用户未知时为 `404 user_not_found`,地址确认后为 `400 already_accepted`(请使用密码重置;重置邮件只发给有密码的账户),邮件无法发送时为 `502 invite_email_failed`。在目录做出的[地址变更](scim#a-change-of-address)尚未得到证明期间，无论地址是否已确认，都不会返回 `already_accepted`：账户原有的内容会被移除，链接发到新地址。如果该地址从未确认过，且账户上没有为其当前地址记录过接受，会先移除账户的密码、外部登录、第二因素、会话和授权(已经发出的密码链接和邀请链接除外)。来自旧版本且仍未确认的账户没有这条记录,除非升级后通过受信任连接的登录已经记录下来;在此之前,这包括在 v0.32.0 上仅通过连接登录接受邀请的账户:重新发送会让账户从头开始,本人需从邮件中重新接受。参见[组织](organizations)。
 
 ## MFA 管理 {#mfa-management}
 

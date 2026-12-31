@@ -165,13 +165,16 @@ or remove another connection's login from it, whatever the connection's domains 
 such claim is not treated that way.
 
 The check reads the whole organization list. It runs on first-time federated sign-ins, and at a later
-sign-in of a linked account only to decide whether to record the account's address as accepted (see
+sign-in of a linked account to decide whether to record the account's address as accepted (see
 [Organizations](organizations)): where no acceptance is on record for it and the sign-in asserts it. There
 the check refuses nobody, and where a store cannot be read or written the sign-in goes on and records nothing.
+It also runs for a linked account whose [changed address](scim#a-change-of-address) is unproven. There it decides
+whether the sign-in proves the address, and one that does not is refused.
 If the list cannot be read, the domain is treated as verified by another organization.
 A tenant-level connection whose `AllowedDomains` lists the domain needs no list and is unaffected.
 
-An account already linked to the upstream subject is not judged again. It signs in as before, and through an
+Unless a directory's [change of address](scim#a-change-of-address) is unproven, an account already linked to the
+upstream subject is not judged again. It signs in as before, and through an
 organization-scoped connection it is given an active membership of that organization if it holds no row (a
 `suspended` row stays suspended). Verifying a domain, or removing a membership, therefore does not end a link
 made earlier. To end it, unlink the identity
@@ -186,13 +189,16 @@ connection's organization has verified the address's domain and that claim has n
 id or the legacy value that names it (the value it was [backfilled](organizations#backfill) from, or its display name
 where no such value was recorded), whether or not any organization answers to the tag. An invitation to the
 connection's organization does not lift this. The sign-in is refused with `access_denied`, as above, and so is one
-where the memberships cannot be read. An account already linked to the connection signs in as before, and a connection
-that belongs to no organization is not affected.
+where the memberships cannot be read. An account already linked to the connection signs in as before, unless its
+[changed address](scim#a-change-of-address) is unproven. A connection that belongs to no organization is not affected by
+this rule.
 
 While the claim has lapsed, this reaches the organization's own members: somebody who is an active member of it and of
 another organization, and has not signed in through the connection before, is refused. Where a
 [sign-in rule](organizations#sign-in-rules) on the domain allows only that connection, their password sign-in and
 password reset are refused too, so they cannot sign in until the record is found again or the account is linked by hand.
+A member of both whose address a directory has changed is refused with a login the account already has too, until the
+address is [proven](scim#a-change-of-address) another way.
 
 To let the connection adopt such an account, have its organization
 [verify the domain](organizations#domain-verification). An administrator can also link a single account by hand
@@ -201,7 +207,8 @@ To let the connection adopt such an account, have its organization
 ## Adopting an account that never confirmed its email
 
 A federated sign-in that attaches to an existing account by email **adopts** it. If the account's address was
-confirmed (`EmailConfirmed`), it keeps everything it had. If it was not, everything that could sign in to it
+confirmed (`EmailConfirmed`), it keeps everything it had. If it was not, or a directory
+[changed the address](scim#a-change-of-address) and nobody has proven the new one, everything that could sign in to it
 before stops working at the moment of adoption, for SAML and OIDC and for organization-scoped and
 auto-linking connections alike:
 
@@ -229,7 +236,9 @@ connection is trusted for an address when it belongs to no organization, or its 
   that has had no password, is not reset either. One created at an address the connection does not vouch for is reset by
   the next connection or directory that does.
 - An account prepared by self-registration, or made through another organization's connection, is reset.
-- The record is about the address: after the account moves to another address it counts for nothing.
+- The record is about the address: after the account moves to another address it counts for nothing. While a
+  directory's [change of address](scim#a-change-of-address) is unproven, a first-time link resets the account whatever
+  is recorded.
 - An organization directory's [`POST /scim/v2/Users`](scim#adding-people) follows the same rule.
 
 The record is the custom attribute `authagonal:server_record_no_registration_can_write:federated_adoption` on the account, which the Azure Table, SQL and

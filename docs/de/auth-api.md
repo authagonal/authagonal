@@ -68,6 +68,7 @@ Der Client sollte auf eine Seite zur MFA-Einrichtung weiterleiten. Das Setup-Tok
 | `invalid_credentials` | 401 | Falsche E-Mail-Adresse oder falsches Passwort. Bei unbekannten E-Mail-Adressen bewusst identisch (Schutz vor Aufzählung). |
 | `locked_out` | 423 | Zu viele fehlgeschlagene Versuche. `retryAfter` (Sekunden) ist enthalten. |
 | `account_disabled` | 403 | Das Konto ist deaktiviert (wird nur nach einem korrekten Passwort gemeldet) |
+| `address_changed` | 403 | Ein Verzeichnis [hat die Adresse des Kontos geändert](scim#a-change-of-address), und niemand hat die neue nachgewiesen (wird nur nach einem korrekten Passwort gemeldet). `message` sagt, dass das Passwort zurückzusetzen ist |
 | `email_not_confirmed` | 403 | Die E-Mail-Adresse ist noch nicht verifiziert (wird nur nach einem korrekten Passwort gemeldet) |
 | `password_change_required` | 403 | Das Passwort war richtig, doch der Benutzer muss es ändern, bevor er eine Sitzung erhält (wird nur nach einem korrekten Passwort und einem eventuellen MFA-Schritt gemeldet). Der Body enthält `resetToken`, ein einmal verwendbares Token zum Zurücksetzen. Siehe unten. |
 | `sso_required` | 409 | Die Domain erfordert SSO. `redirectUrl` verweist auf die SSO-Anmeldung. |
@@ -165,7 +166,7 @@ Content-Type: application/json
 }
 ```
 
-Liefert immer `200` (Schutz vor Aufzählung). Existiert der Benutzer und hat er ein Passwort, wird eine E-Mail zum Zurücksetzen gesendet.
+Liefert immer `200` (Schutz vor Aufzählung). Existiert der Benutzer und hat er ein Passwort, oder hat ein Verzeichnis [die Adresse des Kontos geändert](scim#a-change-of-address) und niemand sie nachgewiesen, wird eine E-Mail zum Zurücksetzen gesendet. An ein solches Konto wird nichts geschickt, wo das Zurücksetzen des Passworts [kein Weg hinein](scim#how-the-person-gets-back-in) ist.
 
 Der optionale Query-Parameter `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) ist die Anmeldung, die die Person gerade verlässt. Die Standard-Login-UI sendet ihn. Der Link zum Zurücksetzen führt ihn weiter:
 
@@ -196,6 +197,9 @@ Content-Type: application/json
 | `token_expired` | Das Token ist abgelaufen (standardmäßig 60 Minuten gültig, konfigurierbar über `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | Das Konto hat sich während des Schreibens des Passworts fortlaufend geändert (`409`). Es wurde nichts geändert, und der Link kann weiterhin verwendet werden. |
 | `sign_in_method_not_allowed` | Die Organisation des gespeicherten Benutzers erlaubt kein Passwort (`403`, mit `allowedMethods`). Wird bei der Einlösung des Tokens geprüft, daher gilt es auch für einen Link, der vor der Regel verschickt wurde, und das Token wird nicht verbraucht. |
+| `address_changed_contact_admin` | Die Domain der Adresse wird [an eine Verbindung geleitet](scim#how-the-person-gets-back-in), und das Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address) und niemand nachgewiesen hat, hat noch eine Unternehmensanmeldung, einen Passkey oder einen zweiten Faktor (`403`). Nichts wird entfernt, und das Token wird nicht verbraucht. Der Link einer erneut gesendeten Einladung funktioniert. |
+
+Bei einem Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address) und niemand nachgewiesen hat, funktioniert nur ein an die neue Adresse geschickter Link; jedes andere Token ergibt `invalid_token`. Seine Einlösung entfernt zuerst das frühere Passwort, zweite Faktoren, Passkeys, Unternehmensanmeldungen und Sitzungen, setzt dann das Passwort und bestätigt die Adresse.
 
 Ein erfolgreiches Zurücksetzen hebt auch ein Flag `password_change_required` am Benutzer auf.
 
@@ -340,6 +344,8 @@ Wenn die [Anmelderegel](organizations#sign-in-rules) einer Organisation eine Anm
 `allowedMethods` listet, was die Regel erlaubt, in der Form der obigen Abfrage: zuerst Verbindungen, dann der Passkey, dann das Passwort. `error_description` ist englisch; eine Login-Oberfläche sollte daher ihre eigene Übersetzung von `error` anzeigen.
 
 Der OIDC-Callback und der SAML-ACS lehnen per Weiterleitung ab, bevor ein Benutzer angelegt wird, und zwar an die Rücksprungadresse der Anmeldung. Im gewöhnlichen Ablauf ist das `/connect/authorize`, das der Login-App `?error=<code>` ohne die Beschreibung schickt; eine eigene Login-Oberfläche sollte daher zu dem Code ihren eigenen Satz anzeigen. Eine Anmeldung, die mit `idp_hint` gestartet oder vor jeder Anmeldung zur Verbindung einer Organisation geleitet wurde, gibt den Fehler stattdessen an die Anwendung zurück, an deren `redirect_uri`.
+
+Eine Unternehmensanmeldung, die ein Konto schon hat und die dessen [geänderte Adresse](scim#a-change-of-address) nicht nachweist, kommt auf demselben Weg zurück, mit `error=address_changed`: an die Login-App als `?error=address_changed` oder an die Anwendung an deren `redirect_uri`, mit einer `error_description`. Wo das Zurücksetzen des Passworts [kein Weg hinein](scim#how-the-person-gets-back-in) ist, lautet der Code an beiden Stellen `address_changed_contact_admin`.
 
 Eine bestehende Sitzung wird erneut gegen die Regel geprüft. Bei `/connect/authorize` wird eine Sitzung, deren Methode nicht mehr erlaubt ist, abgemeldet und zur Anmeldung geschickt (`login_required` bei `prompt=none`), und ein Refresh wird mit `invalid_grant` abgelehnt, während der Grant erhalten bleibt, sodass die Sitzung zurückkehrt, wenn die Regel die Methode der Sitzung wieder erlaubt. Ein Token, das `POST /api/v1/token` ausgestellt hat, ist ausgenommen. Siehe [Eine Sitzung wird erneut geprüft](organizations#a-session-is-checked-again).
 
@@ -495,6 +501,8 @@ POST /api/auth/mfa/passwordless/complete
 Anmeldung mit auffindbaren Berechtigungsnachweisen (residente Passkeys) ohne vorherigen Benutzerkontext: `begin` stellt eine Assertion-Abfrage mit leerer `allowCredentials`-Liste aus, und `complete` ermittelt den Benutzer **anhand** des gewählten Passkeys, prüft die Assertion und meldet ihn an (die Sitzung trägt die MFA-Markierung, denn ein Passkey ist eine phishingresistente starke Authentifizierung). Weil vor dem Ablauf kein Benutzer identifiziert wurde, macht WebAuthn §7.2 Schritt 6 das User Handle des Authenticators hier verpflichtend: Eine Assertion ohne User Handle wird mit `401 user_handle_required` abgelehnt, und eine, die ein anderes Konto als den Besitzer des Berechtigungsnachweises nennt, mit `401 credential_not_found`. Wird die E-Mail-Domain des ermittelten Benutzers über SSO geleitet, wird die Anmeldung mit `409 sso_required` + `redirectUrl` abgelehnt, damit ein lokaler Passkey einen erzwungenen IdP nicht umgehen kann.
 
 Schließt die [Anmelderegel](organizations#sign-in-rules) der Organisation des Benutzers den Passkey aus, wird `complete` mit dem `403` aus [Ablehnungen durch Anmelderegeln](#sign-in-rule-refusals) abgelehnt, nach der Prüfung `sso_required`. Eine Passkey-Anmeldung zählt als `passkey`.
+
+Solange ein [Wechsel der Adresse](scim#a-change-of-address) durch ein Verzeichnis nicht nachgewiesen ist, wird ein Passkey, der diese Prüfungen besteht, mit `403 address_changed` beantwortet, oder mit `403 address_changed_contact_admin`, wo eine [Anmelderegel](organizations#sign-in-rules) das Passwort ausschließt.
 
 ## Geräteautorisierung (RFC 8628) {#device-authorization-rfc-8628}
 

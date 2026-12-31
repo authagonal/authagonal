@@ -257,16 +257,18 @@ public static class AuthorizeEndpoint
                     ? BuildRelativeUrlWithoutReauthDemands(httpContext.Request)
                     : $"{httpContext.Request.Path}{httpContext.Request.QueryString}";
 
-                // A federated callback that a sign-in rule refused comes back here as error=<code>. There is no
-                // session, so this goes on to the login app; lift the code onto that URL, where the app reads it,
-                // and drop it from the returnUrl so a retry is the original request and not a refused one.
-                string? signInRuleRefusal = null;
+                // A federated callback that a sign-in rule refused, or that did not prove an address a directory
+                // changed (MovedAddress), comes back here as error=<code>. There is no session, so this goes on to
+                // the login app; lift the code onto that URL, where the app reads it, and drop it from the returnUrl
+                // so a retry is the original request and not a refused one.
+                string? federatedRefusal = null;
                 if (!string.IsNullOrEmpty(httpContext.Request.Query["error"]))
                 {
                     var returned = httpContext.Request.Query["error"].ToString();
-                    if (returned is SignInRuleService.NotAllowedError or SignInRuleService.NotManagedError)
+                    if (returned is SignInRuleService.NotAllowedError or SignInRuleService.NotManagedError
+                        or MovedAddress.ErrorCode or MovedAddress.ContactAdminErrorCode)
                     {
-                        signInRuleRefusal = returned;
+                        federatedRefusal = returned;
                         authorizeRelativeUrl = WithoutErrorParameters(authorizeRelativeUrl);
                     }
                 }
@@ -488,8 +490,8 @@ public static class AuthorizeEndpoint
                 if (!string.IsNullOrWhiteSpace(loginHint))
                     loginUrl += $"&login_hint={Uri.EscapeDataString(loginHint)}";
 
-                if (signInRuleRefusal is not null)
-                    loginUrl += $"&error={Uri.EscapeDataString(signInRuleRefusal)}";
+                if (federatedRefusal is not null)
+                    loginUrl += $"&error={Uri.EscapeDataString(federatedRefusal)}";
 
                 return Results.Redirect(loginUrl);
             }

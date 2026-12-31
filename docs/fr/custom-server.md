@@ -417,6 +417,8 @@ export default function MyLoginPage() {
 }
 ```
 
+Tant qu'un [changement d'adresse](scim#a-change-of-address) fait par un annuaire n'est pas prouvé, `login` échoue avec `403` et un `err.error` valant `address_changed` : affichez votre propre texte pour ce code et renvoyez vers la page de mot de passe oublié. Après une authentification d'entreprise, la page de connexion reçoit plutôt `?error=address_changed`. Lorsqu'une réinitialisation de mot de passe [ne permet pas d'entrer](scim#how-the-person-gets-back-in), le code est à la place `address_changed_contact_admin` après une authentification d'entreprise, après une passkey sous une règle de connexion qui exclut le mot de passe, et de la part de `resetPassword` : affichez pour lui un second texte, qui dit de contacter l'administrateur et ne propose aucune réinitialisation. Si vous avez votre propre page de connexion, il lui faut les deux textes.
+
 ### Mise en page personnalisée {#custom-layout}
 
 Enveloppez le `AuthLayout` de base pour ajouter votre propre identité visuelle :

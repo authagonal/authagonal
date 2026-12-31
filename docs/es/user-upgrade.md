@@ -106,7 +106,9 @@ Después, el usuario inicia sesión con normalidad con su nueva contraseña.
    *actualmente*, aplica el perfil y los atributos preparados, ejecuta **`ReprovisionAsync`** (consulte la
    sección siguiente) y, a continuación, promueve `PendingPasswordHash` a `PasswordHash` y vuelve a rotar el sello de seguridad.
    Si el aprovisionamiento rechaza la actualización, la credencial y el perfil preparados se descartan y la
-   cuenta sigue sin contraseña y se puede volver a intentar la toma de posesión, de modo que no persiste nada a medias.
+   cuenta sigue sin contraseña y se puede volver a intentar la toma de posesión, de modo que no persiste nada a medias. En una cuenta cuya
+    [dirección cambió un directorio](scim#a-change-of-address) y nadie ha demostrado, la confirmación elimina primero los
+    segundos factores, las passkeys, los inicios de sesión de empresa y las sesiones anteriores: a quien la reclama se le toma por alguien nuevo. Cuando en la dirección no se puede iniciar sesión con contraseña (su dominio está encaminado a una conexión, o una regla de inicio de sesión excluye la contraseña), una cuenta así no se puede reclamar, y una reclamación hecha antes se rechaza al hacer clic con `address_changed_contact_admin`.
 
 Si se envía una segunda toma de posesión antes de confirmar la primera, sustituye a la credencial preparada y el
 primer enlace deja de funcionar: confirmarlo responde `claim_superseded` (`400` en JSON, o una redirección a

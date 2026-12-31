@@ -185,6 +185,8 @@ FIDO2 依赖方 ID 和源会根据每个请求的主机名解析，因此每个�
 
 通行密钥是抗钓鱼的强认证，因此由此产生的会话带有 MFA 标记，不会再次受到质询。如果用户的邮箱域名通过强制 SSO 路由到外部 IdP，无密码登录会被拒绝，返回 409 `sso_required` 响应，其中包含 SSO 重定向 URL，因此本地通行密钥无法绕过 IdP。
 
+在目录做出的[地址变更](scim#a-change-of-address)尚未得到证明期间，通行密钥登录会得到 `403 address_changed`；如果[登录规则](organizations#sign-in-rules)不允许使用密码，则得到 `403 address_changed_contact_admin`。
+
 ## 管理 MFA {#managing-mfa}
 
 ### 用户自助 {#user-self-service}

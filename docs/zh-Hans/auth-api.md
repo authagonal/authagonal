@@ -68,6 +68,7 @@ Content-Type: application/json
 | `invalid_credentials` | 401 | 邮箱或密码错误。对于未知邮箱的响应有意保持完全相同（防止枚举）。 |
 | `locked_out` | 423 | 失败尝试次数过多。会包含 `retryAfter`（秒）。 |
 | `account_disabled` | 403 | 账户已停用（仅在密码正确后才会显示） |
+| `address_changed` | 403 | 目录[修改了账户的地址](scim#a-change-of-address)，且新地址尚无人证明（仅在密码正确后才会显示）。`message` 会提示重置密码 |
 | `email_not_confirmed` | 403 | 邮箱尚未验证（仅在密码正确后才会显示） |
 | `password_change_required` | 403 | 密码正确，但用户必须先修改密码才能获得会话（仅在密码正确且通过任何 MFA 步骤之后才会显示）。响应正文包含一次性重置令牌 `resetToken`。见下文。 |
 | `sso_required` | 409 | 该域名要求使用 SSO。`redirectUrl` 指向 SSO 登录。 |
@@ -165,7 +166,7 @@ Content-Type: application/json
 }
 ```
 
-始终返回 `200`（防止枚举）。如果用户存在且设有密码，则发送重置邮件。
+始终返回 `200`（防止枚举）。如果用户存在且设有密码，或者目录[修改了账户的地址](scim#a-change-of-address)且尚无人证明，则发送重置邮件。如果密码重置[无法让人进入](scim#how-the-person-gets-back-in)，这样的账户不会收到任何邮件。
 
 可选的查询参数 `returnUrl`（`POST /api/auth/forgot-password?returnUrl=...`）是用户正在离开的那次登录。默认登录界面会发送它。重置链接会将其沿用下去：
 
@@ -196,6 +197,9 @@ Content-Type: application/json
 | `token_expired` | 令牌已过期（默认有效期 60 分钟，可通过 `Auth:PasswordResetExpiryMinutes` 配置） |
 | `concurrent_update` | 写入密码期间账户一直在变化（`409`）。未做任何更改，该链接仍可使用。 |
 | `sign_in_method_not_allowed` | 已存储用户所在的组织不允许密码(`403`,带 `allowedMethods`)。它在兑换令牌时检查,因此也覆盖规则之前发出的链接,并且令牌不会被消耗。 |
+| `address_changed_contact_admin` | 该地址的域名被[路由到某个连接](scim#how-the-person-gets-back-in)，而这个[地址被目录修改](scim#a-change-of-address)且尚无人证明的账户仍带有公司登录、通行密钥或第二因素（`403`）。不移除任何内容，令牌也不会被消耗。重新发送的邀请链接可以使用。 |
+
+在[目录修改了地址](scim#a-change-of-address)且尚无人证明的账户上，只有发到新地址的链接有效；任何其他令牌都是 `invalid_token`。兑换它时会先移除此前的密码、第二因素、通行密钥、公司登录和会话，然后设置密码并确认地址。
 
 重置成功也会清除用户身上的 `password_change_required` 标志。
 
@@ -340,6 +344,8 @@ GET /api/auth/sign-in-methods?email=user@acme.com
 `allowedMethods` 以上面查询的形式列出规则允许的内容:先是连接,然后是通行密钥,然后是密码。`error_description` 是英文的;登录界面应显示它自己对 `error` 的翻译。
 
 OIDC 回调和 SAML ACS 通过重定向拒绝（发生在创建任何用户之前），重定向到本次登录自身的返回地址。在普通流程中，该地址是 `/connect/authorize`，它只向登录应用发送 `?error=<code>`，不带描述，因此自建的登录界面应针对该代码显示自己的句子。用 `idp_hint` 发起的登录，或在任何人登录之前就被路由到某个组织的连接的登录，则改为在应用的 `redirect_uri` 上把错误返回给应用。
+
+账户已有的公司登录如果不能证明其[已变更的地址](scim#a-change-of-address)，会以同样的方式返回，带 `error=address_changed`：以 `?error=address_changed` 返回登录应用，或在应用的 `redirect_uri` 上返回给应用，并附带 `error_description`。如果密码重置[无法让人进入](scim#how-the-person-gets-back-in)，两处的代码都是 `address_changed_contact_admin`。
 
 已有的会话会依据规则再次检查。在 `/connect/authorize` 处,方式已不再被允许的会话会被登出并送去登录(`prompt=none` 时为 `login_required`),刷新则以 `invalid_grant` 被拒绝但保留授权,因此规则再次允许该会话的方式时,会话就回来了。`POST /api/v1/token` 签发的令牌获得豁免。见[会话会被再次检查](organizations#a-session-is-checked-again)。
 
@@ -495,6 +501,8 @@ POST /api/auth/mfa/passwordless/complete
 无需任何预先用户上下文的可发现凭据（常驻通行密钥）登录：`begin` 签发一个 `allowCredentials` 列表为空的断言质询，`complete` 则**根据**所选的通行密钥解析出用户，验证断言并让其登录（会话带有 MFA 标记，因为通行密钥是抗网络钓鱼的强身份验证）。由于在该流程之前没有识别出任何用户，WebAuthn §7.2 第 6 步规定此处身份验证器的用户句柄是必需的：不带用户句柄的断言会被拒绝并返回 `401 user_handle_required`，而用户句柄指向凭据所有者以外账户的断言会被拒绝并返回 `401 credential_not_found`。如果解析出的用户的邮箱域名被路由到 SSO，登录会被拒绝并返回 `409 sso_required` + `redirectUrl`，使本地通行密钥无法绕开强制使用的 IdP。
 
 如果用户所在组织的[登录规则](organizations#sign-in-rules)排除了通行密钥,`complete` 会在 `sso_required` 检查之后,以[登录规则的拒绝](#sign-in-rule-refusals)中的 `403` 被拒绝。通行密钥登录计为 `passkey`。
+
+在目录做出的[地址变更](scim#a-change-of-address)尚未得到证明期间，通过了这些检查的通行密钥会得到 `403 address_changed`；如果[登录规则](organizations#sign-in-rules)不允许使用密码，则得到 `403 address_changed_contact_admin`。
 
 ## 设备授权（RFC 8628） {#device-authorization-rfc-8628}
 

@@ -521,87 +521,36 @@ public static class OidcEndpoints
             return RedirectWithError(returnUrl, signInRule.Error!, signInRule.ErrorDescription!);
         }
 
-        // Attach this IdP to an existing local account by email ONLY when the connection is explicitly
-        // authorised for that email's domain (AllowedDomains vouches the IdP owns it). email_verified is
-        // an upstream-controlled boolean and is NOT sufficient to seize a pre-existing (possibly admin)
-        // account — this matches SAML's stance (F36) and closes the takeover against a permissive IdP.
-        var adoptedUnconfirmed = false;
-        var adoption = FederatedDomainTrust.Adoption.Refused;
-        if (user is null)
+        var accountAdoption = new FederatedAccountAdoption(
+            "OIDC", stateData.ConnectionId, config.OrganizationId, provider, config.AllowedDomains, domainAllowed,
+            linksByAddress: config.EffectiveAutoLinkExistingByEmail, email, emailDomain, EmailDisownedAsync,
+            userStore, organizationStore, memberships, ssoDomainStore, signInRules, grantStore,
+            httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger);
+
+        // A directory changed this account's address and nobody has proven the new one: a login from before opens the
+        // account only by proving it. A deactivated account is answered as one, below.
+        if (user is { IsActive: true } && MovedAddress.IsMarked(user))
         {
-            var existingByEmail = await userStore.FindByEmailAsync(email, ct);
-            if (existingByEmail is not null)
-            {
-                if (!domainAllowed && !config.EffectiveAutoLinkExistingByEmail)
-                {
-                    logger.LogWarning("OIDC login rejected: email {Email} matches an existing account but connection {ConnectionId} is not authorised for its domain", email, stateData.ConnectionId);
-                    return RedirectWithError(returnUrl, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
-                }
+            var (opened, error, description) = await accountAdoption.OpenMovedAsync(user, "oidc_error", ct);
+            if (opened is null)
+                return RedirectWithError(returnUrl, error!, description!);
+            user = opened;
+        }
 
-                // Adoption also needs an upstream that has not disowned the address, a connection that may
-                // speak for its domain given which organisation has verified it, and, for an organisation's
-                // own connection, an account that is not another organisation's.
-                if (!await EmailDisownedAsync())
-                    adoption = await FederatedDomainTrust.MayAdoptAsync(
-                        organizationStore, memberships, stateData.ConnectionId, config.OrganizationId,
-                        config.AllowedDomains, emailDomain, existingByEmail, logger, ct);
-                if (adoption == FederatedDomainTrust.Adoption.Refused)
-                {
-                    logger.LogWarning("OIDC adoption rejected: connection {ConnectionId} may not adopt the existing account for {Email} (upstream disowned the address: {Denied})", stateData.ConnectionId, email, emailDenied);
-                    return RedirectWithError(returnUrl, "access_denied", "This email already belongs to an account. Contact your administrator to link it.");
-                }
+        // Attach this IdP to an existing local account by email only where the connection may adopt it, which is
+        // never on the upstream's word alone: see FederatedAccountAdoption.
+        var startsAfresh = false;
+        var adoption = FederatedDomainTrust.Adoption.Refused;
+        if (user is null && await userStore.FindByEmailAsync(email, ct) is { } existingByEmail)
+        {
+            var decided = await accountAdoption.DecideAsync(existingByEmail, ct);
+            if (decided.Refusal is { } refusal)
+                return RedirectWithError(returnUrl, "access_denied", refusal);
+            await accountAdoption.EvictAsync(decided, ct);
 
-                // Same gate as the JIT branch below, for the same reason: AllowedDomains (and more so
-                // AutoLinkExistingByEmail) is this connection's own claim, and adoption is what turns a
-                // squatted account into a takeover. When the routing table says another connection is the
-                // authority for the domain, this one does not get to attach itself to the account.
-                var adoptDomain = email.Split('@').Last().ToLowerInvariant();
-                var adoptOwner = await ssoDomainStore.GetAsync(adoptDomain, ct);
-                if (adoptOwner is not null && !string.Equals(adoptOwner.ConnectionId, stateData.ConnectionId, StringComparison.Ordinal))
-                {
-                    logger.LogWarning(
-                        "OIDC adoption rejected: domain {Domain} is routed to connection {Owner}, not {ConnectionId}",
-                        adoptDomain, adoptOwner.ConnectionId, stateData.ConnectionId);
-                    return RedirectWithError(returnUrl, "access_denied",
-                        "This email domain is managed by a different identity provider. Contact your administrator.");
-                }
-
-                // The check above asks whether this connection owns the domain. It cannot ask who else can
-                // already sign in to this account — which is the question the squat actually turns on, because
-                // at squat time the domain has no row at all and every gate passes. See
-                // FederationAdoptionPolicy.
-                var adoptAuthority = domainAllowed
-                    || (adoptOwner is not null
-                        && string.Equals(adoptOwner.ConnectionId, stateData.ConnectionId, StringComparison.Ordinal));
-                var foreignBindings = FederationAdoptionPolicy.ForeignBindings(
-                    await userStore.GetLoginsAsync(existingByEmail.Id, ct), provider);
-
-                switch (FederationAdoptionPolicy.Evaluate(adoptAuthority, foreignBindings.Count))
-                {
-                    case FederationAdoptionPolicy.Decision.Refuse:
-                        logger.LogWarning(
-                            "OIDC adoption rejected: account {Email} carries {Count} federation binding(s) from "
-                            + "other connection(s) and {ConnectionId} is not the authority for domain {Domain}",
-                            email, foreignBindings.Count, stateData.ConnectionId, adoptDomain);
-                        return RedirectWithError(returnUrl, "access_denied",
-                            "This email already belongs to an account linked to a different identity provider. "
-                            + "Contact your administrator.");
-
-                    case FederationAdoptionPolicy.Decision.EvictForeignBindingsThenAdopt:
-                        foreach (var stale in foreignBindings)
-                        {
-                            logger.LogWarning(
-                                "OIDC adoption evicting federation binding {Provider} from account {Email}: "
-                                + "connection {ConnectionId} is the authority for domain {Domain}",
-                                stale.Provider, email, stateData.ConnectionId, adoptDomain);
-                            await userStore.RemoveLoginAsync(stale.UserId, stale.Provider, stale.ProviderKey, ct);
-                        }
-                        break;
-                }
-
-                user = existingByEmail;
-                adoptedUnconfirmed = !existingByEmail.EmailConfirmed;
-            }
+            user = existingByEmail;
+            adoption = decided.Adoption;
+            startsAfresh = FederatedAdoptionReset.StartsAfresh(existingByEmail);
         }
 
         if (user is null)
@@ -646,7 +595,7 @@ public static class OidcEndpoints
             // And the domain must not already belong to a DIFFERENT connection. Otherwise a permissive
             // connection can squat addresses in a domain another connection is the authority for.
             var jitEmailDomain = email.Split('@').Last().ToLowerInvariant();
-            var domainOwner = await ssoDomainStore.GetAsync(jitEmailDomain, ct);
+            var domainOwner = await FederatedDomainTrust.RouteOfAsync(ssoDomainStore, jitEmailDomain, ct);
             if (domainOwner is not null && !string.Equals(domainOwner.ConnectionId, stateData.ConnectionId, StringComparison.Ordinal))
             {
                 logger.LogWarning(
@@ -758,11 +707,11 @@ public static class OidcEndpoints
         }
 
         // Before the link below, so a removal that fails leaves the account unadopted.
-        if (adoptedUnconfirmed)
+        if (startsAfresh)
         {
             // Confirmed since that was decided, as the name write found: whoever confirmed the address may have just
             // set the password, so nothing is removed or linked, and the next sign-in is judged on the account as it is.
-            if (user.EmailConfirmed)
+            if (!FederatedAdoptionReset.StartsAfresh(user))
             {
                 logger.LogWarning("OIDC login for user {UserId} stopped: its address was confirmed while signing in", user.Id);
                 return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
@@ -770,7 +719,7 @@ public static class OidcEndpoints
             user = await FederatedAdoptionReset.AdoptAsync(
                 user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
                 userStore, mfaStore, grantStore,
-                httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, ct: ct);
+                httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, provesAddress: true, ct: ct);
             // A sign-in through a provider trusted for the address accepts an invitation as a mailed link does.
             if (adoption == FederatedDomainTrust.Adoption.Trusted)
             {
@@ -837,6 +786,14 @@ public static class OidcEndpoints
             logger.LogInformation("Linked external login {Provider}:{ProviderKey} to user {UserId}",
                 provider, providerKey, user.Id);
         }
+        // Somebody new proving the address of an account a directory moved takes this login off it, and replaces the
+        // security stamp once it is off. Found still there after the last read of the account above, the login is
+        // taken off later, and the stamp replaced later than the one this session is given.
+        else if ((await userStore.FindLoginAsync(provider, providerKey, ct))?.UserId != user.Id)
+        {
+            logger.LogWarning("OIDC login for user {UserId} stopped: the login was taken off the account meanwhile", user.Id);
+            return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+        }
 
         // F42: federation proves the FIRST factor only. If the user's effective policy requires MFA (they
         // are enrolled, or the client mandates it), route through the local MFA challenge/setup instead of
@@ -894,7 +851,7 @@ public static class OidcEndpoints
         if (!string.IsNullOrWhiteSpace(config.OrganizationId))
         {
             // The binding accepts the organisation's invitation and may activate the membership, so the account is
-            // asked for once more: a sign-in refused for a deactivation does neither.
+            // asked for once more: a sign-in refused for a deactivation or a change of address does neither.
             var stored = await userStore.GetAsync(user.Id, ct);
             if (stored is null)
             {
@@ -906,6 +863,14 @@ public static class OidcEndpoints
                 logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
                 return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
             }
+            // Moved to another address since it was read above: this sign-in proved nothing of that one.
+            if (MovedAddress.IsMarked(stored))
+            {
+                logger.LogWarning("OIDC login for user {UserId} stopped: its address was changed meanwhile", user.Id);
+                var (refusalCode, refusalMessage) = await MovedAddress.RefusalAsync(
+                    stored, MovedAddress.CompanyLoginMessage, ssoDomainStore, signInRules, ct);
+                return RedirectWithError(returnUrl, refusalCode, refusalMessage);
+            }
 
             federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
                 memberships, userStore, config.OrganizationId, user.Id, stateData.ConnectionId, logger,
@@ -916,11 +881,19 @@ public static class OidcEndpoints
             {
                 await OrganizationOperations.RestoreTagAsync(
                     organizationStore, userStore, memberships, config.OrganizationId, user.Id, logger, CancellationToken.None);
+                var stampThen = user.SecurityStamp;
                 user = await userStore.GetAsync(user.Id, ct) ?? user;
                 if (!user.IsActive)
                 {
                     logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
                     return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
+                }
+                // Replaced since the login was found on the account: the session would carry the stamp of whoever
+                // the account is for now.
+                if (!AuthEndpoints.SameStamp(user.SecurityStamp, stampThen))
+                {
+                    logger.LogWarning("OIDC login for user {UserId} stopped: the account's sessions were ended meanwhile", user.Id);
+                    return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
                 }
             }
         }

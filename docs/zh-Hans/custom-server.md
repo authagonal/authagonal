@@ -417,6 +417,8 @@ export default function MyLoginPage() {
 }
 ```
 
+在目录做出的[地址变更](scim#a-change-of-address)尚未得到证明期间，`login` 会以 `403` 失败，`err.error` 为 `address_changed`：请为它显示你自己的文字，并链接到忘记密码页面。公司登录之后，登录页面收到的则是 `?error=address_changed`。如果密码重置[无法让人进入](scim#how-the-person-gets-back-in)，那么在公司登录之后、在不允许使用密码的登录规则下使用通行密钥之后，以及 `resetPassword` 返回时，代码改为 `address_changed_contact_admin`：请为它显示另一段文字，告诉用户联系管理员，且不提供密码重置。你自己的登录页面需要这两段文字。
+
 ### 自定义布局 {#custom-layout}
 
 包裹基础的 `AuthLayout`，添加你自己的品牌元素：

@@ -165,12 +165,16 @@ início de sessão de outra ligação, digam o que disserem os domínios da liga
 essa claim não é tratado dessa forma.
 
 A verificação lê a lista completa de organizações. É executada nos primeiros inícios de sessão federados e, num início de sessão
-posterior de uma conta associada, apenas para decidir se regista o endereço da conta como aceite (ver
+posterior de uma conta associada, para decidir se regista o endereço da conta como aceite (ver
 [Organizações](organizations)): quando não há nenhuma aceitação registada para ele e o início de sessão o afirma. Aí a
-verificação não recusa ninguém, e se um armazenamento não puder ser lido ou escrito, o início de sessão prossegue e não regista nada. Se a lista não puder ser lida, o domínio é tratado como verificado por outra organização.
+verificação não recusa ninguém, e se um armazenamento não puder ser lido ou escrito, o início de sessão prossegue e não regista nada.
+É executada também para uma conta associada cujo [endereço alterado](scim#a-change-of-address) não está comprovado. Aí
+decide se o início de sessão comprova o endereço, e o que não o faz é recusado.
+Se a lista não puder ser lida, o domínio é tratado como verificado por outra organização.
 Uma ligação ao nível do inquilino cujos `AllowedDomains` indicam o domínio não precisa de lista e não é afetada.
 
-Uma conta já associada ao sujeito a montante não é avaliada de novo. Inicia sessão como antes e, através de uma
+A menos que uma [mudança de endereço](scim#a-change-of-address) feita por um diretório não esteja comprovada, uma conta já
+associada ao sujeito a montante não é avaliada de novo. Inicia sessão como antes e, através de uma
 ligação limitada a uma organização, recebe uma associação ativa a essa organização caso não tenha nenhuma linha (uma linha
 `suspended` continua suspensa). Verificar um domínio, ou remover uma associação, não termina por isso uma associação de identidade
 feita anteriormente. Para a terminar, desassocie a identidade
@@ -186,13 +190,16 @@ organização ou do valor legado que a designa (o valor a partir do qual foi cri
 [backfill](organizations#backfill), ou o seu nome de apresentação se não houver registo desse valor), quer alguma
 organização corresponda ou não à etiqueta. Um convite para a organização da ligação não levanta esta regra. O início de
 sessão é recusado com `access_denied`, como acima, e também quando não é possível ler as associações. Uma conta já
-ligada à ligação inicia sessão como antes, e uma ligação que não pertence a nenhuma organização não é afetada.
+ligada à ligação inicia sessão como antes, a menos que o seu [endereço alterado](scim#a-change-of-address) não esteja
+comprovado. Uma ligação que não pertence a nenhuma organização não é afetada por esta regra.
 
 Enquanto a reivindicação estiver expirada, isto atinge os membros da própria organização: quem é membro ativo dela e de
 outra, e ainda não iniciou sessão através da ligação, é recusado. Quando uma
 [regra de login](organizations#sign-in-rules) do domínio só permite essa ligação, o seu login com palavra-passe e a
 reposição da palavra-passe também são recusados, pelo que não consegue entrar até o registro ser novamente encontrado ou
 a conta ser ligada à mão.
+Um membro de ambas cujo endereço um diretório mudou é recusado também com um início de sessão que a conta já tem, até o
+endereço ser [comprovado](scim#a-change-of-address) de outra forma.
 
 Para que a ligação possa adotar uma conta assim, faça com que a sua organização
 [verifique o domínio](organizations#domain-verification). Um administrador também pode ligar uma conta específica à mão
@@ -201,7 +208,8 @@ Para que a ligação possa adotar uma conta assim, faça com que a sua organiza�
 ## Adotar uma conta que nunca confirmou o seu email {#adopting-an-account-that-never-confirmed-its-email}
 
 Um início de sessão federado que se liga a uma conta existente pelo email **adota-a**. Se o endereço da conta estava
-confirmado (`EmailConfirmed`), mantém tudo o que tinha. Se não estava, tudo o que antes permitia iniciar sessão nela
+confirmado (`EmailConfirmed`), mantém tudo o que tinha. Se não estava, ou se um diretório
+[mudou o endereço](scim#a-change-of-address) e ninguém comprovou o novo, tudo o que antes permitia iniciar sessão nela
 deixa de funcionar no momento da adoção, tanto para SAML como para OIDC e tanto para ligações limitadas a uma organização como
 para ligações com associação automática:
 
@@ -230,7 +238,9 @@ nenhuma organização, ou quando a sua organização verificou o domínio e essa
   que nunca teve palavra-passe, também não é reposta. A que foi criada num endereço que a ligação não avaliza é reposta
   pela próxima ligação ou diretório que o avalize.
 - Uma conta preparada por autorregisto, ou criada através da ligação de outra organização, é reposta.
-- O registo diz respeito ao endereço: se a conta passar para outro endereço, deixa de contar.
+- O registo diz respeito ao endereço: se a conta passar para outro endereço, deixa de contar. Enquanto uma
+  [mudança de endereço](scim#a-change-of-address) feita por um diretório não está comprovada, uma associação pela
+  primeira vez repõe a conta, seja o que for que esteja registado.
 - O [`POST /scim/v2/Users`](scim#adding-people) do diretório de uma organização segue a mesma regra.
 
 O registo é o atributo personalizado `authagonal:server_record_no_registration_can_write:federated_adoption` da conta, que os armazenamentos Azure Table, SQL e

@@ -339,6 +339,32 @@ public partial class DuendeMigrationArchetypeTests
         GC.KeepAlive(tableClients);
     }
 
+    // A directory moved the account here, and nobody has proven the address since. The source knows nothing of that.
+    [Theory]
+    [InlineData("grace@held.test", true)]
+    [InlineData("ada@held.test", false)]
+    public async Task An_upsert_leaves_a_directorys_change_of_address_waiting_for_proof_unless_it_undoes_it(string inSource, bool waits)
+    {
+        var id = waits ? "held-moved" : "held-back";
+        var source = await SeedAsync(id.Replace("-", ""), conn => AddUser(conn, id, $"{id}-{inSource}", null, twoFactor: false));
+        var stores = BuildStores(fixture.Azurite.GetConnectionString(), out var tableClients);
+        var held = new AuthUser
+        {
+            Id = id, Email = $"{id}-grace@held.test", NormalizedEmail = $"{id}-grace@held.test".ToUpperInvariant(), EmailConfirmed = true,
+        };
+        held.CustomAttributes[MovedAddress.Attribute] = PasswordResetTokens.AddressHash($"{id}-ada@held.test") + "|1";
+        await stores.Users.CreateAsync(held);
+
+        var report = await NewEngine(stores).RunAsync(RunOptions(source, UsersMode.Upsert));
+
+        Assert.Empty(report.Errors);
+        var after = (await stores.Users.GetAsync(id))!;
+        Assert.Equal($"{id}-{inSource}", after.Email);
+        Assert.Equal(waits, MovedAddress.IsMarked(after));
+
+        GC.KeepAlive(tableClients);
+    }
+
     // A record of the address the account ends up with is not written over by one of the address it leaves.
     [Fact]
     public async Task An_upsert_keeps_the_record_of_the_address_the_account_ends_up_with()

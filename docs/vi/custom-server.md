@@ -417,6 +417,8 @@ export default function MyLoginPage() {
 }
 ```
 
+Chừng nào [việc đổi địa chỉ](scim#a-change-of-address) của một thư mục chưa được chứng minh, `login` thất bại với `403` và `err.error` là `address_changed`: hãy hiển thị văn bản riêng của bạn cho mã này và dẫn tới trang quên mật khẩu. Sau một đăng nhập công ty, trang đăng nhập nhận `?error=address_changed` thay vào đó. Khi việc đặt lại mật khẩu [không phải là đường vào](scim#how-the-person-gets-back-in), mã là `address_changed_contact_admin` thay vào đó sau một đăng nhập công ty, sau một passkey dưới quy tắc đăng nhập loại mật khẩu, và từ `resetPassword`: hãy hiển thị cho mã này một văn bản thứ hai, bảo người dùng liên hệ quản trị viên và không đề nghị đặt lại. Trang đăng nhập riêng của bạn cần cả hai văn bản.
+
 ### Bố cục tùy chỉnh {#custom-layout}
 
 Bọc `AuthLayout` có sẵn để thêm nhận diện thương hiệu của riêng bạn:

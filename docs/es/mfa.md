@@ -185,6 +185,8 @@ La página de inicio de sesión alojada integra esto en el campo de correo elect
 
 Una passkey es una autenticación fuerte resistente al phishing, así que la sesión resultante lleva el marcador de MFA y no se le vuelve a plantear el desafío. Si el dominio de correo del usuario se encamina a un IdP externo mediante SSO forzado, el inicio de sesión sin contraseña se rechaza con una respuesta 409 `sso_required` que incluye la URL de redirección de SSO, de modo que una passkey local no puede esquivar el IdP.
 
+Mientras un [cambio de dirección](scim#a-change-of-address) hecho por un directorio está sin demostrar, a un inicio de sesión con passkey se responde `403 address_changed`, o `403 address_changed_contact_admin` cuando una [regla de inicio de sesión](organizations#sign-in-rules) excluye la contraseña.
+
 ## Gestión de la MFA {#managing-mfa}
 
 ### Autoservicio del usuario {#user-self-service}

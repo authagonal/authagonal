@@ -185,6 +185,8 @@ Die gehostete Login-Seite bindet dies über Conditional Mediation (Passkey-Autof
 
 Ein Passkey ist eine phishing-resistente starke Authentifizierung, daher trägt die entstehende Sitzung die MFA-Markierung und wird nicht erneut abgefragt. Wird die E-Mail-Domain des Benutzers per erzwungenem SSO an einen externen IdP geleitet, wird die passwortlose Anmeldung mit einer 409 `sso_required` abgelehnt, die die SSO-Weiterleitungs-URL enthält, damit ein lokaler Passkey den IdP nicht umgehen kann.
 
+Solange ein [Wechsel der Adresse](scim#a-change-of-address) durch ein Verzeichnis nicht nachgewiesen ist, wird eine Passkey-Anmeldung mit `403 address_changed` beantwortet, oder mit `403 address_changed_contact_admin`, wo eine [Anmelderegel](organizations#sign-in-rules) das Passwort ausschließt.
+
 ## MFA verwalten {#managing-mfa}
 
 ### Self-Service für Benutzer {#user-self-service}

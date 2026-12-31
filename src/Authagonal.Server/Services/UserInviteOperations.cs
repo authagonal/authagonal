@@ -57,18 +57,22 @@ public sealed class UserInviteOperations(
     /// <summary>
     /// Records <paramref name="address"/> on <paramref name="user"/> as the one the account was confirmed for, or signed
     /// in to through a trusted provider. Returns whether the account changed and is to be saved; an account with no room
-    /// for the record is left as it was.
+    /// for the record is left as it was, and so is one whose address nobody has proven since a directory moved it.
     /// </summary>
     internal static bool NoteAccepted(AuthUser user, string address, ILogger logger) =>
-        !IsAcceptedFor(user, address)
+        !MovedAddress.IsMarked(user)
+        && !IsAcceptedFor(user, address)
         && OwnMarks.TryAdd(user, ConfirmedByLinkAttribute, PasswordResetTokens.AddressHash(address), logger);
 
     /// <summary>Whether the account has room for a record of an acceptance of the address it has now.</summary>
     internal static bool HasRoomToNoteAccepted(AuthUser user, ILogger logger) =>
         OwnMarks.Fits(user, ConfirmedByLinkAttribute, PasswordResetTokens.AddressHash(user.Email), logger);
 
-    /// <summary>Whether the account records an acceptance for the address it has now.</summary>
-    internal static bool HasAccepted(AuthUser user) => IsAcceptedFor(user, user.Email);
+    /// <summary>
+    /// Whether the account records an acceptance for the address it has now. One from before a directory moved the
+    /// account does not count while nobody has proven the address since (<see cref="MovedAddress"/>).
+    /// </summary>
+    internal static bool HasAccepted(AuthUser user) => !MovedAddress.IsMarked(user) && IsAcceptedFor(user, user.Email);
 
     private static bool IsAcceptedFor(AuthUser user, string address) =>
         user.CustomAttributes.TryGetValue(ConfirmedByLinkAttribute, out var held)
@@ -207,6 +211,10 @@ public sealed class UserInviteOperations(
     /// sign-in links were removed is left with neither; sending the invitation again then mails a link and removes
     /// nothing.
     /// </para>
+    /// <para>
+    /// So is an account whose address a directory changed, confirmed or not, until somebody proves the new address:
+    /// what it accepted before does not count. The link then opens it to whoever has the new address.
+    /// </para>
     /// </remarks>
     public async Task<OperationResult<SentResult>> ResendInviteAsync(
         string userId, string? inviterLocale, string actor, CancellationToken ct)
@@ -214,7 +222,7 @@ public sealed class UserInviteOperations(
         var user = await userStore.GetAsync(userId, ct);
         if (user is null)
             return OperationResult<SentResult>.NotFound("user_not_found");
-        if (user.EmailConfirmed)
+        if (user.EmailConfirmed && !MovedAddress.IsMarked(user))
             return OperationResult<SentResult>.Invalid("already_accepted");
 
         if (!HasAccepted(user))
@@ -278,8 +286,10 @@ public sealed class UserInviteOperations(
         return user ?? throw new InvalidOperationException($"User {userId} could not be written while being invited again: {outcome}");
     }
 
-    // A mailed link confirms the address; a sign-in through a trusted connection only records it.
-    private static bool IsAccepted(AuthUser account) => account.EmailConfirmed || HasAccepted(account);
+    // A mailed link confirms the address; a sign-in through a trusted connection only records it. Neither says
+    // anything of an address a directory has moved the account to since.
+    private static bool IsAccepted(AuthUser account) =>
+        !MovedAddress.IsMarked(account) && (account.EmailConfirmed || HasAccepted(account));
 
     private string UnguessablePasswordHash() =>
         passwordHasher.HashPassword(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));

@@ -106,7 +106,9 @@ Sau đó, người dùng đăng nhập bình thường bằng mật khẩu mới
    *hiện đang* được đặt tạm, áp dụng hồ sơ/thuộc tính đã đặt tạm, chạy **`ReprovisionAsync`** (xem
    mục tiếp theo), rồi nâng `PendingPasswordHash` thành `PasswordHash` và xoay vòng security stamp
    một lần nữa. Nếu việc cấp phát từ chối việc nâng cấp, thông tin xác thực và hồ sơ đã đặt tạm bị loại bỏ và
-   tài khoản vẫn không mật khẩu và vẫn có thể nhận lại, nên không có gì dở dang được lưu lại.
+   tài khoản vẫn không mật khẩu và vẫn có thể nhận lại, nên không có gì dở dang được lưu lại. Trên tài khoản mà
+    [một thư mục đã đổi địa chỉ](scim#a-change-of-address) và chưa ai chứng minh, việc xác nhận trước tiên gỡ các yếu tố
+    thứ hai, passkey, đăng nhập công ty và phiên trước đó: người nhận lại tài khoản được coi là người mới. Khi không thể đăng nhập bằng mật khẩu ở địa chỉ đó (tên miền được định tuyến đến một kết nối, hoặc một quy tắc đăng nhập loại mật khẩu), không thể nhận lại tài khoản như vậy, và yêu cầu nhận lại đã gửi trước đó bị từ chối khi bấm liên kết với `address_changed_contact_admin`.
 
 Nếu một lần nhận lại thứ hai được gửi trước khi lần đầu được xác nhận, nó thay thế thông tin xác thực đã đặt tạm và
 liên kết đầu tiên ngừng hoạt động: xác nhận nó sẽ trả về `claim_superseded` (JSON `400`, hoặc chuyển hướng tới

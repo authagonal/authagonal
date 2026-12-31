@@ -121,7 +121,9 @@ Content-Type: application/json
 
 `isActive` desactiva o reactiva la cuenta. `emailConfirmed` (que también se acepta como `emailVerified`)
 marca la dirección como confirmada sin enviar un correo de verificación, para cuando la posesión se ha
-demostrado de otro modo.
+demostrado de otro modo. También abre una cuenta cuya [dirección cambió un directorio](scim#a-change-of-address),
+conservando sus métodos de inicio de sesión, también cuando la cuenta ya figura como confirmada. Por eso, un formulario que
+devuelve `emailConfirmed: true` en cada guardado confirma una dirección así.
 
 Cambiar `organizationId`, o desactivar la cuenta, provoca:
 - La rotación del SecurityStamp (invalida todas las sesiones de cookie en un plazo de 30 minutos)
@@ -192,7 +194,8 @@ Content-Type: application/json
 
 La vía de soporte para alguien que ha perdido el acceso a una cuenta cuya dirección ya no le llega. Está sujeta
 a la política de contraseñas. Revoca todos los tokens de actualización y rota el security stamp: un cambio de
-contraseña que deja en marcha las sesiones antiguas no ha cambiado quién puede actuar como esa persona.
+contraseña que deja en marcha las sesiones antiguas no ha cambiado quién puede actuar como esa persona. No demuestra una
+[dirección que cambió un directorio](scim#a-change-of-address): esa cuenta sigue cerrada hasta que se demuestre la dirección.
 
 ### Desbloquear un usuario {#unlock-a-user}
 
@@ -219,11 +222,15 @@ Elimina el usuario, revoca todas las concesiones y lo desaprovisiona de todas la
 POST /api/v1/profile/confirm-email?token={token}
 ```
 
+Marca la dirección como confirmada, con el token de un correo de verificación. También abre una cuenta cuya [dirección cambió un directorio](scim#a-change-of-address), conservando sus métodos de inicio de sesión.
+
 ### Enviar el correo de verificación {#send-verification-email}
 
 ```
 POST /api/v1/profile/{userId}/send-verification-email
 ```
+
+Envía por correo el enlace que confirma la dirección; `400 already_confirmed` cuando ya está confirmada. El enlace va al endpoint público `/api/auth/confirm-email`, así que seguirlo no abre una cuenta cuya [dirección cambió un directorio](scim#a-change-of-address).
 
 ### Vincular una identidad externa {#link-external-identity}
 
@@ -286,7 +293,7 @@ Devuelve `200` con `{ "userId": "...", "email": "ada@acme.com" }` (la dirección
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Genera un enlace nuevo y lo envía. Devuelve `200` con `{ "sent": true }`. `404 user_not_found` para un usuario desconocido, `400 already_accepted` una vez confirmada la dirección (use un restablecimiento de contraseña, cuyo correo solo se envía a una cuenta que tiene contraseña) y `502 invite_email_failed` cuando no se puede enviar el correo. Cuando la dirección nunca se confirmó y en la cuenta no consta ninguna aceptación para la dirección que tiene ahora, primero se eliminan su contraseña, los inicios de sesión externos, los segundos factores, las sesiones y los grants, salvo los enlaces de contraseña y de invitación ya enviados. Una cuenta de una versión anterior que siga sin confirmar no tiene ese registro, salvo que un inicio de sesión a través de una conexión de confianza lo haya hecho desde la actualización; hasta entonces, eso incluye a la que aceptó una invitación en v0.32.0 solo iniciando sesión a través de una conexión: el reenvío la empieza de cero y la persona vuelve a aceptar desde el correo. Véase [Organizaciones](organizations).
+Genera un enlace nuevo y lo envía. Devuelve `200` con `{ "sent": true }`. `404 user_not_found` para un usuario desconocido, `400 already_accepted` una vez confirmada la dirección (use un restablecimiento de contraseña, cuyo correo solo se envía a una cuenta que tiene contraseña) y `502 invite_email_failed` cuando no se puede enviar el correo. Mientras un [cambio de dirección](scim#a-change-of-address) hecho por un directorio está sin demostrar, no hay `already_accepted`, esté confirmada o no: lo que la cuenta tenía se elimina y el enlace se envía a la nueva dirección. Cuando la dirección nunca se confirmó y en la cuenta no consta ninguna aceptación para la dirección que tiene ahora, primero se eliminan su contraseña, los inicios de sesión externos, los segundos factores, las sesiones y los grants, salvo los enlaces de contraseña y de invitación ya enviados. Una cuenta de una versión anterior que siga sin confirmar no tiene ese registro, salvo que un inicio de sesión a través de una conexión de confianza lo haya hecho desde la actualización; hasta entonces, eso incluye a la que aceptó una invitación en v0.32.0 solo iniciando sesión a través de una conexión: el reenvío la empieza de cero y la persona vuelve a aceptar desde el correo. Véase [Organizaciones](organizations).
 
 ## Gestión de MFA {#mfa-management}
 

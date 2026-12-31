@@ -1,3 +1,4 @@
+using System.Globalization;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
@@ -114,6 +115,10 @@ public static class UserinfoEndpoint
             // this is the check that does not depend on the revocation list being complete or on the host
             // having registered a revoked-token store at all.
             if (!user.IsActive)
+                return UnauthorizedWithChallenge();
+
+            // For the same reason: a directory gave the account another address, which nobody has proven since.
+            if (MovedAddress.Ends(user, result.Claims.TryGetValue("iat", out var iat) ? Convert.ToInt64(iat, CultureInfo.InvariantCulture) : 0))
                 return UnauthorizedWithChallenge();
 
             var claims = new Dictionary<string, object?> { ["sub"] = user.Id };

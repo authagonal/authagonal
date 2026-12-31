@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
@@ -8,6 +9,8 @@ using Authagonal.Protocol;
 using Authagonal.Protocol.Endpoints;
 using Authagonal.Protocol.Services;
 using Authagonal.Server.Services;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 
 namespace Authagonal.Server.Endpoints;
 
@@ -64,10 +67,14 @@ public static class TokenEndpoint
 
                 var result = grantType switch
                 {
+                    GrantTypes.AuthorizationCode when await IsForAMovedAccountAsync(form["code"].FirstOrDefault(), grantStore, userStore, ct)
+                        => TokenGrantHandlers.TokenError("invalid_grant", "The email address of this account has changed and has not been proven since"),
                     GrantTypes.AuthorizationCode => await TokenGrantHandlers.HandleAuthorizationCode(form, tokenService, clientId, ct),
                     GrantTypes.RefreshToken => await TokenGrantHandlers.HandleRefreshToken(form, tokenService, clientId, ct),
                     GrantTypes.ClientCredentials => await TokenGrantHandlers.HandleClientCredentials(form, tokenService, clientId, ct),
                     GrantTypes.DeviceCode => await HandleDeviceCode(form, tokenService, grantStore, userStore, subjectResolver, rateLimiter, keyManager, client, ct),
+                    GrantTypes.TokenExchange when await IsFromBeforeAMoveAsync(form["subject_token"].FirstOrDefault(), userStore, keyManager, ct)
+                        => TokenGrantHandlers.TokenError("invalid_grant", "subject_token has been revoked"),
                     GrantTypes.TokenExchange => await TokenGrantHandlers.HandleTokenExchange(form, tokenService, clientId, ct),
                     _ => throw new UnreachableException()
                 };
@@ -92,6 +99,43 @@ public static class TokenEndpoint
         .WithTags("OAuth");
 
         return app;
+    }
+
+    /// <summary>
+    /// Whether an authorization code is for an account that a directory moved to an address nobody has proven since (see
+    /// <see cref="MovedAddress"/>). The move removes such codes; this holds where that failed, and for one stored just
+    /// after it by a request already under way.
+    /// </summary>
+    private static async Task<bool> IsForAMovedAccountAsync(
+        string? code, IGrantStore grantStore, IUserStore userStore, CancellationToken ct) =>
+        !string.IsNullOrEmpty(code)
+        && await grantStore.GetAsync(code, ct) is { Type: PersistedGrantTypes.AuthorizationCode, SubjectId: { Length: > 0 } userId }
+        && await userStore.GetAsync(userId, ct) is { } user
+        && MovedAddress.IsMarked(user);
+
+    /// <summary>
+    /// Whether a subject token was issued before a directory moved its account to an address nobody has proven since
+    /// (see <see cref="MovedAddress"/>). The move revokes such tokens; this holds where that failed. Only the signature
+    /// is judged here, so that nothing is looked up for a token this server did not issue; the exchange does the rest.
+    /// </summary>
+    private static async Task<bool> IsFromBeforeAMoveAsync(
+        string? subjectToken, IUserStore userStore, Authagonal.Core.Services.IKeyManager keyManager, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(subjectToken))
+            return false;
+
+        var token = await new JsonWebTokenHandler().ValidateTokenAsync(subjectToken, new TokenValidationParameters
+        {
+            IssuerSigningKeys = keyManager.GetSecurityKeys().Select(ProtocolSigningKeyOps.JwkToSecurityKey).ToList(),
+            ValidateIssuerSigningKey = true,
+            ValidateIssuer = false,
+            ValidateAudience = false,
+            ValidateLifetime = false,
+        });
+        return token.IsValid
+            && token.Claims.TryGetValue("sub", out var subject) && subject is string { Length: > 0 } userId
+            && await userStore.GetAsync(userId, ct) is { } user
+            && MovedAddress.Ends(user, token.Claims.TryGetValue("iat", out var iat) ? Convert.ToInt64(iat, CultureInfo.InvariantCulture) : 0);
     }
 
     private static async Task<IResult> HandleDeviceCode(
@@ -166,6 +210,9 @@ public static class TokenEndpoint
         var user = await userStore.GetAsync(data.SubjectId, ct);
         if (user is null || !user.IsActive)
             return TokenGrantHandlers.TokenError("invalid_grant", "User not found or inactive");
+        // Approved from a session that a change of the account's address has ended (see MovedAddress).
+        if (MovedAddress.IsMarked(user))
+            return TokenGrantHandlers.TokenError("invalid_grant", "The email address of this account has changed and has not been proven since");
 
         // Before the consume: a node that cannot sign must leave the device code redeemable.
         SigningKeyUnavailableException.Require(keyManager);
