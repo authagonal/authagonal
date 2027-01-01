@@ -97,7 +97,7 @@ Registe as suas implementações **antes** de chamar `AddAuthagonal()`: a Authag
 |---|---|---|
 | `IEmailService` | Enviar emails de verificação, de redefinição da palavra-passe e de conta já existente | Remetente Resend integrado quando `Email:ResendApiKey` está definido; caso contrário, sem efeito (descarta sem aviso) |
 | `IAuthHook` | Controlar ou auditar eventos de início de sessão, de registo e de tokens | Sem efeito |
-| `IProvisioningOrchestrator` | Aprovisionar utilizadores em aplicações a jusante no momento da autorização | Aprovisionamento TCC |
+| `IProvisioningOrchestrator` | Aprovisionar utilizadores em aplicações a jusante quando são criados e no momento da autorização | Aprovisionamento TCC |
 | `ISecretProvider` | Resolver segredos de cliente | Texto simples (ou Key Vault com `SecretProvider:VaultUri`) |
 
 #### Exemplo: hook de auditoria {#example-audit-hook}
@@ -209,13 +209,13 @@ Em implementações expostas ao público, desative os endpoints de administraç�
 dotnet run
 ```
 
-O servidor arranca no URL configurado, servindo o documento de descoberta OIDC em `/.well-known/openid-configuration`, a interface de início de sessão em `/login` e todas as APIs de autenticação/administração.
+O servidor arranca no URL configurado, servindo o documento de descoberta OIDC em `/.well-known/openid-configuration` e todas as APIs de autenticação/administração. O pacote `Authagonal.Server` não contém ficheiros de interface, pelo que não há interface de início de sessão em `/login` até compilar uma para `wwwroot` (Parte 2).
 
 ---
 
 ## Parte 2: Interface de início de sessão personalizada {#part-2-custom-login-ui}
 
-A SPA de início de sessão predefinida funciona de imediato, mas pode substituí-la pela sua própria aplicação React que importa componentes e clientes de API do pacote npm `@authagonal/login`.
+A imagem Docker traz a SPA de início de sessão predefinida. O pacote NuGet não, por isso um anfitrião que use a biblioteca compila a sua própria para `wwwroot`. Esta parte faz isso com uma aplicação React que importa componentes e clientes de API do pacote npm `@authagonal/login`.
 
 ### Criar a estrutura do frontend {#scaffold-the-frontend}
 

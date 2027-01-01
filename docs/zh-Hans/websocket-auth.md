@@ -15,7 +15,8 @@ Browser ──GET /bff/ws-ticket──► BFF ──(store token under ticket in
 Browser ──wss://api/…?ticket=── ► API host ──TryRedeemWsTicketAsync──► access token ──► authenticate socket
 ```
 
-## 1. 在 BFF 上启用 {#1-enable-it-on-the-bff}
+## 1. 在 BFF 上启用
+{: id="1-enable-it-on-the-bff"}
 
 ws-ticket 需要显式启用，并且 BFF 和你的 API 宿主必须共享**同一个**分布式缓存（生产环境中为 Redis），这样 API 宿主才能读取 BFF 写入的内容：
 
@@ -30,7 +31,8 @@ builder.Services.AddAuthagonalBff(o =>
 });
 ```
 
-## 2. 签发并连接（浏览器） {#2-mint--connect-browser}
+## 2. 签发并连接（浏览器）
+{: id="2-mint--connect-browser"}
 
 `GET {BasePath}/ws-ticket` 需要会话 Cookie 和 BFF 的防伪请求头（与任何 BFF 调用相同）。它返回一个不透明票据，该票据绑定到会话中刚刚刷新过的访问令牌。获取票据、建立连接，然后丢弃它。永远不要持久化保存它：
 
@@ -44,7 +46,8 @@ async function openSocket() {
 }
 ```
 
-## 3. 兑换票据（API 宿主） {#3-redeem-it-api-host}
+## 3. 兑换票据（API 宿主）
+{: id="3-redeem-it-api-host"}
 
 在套接字的升级请求中取出 `ticket`，并通过共享缓存将其兑换为访问令牌。`TryRedeemWsTicketAsync` 会查找令牌并**删除**该键，因此一个票据恰好只能使用一次：
 

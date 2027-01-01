@@ -28,7 +28,7 @@ nav_order: 14
 
 组织通过 `IOrganizationStore` 存储。在创建任何组织之前，必须先有一个持久化实现。内置的默认实现是空的且只读的，会拒绝写入，并在消息中指出缺失的注册。这是有意为之：组织记录决定令牌的签发，而进程本地的字典会让每个尚未得知撤销的节点继续签发令牌。
 
-自定义组织存储必须持久化 `Organization.DomainsCheckedAt`，以及每个域名上的 `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`。自定义成员关系存储必须持久化成员关系的 `NeverAdmitted` 及其完整的 `Scim` 关联，其中包括 `TurnedOff` 和 `RefusedUserName`。
+自定义组织存储必须持久化 `Organization.SignInRules`、`Organization.Scim` 和 `Organization.DomainsCheckedAt`，以及每个域名上的 `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`。自定义成员关系存储必须持久化成员关系的 `GroupRoles`、`NeverAdmitted` 及其完整的 `Scim` 关联，其中包括 `TurnedOff` 和 `RefusedUserName`。自定义 SCIM 令牌存储必须持久化 `ScimToken.OrganizationScoped`：读回时缺少它的组织范围令牌会以 `401` 被拒绝。自定义 SCIM 组存储必须在每次写入时设置新的 `ScimGroup.WriteId`，并持久化它和 `ScimGroup.Unconfirmed`。
 
 ```csharp
 await organizationStore.UpsertAsync(new Organization
@@ -131,7 +131,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 使用本库的 SQL、DynamoDB 和 Azure Table 存储时，与组织删除重叠的更新返回 `404 organization_not_found`，不会把组织写回。
 
-失败时返回 `{ "error": "<code>", "error_description": "..." }`,状态为 `400`(输入无效)、`404`(未找到)、`409`(冲突)或 `502`(`invite_email_failed`)。
+失败时返回 `{ "error": "<code>", "error_description": "..." }`,状态为 `400`(输入无效)、`404`(未找到)、`409`(冲突)或 `502`(`invite_email_failed`)。一个组织连同域名、元数据和品牌设置是作为单个条目存储的,因此超出存储提供程序能容纳大小的组织(在 Azure Tables 上,单个属性 64 KiB 或总计 1 MiB;在 DynamoDB 上为 400 KB)会得到 `400 organization_too_large`。
 
 ## 域名验证 {#domain-verification}
 

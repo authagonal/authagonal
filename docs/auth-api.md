@@ -457,6 +457,8 @@ POST /api/auth/mfa/totp/confirm
 
 When the confirm is the last step of a password sign-in by a user flagged to change their password (it was made with a setup token), the enrolment stands, the setup token is spent, and the answer is `403 password_change_required` with a `resetToken` (see [Login](#login)). The WebAuthn confirm below does the same.
 
+With a setup token, confirming completes a sign-in, so a locked account is refused with `423 locked_out`, as `/api/auth/mfa/verify` refuses it. This holds for the WebAuthn confirm below too.
+
 ### WebAuthn / Passkey Setup
 
 ```

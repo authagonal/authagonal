@@ -165,7 +165,7 @@ A ferramenta de restauração lê um diretório de backup e grava as entidades d
 
 **Merge**: Cada entidade é inserida ou mesclada. As propriedades presentes no backup sobrescrevem as propriedades correspondentes na entidade existente, mas as propriedades que existem na tabela ativa mas não no backup são preservadas. Útil para restaurações parciais.
 
-**Clean**: Todas as entidades existentes em cada tabela de destino são excluídas antes de restaurar. Isto produz uma réplica exata do estado do backup, ao custo de uma varredura completa de tabela (potencialmente lenta) para excluir os dados existentes.
+**Clean**: Todas as entidades existentes em cada tabela que o backup capturou são excluídas antes de restaurar, incluindo tabelas que estavam vazias no momento do backup. Isto produz uma réplica exata do estado do backup, ao custo de uma varredura completa de tabela (potencialmente lenta) para excluir os dados existentes.
 
 ### Fidelidade de Tipos
 

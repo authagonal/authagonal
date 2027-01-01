@@ -141,7 +141,8 @@ O site de documentação utiliza uma abordagem baseada em diretórios. As págin
 
 Para adicionar suporte a um novo idioma (por exemplo, italiano `it`):
 
-### 1. Servidor {#1-server}
+### 1. Servidor
+{: id="1-server"}
 
 Crie um novo ficheiro `.resx` copiando o ficheiro em inglês e traduzindo os valores:
 
@@ -155,7 +156,8 @@ Adicione `"it"` a `SupportedLocales.All` em `src/Authagonal.Server/Services/Supp
 public static readonly string[] All = ["en", "zh-Hans", "de", "fr", "es", "vi", "pt", "ja", "ar", "af", "hi", "it"];
 ```
 
-### 2. Interface de início de sessão {#2-login-ui}
+### 2. Interface de início de sessão
+{: id="2-login-ui"}
 
 Crie um novo ficheiro JSON de tradução copiando `en.json` e traduzindo os valores:
 
@@ -172,7 +174,8 @@ import it from './it.json';
 { code: 'it', label: 'Italiano', resource: it },
 ```
 
-### 3. Documentação {#3-documentation}
+### 3. Documentação
+{: id="3-documentation"}
 
 Crie um novo diretório com os ficheiros markdown traduzidos:
 

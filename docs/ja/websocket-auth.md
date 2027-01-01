@@ -15,7 +15,8 @@ Browser ──GET /bff/ws-ticket──► BFF ──(store token under ticket in
 Browser ──wss://api/…?ticket=── ► API host ──TryRedeemWsTicketAsync──► access token ──► authenticate socket
 ```
 
-## 1. BFF で有効にする {#1-enable-it-on-the-bff}
+## 1. BFF で有効にする
+{: id="1-enable-it-on-the-bff"}
 
 ws-ticket はオプトインです。また、BFF が書き込んだものを API ホストが読み取れるよう、BFF と API ホストの両方が**同じ**分散キャッシュ (本番環境では Redis) を共有する必要があります。
 
@@ -30,7 +31,8 @@ builder.Services.AddAuthagonalBff(o =>
 });
 ```
 
-## 2. 発行して接続する (ブラウザ) {#2-mint--connect-browser}
+## 2. 発行して接続する (ブラウザ)
+{: id="2-mint--connect-browser"}
 
 `GET {BasePath}/ws-ticket` には、セッション Cookie と BFF の偽造防止ヘッダーが必要です (他の BFF 呼び出しと同じです)。このエンドポイントは、セッションの更新したばかりのアクセストークンに束縛された不透明なチケットを返します。取得して接続したら、チケットは破棄してください。決して保存しないでください。
 
@@ -44,7 +46,8 @@ async function openSocket() {
 }
 ```
 
-## 3. 引き換える (API ホスト) {#3-redeem-it-api-host}
+## 3. 引き換える (API ホスト)
+{: id="3-redeem-it-api-host"}
 
 ソケットのアップグレードリクエストで `ticket` を取り出し、共有キャッシュを使ってアクセストークンと引き換えます。`TryRedeemWsTicketAsync` はトークンを検索してキーを**削除**するため、チケットはちょうど 1 回だけ機能します。
 

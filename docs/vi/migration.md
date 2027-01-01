@@ -23,7 +23,7 @@ SqlClient chỉ nằm trong gói này, nên các host không di chuyển dữ li
 - **Hosted runner không làm được việc này.** Nó chạy nền trong một máy chủ đã đang lắng nghe (mặc định nó khởi động sau 30 giây). Hãy tắt nó trong khi CLI chạy.
 - **Bạn có bị ảnh hưởng không?** Có, nếu báo cáo của lần chạy thật gần nhất có lỗi `Mfa:`, hoặc lần chạy đó chưa bao giờ kết thúc. Để kiểm tra, chạy CLI của bản phát hành này với `--DryRun true`: `MfaCredentialsCreated` lớn hơn `0` nghĩa là vẫn còn yếu tố cần sao chép (yếu tố của người dùng chưa có ở đích cũng được tính). Nó cũng nêu tên, trong một cảnh báo, những ai đã có yếu tố riêng thay cho yếu tố của nguồn.
 
-Chạy CLI cho đến khi nó thoát với `0`. Nếu CLI không ghi được vào đích của bạn, vì đích mã hóa PII hoặc không phải Azure Table Storage, hãy giữ cho các lượt đăng nhập không đến máy chủ đã nâng cấp cho đến khi hosted runner hoàn tất không có lỗi.
+Chạy CLI cho đến khi nó thoát với `0`. Nếu CLI không ghi được vào đích của bạn, vì đích mã hóa PII hoặc không phải Azure Table Storage, hãy giữ cho các lượt đăng nhập không đến máy chủ đã nâng cấp cho đến khi hosted runner hoàn tất không có lỗi. Hãy đặt cho runner một `Migration:Version` mới: một bản phát hành trước v0.22.0 có thể đánh dấu một lần chạy là completed dù một lượt đã thất bại, và runner bỏ qua một version đã hoàn tất. Dù đích của bạn là gì, nó giữ marker đó trong Azure Table Storage, nên nó cần `Storage:ConnectionString` hoặc `Storage:TableServiceUri`. Trên một host SQL hoặc DynamoDB đăng ký provider của mình trước `AddAuthagonal`, như [Cài đặt](installation) trình bày, một trong hai thiết lập đó trong cấu hình của máy chủ cũng chuyển vòng khóa Data Protection của nó sang Azure Blob Storage, nên những người đang đăng nhập bị đăng xuất; nếu hiện nay máy chủ của bạn không chạy với thiết lập nào trong số đó, hãy chỉ đưa nó cho `AddAuthagonalDuendeMigration`, trong một `IConfiguration` riêng cũng chứa section `Migration`, và vòng khóa vẫn ở nguyên chỗ.
 
 ## Hosted runner {#hosted-runner}
 
@@ -89,19 +89,21 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
   --DryRun true
 ```
 
+Dòng lệnh được kiểm tra trước khi kết nối tới hoặc ghi bất cứ thứ gì. Một đối số mà công cụ không biết, một tùy chọn thiếu giá trị hoặc một giá trị nó không đọc được (một công tắc được cho giá trị khác `true` hoặc `false`, một chế độ nó không có) sẽ được báo và công cụ thoát với mã `1`. Một công tắc đứng một mình nghĩa là `true`, `--dry-run` giống với `--DryRun`, và tên cũng như giá trị không phân biệt chữ hoa chữ thường. `--help` liệt kê các tùy chọn. Dry run không ghi gì vào đích và không tạo bảng nào trong đó.
+
 ## Những gì được di chuyển {#what-gets-migrated}
 
 | Nguồn (SQL Server) | Đích | Ghi chú |
 |---|---|---|
 | `AspNetUsers` + `AspNetUserClaims` | Người dùng + chỉ mục email/tên | Id được giữ nguyên văn. Gộp claim: `given_name`→FirstName, `family_name`→LastName, `company`→CompanyName, `org_id`→OrganizationId (cả các biến thể xmlsoap); claim email bị bỏ; mọi thứ khác → thuộc tính tùy chỉnh. Kiểu claim được so sánh không phân biệt hoa thường, nên `Company`, `company` và `COMPANY` là một claim và mọi kiểu claim khác, chẳng hạn `Industry`, viết theo kiểu hoa thường nào cũng thành một thuộc tính tùy chỉnh; các claim được đọc theo thứ tự `Id` của claim và dòng cuối cùng của mỗi kiểu được ưu tiên. Hash mật khẩu null (người dùng chỉ dùng SSO bên ngoài) không thành vấn đề. Khi `AspNetUsers` ở nguồn có chúng, các cột `FirstName`, `LastName`, `DateCreated`, `IsBlocked`, `IsDeleted`, `ChangePassword` và `PhoneNumberConfirmed` cũng được mang theo (với lược đồ kiểu IdentityExpress; lược đồ Duende thuần không có các cột này vẫn được di chuyển như trước): cột `FirstName`/`LastName` không rỗng được ưu tiên hơn các claim `given_name`/`family_name`, người dùng bị chặn hoặc đã xóa được di chuyển ở trạng thái không hoạt động (`IsActive = false`, nên họ không thể đăng nhập), `DateCreated` trở thành ngày tạo của người dùng (nếu không thì là thời điểm di chuyển), `ChangePassword` buộc người dùng đổi mật khẩu ở lần đăng nhập bằng mật khẩu đầu tiên, và `PhoneNumberConfirmed` được giữ cùng với số điện thoại (xem bên dưới). Hash BCrypt, ASP.NET Identity V2 và ASP.NET Identity V3 (mọi PRF của Microsoft: HMAC-SHA1, SHA256, SHA512) xác minh được mà không cần thay đổi và được nâng cấp lên PBKDF2 gốc ở lần đăng nhập kế tiếp. |
-| `AspNetUserLogins` | UserLogins | `409 Conflict` = bỏ qua (idempotent) |
+| `AspNetUserLogins` | UserLogins | Một đăng nhập mà đích đã có trên người dùng khác thì ở nguyên đó, kèm cảnh báo; trong số nhiều dòng nguồn cho cùng một provider và key, dòng không bị xóa, rồi không bị chặn, rồi có user id nhỏ nhất được chọn |
 | `AspNetRoles` + `AspNetUserRoles` | Role + liên kết role của người dùng | Bảng ánh xạ id role→tên phân giải các phân công cho người dùng |
 | `ApiScopes` + `IdentityResources` | Scope | Các tên đã tồn tại (từ dữ liệu nạp sẵn) bị bỏ qua; claim của scope được sao chép |
 | `Clients` của Duende + các bảng con | Client | Secret được gắn nhãn `SHA256$`/`SHA512$` theo độ dài digest (các loại khác bị bỏ kèm cảnh báo); secret hết hạn bị bỏ qua; client được nạp sẵn từ cấu hình được ưu tiên (bản di chuyển bị bỏ qua) |
 | `ApiResources` của Duende | (làm phẳng) | Audience → các client do việc di chuyển tạo ra; claim của resource → các scope do việc di chuyển tạo ra |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | CSV `AllowedDomains` được tách thành các bản ghi tên miền SSO |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | Tách tên miền theo cùng cách |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Secret TOTP base32→được bảo vệ (`duende-totp`); mã khôi phục được băm (`duende-rc-{n}`); chỉ cho người dùng có `TwoFactorEnabled`; người dùng bị bỏ qua nếu đã có MFA |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Secret TOTP base32→được bảo vệ (`duende-totp`); mã khôi phục được băm (`duende-rc-{n}`); chỉ cho người dùng có `TwoFactorEnabled`; được ghi trước dòng của người dùng mà lần chạy tạo ra; người dùng đã có ở đích với bất kỳ thông tin xác thực đã xác nhận nào bị bỏ qua |
 | `PersistedGrants` của Duende (refresh token) | Grant | **Không thể thực hiện với Duende nguyên bản**, xem bên dưới. Cần `MigrateRefreshTokens` *và* `SourceGrantKeysAreUnhashed`; nếu không sẽ bị bỏ qua kèm cảnh báo và người dùng phải đăng nhập lại. |
 
 ### Đổi mật khẩu, xác nhận số điện thoại, claim và kiểu cột {#password-change-phone-confirmation-claims-and-column-types}
@@ -128,7 +130,9 @@ Với người dùng bị bỏ qua và chưa có dòng ở đích, không có g�
 
 ### Người dùng hai yếu tố {#two-factor-users}
 
-`TwoFactorEnabled` được chuyển thành `MfaEnabled`, dù có sao chép được yếu tố hay không. Chỉ khóa trình xác thực và mã khôi phục được di chuyển, và chỉ cho người dùng đang bật xác thực hai yếu tố: ASP.NET Identity tạo khóa ngay lần đầu người dùng mở trang thiết lập, nên khi xác thực hai yếu tố đang tắt, khóa có thể chưa bao giờ được xác minh, và cả khóa lẫn mã khôi phục đều không được sao chép. Người bật xác thực hai yếu tố mà không có yếu tố nào để sao chép (thường là mã qua email hoặc SMS) vẫn giữ MFA và được yêu cầu thiết lập một yếu tố ở lần đăng nhập tiếp theo.
+`TwoFactorEnabled` được chuyển thành `MfaEnabled` dù có sao chép được yếu tố hay không. Chỉ khóa trình xác thực và mã khôi phục được di chuyển, và chỉ cho người dùng đang bật xác thực hai yếu tố: ASP.NET Identity tạo khóa ngay lần đầu người dùng mở trang thiết lập của nó, nên khi xác thực hai yếu tố đang tắt, khóa có thể chưa bao giờ được xác minh, và cả khóa lẫn mã khôi phục đều không được sao chép. Trong ASP.NET Identity, xác thực hai yếu tố mà không có khóa trình xác thực thường có nghĩa là mã qua email hoặc SMS, vốn không có gì để sao chép. Tắt MFA cho những người dùng đó sẽ gỡ bỏ một lớp bảo vệ họ đã có, nên nó vẫn bật: ở lần đăng nhập kế tiếp (bằng mật khẩu, hoặc qua một kết nối SAML hay OIDC có thử thách MFA), họ được yêu cầu thiết lập một yếu tố trước khi nhận phiên, bất kể `MfaPolicy` của client là gì. Cho đến lúc đó, chỉ riêng yếu tố thứ nhất của họ quyết định ai được đăng ký.
+
+Người dùng mà lần chạy tạo ra nhận khóa trình xác thực và mã khôi phục trước dòng của họ, nên lần chạy có thể ghi vào một đích đang phục vụ đăng nhập. Thứ tự tương tự áp dụng khi `Upsert` bật MFA cho một người dùng đã có ở đó. Nếu một yếu tố không lưu được, dòng không được ghi, lượt người dùng thất bại, và chạy lại sẽ hoàn tất nó. Cho đến khi lượt MFA ở cuối xử lý tới họ, một người dùng bật xác thực hai yếu tố ở nguồn trong lúc lần chạy đang đọc người dùng vẫn có thể bật MFA mà không có yếu tố, cũng như một người dùng mà [một lần chạy trước đã để lại như vậy](#before-you-upgrade-finish-an-unfinished-migration).
 
 Chạy lại với `Upsert` không tắt MFA của người dùng đang bật MFA và có yếu tố đã xác nhận ở đích, bất kể nguồn ghi gì. Vì vậy, tắt xác thực hai yếu tố ở nguồn sau khi người dùng đó đã được di chuyển sẽ không tác động đến họ; hãy đặt lại ở đích nếu đó là điều bạn muốn.
 
@@ -139,12 +143,14 @@ Chạy lại với `Upsert` không tắt MFA của người dùng đang bật MF
 
 `DELETE /api/v1/profile/{userId}/mfa` gỡ mọi yếu tố, tắt MFA và kết thúc các phiên của người dùng; với chính sách `Required`, họ đăng ký lại ở lần đăng nhập tiếp theo. `DELETE /api/v1/profile/{userId}/mfa/{credentialId}` gỡ một yếu tố.
 
+Lần chạy cảnh báo kèm số người dùng mà nó mang sang với MFA đang bật và không có yếu tố (một lần thiết lập yếu tố chưa bao giờ hoàn tất không được tính là một yếu tố) cùng id của 20 người đầu tiên (theo thứ tự id), để bạn có thể báo trước cho họ hoặc đặt lại cho họ.
+
 ## Tùy chọn {#options}
 
 | Tùy chọn | Mặc định | Mô tả |
 |---|---|---|
 | `Enabled` | `false` | Công tắc chính cho hosted runner |
-| `DryRun` | `false` | Duyệt nguồn và tạo báo cáo kiểm tra đầy đủ (bộ ký tự/độ dài id, email trùng lặp, danh mục bảng/cột, số lượng theo từng lượt) mà không ghi gì |
+| `DryRun` | `false` | Duyệt nguồn và tạo báo cáo kiểm tra đầy đủ (bộ ký tự/độ dài id, email trùng lặp, danh mục bảng/cột, số lượng theo từng lượt) mà không ghi gì. Số người dùng, số đăng nhập và các cảnh báo xung đột của nó là của một lần chạy thật trên đích ở trạng thái hiện tại, với một ngoại lệ: dry run không sửa chỉ mục nào, nên khi một người dùng ở đích không được lập chỉ mục theo email dùng chung một địa chỉ, nó có thể nêu người kia là người được giữ địa chỉ |
 | `Version` | `"1"` | Marker của lần chạy. Tăng giá trị để chạy lại một đợt quét phần chênh lệch. Chỉ marker `Completed`, không phải `DryRun`, mới chặn việc chạy lại |
 | `UsersMode` | `CreateOnly` | `CreateOnly` bỏ qua người dùng đã tồn tại; `Upsert` ghi đè. **Không bao giờ dùng `Upsert` sau khi chuyển đổi**: nó ghi dữ liệu nguồn đè lên những gì đã thay đổi ở đây từ đó (mật khẩu, khóa tài khoản, vô hiệu hóa, security stamp, các trường hồ sơ). MFA vẫn bật cho người dùng có yếu tố đã xác nhận ở đây. [Những gì bị ghi đè](#what-an-upsert-rerun-overwrites). |
 | `MigrateClients` | `true` | Di chuyển các OAuth client. Client được nạp sẵn từ cấu hình luôn được ưu tiên và client đã tồn tại bị bỏ qua |
@@ -157,9 +163,11 @@ Chạy lại với `Upsert` không tắt MFA của người dùng đang bật MF
 
 ## Idempotency và đợt quét phần chênh lệch {#idempotency--delta-sweeps}
 
-Mọi lượt chạy đều idempotent (bỏ qua nếu đã tồn tại, id MFA tất định), nên việc di chuyển có thể chạy lại một cách an toàn.
+Mọi lượt chạy đều idempotent (bỏ qua nếu đã tồn tại, id MFA tất định), nên việc di chuyển có thể chạy lại một cách an toàn. Một lần chạy bị dừng giữa lúc ghi dòng của một người dùng và chỉ mục email của họ khiến không thể tìm người dùng đó theo email cho đến lần chạy kế tiếp, lần này sẽ lập chỉ mục cho họ.
 Hãy chạy nó trước thời điểm chuyển đổi vài ngày, rồi tăng `Version` cho một đợt quét phần chênh lệch cuối cùng sát thời điểm chuyển đổi để lấy
 những người dùng đã đăng ký kể từ đó. Các bản ghi đã tồn tại bị bỏ qua (hoặc được cập nhật khi dùng `Upsert`), không bao giờ bị nhân đôi.
+
+Mỗi lần chỉ chạy một đợt di chuyển: không chạy CLI song song với hosted runner, cũng không chạy hai CLI cùng lúc. Một lần chạy phát hiện rằng lần chạy khác vừa ghi dòng của một người dùng sẽ thu hồi lại các yếu tố mà nó đã ghi cho người dùng đó, và đó cũng là các yếu tố của lần chạy kia. Lượt MFA của nó sao chép chúng lại, nhưng nếu lượt người dùng của nó thất bại, người dùng bị để lại với MFA đang bật và không có yếu tố.
 
 ### Những gì một lần chạy lại với `Upsert` ghi đè {#what-an-upsert-rerun-overwrites}
 
@@ -199,6 +207,8 @@ Người dùng đã xóa ở đây không còn ở đích, nên một lần ch�
   ký RSA từ Duende và import nó vào bảng `SigningKeys` sát thời điểm chuyển đổi.
 
 ## Chiến lược chuyển đổi {#cutover-strategy}
+
+Bạn đang nâng cấp một bản triển khai mà một lần chạy di chuyển trước đó chưa hoàn tất? Hãy đọc [Trước khi nâng cấp](#before-you-upgrade-finish-an-unfinished-migration) trước.
 
 1. Triển khai ở trạng thái chưa kích hoạt (`Enabled=false`).
 2. `Enabled=true, DryRun=true` → khởi động lại → xem lại báo cáo tại `/admin/migration/status`.
@@ -288,7 +298,9 @@ Báo cáo được in ra dưới dạng JSON: `TotalLines`, `Imported`, `Updated
 
 - `0`: thành công (hoặc `--ContinueOnError true` với một hoặc nhiều dòng thất bại)
 - `1`: một hoặc nhiều dòng không phân tích/kiểm tra được, và `--ContinueOnError` không được đặt
-- `2`: lần chạy bị hủy: `--OnDuplicate fail` gặp một email đã tồn tại, hoặc thiếu một tùy chọn bắt buộc
+- `2`: lần chạy bị hủy: `--OnDuplicate fail` gặp một email đã tồn tại
+
+Thiếu một tùy chọn bắt buộc hoặc một đối số mà công cụ không hiểu cũng thoát với mã `1`, trước khi kết nối tới bất cứ thứ gì.
 
 ### Idempotency {#idempotency}
 

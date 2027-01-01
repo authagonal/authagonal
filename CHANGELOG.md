@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.33.0], 2027-01-01
 
 ### Upgrading
 - **A SCIM add that a build from master left unfinished is not resumed by itself.** The two marks an unfinished add
@@ -201,6 +201,15 @@
   and `/groups/cancel` for an organization's SCIM groups, and can refuse a change or single members.
 - **New store members, each with a default implementation:** `IOrganizationStore.FindByScimTenantAsync`,
   `IOrganizationMembershipStore.SetGroupRolesAsync` and `IScimGroupStore.TryUpdateAsync`.
+- **Further new members, each with a default implementation.** `IUserProvisionStore.HoldAsync`, `GetHoldsAsync` and
+  `ReleaseHoldAsync`: the defaults keep holds in one process, so a store shared by several servers overrides all three.
+  `IOrganizationMembershipStore.ReplaceIfUnchangedAsync`: the default compares, then writes, which leaves the moment
+  between the two open. `IProvisioningOrchestrator.AbandonAllAsync`: the default calls `DeprovisionAllAsync`.
+  `ITenantContext.PrimaryIssuer`: defaults to `Issuer`; a context whose `Issuer` follows the request's host answers its
+  main issuer here. `ISqlDialect.KeysCanHoldNul`: defaults to `true`; the PostgreSQL dialect answers `false`. The Azure
+  Table, DynamoDB and SQL stores override the store members. Update Member
+  (`PUT /api/v1/organizations/{id}/members/{userId}`) answers `409 membership_changed` when the membership changes
+  under each of its five attempts to write it.
 
 ### Changed
 - **An address a directory changes has to be proven before the account opens again.** A SCIM `PUT` or `PATCH`, from a
@@ -641,14 +650,15 @@
   comments, CDATA sections and processing instructions together; 64 distinct namespace declarations; and 8,192
   characters in an attribute value. A response or logout message over one is answered as unreadable, and pasted
   metadata is refused with a 400. Metadata a provider publishes with more than these stops being accepted.
-- **A token exchange reads the membership again.** The exchanged token carries `org_id`, `org_slug` and `org_name`
-  only when a refresh of the subject token would at that moment: not once the person is suspended in or removed from
-  the organization, or it is disabled. Roles and groups the account no longer holds are left off, with any scope open
-  only to such a role; a request naming that scope gets `invalid_scope`, and a client restricted to organizations gets
-  `invalid_target`. A host with its own `IOidcSubjectResolver` implements `ResolveExchangeStandingAsync` to get the
-  same; without it an exchange copies these claims as before. With the Server's resolver, an exchange for a token
-  whose subject is not in the user store carries no organization, roles or groups when the token names an
-  organization. This is meant: such a subject cannot be told from a deleted account.
+- **A token exchange reads the membership again.** For a subject token that names an organization, the exchanged token
+  carries `org_id`, `org_slug` and `org_name` only when a refresh of the subject token would at that moment: not once
+  the person is suspended in or removed from the organization, or it is disabled. Roles and groups the account no longer
+  holds are left off, with any scope open only to such a role; a request naming that scope gets `invalid_scope`, and a
+  client restricted to organizations gets `invalid_target`. A subject token with no organization is not read again. A
+  host with its own `IOidcSubjectResolver` implements `ResolveExchangeStandingAsync` to get the same; without it an
+  exchange copies these claims as before. With the Server's resolver, an exchange for a token whose subject is not in
+  the user store carries no organization, roles or groups when the token names an organization. This is meant: such a
+  subject cannot be told from a deleted account.
 - **A lapsed domain no longer lets an organization's directory change an account's address.** A SCIM `PUT` or `PATCH`
   changes the address of an account the directory did not create only while the domain of its present address is
   verified by the organization and has not lapsed. Otherwise none of name, language or email is written, and the answer
@@ -4673,7 +4683,7 @@ rejects signature-counter regression.
 ### Added
 
 - **Agentic auth: the building blocks for delegating a user's authority to AI agents** (docs:
-  `docs/agentic-auth.md`; design: `docs/agentic-auth-plan.md`). Every delegated token obeys
+  `docs/agentic-auth.md`). Every delegated token obeys
   `effective = admin ceiling ∩ user consent ∩ task request ∩ subject-token authority`, and authority
   only ever narrows per hop.
   - **Authority algebra** (`Authagonal.Core.Authority`): `AuthoritySet`/`AuthorityGrant`, a typed,
@@ -5014,7 +5024,7 @@ this a minor bump.
 ### Added
 
 - **`prompt=login` at the authorize endpoint.** Honor the OIDC `prompt=login` request to force
-  re-authentication. (Enforcement and the PAR-loop fix landed later: see [Unreleased].)
+  re-authentication. (Enforcement and the PAR-loop fix landed later: see [0.11.0].)
 
 ## [0.10.11], 2026-07-21
 

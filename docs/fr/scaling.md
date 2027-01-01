@@ -12,7 +12,7 @@ Authagonal est conçu pour monter en charge verticalement comme horizontalement,
 
 Tout l'état persistant est conservé dans le stockage sous-jacent (Azure Table Storage, DynamoDB avec le backend AWS, ou PostgreSQL avec le backend SQL auto-hébergé). Il n'existe aucun état en mémoire du processus qui nécessiterait des sessions persistantes (sticky sessions) ou une coordination entre instances :
 
-- **Clés de signature** : chargées depuis Table Storage, rafraîchies toutes les heures
+- **Clés de signature** : chargées depuis Table Storage, rafraîchies toutes les heures et à l'expiration de la clé active
 - **Codes d'autorisation et jetons d'actualisation** : stockés dans Table Storage, avec usage unique imposé
 - **Prévention du rejeu SAML** : identifiants de requête suivis dans Table Storage avec suppression atomique
 - **État OIDC et vérificateurs PKCE** : stockés dans Table Storage
@@ -97,6 +97,10 @@ builder.Services.AddAuthagonal(builder.Configuration,
 La **génération** des clés de signature est distincte de cette désactivation réservée au leader, et n'est pas pilotée par elle : chaque nœud appelle `EnsureActiveKeyAsync` au démarrage et à chaque rafraîchissement `Auth:SigningKeyCacheRefreshMinutes` ; avec `KeyRotationEnabled` désactivé, ce qui est le cas par défaut, le renouvellement à l'expiration des 90 jours est donc entièrement assuré par cette voie. La génération prend son propre bail de cluster de courte durée, si bien qu'il n'y a qu'un seul rédacteur partout où un véritable backend de bail est configuré. Avec le comportement par défaut en mémoire sur plusieurs nœuds, cette coordination n'existe pas, et deux nœuds qui rencontrent au même moment une clé expirée peuvent en générer une chacun ; les deux se retrouvent dans le JWKS et les jetons signés par l'une ou l'autre sont vérifiés avec succès, mais la clé signalée comme active peut osciller. C'est une raison de plus de configurer un véritable backend de bail pour les déploiements multi-nœuds.
 
 Un nœud cesse de signer avec une clé à son actualisation des clés suivant la désactivation de la clé ou la suppression de sa ligne, même si toutes les autres clés ne sont pas lisibles à ce moment-là. Une clé désactivée ne redevient jamais la clé de signature et reste dans le JWKS jusqu'à son expiration ; une clé supprimée quitte aussi le JWKS. Si aucune clé lisible par le nœud ne peut signer, les demandes de jeton répondent 503. Tant que le magasin de clés ne peut pas du tout être listé, le nœud conserve les clés qu'il a. Un `ISigningKeyStore` personnalisé doit persister `SigningKeyInfo.Deactivated`. Les clés désactivées par une version antérieure ne portent pas ce marqueur : supprimez celles qui ne doivent pas revenir et mettez à niveau tous les nœuds, car un nœud ancien peut réécrire une clé sans lui.
+
+Une clé stockée qui ne peut pas être lue, par exemple lorsque le chiffrement au repos est indisponible, n'est jamais traitée comme manquante. Elle est journalisée avec son id et n'est jamais utilisée pour signer. Un nœud qui l'avait déjà publiée continue de servir sa clé publique jusqu'à ce que la clé puisse de nouveau être lue ou que sa rétention prenne fin ; un nœud qui ne l'a jamais lue la laisse hors du JWKS tant qu'une autre clé active et non expirée peut signer. Sinon, le démarrage ou l'actualisation échoue et rien n'est généré ; un nœud en fonctionnement continue donc de signer avec la clé qu'il a en cache jusqu'à ce que cette clé expire, soit désactivée ou que sa ligne soit supprimée. Si la clé de chiffrement est définitivement perdue, supprimez la ligne nommée.
+
+Un successeur publié à l'avance et illisible est remplacé au plus une fois, une fois qu'il a une heure. Avec deux successeurs illisibles et non expirés ou plus, plus rien n'est publié, et une erreur les nomme.
 
 Voir la page [Configuration](configuration#cluster) pour l'ensemble des paramètres du cluster.
 

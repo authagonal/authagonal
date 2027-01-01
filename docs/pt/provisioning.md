@@ -40,7 +40,8 @@ O pedido de criação pelo administrador aceita `skipProvisioning: true`, para u
 
 ## Configuração {#configuration}
 
-### 1. Definir as aplicações de aprovisionamento {#1-define-provisioning-apps}
+### 1. Definir as aplicações de aprovisionamento
+{: id="1-define-provisioning-apps"}
 
 Em `appsettings.json`:
 
@@ -62,7 +63,8 @@ Em `appsettings.json`:
 
 A secção de configuração `ProvisioningApps` só é lida quando não está registado nenhum `IProvisioningAppStore`. Os fornecedores Azure Table, AWS e SQL registam cada um o seu, e a biblioteca passa então a resolver as aplicações a partir do armazenamento (consulte [Resolução personalizada de aplicações](#custom-app-resolution)). Com um fornecedor persistente, defina portanto as aplicações através da API de administração e não em `appsettings.json`.
 
-### 2. Atribuir aplicações aos clientes {#2-assign-apps-to-clients}
+### 2. Atribuir aplicações aos clientes
+{: id="2-assign-apps-to-clients"}
 
 Cada cliente declara em que aplicações os seus utilizadores têm de ser aprovisionados, através do campo `provisioningApps` do registo do cliente. Defina-o através da API de administração de clientes (a configuração de inicialização `Clients` não inclui este campo). A criação de um cliente associa o registo completo, e `PUT /api/v1/clients/{clientId}` funde os campos que enviar com o cliente guardado, pelo que um pedido que contenha apenas `provisioningApps` deixa o resto do cliente inalterado:
 

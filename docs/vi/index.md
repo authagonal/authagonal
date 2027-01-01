@@ -18,13 +18,15 @@ Một bản triển khai duy nhất, khép kín. Máy chủ và giao diện đă
 
 ## Tính năng chính {#key-features}
 
-- **OIDC Provider**: các grant authorization_code + PKCE, client_credentials, refresh_token, device_code với cơ chế xoay vòng dùng một lần
+- **OIDC Provider**: các grant authorization_code + PKCE, client_credentials, refresh_token (với cơ chế xoay vòng dùng một lần), device_code và token exchange (RFC 8693)
 - **SAML 2.0 SP**: bản triển khai tự xây dựng, hỗ trợ đầy đủ Azure AD (ký response, ký assertion, hoặc cả hai), một cặp khóa SP riêng cho từng kết nối để ký AuthnRequest + giải mã `EncryptedAssertion`, và Single Logout (khởi tạo từ SP lẫn từ IdP)
 - **Liên kết OIDC động**: kết nối tới Google, Apple, Azure AD, hoặc bất kỳ IdP nào tuân thủ OIDC
 - **Xác thực đa yếu tố**: TOTP, WebAuthn/passkey, mã khôi phục; chính sách theo từng client (`Disabled` / `Enabled` / `Required`) có thể ghi đè theo từng người dùng qua `IAuthHook`, được áp dụng cả cho đăng nhập liên kết
 - **Cấp phát SCIM 2.0**: nhận cấp phát người dùng/nhóm từ Entra ID, Okta, OneLogin; liệt kê phân trang bằng con trỏ và bộ lọc `eq` dựa trên blind index
 - **Màn hình chấp thuận OAuth**: chấp thuận theo từng client, hỏi lại khi scope thay đổi, và quản lý grant
 - **Device Authorization Grant**: luồng RFC 8628 cho các thiết bị hạn chế nhập liệu (smart TV, CLI, IoT)
+- **Pushed Authorization Requests**: RFC 9126, tham số authorize được gửi từ server tới server ([PAR](par))
+- **Đăng ký client động** *(tùy chọn bật)*: client tự đăng ký theo RFC 7591 ([Đăng ký client động](client-registration))
 - **Token Introspection**: RFC 7662 để resource server kiểm tra tính hợp lệ của token
 - **Ký token**: chỉ ES256. Access token mang `typ: at+jwt` theo RFC 9068 để resource server
   phân biệt được chúng với id_token và logout token, nhưng **không tuyên bố tuân thủ RFC 9068**: §2.1
@@ -32,15 +34,18 @@ Một bản triển khai duy nhất, khép kín. Máy chủ và giao diện đă
   một thuật toán là lập trường có chủ đích: mỗi thuật toán được chấp nhận thêm là thêm một cách để
   bên kiểm tra token bị dụ dùng nhầm thuật toán.
 - **Back-Channel Logout**: gửi thông báo OIDC Back-Channel Logout 1.0 tới các relying party
+- **Front-Channel Logout**: OIDC Front-Channel Logout 1.0, các URL đăng xuất của relying party được tải trong trình duyệt ([Đăng xuất front-channel](front-channel-logout))
 - **Phiên phía máy chủ** *(tùy chọn bật)*: `AddAuthagonalServerSideSessions` lưu ticket SSO trong kho lưu trữ để cookie xác thực chỉ mang một id không trong suốt, đồng thời bật chức năng tự phục vụ `GET /api/auth/sessions` để liệt kê phiên và thu hồi theo từng thiết bị ([Auth API](auth-api#sessions-self-service))
 - **Backend-for-Frontend**: `Authagonal.Bff` (.NET) và `@authagonal/bff` (Node), một BFF dạng confidential client để SPA không bao giờ nắm giữ token ([BFF](bff))
 - **GDPR tự phục vụ** *(Authagonal Cloud)*: xuất dữ liệu và lên lịch xóa tài khoản từ trang tài khoản
   do Cloud lưu trữ. Ứng dụng đăng nhập có sẵn giao diện cho chức năng này, nhưng các endpoint mà nó gọi
   (`GET /api/v1/account/export`, `POST /api/v1/account/erasure`) do auth host của Cloud phục vụ và
-  **không** thuộc bề mặt của thư viện này. Bản tự triển khai phải tự hiện thực chúng, hoặc bỏ hai
-  nút đó khỏi trang tài khoản của mình: `MapFallbackToFile` trả lời một route chưa được hiện thực bằng 200 kèm HTML
-  của chính SPA, nên một chức năng xuất chưa được hiện thực phải được nhận diện ra thay vì bị tải xuống như một tệp.
-- **Cấp phát TCC**: cấp phát theo mô hình Try-Confirm-Cancel vào các ứng dụng downstream ngay tại thời điểm authorize
+  **không** thuộc bề mặt của thư viện này. Hai nút đó đi theo các route: mỗi nút chỉ hiển thị khi
+  server map route của nó, nên bản tự triển khai không hiện thực route nào thì không hiển thị nút nào. Khi có
+  thứ gì đó đứng trước server trả lời một route, hãy bật nút của nó bằng
+  [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication). Trang biết
+  cần hiển thị nút nào từ `GET /api/auth/profile`, nên cách này hoạt động dù host phục vụ ứng dụng đăng nhập theo cách nào.
+- **Cấp phát TCC**: cấp phát theo mô hình Try-Confirm-Cancel vào các ứng dụng downstream khi một người dùng được tạo và tại thời điểm authorize ([Cấp phát](provisioning))
 - **Giao diện đăng nhập tùy biến thương hiệu**: cấu hình lúc chạy qua một tệp JSON, logo, màu sắc, CSS custom property, không cần build lại; đã bản địa hóa sang 11 ngôn ngữ
 - **Auth Hook**: khả năng mở rộng qua `IAuthHook` cho ghi nhật ký kiểm toán, kiểm tra hợp lệ tùy chỉnh, webhook
 - **Điểm mở rộng mã hóa PII**: các điểm mở rộng `IFieldCipher` / `IIndexTokenizer` để mã hóa dữ liệu lưu trữ ở cấp trường, kèm tìm kiếm bằng blind index có khóa (HMAC); mã khôi phục được mã hóa qua `ISecretProvider`
@@ -50,6 +55,7 @@ Một bản triển khai duy nhất, khép kín. Máy chủ và giao diện đă
 - **Lưu trữ có thể thay thế**: PostgreSQL hoặc SQLite tự vận hành (không cần tài khoản cloud), hoặc Azure Table Storage / AWS (DynamoDB / S3 / Secrets Manager) cho backend chi phí thấp, thân thiện với serverless
 - **Sao lưu & khôi phục**: sao lưu tăng dần (dựa trên change-log, có lượt quét toàn bộ làm lưới an toàn), kiểm tra tính toàn vẹn, theo dõi thao tác xóa bằng tombstone
 - **Admin API**: CRUD người dùng, quản lý provider SAML/OIDC, định tuyến SSO theo tên miền, mạo danh bằng token
+- **Tổ chức**: phục vụ nhiều khách hàng từ một tenant, với tư cách thành viên, vai trò theo phạm vi tổ chức và `org_id` trên token ([Tổ chức](organizations))
 
 ## Các tích hợp phổ biến {#common-integrations}
 

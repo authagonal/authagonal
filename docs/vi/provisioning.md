@@ -40,7 +40,8 @@ Request tạo của quản trị viên chấp nhận `skipProvisioning: true`, d
 
 ## Cấu hình {#configuration}
 
-### 1. Định nghĩa các ứng dụng cấp phát {#1-define-provisioning-apps}
+### 1. Định nghĩa các ứng dụng cấp phát
+{: id="1-define-provisioning-apps"}
 
 Trong `appsettings.json`:
 
@@ -62,7 +63,8 @@ Mục cấu hình `ProvisioningApps` chỉ được đọc khi không có `IProv
 
 `ReceiveGroups` là tùy chọn (mặc định `false`): ứng dụng cũng nhận [callback nhóm](#group-callbacks).
 
-### 2. Gán ứng dụng cho client {#2-assign-apps-to-clients}
+### 2. Gán ứng dụng cho client
+{: id="2-assign-apps-to-clients"}
 
 Mỗi client khai báo những ứng dụng mà người dùng của nó phải được cấp phát vào, qua trường `provisioningApps` trên bản ghi client. Hãy đặt trường này qua admin API của client (cấu hình nạp sẵn `Clients` không mang trường này). Việc tạo client gắn toàn bộ bản ghi, còn `PUT /api/v1/clients/{clientId}` gộp các trường bạn gửi lên client đã lưu, nên một request chỉ mang `provisioningApps` sẽ giữ nguyên phần còn lại của client:
 

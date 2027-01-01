@@ -50,7 +50,7 @@ Content-Type: application/json
 
 Le client doit rediriger vers une page de vérification MFA et appeler `POST /api/auth/mfa/verify`.
 
-**Configuration de la MFA requise (200) :** si `MfaPolicy` vaut `Required` et que l'utilisateur n'est enrôlé dans aucune MFA :
+**Configuration de la MFA requise (200) :** si `MfaPolicy` vaut `Required` et que l'utilisateur n'est enrôlé dans aucune MFA, ou, quelle que soit la politique, si la MFA est activée sur le compte et qu'il n'a aucun facteur confirmé :
 
 ```json
 {
@@ -59,7 +59,7 @@ Le client doit rediriger vers une page de vérification MFA et appeler `POST /ap
 }
 ```
 
-Le client doit rediriger vers une page de configuration de la MFA. Le jeton de configuration authentifie l'utilisateur auprès des endpoints de configuration de la MFA via l'en-tête `X-MFA-Setup-Token`.
+Le client doit rediriger vers une page de configuration de la MFA. Le jeton de configuration authentifie l'utilisateur auprès des endpoints de configuration de la MFA via l'en-tête `X-MFA-Setup-Token`. Un jeton de configuration ne modifie plus les méthodes de connexion dès que le compte a un facteur : les appels de configuration et de confirmation répondent alors `403 mfa_required`.
 
 **Réponses d'erreur :**
 
@@ -155,6 +155,8 @@ Met fin à la session de l'appelant de la même manière que `/connect/endsessio
 
 `frontchannel_logout_uris` liste les URL de déconnexion front-channel que l'appelant doit charger (dans des iframes masquées) pour achever la déconnexion dans le navigateur ; la liste est vide lorsqu'aucun client n'en a enregistré. Voir [Déconnexion front-channel](front-channel-logout).
 
+Avec les sessions côté serveur, si la session ne peut pas être lue (une défaillance du stockage ou du chiffrement au repos), aucune déconnexion n'a lieu : la réponse est `503 temporarily_unavailable` avec `Retry-After: 30`, et le cookie est conservé. `/connect/endsession` et les endpoints de déconnexion SAML répondent de la même façon.
+
 ### Mot de passe oublié {#forgot-password}
 
 ```
@@ -239,7 +241,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-L'utilisateur authentifié lit et met à jour ses propres champs de profil non sensibles : `firstName`, `lastName`, `companyName`, `phone`, `locale`. Les champs null restent inchangés ; l'adresse e-mail, le mot de passe, les rôles, l'état d'activation et l'organisation ne sont **pas** modifiables ici. Les deux renvoient le profil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Un `PATCH` qui croise une autre modification du compte est réappliqué par-dessus ; si le compte ne cesse de changer, la réponse est `409 concurrent_update` et rien n'est écrit. Un champ envoyé avec la valeur que le compte avait lorsque la requête l'a lu reste tel que cette autre modification l'a laissé.
+L'utilisateur authentifié lit et met à jour ses propres champs de profil non sensibles : `firstName`, `lastName`, `companyName`, `phone`, `locale`. Les champs null restent inchangés ; l'adresse e-mail, le mot de passe, les rôles, l'état d'activation et l'organisation ne sont **pas** modifiables ici. Les deux renvoient le profil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. `GET` renvoie aussi `accountExport` et `accountErasure`, qui indiquent si la page de compte propose l'export des données et la suppression du compte (voir [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication)). Un `PATCH` qui croise une autre modification du compte est réappliqué par-dessus ; si le compte ne cesse de changer, la réponse est `409 concurrent_update` et rien n'est écrit. Un champ envoyé avec la valeur que le compte avait lorsque la requête l'a lu reste tel que cette autre modification l'a laissé.
 
 ### Sessions (libre-service) {#sessions-self-service}
 
@@ -455,6 +457,8 @@ POST /api/auth/mfa/totp/confirm
 ```
 
 Lorsque la confirmation est la dernière étape d'une connexion par mot de passe d'un utilisateur marqué comme devant changer son mot de passe (elle a été faite avec un jeton de configuration), l'enrôlement est conservé, le jeton de configuration est consommé, et la réponse est `403 password_change_required` avec un `resetToken` (voir [Connexion](#login)). La confirmation WebAuthn ci-dessous fait de même.
+
+Avec un jeton de configuration, la confirmation achève une connexion ; un compte verrouillé est donc refusé avec `423 locked_out`, comme le refuse `/api/auth/mfa/verify`. Cela vaut aussi pour la confirmation WebAuthn ci-dessous.
 
 ### Configuration de WebAuthn / des passkeys {#webauthn--passkey-setup}
 

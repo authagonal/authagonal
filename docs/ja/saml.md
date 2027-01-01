@@ -32,7 +32,8 @@ Authagonal には、独自実装の SAML 2.0 サービスプロバイダーが�
 
 ## Azure AD のセットアップ {#azure-ad-setup}
 
-### 1. SAML プロバイダーを作成する {#1-create-a-saml-provider}
+### 1. SAML プロバイダーを作成する
+{: id="1-create-a-saml-provider"}
 
 **オプション A: 設定ファイル (静的な構成に推奨)**
 
@@ -78,7 +79,8 @@ API が `connectionId` (GUID) を生成し、`Location` ヘッダーとレスポ
 
 接続は `/api/v1/saml/connections[/{connectionId}]` に対する `POST` / `GET` / `PUT` / `DELETE` で管理します。`PUT` は部分更新で、リクエストで送信されたフィールドだけが変更されます。
 
-### 2. Azure AD を設定する {#2-configure-azure-ad}
+### 2. Azure AD を設定する
+{: id="2-configure-azure-ad"}
 
 1. Azure AD → Enterprise Applications → New Application → Create your own
 2. Set up Single Sign-On → SAML
@@ -86,7 +88,8 @@ API が `connectionId` (GUID) を生成し、`Location` ヘッダーとレスポ
 4. **Reply URL (ACS):** `https://auth.example.com/saml/acme-azure/acs`
 5. **Sign on URL:** `https://auth.example.com/saml/acme-azure/login`
 
-### 3. SSO ドメインのルーティング {#3-sso-domain-routing}
+### 3. SSO ドメインのルーティング
+{: id="3-sso-domain-routing"}
 
 `AllowedDomains` が (設定ファイルまたは作成 API で) 指定されている場合、SSO ドメインのマッピングは自動的に登録されます。ユーザーがログインページで `user@acme.com` を入力すると、SPA は SSO が必須であることを検出し、「SSOで続行」を表示します。1 つのドメインは 1 つの接続にしかマッピングできません。別の接続がすでに使っているドメインは API が拒否します。
 
@@ -144,7 +147,7 @@ SP メタデータは証明書を `signing` と `encryption` の両方の `KeyDe
 
 ACS は、ログアウトを IdP のセッションと関連付けられるよう、SAML のセッションを認証 Cookie に記録します (`saml_connection`、`saml_name_id`、`saml_name_id_format`、`saml_session_index` の各クレーム)。
 
-- **SP 起点:** `GET /saml/{connectionId}/logout` は、IdP に何かを送る前にローカルの Cookie セッションを終了します（IdP の SLO はベストエフォートです）。終了するのは `/connect/endsession` と同じ証明がある場合だけです。すなわち、セッションのサブジェクトを示す `id_token_hint`、またはユーザーの確認です。セッションに対するそれ以外のリクエストには確認ページを返し、何も終了しません。したがって、この URL へのリンクはそのページを表示し、ボタンは同じ URL に POST します。POST に応答するページは meta refresh でブラウザーを次へ進めます。セッションがなければ確認することはなく、ブラウザーはそのまま次へ送られます。ブラウザのセッションがこの接続から得られたもので、IdP のメタデータが `SingleLogoutService` を公開している場合は、LogoutRequest (NameID + SessionIndex。SP が鍵を持っていれば署名付き) を Redirect バインディングで送信します。IdP の LogoutResponse は `/slo` に戻り、ユーザーは保存された `returnUrl` にたどり着きます。SLO エンドポイントを持たない IdP (Google) の場合は、ローカルのサインアウトだけが行われます。
+- **SP 起点:** `GET /saml/{connectionId}/logout` は、IdP に何かを送る前にローカルの Cookie セッションを終了します（IdP の SLO はベストエフォートです）。終了するのは `/connect/endsession` と同じ証明がある場合だけです。すなわち、セッションのサブジェクトを示す `id_token_hint`、またはユーザーの確認です。セッションに対するそれ以外のリクエストには確認ページを返し、何も終了しません。したがって、この URL へのリンクはそのページを表示し、ボタンは同じ URL に POST します。POST に応答するページは meta refresh でブラウザーを次へ進めます。セッションがなければ確認することはなく、ブラウザーはそのまま次へ送られます。このエンドポイントと `/slo` に共通する例外は、読み取れないサーバーサイドセッションです。何も終了せず、リクエストを繰り返せるように `Retry-After: 30` 付きの `503` を返します。ブラウザのセッションがこの接続から得られたもので、IdP のメタデータが `SingleLogoutService` を公開している場合は、LogoutRequest (NameID + SessionIndex。SP が鍵を持っていれば署名付き) を Redirect バインディングで送信します。IdP の LogoutResponse は `/slo` に戻り、ユーザーは保存された `returnUrl` にたどり着きます。SLO エンドポイントを持たない IdP (Google) の場合は、ローカルのサインアウトだけが行われます。
 - **IdP 起点:** IdP が `/saml/{connectionId}/slo` に LogoutRequest を送信します (Redirect の GET または POST バインディング)。署名付きのリクエストは、IdP のメタデータの証明書で検証されます。**署名のない、または検証できない LogoutRequest は、どのセッションも参照する前に 400 で拒否されます**。セッションに限定したフォールバックはありません。サードパーティのページが*被害者の*ブラウザをここへナビゲートさせた場合、渡されるのは攻撃者ではなく被害者のセッションなので、フォールバックを現在のセッションに限定しても、ログアウトさせられる相手を制限することにはならないからです。いずれにせよ Profiles §4.4.3.1 は、Redirect または POST バインディングでの LogoutRequest に IdP が署名することを求めており、接続のメタデータはすでに証明書を提供しています。そのため、署名のないリクエストを拒否しても、準拠した IdP が困ることは何もありません。IdP が SLO エンドポイントを持っている場合は、署名付きの LogoutResponse が返されます。フロントチャネルのみです。メッセージはユーザーのブラウザに届くため、Cookie セッションを終了するとそのブラウザだけがログアウトされます。
 
 ## メタデータのキャッシュと証明書のロールオーバー {#metadata-caching--cert-rollover}

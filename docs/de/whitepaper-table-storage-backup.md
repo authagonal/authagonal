@@ -165,7 +165,7 @@ Das Wiederherstellungstool liest ein Sicherungsverzeichnis und schreibt Entität
 
 **Merge**: Jede Entität wird eingefügt oder zusammengeführt. Im Backup vorhandene Eigenschaften überschreiben die entsprechenden Eigenschaften der vorhandenen Entität, aber Eigenschaften, die in der Live-Tabelle, aber nicht im Backup existieren, bleiben erhalten. Nützlich für partielle Wiederherstellungen.
 
-**Clean**: Alle vorhandenen Entitäten in jeder Zieltabelle werden vor der Wiederherstellung gelöscht. Dies erzeugt eine exakte Kopie des Sicherungszustands, auf Kosten eines (möglicherweise langsamen) vollständigen Tabellenscans zum Löschen der vorhandenen Daten.
+**Clean**: Alle vorhandenen Entitäten in jeder Tabelle, die die Sicherung erfasst hat, werden vor der Wiederherstellung gelöscht, einschließlich der Tabellen, die zum Sicherungszeitpunkt leer waren. Dies erzeugt eine exakte Kopie des Sicherungszustands, auf Kosten eines (möglicherweise langsamen) vollständigen Tabellenscans zum Löschen der vorhandenen Daten.
 
 ### Typtreue
 
@@ -222,7 +222,7 @@ Das Manifest dient sowohl als operatives Dashboard (wie groß war die Sicherung?
 
 **Testlauf**-Modus (`--dry-run`) zählt Entitäten auf, ohne Dateien zu schreiben, nützlich zur Überprüfung der Konnektivität und zur Schätzung der Sicherungsgröße, bevor man sich auf einen vollständigen Lauf festlegt.
 
-## Skalierung über Timestamp-Scans hinaus
+## Skalierung über Timestamp-Scans hinaus {#scaling-beyond-timestamp-scans}
 
 Der auf `Timestamp` basierende Ansatz ist bei moderatem Umfang pragmatisch, aber seine Kosten sind proportional zur gesamten Datenmenge, nicht zur Anzahl der Änderungen. Mit wachsenden Tabellen werden 20 vollständige Tabellenscans pro inkrementeller Sicherung zunehmend verschwenderisch. Die natürliche Weiterentwicklung ist eine **einheitliche Änderungsprotokolltabelle** (Change-Log-Tabelle).
 

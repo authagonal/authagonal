@@ -32,7 +32,8 @@ Pour accepter plutôt l'assertion non sollicitée telle quelle, définissez `all
 
 ## Configuration d'Azure AD {#azure-ad-setup}
 
-### 1. Créer un fournisseur SAML {#1-create-a-saml-provider}
+### 1. Créer un fournisseur SAML
+{: id="1-create-a-saml-provider"}
 
 **Option A : configuration (recommandée pour les installations statiques)**
 
@@ -78,7 +79,8 @@ L'API génère le `connectionId` (un GUID) et le renvoie dans l'en-tête `Locati
 
 Les connexions se gèrent via `POST` / `GET` / `PUT` / `DELETE` sur `/api/v1/saml/connections[/{connectionId}]`. `PUT` est une mise à jour partielle : seuls les champs transmis sont modifiés.
 
-### 2. Configurer Azure AD {#2-configure-azure-ad}
+### 2. Configurer Azure AD
+{: id="2-configure-azure-ad"}
 
 1. Dans Azure AD → Applications d'entreprise → Nouvelle application → Créer votre propre application
 2. Configurez l'authentification unique → SAML
@@ -86,7 +88,8 @@ Les connexions se gèrent via `POST` / `GET` / `PUT` / `DELETE` sur `/api/v1/sam
 4. **URL de réponse (ACS) :** `https://auth.example.com/saml/acme-azure/acs`
 5. **URL de connexion :** `https://auth.example.com/saml/acme-azure/login`
 
-### 3. Acheminement par domaine SSO {#3-sso-domain-routing}
+### 3. Acheminement par domaine SSO
+{: id="3-sso-domain-routing"}
 
 Lorsque `AllowedDomains` est indiqué (dans la configuration ou via l'API de création), les correspondances de domaines SSO sont enregistrées automatiquement. Lorsqu'un utilisateur saisit `user@acme.com` sur la page de connexion, la SPA détecte que le SSO est obligatoire et affiche « Continuer avec SSO ». Un domaine ne peut être associé qu'à une seule connexion ; l'API refuse un domaine déjà revendiqué par une autre connexion.
 
@@ -144,7 +147,7 @@ Les métadonnées du SP publient le certificat à la fois comme `KeyDescriptor` 
 
 L'ACS enregistre la session SAML sur le cookie d'authentification (revendications `saml_connection`, `saml_name_id`, `saml_name_id_format`, `saml_session_index`) afin que la déconnexion puisse être rattachée à la session de l'IdP.
 
-- **Initiée par le SP :** `GET /saml/{connectionId}/logout` met fin à la session locale par cookie avant tout envoi à l'IdP (le SLO auprès de l'IdP se fait au mieux), et seulement sur la preuve qu'exige `/connect/endsession` : un `id_token_hint` désignant le sujet de la session, ou la confirmation de l'utilisateur. Toute autre requête portant sur une session reçoit une page de confirmation et ne met fin à rien ; un lien vers cette URL affiche donc cette page, dont le bouton envoie un POST à la même URL, et la page qui répond au POST fait avancer le navigateur par meta refresh. Sans session, il n'y a rien à demander et le navigateur poursuit sa route. Si la session du navigateur provient de cette connexion et que les métadonnées de l'IdP annoncent un `SingleLogoutService`, une LogoutRequest (NameID + SessionIndex, signée lorsque le SP dispose d'une clé) est envoyée via la liaison Redirect ; la LogoutResponse de l'IdP revient sur `/slo`, qui amène l'utilisateur sur le `returnUrl` stocké. Les IdP sans point de terminaison SLO (Google) ne bénéficient que de la déconnexion locale.
+- **Initiée par le SP :** `GET /saml/{connectionId}/logout` met fin à la session locale par cookie avant tout envoi à l'IdP (le SLO auprès de l'IdP se fait au mieux), et seulement sur la preuve qu'exige `/connect/endsession` : un `id_token_hint` désignant le sujet de la session, ou la confirmation de l'utilisateur. Toute autre requête portant sur une session reçoit une page de confirmation et ne met fin à rien ; un lien vers cette URL affiche donc cette page, dont le bouton envoie un POST à la même URL, et la page qui répond au POST fait avancer le navigateur par meta refresh. Sans session, il n'y a rien à demander et le navigateur poursuit sa route. L'exception, pour ce point de terminaison comme pour `/slo`, est une session côté serveur qui ne peut pas être lue : rien n'est terminé, et la réponse est `503` avec `Retry-After: 30` afin que la requête puisse être répétée. Si la session du navigateur provient de cette connexion et que les métadonnées de l'IdP annoncent un `SingleLogoutService`, une LogoutRequest (NameID + SessionIndex, signée lorsque le SP dispose d'une clé) est envoyée via la liaison Redirect ; la LogoutResponse de l'IdP revient sur `/slo`, qui amène l'utilisateur sur le `returnUrl` stocké. Les IdP sans point de terminaison SLO (Google) ne bénéficient que de la déconnexion locale.
 - **Initiée par l'IdP :** l'IdP envoie une LogoutRequest à `/saml/{connectionId}/slo` (liaison Redirect en GET ou POST). Les requêtes signées sont validées au regard des certificats des métadonnées de l'IdP. **Une LogoutRequest non signée ou invérifiable est refusée avec un 400** avant toute consultation de session. Il n'existe pas de solution de repli limitée à la session : une page tierce qui fait naviguer le navigateur de la *victime* jusqu'ici fournit la session de la victime, et non celle de l'attaquant ; limiter le repli à la session courante n'aurait donc pas restreint qui pouvait être déconnecté. Le §4.4.3.1 des Profiles exige de toute façon que l'IdP signe une LogoutRequest sur la liaison Redirect ou POST, et les métadonnées de la connexion fournissent déjà les certificats ; refuser une requête non signée ne coûte donc rien à un IdP conforme. Une LogoutResponse signée est renvoyée lorsque l'IdP dispose d'un point de terminaison SLO. Front-channel uniquement : le message arrive dans le navigateur de l'utilisateur ; mettre fin à la session par cookie déconnecte donc exactement ce navigateur.
 
 ## Mise en cache des métadonnées et renouvellement des certificats {#metadata-caching--cert-rollover}

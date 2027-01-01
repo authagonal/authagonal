@@ -165,7 +165,7 @@ L'outil de restauration lit un répertoire de sauvegarde et réécrit les entit�
 
 **Merge** : chaque entité est insérée ou fusionnée. Les propriétés présentes dans la sauvegarde écrasent les propriétés correspondantes de l'entité existante, mais les propriétés qui existent dans la table en direct et pas dans la sauvegarde sont préservées. Utile pour les restaurations partielles.
 
-**Clean** : toutes les entités existantes de chaque table cible sont supprimées avant la restauration. Cela produit une réplique exacte de l'état de la sauvegarde, au prix d'un balayage complet de la table (potentiellement lent) pour supprimer les données existantes.
+**Clean** : toutes les entités existantes de chaque table que la sauvegarde a capturée sont supprimées avant la restauration, y compris les tables qui étaient vides au moment de la sauvegarde. Cela produit une réplique exacte de l'état de la sauvegarde, au prix d'un balayage complet de la table (potentiellement lent) pour supprimer les données existantes.
 
 ### Fidélité des types
 

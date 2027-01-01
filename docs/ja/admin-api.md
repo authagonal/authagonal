@@ -229,6 +229,8 @@ Content-Type: application/json
 DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 ```
 
+`provider` と `externalUserId` は URL エンコードしてください。`/` を含む値は `%2F` で、`%2F` という文字そのものを含む値は `%252F` で送ります。削除されるのは、このユーザーを指すリンクだけです。そのようなリンクがあってもなくても、応答は `204` です。
+
 ### ユーザーの組織を一覧表示 {#list-a-users-organizations}
 
 ```
@@ -614,6 +616,7 @@ Content-Type: application/json
 | 400 | `slug_invalid` | `slug` が、小文字、数字、内部のハイフンによる 1〜64 文字ではない |
 | 400 | `name_required` | `name` がない、または空白 |
 | 400 | `invalid_branding_json` | `brandingJson` が JSON オブジェクトではない |
+| 400 | `organization_too_large` | 組織が、ブランディングとメタデータを含めて、ストレージプロバイダーが保持できる大きさを超えている。何も作成されない |
 | 409 | `slug_taken` | 別の組織がその値をスラッグまたは ID として持っている(同時作成の場合も含む) |
 
 ### 組織の取得 {#get-organization}
@@ -633,7 +636,7 @@ Content-Type: application/json
 { "name": "Acme Corporation", "enabled": true }
 ```
 
-すべてのフィールドは任意で、指定したものだけが変更されます。`name`、`brandingJson`、`enabled`、`requireMembershipForTokens`、`allowAutoMembership`、`metadata`(全体が置き換えられ、`{}` は `legacyOrganizationId` 以外のすべてのキーを削除します。このキーはバックフィルが記録し、置き換えの後も残ります)です。`slug` は、異なる場合に拒否するためだけに受け付けられます。`200` で組織を返します。`404 organization_not_found`、`400 slug_immutable`、`400 invalid_branding_json`。
+すべてのフィールドは任意で、指定したものだけが変更されます。`name`、`brandingJson`、`enabled`、`requireMembershipForTokens`、`allowAutoMembership`、`metadata`(全体が置き換えられ、`{}` は `legacyOrganizationId` 以外のすべてのキーを削除します。このキーはバックフィルが記録し、置き換えの後も残ります)です。`slug` は、異なる場合に拒否するためだけに受け付けられます。`200` で組織を返します。`404 organization_not_found`、`400 slug_immutable`、`400 invalid_branding_json`、`400 organization_too_large`(組織は変更されないままです)。
 
 ### 組織の削除 {#delete-organization}
 
@@ -649,7 +652,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`roles` はこの API が設定するロールです。`groupRoles` はメンバーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。`scim` は `{ "userName", "externalId", "createdAccount", "roleNames" }` で、組織の[ディレクトリ](scim#members)がそのメンバーをどう呼んでいるかを示し、SCIM がそのメンバーシップに触れたことがない場合は省略されます。`404 organization_not_found`、`400 invalid_cursor`。[`removed`](organizations#granting-membership) のメンバーシップは一覧に表示されず、更新もできません (`404 membership_not_found`)。その人を追加すると置き換えられ、[削除](#remove-member)すると、アカウントの `organizationId` がこの組織を指している場合はそれも消去されます。
+ユーザー ID 順の 1 ページで、`{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }` が並びます。`email` と `name` はユーザーのレコードから取得され、ユーザーがもう存在しない場合は null です。`roles` はこの API が設定するロールです。`groupRoles` はメンバーの [SCIM グループ](scim#groups)が付与するロールで、空の場合は省略されます。`scim` は `{ "userName", "refusedUserName", "externalId", "createdAccount", "roleNames", "turnedOff" }` で、組織の[ディレクトリ](scim#members)がそのメンバーをどう呼んでいるかを示し、SCIM がそのメンバーシップをリンクしたことがない場合は省略されます。その中の `userName`、`refusedUserName`、`externalId`、`roleNames` は未設定の場合に省略され、`turnedOff` は false の場合に省略されます。`turnedOff` が true になるのは、一度もメンバーになったことがなく、ディレクトリが受け入れることもできなかった人について、ディレクトリが `active: false` を送った場合です。`404 organization_not_found`、`400 invalid_cursor`。[`removed`](organizations#granting-membership) のメンバーシップは一覧に表示されず、更新もできません (`404 membership_not_found`)。その人を追加すると置き換えられ、[削除](#remove-member)すると、アカウントの `organizationId` がこの組織を指している場合はそれも消去されます。
 
 ### メンバーの追加 {#add-member}
 
@@ -679,7 +682,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-どちらのフィールドも任意です。`200` でメンバーシップを返します。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。ロールだけを変更すると `organization.member.roles_changed` が、状態を変更すると `organization.member.invited`、`organization.member.joined`、`organization.member.suspended` のいずれかが発生します(イベントが有効な場合)。
+どちらのフィールドも任意です。`200` でメンバーシップを返します。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`、`409 membership_changed`(この更新を書き込む間にメンバーシップが変わり続けました。もう一度送信してください)。ロールだけを変更すると `organization.member.roles_changed` が、状態を変更すると `organization.member.invited`、`organization.member.joined`、`organization.member.suspended` のいずれかが発生します(イベントが有効な場合)。
 
 ### メンバーの削除 {#remove-member}
 
@@ -717,6 +720,7 @@ Content-Type: application/json
 | 400 | `domain_invalid` | 単純なドメイン名ではない |
 | 409 | `domain_exists` | この組織がすでに申請している |
 | 409 | `domain_taken` | 別の組織が申請している(検証済みかどうかを問わない) |
+| 400 | `organization_too_large` | このドメインを加えた組織が、ストレージプロバイダーが保持できる大きさを超えている |
 
 ### ドメインの検証 {#verify-domain}
 
@@ -724,7 +728,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-TXT レコードを照会します。すでに検証済みの場合も含め、`200` でドメイン(`verified: true`)を返します。失効したドメインは改めて照会し、失効を解除します。`404 organization_not_found`、`404 domain_not_found`、`409 domain_taken`、およびレコードがない、または誤っている場合の `409 verification_failed` があります。その `error_description` には、公開すべき名前と値、および見つかったものが記されます。ドメインがその間に削除されて追加し直された場合など、申請のトークンが問い合わせに使ったものと異なる場合も `409 verification_failed` を返します。`verify` の処理中に組織が無効化または削除されたり、ドメインが削除されたりした場合、その状態は保たれます。
+TXT レコードを照会します。すでに検証済みの場合も含め、`200` でドメイン(`verified: true`)を返します。失効したドメインは改めて照会し、失効を解除します。`404 organization_not_found`、`404 domain_not_found`、`400 organization_too_large`、`409 domain_taken`、およびレコードがない、または誤っている場合の `409 verification_failed` があります。その `error_description` には、公開すべき名前と値、および見つかったものが記されます。ドメインがその間に削除されて追加し直された場合など、申請のトークンが問い合わせに使ったものと異なる場合も `409 verification_failed` を返します。`verify` の処理中に組織が無効化または削除されたり、ドメインが削除されたりした場合、その状態は保たれます。
 
 ### ドメインの削除 {#remove-domain}
 
@@ -732,7 +736,7 @@ TXT レコードを照会します。すでに検証済みの場合も含め、`
 DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
-`204`。メンバーには触れません。`404 organization_not_found`、`404 domain_not_found`。
+`204`。メンバーには触れません。`404 organization_not_found`、`404 domain_not_found`、`400 organization_too_large`。
 
 ### 組織イベントの一覧 {#list-organization-events}
 

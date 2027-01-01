@@ -1,3 +1,12 @@
+# Custom server demo
+
+## Registration
+
+Registration is the library's own `/api/auth/register`: a new account confirms its address through the link the server prints to its console. Because this is a demo whose emails never leave the console, `Auth:AutoConfirmEmailDomains` in `appsettings.json` lists `example.com`, so an `@example.com` address can sign in straight away; do not copy that setting into a real deployment.
+
+## Browser test
+
+With the server running and its output written to a file (`dotnet run --urls http://localhost:8080 | tee server.log`), run `npx playwright install chromium` once and then `DEMO_SERVER_LOG=../server.log npm run test:e2e`, both from `login-app/`.
 
 ## Client secrets
 
@@ -11,5 +20,5 @@ Supply it at run time instead:
 docker run -e Clients__0__ClientSecret="$(openssl rand -base64 32)" …
 ```
 
-The seeder skips a client whose secret is neither supplied nor pre-hashed, so the demo starts without
-one and that client simply cannot authenticate until you provide it.
+The seeder creates a client without a secret when none is supplied or pre-hashed, so the demo starts
+and that client simply cannot authenticate until you provide one.

@@ -97,7 +97,7 @@ Registre sus implementaciones **antes** de llamar a `AddAuthagonal()`; Authagona
 |---|---|---|
 | `IEmailService` | Enviar correos de verificación, de restablecimiento de contraseña y de cuenta ya existente | Remitente integrado de Resend cuando `Email:ResendApiKey` está establecido; en caso contrario, sin efecto (descarta sin aviso) |
 | `IAuthHook` | Controlar o auditar los eventos de inicio de sesión, registro y tokens | Sin efecto |
-| `IProvisioningOrchestrator` | Aprovisionar usuarios en aplicaciones descendentes en el momento de la autorización | Aprovisionamiento TCC |
+| `IProvisioningOrchestrator` | Aprovisionar usuarios en aplicaciones descendentes cuando se crean y en el momento de la autorización | Aprovisionamiento TCC |
 | `ISecretProvider` | Resolver los secretos de cliente | Texto plano (o Key Vault con `SecretProvider:VaultUri`) |
 
 #### Ejemplo: hook de auditoría {#example-audit-hook}
@@ -209,13 +209,13 @@ En los despliegues expuestos al público, desactive los endpoints de administrac
 dotnet run
 ```
 
-El servidor se inicia en la URL configurada y sirve el documento de descubrimiento de OIDC en `/.well-known/openid-configuration`, la interfaz de inicio de sesión en `/login` y todas las API de autenticación y administración.
+El servidor se inicia en la URL configurada y sirve el documento de descubrimiento de OIDC en `/.well-known/openid-configuration` y todas las API de autenticación y administración. El paquete `Authagonal.Server` no contiene archivos de interfaz, así que no hay interfaz de inicio de sesión en `/login` hasta que compile una en `wwwroot` (parte 2).
 
 ---
 
 ## Parte 2: Interfaz de inicio de sesión personalizada {#part-2-custom-login-ui}
 
-La SPA de inicio de sesión predeterminada funciona de serie, pero puede sustituirla por su propia aplicación React que importe componentes y clientes de API del paquete npm `@authagonal/login`.
+La imagen Docker incluye la SPA de inicio de sesión predeterminada. El paquete NuGet no, así que un host que usa la biblioteca compila la suya en `wwwroot`. Esta parte lo hace con una aplicación React que importa componentes y clientes de API del paquete npm `@authagonal/login`.
 
 ### Generar la estructura del frontend {#scaffold-the-frontend}
 

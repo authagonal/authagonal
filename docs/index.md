@@ -17,13 +17,15 @@ A single, self-contained deployment. The server and login UI ship as one Docker 
 
 ## Key Features
 
-- **OIDC Provider**: authorization_code + PKCE, client_credentials, refresh_token, device_code grants with one-time rotation
+- **OIDC Provider**: authorization_code + PKCE, client_credentials, refresh_token (with one-time rotation), device_code and token exchange (RFC 8693) grants
 - **SAML 2.0 SP**: homebrew implementation with full Azure AD support (signed response, assertion, or both), a per-connection SP keypair for signed AuthnRequests + `EncryptedAssertion` decryption, and Single Logout (SP- and IdP-initiated)
 - **Dynamic OIDC Federation**: connect to Google, Apple, Azure AD, or any OIDC-compliant IdP
 - **Multi-Factor Authentication**: TOTP, WebAuthn/passkeys, recovery codes; per-client policy (`Disabled` / `Enabled` / `Required`) with `IAuthHook` per-user override, enforced for federated logins too
 - **SCIM 2.0 Provisioning**: inbound user/group provisioning from Entra ID, Okta, OneLogin; cursor-paged listing and blind-index-backed `eq` filters
 - **OAuth Consent Screen**: per-client consent with scope-aware re-prompt and grant management
 - **Device Authorization Grant**: RFC 8628 flow for input-constrained devices (smart TVs, CLIs, IoT)
+- **Pushed Authorization Requests**: RFC 9126, authorize parameters sent server to server ([PAR](par))
+- **Dynamic Client Registration** *(opt-in)*: RFC 7591 self-service registration of clients ([Dynamic Client Registration](client-registration))
 - **Token Introspection**: RFC 7662 for resource servers to verify token validity
 - **Token signing**: ES256 only. Access tokens carry the RFC 9068 `typ: at+jwt` so a resource server
   can tell them from id_tokens and logout tokens, but **RFC 9068 conformance is not claimed**: §2.1
@@ -31,6 +33,7 @@ A single, self-contained deployment. The server and login UI ship as one Docker 
   single algorithm is a deliberate posture: every additional accepted algorithm is another way for a
   verifier to be talked into the wrong one.
 - **Back-Channel Logout**: OIDC Back-Channel Logout 1.0 notifications to relying parties
+- **Front-Channel Logout**: OIDC Front-Channel Logout 1.0, relying-party logout URLs loaded in the browser ([Front-Channel Logout](front-channel-logout))
 - **Server-side sessions** *(opt-in)*: `AddAuthagonalServerSideSessions` keeps the SSO ticket in storage so the auth cookie carries only an opaque id, and lights up self-service `GET /api/auth/sessions` listing and per-device revocation ([Auth API](auth-api#sessions-self-service))
 - **Backend-for-Frontend**: `Authagonal.Bff` (.NET) and `@authagonal/bff` (Node), a confidential-client BFF so a SPA never holds a token ([BFF](bff))
 - **GDPR Self-Service** *(Authagonal Cloud)*: data export and scheduled account deletion from the hosted
@@ -41,7 +44,7 @@ A single, self-contained deployment. The server and login UI ship as one Docker 
   in front of the server answers a route, turn its button on with
   [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication). The page learns
   which to show from `GET /api/auth/profile`, so this works however the host serves the login app.
-- **TCC Provisioning**: Try-Confirm-Cancel provisioning into downstream apps at authorize time
+- **TCC Provisioning**: Try-Confirm-Cancel provisioning into downstream apps when a user is created and at authorize time ([Provisioning](provisioning))
 - **Brandable Login UI**: runtime-configurable via a JSON file, logo, colors, CSS custom properties, no rebuild needed; localized into 11 languages
 - **Auth Hooks**: `IAuthHook` extensibility for audit logging, custom validation, webhooks
 - **PII Encryption Seams**: `IFieldCipher` / `IIndexTokenizer` extension points for field-level encryption at rest with keyed blind-index (HMAC) search; recovery codes encrypted via `ISecretProvider`
@@ -51,6 +54,7 @@ A single, self-contained deployment. The server and login UI ship as one Docker 
 - **Pluggable storage**: self-hosted PostgreSQL or SQLite (no cloud account), or Azure Table Storage / AWS (DynamoDB / S3 / Secrets Manager) for low-cost serverless-friendly backends
 - **Backup & Restore**: incremental backups (change-log-driven with a full-scan backstop), integrity verification, tombstone-based delete tracking
 - **Admin APIs**: user CRUD, SAML/OIDC provider management, SSO domain routing, token impersonation
+- **Organizations**: serve many customers from one tenant, with membership, organization-scoped roles and `org_id` on tokens ([Organizations](organizations))
 
 ## Common Integrations
 

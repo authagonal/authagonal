@@ -23,7 +23,7 @@ O SqlClient existe apenas neste pacote, pelo que os anfitriões que não migram 
 - **O executor alojado não o consegue fazer.** Corre em segundo plano num servidor que já está à escuta (por predefinição arranca 30 segundos depois). Mantenha-o desligado enquanto a CLI corre.
 - **É afetado?** É, se o relatório da sua última execução real tiver um erro `Mfa:`, ou se essa execução nunca terminou. Para verificar, execute a CLI desta versão com `--DryRun true`: `MfaCredentialsCreated` acima de `0` significa que ainda há fatores por copiar (os de utilizadores que ainda não estão no destino também contam). Indica ainda, num aviso, quem já tem um fator próprio em vez do da origem.
 
-Execute a CLI até terminar com `0`. Se a CLI não conseguir escrever no seu destino, porque cifra dados pessoais ou não é Azure Table Storage, mantenha os inícios de sessão afastados do servidor atualizado até o executor alojado terminar sem erros.
+Execute a CLI até terminar com `0`. Se a CLI não conseguir escrever no seu destino, porque cifra dados pessoais ou não é Azure Table Storage, mantenha os inícios de sessão afastados do servidor atualizado até o executor alojado terminar sem erros. Dê ao executor uma nova `Migration:Version`: uma versão anterior à v0.22.0 podia marcar uma execução como concluída apesar de uma passagem ter falhado, e o executor ignora uma versão concluída. Seja qual for o seu destino, ele guarda esse marcador no Azure Table Storage, pelo que precisa de `Storage:ConnectionString` ou `Storage:TableServiceUri`. Num anfitrião SQL ou DynamoDB que regista o seu fornecedor antes de `AddAuthagonal`, como mostra a [Instalação](installation), qualquer uma das duas definições na configuração do servidor também muda o seu anel de chaves de Data Protection para o Azure Blob Storage, pelo que as pessoas que já iniciaram sessão são desligadas; se o seu servidor não funciona hoje com uma delas, forneça-a apenas a `AddAuthagonalDuendeMigration`, numa `IConfiguration` própria que também contenha a secção `Migration`, e o anel de chaves fica onde está.
 
 ## Executor alojado {#hosted-runner}
 
@@ -90,19 +90,21 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
   --DryRun true
 ```
 
+A linha de comandos é verificada antes de se ligar a seja o que for ou de se escrever algo. Um argumento que a ferramenta não conheça, uma opção sem o seu valor ou um valor que não consiga ler (um interruptor a que se dê algo diferente de `true` ou `false`, um modo que não tem) é comunicado e a ferramenta sai com `1`. Um interruptor sozinho significa `true`, `--dry-run` é o mesmo que `--DryRun`, e os nomes e os valores ignoram maiúsculas e minúsculas. `--help` lista as opções. Um dry run não escreve nada no destino nem cria tabelas nele.
+
 ## O que é migrado {#what-gets-migrated}
 
 | Origem (SQL Server) | Destino | Notas |
 |---|---|---|
 | `AspNetUsers` + `AspNetUserClaims` | Utilizadores + índices de email/nome | Os IDs são preservados textualmente. Conversão de claims: `given_name`→FirstName, `family_name`→LastName, `company`→CompanyName, `org_id`→OrganizationId (também as variantes xmlsoap); as claims de email são descartadas; tudo o resto → atributos personalizados. Os tipos de claim são comparados sem distinguir maiúsculas de minúsculas, pelo que `Company`, `company` e `COMPANY` são uma única claim e qualquer outro tipo de claim, `Industry` por exemplo, chega, com qualquer capitalização, como um único atributo personalizado; as claims são lidas por ordem de `Id` da claim e a última linha de cada tipo prevalece. Hashes de palavra-passe nulos (utilizadores apenas com SSO externo) não são problema. Quando o `AspNetUsers` de origem as tem, as colunas `FirstName`, `LastName`, `DateCreated`, `IsBlocked`, `IsDeleted`, `ChangePassword` e `PhoneNumberConfirmed` também são transportadas (esquemas ao estilo IdentityExpress; um esquema Duende simples sem elas migra como antes): uma coluna `FirstName`/`LastName` não vazia prevalece sobre as claims `given_name`/`family_name`, um utilizador bloqueado ou eliminado é migrado como inativo (`IsActive = false`, pelo que não consegue iniciar sessão), `DateCreated` passa a ser a data de criação do utilizador (caso contrário, a hora da migração), `ChangePassword` obriga o utilizador a alterar a palavra-passe no primeiro início de sessão com palavra-passe, e `PhoneNumberConfirmed` é mantida junto do número de telefone (ver abaixo). Os hashes BCrypt, ASP.NET Identity V2 e ASP.NET Identity V3 (todos os PRF da Microsoft: HMAC-SHA1, SHA256, SHA512) são verificados sem alterações e atualizados para PBKDF2 nativo no início de sessão seguinte. |
-| `AspNetUserLogins` | UserLogins | `409 Conflict` = ignorar (idempotente) |
+| `AspNetUserLogins` | UserLogins | Um início de sessão que o destino tenha noutro utilizador permanece lá, com um aviso; de várias linhas da origem para o mesmo fornecedor e chave, prevalece uma que não esteja eliminada, depois uma que não esteja bloqueada, depois o id de utilizador mais baixo |
 | `AspNetRoles` + `AspNetUserRoles` | Funções + ligações de funções dos utilizadores | Um mapa de ID de função→nome resolve as atribuições dos utilizadores |
 | `ApiScopes` + `IdentityResources` | Âmbitos | Os nomes já existentes (de inicialização) são ignorados; as claims dos âmbitos são copiadas |
 | `Clients` do Duende + tabelas filhas | Clientes | Segredos marcados com `SHA256$`/`SHA512$` consoante o comprimento do digest (os restantes são descartados com um aviso); os segredos expirados são ignorados; os clientes definidos na configuração prevalecem (são ignorados) |
 | `ApiResources` do Duende | (achatados) | Audiências → clientes criados pela migração; claims de recursos → âmbitos criados pela migração |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | O CSV `AllowedDomains` é dividido em registos de domínio SSO |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | A mesma divisão de domínios |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Segredo TOTP base32→protegido (`duende-totp`); códigos de recuperação com hash (`duende-rc-{n}`); apenas para um utilizador com `TwoFactorEnabled`; o utilizador é ignorado se já tiver MFA |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | Segredo TOTP base32→protegido (`duende-totp`); códigos de recuperação com hash (`duende-rc-{n}`); apenas para um utilizador com `TwoFactorEnabled`; escritos antes da linha de um utilizador que a execução cria; um utilizador que já esteja no destino com qualquer credencial confirmada é ignorado |
 | `PersistedGrants` do Duende (tokens de atualização) | Concessões | **Impossível com o Duende de origem**, ver abaixo. Exige `MigrateRefreshTokens` *e* `SourceGrantKeysAreUnhashed`; caso contrário, é ignorado com um aviso e os utilizadores voltam a iniciar sessão. |
 
 ### Alteração de palavra-passe, confirmação do telefone, claims e tipos de coluna {#password-change-phone-confirmation-claims-and-column-types}
@@ -129,7 +131,9 @@ Para um utilizador ignorado sem linha no destino, nada que dependa do seu id é 
 
 ### Utilizadores com dois fatores {#two-factor-users}
 
-`TwoFactorEnabled` é transposto como `MfaEnabled`, possa ou não ser copiado um fator. Só migram uma chave de autenticador e os códigos de recuperação, e apenas para um utilizador com dois fatores ativos: o ASP.NET Identity cria a chave na primeira visita à sua página de configuração, pelo que com os dois fatores desativados pode nunca ter sido verificada, e nem ela nem os códigos de recuperação são copiados. Quem tem dois fatores ativos sem um fator que se possa copiar (normalmente códigos por e-mail ou SMS) mantém a MFA e é convidado a configurar um fator no início de sessão seguinte.
+`TwoFactorEnabled` é transposto como `MfaEnabled`, possa ou não ser copiado um fator. Só migram uma chave de autenticador e os códigos de recuperação, e apenas para um utilizador com dois fatores ativos: o ASP.NET Identity cria a chave na primeira visita à sua página de configuração, pelo que com os dois fatores desativados pode nunca ter sido verificada, e nem ela nem os códigos de recuperação são copiados. No ASP.NET Identity, dois fatores sem uma chave de autenticador significa normalmente códigos por email ou SMS, que não têm nada a copiar. Desativar a MFA para esses utilizadores retiraria uma proteção que tinham, por isso mantém-se ativa: no início de sessão seguinte (por palavra-passe, ou através de uma ligação SAML ou OIDC que desafie para MFA) é-lhes pedido que configurem um fator antes de obterem uma sessão, seja qual for a `MfaPolicy` do cliente. Até lá, o primeiro fator, sozinho, decide quem se inscreve.
+
+Um utilizador que a execução cria recebe a sua chave de autenticador e os seus códigos de recuperação antes da sua linha, pelo que a execução pode escrever num destino que já está a servir inícios de sessão. A mesma ordem aplica-se quando `Upsert` ativa a MFA para um utilizador que já lá está. Se um fator não puder ser armazenado, a linha não é escrita, a passagem de utilizadores falha, e executar de novo completa-a. Até a passagem de MFA no final chegar a eles, um utilizador que ative os dois fatores na origem enquanto a execução está a ler utilizadores ainda pode ter a MFA ativa e nenhum fator, tal como um [que uma execução anterior deixou assim](#before-you-upgrade-finish-an-unfinished-migration).
 
 Uma nova execução com `Upsert` não desativa a MFA de um utilizador que a tem ativa e com um fator confirmado no destino, diga a origem o que disser. Por isso, desativar os dois fatores na origem depois de esse utilizador ter sido migrado não o alcança; reponha-o no destino se for isso que pretende.
 
@@ -140,12 +144,14 @@ Uma nova execução com `Upsert` não desativa a MFA de um utilizador que a tem 
 
 `DELETE /api/v1/profile/{userId}/mfa` remove todos os fatores, desativa a MFA e termina as sessões do utilizador; numa política `Required`, volta a registar-se no início de sessão seguinte. `DELETE /api/v1/profile/{userId}/mfa/{credentialId}` remove um.
 
+A execução avisa com o número de utilizadores que transpõe com a MFA ativa e nenhum fator (uma configuração de fator que nunca foi concluída não conta como um) e com os ids dos primeiros 20 (por ordem de id), para que os possa avisar antecipadamente ou repô-los.
+
 ## Opções {#options}
 
 | Opção | Predefinição | Descrição |
 |---|---|---|
 | `Enabled` | `false` | Interruptor geral do executor alojado |
-| `DryRun` | `false` | Percorre a origem e produz o relatório de validação completo (conjunto de caracteres/comprimento dos IDs, emails duplicados, inventário de tabelas/colunas, contagens por passagem) sem escrever nada |
+| `DryRun` | `false` | Percorre a origem e produz o relatório de validação completo (conjunto de caracteres/comprimento dos IDs, emails duplicados, inventário de tabelas/colunas, contagens por passagem) sem escrever nada. As suas contagens de utilizadores e de inícios de sessão e os avisos de colisão são os de uma execução real contra o destino tal como está, com uma exceção: um dry run não repara nenhum índice, pelo que, quando um utilizador no destino que não está indexado por email partilha um endereço, pode indicar o outro como vencedor |
 | `Version` | `"1"` | Marcador de execução. Incremente-o para voltar a executar uma passagem delta. Só um marcador `Completed` que não seja `DryRun` impede uma nova execução |
 | `UsersMode` | `CreateOnly` | `CreateOnly` ignora os utilizadores existentes; `Upsert` substitui-os. **Nunca use `Upsert` depois da transição**: escreve a origem por cima do que mudou aqui desde então (palavras-passe, bloqueios, desativações, o carimbo de segurança, campos do perfil). A MFA mantém-se ativa para um utilizador com um fator confirmado aqui. [O que é substituído](#what-an-upsert-rerun-overwrites). |
 | `MigrateClients` | `true` | Migra os clientes OAuth. Os clientes definidos na configuração prevalecem sempre e os clientes existentes são ignorados |
@@ -159,9 +165,12 @@ Uma nova execução com `Upsert` não desativa a MFA de um utilizador que a tem 
 ## Idempotência e passagens delta {#idempotency--delta-sweeps}
 
 Todas as passagens são idempotentes (ignorar se já existir, IDs de MFA determinísticos), pelo que a migração pode ser
-executada de novo com segurança. Execute-a dias antes da transição e depois incremente `Version` para uma passagem delta
+executada de novo com segurança. Uma execução parada entre a escrita da linha de um utilizador e do seu índice de email deixa esse utilizador impossível de encontrar por email até à execução seguinte, que o indexa.
+Execute-a dias antes da transição e depois incremente `Version` para uma passagem delta
 final perto da transição, de modo a apanhar os utilizadores registados entretanto. Os registos existentes são ignorados
 (ou atualizados com `Upsert`), nunca duplicados.
+
+Execute uma migração de cada vez: nem a CLI ao lado do executor alojado, nem duas execuções da CLI. Uma execução que descubra que outra acabou de escrever a linha de um utilizador retira os fatores que escreveu para esse utilizador, que são também os da outra execução. A sua passagem de MFA volta a copiá-los, mas, se a sua passagem de utilizadores falhar, o utilizador fica com a MFA ativa e nenhum fator.
 
 ### O que uma nova execução com `Upsert` substitui {#what-an-upsert-rerun-overwrites}
 
@@ -201,6 +210,8 @@ Um utilizador eliminado aqui já não está no destino, pelo que uma nova execu�
   chave de assinatura RSA do Duende e importe-a na tabela `SigningKeys` perto da transição.
 
 ## Estratégia de transição {#cutover-strategy}
+
+Está a atualizar uma implementação em que uma execução de migração anterior não terminou? Leia primeiro [Antes de atualizar](#before-you-upgrade-finish-an-unfinished-migration).
 
 1. Implemente sem ativar (`Enabled=false`).
 2. `Enabled=true, DryRun=true` → reinicie → reveja o relatório em `/admin/migration/status`.
@@ -293,7 +304,9 @@ O relatório é impresso em JSON: `TotalLines`, `Imported`, `Updated`, `Skipped`
 
 - `0`: sucesso (ou `--ContinueOnError true` com uma ou mais linhas falhadas)
 - `1`: uma ou mais linhas não passaram a análise/validação, e `--ContinueOnError` não foi definido
-- `2`: a execução foi abortada: `--OnDuplicate fail` encontrou um email existente, ou faltava uma opção obrigatória
+- `2`: a execução foi abortada: `--OnDuplicate fail` encontrou um email existente
+
+Uma opção obrigatória em falta ou um argumento que a ferramenta não compreende também sai com `1`, antes de se ligar a seja o que for.
 
 ### Idempotência {#idempotency}
 

@@ -165,7 +165,7 @@ Công cụ khôi phục đọc một thư mục sao lưu và ghi các thực th�
 
 **Merge**: Mỗi thực thể được chèn hoặc hợp nhất. Các thuộc tính có trong bản sao lưu ghi đè các thuộc tính tương ứng trong thực thể hiện có, nhưng các thuộc tính tồn tại trong bảng đang hoạt động mà không có trong bản sao lưu sẽ được giữ lại. Hữu ích cho các lần khôi phục một phần.
 
-**Clean**: Tất cả các thực thể hiện có trong mỗi bảng đích bị xóa trước khi khôi phục. Điều này tạo ra một bản sao chính xác của trạng thái sao lưu, với cái giá là một lần quét toàn bảng (có thể chậm) để xóa dữ liệu hiện có.
+**Clean**: Tất cả các thực thể hiện có trong mỗi bảng mà bản sao lưu đã ghi nhận bị xóa trước khi khôi phục, kể cả các bảng rỗng tại thời điểm sao lưu. Điều này tạo ra một bản sao chính xác của trạng thái sao lưu, với cái giá là một lần quét toàn bảng (có thể chậm) để xóa dữ liệu hiện có.
 
 ### Độ trung thực kiểu dữ liệu
 
@@ -222,7 +222,7 @@ Manifest vừa đóng vai trò một bảng điều khiển vận hành (bản s
 
 Chế độ **Dry run** (`--dry-run`) liệt kê các thực thể mà không ghi bất kỳ tệp nào, hữu ích để xác thực kết nối và ước tính kích thước sao lưu trước khi cam kết chạy đầy đủ.
 
-## Mở rộng vượt ra ngoài quét theo Timestamp
+## Mở rộng vượt ra ngoài quét theo Timestamp {#scaling-beyond-timestamp-scans}
 
 Cách tiếp cận dựa trên `Timestamp` là thực dụng ở quy mô vừa phải, nhưng chi phí của nó tỷ lệ thuận với tổng kích thước dữ liệu, chứ không phải với số lượng thay đổi. Khi các bảng lớn lên, 20 lần quét toàn bảng cho mỗi bản sao lưu tăng dần ngày càng trở nên lãng phí. Sự tiến hóa tự nhiên là một **bảng nhật ký thay đổi hợp nhất**.
 

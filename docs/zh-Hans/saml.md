@@ -32,7 +32,8 @@ Authagonal 自带一个自研的 SAML 2.0 服务提供方（SP）实现。它不
 
 ## Azure AD 设置 {#azure-ad-setup}
 
-### 1. 创建 SAML 提供方 {#1-create-a-saml-provider}
+### 1. 创建 SAML 提供方
+{: id="1-create-a-saml-provider"}
 
 **方案 A：配置（推荐用于静态设置）**
 
@@ -78,7 +79,8 @@ API 会生成 `connectionId`（一个 GUID），并在 `Location` 响应头和�
 
 连接通过对 `/api/v1/saml/connections[/{connectionId}]` 发起 `POST` / `GET` / `PUT` / `DELETE` 进行管理。`PUT` 是部分更新：只有请求中提供的字段会被修改。
 
-### 2. 配置 Azure AD {#2-configure-azure-ad}
+### 2. 配置 Azure AD
+{: id="2-configure-azure-ad"}
 
 1. 在 Azure AD → Enterprise Applications → New Application → Create your own
 2. 设置 Single Sign-On → SAML
@@ -86,7 +88,8 @@ API 会生成 `connectionId`（一个 GUID），并在 `Location` 响应头和�
 4. **Reply URL (ACS)：**`https://auth.example.com/saml/acme-azure/acs`
 5. **Sign on URL：**`https://auth.example.com/saml/acme-azure/login`
 
-### 3. SSO 域名路由 {#3-sso-domain-routing}
+### 3. SSO 域名路由
+{: id="3-sso-domain-routing"}
 
 指定了 `AllowedDomains`（在配置中或通过创建 API）时，SSO 域名映射会被自动注册。当用户在登录页面输入 `user@acme.com` 时，SPA 会检测到需要 SSO，并显示“使用 SSO 继续”。一个域名只能映射到一个连接；如果某个域名已被其他连接占用，API 会拒绝该请求。
 
@@ -144,7 +147,7 @@ SP 元数据会把该证书同时发布为 `signing` 和 `encryption` 两个 `Ke
 
 ACS 会在认证 Cookie 上记录 SAML 会话（`saml_connection`、`saml_name_id`、`saml_name_id_format`、`saml_session_index` 声明），以便将注销关联回 IdP 会话。
 
-- **SP 发起：**`GET /saml/{connectionId}/logout` 在向 IdP 发送任何内容之前结束本地 Cookie 会话（IdP SLO 是尽力而为的），并且只在具备 `/connect/endsession` 所要求的证明时才这样做：指明该会话主体的 `id_token_hint`，或用户的确认。针对某个会话的其他任何请求都只会得到一个确认页面，不结束任何内容；因此指向此 URL 的链接会显示该页面，页面上的按钮向同一 URL 发送 POST，响应该 POST 的页面通过 meta refresh 让浏览器继续前进。没有会话时无需询问，浏览器直接继续。如果浏览器的会话来自这个连接，并且 IdP 元数据公布了 `SingleLogoutService`，就会通过 Redirect 绑定发送一个 LogoutRequest（NameID + SessionIndex，SP 有密钥时进行签名）；IdP 的 LogoutResponse 会回到 `/slo`，再把用户带到已存储的 `returnUrl`。没有 SLO 端点的 IdP（Google）只会执行本地注销。
+- **SP 发起：**`GET /saml/{connectionId}/logout` 在向 IdP 发送任何内容之前结束本地 Cookie 会话（IdP SLO 是尽力而为的），并且只在具备 `/connect/endsession` 所要求的证明时才这样做：指明该会话主体的 `id_token_hint`，或用户的确认。针对某个会话的其他任何请求都只会得到一个确认页面，不结束任何内容；因此指向此 URL 的链接会显示该页面，页面上的按钮向同一 URL 发送 POST，响应该 POST 的页面通过 meta refresh 让浏览器继续前进。没有会话时无需询问，浏览器直接继续。例外情况（此端点和 `/slo` 都适用）是无法读取的服务器端会话：不结束任何内容，响应为 `503` 带 `Retry-After: 30`，以便重新发起请求。如果浏览器的会话来自这个连接，并且 IdP 元数据公布了 `SingleLogoutService`，就会通过 Redirect 绑定发送一个 LogoutRequest（NameID + SessionIndex，SP 有密钥时进行签名）；IdP 的 LogoutResponse 会回到 `/slo`，再把用户带到已存储的 `returnUrl`。没有 SLO 端点的 IdP（Google）只会执行本地注销。
 - **IdP 发起：**IdP 向 `/saml/{connectionId}/slo` 发送 LogoutRequest（Redirect GET 或 POST 绑定）。签名的请求会根据 IdP 元数据中的证书进行验证。**未签名或无法验证的 LogoutRequest 会以 400 被拒绝**，这发生在查询任何会话之前。不存在限定于会话的回退机制：把*受害者*的浏览器导航到这里的第三方页面提供的是受害者的会话，而不是攻击者的，因此把回退限定于当前会话也无法限制谁会被注销。Profiles §4.4.3.1 本来就要求 IdP 在 Redirect 或 POST 绑定上对 LogoutRequest 签名，而连接的元数据已经提供了证书，因此拒绝未签名的请求不会给任何符合规范的 IdP 带来损失。当 IdP 有 SLO 端点时，会返回一个签名的 LogoutResponse。仅限前端通道：消息到达的是用户的浏览器，因此结束 Cookie 会话注销的恰好就是那个浏览器。
 
 ## 元数据缓存与证书轮换 {#metadata-caching--cert-rollover}

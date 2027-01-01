@@ -55,6 +55,8 @@ Der Speicher lässt sich auf zwei Arten konfigurieren: Geben Sie **entweder** `S
 | `Auth:MfaChallengeExpiryMinutes` | `5` | Lebensdauer des Tokens für die MFA-Abfrage |
 | `Auth:MfaSetupTokenExpiryMinutes` | `15` | Lebensdauer des MFA-Setup-Tokens (für die erzwungene Einrichtung) |
 | `Auth:WebAuthnAllowedHosts` | *(leer)* | Hosts, die als WebAuthn-Relying-Party auftreten dürfen. Leer akzeptiert jeden Host (bestehende Deployments funktionieren weiter) und ist eine Lücke: RP-ID und erwarteter Origin werden sonst aus der zu prüfenden Anfrage abgeleitet. Listen Sie bei einem mandantenfähigen Deployment jeden Mandanten-Host auf. Siehe [MFA](mfa). |
+| `Auth:ShowAccountExport` | *(folgt den Routen)* | Ob die Kontoseite **Meine Daten herunterladen** anbietet. Nicht gesetzt, wird die Schaltfläche nur angezeigt, wenn der Server `GET /api/v1/account/export` unter genau diesem Pfad abbildet; diese Bibliothek tut das nicht, ein Host implementiert es. Die Seite liest die Antwort aus `GET /api/auth/profile`. `true` zeigt sie unabhängig davon an, für ein Deployment, in dem ein Gateway vor dem Server die Route beantwortet oder der Host sie mit einem anderen Template abbildet. `false` blendet sie aus. |
+| `Auth:ShowAccountErasure` | *(folgt den Routen)* | Dasselbe für **Mein Konto löschen** und `POST /api/v1/account/erasure`. Sind beide Schaltflächen ausgeblendet, hat die Kontoseite keinen Block „Ihre Daten“. |
 | `Auth:Pbkdf2Iterations` | `100000` | Anzahl der PBKDF2-Iterationen für das Passwort-Hashing |
 | `Auth:FailedLoginMinimumMilliseconds` | `250` | Mindestdauer (Echtzeit), die eine fehlgeschlagene Anmeldung abwartet, bevor `invalid_credentials` zurückgegeben wird, gemessen ab Beginn der Anfrage. Schließt das Timing-Orakel für die Aufzählung von Benutzern: Ein fehlendes Konto wird gegen einen Dummy-Hash im nativen PBKDF2-Format geprüft, ein echtes Konto kann aber noch einen importierten bcrypt-, Scrypt.NET- oder ASP.NET-Identity-V3-Hash mit anderem Aufwand tragen. Gleicher Aufwand ist also unmöglich, durchgesetzt wird daher die gleiche verstrichene Zeit. Erhöhen Sie den Wert über den langsamsten Hash, den das Deployment enthält, z. B. wenn Sie bcrypt mit einem Kostenfaktor über 11, einen Scrypt.NET-`$s2$`-Hash mit hohem `N` importiert oder `Pbkdf2Iterations` deutlich über den Standard angehoben haben. Beim ersten Mal, dass eine fehlgeschlagene Anmeldung die Dauer überschreitet, wird eine einzige Warnung protokolliert. `0` deaktiviert die Auffüllung und öffnet das Orakel wieder. |
 | `Auth:RefreshTokenReuseGraceSeconds` | `0` | Optionales Kulanzfenster (Sekunden) für die gleichzeitige Wiederverwendung von Refresh Tokens. `0` (Standard) behält die strikte Haltung bei: Jede Wiederverwendung eines verbrauchten Refresh Tokens widerruft alle Tokens für diese Kombination aus Benutzer und Client. Setzen Sie `> 0`, um eine Wiederverwendung innerhalb des Fensters als idempotente Wiederholung zu behandeln (die Nachfolge-Tokens werden erneut ausgeliefert); nützlich für mobile Clients mit Verbindungsabbrüchen. |
@@ -98,7 +100,7 @@ Der Start setzt dies anhand der *aufgelösten* Optionen für den Schlüsselbund 
 | Einstellung | Standard | Beschreibung |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `5` | Höchstes Alter, das eine zwischengespeicherte Liste von CORS-Origins beim Ausliefern haben darf |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | Cache-Dauer für das OIDC-Discovery-Dokument und für die Signaturschlüssel [externer SCIM-Issuer](scim#external-issuers) |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | Wie lange das Discovery-Dokument und das JWKS eines Upstream-IdP zwischengespeichert werden; dafür wird ein Wert unter 1 als 1 gelesen. Ein id_token, das die zwischengespeicherten Schlüssel nicht verifizieren, führt dazu, dass sie früher neu abgerufen werden, und schlägt ein Abruf fehl, wird die letzte Kopie noch bis zu 24 Stunden länger verwendet ([Einzelheiten](oidc-federation#upstream-metadata-and-key-rotation)). So lange werden auch die Signaturschlüssel [externer SCIM-Issuer](scim#external-issuers) zwischengespeichert |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Cache-Dauer für die Metadaten von SAML-IdPs |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Lebensdauer des state-Parameters bei der OIDC-Autorisierung |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Lebensdauer der SAML-AuthnRequest-ID (Schutz vor Wiederholung) |
@@ -334,7 +336,7 @@ Das Widerrufen eines Refresh Tokens über `/connect/revocation` widerruft die da
 
 ### Provisionierungs-Apps {#provisioning-apps}
 
-Das Array `ProvisioningApps` eines Clients (wird zum Zeitpunkt der Autorisierung gelesen, `AuthorizeEndpoint.cs:578`; die Seed-Konfiguration bindet es nicht, und die Client-Routen der Admin-API führen es nicht, daher setzt der Host es am gespeicherten Client-Datensatz) verweist auf App-IDs, die im Konfigurationsabschnitt `ProvisioningApps` definiert sind. Autorisiert sich ein Benutzer über diesen Client, wird er per TCC in diese Apps provisioniert. Einzelheiten finden Sie unter [Provisionierung](provisioning).
+Das Array `provisioningApps` eines Clients (wird zum Zeitpunkt der Autorisierung gelesen) nennt die Apps, in die seine Benutzer per TCC provisioniert werden, wenn sie sich über ihn autorisieren. Setzen Sie es über die [Admin-API](admin-api) für Clients (`POST /api/v1/clients` oder `PUT /api/v1/clients/{clientId}`). Die Seed-Konfiguration `Clients` führt dieses Feld nicht. Die App-IDs sind die der [Provisionierungs-Apps](#provisioning-apps-1): aus dem App-Speicher, wo einer registriert ist, andernfalls aus dem Konfigurationsabschnitt `ProvisioningApps`. Einzelheiten finden Sie unter [Provisionierung](provisioning#2-assign-apps-to-clients).
 
 ## Scopes {#scopes}
 
@@ -362,7 +364,7 @@ Ein Feld, das Sie setzen, setzt sich bei jedem Start gegen den gespeicherten Wer
 
 ## Provisionierungs-Apps {#provisioning-apps-1}
 
-Definieren Sie nachgelagerte Anwendungen, in die Benutzer provisioniert werden sollen:
+Definieren Sie nachgelagerte Anwendungen, in die Benutzer provisioniert werden sollen. Der Abschnitt `ProvisioningApps` wird nur gelesen, wenn kein `IProvisioningAppStore` registriert ist. Die Provider für Azure Table, AWS und SQL registrieren jeweils einen; definieren Sie die Apps mit einem persistenten Provider daher über die [Admin-API](admin-api#provisioning-apps) statt in `appsettings.json` (siehe [Eigene Ermittlung der Apps](provisioning#custom-app-resolution)).
 
 ```json
 {
@@ -924,9 +926,7 @@ Beim Hosting als Bibliothek wird dies programmatisch konfiguriert.
       "RequireClientSecret": false,
       "AllowOfflineAccess": true,
       "MfaPolicy": "Enabled",
-      "RequireConsent": false,
-      "BackChannelLogoutUri": "https://app.example.com/logout-callback",
-      "ProvisioningApps": ["backend"]
+      "BackChannelLogoutUri": "https://app.example.com/logout-callback"
     }
   ]
 }

@@ -12,7 +12,7 @@ O Authagonal foi concebido para escalar vertical e horizontalmente sem qualquer 
 
 Todo o estado persistente é guardado no armazenamento subjacente (Azure Table Storage, DynamoDB no backend AWS, ou PostgreSQL no backend SQL auto-alojado). Não existe estado no processo que exija sessões fixas (sticky sessions) ou coordenação entre instâncias:
 
-- **Chaves de assinatura**: carregadas do Table Storage, atualizadas de hora a hora
+- **Chaves de assinatura**: carregadas do Table Storage, atualizadas de hora a hora e quando a chave ativa expira
 - **Códigos de autorização e tokens de atualização**: guardados no Table Storage, com imposição de utilização única
 - **Prevenção de reprodução SAML**: IDs de pedido registados no Table Storage com eliminação atómica
 - **State OIDC e verificadores PKCE**: guardados no Table Storage
@@ -97,6 +97,10 @@ builder.Services.AddAuthagonal(builder.Configuration,
 A **geração** de chaves de assinatura é independente dessa desativação reservada ao líder e não é conduzida por ela: todos os nós chamam `EnsureActiveKeyAsync` no arranque e em cada atualização de `Auth:SigningKeyCacheRefreshMinutes`, pelo que, com `KeyRotationEnabled` desativado (a predefinição), a substituição na expiração de 90 dias é conduzida inteiramente por essa via. A geração usa o seu próprio lease curto do cluster, pelo que tem um único escritor sempre que esteja configurado um backend de lease real. Com a predefinição no processo em vários nós, não existe essa coordenação, e dois nós que encontrem uma chave expirada no mesmo momento podem gerar cada um a sua; ambas acabam no JWKS e os tokens assinados por qualquer uma delas são verificados, mas a chave indicada como ativa pode oscilar. É mais uma razão para configurar um backend de lease real em implementações com vários nós.
 
 Um nó deixa de assinar com uma chave na sua próxima atualização de chaves depois de a chave ser desativada ou de a sua linha ser eliminada, mesmo que nesse momento não seja possível ler todas as outras chaves. Uma chave desativada nunca volta a ser a chave de assinatura e permanece no JWKS até expirar; uma eliminada sai também do JWKS. Se nenhuma chave que o nó consiga ler puder assinar, os pedidos de token respondem 503. Enquanto o armazenamento de chaves não puder ser listado de todo, o nó mantém as chaves que tem. Um `ISigningKeyStore` próprio tem de persistir `SigningKeyInfo.Deactivated`. As chaves desativadas por uma versão anterior não têm essa marca: elimine as que não devam voltar e atualize todos os nós, porque um nó antigo pode voltar a escrever uma chave sem ela.
+
+Uma chave armazenada que não possa ser lida, por exemplo enquanto a cifra em repouso está indisponível, nunca é tratada como inexistente. É registada no log com o seu id e nunca se assina com ela. Um nó que já a tivesse publicado continua a servir a sua chave pública até a chave poder ser lida de novo ou a sua retenção terminar; um nó que nunca a leu deixa-a fora do JWKS enquanto outra chave ativa e não expirada puder assinar. Caso contrário, o arranque ou a atualização falha e nada é gerado, pelo que um nó em execução continua a assinar com a chave que tem em cache até essa chave expirar, ser desativada ou ter a sua linha eliminada. Se a chave da cifra se perder de vez, elimine a linha indicada.
+
+Uma sucessora que tenha sido publicada antecipadamente e não possa ser lida é substituída no máximo uma vez, depois de ter uma hora. Com duas ou mais sucessoras ilegíveis e não expiradas, nada mais é publicado, e um erro indica o nome delas.
 
 Consulte a página [Configuração](configuration#cluster) para todas as definições do cluster.
 

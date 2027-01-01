@@ -97,7 +97,7 @@ app.Run();
 |---|---|---|
 | `IEmailService` | 发送验证邮件、密码重置邮件和账户已存在邮件 | 设置了 `Email:ResendApiKey` 时使用内置的 Resend 发送器；否则为空操作（静默丢弃） |
 | `IAuthHook` | 对登录、注册和令牌事件进行拦截或审计 | 空操作 |
-| `IProvisioningOrchestrator` | 在授权时将用户预配到下游应用 | TCC 预配 |
+| `IProvisioningOrchestrator` | 在用户创建时和授权时将用户预配到下游应用 | TCC 预配 |
 | `ISecretProvider` | 解析客户端密钥 | 明文（或在设置 `SecretProvider:VaultUri` 时使用 Key Vault） |
 
 #### 示例：审计钩子 {#example-audit-hook}
@@ -209,13 +209,13 @@ app.MapGet("/custom/health", () => Results.Ok(new { status = "healthy" }));
 dotnet run
 ```
 
-服务器会在配置的 URL 上启动，在 `/.well-known/openid-configuration` 提供 OIDC 发现文档，在 `/login` 提供登录界面，并提供所有身份验证/管理 API。
+服务器会在配置的 URL 上启动，在 `/.well-known/openid-configuration` 提供 OIDC 发现文档，并提供所有身份验证/管理 API。`Authagonal.Server` 包不含任何 UI 文件，因此在你把登录界面构建到 `wwwroot` 之前（第 2 部分），`/login` 上没有登录界面。
 
 ---
 
 ## 第 2 部分：自定义登录界面 {#part-2-custom-login-ui}
 
-默认的登录 SPA 开箱即用，但你也可以用自己的 React 应用替换它，并从 `@authagonal/login` npm 包中导入组件和 API 客户端。
+Docker 镜像自带默认的登录 SPA。NuGet 包则不带，因此库宿主需要把自己的 SPA 构建到 `wwwroot` 中。本部分用一个从 `@authagonal/login` npm 包中导入组件和 API 客户端的 React 应用来完成这一点。
 
 ### 搭建前端脚手架 {#scaffold-the-frontend}
 

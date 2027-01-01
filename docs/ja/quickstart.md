@@ -8,7 +8,8 @@ locale: ja
 
 Authagonal を 5 分でローカル実行します。
 
-## 1. サーバーを起動する {#1-start-the-server}
+## 1. サーバーを起動する
+{: id="1-start-the-server"}
 
 ```bash
 docker compose up
@@ -18,7 +19,8 @@ docker compose up
 
 > compose ファイルは `Auth__AllowInsecureHttp=true` を設定しています。RFC 6749 §3.1/§3.2 は認可エンドポイントとトークンエンドポイントに TLS を要求しており、Authagonal はそうでなければ `/connect/*` への平文のリクエストを拒否するためです。このスイッチはノート PC での利用のためのものです。他の誰かがアクセスできる環境では、`X-Forwarded-Proto: https` を転送する TLS 終端プロキシの背後に置き、このスイッチは外してください。詳しくは [インストール](installation) を参照してください。
 
-## 2. 動作を確認する {#2-verify-its-running}
+## 2. 動作を確認する
+{: id="2-verify-its-running"}
 
 ```bash
 # Health check
@@ -31,7 +33,8 @@ curl http://localhost:8080/.well-known/openid-configuration
 curl http://localhost:8080/login
 ```
 
-## 3. クライアントを登録する {#3-register-a-client}
+## 3. クライアントを登録する
+{: id="3-register-a-client"}
 
 `appsettings.json` にクライアントを追加します (環境変数で渡すこともできます)。
 
@@ -55,7 +58,8 @@ curl http://localhost:8080/login
 
 クライアントは起動時に初期投入されるため、デプロイのたびに実行しても安全です。
 
-## 4. ログインを開始する {#4-initiate-a-login}
+## 4. ログインを開始する
+{: id="4-initiate-a-login"}
 
 ユーザーを次の URL にリダイレクトします。
 
@@ -74,7 +78,8 @@ http://localhost:8080/connect/authorize
 
 > **最初のユーザー:** `http://localhost:8080/login/register` で登録するか、[管理 API](admin-api) で作成してください。セルフ登録では確認メールが送信されますが、メール送信元が構成されていない場合 (ローカルの既定) そのメールは破棄されます。ローカルでのテストでは、`Auth__AutoConfirmEmailDomains__0=example.dev` (登録に使う任意のドメイン) を設定して確認を省略するか、`Email:ResendApiKey` と `Email:SenderEmail` を構成してください。[構成 → メール](configuration#email) を参照してください。
 
-## 5. コードを交換する {#5-exchange-the-code}
+## 5. コードを交換する
+{: id="5-exchange-the-code"}
 
 ```bash
 curl -X POST http://localhost:8080/connect/token \

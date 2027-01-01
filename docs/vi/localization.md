@@ -141,7 +141,8 @@ Trang tài liệu dùng cách tổ chức theo thư mục. Các trang tiếng An
 
 Để hỗ trợ một ngôn ngữ mới (ví dụ tiếng Ý `it`):
 
-### 1. Máy chủ {#1-server}
+### 1. Máy chủ
+{: id="1-server"}
 
 Tạo một tệp `.resx` mới bằng cách sao chép tệp tiếng Anh và dịch các giá trị:
 
@@ -155,7 +156,8 @@ Thêm `"it"` vào `SupportedLocales.All` trong `src/Authagonal.Server/Services/S
 public static readonly string[] All = ["en", "zh-Hans", "de", "fr", "es", "vi", "pt", "ja", "ar", "af", "hi", "it"];
 ```
 
-### 2. Giao diện đăng nhập {#2-login-ui}
+### 2. Giao diện đăng nhập
+{: id="2-login-ui"}
 
 Tạo một tệp JSON bản dịch mới bằng cách sao chép `en.json` và dịch các giá trị:
 
@@ -172,7 +174,8 @@ import it from './it.json';
 { code: 'it', label: 'Italiano', resource: it },
 ```
 
-### 3. Tài liệu {#3-documentation}
+### 3. Tài liệu
+{: id="3-documentation"}
 
 Tạo một thư mục mới chứa các tệp markdown đã dịch:
 

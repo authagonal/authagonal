@@ -40,7 +40,8 @@ Authagonal 使用 **Try-Confirm-Cancel（TCC）** 模式将用户预配到下游
 
 ## 配置 {#configuration}
 
-### 1. 定义预配应用 {#1-define-provisioning-apps}
+### 1. 定义预配应用
+{: id="1-define-provisioning-apps"}
 
 在 `appsettings.json` 中：
 
@@ -62,7 +63,8 @@ Authagonal 使用 **Try-Confirm-Cancel（TCC）** 模式将用户预配到下游
 
 `ReceiveGroups` 是可选的（默认 `false`）：启用后该应用还会收到[组回调](#group-callbacks)。
 
-### 2. 将应用分配给客户端 {#2-assign-apps-to-clients}
+### 2. 将应用分配给客户端
+{: id="2-assign-apps-to-clients"}
 
 每个客户端通过客户端记录上的 `provisioningApps` 字段声明其用户必须被预配到哪些应用中。请通过客户端管理 API 设置该字段（`Clients` 预置配置不包含此字段）。创建客户端时会绑定整条记录，而 `PUT /api/v1/clients/{clientId}` 会把你发送的字段合并到已存储的客户端上，因此只携带 `provisioningApps` 的请求不会改动客户端的其余部分：
 

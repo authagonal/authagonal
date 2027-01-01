@@ -28,7 +28,7 @@ Une `Organization` lui donne un enregistrement : un identifiant opaque immuable
 
 Les organisations sont stockées via `IOrganizationStore`. Une implémentation durable est nécessaire avant de pouvoir en créer. L'implémentation intégrée par défaut est vide et en lecture seule, et refuse les écritures avec un message qui nomme l'enregistrement manquant. C'est délibéré : les enregistrements d'organisation décident de l'émission des jetons, et un dictionnaire local au processus continuerait d'émettre des jetons sur chaque nœud qui n'aurait pas vu une révocation.
 
-Un stockage d'organisations personnalisé doit conserver `Organization.DomainsCheckedAt` et, pour chaque domaine, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`. Un stockage d'appartenances personnalisé doit conserver `NeverAdmitted` d'une appartenance et la totalité de son lien `Scim`, dont `TurnedOff` et `RefusedUserName`.
+Un stockage d'organisations personnalisé doit conserver `Organization.SignInRules`, `Organization.Scim` et `Organization.DomainsCheckedAt` et, pour chaque domaine, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`. Un stockage d'appartenances personnalisé doit conserver `GroupRoles` et `NeverAdmitted` d'une appartenance et la totalité de son lien `Scim`, dont `TurnedOff` et `RefusedUserName`. Un stockage de jetons SCIM personnalisé doit conserver `ScimToken.OrganizationScoped` : un jeton limité à l'organisation relu sans lui est refusé avec `401`. Un stockage de groupes SCIM personnalisé doit définir un nouveau `ScimGroup.WriteId` à chaque écriture, et le conserver ainsi que `ScimGroup.Unconfirmed`.
 
 ```csharp
 await organizationStore.UpsertAsync(new Organization
@@ -131,7 +131,7 @@ L'API d'administration (`AdminApi:Enabled`, portée d'administration) gère les 
 
 Avec les magasins SQL, DynamoDB et Azure Table de la bibliothèque, une mise à jour qui chevauche la suppression de l'organisation répond `404 organization_not_found` : elle ne réécrit pas l'organisation.
 
-Un échec répond `{ "error": "<code>", "error_description": "..." }` avec `400` (entrée invalide), `404` (introuvable), `409` (conflit) ou `502` (`invite_email_failed`).
+Un échec répond `{ "error": "<code>", "error_description": "..." }` avec `400` (entrée invalide), `404` (introuvable), `409` (conflit) ou `502` (`invite_email_failed`). Une organisation est un seul élément stocké, domaines, métadonnées et branding compris ; une organisation plus grande que ce que contient le fournisseur de stockage (sur Azure Tables, 64 Kio dans une propriété ou 1 Mio au total ; sur DynamoDB, 400 Ko) donne donc `400 organization_too_large`.
 
 ## Vérification des domaines {#domain-verification}
 

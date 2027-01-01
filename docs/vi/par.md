@@ -21,7 +21,7 @@ POST /connect/par
 Content-Type: application/x-www-form-urlencoded
 ```
 
-Xác thực giống như `/connect/token`: HTTP Basic với `client_id`/`client_secret`, hoặc thông tin xác thực mã hóa dạng form. Confidential client bắt buộc phải xác thực; public client post mà không cần secret. Lỗi xác thực client trả về `401` (theo RFC 9126, khác với token endpoint, nơi chỉ `invalid_client` là 401).
+Xác thực giống như `/connect/token`: HTTP Basic với `client_id`/`client_secret`, hoặc thông tin xác thực mã hóa dạng form. Confidential client bắt buộc phải xác thực; public client post mà không cần secret. Lỗi xác thực client trả về `401` (theo RFC 9126, khác với token endpoint, nơi chỉ `invalid_client` là 401). Thay vào đó, một client vượt giới hạn tần suất của client secret nhận `429 temporarily_unavailable` kèm `Retry-After`.
 
 Body dạng form mang cùng các tham số vốn thường nằm trên `/connect/authorize` (`response_type`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `nonce`, `resource`, v.v.). Bản thân `request_uri` bị từ chối, vì việc xâu chuỗi PAR bị cấm theo §2.1 của đặc tả. Nếu body mang `client_id`, nó phải khớp với client đã xác thực. Giống token endpoint, route này từ chối request `http` văn bản thuần trừ khi `AuthagonalProtocolOptions.AllowInsecureHttp` được đặt.
 

@@ -87,7 +87,7 @@ docker build -f Dockerfile.migration -t authagonal-migration .
 
 ## 作为库使用（NuGet） {#as-a-library-nuget}
 
-在你自己的 ASP.NET Core 项目中引用 Authagonal 包：
+在你自己的 ASP.NET Core 项目中引用 Authagonal 包。它们不含登录界面文件：请把登录 SPA 构建到你的 `wwwroot` 中（参见[自定义服务器](custom-server#part-2-custom-login-ui)）。
 
 ```xml
 <PackageReference Include="Authagonal.Server" Version="x.y.z" />
@@ -170,7 +170,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-DynamoDB 表与 Azure 布局一一对应，并在启动时确保存在（幂等；如果已由 Terraform 预配，则不执行任何操作）。凭据通过标准的 AWS 凭据链解析（环境变量 / EC2 实例角色 / IRSA），因此不存在连接字符串与托管标识之分，也无需任何 `Storage:*` 配置。有三张表不在启动时创建：`BrandingSets` 在写入第一个[品牌配置集](branding#branding-sets)时创建；`OrganizationEvents` 在首次使用[组织事件](organizations#organization-events)时创建；`OwedCompensations` 在记录第一条尚欠的补偿删除时创建。不使用这些功能的主机既不需要这些表，也不需要创建它们的权限。自行预配表的主机应在定义品牌配置集之前创建 `BrandingSets`，在启用组织事件之前创建 `OrganizationEvents`，在向下游应用预配用户之前创建 `OwedCompensations`。
+DynamoDB 表与 Azure 布局一一对应，并在启动时确保存在（幂等；如果已由 Terraform 预配，则不执行任何操作）。凭据通过标准的 AWS 凭据链解析（环境变量 / EC2 实例角色 / IRSA），因此不存在连接字符串与托管标识之分，也无需任何 `Storage:*` 配置。有三张表不在启动时创建：`BrandingSets` 在写入第一个[品牌配置集](branding#branding-sets)时创建；`OrganizationEvents` 在首次使用[组织事件](organizations#organization-events)时创建；`OwedCompensations` 在记录第一条尚欠的补偿删除时创建。不使用这些功能的主机既不需要这些表，也不需要创建它们的权限。自行预配表的主机应在定义品牌配置集之前创建 `BrandingSets`，在启用组织事件之前创建 `OrganizationEvents`，在向下游应用预配用户之前创建 `OwedCompensations`。这三张表的分区键都是 `pk`，排序键都是 `sk`，两者均为字符串。
 
 > ⚠️ **S3 DataProtection 密钥。**如果没有 S3 客户端 + 存储桶，ASP.NET Core Data Protection 密钥环会保存在内存中；这对开发环境中的单节点没有问题，但在生产环境中，Cookie 和防伪令牌会在重启后以及跨节点时失效。生产环境的 AWS 部署务必传入 S3 客户端和存储桶。
 

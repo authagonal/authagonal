@@ -32,7 +32,8 @@ Nếu muốn chấp nhận nguyên trạng assertion không được yêu cầu,
 
 ## Thiết lập Azure AD {#azure-ad-setup}
 
-### 1. Tạo một SAML Provider {#1-create-a-saml-provider}
+### 1. Tạo một SAML Provider
+{: id="1-create-a-saml-provider"}
 
 **Cách A: Cấu hình (khuyến nghị cho các thiết lập tĩnh)**
 
@@ -78,7 +79,8 @@ API tạo ra `connectionId` (một GUID) và trả nó trong header `Location` c
 
 Kết nối được quản lý qua `POST` / `GET` / `PUT` / `DELETE` trên `/api/v1/saml/connections[/{connectionId}]`. `PUT` là cập nhật một phần: chỉ các trường được gửi lên mới bị thay đổi.
 
-### 2. Cấu hình Azure AD {#2-configure-azure-ad}
+### 2. Cấu hình Azure AD
+{: id="2-configure-azure-ad"}
 
 1. Trong Azure AD → Enterprise Applications → New Application → Create your own
 2. Thiết lập Single Sign-On → SAML
@@ -86,7 +88,8 @@ Kết nối được quản lý qua `POST` / `GET` / `PUT` / `DELETE` trên `/ap
 4. **Reply URL (ACS):** `https://auth.example.com/saml/acme-azure/acs`
 5. **Sign on URL:** `https://auth.example.com/saml/acme-azure/login`
 
-### 3. Định tuyến tên miền SSO {#3-sso-domain-routing}
+### 3. Định tuyến tên miền SSO
+{: id="3-sso-domain-routing"}
 
 Khi `AllowedDomains` được chỉ định (trong cấu hình hoặc qua API tạo), ánh xạ tên miền SSO được đăng ký tự động. Khi người dùng nhập `user@acme.com` trên trang đăng nhập, SPA phát hiện SSO là bắt buộc và hiển thị "Tiếp tục với SSO". Một tên miền chỉ có thể được ánh xạ tới một kết nối; API từ chối tên miền đã được một kết nối khác nhận.
 
@@ -144,7 +147,7 @@ Metadata của SP công bố chứng chỉ dưới dạng cả `KeyDescriptor` `
 
 ACS ghi phiên SAML lên cookie xác thực (các claim `saml_connection`, `saml_name_id`, `saml_name_id_format`, `saml_session_index`) để việc đăng xuất có thể gắn ngược lại với phiên tại IdP.
 
-- **Do SP khởi tạo:** `GET /saml/{connectionId}/logout` kết thúc phiên cookie cục bộ trước khi gửi bất cứ thứ gì tới IdP (SLO tại IdP chỉ là cố gắng hết mức), và chỉ khi có bằng chứng mà `/connect/endsession` đòi hỏi: một `id_token_hint` nêu đúng chủ thể của phiên, hoặc xác nhận của người dùng. Mọi yêu cầu khác đối với một phiên nhận trang xác nhận và không kết thúc gì cả; vì vậy một liên kết tới URL này sẽ hiển thị trang đó, nút trên trang gửi POST về cùng URL, và trang trả lời POST chuyển trình duyệt đi tiếp bằng meta refresh. Khi không có phiên thì không có gì để hỏi và trình duyệt được chuyển đi tiếp. Nếu phiên của trình duyệt đến từ kết nối này và metadata của IdP quảng bá một `SingleLogoutService`, một LogoutRequest (NameID + SessionIndex, được ký khi SP có khóa) được gửi qua binding redirect; LogoutResponse của IdP quay về `/slo`, nơi đưa người dùng tới `returnUrl` đã lưu. Các IdP không có SLO endpoint (Google) chỉ được đăng xuất cục bộ.
+- **Do SP khởi tạo:** `GET /saml/{connectionId}/logout` kết thúc phiên cookie cục bộ trước khi gửi bất cứ thứ gì tới IdP (SLO tại IdP chỉ là cố gắng hết mức), và chỉ khi có bằng chứng mà `/connect/endsession` đòi hỏi: một `id_token_hint` nêu đúng chủ thể của phiên, hoặc xác nhận của người dùng. Mọi yêu cầu khác đối với một phiên nhận trang xác nhận và không kết thúc gì cả; vì vậy một liên kết tới URL này sẽ hiển thị trang đó, nút trên trang gửi POST về cùng URL, và trang trả lời POST chuyển trình duyệt đi tiếp bằng meta refresh. Khi không có phiên thì không có gì để hỏi và trình duyệt được chuyển đi tiếp. Ngoại lệ, cho cả endpoint này lẫn `/slo`, là một phiên phía máy chủ không đọc được: không có gì bị kết thúc, và câu trả lời là `503` kèm `Retry-After: 30` để yêu cầu có thể được gửi lại. Nếu phiên của trình duyệt đến từ kết nối này và metadata của IdP quảng bá một `SingleLogoutService`, một LogoutRequest (NameID + SessionIndex, được ký khi SP có khóa) được gửi qua binding redirect; LogoutResponse của IdP quay về `/slo`, nơi đưa người dùng tới `returnUrl` đã lưu. Các IdP không có SLO endpoint (Google) chỉ được đăng xuất cục bộ.
 - **Do IdP khởi tạo:** IdP gửi một LogoutRequest tới `/saml/{connectionId}/slo` (binding Redirect GET hoặc POST). Request được ký sẽ được xác thực với các chứng chỉ trong metadata của IdP. **Một LogoutRequest không được ký hoặc không xác minh được bị từ chối với 400** trước khi bất kỳ phiên nào được xem xét. Không có phương án dự phòng theo phạm vi phiên: một trang bên thứ ba điều hướng trình duyệt *của nạn nhân* tới đây sẽ cung cấp phiên của nạn nhân, không phải của kẻ tấn công, nên việc giới hạn phương án dự phòng trong phiên hiện tại cũng không hạn chế được ai có thể bị đăng xuất. Dù sao Profiles §4.4.3.1 cũng yêu cầu IdP ký LogoutRequest trên binding Redirect hoặc POST, và metadata của kết nối đã cung cấp sẵn các chứng chỉ, nên việc từ chối một request không được ký không gây thiệt hại gì cho IdP tuân thủ. Một LogoutResponse được ký sẽ được trả về khi IdP có SLO endpoint. Chỉ qua front-channel: thông điệp đến trong trình duyệt của người dùng, nên việc kết thúc phiên cookie đăng xuất đúng trình duyệt đó.
 
 ## Cache metadata và chuyển đổi chứng chỉ {#metadata-caching--cert-rollover}

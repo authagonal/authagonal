@@ -32,7 +32,8 @@ Authagonal 可以将认证联合到外部 OIDC 身份提供方（Google、Apple�
 
 ## 设置 {#setup}
 
-### 1. 创建 OIDC 提供方 {#1-create-an-oidc-provider}
+### 1. 创建 OIDC 提供方
+{: id="1-create-an-oidc-provider"}
 
 **方式 A，配置（推荐用于静态部署）：**
 
@@ -96,7 +97,8 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 创建请求正文接受 `connectionName`、`metadataLocation`、`clientId` 和 `clientSecret`（均为必填），以及 `iconUrl`、`redirectUrl`（会被忽略，可选）、`organizationId`、`allowedDomains`、`passthroughParams`、`jitProvisioningEnabled`（默认 `false`）、`challengeMfaAfterLogin`（默认 `true`）、`allowUnstatedAuthTime`（默认 `false`）和 `interactionPath`。连接 ID 由服务器生成，并在 `201` 响应正文中返回（客户端密钥永远不会返回）。`metadataLocation` 必须是 https，并会在创建时接受出站获取防护的检查。上表中的其他标志（`SessionExpClaim`、`ShowOnLogin`、`IsExternalConnection`、`RevalidateOnRefresh` 等）无法通过创建路由设置：请通过配置预置，或者在宿主代码中通过 `IOidcProviderStore` 写入。`PUT /api/v1/oidc/connections/{connectionId}` 只能修改 `allowUnstatedAuthTime`；如需修改其他内容，请删除连接后重新创建（或编辑预置配置）。`GET /api/v1/oidc/connections/{connectionId}` 和 `DELETE` 构成了完整的操作集。
 
-### 2. SSO 域名路由 {#2-sso-domain-routing}
+### 2. SSO 域名路由
+{: id="2-sso-domain-routing"}
 
 指定了 `AllowedDomains` 时（在配置中或通过创建 API），SSO 域名映射会自动注册。即使没有域名路由，仍然可以通过 `/oidc/{connectionId}/login` 将用户引导到 OIDC 登录。
 
@@ -106,6 +108,13 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | 发起 OIDC 登录。生成 PKCE + state + nonce，从 `returnUrl` 推导上游作用域和透传参数，重定向到 IdP 的授权端点（如果存在 `loginHint`，会以 `login_hint` 的形式发送给上游）。未知连接返回 `404`。 |
 | `GET /oidc/callback` | 处理 IdP 回调。用授权码兑换令牌，验证 id_token，将每个非协议声明以 `federated:*` 的形式捕获到 Cookie 中，创建用户或让用户登录。当 IdP 返回错误时（例如取消登录），浏览器会到达 `/login?error=oidc_error&error_description=...`。在配置了[品牌配置集](branding#branding-sets)的主机上，如果 `state` 与浏览器的状态 Cookie 匹配，这次登录的 `returnUrl` 会添加到该地址。`state` 不会被消费，因此按“后退”回到提供方并在那里完成，仍可登录。 |
+
+## 上游元数据与密钥轮换 {#upstream-metadata-and-key-rotation}
+
+连接的发现文档和 JWKS 按 `Cache:OidcDiscoveryCacheMinutes`（默认 60）缓存，在一次获取进行期间到达的登录共享该次获取。
+
+- **密钥轮换：**当某个 id_token 无法由任何缓存的密钥验证时，两者都会重新获取，令牌再验证一次；每个元数据 URL 最多每 5 分钟一次。重新获取的文档要通过与第一份文档相同的检查。
+- **IdP 故障：**当获取失败时，最后一次读到的文档继续使用，在其缓存过期后最多再用 24 小时，并记录一条 Warning 日志。没有 `keys` 数组的 JWKS 响应（例如维护页面或 JSON 错误），或其 `keys` 数组有条目但没有一个是密钥（例如 `[null]`），算作获取失败；空的 `keys` 数组按原样接受。失败的获取在 10 秒内不会重试。在没有更早副本的节点上登录会失败：`/oidc/{connectionId}/login` 重定向到 `returnUrl` 并带 `error=oidc_error`，回调端点在无法获取文档时也是如此。
 
 ## 作用域与声明的传递 {#scope-and-claim-flow-through}
 

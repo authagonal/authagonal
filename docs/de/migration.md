@@ -21,9 +21,9 @@ SqlClient ist nur in diesem Paket enthalten, sodass Hosts, die nicht migrieren, 
 
 - **Warum.** Von diesem Lauf geschriebene Benutzer können MFA eingeschaltet und noch keinen Faktor haben. Bis ein MFA-Durchlauf erfolgreich ist, bietet der aktualisierte Server einem solchen Benutzer nach dem Passwort eine neue Einrichtung an. Schließt er sie ab, wird der Authenticator der Quelle nie importiert.
 - **Der gehostete Runner kann das nicht leisten.** Er läuft im Hintergrund eines Servers, der bereits lauscht (standardmäßig startet er 30 Sekunden später). Lassen Sie ihn ausgeschaltet, während die CLI läuft.
-- **Sind Sie betroffen?** Ja, wenn der Bericht Ihres letzten echten Laufs einen `Mfa:`-Fehler enthält oder der Lauf nie fertig wurde. Zur Prüfung führen Sie die CLI dieser Version mit `--DryRun true` aus: `MfaCredentialsCreated` über `0` bedeutet, dass noch Faktoren zu kopieren sind (die von Benutzern, die noch nicht im Ziel sind, zählen mit). In einer Warnung nennt er außerdem alle, die anstelle des Faktors der Quelle bereits einen eigenen haben.
+- **Sind Sie betroffen?** Ja, wenn der Bericht Ihres letzten echten Laufs einen `Mfa:`-Fehler enthält oder der Lauf nie fertig wurde. Zur Prüfung eines Ziels in Azure Table Storage führen Sie die CLI dieser Version mit `--DryRun true` aus: `MfaCredentialsCreated` über `0` bedeutet, dass noch Faktoren zu kopieren sind (die von Benutzern, die noch nicht im Ziel sind, zählen mit). In einer Warnung nennt er außerdem alle, die anstelle des Faktors der Quelle bereits einen eigenen haben.
 
-Führen Sie die CLI aus, bis sie mit `0` endet. Kann die CLI Ihr Ziel nicht schreiben, weil es personenbezogene Daten verschlüsselt oder kein Azure Table Storage ist, halten Sie Anmeldungen vom aktualisierten Server fern, bis der gehostete Runner ohne Fehler durchgelaufen ist.
+Führen Sie die CLI aus, bis sie mit `0` endet. Kann die CLI Ihr Ziel nicht schreiben, weil es personenbezogene Daten verschlüsselt oder kein Azure Table Storage ist, halten Sie Anmeldungen vom aktualisierten Server fern, bis der gehostete Runner ohne Fehler durchgelaufen ist. Geben Sie dem Runner eine neue `Migration:Version`: Eine Version vor v0.22.0 konnte einen Lauf als abgeschlossen markieren, obwohl ein Durchlauf fehlgeschlagen war, und der Runner überspringt eine abgeschlossene Version. Unabhängig von Ihrem Ziel hält er diese Markierung in Azure Table Storage und braucht daher `Storage:ConnectionString` oder `Storage:TableServiceUri`. Auf einem SQL- oder DynamoDB-Host, der seinen Provider vor `AddAuthagonal` registriert, wie [Installation](installation) zeigt, verschiebt jede der beiden Einstellungen in der Konfiguration des Servers auch seinen Data-Protection-Schlüsselring in Azure Blob Storage, sodass bereits angemeldete Personen abgemeldet werden; läuft Ihr Server heute nicht mit einer davon, geben Sie sie nur an `AddAuthagonalDuendeMigration`, in einer eigenen `IConfiguration`, die auch den Abschnitt `Migration` enthält, dann bleibt der Schlüsselring, wo er ist.
 
 ## Gehosteter Runner {#hosted-runner}
 
@@ -89,19 +89,21 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
   --DryRun true
 ```
 
+Die Befehlszeile wird geprüft, bevor eine Verbindung hergestellt oder etwas geschrieben wird. Ein Argument, das das Werkzeug nicht kennt, eine Option ohne ihren Wert oder ein Wert, den es nicht lesen kann (ein Schalter, dem etwas anderes als `true` oder `false` übergeben wird, ein Modus, den es nicht hat), wird gemeldet, und das Werkzeug beendet sich mit `1`. Ein Schalter für sich allein bedeutet `true`, `--dry-run` ist dasselbe wie `--DryRun`, und bei Namen und Werten wird die Groß- und Kleinschreibung ignoriert. `--help` listet die Optionen auf. Ein Testlauf schreibt nichts ins Ziel und legt darin keine Tabellen an.
+
 ## Was migriert wird {#what-gets-migrated}
 
 | Quelle (SQL Server) | Ziel | Hinweise |
 |---|---|---|
 | `AspNetUsers` + `AspNetUserClaims` | Benutzer + E-Mail-/Namensindizes | IDs werden unverändert übernommen. Zusammenführung der Claims: `given_name`→FirstName, `family_name`→LastName, `company`→CompanyName, `org_id`→OrganizationId (auch die xmlsoap-Varianten); E-Mail-Claims werden verworfen; alles Übrige → benutzerdefinierte Attribute. Claim-Typen werden ohne Beachtung der Groß- und Kleinschreibung verglichen, daher sind `Company`, `company` und `COMPANY` ein und derselbe Claim, und jeder andere Claim-Typ, `Industry` zum Beispiel, kommt in beliebiger Schreibweise als ein einziges benutzerdefiniertes Attribut an; Claims werden in der Reihenfolge der Claim-`Id` gelesen, und die letzte Zeile eines Typs gewinnt. Fehlende Passwort-Hashes (Benutzer nur mit externem SSO) sind kein Problem. Sofern die Quelltabelle `AspNetUsers` sie enthält, werden auch die Spalten `FirstName`, `LastName`, `DateCreated`, `IsBlocked`, `IsDeleted`, `ChangePassword` und `PhoneNumberConfirmed` übernommen (Schemas im Stil von IdentityExpress; ein reines Duende-Schema ohne diese Spalten wird wie bisher migriert): Eine nicht leere Spalte `FirstName`/`LastName` hat Vorrang vor den Claims `given_name`/`family_name`, ein gesperrter oder gelöschter Benutzer wird inaktiv migriert (`IsActive = false`, er kann sich also nicht anmelden), `DateCreated` wird zum Erstellungsdatum des Benutzers (sonst der Zeitpunkt der Migration), `ChangePassword` bewirkt, dass der Benutzer bei seiner ersten Passwortanmeldung sein Passwort ändern muss, und `PhoneNumberConfirmed` wird neben der Telefonnummer übernommen (siehe unten). BCrypt-, ASP.NET-Identity-V2- und ASP.NET-Identity-V3-Hashes (jede Microsoft-PRF: HMAC-SHA1, SHA256, SHA512) werden unverändert geprüft und bei der nächsten Anmeldung auf natives PBKDF2 umgestellt. |
-| `AspNetUserLogins` | UserLogins | `409 Conflict` = überspringen (idempotent) |
+| `AspNetUserLogins` | UserLogins | Ein Login, den das Ziel bei einem anderen Benutzer hat, bleibt dort, mit einer Warnung; von mehreren Quellzeilen für einen Anbieter und Schlüssel gewinnt eine nicht gelöschte, dann eine nicht gesperrte, dann die niedrigste Benutzer-ID |
 | `AspNetRoles` + `AspNetUserRoles` | Rollen + Rollenzuordnungen der Benutzer | Eine Zuordnung von Rollen-ID zu Name löst die Zuweisungen der Benutzer auf |
 | `ApiScopes` + `IdentityResources` | Scopes | Bereits vorhandene (per Seed-Konfiguration angelegte) Namen werden übersprungen; Scope-Claims werden kopiert |
 | Duende `Clients` + untergeordnete Tabellen | Clients | Secrets werden nach Digest-Länge als `SHA256$`/`SHA512$` gekennzeichnet (andere werden mit einer Warnung verworfen); abgelaufene Secrets werden übersprungen; per Seed-Konfiguration angelegte Clients haben Vorrang (übersprungen) |
 | Duende `ApiResources` | (abgeflacht) | Audiences → von der Migration erzeugte Clients; Ressourcen-Claims → von der Migration erzeugte Scopes |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | Die CSV `AllowedDomains` wird in SSO-Domaineinträge aufgeteilt |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | Dieselbe Aufteilung der Domains |
-| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | TOTP-Secret base32→geschützt (`duende-totp`); Wiederherstellungscodes gehasht (`duende-rc-{n}`); nur für einen Benutzer mit `TwoFactorEnabled`; Benutzer wird übersprungen, wenn bereits MFA vorhanden ist |
+| `AspNetUserTokens` (`AuthenticatorKey`, `RecoveryCodes`) | MfaCredentials | TOTP-Secret base32→geschützt (`duende-totp`); Wiederherstellungscodes gehasht (`duende-rc-{n}`); nur für einen Benutzer mit `TwoFactorEnabled`; vor der Zeile eines Benutzers geschrieben, den der Lauf anlegt; ein Benutzer, der schon im Ziel ist und irgendeine bestätigte Anmeldeinformation hat, wird übersprungen |
 | Duende `PersistedGrants` (Refresh Tokens) | Grants | **Mit einem unveränderten Duende nicht möglich**, siehe unten. Erfordert `MigrateRefreshTokens` *und* `SourceGrantKeysAreUnhashed`; andernfalls mit einer Warnung übersprungen, und die Benutzer melden sich neu an. |
 
 ### Passwortänderung, Telefonbestätigung, Claims und Spaltentypen {#password-change-phone-confirmation-claims-and-column-types}
@@ -128,7 +130,9 @@ Für einen übersprungenen Benutzer ohne Zeile im Ziel wird nichts geschrieben, 
 
 ### Benutzer mit Zwei-Faktor-Anmeldung {#two-factor-users}
 
-`TwoFactorEnabled` wird als `MfaEnabled` übernommen, ob ein Faktor kopiert werden kann oder nicht. Nur ein Authenticator-Schlüssel und Wiederherstellungscodes werden migriert, und nur für einen Benutzer mit eingeschalteter Zwei-Faktor-Anmeldung: ASP.NET Identity erzeugt den Schlüssel beim ersten Besuch seiner Einrichtungsseite, bei ausgeschalteter Zwei-Faktor-Anmeldung wurde er also möglicherweise nie bestätigt, und weder er noch die Wiederherstellungscodes werden kopiert. Wer die Zwei-Faktor-Anmeldung ohne kopierbaren Faktor eingeschaltet hat (meist E-Mail- oder SMS-Codes), behält MFA und wird bei der nächsten Anmeldung aufgefordert, einen Faktor einzurichten.
+`TwoFactorEnabled` wird als `MfaEnabled` übernommen, ob ein Faktor kopiert werden kann oder nicht. Nur ein Authenticator-Schlüssel und Wiederherstellungscodes werden migriert, und nur für einen Benutzer mit eingeschalteter Zwei-Faktor-Anmeldung: ASP.NET Identity erzeugt den Schlüssel beim ersten Besuch seiner Einrichtungsseite, bei ausgeschalteter Zwei-Faktor-Anmeldung wurde er also möglicherweise nie bestätigt, und weder er noch die Wiederherstellungscodes werden kopiert. In ASP.NET Identity bedeutet Zwei-Faktor-Anmeldung ohne Authenticator-Schlüssel meist E-Mail- oder SMS-Codes, bei denen es nichts zu kopieren gibt. MFA für diese Benutzer auszuschalten, würde einen Schutz entfernen, den sie hatten, also bleibt es eingeschaltet: Bei ihrer nächsten Anmeldung (per Passwort oder über eine SAML- oder OIDC-Verbindung, die zur MFA auffordert) werden sie aufgefordert, einen Faktor einzurichten, bevor sie eine Sitzung erhalten, unabhängig von der `MfaPolicy` des Clients. Bis dahin entscheidet allein ihr erster Faktor, wer die Einrichtung durchführt.
+
+Ein Benutzer, den der Lauf anlegt, erhält seinen Authenticator-Schlüssel und seine Wiederherstellungscodes vor seiner Zeile, sodass der Lauf in ein Ziel schreiben kann, das bereits Anmeldungen bedient. Dieselbe Reihenfolge gilt, wenn `Upsert` MFA für einen Benutzer einschaltet, der schon dort ist. Lässt sich ein Faktor nicht speichern, wird die Zeile nicht geschrieben, der Benutzerdurchlauf schlägt fehl, und ein erneuter Lauf schließt ihn ab. Bis der MFA-Durchlauf am Ende sie erreicht, kann ein Benutzer, der die Zwei-Faktor-Anmeldung in der Quelle einschaltet, während der Lauf Benutzer liest, weiterhin MFA eingeschaltet und keinen Faktor haben, ebenso wie einer, [den ein früherer Lauf so hinterlassen hat](#before-you-upgrade-finish-an-unfinished-migration).
 
 Ein erneuter Lauf mit `Upsert` schaltet MFA nicht aus für einen Benutzer, der im Ziel MFA eingeschaltet und einen bestätigten Faktor hat, was auch immer die Quelle sagt. Wird die Zwei-Faktor-Anmeldung in der Quelle ausgeschaltet, nachdem ein solcher Benutzer migriert wurde, erreicht ihn das also nicht; setzen Sie ihn im Ziel zurück, wenn Sie das möchten.
 
@@ -139,12 +143,14 @@ Ein erneuter Lauf mit `Upsert` schaltet MFA nicht aus für einen Benutzer, der i
 
 `DELETE /api/v1/profile/{userId}/mfa` entfernt alle Faktoren, schaltet MFA aus und beendet die Sitzungen des Benutzers; unter einer `Required`-Richtlinie richtet er bei der nächsten Anmeldung erneut ein. `DELETE /api/v1/profile/{userId}/mfa/{credentialId}` entfernt einen.
 
+Der Lauf warnt mit der Anzahl der Benutzer, die er mit eingeschalteter MFA und ohne Faktor übernimmt (eine nie abgeschlossene Faktoreinrichtung zählt nicht als Faktor), und mit den IDs der ersten 20 (nach ID-Reihenfolge), damit Sie sie vorab informieren oder zurücksetzen können.
+
 ## Optionen {#options}
 
 | Option | Standard | Beschreibung |
 |---|---|---|
 | `Enabled` | `false` | Hauptschalter für den gehosteten Runner |
-| `DryRun` | `false` | Durchläuft die Quelle und erstellt den vollständigen Prüfbericht (Zeichensatz und Länge der IDs, doppelte E-Mail-Adressen, Bestand an Tabellen und Spalten, Zählungen pro Durchlauf), ohne zu schreiben |
+| `DryRun` | `false` | Durchläuft die Quelle und erstellt den vollständigen Prüfbericht (Zeichensatz und Länge der IDs, doppelte E-Mail-Adressen, Bestand an Tabellen und Spalten, Zählungen pro Durchlauf), ohne zu schreiben. Seine Benutzer- und Login-Zahlen und Kollisionswarnungen sind die eines echten Laufs gegen das Ziel, wie es ist, mit einer Ausnahme: Ein Testlauf repariert keinen Index; wo also ein nicht nach E-Mail indizierter Benutzer im Ziel eine Adresse mit einem anderen teilt, kann er den anderen als Gewinner nennen |
 | `Version` | `"1"` | Markierung des Laufs. Erhöhen Sie sie, um einen Delta-Durchlauf erneut auszuführen. Nur eine Markierung `Completed` ohne `DryRun` verhindert einen erneuten Lauf |
 | `UsersMode` | `CreateOnly` | `CreateOnly` überspringt vorhandene Benutzer; `Upsert` überschreibt sie. **Nach der Umstellung nie `Upsert` verwenden**: Es schreibt die Quelle über das, was sich hier seither geändert hat (Passwörter, Sperren, Deaktivierungen, den Security Stamp, Profilfelder). MFA bleibt für einen Benutzer mit einem bestätigten Faktor hier eingeschaltet. [Was überschrieben wird](#what-an-upsert-rerun-overwrites). |
 | `MigrateClients` | `true` | OAuth-Clients migrieren. Per Seed-Konfiguration angelegte Clients haben immer Vorrang, vorhandene Clients werden übersprungen |
@@ -157,9 +163,11 @@ Ein erneuter Lauf mit `Upsert` schaltet MFA nicht aus für einen Benutzer, der i
 
 ## Idempotenz und Delta-Durchläufe {#idempotency--delta-sweeps}
 
-Jeder Durchlauf ist idempotent (Überspringen, wenn vorhanden, deterministische MFA-IDs), daher kann die Migration gefahrlos erneut ausgeführt werden.
+Jeder Durchlauf ist idempotent (Überspringen, wenn vorhanden, deterministische MFA-IDs), daher kann die Migration gefahrlos erneut ausgeführt werden. Ein Lauf, der zwischen dem Schreiben der Zeile eines Benutzers und seines E-Mail-Index gestoppt wurde, lässt diesen Benutzer bis zum nächsten Lauf, der ihn indiziert, per E-Mail unauffindbar.
 Führen Sie sie einige Tage vor der Umstellung aus und erhöhen Sie dann kurz vor der Umstellung `Version` für einen abschließenden Delta-Durchlauf, der die
 seitdem registrierten Benutzer übernimmt. Vorhandene Datensätze werden übersprungen (oder unter `Upsert` aktualisiert), nie dupliziert.
+
+Führen Sie immer nur eine Migration aus: weder die CLI neben dem gehosteten Runner noch zwei CLI-Läufe. Ein Lauf, der feststellt, dass ein anderer gerade die Zeile eines Benutzers geschrieben hat, nimmt die Faktoren zurück, die er für diesen Benutzer geschrieben hat, und das sind auch die des anderen Laufs. Sein MFA-Durchlauf kopiert sie erneut, schlägt aber sein Benutzerdurchlauf fehl, bleibt der Benutzer mit eingeschalteter MFA und ohne Faktor zurück.
 
 ### Was ein erneuter Lauf mit `Upsert` überschreibt {#what-an-upsert-rerun-overwrites}
 
@@ -199,6 +207,8 @@ Ein hier gelöschter Benutzer ist nicht mehr im Ziel, daher legt ein erneuter La
   Signaturschlüssel aus Duende und importieren ihn kurz vor der Umstellung in die Tabelle `SigningKeys`.
 
 ## Strategie für die Umstellung {#cutover-strategy}
+
+Aktualisieren Sie ein Deployment, bei dem ein früherer Migrationslauf nicht fertig wurde? Lesen Sie zuerst [Vor dem Upgrade](#before-you-upgrade-finish-an-unfinished-migration).
 
 1. Unsichtbar bereitstellen (`Enabled=false`).
 2. `Enabled=true, DryRun=true` → Neustart → den Bericht unter `/admin/migration/status` prüfen.
@@ -288,7 +298,9 @@ Der Bericht wird als JSON ausgegeben: `TotalLines`, `Imported`, `Updated`, `Skip
 
 - `0`: Erfolg (oder `--ContinueOnError true` mit einer oder mehreren fehlgeschlagenen Zeilen)
 - `1`: Eine oder mehrere Zeilen sind beim Parsen oder Prüfen fehlgeschlagen, und `--ContinueOnError` war nicht gesetzt
-- `2`: Der Lauf wurde abgebrochen: `--OnDuplicate fail` ist auf eine vorhandene E-Mail-Adresse gestoßen, oder eine Pflichtoption fehlte
+- `2`: Der Lauf wurde abgebrochen: `--OnDuplicate fail` ist auf eine vorhandene E-Mail-Adresse gestoßen
+
+Eine fehlende Pflichtoption oder ein Argument, das das Werkzeug nicht versteht, beendet es ebenfalls mit `1`, bevor eine Verbindung hergestellt wird.
 
 ### Idempotenz {#idempotency}
 

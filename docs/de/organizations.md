@@ -28,7 +28,7 @@ Eine `Organization` gibt ihr einen Datensatz: eine unveränderliche, opake ID, e
 
 Organisationen werden über `IOrganizationStore` gespeichert. Bevor eine angelegt werden kann, ist eine dauerhafte Implementierung erforderlich. Der eingebaute Standard ist leer und schreibgeschützt und lehnt Schreibvorgänge mit einer Meldung ab, die die fehlende Registrierung benennt. Das ist Absicht: Organisationsdatensätze entscheiden über die Ausstellung von Tokens, und ein prozesslokales Dictionary würde auf jedem Knoten, der einen Widerruf nicht mitbekommen hat, weiter Tokens ausstellen.
 
-Ein eigener Organisationsspeicher muss `Organization.DomainsCheckedAt` und zu jeder Domain `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt` persistieren. Ein eigener Mitgliedschaftsspeicher muss `NeverAdmitted` einer Mitgliedschaft und ihre gesamte `Scim`-Verknüpfung persistieren, darunter `TurnedOff` und `RefusedUserName`.
+Ein eigener Organisationsspeicher muss `Organization.SignInRules`, `Organization.Scim` und `Organization.DomainsCheckedAt` und zu jeder Domain `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt` persistieren. Ein eigener Mitgliedschaftsspeicher muss `GroupRoles`, `NeverAdmitted` einer Mitgliedschaft und ihre gesamte `Scim`-Verknüpfung persistieren, darunter `TurnedOff` und `RefusedUserName`. Ein eigener Speicher für SCIM-Tokens muss `ScimToken.OrganizationScoped` persistieren: Ein organisationsbezogenes Token, das ohne diesen Wert zurückgelesen wird, wird mit `401` abgelehnt. Ein eigener Speicher für SCIM-Gruppen muss bei jedem Schreibvorgang eine neue `ScimGroup.WriteId` setzen und sie sowie `ScimGroup.Unconfirmed` persistieren.
 
 ```csharp
 await organizationStore.UpsertAsync(new Organization
@@ -131,7 +131,7 @@ Die Admin-API (`AdminApi:Enabled`, der Admin-Scope) verwaltet Organisationen, Mi
 
 Bei den SQL-, DynamoDB- und Azure-Table-Stores der Bibliothek antwortet eine Änderung, die sich mit dem Löschen der Organisation überschneidet, mit `404 organization_not_found`: Sie schreibt die Organisation nicht zurück.
 
-Ein Fehler wird als `{ "error": "<code>", "error_description": "..." }` beantwortet, mit `400` (ungültige Eingabe), `404` (nicht gefunden), `409` (Konflikt) oder `502` (`invite_email_failed`).
+Ein Fehler wird als `{ "error": "<code>", "error_description": "..." }` beantwortet, mit `400` (ungültige Eingabe), `404` (nicht gefunden), `409` (Konflikt) oder `502` (`invite_email_failed`). Eine Organisation ist ein einziges gespeichertes Element, Domains, Metadaten und Branding eingeschlossen; eine, die größer ist, als der Speicheranbieter fasst (bei Azure Tables 64 KiB in einer Eigenschaft oder 1 MiB insgesamt; bei DynamoDB 400 KB), ergibt daher `400 organization_too_large`.
 
 ## Domain-Verifizierung {#domain-verification}
 

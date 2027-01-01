@@ -37,10 +37,13 @@ This starts the auth server on `http://localhost:8080` with an Azurite storage e
 | `src/Authagonal.AzureProvider` | Azure Table Storage implementation of the stores (formerly `Authagonal.Storage`) |
 | `src/Authagonal.AwsProvider` | AWS implementation, DynamoDB / S3 / Secrets Manager stores and clustering |
 | `src/Authagonal.SqlProvider` | Self-hosted SQL implementation, PostgreSQL or SQLite, plus clustering and the DataProtection key ring |
-| `src/Authagonal.Backup` | Backup, restore, merge and rollup library for the storage backends |
+| `src/Authagonal.Backup` | Backup, restore, merge and rollup library for Azure Table Storage |
 | `src/Authagonal.Server` | ASP.NET Core host, OIDC, SAML, auth API, admin API |
+| `src/Authagonal.Bff` | Backend-for-Frontend for ASP.NET Core |
+| `bff-lib` | Backend-for-Frontend for Node, published as `@authagonal/bff` |
+| `src/Authagonal.Migration` | Duende IdentityServer migration engine and one-time hosted runner |
 | `login-app` | React/TypeScript login SPA (Vite), published as `@authagonal/login` |
-| `tools/Authagonal.Migration` | Duende IdentityServer → Table Storage migration tool |
+| `tools/Authagonal.Migration.Cli` | Duende IdentityServer → Table Storage migration tool |
 | `tools/Authagonal.Backup` | Azure Table Storage backup tool (incremental support) |
 | `tools/Authagonal.Restore` | Azure Table Storage restore tool (upsert, merge, clean modes) |
 | `tests/Authagonal.Tests` | Unit tests |
@@ -50,29 +53,34 @@ This starts the auth server on `http://localhost:8080` with an Azurite storage e
 
 ## Features
 
-- **OIDC Provider**: authorization_code + PKCE, client_credentials, refresh_token, device_code grants
+- **OIDC Provider**: authorization_code + PKCE, client_credentials, refresh_token, device_code and token exchange (RFC 8693) grants
 - **SAML 2.0 SP**: homebrew implementation, full Azure AD support
 - **Dynamic OIDC Federation**: Google, Apple, Azure AD, configure via API or `appsettings.json`
 - **SAML/OIDC from Config**: define identity providers in configuration, seeded on startup
 - **OAuth Consent Screen**: per-client `RequireConsent` flag, scope-aware re-consent, grant management UI
 - **Device Authorization Grant**: RFC 8628 flow for input-constrained devices (smart TVs, CLIs, IoT)
+- **Pushed Authorization Requests**: RFC 9126 (`/connect/par`)
 - **Token Introspection**: RFC 7662 `POST /connect/introspect` for resource servers to verify token validity
 - **Token Revocation**: RFC 7009 `POST /connect/revocation`; revocations tracked in a persistent revocation list consulted by the introspection endpoint
 - **Dynamic Client Registration**: RFC 7591 `POST /connect/register` for clients to self-register at runtime (opt-in via `Auth:DynamicClientRegistrationEnabled`), advertised via the discovery document when enabled
 - **Scope Management**: admin CRUD for OAuth scopes (`/api/v1/scopes`); custom scopes advertised dynamically by discovery and surfaced on the consent screen
 - **Back-Channel Logout**: OIDC Back-Channel Logout 1.0; logout tokens sent to each client's `BackChannelLogoutUri`
-- **Front-Channel Logout**: OIDC Front-Channel Logout 1.0 (RFC 7711); logout notification via the browser with configurable session requirements per client
+- **Front-Channel Logout**: OIDC Front-Channel Logout 1.0; logout notification via the browser with configurable session requirements per client
 - **Multi-Factor Authentication**: TOTP (authenticator apps), WebAuthn/passkeys, recovery codes. Per-client MFA policy (`Disabled`, `Enabled`, `Required`) with `IAuthHook` override for per-user control.
 - **Configurable Password Policy**: min length, character requirements, exposed via API for dynamic frontend validation
 - **TCC Provisioning**: Try-Confirm-Cancel provisioning into downstream apps on all user creation endpoints (admin, registration, SSO, SCIM). Pluggable via `IProvisioningAppProvider`.
 - **Auth Hooks**: `IAuthHook` extensibility point for audit logging, custom validation, webhooks. Multiple implementations run in registration order.
 - **Role-Based Access Control**: role CRUD, user-role assignment/removal via admin API (`/api/v1/roles`)
 - **Multi-Tenant Abstractions**: `ITenantContext` and `IKeyManager` interfaces for per-tenant configuration and signing key isolation
+- **Organizations**: serve many customers from one tenant, with memberships and organization roles, invitations, per-organization SSO connections, verified email domains, sign-in rules and SCIM
+- **Agentic Auth**: delegate a user's authority to AI agents, with registered agents, fine-grained RFC 9396 authority and composite delegation tokens
 - **HashiCorp Vault Transit client**: `VaultTransitClient` for sign/verify, encrypt/decrypt and keyed HMAC against Vault's Transit engine — the building block for an `IFieldCipher` or `IIndexTokenizer`. **Note:** remote JWT *signing* is not wired; see [Extensibility](docs/extensibility.md#hashicorp-vault-transit-integration).
 - **Backup & Restore**: incremental backups with integrity verification (SHA-256), tombstone-based delete tracking, restore with upsert/merge/clean modes
 - **Native AOT Ready**: IL trimming and source-generated JSON serialization across all packages
 - **Composable Library**: `AddAuthagonal()` / `UseAuthagonal()` extension methods to host in your own project
+- **Backend-for-Frontend**: `Authagonal.Bff` (.NET) and `@authagonal/bff` (Node) keep tokens out of the browser
 - **Session Invalidation**: SecurityStamp rotation on org change, password reset
+- **Server-side sessions** (opt-in): `AddAuthagonalServerSideSessions` keeps the sign-in ticket in Azure Table Storage, so the auth cookie carries only an opaque id
 - **SCIM 2.0 Provisioning**: inbound user/group provisioning from Entra ID, Okta, OneLogin. Per-client static Bearer tokens, soft-delete deactivation, TCC downstream triggers
 - **Admin APIs**: user CRUD, SAML/OIDC provider management, token impersonation, SCIM token management
 - **Custom User Attributes**: arbitrary per-user metadata via `AuthUser.CustomAttributes`, persisted alongside standard profile fields
@@ -104,8 +112,8 @@ docker build -f Dockerfile.migration -t authagonal-migration .
 # Storage emulator (the default appsettings.json expects Azurite on its default ports)
 docker run -d -p 10000-10002:10000-10002 mcr.microsoft.com/azure-storage/azurite
 
-# Server (requires .NET 10 SDK)
-dotnet run --project src/Authagonal.Server
+# Server (requires the .NET SDK version pinned in global.json)
+dotnet run --project src/Authagonal.Server -f net10.0 -e ASPNETCORE_URLS=http://localhost:5000 -e Auth__AllowInsecureHttp=true
 
 # Login app
 cd login-app && npm install && npm run dev

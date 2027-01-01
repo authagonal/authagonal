@@ -18,28 +18,32 @@ locale: zh-Hans
 
 ## 主要功能 {#key-features}
 
-- **OIDC 提供方**：authorization_code + PKCE、client_credentials、refresh_token、device_code 授权类型，并支持一次性轮换
+- **OIDC 提供方**：authorization_code + PKCE、client_credentials、refresh_token（支持一次性轮换）、device_code 和令牌交换（RFC 8693）授权类型
 - **SAML 2.0 SP**：自研实现，完整支持 Azure AD（签名响应、签名断言或两者皆签），每个连接拥有独立的 SP 密钥对，用于签名 AuthnRequest 和解密 `EncryptedAssertion`，并支持单点注销（SP 发起和 IdP 发起）
 - **动态 OIDC 联合**：连接 Google、Apple、Azure AD 或任何兼容 OIDC 的 IdP
 - **多因素身份验证**：TOTP、WebAuthn/通行密钥、恢复码；按客户端设置策略（`Disabled` / `Enabled` / `Required`），可通过 `IAuthHook` 按用户覆盖，并且对联合登录同样强制执行
 - **SCIM 2.0 预配**：接收来自 Entra ID、Okta、OneLogin 的用户/组预配；基于游标的分页列表，以及由盲索引支撑的 `eq` 过滤器
 - **OAuth 同意屏幕**：按客户端征求同意，作用域变化时重新提示，并提供授权管理
 - **设备授权许可**：RFC 8628 流程，适用于输入受限的设备（智能电视、命令行工具、物联网设备）
+- **推送授权请求**：RFC 9126，授权参数在服务器之间直接发送（[PAR](par)）
+- **动态客户端注册**（*可选启用*）：RFC 7591 客户端自助注册（[动态客户端注册](client-registration)）
 - **令牌内省**：RFC 7662，供资源服务器验证令牌是否有效
 - **令牌签名**：仅支持 ES256。访问令牌携带 RFC 9068 的 `typ: at+jwt`，使资源服务器能够将其与 id_token 和注销令牌区分开来，但**并不声称符合 RFC 9068**：§2.1
   要求在支持的算法中包含 RS256，而本服务器既不签发也不接受 RS256。只支持
   单一算法是有意为之的安全姿态：每多接受一种算法，就多一条让验证方
   被诱导使用错误算法的途径。
 - **后端通道注销**：向依赖方发送 OIDC Back-Channel Logout 1.0 通知
+- **前端通道注销**：OIDC Front-Channel Logout 1.0，在浏览器中加载依赖方的注销 URL（[前端通道注销](front-channel-logout)）
 - **服务器端会话**（*可选启用*）：`AddAuthagonalServerSideSessions` 将 SSO 票据保存在存储中，使身份验证 Cookie 只携带一个不透明的 ID，并启用自助式 `GET /api/auth/sessions` 列表和按设备撤销（[Auth API](auth-api#sessions-self-service)）
 - **Backend-for-Frontend**：`Authagonal.Bff`（.NET）和 `@authagonal/bff`（Node），一种机密客户端 BFF，使 SPA 永远不持有令牌（[BFF](bff)）
 - **GDPR 自助服务**（*Authagonal Cloud*）：在托管的账户页面中导出数据和安排账户删除。
   登录应用自带相应界面，但它调用的端点
   （`GET /api/v1/account/export`、`POST /api/v1/account/erasure`）由 Cloud 身份验证主机提供，
-  **不**属于本库的接口范围。自托管部署必须自行实现这两个端点，或者在账户页面中去掉这两个
-  按钮：`MapFallbackToFile` 会以 200 和 SPA 自身的 HTML 响应未实现的路由，
-  因此对于未实现的导出，必须能识别出来，而不是把它当作文件下载。
-- **TCC 预配**：在授权时以 Try-Confirm-Cancel 方式将用户预配到下游应用
+  **不**属于本库的接口范围。这两个按钮跟随路由：仅当服务器映射了对应路由时才显示该按钮，
+  因此两个端点都未实现的自托管部署两个按钮都不显示。如果服务器前面有别的组件响应某个路由，
+  请用 [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication) 打开对应按钮。页面从
+  `GET /api/auth/profile` 获知应显示哪些按钮，因此无论宿主以何种方式提供登录应用，这都有效。
+- **TCC 预配**：在用户创建时和授权时以 Try-Confirm-Cancel 方式预配到下游应用（[预配](provisioning)）
 - **可定制品牌的登录界面**：通过 JSON 文件在运行时配置徽标、颜色、CSS 自定义属性，无需重新构建；已本地化为 11 种语言
 - **身份验证钩子**：通过 `IAuthHook` 扩展实现审计日志、自定义校验、Webhook
 - **PII 加密扩展点**：`IFieldCipher` / `IIndexTokenizer` 扩展点，用于字段级静态加密，并支持带密钥的盲索引（HMAC）搜索；恢复码通过 `ISecretProvider` 加密
@@ -49,6 +53,7 @@ locale: zh-Hans
 - **可插拔存储**：自托管的 PostgreSQL 或 SQLite（无需云账户），或 Azure Table Storage / AWS（DynamoDB / S3 / Secrets Manager），作为低成本、适合无服务器的后端
 - **备份与恢复**：增量备份（由变更日志驱动，并以全量扫描兜底）、完整性校验、基于墓碑记录的删除跟踪
 - **管理 API**：用户 CRUD、SAML/OIDC 提供方管理、SSO 域名路由、令牌模拟
+- **组织**：用一个租户服务众多客户，支持成员资格、组织范围的角色以及令牌上的 `org_id`（[组织](organizations)）
 
 ## 常见集成 {#common-integrations}
 

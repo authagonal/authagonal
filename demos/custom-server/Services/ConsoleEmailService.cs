@@ -39,4 +39,20 @@ public sealed class ConsoleEmailService(ILogger<ConsoleEmailService> logger) : I
 
         return Task.CompletedTask;
     }
+
+    public Task SendAccountExistsEmailAsync(string email, string signInUrl, CancellationToken ct = default)
+    {
+        logger.LogInformation(
+            """
+            ╔══════════════════════════════════════════════════╗
+            ║  EMAIL: You already have an account              ║
+            ╠══════════════════════════════════════════════════╣
+            ║  To:   {Email}
+            ║  Link: {SignInUrl}
+            ╚══════════════════════════════════════════════════╝
+            """,
+            email, signInUrl);
+
+        return Task.CompletedTask;
+    }
 }

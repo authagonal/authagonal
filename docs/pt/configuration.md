@@ -55,6 +55,8 @@ O armazenamento pode ser configurado de duas formas: indique **ou** `Storage:Con
 | `Auth:MfaChallengeExpiryMinutes` | `5` | Tempo de vida do token de desafio de MFA |
 | `Auth:MfaSetupTokenExpiryMinutes` | `15` | Tempo de vida do token de configuração de MFA (para inscrição obrigatória) |
 | `Auth:WebAuthnAllowedHosts` | *(vazio)* | Anfitriões autorizados a agir como relying party WebAuthn. Vazio aceita qualquer anfitrião (as implementações existentes continuam a funcionar) e é uma lacuna: caso contrário, o RP ID e a origem esperada são derivados do próprio pedido que está a ser validado. Numa implementação multi-inquilino, indique todos os anfitriões dos inquilinos. Consulte [MFA](mfa). |
+| `Auth:ShowAccountExport` | *(segue as rotas)* | Se a página de conta oferece **Transferir os meus dados**. Se não for definido, o botão só é mostrado quando o servidor mapeia `GET /api/v1/account/export` exatamente nesse caminho; esta biblioteca não o faz, é um anfitrião que o implementa. A página lê a resposta de `GET /api/auth/profile`. `true` mostra-o em qualquer caso, para uma implementação em que um gateway à frente do servidor responde à rota, ou em que o anfitrião a mapeia com outro modelo. `false` oculta-o. |
+| `Auth:ShowAccountErasure` | *(segue as rotas)* | O mesmo para **Eliminar a minha conta** e `POST /api/v1/account/erasure`. Com os dois botões ocultos, a página de conta não tem o bloco "Os seus dados". |
 | `Auth:Pbkdf2Iterations` | `100000` | Número de iterações PBKDF2 para o hash das palavras-passe |
 | `Auth:FailedLoginMinimumMilliseconds` | `250` | Duração mínima, em tempo real, a que um início de sessão falhado é sujeito antes de ser devolvido `invalid_credentials`, medida a partir do início do pedido. Fecha o oráculo temporal de enumeração de utilizadores: uma conta inexistente é verificada contra um hash fictício no formato PBKDF2 nativo, mas uma conta real pode ainda ter um hash bcrypt, Scrypt.NET ou ASP.NET Identity V3 importado com um custo diferente, pelo que é impossível fazer trabalho igual e o que se impõe é um tempo decorrido igual. Aumente-o acima do hash mais lento que a implementação contém, por exemplo se importou bcrypt com custo acima de 11, um hash Scrypt.NET `$s2$` com um `N` elevado, ou se aumentou `Pbkdf2Iterations` muito acima da predefinição. É registado um único aviso da primeira vez que um início de sessão falhado o ultrapassa. `0` desativa o preenchimento e volta a abrir o oráculo. |
 | `Auth:RefreshTokenReuseGraceSeconds` | `0` | Janela de tolerância opcional (em segundos) para a reutilização concorrente de tokens de atualização. `0` (predefinição) mantém a postura estrita: qualquer reutilização de um token de atualização já consumido revoga todos os tokens desse utilizador+cliente. Defina `> 0` para tratar uma reutilização dentro da janela como uma nova tentativa idempotente (volta a entregar os tokens sucessores), útil para clientes móveis com quebras de ligação. |
@@ -98,7 +100,7 @@ O arranque impõe isto a partir das opções *resolvidas* do anel de chaves, pel
 | Definição | Predefinição | Descrição |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `5` | Idade máxima que uma lista de origens CORS em cache pode ter quando é servida |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | Duração da cache do documento de descoberta OIDC, e a das chaves de assinatura dos [emissores externos SCIM](scim#external-issuers) |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | Durante quanto tempo o documento de descoberta e o JWKS de um IdP a montante são mantidos em cache; para estes, um valor abaixo de 1 é lido como 1. Um id_token que as chaves em cache não verificam faz com que sejam obtidos de novo mais cedo, e, se uma obtenção falhar, a última cópia é usada durante até mais 24 horas ([detalhes](oidc-federation#upstream-metadata-and-key-rotation)). É também o tempo durante o qual são mantidas em cache as chaves de assinatura dos [emissores externos SCIM](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Duração da cache dos metadados do IdP SAML |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Tempo de vida do parâmetro state da autorização OIDC |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Tempo de vida do ID do AuthnRequest SAML (prevenção de repetição) |
@@ -334,7 +336,7 @@ Revogar um token de atualização em `/connect/revocation` revoga os tokens de a
 
 ### Aplicações de aprovisionamento {#provisioning-apps}
 
-A matriz `ProvisioningApps` de um cliente (lida no momento da autorização, `AuthorizeEndpoint.cs:578`; o inicializador de configuração não a associa e as rotas de clientes da API de administração não a transportam, pelo que é o anfitrião que a define no registo guardado do cliente) referencia IDs de aplicações definidos na secção de configuração `ProvisioningApps`. Quando um utilizador autoriza através deste cliente, é aprovisionado nessas aplicações através de TCC. Consulte [Aprovisionamento](provisioning) para mais detalhes.
+A matriz `provisioningApps` de um cliente (lida no momento da autorização) indica as aplicações em que os seus utilizadores são aprovisionados, através de TCC, quando autorizam através dele. Defina-a com a [API de administração](admin-api) de clientes (`POST /api/v1/clients` ou `PUT /api/v1/clients/{clientId}`). A configuração de inicialização `Clients` não inclui este campo. Os IDs de aplicações são os das [aplicações de aprovisionamento](#provisioning-apps-1): do armazenamento de aplicações quando há um registado, caso contrário da secção de configuração `ProvisioningApps`. Consulte [Aprovisionamento](provisioning#2-assign-apps-to-clients) para mais detalhes.
 
 ## Âmbitos {#scopes}
 
@@ -362,7 +364,7 @@ Um campo que defina prevalece sobre o valor guardado em cada arranque; um campo 
 
 ## Aplicações de aprovisionamento {#provisioning-apps-1}
 
-Defina as aplicações a jusante em que os utilizadores devem ser aprovisionados:
+Defina as aplicações a jusante em que os utilizadores devem ser aprovisionados. A secção `ProvisioningApps` só é lida quando não está registado nenhum `IProvisioningAppStore`. Os fornecedores Azure Table, AWS e SQL registam cada um o seu, por isso, com um fornecedor persistente, defina as aplicações através da [API de administração](admin-api#provisioning-apps) e não em `appsettings.json` (consulte [Resolução personalizada de aplicações](provisioning#custom-app-resolution)).
 
 ```json
 {
@@ -923,9 +925,7 @@ Isto é configurado programaticamente quando a Authagonal é alojada como biblio
       "RequireClientSecret": false,
       "AllowOfflineAccess": true,
       "MfaPolicy": "Enabled",
-      "RequireConsent": false,
-      "BackChannelLogoutUri": "https://app.example.com/logout-callback",
-      "ProvisioningApps": ["backend"]
+      "BackChannelLogoutUri": "https://app.example.com/logout-callback"
     }
   ]
 }

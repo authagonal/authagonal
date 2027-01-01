@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build"
+    "build": "tsc -b && vite build",
+    "test:e2e": "playwright test -c e2e/playwright.config.ts"
   },
   "dependencies": {
     "@authagonal/login": "0.x",
@@ -13,6 +14,8 @@
     "react-router": "^8.3.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.61.1",
+    "@types/node": "^24.19.5",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",

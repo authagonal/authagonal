@@ -21,7 +21,7 @@ POST /connect/par
 Content-Type: application/x-www-form-urlencoded
 ```
 
-认证方式与 `/connect/token` 相同：使用 `client_id`/`client_secret` 的 HTTP Basic，或者表单编码的凭据。机密客户端必须进行认证；公共客户端在不带密钥的情况下提交。客户端认证失败返回 `401`（遵循 RFC 9126，这一点与令牌端点不同，令牌端点只有 `invalid_client` 才返回 401）。
+认证方式与 `/connect/token` 相同：使用 `client_id`/`client_secret` 的 HTTP Basic，或者表单编码的凭据。机密客户端必须进行认证；公共客户端在不带密钥的情况下提交。客户端认证失败返回 `401`（遵循 RFC 9126，这一点与令牌端点不同，令牌端点只有 `invalid_client` 才返回 401）。超出客户端密钥速率限制的客户端则会得到 `429 temporarily_unavailable` 并带 `Retry-After`。
 
 表单正文携带的参数与通常放在 `/connect/authorize` 上的参数相同（`response_type`、`redirect_uri`、`scope`、`state`、`code_challenge`、`code_challenge_method`、`nonce`、`resource` 等）。`request_uri` 本身会被拒绝，因为规范 §2.1 禁止链式 PAR。如果正文携带了 `client_id`，它必须与已认证的客户端一致。与令牌端点一样，除非设置了 `AuthagonalProtocolOptions.AllowInsecureHttp`，否则该路由会拒绝明文 `http` 请求。
 

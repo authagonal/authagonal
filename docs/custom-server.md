@@ -96,7 +96,7 @@ Register your implementations **before** calling `AddAuthagonal()`, Authagonal u
 |---|---|---|
 | `IEmailService` | Send verification, password reset and account-exists emails | Built-in Resend sender when `Email:ResendApiKey` is set; otherwise no-op (silently discards) |
 | `IAuthHook` | Gate or audit login, registration, and token events | No-op |
-| `IProvisioningOrchestrator` | Provision users into downstream apps at authorize time | TCC provisioning |
+| `IProvisioningOrchestrator` | Provision users into downstream apps when they are created and at authorize time | TCC provisioning |
 | `ISecretProvider` | Resolve client secrets | Plaintext (or Key Vault with `SecretProvider:VaultUri`) |
 
 #### Example: audit hook
@@ -208,13 +208,13 @@ For public-facing deployments, disable the admin endpoints:
 dotnet run
 ```
 
-The server starts on the configured URL, serving the OIDC discovery document at `/.well-known/openid-configuration`, the login UI at `/login`, and all auth/admin APIs.
+The server starts on the configured URL, serving the OIDC discovery document at `/.well-known/openid-configuration` and all auth/admin APIs. The `Authagonal.Server` package holds no UI files, so there is no login UI at `/login` until you build one into `wwwroot` (Part 2).
 
 ---
 
 ## Part 2: Custom Login UI
 
-The default login SPA works out of the box, but you can replace it with your own React app that imports components and API clients from the `@authagonal/login` npm package.
+The Docker image ships the default login SPA. The NuGet package does not, so a library host builds its own into `wwwroot`. This part does that with a React app that imports components and API clients from the `@authagonal/login` npm package.
 
 ### Scaffold the frontend
 

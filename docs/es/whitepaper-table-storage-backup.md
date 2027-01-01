@@ -165,7 +165,7 @@ La herramienta de restauración lee un directorio de copia de seguridad y vuelve
 
 **Merge**: cada entidad se inserta o se fusiona. Las propiedades presentes en la copia de seguridad sobrescriben las propiedades correspondientes de la entidad existente, pero las propiedades que existen en la tabla en vivo y no en la copia de seguridad se conservan. Útil para restauraciones parciales.
 
-**Clean**: todas las entidades existentes en cada tabla de destino se eliminan antes de restaurar. Esto produce una réplica exacta del estado de la copia de seguridad, a costa de un escaneo completo de la tabla (potencialmente lento) para eliminar los datos existentes.
+**Clean**: todas las entidades existentes de cada tabla que la copia de seguridad capturó se eliminan antes de restaurar, incluidas las tablas que estaban vacías en el momento de la copia. Esto produce una réplica exacta del estado de la copia de seguridad, a costa de un escaneo completo de la tabla (potencialmente lento) para eliminar los datos existentes.
 
 ### Fidelidad de tipos
 
@@ -222,7 +222,7 @@ El manifiesto sirve tanto como un panel operativo (¿qué tamaño tenía la copi
 
 **El modo de ejecución en seco** (`--dry-run`) enumera las entidades sin escribir ningún archivo, útil para validar la conectividad y estimar el tamaño de la copia de seguridad antes de comprometerse a una ejecución completa.
 
-## Escalar más allá de los escaneos por timestamp
+## Escalar más allá de los escaneos por timestamp {#scaling-beyond-timestamp-scans}
 
 El enfoque basado en `Timestamp` es pragmático a escala moderada, pero su coste es proporcional al tamaño total de los datos, no al número de cambios. A medida que las tablas crecen, 20 escaneos completos de tabla por copia de seguridad incremental resultan cada vez más derrochadores. La evolución natural es una **tabla de registro de cambios unificada**.
 

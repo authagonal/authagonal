@@ -36,7 +36,8 @@ Freigabelink, der sich entschließt, ein echtes Konto anzulegen. Gibt es in Ihre
 lassen Sie den Ablauf ausgeschaltet (der Standard): Dann gilt jede bereits vorhandene E-Mail-Adresse als Duplikat,
 und die Registrierung liefert die übliche Antwort, die keine Rückschlüsse auf existierende Konten zulässt.
 
-## 1. Aktivieren {#1-enable-it}
+## 1. Aktivieren
+{: id="1-enable-it"}
 
 Die Übernahme wird über eine einzige Opt-in-Option im Konfigurationsabschnitt `Auth` gesteuert (gebunden an `AuthOptions`):
 
@@ -60,7 +61,8 @@ Ist das Flag aus, ist eine vorhandene E-Mail-Adresse ein Duplikat. Ist es an, ka
 Berechtigungsnachweis** (kein `PasswordHash`) übernommen werden; ein Konto, das bereits ein Passwort hat, wird
 **nie** angetastet: Eine erneute Registrierung kann keinen echten Berechtigungsnachweis überschreiben.
 
-## 2. Die Übernahme im Gesamtablauf {#2-the-claim-end-to-end}
+## 2. Die Übernahme im Gesamtablauf
+{: id="2-the-claim-end-to-end"}
 
 Der Benutzer ruft den gewöhnlichen Registrierungsendpunkt mit der E-Mail-Adresse des Kontos auf, das er übernehmen möchte:
 
@@ -126,7 +128,8 @@ neuen Link an.
 Die Benutzer-ID ändert sich nie; Projektzugriffe als Gast, SCIM-Verknüpfungen, Gruppenmitgliedschaften und alles
 andere überstehen das Upgrade also.
 
-## 3. Das Upgrade im nachgelagerten System durchführen {#3-do-the-upgrade-downstream}
+## 3. Das Upgrade im nachgelagerten System durchführen
+{: id="3-do-the-upgrade-downstream"}
 
 Die Bestätigung einer Übernahme ruft `ReprovisionAsync` auf, das, anders als die normale Provisionierung, den
 [TCC-Zyklus Try/Confirm/Cancel](provisioning) **auch für Apps erneut ausführt, in denen der Benutzer bereits
@@ -187,7 +190,8 @@ provisionierende App ablehnt, ergibt eine `422`; siehe [TCC-Provisionierung](pro
 (oder zusätzliche `customAttributes`) in der zustimmenden Antwort wird mit dem Benutzer zusammengeführt und in
 seinen Tokens mitgeführt.
 
-## 4. Upgrade-Kontext sicher übergeben {#4-pass-upgrade-context-safely}
+## 4. Upgrade-Kontext sicher übergeben
+{: id="4-pass-upgrade-context-safely"}
 
 Über die `customAttributes` des Registrierungsaufrufs bringt die Übernahme den Registrierungskontext
 (Organisationsname, Tarif, Empfehlung) zu Ihrem Provisioner. Sie werden **vorläufig hinterlegt**, erst beim Klick auf

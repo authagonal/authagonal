@@ -1,6 +1,6 @@
 # Authagonal.Server
 
-Drop-in authentication server for ASP.NET Core. Add OAuth 2.0, OpenID Connect, SAML SSO, and a built-in login UI to your app with three lines of code.
+Drop-in authentication server for ASP.NET Core. Add OAuth 2.0, OpenID Connect and SAML SSO to your app with three lines of code.
 
 ## Quick start
 
@@ -33,7 +33,7 @@ That's it. You now have a fully functional auth server with:
 - **OAuth 2.0 / OpenID Connect**: Authorization code + PKCE, refresh tokens, client credentials
 - **SAML 2.0 SSO**: SP-initiated flows with automatic metadata parsing
 - **External OIDC providers**: Google, Microsoft, Okta, etc.
-- **Built-in login UI**: Customizable SPA with localization (10 languages)
+- **Login UI**: customizable SPA with localization (11 languages), published as `@authagonal/login`. This package ships no UI files: build the SPA into your app's `wwwroot` (see the [custom server guide](https://authagonal.github.io/authagonal/custom-server))
 - **Admin APIs**: User management, SSO provider management, token administration
 - **Password policy**: Configurable strength requirements
 
@@ -50,6 +50,7 @@ Clients and SSO providers can be seeded from configuration:
       "GrantTypes": ["authorization_code", "refresh_token"],
       "RedirectUris": ["https://app.example.com/callback"],
       "Scopes": ["openid", "profile", "email", "offline_access"],
+      "AllowOfflineAccess": true,
       "RequirePkce": true,
       "RequireSecret": false
     }
@@ -87,7 +88,7 @@ builder.Services.AddAuthagonal(builder.Configuration);
 
 | Package | Description |
 |---------|-------------|
-| **Authagonal.Server** | Full auth server, endpoints, middleware, services, login UI |
+| **Authagonal.Server** | Full auth server, endpoints, middleware, services |
 | [Authagonal.Protocol](https://www.nuget.org/packages/Authagonal.Protocol) | Embeddable OIDC/OAuth 2.0 protocol surface (no UI, no user store) |
 | [Authagonal.AzureProvider](https://www.nuget.org/packages/Authagonal.AzureProvider) | Azure Table Storage backend |
 | [Authagonal.AwsProvider](https://www.nuget.org/packages/Authagonal.AwsProvider) | AWS backend, DynamoDB / S3 / Secrets Manager |

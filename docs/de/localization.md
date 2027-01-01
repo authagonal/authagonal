@@ -141,7 +141,8 @@ Die Dokumentationsseite ist verzeichnisbasiert aufgebaut. Englische Seiten liege
 
 So fügen Sie Unterstützung für eine neue Sprache hinzu (z. B. Italienisch `it`):
 
-### 1. Server {#1-server}
+### 1. Server
+{: id="1-server"}
 
 Legen Sie eine neue `.resx`-Datei an, indem Sie die englische kopieren und die Werte übersetzen:
 
@@ -155,7 +156,8 @@ Fügen Sie `"it"` zu `SupportedLocales.All` in `src/Authagonal.Server/Services/S
 public static readonly string[] All = ["en", "zh-Hans", "de", "fr", "es", "vi", "pt", "ja", "ar", "af", "hi", "it"];
 ```
 
-### 2. Login-UI {#2-login-ui}
+### 2. Login-UI
+{: id="2-login-ui"}
 
 Legen Sie eine neue JSON-Übersetzungsdatei an, indem Sie `en.json` kopieren und die Werte übersetzen:
 
@@ -172,7 +174,8 @@ import it from './it.json';
 { code: 'it', label: 'Italiano', resource: it },
 ```
 
-### 3. Dokumentation {#3-documentation}
+### 3. Dokumentation
+{: id="3-documentation"}
 
 Legen Sie ein neues Verzeichnis mit übersetzten Markdown-Dateien an:
 

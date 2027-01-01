@@ -248,6 +248,8 @@ Content-Type: application/json
 DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 ```
 
+对 `provider` 和 `externalUserId` 做 URL 编码：含 `/` 的值用 `%2F` 发送，本身含有字符 `%2F` 的值用 `%252F` 发送。只会移除指向该用户的链接；无论是否存在这样的链接，响应都是 `204`。
+
 ### 列出用户的组织 {#list-a-users-organizations}
 
 ```
@@ -639,6 +641,7 @@ Content-Type: application/json
 | 400 | `slug_invalid` | `slug` 不是由 1 到 64 个小写字母、数字和内部连字符组成 |
 | 400 | `name_required` | 缺少 `name` 或为空白 |
 | 400 | `invalid_branding_json` | `brandingJson` 不是 JSON 对象 |
+| 400 | `organization_too_large` | 组织连同其品牌设置和元数据超出了存储提供程序能容纳的大小；不会创建任何内容 |
 | 409 | `slug_taken` | 另一个组织已将该值用作 slug 或 id,包括并发创建的情况 |
 
 ### 获取组织 {#get-organization}
@@ -658,7 +661,7 @@ Content-Type: application/json
 { "name": "Acme Corporation", "enabled": true }
 ```
 
-所有字段都是可选的,并且只更改自身:`name`、`brandingJson`、`enabled`、`requireMembershipForTokens`、`allowAutoMembership` 和 `metadata`(整体替换;`{}` 会清除除 `legacyOrganizationId` 之外的所有键,该键由回填写入,在任何替换后都会保留)。`slug` 仅为在其不同时拒绝而被接受。返回 `200` 和组织。`404 organization_not_found`、`400 slug_immutable`、`400 invalid_branding_json`。
+所有字段都是可选的,并且只更改自身:`name`、`brandingJson`、`enabled`、`requireMembershipForTokens`、`allowAutoMembership` 和 `metadata`(整体替换;`{}` 会清除除 `legacyOrganizationId` 之外的所有键,该键由回填写入,在任何替换后都会保留)。`slug` 仅为在其不同时拒绝而被接受。返回 `200` 和组织。`404 organization_not_found`、`400 slug_immutable`、`400 invalid_branding_json`、`400 organization_too_large`（组织保持原状）。
 
 ### 删除组织 {#delete-organization}
 
@@ -674,7 +677,7 @@ DELETE /api/v1/organizations/{id}
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`roles` 是本 API 设置的角色。`groupRoles` 是成员的 [SCIM 组](scim#groups)授予的角色,为空时省略。`scim` 为 `{ "userName", "externalId", "createdAccount", "roleNames" }`,即组织的[目录](scim#members)对该成员的称呼,当 SCIM 从未触及该成员关系时省略。`404 organization_not_found`、`400 invalid_cursor`。[`removed`](organizations#granting-membership) 状态的成员资格不会列出，也无法更新（`404 membership_not_found`）。添加此人会替换它；[移除](#remove-member)它时，如果账户的 `organizationId` 指向本组织，也会一并清空。
+按用户 id 排序的一页 `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`;`email` 和 `name` 来自用户记录,用户已不存在时为 null。`roles` 是本 API 设置的角色。`groupRoles` 是成员的 [SCIM 组](scim#groups)授予的角色,为空时省略。`scim` 为 `{ "userName", "refusedUserName", "externalId", "createdAccount", "roleNames", "turnedOff" }`,即组织的[目录](scim#members)对该成员的称呼,当 SCIM 从未关联过该成员关系时省略。在其内部，`userName`、`refusedUserName`、`externalId` 和 `roleNames` 未设置时省略，`turnedOff` 为 false 时省略。当目录对某个从未是成员、且目录本来也无法接纳的人发送了 `active: false` 时，`turnedOff` 为 true。`404 organization_not_found`、`400 invalid_cursor`。[`removed`](organizations#granting-membership) 状态的成员资格不会列出，也无法更新（`404 membership_not_found`）。添加此人会替换它；[移除](#remove-member)它时，如果账户的 `organizationId` 指向本组织，也会一并清空。
 
 ### 添加成员 {#add-member}
 
@@ -704,7 +707,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-两个字段都是可选的。返回 `200` 和成员关系。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。只更改角色会触发 `organization.member.roles_changed`，更改状态会触发 `organization.member.invited`、`organization.member.joined` 或 `organization.member.suspended`（已启用事件时）。
+两个字段都是可选的。返回 `200` 和成员关系。`404 membership_not_found`、`400 invalid_status`、`400 invalid_role`。只更改角色会触发 `organization.member.roles_changed`，更改状态会触发 `organization.member.invited`、`organization.member.joined` 或 `organization.member.suspended`（已启用事件时）。`409 membership_changed`（写入本次更新期间，成员关系一直在变化；请重新发送）。
 
 ### 移除成员 {#remove-member}
 
@@ -742,6 +745,7 @@ Content-Type: application/json
 | 400 | `domain_invalid` | 不是简单的域名 |
 | 409 | `domain_exists` | 该组织已申领它 |
 | 409 | `domain_taken` | 另一个组织已申领它,无论是否已验证 |
+| 400 | `organization_too_large` | 加上该域名后，组织超出了存储提供程序能容纳的大小 |
 
 ### 验证域名 {#verify-domain}
 
@@ -749,7 +753,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-查询 TXT 记录。返回 `200` 和域名(`verified: true`),包括已验证的情况；失效的域名会重新查询并解除失效。`404 organization_not_found`、`404 domain_not_found`、`409 domain_taken`,以及记录缺失或错误时的 `409 verification_failed`;其 `error_description` 给出需要发布的名称和值,以及实际找到的内容。当申领的令牌已不是查询时使用的令牌时（例如域名在此期间被删除后又重新添加），同样返回 `409 verification_failed`；在 `verify` 执行期间被停用或删除的组织，或被删除的域名，保持该状态。
+查询 TXT 记录。返回 `200` 和域名(`verified: true`),包括已验证的情况；失效的域名会重新查询并解除失效。`404 organization_not_found`、`404 domain_not_found`、`400 organization_too_large`、`409 domain_taken`,以及记录缺失或错误时的 `409 verification_failed`;其 `error_description` 给出需要发布的名称和值,以及实际找到的内容。当申领的令牌已不是查询时使用的令牌时（例如域名在此期间被删除后又重新添加），同样返回 `409 verification_failed`；在 `verify` 执行期间被停用或删除的组织，或被删除的域名，保持该状态。
 
 ### 移除域名 {#remove-domain}
 
@@ -757,7 +761,7 @@ POST /api/v1/organizations/{id}/domains/{domain}/verify
 DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
-`204`。成员不受影响。`404 organization_not_found`、`404 domain_not_found`。
+`204`。成员不受影响。`404 organization_not_found`、`404 domain_not_found`、`400 organization_too_large`。
 
 ### 列出组织事件 {#list-organization-events}
 

@@ -18,13 +18,15 @@ Ein einziges, in sich geschlossenes Deployment. Server und Login-UI werden als e
 
 ## Wichtige Funktionen {#key-features}
 
-- **OIDC-Provider**: Grants authorization_code + PKCE, client_credentials, refresh_token und device_code mit einmaliger Rotation
+- **OIDC-Provider**: Grants authorization_code + PKCE, client_credentials, refresh_token (mit einmaliger Rotation), device_code und Token Exchange (RFC 8693)
 - **SAML 2.0 SP**: eigene Implementierung mit voller Azure-AD-Unterstützung (signierte Response, signierte Assertion oder beides), einem SP-Schlüsselpaar pro Verbindung für signierte AuthnRequests und die Entschlüsselung von `EncryptedAssertion` sowie Single Logout (SP- und IdP-initiiert)
 - **Dynamische OIDC-Föderation**: Anbindung an Google, Apple, Azure AD oder jeden OIDC-konformen IdP
 - **Multi-Faktor-Authentifizierung**: TOTP, WebAuthn/Passkeys, Wiederherstellungscodes; Richtlinie pro Client (`Disabled` / `Enabled` / `Required`) mit benutzerbezogener Übersteuerung über `IAuthHook`, auch bei föderierten Anmeldungen durchgesetzt
 - **SCIM-2.0-Provisionierung**: eingehende Benutzer- und Gruppenprovisionierung aus Entra ID, Okta und OneLogin; cursorbasiert paginierte Auflistung und `eq`-Filter auf Basis eines Blind Index
 - **OAuth-Zustimmungsseite**: Zustimmung pro Client mit scope-abhängiger erneuter Abfrage und Verwaltung der Grants
 - **Device Authorization Grant**: Ablauf nach RFC 8628 für Geräte mit eingeschränkter Eingabe (Smart-TVs, CLIs, IoT)
+- **Pushed Authorization Requests**: RFC 9126, Autorisierungsparameter werden von Server zu Server gesendet ([PAR](par))
+- **Dynamische Client-Registrierung** *(optional)*: Registrierung von Clients in Selbstbedienung nach RFC 7591 ([Dynamische Client-Registrierung](client-registration))
 - **Token-Introspektion**: RFC 7662, damit Ressourcenserver die Gültigkeit eines Tokens prüfen können
 - **Token-Signatur**: ausschließlich ES256. Access Tokens tragen das `typ: at+jwt` aus RFC 9068, damit ein Ressourcenserver
   sie von id_tokens und Logout-Tokens unterscheiden kann, **Konformität mit RFC 9068 wird jedoch nicht beansprucht**: §2.1
@@ -32,15 +34,18 @@ Ein einziges, in sich geschlossenes Deployment. Server und Login-UI werden als e
   einziger Algorithmus ist eine bewusste Entscheidung: Jeder zusätzlich akzeptierte Algorithmus ist ein weiterer Weg, einen
   Prüfer zum falschen Algorithmus zu verleiten.
 - **Back-Channel Logout**: Benachrichtigungen nach OIDC Back-Channel Logout 1.0 an Relying Parties
+- **Front-Channel Logout**: OIDC Front-Channel Logout 1.0, Logout-URLs der Relying Parties werden im Browser geladen ([Front-Channel-Logout](front-channel-logout))
 - **Serverseitige Sitzungen** *(optional)*: `AddAuthagonalServerSideSessions` hält das SSO-Ticket im Speicher, sodass das Auth-Cookie nur eine undurchsichtige ID trägt, und aktiviert die Auflistung in Selbstbedienung über `GET /api/auth/sessions` sowie den Widerruf pro Gerät ([Auth-API](auth-api#sessions-self-service))
 - **Backend-for-Frontend**: `Authagonal.Bff` (.NET) und `@authagonal/bff` (Node), ein BFF als vertraulicher Client, sodass eine SPA nie ein Token hält ([BFF](bff))
 - **DSGVO-Selbstbedienung** *(Authagonal Cloud)*: Datenexport und geplante Kontolöschung über die gehostete
   Kontoseite. Die Login-App liefert die Oberfläche dafür mit, die aufgerufenen Endpunkte
   (`GET /api/v1/account/export`, `POST /api/v1/account/erasure`) werden jedoch vom Cloud-Auth-Host bereitgestellt und sind
-  **nicht** Teil der Schnittstelle dieser Bibliothek. Ein selbst gehostetes Deployment muss sie implementieren oder die beiden
-  Schaltflächen von seiner Kontoseite weglassen: `MapFallbackToFile` beantwortet eine nicht implementierte Route mit 200 und dem
-  HTML der SPA, sodass ein nicht implementierter Export als solcher erkannt werden muss, statt heruntergeladen zu werden.
-- **TCC-Provisionierung**: Try-Confirm-Cancel-Provisionierung in nachgelagerte Anwendungen zum Zeitpunkt der Autorisierung
+  **nicht** Teil der Schnittstelle dieser Bibliothek. Die beiden Schaltflächen richten sich nach den Routen: Jede wird nur angezeigt, wenn der
+  Server ihre Route abbildet, sodass ein selbst gehostetes Deployment, das keine von beiden implementiert, keine anzeigt. Wo etwas
+  vor dem Server eine Route beantwortet, schalten Sie ihre Schaltfläche mit
+  [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication) ein. Die Seite erfährt,
+  welche sie anzeigen soll, aus `GET /api/auth/profile`, sodass dies funktioniert, wie auch immer der Host die Login-App ausliefert.
+- **TCC-Provisionierung**: Try-Confirm-Cancel-Provisionierung in nachgelagerte Anwendungen beim Anlegen eines Benutzers und zum Zeitpunkt der Autorisierung ([Provisionierung](provisioning))
 - **Anpassbare Login-UI**: zur Laufzeit über eine JSON-Datei konfigurierbar (Logo, Farben, CSS Custom Properties), ohne Neubau; in 11 Sprachen lokalisiert
 - **Auth-Hooks**: Erweiterbarkeit über `IAuthHook` für Audit-Logging, eigene Validierung und Webhooks
 - **Erweiterungspunkte für PII-Verschlüsselung**: `IFieldCipher` / `IIndexTokenizer` für die Verschlüsselung auf Feldebene im Ruhezustand mit Suche über einen schlüsselbasierten Blind Index (HMAC); Wiederherstellungscodes werden über `ISecretProvider` verschlüsselt
@@ -50,6 +55,7 @@ Ein einziges, in sich geschlossenes Deployment. Server und Login-UI werden als e
 - **Austauschbarer Speicher**: selbst gehostetes PostgreSQL oder SQLite (kein Cloud-Konto nötig) oder Azure Table Storage / AWS (DynamoDB / S3 / Secrets Manager) als kostengünstige, serverless-freundliche Backends
 - **Sicherung und Wiederherstellung**: inkrementelle Sicherungen (gesteuert über ein Änderungsprotokoll, abgesichert durch einen vollständigen Scan), Integritätsprüfung, Erfassung von Löschungen über Tombstones
 - **Admin-APIs**: Benutzer-CRUD, Verwaltung von SAML-/OIDC-Providern, SSO-Domain-Routing, Token-Impersonation
+- **Organisationen**: viele Kunden aus einem Mandanten bedienen, mit Mitgliedschaft, organisationsbezogenen Rollen und `org_id` in Tokens ([Organisationen](organizations))
 
 ## Häufige Integrationen {#common-integrations}
 

@@ -16,16 +16,17 @@ var backupOptions = new BackupOptions
     Tables = BackupDefaults.Tables,
     Incremental = false,
     Gzip = true,
+    ManifestKey = manifestKey,
 };
 var target = new FileSystemBackupTarget("./backups");
 var backup = new BackupService(serviceClient, target, backupOptions);
-await backup.RunAsync(ct);
+var manifest = await backup.RunAsync(ct);
 
 // Restore
 var restoreOptions = new RestoreOptions { Mode = RestoreMode.Upsert, ManifestKey = manifestKey };
-var source = new FileSystemBackupSource("./backups/20260426-120000");
+var source = new FileSystemBackupSource("./backups");
 var restore = new RestoreService(serviceClient, source, restoreOptions);
-var result = await restore.RunAsync(ct);
+var result = await restore.RunAsync(manifest.BackupId, ct);
 ```
 
 ## Integrity
@@ -69,7 +70,7 @@ unlisted.
 | [Authagonal.Core](https://www.nuget.org/packages/Authagonal.Core) | Core models, interfaces, and abstractions |
 | [Authagonal.AzureProvider](https://www.nuget.org/packages/Authagonal.AzureProvider) | Azure Table Storage backend |
 | **Authagonal.Backup** | Backup/restore/merge/rollup library and CLI |
-| [Authagonal.Server](https://www.nuget.org/packages/Authagonal.Server) | Full auth server, endpoints, middleware, services, login UI |
+| [Authagonal.Server](https://www.nuget.org/packages/Authagonal.Server) | Full auth server, endpoints, middleware, services |
 
 ## Links
 

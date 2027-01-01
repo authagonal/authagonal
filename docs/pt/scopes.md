@@ -88,7 +88,7 @@ O controlo aplica-se sempre que é emitido um token para uma pessoa:
 | Authorization code | Em `/connect/authorize`, assim que o utilizador é conhecido e **antes** do consentimento, para que o ecrã nunca ofereça uma permissão que não pode ser concedida |
 | Device code | Em `/api/auth/device/approve`, o primeiro ponto desse fluxo em que o titular é conhecido |
 | Renovação | Em cada rotação, face às funções resolvidas de novo. É aqui que a revogação de uma função produz efeito, uma vez que a concessão continua a registar o que foi aprovado no início de sessão |
-| Troca de tokens | Não é controlado separadamente: uma troca só pode restringir-se aos âmbitos do próprio subject token, pelo que nunca alcança um âmbito que não tenha sido concedido ao titular |
+| Troca de tokens | Para um subject token que nomeia uma organização, as funções do titular são resolvidas de novo. Um pedido que nomeie um âmbito aberto apenas a uma função que o titular já não tem é recusado com `invalid_scope`. Um pedido que não nomeie âmbitos fica sem esse âmbito, e é recusado da mesma forma quando não resta nenhum (consulte [Organizações](organizations#userinfo-introspection-and-token-exchange)). Um subject token sem organização não é controlado de novo. Uma troca nunca acrescenta um âmbito que o subject token não tenha |
 
 As concessões client-credentials não têm titular e não são deliberadamente afetadas: a
 autoridade de um cliente máquina é o seu registo.

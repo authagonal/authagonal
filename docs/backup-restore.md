@@ -323,3 +323,5 @@ For production use, run the backup tool on a schedule (e.g. daily full + hourly 
 ```
 
 Hosts embedding the library typically run hourly incrementals with the change-log path on, a daily full-scan backstop, and periodic rollups to bound the incremental chain.
+
+For the design behind these backups, see [Backing Up Azure Table Storage: A Practical Approach](whitepaper-table-storage-backup).

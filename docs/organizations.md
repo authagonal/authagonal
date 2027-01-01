@@ -27,7 +27,7 @@ An `Organization` gives it a record: an immutable opaque id, an immutable tenant
 
 Organizations are stored through `IOrganizationStore`. A durable implementation is required before any can be created. The built-in default is empty and read-only, and refuses writes with a message naming the missing registration. That is deliberate: organization records decide token issuance, and a process-local dictionary would keep minting tokens on every node that had not seen a revocation.
 
-A custom organization store has to persist `Organization.DomainsCheckedAt` and, on each domain, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`. A custom membership store has to persist a membership's `NeverAdmitted` and the whole of its `Scim` link, `TurnedOff` and `RefusedUserName` among its fields.
+A custom organization store has to persist `Organization.SignInRules`, `Organization.Scim` and `Organization.DomainsCheckedAt` and, on each domain, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`. A custom membership store has to persist a membership's `GroupRoles`, `NeverAdmitted` and the whole of its `Scim` link, `TurnedOff` and `RefusedUserName` among its fields. A custom SCIM token store has to persist `ScimToken.OrganizationScoped`: an organization-scoped token read back without it is refused with `401`. A custom SCIM group store has to set a new `ScimGroup.WriteId` on every write, and persist it and `ScimGroup.Unconfirmed`.
 
 ```csharp
 await organizationStore.UpsertAsync(new Organization

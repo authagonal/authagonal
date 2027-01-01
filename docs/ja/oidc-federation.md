@@ -32,7 +32,8 @@ Authagonal は、外部の OIDC アイデンティティプロバイダー (Goog
 
 ## セットアップ {#setup}
 
-### 1. OIDC プロバイダーを作成する {#1-create-an-oidc-provider}
+### 1. OIDC プロバイダーを作成する
+{: id="1-create-an-oidc-provider"}
 
 **オプション A: 設定ファイル (静的な構成に推奨)**
 
@@ -96,7 +97,8 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 作成時のボディは `connectionName`、`metadataLocation`、`clientId`、`clientSecret` (すべて必須) に加え、`iconUrl`、`redirectUrl` (無視されます。任意)、`organizationId`、`allowedDomains`、`passthroughParams`、`jitProvisioningEnabled` (既定値 `false`)、`challengeMfaAfterLogin` (既定値 `true`)、`allowUnstatedAuthTime` (既定値 `false`)、`interactionPath` を受け付けます。接続 ID はサーバーが生成し、`201` のボディで返されます (クライアントシークレットが返されることはありません)。`metadataLocation` は https でなければならず、作成時に送信先取得のガードでチェックされます。上の表にある他のフラグ (`SessionExpClaim`、`ShowOnLogin`、`IsExternalConnection`、`RevalidateOnRefresh` など) は作成ルートでは設定できません。設定ファイルから初期投入するか、ホスティングコードから `IOidcProviderStore` を通じて書き込んでください。`PUT /api/v1/oidc/connections/{connectionId}` は `allowUnstatedAuthTime` だけを変更します。それ以外を変更するには、接続を削除して作成し直してください (または初期投入の設定を編集します)。`GET /api/v1/oidc/connections/{connectionId}` と `DELETE` で一通りが揃います。
 
-### 2. SSO ドメインのルーティング {#2-sso-domain-routing}
+### 2. SSO ドメインのルーティング
+{: id="2-sso-domain-routing"}
 
 `AllowedDomains` が (設定ファイルまたは作成 API で) 指定されている場合、SSO ドメインのマッピングは自動的に登録されます。ドメインのルーティングがなくても、`/oidc/{connectionId}/login` を使ってユーザーを OIDC ログインに誘導できます。
 
@@ -106,6 +108,13 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | OIDC ログインを開始します。PKCE + state + nonce を生成し、`returnUrl` から上流のスコープとパススルーのパラメーターを導出し、IdP の認可エンドポイントにリダイレクトします (`loginHint` がある場合は、`login_hint` として上流に送られます)。未知の接続には `404` を返します。 |
 | `GET /oidc/callback` | IdP のコールバックを処理します。コードをトークンと交換し、id_token を検証し、プロトコル以外のすべてのクレームを `federated:*` として Cookie に取り込み、ユーザーを作成/サインインさせます。IdP がエラーで応答した場合 (サインインのキャンセルなど)、ブラウザーは `/login?error=oidc_error&error_description=...` に移動します。[ブランディングセット](branding#branding-sets)のあるホストでは、`state` がブラウザーの state Cookie と一致すれば、サインインの `returnUrl` がそのアドレスに追加されます。`state` は消費されないため、「戻る」でプロバイダーに戻り、そこで完了すればサインインできます。 |
+
+## 上流のメタデータと鍵のローテーション {#upstream-metadata-and-key-rotation}
+
+接続のディスカバリードキュメントと JWKS は `Cache:OidcDiscoveryCacheMinutes` (既定値 60) の間キャッシュされ、取得の実行中に到着したログインはその取得を共有します。
+
+- **鍵のローテーション:** キャッシュされたどの鍵でも id_token を検証できない場合、両方を再取得してトークンをもう一度検証します。これはメタデータ URL ごとに最大で 5 分に 1 回です。再取得したドキュメントは、最初のものと同じ検査を通ります。
+- **IdP の停止:** 取得に失敗した場合、最後に読み取ったドキュメントが、キャッシュの期限切れ後も最大 24 時間使われ続け、Warning がログに記録されます。`keys` 配列のない JWKS の応答 (メンテナンスページや JSON のエラーなど) や、`keys` 配列にエントリはあるがどれも鍵でない応答 (`[null]` など) は、取得の失敗として数えられます。空の `keys` 配列はそのまま受け入れられます。失敗した取得は 10 秒間は再試行されません。以前のコピーを持たないノードではログインが失敗します。`/oidc/{connectionId}/login` は、コールバックがドキュメントを取得できない場合と同じく、`error=oidc_error` を付けて `returnUrl` にリダイレクトします。
 
 ## スコープとクレームの受け渡し {#scope-and-claim-flow-through}
 

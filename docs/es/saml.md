@@ -32,7 +32,8 @@ Para aceptar la aserción no solicitada tal cual, establezca `allowUnsolicitedRe
 
 ## Configuración inicial de Azure AD {#azure-ad-setup}
 
-### 1. Crear un proveedor SAML {#1-create-a-saml-provider}
+### 1. Crear un proveedor SAML
+{: id="1-create-a-saml-provider"}
 
 **Opción A: configuración (recomendada para configuraciones estáticas)**
 
@@ -78,7 +79,8 @@ La API genera el `connectionId` (un GUID) y lo devuelve en la cabecera `Location
 
 Las conexiones se gestionan mediante `POST` / `GET` / `PUT` / `DELETE` sobre `/api/v1/saml/connections[/{connectionId}]`. `PUT` es una actualización parcial: solo se modifican los campos enviados.
 
-### 2. Configurar Azure AD {#2-configure-azure-ad}
+### 2. Configurar Azure AD
+{: id="2-configure-azure-ad"}
 
 1. En Azure AD → Enterprise Applications → New Application → Create your own
 2. Set up Single Sign-On → SAML
@@ -86,7 +88,8 @@ Las conexiones se gestionan mediante `POST` / `GET` / `PUT` / `DELETE` sobre `/a
 4. **Reply URL (ACS):** `https://auth.example.com/saml/acme-azure/acs`
 5. **Sign on URL:** `https://auth.example.com/saml/acme-azure/login`
 
-### 3. Enrutamiento de dominios SSO {#3-sso-domain-routing}
+### 3. Enrutamiento de dominios SSO
+{: id="3-sso-domain-routing"}
 
 Cuando se especifica `AllowedDomains` (en la configuración o mediante la API de creación), las asignaciones de dominios SSO se registran automáticamente. Cuando un usuario introduce `user@acme.com` en la página de inicio de sesión, la SPA detecta que el SSO es obligatorio y muestra «Continuar con SSO». Un dominio solo puede asignarse a una conexión; la API rechaza un dominio que ya haya reclamado otra conexión.
 
@@ -144,7 +147,7 @@ Los metadatos del SP publican el certificado como `KeyDescriptor` tanto de `sign
 
 El ACS registra la sesión SAML en la cookie de autenticación (claims `saml_connection`, `saml_name_id`, `saml_name_id_format`, `saml_session_index`) para que el cierre de sesión pueda asociarse a la sesión del IdP.
 
-- **Iniciado por el SP:** `GET /saml/{connectionId}/logout` termina la sesión de la cookie local antes de enviar nada al IdP (el SLO en el IdP se hace en la medida de lo posible), y solo con la misma prueba que exige `/connect/endsession`: un `id_token_hint` que nombre al sujeto de la sesión, o la confirmación del usuario. Cualquier otra solicitud sobre una sesión recibe una página de confirmación y no termina nada, de modo que un enlace a esta URL muestra esa página, cuyo botón envía un POST a la misma URL; la página que responde al POST hace avanzar al navegador mediante meta refresh. Sin sesión no hay nada que preguntar y el navegador sigue adelante. Si la sesión del navegador procede de esta conexión y los metadatos del IdP anuncian un `SingleLogoutService`, se envía un LogoutRequest (NameID + SessionIndex, firmado cuando el SP tiene clave) mediante el binding Redirect; el LogoutResponse del IdP vuelve a `/slo`, que lleva al usuario a la `returnUrl` almacenada. Con los IdP sin endpoint de SLO (Google), solo se cierra la sesión local.
+- **Iniciado por el SP:** `GET /saml/{connectionId}/logout` termina la sesión de la cookie local antes de enviar nada al IdP (el SLO en el IdP se hace en la medida de lo posible), y solo con la misma prueba que exige `/connect/endsession`: un `id_token_hint` que nombre al sujeto de la sesión, o la confirmación del usuario. Cualquier otra solicitud sobre una sesión recibe una página de confirmación y no termina nada, de modo que un enlace a esta URL muestra esa página, cuyo botón envía un POST a la misma URL; la página que responde al POST hace avanzar al navegador mediante meta refresh. Sin sesión no hay nada que preguntar y el navegador sigue adelante. La excepción, tanto para este endpoint como para `/slo`, es una sesión del lado del servidor que no se puede leer: no se termina nada y la respuesta es `503` con `Retry-After: 30`, para que la solicitud se pueda repetir. Si la sesión del navegador procede de esta conexión y los metadatos del IdP anuncian un `SingleLogoutService`, se envía un LogoutRequest (NameID + SessionIndex, firmado cuando el SP tiene clave) mediante el binding Redirect; el LogoutResponse del IdP vuelve a `/slo`, que lleva al usuario a la `returnUrl` almacenada. Con los IdP sin endpoint de SLO (Google), solo se cierra la sesión local.
 - **Iniciado por el IdP:** el IdP envía un LogoutRequest a `/saml/{connectionId}/slo` (binding Redirect GET o POST). Las solicitudes firmadas se validan con los certificados de los metadatos del IdP. **Un LogoutRequest sin firmar o que no se puede verificar se rechaza con un 400** antes de consultar ninguna sesión. No hay recurso limitado a la sesión: una página de terceros que lleva hasta aquí el navegador de la *víctima* aporta la sesión de la víctima, no la del atacante, así que limitar ese recurso a la sesión actual no habría restringido a quién se podía desconectar. De todos modos, el §4.4.3.1 de Profiles exige que el IdP firme los LogoutRequest en los bindings Redirect y POST, y los metadatos de la conexión ya aportan los certificados, así que rechazar uno sin firmar no le cuesta nada a ningún IdP conforme. Se devuelve un LogoutResponse firmado cuando el IdP tiene un endpoint de SLO. Solo por front-channel: el mensaje llega al navegador del usuario, así que terminar la sesión de la cookie cierra la sesión exactamente de ese navegador.
 
 ## Caché de metadatos y renovación de certificados {#metadata-caching--cert-rollover}

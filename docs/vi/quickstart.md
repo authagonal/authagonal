@@ -8,7 +8,8 @@ locale: vi
 
 Chạy Authagonal trên máy cục bộ trong 5 phút.
 
-## 1. Khởi động máy chủ {#1-start-the-server}
+## 1. Khởi động máy chủ
+{: id="1-start-the-server"}
 
 ```bash
 docker compose up
@@ -18,7 +19,8 @@ Lệnh này khởi động Authagonal tại `http://localhost:8080` cùng với 
 
 > Tệp compose đặt `Auth__AllowInsecureHttp=true`, vì RFC 6749 §3.1/§3.2 yêu cầu TLS tại authorization endpoint và token endpoint, và nếu không có thiết lập này Authagonal sẽ từ chối các request plaintext tới `/connect/*`. Công tắc này chỉ dành cho máy tính cá nhân. Bất cứ thứ gì người khác có thể truy cập tới đều phải đặt sau một proxy kết thúc TLS có chuyển tiếp `X-Forwarded-Proto: https`, và gỡ bỏ công tắc này: xem [Cài đặt](installation).
 
-## 2. Kiểm tra máy chủ đang chạy {#2-verify-its-running}
+## 2. Kiểm tra máy chủ đang chạy
+{: id="2-verify-its-running"}
 
 ```bash
 # Health check
@@ -31,7 +33,8 @@ curl http://localhost:8080/.well-known/openid-configuration
 curl http://localhost:8080/login
 ```
 
-## 3. Đăng ký một client {#3-register-a-client}
+## 3. Đăng ký một client
+{: id="3-register-a-client"}
 
 Thêm một client vào `appsettings.json` (hoặc truyền qua biến môi trường):
 
@@ -55,7 +58,8 @@ Thêm một client vào `appsettings.json` (hoặc truyền qua biến môi trư
 
 Client được nạp sẵn khi khởi động, chạy lại ở mỗi lần triển khai cũng an toàn.
 
-## 4. Bắt đầu một lượt đăng nhập {#4-initiate-a-login}
+## 4. Bắt đầu một lượt đăng nhập
+{: id="4-initiate-a-login"}
 
 Chuyển hướng người dùng tới:
 
@@ -74,7 +78,8 @@ Người dùng thấy trang đăng nhập, xác thực, rồi được chuyển 
 
 > **Người dùng đầu tiên:** đăng ký một người dùng tại `http://localhost:8080/login/register`, hoặc tạo qua [Admin API](admin-api). Tự đăng ký sẽ gửi email xác minh, và khi chưa cấu hình bên gửi email nào (mặc định trên máy cục bộ) thì email đó bị loại bỏ, nên để thử nghiệm cục bộ hãy đặt `Auth__AutoConfirmEmailDomains__0=example.dev` (bất kỳ tên miền nào bạn dùng để đăng ký) để bỏ qua bước xác minh, hoặc cấu hình `Email:ResendApiKey` + `Email:SenderEmail`. Xem [Cấu hình → Email](configuration#email).
 
-## 5. Đổi code lấy token {#5-exchange-the-code}
+## 5. Đổi code lấy token
+{: id="5-exchange-the-code"}
 
 ```bash
 curl -X POST http://localhost:8080/connect/token \

@@ -50,7 +50,7 @@ Content-Type: application/json
 
 El cliente debe redirigir a una página de comprobación de MFA y llamar a `POST /api/auth/mfa/verify`.
 
-**Configuración inicial de MFA obligatoria (200):** si `MfaPolicy` es `Required` y el usuario no tiene MFA inscrita:
+**Configuración inicial de MFA obligatoria (200):** si `MfaPolicy` es `Required` y el usuario no tiene MFA inscrita, o bien, con cualquier política, si la cuenta tiene la MFA habilitada y ningún factor confirmado:
 
 ```json
 {
@@ -59,7 +59,7 @@ El cliente debe redirigir a una página de comprobación de MFA y llamar a `POST
 }
 ```
 
-El cliente debe redirigir a una página de configuración inicial de MFA. El token de configuración inicial autentica al usuario ante los endpoints de configuración inicial de MFA mediante la cabecera `X-MFA-Setup-Token`.
+El cliente debe redirigir a una página de configuración inicial de MFA. El token de configuración inicial autentica al usuario ante los endpoints de configuración inicial de MFA mediante la cabecera `X-MFA-Setup-Token`. Un token de configuración inicial deja de poder cambiar los métodos de inicio de sesión en cuanto la cuenta tiene un factor: las llamadas de configuración inicial y de confirmación responden entonces `403 mfa_required`.
 
 **Respuestas de error:**
 
@@ -155,6 +155,8 @@ Termina la sesión de quien llama de la misma forma que `/connect/endsession`: s
 
 `frontchannel_logout_uris` enumera las URL de cierre de sesión por front-channel que quien llama debe cargar (iframes ocultos) para terminar el cierre de sesión en el navegador; está vacío cuando ningún cliente ha registrado una. Consulte [Cierre de sesión por front-channel](front-channel-logout).
 
+Con sesiones del lado del servidor, si la sesión no se puede leer (un fallo de almacenamiento o del cifrado en reposo), no se cierra nada: la respuesta es `503 temporarily_unavailable` con `Retry-After: 30`, y la cookie se conserva. `/connect/endsession` y los endpoints de cierre de sesión de SAML responden del mismo modo.
+
 ### Contraseña olvidada {#forgot-password}
 
 ```
@@ -239,7 +241,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-El usuario autenticado lee y actualiza sus propios campos de perfil no sensibles: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Los campos null no se modifican; el correo electrónico, la contraseña, los roles, el estado de activación y la organización **no** se pueden editar aquí. Ambos devuelven el perfil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Un `PATCH` que coincide con otro cambio de la cuenta se vuelve a aplicar sobre él; si la cuenta no deja de cambiar, la respuesta es `409 concurrent_update` y no se escribe nada. Un campo enviado con el valor que tenía la cuenta cuando la solicitud la leyó queda como lo dejó ese otro cambio.
+El usuario autenticado lee y actualiza sus propios campos de perfil no sensibles: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Los campos null no se modifican; el correo electrónico, la contraseña, los roles, el estado de activación y la organización **no** se pueden editar aquí. Ambos devuelven el perfil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. `GET` también devuelve `accountExport` y `accountErasure`, que indican si la página de cuenta ofrece la exportación de datos y la eliminación de la cuenta (véase [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication)). Un `PATCH` que coincide con otro cambio de la cuenta se vuelve a aplicar sobre él; si la cuenta no deja de cambiar, la respuesta es `409 concurrent_update` y no se escribe nada. Un campo enviado con el valor que tenía la cuenta cuando la solicitud la leyó queda como lo dejó ese otro cambio.
 
 ### Sesiones (autoservicio) {#sessions-self-service}
 
@@ -455,6 +457,8 @@ POST /api/auth/mfa/totp/confirm
 ```
 
 Cuando la confirmación es el último paso de un inicio de sesión con contraseña de un usuario marcado para cambiar su contraseña (se hizo con un token de configuración inicial), el registro se mantiene, el token de configuración inicial se consume y la respuesta es `403 password_change_required` con un `resetToken` (véase [Inicio de sesión](#login)). La confirmación de WebAuthn que sigue hace lo mismo.
+
+Con un token de configuración inicial, confirmar completa un inicio de sesión, por lo que una cuenta bloqueada se rechaza con `423 locked_out`, igual que la rechaza `/api/auth/mfa/verify`. Esto vale también para la confirmación de WebAuthn que sigue.
 
 ### Configuración inicial de WebAuthn / passkey {#webauthn--passkey-setup}
 

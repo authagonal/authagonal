@@ -83,8 +83,11 @@ Flow đăng nhập có MFA hoạt động như sau:
 | Chính sách | Người dùng có MFA? | Kết quả |
 |---|---|---|
 | Bất kỳ | Có | Trả về `mfaRequired`: người dùng phải xác minh |
+| Bất kỳ | Được đánh dấu bật MFA, không có thông tin xác thực nào được lưu | Trả về `mfaSetupRequired`: người dùng phải đăng ký |
 | `Disabled` / `Enabled` | Không | Đặt cookie, đăng nhập hoàn tất |
 | `Required` | Không | Trả về `mfaSetupRequired`: người dùng phải đăng ký |
+
+Một tài khoản có thể được đánh dấu là bật MFA mà không có bất kỳ thông tin xác thực nào, thường gặp nhất là tài khoản [di chuyển từ ASP.NET Identity](migration#two-factor-users) dùng mã qua email hoặc SMS. Không có gì để thử thách nó, nên lần đăng nhập yêu cầu nó đăng ký, dù là bằng mật khẩu hay qua một kết nối SAML hoặc OIDC có thử thách MFA. Điều này chỉ áp dụng khi không tồn tại thông tin xác thực nào đã được xác nhận (một lần đăng ký làm dở không được tính). Một tài khoản có bất kỳ thông tin xác thực nào được lưu đều bị thử thách, kể cả khi thông tin xác thực đó hiện không dùng được (mã khôi phục đã dùng hết, một passkey mà host này không xác minh được, một secret không còn giải mã được); quản trị viên phải đặt lại MFA của nó.
 
 ### Thử thách MFA {#mfa-challenge}
 
@@ -117,7 +120,7 @@ Một thử thách không tồn tại, đã hết hạn, hoặc đã bị tiêu 
 
 ### Đăng nhập liên kết {#federated-logins}
 
-Sau một assertion SAML hoặc OIDC thành công, server phân giải cùng chính sách MFA hiệu lực. Người dùng đã đăng ký MFA được chuyển hướng tới trang thử thách MFA được host sẵn (kèm `challengeId`) thay vì nhận phiên; người dùng chưa có MFA dưới chính sách `Required` được chuyển hướng tới trang thiết lập MFA (kèm `setupToken`). Phiên chỉ được đánh dấu là đã xác thực MFA khi việc xác minh hoàn tất.
+Sau một assertion SAML hoặc OIDC thành công, server phân giải cùng chính sách MFA hiệu lực. Người dùng đã đăng ký MFA được chuyển hướng tới trang thử thách MFA được host sẵn (kèm `challengeId`) thay vì nhận phiên; người dùng chưa có MFA dưới chính sách `Required`, hoặc người dùng được đánh dấu bật MFA mà không có thông tin xác thực nào được lưu, được chuyển hướng tới trang thiết lập MFA, với setup token nằm trong một cookie HttpOnly chứ không phải trong URL. Phiên chỉ được đánh dấu là đã xác thực MFA khi việc xác minh hoàn tất.
 
 Thử thách này áp dụng theo từng kết nối: một kết nối SAML hoặc OIDC đặt `ChallengeMfaAfterLogin` là `false` sẽ bỏ qua thử thách cục bộ đối với người dùng đến qua kết nối đó. Mặc định là `true`.
 
@@ -127,7 +130,7 @@ Khi `mfaSetupRequired` được trả về, response bao gồm một `setupToken
 
 ## Đăng ký MFA {#enrolling-mfa}
 
-Người dùng đăng ký MFA qua các endpoint thiết lập tự phục vụ. Các endpoint này yêu cầu hoặc một phiên cookie đã xác thực, hoặc một setup token.
+Người dùng đăng ký MFA qua các endpoint thiết lập tự phục vụ. Các endpoint này yêu cầu hoặc một phiên cookie đã xác thực, hoặc một setup token. Một setup token không còn thay đổi được phương thức đăng nhập một khi tài khoản đã có một yếu tố (MFA đang bật cùng một ứng dụng authenticator hoặc passkey đã xác nhận, hoặc một mã khôi phục chưa dùng): các lệnh gọi thiết lập và xác nhận khi đó trả lời `403 mfa_required`, và người dùng đăng nhập lại bằng yếu tố đó.
 
 ### Phiên nào được thay đổi yếu tố {#which-sessions-can-change-factors}
 

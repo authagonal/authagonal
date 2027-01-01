@@ -83,8 +83,11 @@ El flujo de inicio de sesión con MFA funciona así:
 | Política | ¿El usuario tiene MFA? | Resultado |
 |---|---|---|
 | Cualquiera | Sí | Devuelve `mfaRequired`: el usuario debe verificarse |
+| Cualquiera | Marcada con la MFA habilitada, sin ninguna credencial guardada | Devuelve `mfaSetupRequired`: el usuario debe inscribirse |
 | `Disabled` / `Enabled` | No | Se establece la cookie y el inicio de sesión se completa |
 | `Required` | No | Devuelve `mfaSetupRequired`: el usuario debe inscribirse |
+
+Una cuenta puede estar marcada con la MFA habilitada y no tener ninguna credencial, la mayoría de las veces una [migrada desde ASP.NET Identity](migration#two-factor-users) con códigos por correo electrónico o SMS. No hay nada con lo que desafiarla, así que el inicio de sesión le pide que se inscriba, ya sea con contraseña o a través de una conexión SAML u OIDC que desafíe con MFA. Esto se aplica solo cuando no existe ninguna credencial confirmada (una inscripción a medias no cuenta). Una cuenta con cualquier credencial guardada recibe el desafío, incluso cuando esa credencial no se puede usar en este momento (códigos de recuperación gastados, una passkey que este host no puede verificar, un secreto que ya no se descifra); un administrador tiene que restablecer su MFA.
 
 ### Desafío de MFA {#mfa-challenge}
 
@@ -117,7 +120,7 @@ Un desafío inexistente, caducado o ya consumido devuelve `invalid_challenge`.
 
 ### Inicios de sesión federados {#federated-logins}
 
-Tras una aserción SAML u OIDC correcta, el servidor resuelve la misma política de MFA efectiva. Un usuario con MFA inscrita se redirige a la página alojada de desafío de MFA (con un `challengeId`) en lugar de recibir una sesión; un usuario sin MFA bajo una política `Required` se redirige a la página de configuración inicial de MFA (con un `setupToken`). La sesión solo se marca como autenticada con MFA una vez que se completa la verificación.
+Tras una aserción SAML u OIDC correcta, el servidor resuelve la misma política de MFA efectiva. Un usuario con MFA inscrita se redirige a la página alojada de desafío de MFA (con un `challengeId`) en lugar de recibir una sesión; un usuario sin MFA bajo una política `Required`, o uno marcado con la MFA habilitada sin ninguna credencial guardada, se redirige a la página de configuración inicial de MFA, con el token de configuración inicial en una cookie HttpOnly en lugar de en la URL. La sesión solo se marca como autenticada con MFA una vez que se completa la verificación.
 
 Este desafío es por conexión: una conexión SAML u OIDC con `ChallengeMfaAfterLogin` establecido en `false` omite el desafío local para los usuarios que llegan a través de ella. El valor por defecto es `true`.
 
@@ -127,7 +130,7 @@ Cuando se devuelve `mfaSetupRequired`, la respuesta incluye un `setupToken`. Est
 
 ## Inscripción en MFA {#enrolling-mfa}
 
-Los usuarios se inscriben en MFA mediante los endpoints de configuración inicial de autoservicio. Estos requieren una sesión con cookie autenticada o un token de configuración inicial.
+Los usuarios se inscriben en MFA mediante los endpoints de configuración inicial de autoservicio. Estos requieren una sesión con cookie autenticada o un token de configuración inicial. Un token de configuración inicial deja de poder cambiar los métodos de inicio de sesión en cuanto la cuenta tiene un factor (MFA habilitada y un autenticador o una passkey confirmados, o un código de recuperación sin usar): las llamadas de configuración inicial y de confirmación responden entonces `403 mfa_required`, y el usuario vuelve a iniciar sesión con ese factor.
 
 ### Qué sesiones pueden cambiar los factores {#which-sessions-can-change-factors}
 

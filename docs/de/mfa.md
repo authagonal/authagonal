@@ -83,8 +83,11 @@ Die Anmeldung mit MFA läuft wie folgt ab:
 | Richtlinie | Benutzer hat MFA? | Ergebnis |
 |---|---|---|
 | Beliebig | Ja | Gibt `mfaRequired` zurück: Der Benutzer muss sich verifizieren |
+| Beliebig | Als MFA-aktiviert markiert, ohne gespeicherte Anmeldeinformation | Gibt `mfaSetupRequired` zurück: Der Benutzer muss MFA einrichten |
 | `Disabled` / `Enabled` | Nein | Cookie gesetzt, Anmeldung abgeschlossen |
 | `Required` | Nein | Gibt `mfaSetupRequired` zurück: Der Benutzer muss MFA einrichten |
+
+Ein Konto kann als MFA-aktiviert markiert sein und gar keine Anmeldeinformation haben, am häufigsten eines, das [aus ASP.NET Identity migriert](migration#two-factor-users) wurde und Codes per E-Mail oder SMS nutzte. Es gibt nichts, womit man es abfragen könnte, daher verlangt die Anmeldung von ihm die Einrichtung, sei es per Passwort oder über eine SAML- oder OIDC-Verbindung, die zur MFA auffordert. Das gilt nur, wenn keine bestätigte Anmeldeinformation existiert (eine halb abgeschlossene Einrichtung zählt nicht). Ein Konto mit irgendeiner gespeicherten Anmeldeinformation wird abgefragt, auch wenn diese Anmeldeinformation derzeit nicht verwendet werden kann (verbrauchte Wiederherstellungscodes, ein Passkey, den dieser Host nicht verifizieren kann, ein Secret, das sich nicht mehr entschlüsseln lässt); ein Administrator muss dessen MFA zurücksetzen.
 
 ### MFA-Abfrage {#mfa-challenge}
 
@@ -117,7 +120,7 @@ Eine fehlende, abgelaufene oder bereits verbrauchte Abfrage ergibt `invalid_chal
 
 ### Föderierte Anmeldungen {#federated-logins}
 
-Nach einer erfolgreichen SAML- oder OIDC-Assertion ermittelt der Server dieselbe effektive MFA-Richtlinie. Ein Benutzer mit eingerichteter MFA wird auf die gehostete Seite für die MFA-Abfrage weitergeleitet (mit einer `challengeId`), statt eine Sitzung zu erhalten; ein Benutzer ohne MFA unter einer Richtlinie `Required` wird auf die Seite zur MFA-Einrichtung weitergeleitet (mit einem `setupToken`). Die Sitzung wird erst als MFA-authentifiziert markiert, wenn die Verifizierung abgeschlossen ist.
+Nach einer erfolgreichen SAML- oder OIDC-Assertion ermittelt der Server dieselbe effektive MFA-Richtlinie. Ein Benutzer mit eingerichteter MFA wird auf die gehostete Seite für die MFA-Abfrage weitergeleitet (mit einer `challengeId`), statt eine Sitzung zu erhalten; ein Benutzer ohne MFA unter einer Richtlinie `Required` oder einer, der als MFA-aktiviert markiert ist und keine gespeicherte Anmeldeinformation hat, wird auf die Seite zur MFA-Einrichtung weitergeleitet, wobei das Setup-Token in einem HttpOnly-Cookie statt in der URL steht. Die Sitzung wird erst als MFA-authentifiziert markiert, wenn die Verifizierung abgeschlossen ist.
 
 Diese Abfrage gilt pro Verbindung: Eine SAML- oder OIDC-Verbindung, bei der `ChallengeMfaAfterLogin` auf `false` gesetzt ist, überspringt die lokale Abfrage für Benutzer, die über sie ankommen. Der Standard ist `true`.
 
@@ -127,7 +130,7 @@ Wird `mfaSetupRequired` zurückgegeben, enthält die Antwort ein `setupToken`. D
 
 ## MFA einrichten {#enrolling-mfa}
 
-Benutzer richten MFA über die Self-Service-Endpunkte zur Einrichtung ein. Diese erfordern entweder eine authentifizierte Cookie-Sitzung oder ein Setup-Token.
+Benutzer richten MFA über die Self-Service-Endpunkte zur Einrichtung ein. Diese erfordern entweder eine authentifizierte Cookie-Sitzung oder ein Setup-Token. Ein Setup-Token ändert keine Anmeldeverfahren mehr, sobald das Konto einen Faktor hat (MFA aktiviert und ein bestätigter Authenticator oder Passkey oder ein unbenutzter Wiederherstellungscode): Die Setup- und Bestätigungsaufrufe antworten dann mit `403 mfa_required`, und der Benutzer meldet sich mit diesem Faktor erneut an.
 
 ### Welche Sitzungen Faktoren ändern dürfen {#which-sessions-can-change-factors}
 

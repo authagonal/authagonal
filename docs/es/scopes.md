@@ -88,7 +88,7 @@ El control se aplica en todos los puntos en los que se emite un token para una p
 | Código de autorización | En `/connect/authorize`, una vez conocido el usuario y **antes** del consentimiento, de modo que la pantalla nunca ofrece un permiso que no se puede conceder |
 | Código de dispositivo | En `/api/auth/device/approve`, el primer punto de ese flujo en el que se conoce al sujeto |
 | Actualización | En cada rotación, frente a los roles recién resueltos. Es aquí donde la revocación de un rol surte efecto realmente, ya que la concesión sigue registrando lo que se aprobó al iniciar sesión |
-| Intercambio de tokens | Sin control propio: un intercambio solo puede reducir el ámbito dentro de los ámbitos del propio token del sujeto, así que nunca puede alcanzar uno que no se le haya concedido al sujeto |
+| Intercambio de tokens | Para un token del sujeto que nombra una organización, los roles del sujeto se vuelven a resolver. Una solicitud que nombra un ámbito abierto solo a un rol que el sujeto ya no tiene se rechaza con `invalid_scope`. En una solicitud que no nombra ningún ámbito, un ámbito así se omite, y la solicitud se rechaza del mismo modo cuando no queda ninguno (consulte [Organizaciones](organizations#userinfo-introspection-and-token-exchange)). Un token del sujeto sin organización no se vuelve a controlar. Un intercambio nunca añade un ámbito que el token del sujeto no tenga |
 
 Las concesiones de credenciales de cliente no tienen sujeto y quedan intactas de forma deliberada: la autoridad de un
 cliente de máquina es su registro.

@@ -97,7 +97,7 @@ app.Run();
 |---|---|---|
 | `IEmailService` | 確認、パスワードリセット、アカウント既存通知のメールを送信する | `Email:ResendApiKey` が設定されていれば組み込みの Resend 送信機能。それ以外は何もしない (何も通知せずに破棄する) |
 | `IAuthHook` | ログイン、登録、トークンのイベントを制御または監査する | 何もしない |
-| `IProvisioningOrchestrator` | 認可時に下流アプリへユーザーをプロビジョニングする | TCC プロビジョニング |
+| `IProvisioningOrchestrator` | ユーザーの作成時と認可時に下流アプリへプロビジョニングする | TCC プロビジョニング |
 | `ISecretProvider` | クライアントシークレットを解決する | 平文 (または `SecretProvider:VaultUri` を指定した場合は Key Vault) |
 
 #### 例: 監査フック {#example-audit-hook}
@@ -209,13 +209,13 @@ app.MapGet("/custom/health", () => Results.Ok(new { status = "healthy" }));
 dotnet run
 ```
 
-サーバーは構成された URL で起動し、`/.well-known/openid-configuration` で OIDC ディスカバリードキュメントを、`/login` でログイン UI を、そしてすべての認証/管理 API を提供します。
+サーバーは構成された URL で起動し、`/.well-known/openid-configuration` で OIDC ディスカバリードキュメントを、そしてすべての認証/管理 API を提供します。`Authagonal.Server` パッケージは UI ファイルを含まないため、`wwwroot` にビルドするまで `/login` にログイン UI はありません (パート 2)。
 
 ---
 
 ## パート 2: カスタムログイン UI {#part-2-custom-login-ui}
 
-既定のログイン SPA はそのままで動作しますが、`@authagonal/login` npm パッケージからコンポーネントと API クライアントをインポートする独自の React アプリに置き換えることもできます。
+Docker イメージには既定のログイン SPA が同梱されています。NuGet パッケージには同梱されていないため、ライブラリとしてホストする場合は、独自のものを `wwwroot` にビルドします。このパートでは、`@authagonal/login` npm パッケージからコンポーネントと API クライアントをインポートする React アプリでそれを行います。
 
 ### フロントエンドの雛形を作成する {#scaffold-the-frontend}
 

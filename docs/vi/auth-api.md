@@ -50,7 +50,7 @@ Content-Type: application/json
 
 Client nên chuyển hướng tới một trang xác minh MFA và gọi `POST /api/auth/mfa/verify`.
 
-**Yêu cầu thiết lập MFA (200):** Nếu `MfaPolicy` là `Required` và người dùng chưa đăng ký MFA:
+**Yêu cầu thiết lập MFA (200):** Nếu `MfaPolicy` là `Required` và người dùng chưa đăng ký MFA, hoặc, dưới bất kỳ chính sách nào, nếu tài khoản đang bật MFA mà không có yếu tố nào đã được xác nhận:
 
 ```json
 {
@@ -59,7 +59,7 @@ Client nên chuyển hướng tới một trang xác minh MFA và gọi `POST /a
 }
 ```
 
-Client nên chuyển hướng tới một trang thiết lập MFA. Setup token xác thực người dùng với các endpoint thiết lập MFA qua header `X-MFA-Setup-Token`.
+Client nên chuyển hướng tới một trang thiết lập MFA. Setup token xác thực người dùng với các endpoint thiết lập MFA qua header `X-MFA-Setup-Token`. Một setup token không còn thay đổi được phương thức đăng nhập một khi tài khoản đã có một yếu tố: các lệnh gọi thiết lập và xác nhận khi đó trả lời `403 mfa_required`.
 
 **Phản hồi lỗi:**
 
@@ -155,6 +155,8 @@ Kết thúc phiên của bên gọi theo cùng cách `/connect/endsession` làm:
 
 `frontchannel_logout_uris` liệt kê các URL đăng xuất front-channel mà bên gọi nên tải (trong iframe ẩn) để hoàn tất việc đăng xuất trong trình duyệt; danh sách rỗng khi không có client nào đăng ký URL như vậy. Xem [Đăng xuất front-channel](front-channel-logout).
 
+Với phiên phía máy chủ, nếu không đọc được phiên (lỗi kho lưu trữ hoặc lỗi bộ mã hóa dữ liệu lưu trữ) thì không có gì bị đăng xuất: câu trả lời là `503 temporarily_unavailable` kèm `Retry-After: 30`, và cookie được giữ lại. `/connect/endsession` và các endpoint đăng xuất SAML trả lời theo cùng cách.
+
 ### Quên mật khẩu {#forgot-password}
 
 ```
@@ -239,7 +241,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-Người dùng đã xác thực đọc/cập nhật các trường hồ sơ không nhạy cảm của chính mình: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Các trường null được giữ nguyên; email, mật khẩu, vai trò, trạng thái hoạt động và tổ chức **không** chỉnh sửa được ở đây. Cả hai đều trả về hồ sơ `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Một `PATCH` trùng với một thay đổi khác của tài khoản sẽ được áp dụng lại lên trên thay đổi đó; nếu tài khoản cứ thay đổi liên tục, phản hồi là `409 concurrent_update` và không có gì được ghi. Một trường được gửi với đúng giá trị mà tài khoản có khi yêu cầu đọc nó sẽ giữ nguyên như thay đổi kia đã đặt.
+Người dùng đã xác thực đọc/cập nhật các trường hồ sơ không nhạy cảm của chính mình: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Các trường null được giữ nguyên; email, mật khẩu, vai trò, trạng thái hoạt động và tổ chức **không** chỉnh sửa được ở đây. Cả hai đều trả về hồ sơ `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. `GET` còn trả về `accountExport` và `accountErasure`, cho biết trang tài khoản có cung cấp chức năng xuất dữ liệu và xóa tài khoản hay không (xem [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication)). Một `PATCH` trùng với một thay đổi khác của tài khoản sẽ được áp dụng lại lên trên thay đổi đó; nếu tài khoản cứ thay đổi liên tục, phản hồi là `409 concurrent_update` và không có gì được ghi. Một trường được gửi với đúng giá trị mà tài khoản có khi yêu cầu đọc nó sẽ giữ nguyên như thay đổi kia đã đặt.
 
 ### Các phiên (tự phục vụ) {#sessions-self-service}
 
@@ -455,6 +457,8 @@ POST /api/auth/mfa/totp/confirm
 ```
 
 Khi bước xác nhận là bước cuối của một lần đăng nhập bằng mật khẩu của người dùng bị gắn cờ phải đổi mật khẩu (nó được thực hiện bằng setup token), việc đăng ký vẫn có hiệu lực, setup token bị tiêu thụ, và câu trả lời là `403 password_change_required` kèm một `resetToken` (xem [Đăng nhập](#login)). Bước xác nhận WebAuthn bên dưới cũng làm như vậy.
+
+Với setup token, việc xác nhận sẽ hoàn tất một lần đăng nhập, nên tài khoản đang bị khóa bị từ chối với `423 locked_out`, giống như `/api/auth/mfa/verify` từ chối nó. Điều này cũng đúng với bước xác nhận WebAuthn bên dưới.
 
 ### Thiết lập WebAuthn / passkey {#webauthn--passkey-setup}
 

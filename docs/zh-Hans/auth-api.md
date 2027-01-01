@@ -50,7 +50,7 @@ Content-Type: application/json
 
 客户端应重定向到 MFA 质询页面，并调用 `POST /api/auth/mfa/verify`。
 
-**需要设置 MFA（200）：**如果 `MfaPolicy` 为 `Required` 且用户尚未注册任何 MFA：
+**需要设置 MFA（200）：**如果 `MfaPolicy` 为 `Required` 且用户尚未注册任何 MFA，或者（在任何策略下）账户已启用 MFA 但没有任何已确认的验证因素：
 
 ```json
 {
@@ -59,7 +59,7 @@ Content-Type: application/json
 }
 ```
 
-客户端应重定向到 MFA 设置页面。设置令牌通过 `X-MFA-Setup-Token` 请求头，向 MFA 设置端点证明用户身份。
+客户端应重定向到 MFA 设置页面。设置令牌通过 `X-MFA-Setup-Token` 请求头，向 MFA 设置端点证明用户身份。一旦账户已有验证因素，设置令牌就不能再更改登录方式：此时设置和确认调用会返回 `403 mfa_required`。
 
 **错误响应：**
 
@@ -155,6 +155,8 @@ POST /api/auth/logout
 
 `frontchannel_logout_uris` 列出调用方应加载（通过隐藏的 iframe）的前端通道注销 URL，以便在浏览器中完成注销；如果没有任何客户端注册此类 URL，则为空。参见[前端通道注销](front-channel-logout)。
 
+使用服务器端会话时，如果会话无法读取（存储故障或静态加密密码器故障），则不会注销任何内容：响应为 `503 temporarily_unavailable`，带 `Retry-After: 30`，Cookie 保留。`/connect/endsession` 和 SAML 注销端点以同样的方式响应。
+
 ### 忘记密码 {#forgot-password}
 
 ```
@@ -239,7 +241,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-已通过身份验证的用户读取/更新自己的非敏感个人资料字段：`firstName`、`lastName`、`companyName`、`phone`、`locale`。值为 null 的字段保持不变；邮箱、密码、角色、活跃状态和组织在这里**不可**编辑。两者都返回个人资料 `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`。如果 `PATCH` 与对账户的另一项更改相遇，它会在该更改之上重新应用；如果账户一直在变化，则返回 `409 concurrent_update`，且不写入任何内容。请求读取账户时的原值若原样发回，该字段保留另一项更改所设的值。
+已通过身份验证的用户读取/更新自己的非敏感个人资料字段：`firstName`、`lastName`、`companyName`、`phone`、`locale`。值为 null 的字段保持不变；邮箱、密码、角色、活跃状态和组织在这里**不可**编辑。两者都返回个人资料 `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`。`GET` 还会返回 `accountExport` 和 `accountErasure`，表示账户页面是否提供数据导出和账户删除（参见 [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication)）。如果 `PATCH` 与对账户的另一项更改相遇，它会在该更改之上重新应用；如果账户一直在变化，则返回 `409 concurrent_update`，且不写入任何内容。请求读取账户时的原值若原样发回，该字段保留另一项更改所设的值。
 
 ### 会话管理（自助服务） {#sessions-self-service}
 
@@ -455,6 +457,8 @@ POST /api/auth/mfa/totp/confirm
 ```
 
 当该确认是一个被标记为需要修改密码的用户的密码登录的最后一步时（使用设置令牌完成），注册会保留，设置令牌随即作废，响应为 `403 password_change_required` 和一个 `resetToken`（参见[登录](#login)）。下面的 WebAuthn 确认也是如此。
+
+使用设置令牌时，确认即完成一次登录，因此被锁定的账户会以 `423 locked_out` 被拒绝，与 `/api/auth/mfa/verify` 的拒绝方式相同。下面的 WebAuthn 确认也适用这一点。
 
 ### WebAuthn / 通行密钥设置 {#webauthn--passkey-setup}
 

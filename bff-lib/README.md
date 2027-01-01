@@ -53,6 +53,7 @@ export const { GET, POST } = createBffRoute({
 });
 
 export const runtime = 'nodejs'; // server-side session + client secret
+export const PUT = POST, PATCH = POST, DELETE = POST; // needed to proxy these methods under /bff/api
 ```
 
 ## Endpoints (mounted under `/bff`)
@@ -137,7 +138,7 @@ and every audit row names the pod instead of the actor.
   socket to read, so supply it there:
 
 ```ts
-authagonalBff({ /* … */ clientIp: () => headers().get('x-real-ip') ?? undefined })
+createBffRoute({ /* … */ clientIp: (req) => req.getHeader('x-real-ip') })
 ```
 
   With nothing to assert the header is simply absent — the inbound one is never re-emitted, since that
@@ -182,4 +183,4 @@ still evict them, for retention, but the policy does not depend on it.
 ## Extension points (the hosted seam)
 
 `sessionStore` (`IBffSessionStore`), `cookieProtector` (`ICookieProtector`), and the core `OidcClient`
-are all replaceable. See `docs/bff.md` in the authagonal-cloud repo for the full protocol contract.
+are all replaceable. See [the BFF guide](https://authagonal.github.io/authagonal/bff) for the full protocol contract.

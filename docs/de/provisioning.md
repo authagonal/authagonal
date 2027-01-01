@@ -40,7 +40,8 @@ Der Request zum Anlegen durch einen Administrator akzeptiert `skipProvisioning: 
 
 ## Konfiguration {#configuration}
 
-### 1. Provisionierungs-Apps definieren {#1-define-provisioning-apps}
+### 1. Provisionierungs-Apps definieren
+{: id="1-define-provisioning-apps"}
 
 In `appsettings.json`:
 
@@ -62,7 +63,8 @@ In `appsettings.json`:
 
 Der Konfigurationsabschnitt `ProvisioningApps` wird nur gelesen, wenn kein `IProvisioningAppStore` registriert ist. Die Provider für Azure Table, AWS und SQL registrieren jeweils einen, und die Bibliothek ermittelt die Apps dann stattdessen aus dem Speicher (siehe [Eigene Ermittlung der Apps](#custom-app-resolution)). Mit einem persistenten Provider definieren Sie Apps daher über die Admin-API statt in `appsettings.json`.
 
-### 2. Apps Clients zuordnen {#2-assign-apps-to-clients}
+### 2. Apps Clients zuordnen
+{: id="2-assign-apps-to-clients"}
 
 Jeder Client legt über das Feld `provisioningApps` seines Client-Datensatzes fest, in welche Apps seine Benutzer provisioniert werden müssen. Setzen Sie es über die Client-Admin-API (die Seed-Konfiguration `Clients` enthält dieses Feld nicht). Beim Anlegen eines Clients wird der gesamte Datensatz gebunden, und `PUT /api/v1/clients/{clientId}` führt die gesendeten Felder mit dem gespeicherten Client zusammen. Ein Request, der nur `provisioningApps` enthält, lässt den Rest des Clients also unverändert:
 

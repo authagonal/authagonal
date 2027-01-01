@@ -21,7 +21,7 @@ POST /connect/par
 Content-Type: application/x-www-form-urlencoded
 ```
 
-Die Authentifizierung funktioniert wie bei `/connect/token`: HTTP Basic mit `client_id`/`client_secret` oder formularkodierte Anmeldedaten. Vertrauliche Clients müssen sich authentifizieren; öffentliche Clients senden ohne Secret. Schlägt die Client-Authentifizierung fehl, antwortet der Endpunkt mit `401` (gemäß RFC 9126; anders als beim Token-Endpunkt, wo nur `invalid_client` eine 401 ist).
+Die Authentifizierung funktioniert wie bei `/connect/token`: HTTP Basic mit `client_id`/`client_secret` oder formularkodierte Anmeldedaten. Vertrauliche Clients müssen sich authentifizieren; öffentliche Clients senden ohne Secret. Schlägt die Client-Authentifizierung fehl, antwortet der Endpunkt mit `401` (gemäß RFC 9126; anders als beim Token-Endpunkt, wo nur `invalid_client` eine 401 ist). Ein Client, der die Ratenbegrenzung für Client-Secrets überschreitet, erhält stattdessen `429 temporarily_unavailable` mit `Retry-After`.
 
 Der Formular-Body enthält dieselben Parameter, die sonst an `/connect/authorize` gehen würden (`response_type`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `nonce`, `resource` usw.). `request_uri` selbst wird abgelehnt: Das Verketten von PARs verbietet Abschnitt 2.1 der Spezifikation. Enthält der Body eine `client_id`, muss sie mit dem authentifizierten Client übereinstimmen. Wie der Token-Endpunkt lehnt die Route einen unverschlüsselten `http`-Request ab, sofern nicht `AuthagonalProtocolOptions.AllowInsecureHttp` gesetzt ist.
 

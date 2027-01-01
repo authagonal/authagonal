@@ -251,6 +251,8 @@ Content-Type: application/json
 DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 ```
 
+Hãy mã hóa URL `provider` và `externalUserId`: giá trị chứa `/` được gửi với `%2F`, còn giá trị chứa chính các ký tự `%2F` thì gửi với `%252F`. Chỉ liên kết nêu đúng người dùng này mới bị gỡ; câu trả lời là `204` dù có hay không có liên kết như vậy.
+
 ### Liệt kê tổ chức của một người dùng {#list-a-users-organizations}
 
 ```
@@ -642,6 +644,7 @@ Content-Type: application/json
 | 400 | `slug_invalid` | `slug` không phải 1 đến 64 chữ thường, chữ số và dấu gạch ngang ở giữa |
 | 400 | `name_required` | thiếu `name` hoặc để trống |
 | 400 | `invalid_branding_json` | `brandingJson` không phải đối tượng JSON |
+| 400 | `organization_too_large` | tổ chức, cùng với branding và metadata của nó, lớn hơn mức mà storage provider chứa được; không có gì được tạo |
 | 409 | `slug_taken` | tổ chức khác đã có giá trị này làm slug hoặc id, kể cả khi tạo đồng thời |
 
 ### Lấy một tổ chức {#get-organization}
@@ -661,7 +664,7 @@ Content-Type: application/json
 { "name": "Acme Corporation", "enabled": true }
 ```
 
-Mọi trường đều tùy chọn và chỉ thay đổi chính nó: `name`, `brandingJson`, `enabled`, `requireMembershipForTokens`, `allowAutoMembership` và `metadata` (được thay thế hoàn toàn; `{}` xóa mọi khóa trừ `legacyOrganizationId`, khóa do backfill ghi và tồn tại sau mọi lần thay thế). `slug` chỉ được chấp nhận để từ chối khi khác giá trị hiện có. Trả về `200` cùng tổ chức. `404 organization_not_found`, `400 slug_immutable`, `400 invalid_branding_json`.
+Mọi trường đều tùy chọn và chỉ thay đổi chính nó: `name`, `brandingJson`, `enabled`, `requireMembershipForTokens`, `allowAutoMembership` và `metadata` (được thay thế hoàn toàn; `{}` xóa mọi khóa trừ `legacyOrganizationId`, khóa do backfill ghi và tồn tại sau mọi lần thay thế). `slug` chỉ được chấp nhận để từ chối khi khác giá trị hiện có. Trả về `200` cùng tổ chức. `404 organization_not_found`, `400 slug_immutable`, `400 invalid_branding_json`, `400 organization_too_large` (tổ chức được giữ nguyên như trước).
 
 ### Xóa tổ chức {#delete-organization}
 
@@ -677,7 +680,7 @@ Xóa mọi tư cách thành viên rồi xóa tổ chức. Xóa một tổ chức
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `roles` là các vai trò mà API này đặt. `groupRoles` là các vai trò mà [nhóm SCIM](scim#groups) của thành viên mang lại, được bỏ ra khi rỗng. `scim` là `{ "userName", "externalId", "createdAccount", "roleNames" }`, tức cách [thư mục](scim#members) của tổ chức gọi thành viên đó, được bỏ ra khi SCIM chưa từng động đến tư cách thành viên này. `404 organization_not_found`, `400 invalid_cursor`. Một tư cách thành viên [`removed`](organizations#granting-membership) không được liệt kê và không thể cập nhật (`404 membership_not_found`). Thêm người đó sẽ thay thế nó, và [gỡ](#remove-member) nó sẽ xóa trống `organizationId` của tài khoản nếu trường này trỏ tới tổ chức này.
+Một trang, sắp xếp theo id người dùng, gồm `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` và `name` lấy từ bản ghi người dùng và là null khi bản ghi không còn. `roles` là các vai trò mà API này đặt. `groupRoles` là các vai trò mà [nhóm SCIM](scim#groups) của thành viên mang lại, được bỏ ra khi rỗng. `scim` là `{ "userName", "refusedUserName", "externalId", "createdAccount", "roleNames", "turnedOff" }`, tức cách [thư mục](scim#members) của tổ chức gọi thành viên đó, được bỏ ra khi SCIM chưa từng liên kết tư cách thành viên này. Bên trong nó, `userName`, `refusedUserName`, `externalId` và `roleNames` được bỏ ra khi chưa đặt, còn `turnedOff` được bỏ ra khi là false. `turnedOff` là true khi thư mục đã gửi `active: false` cho một người chưa từng là thành viên và nó không thể đã đưa người đó vào. `404 organization_not_found`, `400 invalid_cursor`. Một tư cách thành viên [`removed`](organizations#granting-membership) không được liệt kê và không thể cập nhật (`404 membership_not_found`). Thêm người đó sẽ thay thế nó, và [gỡ](#remove-member) nó sẽ xóa trống `organizationId` của tài khoản nếu trường này trỏ tới tổ chức này.
 
 ### Thêm thành viên {#add-member}
 
@@ -707,7 +710,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Cả hai trường đều tùy chọn. Trả về `200` cùng tư cách thành viên. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`. Chỉ đổi vai trò sẽ kích hoạt `organization.member.roles_changed`, còn đổi trạng thái sẽ kích hoạt `organization.member.invited`, `organization.member.joined` hoặc `organization.member.suspended`, khi sự kiện được bật.
+Cả hai trường đều tùy chọn. Trả về `200` cùng tư cách thành viên. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`, `409 membership_changed` (tư cách thành viên cứ thay đổi liên tục trong lúc bản cập nhật này đang được ghi; hãy gửi lại). Chỉ đổi vai trò sẽ kích hoạt `organization.member.roles_changed`, còn đổi trạng thái sẽ kích hoạt `organization.member.invited`, `organization.member.joined` hoặc `organization.member.suspended`, khi sự kiện được bật.
 
 ### Gỡ thành viên {#remove-member}
 
@@ -745,6 +748,7 @@ Content-Type: application/json
 | 400 | `domain_invalid` | không phải tên miền đơn giản |
 | 409 | `domain_exists` | tổ chức này đã đăng ký nó |
 | 409 | `domain_taken` | tổ chức khác đã đăng ký, dù đã xác minh hay chưa |
+| 400 | `organization_too_large` | tổ chức cùng với miền này lớn hơn mức mà storage provider chứa được |
 
 ### Xác minh miền {#verify-domain}
 
@@ -752,7 +756,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Truy vấn bản ghi TXT. Trả về `200` cùng miền (`verified: true`), kể cả khi nó đã được xác minh; miền đã hết hiệu lực được truy vấn lại và trạng thái đó được gỡ. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken`, và `409 verification_failed` khi bản ghi thiếu hoặc sai; `error_description` của nó nêu tên và giá trị cần công bố cùng những gì đã tìm thấy. Lệnh gọi cũng trả về `409 verification_failed` khi token của đăng ký không còn là token đã được tra cứu, chẳng hạn khi trong lúc đó miền bị xóa rồi thêm lại; tổ chức bị vô hiệu hóa hoặc bị xóa, hay miền bị xóa, trong khi `verify` đang chạy thì vẫn giữ nguyên như vậy.
+Truy vấn bản ghi TXT. Trả về `200` cùng miền (`verified: true`), kể cả khi nó đã được xác minh; miền đã hết hiệu lực được truy vấn lại và trạng thái đó được gỡ. `404 organization_not_found`, `404 domain_not_found`, `400 organization_too_large`, `409 domain_taken`, và `409 verification_failed` khi bản ghi thiếu hoặc sai; `error_description` của nó nêu tên và giá trị cần công bố cùng những gì đã tìm thấy. Lệnh gọi cũng trả về `409 verification_failed` khi token của đăng ký không còn là token đã được tra cứu, chẳng hạn khi trong lúc đó miền bị xóa rồi thêm lại; tổ chức bị vô hiệu hóa hoặc bị xóa, hay miền bị xóa, trong khi `verify` đang chạy thì vẫn giữ nguyên như vậy.
 
 ### Gỡ miền {#remove-domain}
 
@@ -760,7 +764,7 @@ Truy vấn bản ghi TXT. Trả về `200` cùng miền (`verified: true`), kể
 DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
-`204`. Thành viên không bị đụng tới. `404 organization_not_found`, `404 domain_not_found`.
+`204`. Thành viên không bị đụng tới. `404 organization_not_found`, `404 domain_not_found`, `400 organization_too_large`.
 
 ### Liệt kê sự kiện tổ chức {#list-organization-events}
 

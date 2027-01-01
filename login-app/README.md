@@ -1,6 +1,6 @@
 # @authagonal/login
 
-Default login UI for [Authagonal](https://github.com/authagonal/authagonal), a self-hosted OAuth 2.0 / OpenID Connect / SAML 2.0 authentication server with pluggable storage (Azure Table Storage or AWS DynamoDB).
+Default login UI for [Authagonal](https://github.com/authagonal/authagonal), a self-hosted OAuth 2.0 / OpenID Connect / SAML 2.0 authentication server with pluggable storage (PostgreSQL, SQLite, Azure Table Storage or AWS DynamoDB).
 
 Use as a standalone app (built into the Authagonal Docker image) or as an npm package to build a custom login experience while reusing the API client, branding, i18n, and base components.
 
@@ -133,6 +133,8 @@ try {
       case 'sso_required':        /* must use SSO, err.redirectUrl has the URL */ break;
       case 'address_changed':     /* the address changed: send them to /forgot-password */ break;
       case 'address_changed_contact_admin': /* the address changed and a password cannot sign in there: contact the administrator */ break;
+      case 'password_change_required':     /* send them to /reset-password?p=<err.resetToken>&reason=password_change_required */ break;
+      case 'sign_in_method_not_allowed':   /* an organization sign-in rule refuses this method */ break;
     }
   }
 }
@@ -220,7 +222,7 @@ Built-in support for 11 languages:
 | `hi` | Hindi |
 | `ja` | Japanese |
 
-Language is auto-detected from the browser and persisted to `localStorage`. Force a language via query string: `?lng=es`.
+Language is auto-detected from the browser and persisted to `localStorage`. `?lng=es` sets the language only when none is stored in `localStorage` yet.
 
 The `useTranslation` hook is re-exported from this package to avoid React context duplication. Always import it from `@authagonal/login`, not directly from `react-i18next`:
 
@@ -245,6 +247,13 @@ import { useTranslation } from 'react-i18next';
 | `MfaChallengePage` | TOTP/passkey/recovery code verification |
 | `MfaSetupPage` | QR code scanning, passkey registration, recovery code generation |
 | `RegisterPage` | Self-service registration form with email/password |
+| `AcceptInvite` | Invitation acceptance page |
+| `ConsentPage` | OAuth consent screen |
+| `AgentConsentPage` | Agent delegation consent |
+| `DevicePage` | Device code entry |
+| `GrantsPage` | Manage granted apps |
+| `Turnstile` | Cloudflare Turnstile widget |
+| `AgentAuthorityList` | Renders an agent's requested authority |
 | `App` | Standalone SPA with full routing (login, register, forgot/reset password, MFA) |
 
 ### UI Components
@@ -264,6 +273,7 @@ import { useTranslation } from 'react-i18next';
 | Export | Description |
 |---|---|
 | `login(email, password)` | Password login |
+| `register(email, password)` | Self-service registration |
 | `logout()` | End session |
 | `forgotPassword(email)` | Request password reset |
 | `resetPassword(token, password)` | Complete password reset |
@@ -315,6 +325,15 @@ interface BrandingConfig {
   welcomeTitle: LocalizedString;
   welcomeSubtitle: LocalizedString;
   languages: { code: string; label: string }[] | null;
+  poweredBy: boolean;
+  darkMode: 'off' | 'auto' | 'force';
+  lightBg: string | null;
+  lightCardBg: string | null;
+  darkBg: string | null;
+  darkCardBg: string | null;
+  darkPrimaryColor: string | null;
+  lightLogoBg: string | null;
+  darkLogoBg: string | null;
 }
 
 interface ExternalProvider {
@@ -343,11 +362,12 @@ interface PasswordPolicyRule {
   label: string;
 }
 
-interface LoginResponse {
+interface MfaLoginResponse {
   userId?: string;
   email?: string;
   name?: string;
   mfaRequired?: boolean;
+  clientId?: string;
   challengeId?: string;
   methods?: string[];
   webAuthn?: object;
@@ -358,7 +378,9 @@ interface LoginResponse {
 
 interface MfaStatusResponse {
   enabled: boolean;
-  methods: { id: string; type: string; name: string; createdAt: string; lastUsedAt: string }[];
+  methods: { id: string; type: string; name: string; createdAt: string; lastUsedAt: string | null; isConsumed?: boolean | null }[];
+  offered?: boolean;
+  forced?: boolean;
 }
 
 interface MfaTotpSetupResponse {
@@ -370,4 +392,4 @@ interface MfaTotpSetupResponse {
 
 ## License
 
-[MIT](../../LICENSE)
+[MIT](../LICENSE)

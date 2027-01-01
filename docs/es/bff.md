@@ -17,7 +17,8 @@ Se distribuye en dos paquetes que hablan el mismo protocolo:
 
 El BFF es un cliente confidencial corriente del host de autenticación: usa el descubrimiento OIDC y los endpoints de autorización, token, revocación y fin de sesión, de modo que lo único que necesita del host de autenticación es un cliente registrado.
 
-## 1. Registrar un cliente BFF {#1-register-a-bff-client}
+## 1. Registrar un cliente BFF
+{: id="1-register-a-bff-client"}
 
 El cliente debe ser **confidencial** (tiene un secreto), exigir PKCE y tener permitido `offline_access` si desea la renovación en el servidor. Registre:
 
@@ -26,7 +27,8 @@ El cliente debe ser **confidencial** (tiene un secreto), exigir PKCE y tener per
 
 Para un «cerrar sesión en todas partes» a nivel de sujeto mediante [cierre de sesión por back-channel (canal de retorno)](index#key-features), registre el cliente con `BackChannelLogoutSessionRequired = false`. El BFF acepta tokens de cierre de sesión que llevan `sid` o solo `sub`.
 
-## 2. Conectarlo (.NET) {#2-wire-it-up-net}
+## 2. Conectarlo (.NET)
+{: id="2-wire-it-up-net"}
 
 ```csharp
 builder.Services.AddAuthagonalBff(o =>
@@ -119,7 +121,37 @@ Por upstream (`BffUpstream`):
 | `AuthorityLocation` | La raíz de `locations` con la que se conoce este upstream, cuando difiere de `TargetBaseUrl`. |
 | `StrictAuthority` | Rechaza la llamada cuando una concesión lleva una restricción que el proxy no puede evaluar, en lugar de dejarla pasar. |
 
-Opciones relacionadas: `AllowAnonymousProxyRequests` reenvía una solicitud sin sesión (o con una que no se puede renovar) sin encabezado `Authorization` en lugar de responder 401, para las API que deciden por sí mismas. Una ruta protegida por `RequiredAuthority` nunca es anónima. `ExchangeRoutes` vincula rutas del proxy a un [intercambio RFC 8693](agentic-auth), de modo que el upstream recibe un token de alcance reducido y ligado al contexto en lugar del token principal de la sesión: cada ruta tiene un `PathPattern` con exactamente un marcador de posición (la única restricción admitida es `:guid`), el segmento capturado se envía como parámetro del intercambio y un intercambio denegado produce un 403. Una restricción desconocida falla al arrancar en lugar de reenviar silenciosamente el token más amplio.
+Opciones relacionadas: `AllowAnonymousProxyRequests` reenvía una solicitud sin sesión (o con una cuya renovación se ha rechazado) sin encabezado `Authorization` en lugar de responder 401, para las API que deciden por sí mismas. Una ruta protegida por `RequiredAuthority` nunca es anónima. `ExchangeRoutes` vincula rutas del proxy a un [intercambio RFC 8693](agentic-auth), de modo que el upstream recibe un token de alcance reducido y ligado al contexto en lugar del token principal de la sesión: cada ruta tiene un `PathPattern` con exactamente un marcador de posición (la única restricción admitida es `:guid`), el segmento capturado se envía como parámetro del intercambio y un intercambio denegado produce un 403 (uno que [no se pudo completar](#exchange-failures) produce un 503). Una restricción desconocida falla al arrancar en lugar de reenviar silenciosamente el token más amplio.
+
+## Cuando el proveedor de identidad no está disponible {#when-the-identity-provider-is-unavailable}
+
+Una sesión termina al renovar solo cuando el endpoint de token responde con un 4xx cuyo `error` de OAuth es `invalid_grant` ([RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)). Cualquier otra cosa (un 5xx, 408, 429 u otro 4xx, `invalid_client` y `unauthorized_client` incluidos, un fallo de red, DNS o TLS, un tiempo de espera agotado, un cuerpo que no es JSON) conserva la sesión, y un rechazo que nombra un `error` se registra como advertencia con ese código. Es intencionado que las sesiones de un cliente desactivado sigan así iniciadas, aunque no obtenga nuevos inicios de sesión. La renovación empieza `RefreshThresholdSeconds` antes de la caducidad, así que el token de acceso actual sigue usándose hasta que caduca de verdad. Después de eso:
+
+| Ruta | Respuesta |
+| --- | --- |
+| `/bff/user` | 200, `isAuthenticated: true`, los claims que guarda la sesión. Ningún token sale por esta ruta. |
+| `/bff/api/**` | 503 con `Retry-After`, también con `AllowAnonymousProxyRequests`. El token caducado nunca se reenvía. |
+| `/bff/ws-ticket`, `/bff/token` (.NET) | 503 con `Retry-After`. |
+| `/bff/logout` | Cierra la sesión como de costumbre: se elimina la sesión y se borra la cookie. La revocación se intenta dos veces, y el cierre de sesión espera por ella como máximo 2 segundos. Si el `end_session_endpoint` no se puede consultar, la respuesta es la de un proveedor que no tiene ninguno, así que la propia sesión del proveedor permanece. |
+
+Salvo en el cierre de sesión, la cookie de sesión no se toca en ningún caso, y el tope de vida de la propia sesión sigue aplicándose: una sesión caducada se cierra tanto si el proveedor está disponible como si no. Tras un fallo, un mismo proceso no reintenta la misma sesión durante 5 segundos o, cuando un 429 o un 503 lleva `Retry-After`, hasta ese momento, con un máximo de 60 segundos. Un 503 que indica menos de 5 segundos se respeta, hasta un mínimo de 1 segundo, para que un reintento que aún está dentro de la ventana de gracia de reutilización del servidor no se retenga más allá de ella; un 429 que indica menos sigue esperando 5.
+
+Un documento de descubrimiento almacenado en caché sigue usándose cuando falla su nueva obtención, o cuando esta devuelve un documento que no supera las comprobaciones de emisor y https. Tras una obtención fallida, el siguiente intento espera 5 segundos. Tras un documento rechazado, Node también espera 5 segundos; .NET vuelve a pedirlo de inmediato y después como máximo cada 5 minutos hasta que un documento supere las comprobaciones. Un caso es distinto en .NET: un documento obtenido de nuevo con un `jwks_uri` `http` bajo una autoridad `https` cuenta como una obtención fallida, no como un documento rechazado. Un `revocation_endpoint` que no sea `https` bajo una autoridad `https` no hace que se rechace el documento: solo se ignora ese endpoint, con una advertencia que lo nombra, y el cierre de sesión no revoca entonces nada en el proveedor.
+
+Un `ITokenClient` personalizado elige de qué lado cae un fallo: lance `BffTokenException(message, statusCode, error)`. El constructor que solo recibe el mensaje se interpreta como una concesión rechazada y termina la sesión. Un host de Node que llame él mismo a `RefreshCoordinator.ensureFresh` debe gestionar `BffRefreshUnavailableError`.
+
+## Cuando se interrumpe una renovación {#when-a-refresh-is-interrupted}
+
+Un token de actualización es rotatorio: canjearlo lo consume. Por eso, una vez que el BFF ha enviado uno, el resultado se lleva hasta el almacén de sesiones:
+
+- La renovación no se detiene cuando se aborta la solicitud que la inició.
+- Las solicitudes esperan 10 segundos a la llamada de token. Después reciben el token de acceso actual mientras siga siendo válido y, si no, un 503 con `Retry-After`, y la llamada continúa sin ellas: su respuesta se guarda como una que llega a tiempo, y la instancia no inicia entretanto un segundo canje para la sesión.
+- La propia llamada de token se abandona a los 60 segundos, aunque el `HttpClient` permita más (un tiempo de espera más corto de `HttpClient` o `fetch` sigue aplicándose). Un `ITokenClient.RefreshAsync` personalizado debe respetar su token de cancelación: un resultado que llega después de los 60 segundos se descarta.
+- Detener el proceso aún puede hacer que se pierda una renovación. Un host .NET que se detiene espera a las solicitudes que siguen esperando, pero no a una llamada de token cuyas solicitudes ya se han respondido todas. En Node, un proceso que sale pierde la llamada; `server.close()` sin `process.exit` deja que termine. En un host que suspende o detiene una función una vez enviada su respuesta (alojamiento serverless del adaptador de Next.js), una llamada de token que sobrevive a sus solicitudes puede no terminar o no guardarse. La siguiente renovación de una perdida presenta un token consumido.
+- Una escritura de sesión fallida se reintenta. Si sigue fallando, los nuevos tokens se mantienen en memoria (como máximo 1000 sesiones, durante 10 minutos como máximo) y los escribe una solicitud posterior que llegue a la misma instancia. Otra instancia no puede verlos, y una instancia que se detiene los pierde; en ambos casos la siguiente renovación presenta un token consumido.
+- Una sesión cerrada mediante `/bff/logout` en la misma instancia mientras se ejecutaba su renovación no se vuelve a escribir. Las demás eliminaciones se tratan más abajo.
+
+`IBffSessionStore.SetAsync` crea además de reemplazar, así que el BFF lee la sesión justo antes de escribirla. Entre esas dos llamadas, una eliminación hecha por otra instancia aún puede sobrescribirse. Un bloqueo entre réplicas hace que eso sea menos probable para `/bff/logout`, pero no lo descarta: el cierre de sesión espera el bloqueo 5 segundos y después elimina la sesión de todos modos, así que una escritura de sesión en curso en ese momento puede hacer que la sesión reaparezca, y también una que se atasque durante más de 3 segundos y llegue después de que se haya liberado el bloqueo. El cierre de sesión por back-channel no toma el bloqueo, así que cualquier instancia puede sobrescribir su eliminación; los marcadores de eliminación del almacén por defecto de .NET cubren ese caso. Solo un almacén que rechace la escritura de una sesión eliminada descarta todo esto; uno que respete el token de cancelación (.NET) o cancele por sí mismo una escritura en un plazo de 3 segundos lo hace menos probable.
 
 ## Cierre de sesión {#logout}
 
@@ -162,6 +194,8 @@ Una caché compartida no basta por sí sola. La renovación de vuelo único es p
 - **Registre un `ILeaseProvider`** (cualquier backend). Los proveedores de Azure, AWS y SQL incluyen uno mediante `AddAuthagonalClustering`. Consulte [Escalado](scaling).
 - **Implemente `IBffRefreshLockStore` en su almacén de sesiones** (`TryAcquireRefreshLockAsync(sessionId, ttl)` y `ReleaseRefreshLockAsync`). Es una escritura condicional con TTL, por ejemplo `SET NX PX` en Redis. El almacén por defecto no puede ofrecerlo porque `IDistributedCache` no tiene una operación de escritura solo si no existe. El almacén de sesiones de Node incluye los equivalentes `acquireRefreshLock` / `releaseRefreshLock`.
 
+El bloqueo se mantiene durante toda la renovación. Un lease de `ILeaseProvider` se toma por 30 segundos y se renueva cada 10. `IBffRefreshLockStore` y el bloqueo de Node no se pueden ampliar, así que se solicitan por 90 segundos (30 para un cierre de sesión). Un bloqueo que queda abandonado, porque una instancia muere mientras lo tiene o porque falla su liberación, retrasa la siguiente renovación de esa sesión hasta 30 segundos con un lease y 90 con los otros dos, tanto en una instancia cuya liberación falló como en las demás; entretanto las solicitudes reciben el token de acceso actual, o un 503 una vez que ha caducado. Una instancia que tiene nuevos tokens que no pudo escribir sigue sirviéndolos mientras dure su token de acceso, sin esperar el bloqueo. Un bloqueo concedido a una solicitud que ya se había dado por abandonada se libera cuando llega la respuesta.
+
 Sin ninguno de los dos, el despliegue depende de `Auth:RefreshTokenReuseGraceSeconds` del host de autenticación, cuyo valor por defecto en el host Server es 0 (estricto). El BFF registra una advertencia al arrancar cuando el almacén de sesiones parece compartido y no hay ningún bloqueo.
 
 Un lease de `ILeaseProvider` se nombra con el inquilino y el SHA-256 del identificador de sesión (`bff-refresh:<tenant>:<sha256>`); las versiones anteriores usaban el propio identificador de sesión. Durante una actualización gradual, las instancias antiguas y las nuevas toman, por tanto, leases distintos y no se excluyen entre sí. Si una de cada tipo renueva la misma sesión a la vez, ambas canjean el mismo token de actualización. Con `Auth:RefreshTokenReuseGraceSeconds` en 0 (el valor predeterminado del host Server), el host de autenticación interpreta el segundo canje como una reutilización: revoca los tokens que emitió a ese cliente para ese usuario, y el BFF cierra la sesión. Con una ventana de gracia configurada, la segunda petición recibe los tokens emitidos a la primera. Configure una mientras dure la actualización, o detenga las instancias antiguas antes de arrancar las nuevas. `IBffRefreshLockStore` y el bloqueo de Node no cambian. Cuando ya no quede ninguna instancia antigua, los leases con los nombres antiguos pueden borrarse; esos nombres contienen identificadores de sesión.
@@ -175,3 +209,7 @@ Establezca `TenantQueryParam` (por ejemplo `"slug"`) y registre un `IBffTenantRe
 ## Tokens intercambiados para otro origen {#exchanged-tokens-for-another-origin}
 
 El modelo de cookies no puede llegar a un servidor de recursos en otro origen (por ejemplo, una aplicación en iframe que la SPA incrusta). `TokenEndpointEnabled` añade `GET /bff/token?resource=<audience>`, que devuelve `{ accessToken, expiresInSeconds }` para un token **intercambiado** según RFC 8693: dirigido a un recurso de `TokenEndpointResources` (cualquier otro produce un 400 `resource_not_allowed`), ligado a los valores de `TokenEndpointExchangeParams` presentes en la consulta y de vida corta. El navegador nunca recibe el token principal de la sesión y debe guardar el intercambiado solo en memoria. El cliente del inquilino necesita la concesión de intercambio de tokens y debe declarar los recursos como sus audiencias. Un intercambio denegado produce un 403.
+
+### Fallos del intercambio {#exchange-failures}
+
+Esto se aplica a las `ExchangeRoutes` del proxy, a `/bff/ws-ticket` y a `/bff/token`. Un 5xx, 408 o 429 del endpoint de token, un fallo de red, un tiempo de espera agotado o un cuerpo 2xx que no se puede leer se responde con 503 con `Retry-After`, y la sesión se conserva. Cualquier otra respuesta (cualquier otro 4xx, sea cual sea su `error`, y el `BffTokenException` que solo lleva mensaje de un `ITokenClient` personalizado) es un 403, registrado en el nivel Warning con el estado y el código de error. Ninguna de las dos se almacena en caché.

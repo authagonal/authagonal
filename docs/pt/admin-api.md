@@ -251,6 +251,8 @@ Content-Type: application/json
 DELETE /api/v1/profile/{userId}/identities/{provider}/{externalUserId}
 ```
 
+Codifique `provider` e `externalUserId` para URL: um valor que contenha `/` é enviado com `%2F`, e um que contenha os próprios caracteres `%2F`, com `%252F`. Só é removida uma ligação que nomeie este usuário; a resposta é `204`, houvesse ou não alguma.
+
 ### Listar as organizações de um usuário {#list-a-users-organizations}
 
 ```
@@ -642,6 +644,7 @@ Content-Type: application/json
 | 400 | `slug_invalid` | `slug` não tem de 1 a 64 letras minúsculas, dígitos e hífens internos |
 | 400 | `name_required` | `name` está ausente ou em branco |
 | 400 | `invalid_branding_json` | `brandingJson` não é um objeto JSON |
+| 400 | `organization_too_large` | a organização, com a sua marca e os seus metadados, é maior do que o provedor de armazenamento comporta; nada é criado |
 | 409 | `slug_taken` | outra organização tem o valor como slug ou como id, inclusive numa criação concorrente |
 
 ### Obter uma organização {#get-organization}
@@ -661,7 +664,7 @@ Content-Type: application/json
 { "name": "Acme Corporation", "enabled": true }
 ```
 
-Todos os campos são opcionais e alteram apenas a si mesmos: `name`, `brandingJson`, `enabled`, `requireMembershipForTokens`, `allowAutoMembership` e `metadata` (substituído por inteiro; `{}` remove todas as chaves, exceto `legacyOrganizationId`, que o backfill grava e que sobrevive a qualquer substituição). `slug` é aceito apenas para ser recusado quando difere. Devolve `200` com a organização. `404 organization_not_found`, `400 slug_immutable`, `400 invalid_branding_json`.
+Todos os campos são opcionais e alteram apenas a si mesmos: `name`, `brandingJson`, `enabled`, `requireMembershipForTokens`, `allowAutoMembership` e `metadata` (substituído por inteiro; `{}` remove todas as chaves, exceto `legacyOrganizationId`, que o backfill grava e que sobrevive a qualquer substituição). `slug` é aceito apenas para ser recusado quando difere. Devolve `200` com a organização. `404 organization_not_found`, `400 slug_immutable`, `400 invalid_branding_json`, `400 organization_too_large` (a organização é deixada como estava).
 
 ### Excluir uma organização {#delete-organization}
 
@@ -677,7 +680,7 @@ Exclui todas as associações e depois a organização. Excluir uma organizaçã
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-Uma página, ordenada por id de usuário, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` e `name` vêm do registro do usuário e são nulos quando ele não existe mais. `roles` são as funções que esta API define. `groupRoles` são as que os [grupos SCIM](scim#groups) do membro dão, omitidas quando vazias. `scim` é `{ "userName", "externalId", "createdAccount", "roleNames" }`, o nome que o [diretório](scim#members) da organização dá ao membro, omitido quando o SCIM nunca tocou na associação. `404 organization_not_found`, `400 invalid_cursor`. Uma associação [`removed`](organizations#granting-membership) não é listada e não pode ser atualizada (`404 membership_not_found`). Adicionar a pessoa substitui-a, e [removê-la](#remove-member) limpa o `organizationId` da conta quando ele nomeia esta organização.
+Uma página, ordenada por id de usuário, de `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` e `name` vêm do registro do usuário e são nulos quando ele não existe mais. `roles` são as funções que esta API define. `groupRoles` são as que os [grupos SCIM](scim#groups) do membro dão, omitidas quando vazias. `scim` é `{ "userName", "refusedUserName", "externalId", "createdAccount", "roleNames", "turnedOff" }`, o nome que o [diretório](scim#members) da organização dá ao membro, omitido quando o SCIM nunca vinculou a associação. Dentro dele, `userName`, `refusedUserName`, `externalId` e `roleNames` são omitidos quando não estão definidos, e `turnedOff` quando é false. `turnedOff` é true quando o diretório enviou `active: false` para alguém que nunca foi membro e que ele não poderia ter admitido. `404 organization_not_found`, `400 invalid_cursor`. Uma associação [`removed`](organizations#granting-membership) não é listada e não pode ser atualizada (`404 membership_not_found`). Adicionar a pessoa substitui-a, e [removê-la](#remove-member) limpa o `organizationId` da conta quando ele nomeia esta organização.
 
 ### Adicionar um membro {#add-member}
 
@@ -707,7 +710,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Ambos os campos são opcionais. Devolve `200` com a associação. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`. Uma alteração só das funções aciona `organization.member.roles_changed`, e uma alteração de estado aciona `organization.member.invited`, `organization.member.joined` ou `organization.member.suspended`, quando os eventos estão ativados.
+Ambos os campos são opcionais. Devolve `200` com a associação. Uma alteração só das funções aciona `organization.member.roles_changed`, e uma alteração de estado aciona `organization.member.invited`, `organization.member.joined` ou `organization.member.suspended`, quando os eventos estão ativados. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`, `409 membership_changed` (a associação continuou a mudar enquanto esta atualização era escrita; envie-a de novo).
 
 ### Remover um membro {#remove-member}
 
@@ -745,6 +748,7 @@ Content-Type: application/json
 | 400 | `domain_invalid` | não é um nome de domínio simples |
 | 409 | `domain_exists` | esta organização já o reivindica |
 | 409 | `domain_taken` | outra organização o reivindica, verificado ou não |
+| 400 | `organization_too_large` | a organização com este domínio é maior do que o provedor de armazenamento comporta |
 
 ### Verificar um domínio {#verify-domain}
 
@@ -752,7 +756,7 @@ Content-Type: application/json
 POST /api/v1/organizations/{id}/domains/{domain}/verify
 ```
 
-Consulta o registro TXT. Devolve `200` com o domínio (`verified: true`), inclusive quando já estava verificado; um domínio expirado é consultado de novo e a expiração é anulada. `404 organization_not_found`, `404 domain_not_found`, `409 domain_taken` e `409 verification_failed` quando o registro está ausente ou incorreto; seu `error_description` dá o nome e o valor a publicar e o que foi encontrado. Também responde `409 verification_failed` quando o token da reivindicação já não é o que foi consultado, por exemplo quando o domínio foi removido e adicionado de novo entretanto; uma organização desativada ou eliminada, ou um domínio removido, enquanto o `verify` estava em curso, assim permanecem.
+Consulta o registro TXT. Devolve `200` com o domínio (`verified: true`), inclusive quando já estava verificado; um domínio expirado é consultado de novo e a expiração é anulada. `404 organization_not_found`, `404 domain_not_found`, `400 organization_too_large`, `409 domain_taken` e `409 verification_failed` quando o registro está ausente ou incorreto; seu `error_description` dá o nome e o valor a publicar e o que foi encontrado. Também responde `409 verification_failed` quando o token da reivindicação já não é o que foi consultado, por exemplo quando o domínio foi removido e adicionado de novo entretanto; uma organização desativada ou eliminada, ou um domínio removido, enquanto o `verify` estava em curso, assim permanecem.
 
 ### Remover um domínio {#remove-domain}
 
@@ -760,7 +764,7 @@ Consulta o registro TXT. Devolve `200` com o domínio (`verified: true`), inclus
 DELETE /api/v1/organizations/{id}/domains/{domain}
 ```
 
-`204`. Os membros não são tocados. `404 organization_not_found`, `404 domain_not_found`.
+`204`. Os membros não são tocados. `404 organization_not_found`, `404 domain_not_found`, `400 organization_too_large`.
 
 ### Listar eventos de organização {#list-organization-events}
 

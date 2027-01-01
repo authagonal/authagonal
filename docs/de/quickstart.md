@@ -8,7 +8,8 @@ locale: de
 
 Bringen Sie Authagonal in 5 Minuten lokal zum Laufen.
 
-## 1. Server starten {#1-start-the-server}
+## 1. Server starten
+{: id="1-start-the-server"}
 
 ```bash
 docker compose up
@@ -18,7 +19,8 @@ Damit läuft Authagonal unter `http://localhost:8080` mit Azurite als Speicher.
 
 > Die Compose-Datei setzt `Auth__AllowInsecureHttp=true`, weil RFC 6749 §3.1/§3.2 TLS an Autorisierungs- und Token-Endpunkt vorschreiben und Authagonal Klartextanfragen an `/connect/*` andernfalls ablehnt. Dieser Schalter ist für den Laptop gedacht. Alles, was jemand anderes erreichen kann, gehört hinter einen TLS-terminierenden Proxy, der `X-Forwarded-Proto: https` weiterreicht, und der Schalter wird entfernt: siehe [Installation](installation).
 
-## 2. Prüfen, ob der Server läuft {#2-verify-its-running}
+## 2. Prüfen, ob der Server läuft
+{: id="2-verify-its-running"}
 
 ```bash
 # Health check
@@ -31,7 +33,8 @@ curl http://localhost:8080/.well-known/openid-configuration
 curl http://localhost:8080/login
 ```
 
-## 3. Einen Client registrieren {#3-register-a-client}
+## 3. Einen Client registrieren
+{: id="3-register-a-client"}
 
 Fügen Sie Ihrer `appsettings.json` einen Client hinzu (oder übergeben Sie ihn über Umgebungsvariablen):
 
@@ -55,7 +58,8 @@ Fügen Sie Ihrer `appsettings.json` einen Client hinzu (oder übergeben Sie ihn 
 
 Clients werden beim Start angelegt; das lässt sich gefahrlos bei jedem Deployment ausführen.
 
-## 4. Eine Anmeldung starten {#4-initiate-a-login}
+## 4. Eine Anmeldung starten
+{: id="4-initiate-a-login"}
 
 Leiten Sie Ihre Benutzer weiter an:
 
@@ -74,7 +78,8 @@ Der Benutzer sieht die Anmeldeseite, authentifiziert sich und wird mit einem Aut
 
 > **Erster Benutzer:** Registrieren Sie einen unter `http://localhost:8080/login/register` oder legen Sie einen über die [Admin-API](admin-api) an. Die Selbstregistrierung verschickt eine Bestätigungs-E-Mail, und ohne konfigurierten E-Mail-Versand (der lokale Standard) wird diese Mail verworfen. Setzen Sie für lokale Tests daher `Auth__AutoConfirmEmailDomains__0=example.dev` (eine beliebige Domain, mit der Sie sich registrieren), um die Bestätigung zu überspringen, oder konfigurieren Sie `Email:ResendApiKey` + `Email:SenderEmail`. Siehe [Konfiguration → E-Mail](configuration#email).
 
-## 5. Den Code einlösen {#5-exchange-the-code}
+## 5. Den Code einlösen
+{: id="5-exchange-the-code"}
 
 ```bash
 curl -X POST http://localhost:8080/connect/token \

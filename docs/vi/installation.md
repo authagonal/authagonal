@@ -87,7 +87,7 @@ docker build -f Dockerfile.migration -t authagonal-migration .
 
 ## Dùng như một thư viện (NuGet) {#as-a-library-nuget}
 
-Tham chiếu các gói Authagonal trong dự án ASP.NET Core của riêng bạn:
+Tham chiếu các gói Authagonal trong dự án ASP.NET Core của riêng bạn. Chúng không chứa tệp giao diện đăng nhập nào: hãy build SPA đăng nhập vào `wwwroot` của bạn (xem [Máy chủ tùy chỉnh](custom-server#part-2-custom-login-ui)).
 
 ```xml
 <PackageReference Include="Authagonal.Server" Version="x.y.z" />
@@ -170,7 +170,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-Các bảng DynamoDB có cấu trúc tương ứng một-một với bố cục Azure và được bảo đảm tồn tại lúc khởi động (idempotent, không có tác dụng gì khi chúng đã được Terraform cấp phát). Thông tin xác thực được phân giải qua chuỗi AWS tiêu chuẩn (env / EC2 instance role / IRSA), nên không có sự phân tách giữa connection string và managed identity, không cần cấu hình `Storage:*`. Có ba bảng không được tạo lúc khởi động: `BrandingSets`, được tạo khi [bộ thương hiệu](branding#branding-sets) đầu tiên được ghi; `OrganizationEvents`, được tạo lần đầu [sự kiện tổ chức](organizations#organization-events) được dùng đến; và `OwedCompensations`, được tạo khi lệnh xóa bù trừ còn nợ đầu tiên được ghi lại. Máy chủ không dùng tính năng nào trong số này thì không cần các bảng đó và cũng không cần quyền tạo chúng. Máy chủ tự cấp phát bảng thì tạo `BrandingSets` trước khi định nghĩa một bộ, `OrganizationEvents` trước khi bật sự kiện tổ chức, và `OwedCompensations` trước khi cấp phát người dùng vào các ứng dụng downstream.
+Các bảng DynamoDB có cấu trúc tương ứng một-một với bố cục Azure và được bảo đảm tồn tại lúc khởi động (idempotent, không có tác dụng gì khi chúng đã được Terraform cấp phát). Thông tin xác thực được phân giải qua chuỗi AWS tiêu chuẩn (env / EC2 instance role / IRSA), nên không có sự phân tách giữa connection string và managed identity, không cần cấu hình `Storage:*`. Có ba bảng không được tạo lúc khởi động: `BrandingSets`, được tạo khi [bộ thương hiệu](branding#branding-sets) đầu tiên được ghi; `OrganizationEvents`, được tạo lần đầu [sự kiện tổ chức](organizations#organization-events) được dùng đến; và `OwedCompensations`, được tạo khi lệnh xóa bù trừ còn nợ đầu tiên được ghi lại. Máy chủ không dùng tính năng nào trong số này thì không cần các bảng đó và cũng không cần quyền tạo chúng. Máy chủ tự cấp phát bảng thì tạo `BrandingSets` trước khi định nghĩa một bộ, `OrganizationEvents` trước khi bật sự kiện tổ chức, và `OwedCompensations` trước khi cấp phát người dùng vào các ứng dụng downstream. Cả ba đều có partition key `pk` và sort key `sk`, đều là chuỗi.
 
 > ⚠️ **Khóa DataProtection trên S3.** Nếu không có S3 client + bucket, vòng khóa ASP.NET Core Data Protection được giữ trong bộ nhớ, ổn cho một node duy nhất ở môi trường dev, nhưng trong production cookie và antiforgery token sẽ hỏng khi khởi động lại và giữa các node. Luôn truyền S3 client và bucket cho một bản triển khai AWS production.
 

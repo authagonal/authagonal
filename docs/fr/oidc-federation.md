@@ -32,7 +32,8 @@ Lorsque la requête n'est pas authentifiée, Authagonal redirige vers `/oidc/{co
 
 ## Mise en place {#setup}
 
-### 1. Créer un fournisseur OIDC {#1-create-an-oidc-provider}
+### 1. Créer un fournisseur OIDC
+{: id="1-create-an-oidc-provider"}
 
 **Option A, configuration (recommandée pour les installations statiques) :**
 
@@ -96,7 +97,8 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 Le corps de création accepte `connectionName`, `metadataLocation`, `clientId` et `clientSecret` (tous obligatoires), ainsi que `iconUrl`, `redirectUrl` (ignoré, facultatif), `organizationId`, `allowedDomains`, `passthroughParams`, `jitProvisioningEnabled` (`false` par défaut), `challengeMfaAfterLogin` (`true` par défaut), `allowUnstatedAuthTime` (`false` par défaut) et `interactionPath`. L'identifiant de connexion est généré par le serveur et renvoyé dans le corps de la réponse `201` (le secret client n'est jamais renvoyé). `metadataLocation` doit être en https et est contrôlé par la protection des requêtes sortantes au moment de la création. Les autres indicateurs du tableau ci-dessus (`SessionExpClaim`, `ShowOnLogin`, `IsExternalConnection`, `RevalidateOnRefresh` et les autres) ne peuvent pas être définis par la route de création : initialisez-les depuis la configuration ou écrivez-les via `IOidcProviderStore` depuis le code d'hébergement. `PUT /api/v1/oidc/connections/{connectionId}` modifie `allowUnstatedAuthTime` et rien d'autre ; pour changer autre chose, supprimez la connexion puis recréez-la (ou modifiez la configuration initialisée). `GET /api/v1/oidc/connections/{connectionId}` et `DELETE` complètent l'ensemble.
 
-### 2. Acheminement par domaine SSO {#2-sso-domain-routing}
+### 2. Acheminement par domaine SSO
+{: id="2-sso-domain-routing"}
 
 Lorsque `AllowedDomains` est indiqué (dans la configuration ou via l'API de création), les correspondances de domaines SSO sont enregistrées automatiquement. Sans acheminement par domaine, les utilisateurs peuvent tout de même être dirigés vers la connexion OIDC via `/oidc/{connectionId}/login`.
 
@@ -106,6 +108,13 @@ Lorsque `AllowedDomains` est indiqué (dans la configuration ou via l'API de cr�
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Lance la connexion OIDC. Génère PKCE + state + nonce, dérive le scope amont et les paramètres transmis à partir de `returnUrl`, puis redirige vers le point de terminaison d'autorisation de l'IdP (`loginHint`, lorsqu'il est présent, est envoyé en amont sous la forme `login_hint`). `404` pour une connexion inconnue. |
 | `GET /oidc/callback` | Traite le rappel de l'IdP. Échange le code contre des jetons, valide l'id_token, enregistre chaque revendication hors protocole dans le cookie sous la forme `federated:*`, puis crée ou connecte l'utilisateur. Lorsque l'IdP répond par une erreur (une connexion annulée, par exemple), le navigateur aboutit sur `/login?error=oidc_error&error_description=...`. Sur un hôte doté de [jeux de personnalisation](branding#branding-sets), si le `state` correspond au cookie d'état du navigateur, le `returnUrl` de la connexion est ajouté à cette adresse. Le `state` n'est pas consommé : revenir en arrière chez le fournisseur et y terminer la connexion fonctionne toujours. |
+
+## Métadonnées amont et rotation des clés {#upstream-metadata-and-key-rotation}
+
+Le document de découverte et le JWKS d'une connexion sont mis en cache pendant `Cache:OidcDiscoveryCacheMinutes` (60 par défaut), et les connexions qui arrivent pendant qu'une récupération est en cours la partagent.
+
+- **Rotation des clés :** lorsqu'un id_token n'est vérifié par aucune clé en cache, les deux sont de nouveau récupérés et le jeton est validé une nouvelle fois, au plus une fois toutes les 5 minutes par URL de métadonnées. Un document récupéré de nouveau passe les mêmes contrôles que le premier.
+- **Panne de l'IdP :** lorsqu'une récupération échoue, le dernier document lu continue d'être utilisé, jusqu'à 24 heures après l'expiration de son cache, et un avertissement de niveau Warning est journalisé. Une réponse JWKS sans tableau `keys`, comme une page de maintenance ou une erreur JSON, ou dont le tableau `keys` a des entrées dont aucune n'est une clé, comme `[null]`, compte comme une récupération échouée ; un tableau `keys` vide est pris tel quel. Une récupération échouée n'est pas retentée pendant 10 secondes. Sur un nœud qui n'a aucune copie antérieure, la connexion échoue : `/oidc/{connectionId}/login` redirige vers `returnUrl` avec `error=oidc_error`, comme le fait le rappel lorsqu'il ne peut pas récupérer le document.
 
 ## Transmission des scopes et des revendications {#scope-and-claim-flow-through}
 

@@ -21,7 +21,7 @@ POST /connect/par
 Content-Type: application/x-www-form-urlencoded
 ```
 
-認証は `/connect/token` と同じで、`client_id`/`client_secret` による HTTP Basic か、フォームエンコードされた資格情報を使います。機密クライアントは認証が必須で、パブリッククライアントはシークレットなしで POST します。クライアント認証の失敗は `401` を返します (RFC 9126 に従ったもので、`invalid_client` だけが 401 になるトークンエンドポイントとは異なります)。
+認証は `/connect/token` と同じで、`client_id`/`client_secret` による HTTP Basic か、フォームエンコードされた資格情報を使います。機密クライアントは認証が必須で、パブリッククライアントはシークレットなしで POST します。クライアント認証の失敗は `401` を返します (RFC 9126 に従ったもので、`invalid_client` だけが 401 になるトークンエンドポイントとは異なります)。クライアントシークレットのレート制限を超えたクライアントには、代わりに `Retry-After` 付きの `429 temporarily_unavailable` が返ります。
 
 フォームのボディには、通常 `/connect/authorize` に載せるのと同じパラメーター (`response_type`、`redirect_uri`、`scope`、`state`、`code_challenge`、`code_challenge_method`、`nonce`、`resource` など) を含めます。`request_uri` 自体は拒否されます。PAR の連鎖は仕様の §2.1 で禁止されているからです。ボディに `client_id` が含まれる場合は、認証されたクライアントと一致する必要があります。トークンエンドポイントと同様に、このルートは `AuthagonalProtocolOptions.AllowInsecureHttp` が設定されていない限り、平文の `http` リクエストを拒否します。
 

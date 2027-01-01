@@ -83,8 +83,11 @@ public Task<MfaPolicy> ResolveMfaPolicyAsync(
 | 策略 | 用户是否已设置 MFA？ | 结果 |
 |---|---|---|
 | 任意 | 是 | 返回 `mfaRequired`：用户必须完成验证 |
+| 任意 | 标记为已启用 MFA，但没有任何存档的凭据 | 返回 `mfaSetupRequired`：用户必须注册 |
 | `Disabled` / `Enabled` | 否 | 设置 Cookie，登录完成 |
 | `Required` | 否 | 返回 `mfaSetupRequired`：用户必须注册 |
+
+账户可能被标记为已启用 MFA，却根本没有任何凭据，最常见的是[从 ASP.NET Identity 迁移](migration#two-factor-users)而来、使用邮件或短信验证码的账户。没有可用来质询它的东西，因此无论是通过密码还是通过要求 MFA 质询的 SAML 或 OIDC 连接登录，登录时都会要求它注册。仅当不存在任何已确认的凭据时才适用（注册到一半的不算）。只要账户有任何存档的凭据就会受到质询，即使该凭据当前无法使用（恢复码已用完、本宿主无法验证的通行密钥、无法再解密的密钥）；此时必须由管理员重置其 MFA。
 
 ### MFA 质询 {#mfa-challenge}
 
@@ -117,7 +120,7 @@ public Task<MfaPolicy> ResolveMfaPolicyAsync(
 
 ### 联合登录 {#federated-logins}
 
-SAML 或 OIDC 断言成功后，服务器会解析同样的实效 MFA 策略。已注册 MFA 的用户会被重定向到托管的 MFA 质询页面（带 `challengeId`），而不是直接获得会话；在 `Required` 策略下尚未设置 MFA 的用户会被重定向到 MFA 设置页面（带 `setupToken`）。只有在验证完成后，会话才会被标记为已通过 MFA 认证。
+SAML 或 OIDC 断言成功后，服务器会解析同样的实效 MFA 策略。已注册 MFA 的用户会被重定向到托管的 MFA 质询页面（带 `challengeId`），而不是直接获得会话；在 `Required` 策略下尚未设置 MFA 的用户，或被标记为已启用 MFA 但没有任何存档凭据的用户，会被重定向到 MFA 设置页面，设置令牌放在 HttpOnly Cookie 中，而不是放在 URL 里。只有在验证完成后，会话才会被标记为已通过 MFA 认证。
 
 该质询按连接生效：`ChallengeMfaAfterLogin` 设为 `false` 的 SAML 或 OIDC 连接，会对经由它登录的用户跳过本地质询。默认值为 `true`。
 
@@ -127,7 +130,7 @@ SAML 或 OIDC 断言成功后，服务器会解析同样的实效 MFA 策略。�
 
 ## 注册 MFA {#enrolling-mfa}
 
-用户通过自助设置端点注册 MFA。这些端点要求已认证的 Cookie 会话或设置令牌二者之一。
+用户通过自助设置端点注册 MFA。这些端点要求已认证的 Cookie 会话或设置令牌二者之一。一旦账户已有验证因素（MFA 已启用且有已确认的身份验证器或通行密钥，或有一个未使用的恢复码），设置令牌就不能再更改登录方式：此时设置和确认调用会返回 `403 mfa_required`，用户需使用该因素重新登录。
 
 ### 哪些会话可以更改因素 {#which-sessions-can-change-factors}
 

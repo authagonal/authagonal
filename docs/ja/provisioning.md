@@ -40,7 +40,8 @@ Authagonal は、**Try-Confirm-Cancel (TCC)** パターンを使って下流の�
 
 ## 設定 {#configuration}
 
-### 1. プロビジョニングのアプリを定義する {#1-define-provisioning-apps}
+### 1. プロビジョニングのアプリを定義する
+{: id="1-define-provisioning-apps"}
 
 `appsettings.json` で次のように指定します。
 
@@ -62,7 +63,8 @@ Authagonal は、**Try-Confirm-Cancel (TCC)** パターンを使って下流の�
 
 `ReceiveGroups` は任意です (既定値 `false`)。有効にすると、アプリは[グループコールバック](#group-callbacks)も受け取ります。
 
-### 2. アプリをクライアントに割り当てる {#2-assign-apps-to-clients}
+### 2. アプリをクライアントに割り当てる
+{: id="2-assign-apps-to-clients"}
 
 各クライアントは、クライアントレコードの `provisioningApps` フィールドで、自身のユーザーをどのアプリにプロビジョニングする必要があるかを宣言します。これはクライアントの管理 API で設定してください (`Clients` の初期投入の設定にはこのフィールドがありません)。クライアントを作成するとレコード全体がバインドされ、`PUT /api/v1/clients/{clientId}` は送信したフィールドを保存済みのクライアントにマージします。そのため、`provisioningApps` だけを含むリクエストは、クライアントの他の部分を変更しません。
 

@@ -20,7 +20,8 @@ Browser ──GET /bff/ws-ticket──► BFF ──(store token under ticket in
 Browser ──wss://api/…?ticket=── ► API host ──TryRedeemWsTicketAsync──► access token ──► authenticate socket
 ```
 
-## 1. L'activer sur le BFF {#1-enable-it-on-the-bff}
+## 1. L'activer sur le BFF
+{: id="1-enable-it-on-the-bff"}
 
 Les ws-tickets sont à activer explicitement, et le BFF comme votre hôte d'API doivent partager le **même** cache
 distribué (Redis en production) afin que l'hôte d'API puisse lire ce que le BFF a écrit :
@@ -36,7 +37,8 @@ builder.Services.AddAuthagonalBff(o =>
 });
 ```
 
-## 2. Émettre le ticket et se connecter (navigateur) {#2-mint--connect-browser}
+## 2. Émettre le ticket et se connecter (navigateur)
+{: id="2-mint--connect-browser"}
 
 `GET {BasePath}/ws-ticket` exige le cookie de session et l'en-tête anti-falsification du BFF (comme tout appel au
 BFF). Il renvoie un ticket opaque lié au jeton d'accès de la session, fraîchement rafraîchi. Récupérez-le,
@@ -52,7 +54,8 @@ async function openSocket() {
 }
 ```
 
-## 3. L'échanger (hôte d'API) {#3-redeem-it-api-host}
+## 3. L'échanger (hôte d'API)
+{: id="3-redeem-it-api-host"}
 
 Sur la requête de mise à niveau (upgrade) du socket, extrayez le `ticket` et échangez-le contre le jeton d'accès
 auprès du cache partagé. `TryRedeemWsTicketAsync` recherche le jeton puis **supprime** la clé, de sorte qu'un ticket

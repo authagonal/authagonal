@@ -20,7 +20,8 @@ Browser ──GET /bff/ws-ticket──► BFF ──(store token under ticket in
 Browser ──wss://api/…?ticket=── ► API host ──TryRedeemWsTicketAsync──► access token ──► authenticate socket
 ```
 
-## 1. Bật trên BFF {#1-enable-it-on-the-bff}
+## 1. Bật trên BFF
+{: id="1-enable-it-on-the-bff"}
 
 Ws-ticket cần bật tường minh, và cả BFF lẫn API host của bạn phải dùng chung **cùng một** distributed cache (Redis
 trong production) để API host có thể đọc những gì BFF đã ghi:
@@ -36,7 +37,8 @@ builder.Services.AddAuthagonalBff(o =>
 });
 ```
 
-## 2. Mint và kết nối (trình duyệt) {#2-mint--connect-browser}
+## 2. Mint và kết nối (trình duyệt)
+{: id="2-mint--connect-browser"}
 
 `GET {BasePath}/ws-ticket` yêu cầu cookie phiên và header chống giả mạo của BFF (giống như mọi lời gọi BFF
 khác). Nó trả về một ticket mờ được gắn với access token vừa được làm mới của phiên. Lấy ticket, kết nối,
@@ -52,7 +54,8 @@ async function openSocket() {
 }
 ```
 
-## 3. Đổi ticket (API host) {#3-redeem-it-api-host}
+## 3. Đổi ticket (API host)
+{: id="3-redeem-it-api-host"}
 
 Trên request nâng cấp kết nối của socket, lấy `ticket` ra và đổi nó lấy access token qua
 cache dùng chung. `TryRedeemWsTicketAsync` tra cứu token và **xóa** khóa, nên một ticket chỉ dùng được đúng một lần:

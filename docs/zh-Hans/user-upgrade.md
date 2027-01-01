@@ -22,7 +22,8 @@ locale: zh-Hans
 
 当下游产品把“有人用某个联合身份的电子邮件进行注册”视为合法的升级路径时，请启用认领流程，典型场景是共享链接访客决定创建一个正式账户。如果你的部署没有这样的路径，请保持关闭（默认）：此时每个已存在的电子邮件都会被视为重复，注册会返回常规的、不泄露账户是否存在的响应。
 
-## 1. 启用 {#1-enable-it}
+## 1. 启用
+{: id="1-enable-it"}
 
 认领由 `Auth` 配置节（绑定到 `AuthOptions`）中的一个需显式启用的选项控制：
 
@@ -40,7 +41,8 @@ locale: zh-Hans
 
 标志关闭时，已存在的电子邮件就是重复。标志开启时，已存在的**没有凭据**的账户（没有 `PasswordHash`）可以被认领；已经有密码的账户**永远不会**被改动：重新注册无法覆盖真正的凭据。
 
-## 2. 认领的完整流程 {#2-the-claim-end-to-end}
+## 2. 认领的完整流程
+{: id="2-the-claim-end-to-end"}
 
 用户使用想要认领的账户的电子邮件调用普通的注册端点：
 
@@ -77,7 +79,8 @@ GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 
 用户 ID 永远不会改变，因此访客的项目访问权限、SCIM 关联、组成员资格等等，都会在升级后保留。
 
-## 3. 在下游执行升级 {#3-do-the-upgrade-downstream}
+## 3. 在下游执行升级
+{: id="3-do-the-upgrade-downstream"}
 
 认领确认会调用 `ReprovisionAsync`，与普通预配不同，它会**即使对于用户已经被预配到的应用**也重新运行 [TCC Try/Confirm/Cancel](provisioning) 周期。这正是关键所在：你的应用已经把这个用户预配为*访客*，因此普通预配会跳过他；重新预配会给你第二次 Try，而这次携带着注册上下文，让你可以提升他。
 
@@ -127,7 +130,8 @@ app.post('/provisioning/cancel', (req, res) => { takePending(req.body.transactio
 
 任何应用返回 `approved: false`（或回调失败）都会使确认以 `400 provisioning_rejected` 失败（对 API 调用方返回 JSON 正文，对确认页面则重定向到 `/login?error=provisioning_rejected&error_description=...`），并让账户保持未升级状态，仍然无密码且仍可认领。被预配应用拒绝的非认领注册返回 `422`；参见 [TCC 预配](provisioning)。批准响应中的 `organizationId`（或额外的 `customAttributes`）会合并到用户上，并随其令牌一起传递。
 
-## 4. 安全地传递升级上下文 {#4-pass-upgrade-context-safely}
+## 4. 安全地传递升级上下文
+{: id="4-pass-upgrade-context-safely"}
 
 注册调用中的 `customAttributes` 是认领向你的预配程序传递注册上下文（组织名称、套餐、推荐来源）的方式。它们会被**暂存**，只在点击验证链接时应用，并由 `ClaimAllowedAttributeKeys` 过滤。请让这个白名单尽量严格：它是一道边界，阻止那些仅仅*知道*某个联合用户电子邮件的人注入会随真正所有者的令牌一起传递的属性。空白名单允许所有非保留键（对受信任的第一方流程很方便）；非空白名单会丢弃所有未列出的键。
 

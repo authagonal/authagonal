@@ -89,7 +89,7 @@ Le contrôle s'applique partout où un jeton est émis pour un humain :
 | Code d'autorisation | Sur `/connect/authorize`, dès que l'utilisateur est connu et **avant** le consentement, de sorte que l'écran ne propose jamais une permission impossible à accorder |
 | Device code | Sur `/api/auth/device/approve`, premier point de ce flux où le sujet est connu |
 | Actualisation | À chaque rotation, au regard des rôles fraîchement résolus. C'est là que la révocation d'un rôle prend réellement effet, puisque l'octroi enregistre encore ce qui a été approuvé à la connexion |
-| Échange de jetons | Pas de contrôle distinct : un échange ne peut que réduire les scopes au sein de ceux du jeton sujet, il ne peut donc jamais atteindre un scope qui n'a pas été accordé au sujet |
+| Échange de jetons | Pour un jeton sujet qui désigne une organisation, les rôles du sujet sont de nouveau résolus. Une requête qui nomme un scope ouvert uniquement à un rôle qu'il ne détient plus est refusée avec `invalid_scope`. Une requête qui ne nomme aucun scope voit ce scope laissé de côté, et est refusée de la même façon lorsqu'il ne reste rien (voir [Organisations](organizations#userinfo-introspection-and-token-exchange)). Un jeton sujet sans organisation n'est pas contrôlé de nouveau. Un échange n'ajoute jamais un scope que le jeton sujet n'a pas |
 
 Les octrois client-credentials n'ont pas de sujet et ne sont délibérément pas concernées : l'autorité d'un
 client machine, c'est son enregistrement.

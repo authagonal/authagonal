@@ -32,7 +32,8 @@ Khi request chưa được xác thực, Authagonal chuyển hướng tới `/oid
 
 ## Thiết lập {#setup}
 
-### 1. Tạo một OIDC Provider {#1-create-an-oidc-provider}
+### 1. Tạo một OIDC Provider
+{: id="1-create-an-oidc-provider"}
 
 **Cách A, Cấu hình (khuyến nghị cho các thiết lập tĩnh):**
 
@@ -96,7 +97,8 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 Body khi tạo chấp nhận `connectionName`, `metadataLocation`, `clientId` và `clientSecret` (đều bắt buộc), cùng với `iconUrl`, `redirectUrl` (bị bỏ qua, tùy chọn), `organizationId`, `allowedDomains`, `passthroughParams`, `jitProvisioningEnabled` (mặc định `false`), `challengeMfaAfterLogin` (mặc định `true`), `allowUnstatedAuthTime` (mặc định `false`) và `interactionPath`. Id kết nối do server tạo ra và được trả về trong body `201` (client secret không bao giờ được trả về). `metadataLocation` phải là https và được kiểm tra với cơ chế chặn tải ra ngoài ngay lúc tạo. Các cờ khác trong bảng trên (`SessionExpClaim`, `ShowOnLogin`, `IsExternalConnection`, `RevalidateOnRefresh` và phần còn lại) không thể đặt qua route tạo: hãy nạp sẵn chúng từ cấu hình hoặc ghi chúng qua `IOidcProviderStore` từ mã của host. `PUT /api/v1/oidc/connections/{connectionId}` chỉ thay đổi `allowUnstatedAuthTime`; để thay đổi điều khác, hãy xóa kết nối rồi tạo lại (hoặc sửa cấu hình nạp sẵn). `GET /api/v1/oidc/connections/{connectionId}` và `DELETE` hoàn thiện bộ route.
 
-### 2. Định tuyến tên miền SSO {#2-sso-domain-routing}
+### 2. Định tuyến tên miền SSO
+{: id="2-sso-domain-routing"}
 
 Khi `AllowedDomains` được chỉ định (trong cấu hình hoặc qua API tạo), ánh xạ tên miền SSO được đăng ký tự động. Không có định tuyến tên miền, người dùng vẫn có thể được đưa tới đăng nhập OIDC qua `/oidc/{connectionId}/login`.
 
@@ -106,6 +108,13 @@ Khi `AllowedDomains` được chỉ định (trong cấu hình hoặc qua API t�
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Bắt đầu đăng nhập OIDC. Tạo PKCE + state + nonce, suy ra scope upstream và các tham số chuyển tiếp từ `returnUrl`, chuyển hướng tới authorization endpoint của IdP (`loginHint`, nếu có, được gửi lên upstream dưới dạng `login_hint`). `404` với kết nối không xác định. |
 | `GET /oidc/callback` | Xử lý callback từ IdP. Đổi code lấy token, xác thực id_token, ghi mọi claim không thuộc giao thức lên cookie dưới dạng `federated:*`, tạo/đăng nhập người dùng. Khi IdP trả lời bằng một lỗi (chẳng hạn đăng nhập bị hủy), trình duyệt đến `/login?error=oidc_error&error_description=...`. Trên host có [bộ thương hiệu](branding#branding-sets), nếu `state` khớp với cookie state của trình duyệt, `returnUrl` của lần đăng nhập được thêm vào địa chỉ đó. `state` không bị tiêu thụ, nên bấm Quay lại về nhà cung cấp rồi hoàn tất ở đó vẫn đăng nhập được. |
+
+## Metadata upstream và xoay vòng khóa {#upstream-metadata-and-key-rotation}
+
+Tài liệu discovery và JWKS của một kết nối được lưu đệm trong `Cache:OidcDiscoveryCacheMinutes` (mặc định 60), và các lượt đăng nhập đến trong khi đang lấy chúng dùng chung lần lấy đó.
+
+- **Xoay vòng khóa:** khi không khóa nào đã lưu đệm xác minh được một id_token, cả hai được lấy lại và token được xác thực thêm một lần, tối đa 5 phút một lần cho mỗi URL metadata. Một tài liệu được lấy lại phải qua cùng các phép kiểm tra như tài liệu đầu tiên.
+- **IdP ngừng hoạt động:** khi một lần lấy thất bại, tài liệu đọc được gần nhất tiếp tục được dùng, tối đa 24 giờ sau khi cache của nó hết hạn, và một Warning được ghi log. Một câu trả lời JWKS không có mảng `keys`, chẳng hạn một trang bảo trì hoặc một lỗi JSON, hoặc có mảng `keys` chứa các mục mà không mục nào là khóa, chẳng hạn `[null]`, được tính là một lần lấy thất bại; một mảng `keys` rỗng được chấp nhận như nó vốn vậy. Một lần lấy thất bại không được thử lại trong 10 giây. Trên một node không có bản nào trước đó, đăng nhập thất bại: `/oidc/{connectionId}/login` chuyển hướng tới `returnUrl` kèm `error=oidc_error`, giống như callback làm khi không lấy được tài liệu.
 
 ## Luồng scope và claim đi qua {#scope-and-claim-flow-through}
 

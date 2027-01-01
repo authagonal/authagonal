@@ -36,7 +36,8 @@ lien de partage qui décide de créer un vrai compte. Si votre déploiement ne p
 désactivé (valeur par défaut) : toute adresse e-mail existante est alors traitée comme un doublon, et l'inscription
 renvoie la réponse habituelle qui ne permet pas l'énumération des comptes.
 
-## 1. L'activer {#1-enable-it}
+## 1. L'activer
+{: id="1-enable-it"}
 
 La réclamation est commandée par une seule option à activer explicitement dans la section de configuration `Auth`
 (liée à `AuthOptions`) :
@@ -61,7 +62,8 @@ Lorsque l'option est désactivée, une adresse e-mail existante est un doublon. 
 existant **sans identifiant** (pas de `PasswordHash`) peut être réclamé ; un compte qui possède déjà un mot de
 passe n'est **jamais** modifié : une réinscription ne peut pas écraser un identifiant réel.
 
-## 2. La réclamation de bout en bout {#2-the-claim-end-to-end}
+## 2. La réclamation de bout en bout
+{: id="2-the-claim-end-to-end"}
 
 L'utilisateur appelle le point de terminaison d'inscription ordinaire avec l'adresse e-mail du compte qu'il veut
 réclamer :
@@ -127,7 +129,8 @@ nouveau.
 L'identifiant utilisateur ne change jamais ; l'accès aux projets en tant qu'invité, le rattachement SCIM, les
 appartenances aux groupes, tout cela survit à la promotion.
 
-## 3. Effectuer la promotion en aval {#3-do-the-upgrade-downstream}
+## 3. Effectuer la promotion en aval
+{: id="3-do-the-upgrade-downstream"}
 
 La confirmation d'une réclamation appelle `ReprovisionAsync` qui, contrairement au provisionnement normal, relance le
 cycle [TCC Try/Confirm/Cancel](provisioning) **même pour les applications dans lesquelles l'utilisateur est déjà
@@ -188,7 +191,8 @@ provisionnement rejette donne un `422` ; voir [Provisionnement TCC](provisionin
 `customAttributes` supplémentaires) dans la réponse d'approbation est fusionné dans l'utilisateur et transporté dans
 ses jetons.
 
-## 4. Transmettre le contexte de promotion en toute sécurité {#4-pass-upgrade-context-safely}
+## 4. Transmettre le contexte de promotion en toute sécurité
+{: id="4-pass-upgrade-context-safely"}
 
 Les `customAttributes` de l'appel d'inscription sont le moyen par lequel la réclamation transmet le contexte
 d'inscription (nom de l'organisation, offre, parrainage) à votre provisionneur. Ils sont **mis en attente**, appliqués

@@ -21,7 +21,7 @@ SqlClient 只存在于这个包中，因此不做迁移的宿主永远不会引�
 - **托管运行器做不到这一点。** 它在已经开始监听的服务器后台运行（默认 30 秒后启动）。运行 CLI 期间请保持其关闭。
 - **您是否受影响？** 如果最后一次正式运行的报告中有 `Mfa:` 错误，或该次运行从未结束，则受影响。要检查，请用本版本的 CLI 加 `--DryRun true` 运行：`MfaCredentialsCreated` 大于 `0` 表示仍有因素需要复制（尚不在目标中的用户的因素也计算在内）。它还会在警告中列出已用自己的因素取代源因素的人。
 
-反复运行 CLI，直到其以 `0` 退出。如果 CLI 无法写入您的目标（因为目标加密 PII 或不是 Azure Table Storage），请在托管运行器无错误完成之前，不要让登录请求到达升级后的服务器。
+反复运行 CLI，直到其以 `0` 退出。如果 CLI 无法写入您的目标（因为目标加密 PII 或不是 Azure Table Storage），请在托管运行器无错误完成之前，不要让登录请求到达升级后的服务器。请给运行器一个新的 `Migration:Version`：v0.22.0 之前的版本可能在某个阶段失败的情况下仍把运行标记为已完成，而运行器会跳过已完成的版本。无论目标是什么，它都把该标记保存在 Azure Table Storage 中，因此需要 `Storage:ConnectionString` 或 `Storage:TableServiceUri`。对于像[安装](installation)中所示那样在 `AddAuthagonal` 之前注册其提供程序的 SQL 或 DynamoDB 宿主，在服务器配置中设置这两项中的任何一项，还会把它的 Data Protection 密钥环移到 Azure Blob Storage，已登录的用户因此会被注销；如果您的服务器目前运行时没有这两项设置，请只把它交给 `AddAuthagonalDuendeMigration`，放在它自己的、同时包含 `Migration` 配置节的 `IConfiguration` 中，这样密钥环就留在原处。
 
 ## 托管运行器 {#hosted-runner}
 
@@ -83,19 +83,21 @@ dotnet run --project tools/Authagonal.Migration.Cli -- \
   --DryRun true
 ```
 
+在连接或写入任何东西之前会先检查命令行。遇到工具不认识的参数、缺少值的选项或无法读取的值（开关被赋予 `true` 或 `false` 以外的值、不存在的模式）时，会报告该问题，工具以 `1` 退出。单独出现的开关表示 `true`；`--dry-run` 与 `--DryRun` 相同；名称和值忽略大小写。`--help` 列出各个选项。试运行不向目标写入任何内容，也不在其中创建表。
+
 ## 迁移哪些内容 {#what-gets-migrated}
 
 | 来源（SQL Server） | 目标 | 说明 |
 |---|---|---|
 | `AspNetUsers` + `AspNetUserClaims` | 用户 + 邮箱/姓名索引 | ID 原样保留。声明折叠：`given_name`→FirstName，`family_name`→LastName，`company`→CompanyName，`org_id`→OrganizationId（xmlsoap 变体同样适用）；邮箱声明被丢弃；其余一切 → 自定义属性。声明类型的比较不区分大小写，因此 `Company`、`company` 和 `COMPANY` 是同一个声明，其他任何声明类型（例如 `Industry`）无论大小写，都会作为同一个自定义属性迁移过来；声明按声明的 `Id` 顺序读取，同一类型有多行时以最后一行为准。空的密码哈希（仅使用外部 SSO 的用户）没有问题。如果源 `AspNetUsers` 中存在这些列，`FirstName`、`LastName`、`DateCreated`、`IsBlocked`、`IsDeleted`、`ChangePassword` 和 `PhoneNumberConfirmed` 列也会一并迁移（适用于 IdentityExpress 风格的架构；没有这些列的普通 Duende 架构仍照常迁移）：非空的 `FirstName`/`LastName` 列优先于 `given_name`/`family_name` 声明；被封禁或已删除的用户会以停用状态迁移（`IsActive = false`，因此无法登录）；`DateCreated` 成为用户的创建日期（否则为迁移时间）；`ChangePassword` 会让用户在首次使用密码登录时必须修改密码；`PhoneNumberConfirmed` 与电话号码一并保存（见下文）。BCrypt、ASP.NET Identity V2 和 ASP.NET Identity V3（Microsoft 的所有 PRF：HMAC-SHA1、SHA256、SHA512）哈希可直接验证，并在下次登录时升级为原生 PBKDF2。 |
-| `AspNetUserLogins` | UserLogins | `409 Conflict` = 跳过（幂等） |
+| `AspNetUserLogins` | UserLogins | 目标中已挂在另一个用户上的登录保留在那里，并给出警告；当源中同一提供方和键有多行时，优先未删除的，其次未封禁的，再次取最小的用户 ID |
 | `AspNetRoles` + `AspNetUserRoles` | 角色 + 用户角色关联 | 角色 ID→名称映射用于解析用户的角色分配 |
 | `ApiScopes` + `IdentityResources` | 作用域 | 跳过已存在（预置）的名称；复制作用域声明 |
 | Duende `Clients` + 子表 | 客户端 | 密钥按摘要长度标记为 `SHA256$`/`SHA512$`（其他的会被丢弃并给出警告）；跳过已过期的密钥；配置中预置的客户端优先（迁移时跳过） |
 | Duende `ApiResources` | （扁平化） | 受众 → 由迁移创建的客户端；资源声明 → 由迁移创建的作用域 |
 | `SamlProviderConfigurations` | SamlProviders + SsoDomains | `AllowedDomains` CSV 被拆分为 SSO 域名记录 |
 | `OidcProviderConfigurations` | OidcProviders + SsoDomains | 同样拆分域名 |
-| `AspNetUserTokens`（`AuthenticatorKey`、`RecoveryCodes`） | MfaCredentials | TOTP 密钥从 base32 转为受保护形式（`duende-totp`）；恢复码经过哈希（`duende-rc-{n}`）；仅适用于启用了 `TwoFactorEnabled` 的用户；如果用户已存在 MFA 则跳过该用户 |
+| `AspNetUserTokens`（`AuthenticatorKey`、`RecoveryCodes`） | MfaCredentials | TOTP 密钥从 base32 转为受保护形式（`duende-totp`）；恢复码经过哈希（`duende-rc-{n}`）；仅适用于启用了 `TwoFactorEnabled` 的用户；对于本次运行创建的用户，在其行之前写入；目标中已有任何已确认凭据的用户会被跳过 |
 | Duende `PersistedGrants`（刷新令牌） | 授权 | **针对标准 Duende 无法实现**，见下文。需要同时设置 `MigrateRefreshTokens` *和* `SourceGrantKeysAreUnhashed`；否则会跳过并给出警告，用户需要重新登录。 |
 
 ### 密码修改、手机号确认、声明与列类型 {#password-change-phone-confirmation-claims-and-column-types}
@@ -122,7 +124,9 @@ Authagonal 每个邮箱地址（不区分大小写）只保存一个用户，而
 
 ### 双因素用户 {#two-factor-users}
 
-无论能否复制因子，`TwoFactorEnabled` 都会作为 `MfaEnabled` 带过来。只迁移身份验证器密钥和恢复码，且仅限开启了双因素的用户：ASP.NET Identity 在用户首次访问其设置页面时就创建密钥，因此双因素关闭时该密钥可能从未验证过，密钥和恢复码都不会复制。开启了双因素但没有可复制因子的用户（通常是邮件或短信验证码）保持 MFA 开启，并在下次登录时被要求设置一个因子。
+无论能否复制因子，`TwoFactorEnabled` 都会作为 `MfaEnabled` 带过来。只迁移身份验证器密钥和恢复码，且仅限开启了双因素的用户：ASP.NET Identity 在用户首次访问其设置页面时就创建密钥，因此双因素关闭时该密钥可能从未验证过，密钥和恢复码都不会复制。在 ASP.NET Identity 中，没有身份验证器密钥的双因素通常意味着邮件或短信验证码，这些没有可复制的内容。为这些用户关闭 MFA 会去掉他们原有的保护，因此保持开启：在下次登录时（通过密码，或通过要求 MFA 质询的 SAML 或 OIDC 连接），无论客户端的 `MfaPolicy` 如何，都会在获得会话之前被要求设置一个因子。在此之前，仅凭他们的第一因素就决定了谁来注册。
+
+本次运行创建的用户会先获得其身份验证器密钥和恢复码，然后才写入其行，因此本次运行可以写入一个已经在提供登录服务的目标。当 `Upsert` 为目标中已有的用户开启 MFA 时，顺序相同。如果某个因子无法存储，则不写入该行，用户阶段失败，重新运行即可完成。在末尾的 MFA 阶段处理到他们之前，在运行读取用户期间于源中开启双因素的用户仍可能开启了 MFA 却没有因子，[早期运行遗留成这样](#before-you-upgrade-finish-an-unfinished-migration)的用户也一样。
 
 以 `Upsert` 重新运行时，对于在目标中开启了 MFA 且拥有已确认因子的用户，无论源数据如何都不会关闭其 MFA。因此，在该用户迁移后于源中关闭双因素不会影响到他；如有需要，请在目标中重置。
 
@@ -133,12 +137,14 @@ Authagonal 每个邮箱地址（不区分大小写）只保存一个用户，而
 
 `DELETE /api/v1/profile/{userId}/mfa` 删除所有因子、关闭 MFA 并结束该用户的会话；在 `Required` 策略下，用户在下次登录时重新登记。`DELETE /api/v1/profile/{userId}/mfa/{credentialId}` 只删除一个。
 
+运行会发出警告，给出带过来时开启了 MFA 却没有因子的用户数量（从未完成的因子设置不算作因子），以及其中前 20 个 ID（按 ID 顺序），以便您事先告知他们或重置他们。
+
 ## 选项 {#options}
 
 | 选项 | 默认值 | 说明 |
 |---|---|---|
 | `Enabled` | `false` | 托管运行器的总开关 |
-| `DryRun` | `false` | 遍历来源并生成完整的验证报告（ID 字符集/长度、重复邮箱、表/列清单、每轮处理的计数），但不写入任何内容 |
+| `DryRun` | `false` | 遍历来源并生成完整的验证报告（ID 字符集/长度、重复邮箱、表/列清单、每轮处理的计数），但不写入任何内容。它的用户和登录计数以及冲突警告，与针对当前状态目标的正式运行一致，只有一个例外：试运行不修复任何索引，因此当目标中某个未按邮箱建立索引的用户与他人共用一个地址时，它可能把另一个用户指为胜出者 |
 | `Version` | `"1"` | 运行标记。递增它即可重新运行一次增量同步。只有 `Completed` 且非 `DryRun` 的标记会阻止重新运行 |
 | `UsersMode` | `CreateOnly` | `CreateOnly` 跳过已存在的用户；`Upsert` 会覆盖。**切换后切勿使用 `Upsert`**：它会用源数据覆盖此后在这里发生的变更（密码、锁定、停用、安全戳、资料字段）。在这里拥有已确认因子的用户，MFA 保持开启。[会覆盖哪些内容](#what-an-upsert-rerun-overwrites)。 |
 | `MigrateClients` | `true` | 迁移 OAuth 客户端。配置中预置的客户端始终优先，已存在的客户端会被跳过 |
@@ -151,7 +157,9 @@ Authagonal 每个邮箱地址（不区分大小写）只保存一个用户，而
 
 ## 幂等性与增量同步 {#idempotency--delta-sweeps}
 
-每一轮处理都是幂等的（已存在则跳过，MFA ID 具有确定性），因此可以安全地重新运行迁移。可以在切换前几天先运行一次，然后在临近切换时递增 `Version`，执行最后一次增量同步，以纳入此后注册的用户。已存在的记录会被跳过（在 `Upsert` 模式下则会被更新），永远不会重复。
+每一轮处理都是幂等的（已存在则跳过，MFA ID 具有确定性），因此可以安全地重新运行迁移。如果运行在写入用户行与其邮箱索引之间停止，那么直到下一次运行为该用户建立索引之前，都无法按邮箱找到他。可以在切换前几天先运行一次，然后在临近切换时递增 `Version`，执行最后一次增量同步，以纳入此后注册的用户。已存在的记录会被跳过（在 `Upsert` 模式下则会被更新），永远不会重复。
+
+一次只运行一个迁移：不要在托管运行器旁边同时运行 CLI，也不要同时运行两个 CLI。如果某次运行发现另一个运行刚刚写入了某个用户的行，它会撤回自己为该用户写入的因子，而这些因子同时也是另一个运行的。它的 MFA 阶段会再次复制它们，但如果它的用户阶段失败，该用户就会处于开启了 MFA 却没有因子的状态。
 
 ### `Upsert` 重新运行会覆盖哪些内容 {#what-an-upsert-rerun-overwrites}
 
@@ -182,6 +190,8 @@ Authagonal 每个邮箱地址（不区分大小写）只保存一个用户，而
 - **签名密钥**：没有自动化。若要让现有令牌在切换后继续有效，请从 Duende 导出 RSA 签名密钥，并在临近切换时将其导入 `SigningKeys` 表。
 
 ## 切换策略 {#cutover-strategy}
+
+要升级一个早期迁移运行未完成的部署？请先阅读[升级之前](#before-you-upgrade-finish-an-unfinished-migration)。
 
 1. 以不启用的状态部署（`Enabled=false`）。
 2. `Enabled=true, DryRun=true` → 重启 → 在 `/admin/migration/status` 查看报告。
@@ -258,7 +268,9 @@ dotnet run --project tools/Authagonal.Migration.Cli -- import-ndjson-users \
 
 - `0`：成功（或者在 `--ContinueOnError true` 下有一行或多行失败）
 - `1`：有一行或多行解析/校验失败，且未设置 `--ContinueOnError`
-- `2`：运行被中止：`--OnDuplicate fail` 遇到了已存在的邮箱，或者缺少必需的选项
+- `2`：运行被中止：`--OnDuplicate fail` 遇到了已存在的邮箱
+
+缺少必需的选项或出现工具无法理解的参数时，同样以 `1` 退出，且不会连接任何东西。
 
 ### 幂等性 {#idempotency}
 

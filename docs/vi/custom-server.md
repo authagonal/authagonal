@@ -97,7 +97,7 @@ app.Run();
 |---|---|---|
 | `IEmailService` | Gửi email xác minh, đặt lại mật khẩu và thông báo tài khoản đã tồn tại | Bên gửi Resend dựng sẵn khi `Email:ResendApiKey` được đặt; nếu không thì không làm gì (âm thầm loại bỏ) |
 | `IAuthHook` | Chặn hoặc kiểm toán các sự kiện đăng nhập, đăng ký và token | Không làm gì |
-| `IProvisioningOrchestrator` | Cấp phát người dùng vào các ứng dụng downstream tại thời điểm authorize | Cấp phát TCC |
+| `IProvisioningOrchestrator` | Cấp phát người dùng vào các ứng dụng downstream khi họ được tạo và tại thời điểm authorize | Cấp phát TCC |
 | `ISecretProvider` | Phân giải client secret | Plaintext (hoặc Key Vault với `SecretProvider:VaultUri`) |
 
 #### Ví dụ: hook kiểm toán {#example-audit-hook}
@@ -209,13 +209,13 @@ Với các bản triển khai hướng ra công chúng, hãy tắt các endpoint
 dotnet run
 ```
 
-Máy chủ khởi động tại URL đã cấu hình, phục vụ tài liệu OIDC discovery tại `/.well-known/openid-configuration`, giao diện đăng nhập tại `/login`, cùng mọi API xác thực/quản trị.
+Máy chủ khởi động tại URL đã cấu hình, phục vụ tài liệu OIDC discovery tại `/.well-known/openid-configuration` cùng mọi API xác thực/quản trị. Gói `Authagonal.Server` không chứa tệp giao diện nào, nên không có giao diện đăng nhập tại `/login` cho đến khi bạn build một bản vào `wwwroot` (Phần 2).
 
 ---
 
 ## Phần 2: Giao diện đăng nhập tùy chỉnh {#part-2-custom-login-ui}
 
-SPA đăng nhập mặc định dùng được ngay, nhưng bạn có thể thay nó bằng ứng dụng React của riêng mình, import các component và API client từ gói npm `@authagonal/login`.
+Docker image đi kèm SPA đăng nhập mặc định. Gói NuGet thì không, nên một host dùng thư viện phải tự build SPA của mình vào `wwwroot`. Phần này làm việc đó bằng một ứng dụng React import các component và API client từ gói npm `@authagonal/login`.
 
 ### Dựng khung frontend {#scaffold-the-frontend}
 

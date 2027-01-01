@@ -18,13 +18,15 @@ Un único despliegue autocontenido. El servidor y la interfaz de inicio de sesi�
 
 ## Funciones principales {#key-features}
 
-- **Proveedor OIDC**: concesiones authorization_code + PKCE, client_credentials, refresh_token y device_code, con rotación de un solo uso
+- **Proveedor OIDC**: concesiones authorization_code + PKCE, client_credentials, refresh_token (con rotación de un solo uso), device_code e intercambio de tokens (RFC 8693)
 - **SP SAML 2.0**: implementación propia con compatibilidad completa con Azure AD (respuesta firmada, aserción firmada o ambas), un par de claves de SP por conexión para AuthnRequests firmadas + descifrado de `EncryptedAssertion`, y Single Logout (iniciado por el SP y por el IdP)
 - **Federación OIDC dinámica**: conexión con Google, Apple, Azure AD o cualquier IdP compatible con OIDC
 - **Autenticación multifactor**: TOTP, WebAuthn/passkeys, códigos de recuperación; política por cliente (`Disabled` / `Enabled` / `Required`) con anulación por usuario mediante `IAuthHook`, aplicada también a los inicios de sesión federados
 - **Aprovisionamiento SCIM 2.0**: aprovisionamiento entrante de usuarios y grupos desde Entra ID, Okta y OneLogin; listado paginado por cursor y filtros `eq` respaldados por índice ciego
 - **Pantalla de consentimiento OAuth**: consentimiento por cliente con nueva solicitud según los ámbitos y gestión de concesiones
 - **Device Authorization Grant**: flujo RFC 8628 para dispositivos con entrada limitada (televisores inteligentes, CLI, IoT)
+- **Pushed Authorization Requests**: RFC 9126, parámetros de autorización enviados de servidor a servidor ([PAR](par))
+- **Registro dinámico de clientes** *(opcional)*: registro de clientes en autoservicio según RFC 7591 ([Registro dinámico de clientes](client-registration))
 - **Introspección de tokens**: RFC 7662 para que los servidores de recursos verifiquen la validez de un token
 - **Firma de tokens**: solo ES256. Los tokens de acceso llevan el `typ: at+jwt` de RFC 9068 para que un servidor de recursos
   pueda distinguirlos de los id_tokens y de los tokens de cierre de sesión, pero **no se declara conformidad con RFC 9068**: §2.1
@@ -32,15 +34,18 @@ Un único despliegue autocontenido. El servidor y la interfaz de inicio de sesi�
   único algoritmo es una postura deliberada: cada algoritmo adicional aceptado es otra vía para que a un
   verificador se le convenza de usar el equivocado.
 - **Back-Channel Logout**: notificaciones de OIDC Back-Channel Logout 1.0 a las partes de confianza
+- **Front-Channel Logout**: OIDC Front-Channel Logout 1.0, URL de cierre de sesión de las partes de confianza que se cargan en el navegador ([Cierre de sesión por front-channel](front-channel-logout))
 - **Sesiones del lado del servidor** *(opcional)*: `AddAuthagonalServerSideSessions` guarda el ticket de SSO en el almacenamiento, de modo que la cookie de autenticación solo lleva un id opaco, y habilita el listado de autoservicio `GET /api/auth/sessions` y la revocación por dispositivo ([API de autenticación](auth-api#sessions-self-service))
 - **Backend-for-Frontend**: `Authagonal.Bff` (.NET) y `@authagonal/bff` (Node), un BFF de cliente confidencial para que una SPA nunca tenga un token ([BFF](bff))
 - **Autoservicio RGPD** *(Authagonal Cloud)*: exportación de datos y eliminación programada de la cuenta desde la página
   de cuenta alojada. La aplicación de inicio de sesión incluye la interfaz para ello, pero los endpoints a los que llama
   (`GET /api/v1/account/export`, `POST /api/v1/account/erasure`) los sirve el host de autenticación de Cloud y
-  **no** forman parte de la superficie de esta biblioteca. Un despliegue autoalojado debe implementarlos o dejar los dos
-  botones fuera de su página de cuenta: `MapFallbackToFile` responde a una ruta no implementada con 200 y el propio HTML
-  de la SPA, de modo que una exportación no implementada tiene que reconocerse como tal en lugar de descargarse.
-- **Aprovisionamiento TCC**: aprovisionamiento Try-Confirm-Cancel en aplicaciones descendentes en el momento de la autorización
+  **no** forman parte de la superficie de esta biblioteca. Los dos botones siguen a las rutas: cada uno se muestra solo cuando el
+  servidor mapea su ruta, de modo que un despliegue autoalojado que no implementa ninguna de las dos no muestra ninguno. Cuando algo
+  delante del servidor responde a una ruta, active su botón con
+  [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication). La página averigua
+  cuál mostrar a partir de `GET /api/auth/profile`, así que esto funciona sea cual sea la forma en que el host sirva la aplicación de inicio de sesión.
+- **Aprovisionamiento TCC**: aprovisionamiento Try-Confirm-Cancel en aplicaciones descendentes cuando se crea un usuario y en el momento de la autorización ([Aprovisionamiento](provisioning))
 - **Interfaz de inicio de sesión personalizable**: configurable en tiempo de ejecución mediante un archivo JSON (logotipo, colores, propiedades personalizadas de CSS) sin necesidad de recompilar; traducida a 11 idiomas
 - **Hooks de autenticación**: extensibilidad mediante `IAuthHook` para registro de auditoría, validación personalizada y webhooks
 - **Puntos de extensión para cifrado de PII**: puntos de extensión `IFieldCipher` / `IIndexTokenizer` para cifrado en reposo por campo con búsqueda por índice ciego con clave (HMAC); códigos de recuperación cifrados mediante `ISecretProvider`
@@ -50,6 +55,7 @@ Un único despliegue autocontenido. El servidor y la interfaz de inicio de sesi�
 - **Almacenamiento intercambiable**: PostgreSQL o SQLite autoalojados (sin cuenta en la nube), o Azure Table Storage / AWS (DynamoDB / S3 / Secrets Manager) como backends de bajo coste y aptos para entornos serverless
 - **Copia de seguridad y restauración**: copias de seguridad incrementales (basadas en el registro de cambios, con un escaneo completo como red de seguridad), verificación de integridad y seguimiento de eliminaciones basado en tombstones
 - **API de administración**: CRUD de usuarios, gestión de proveedores SAML/OIDC, enrutamiento de dominios SSO y suplantación de tokens
+- **Organizaciones**: atienda a muchos clientes desde un solo inquilino, con pertenencias, roles con alcance de organización y `org_id` en los tokens ([Organizaciones](organizations))
 
 ## Integraciones habituales {#common-integrations}
 

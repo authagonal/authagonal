@@ -335,7 +335,7 @@ Revoking a refresh token at `/connect/revocation` revokes the access tokens issu
 
 ### Provisioning Apps
 
-A client's `ProvisioningApps` array (read at authorize time, `AuthorizeEndpoint.cs:578`; the config seeder does not bind it and the Admin API client routes do not carry it, so it is set on the stored client record by the host) references app IDs defined in the `ProvisioningApps` configuration section. When a user authorizes through this client, they are provisioned into those apps via TCC. See [Provisioning](provisioning) for details.
+A client's `provisioningApps` array (read at authorize time) names the apps its users are provisioned into, via TCC, when they authorize through it. Set it with the client [admin API](admin-api) (`POST /api/v1/clients` or `PUT /api/v1/clients/{clientId}`). The `Clients` seed configuration does not carry this field. The app IDs are those of the [provisioning apps](#provisioning-apps-1): from the app store where one is registered, otherwise from the `ProvisioningApps` configuration section. See [Provisioning](provisioning#2-assign-apps-to-clients) for details.
 
 ## Scopes
 
@@ -363,7 +363,7 @@ A field you set wins over the stored value on every start; a field you omit pres
 
 ## Provisioning Apps
 
-Define downstream applications that users should be provisioned into:
+Define downstream applications that users should be provisioned into. The `ProvisioningApps` section is only read when no `IProvisioningAppStore` is registered. The Azure Table, AWS and SQL providers each register one, so with a persistent provider define apps through the [admin API](admin-api#provisioning-apps) instead of in `appsettings.json` (see [Custom App Resolution](provisioning#custom-app-resolution)).
 
 ```json
 {
@@ -923,9 +923,7 @@ This is configured programmatically when hosting as a library.
       "RequireClientSecret": false,
       "AllowOfflineAccess": true,
       "MfaPolicy": "Enabled",
-      "RequireConsent": false,
-      "BackChannelLogoutUri": "https://app.example.com/logout-callback",
-      "ProvisioningApps": ["backend"]
+      "BackChannelLogoutUri": "https://app.example.com/logout-callback"
     }
   ]
 }

@@ -55,6 +55,8 @@ Authagonal は `appsettings.json` または環境変数で構成します。環�
 | `Auth:MfaChallengeExpiryMinutes` | `5` | MFA チャレンジのトークンの有効期間 |
 | `Auth:MfaSetupTokenExpiryMinutes` | `15` | MFA セットアップトークンの有効期間 (強制的な登録用) |
 | `Auth:WebAuthnAllowedHosts` | *(空)* | WebAuthn のリライングパーティーとして動作することを許可するホスト。空の場合はあらゆるホストを受け入れ (既存のデプロイメントは引き続き動作します)、これは穴になります。そうでない場合、RP ID と期待されるオリジンは、検証対象のリクエストから導き出されるからです。マルチテナントのデプロイメントでは、すべてのテナントのホストを列挙してください。[MFA](mfa) を参照してください。 |
+| `Auth:ShowAccountExport` | *(ルートに従う)* | アカウントページが **Download my data** を提供するかどうか。未設定の場合、サーバーがちょうどそのパスで `GET /api/v1/account/export` をマップしているときにだけボタンが表示されます。このライブラリはマップせず、ホストが実装します。ページはこの答えを `GET /api/auth/profile` から読み取ります。`true` は、サーバーの前段のゲートウェイがそのルートに応答するデプロイメントや、ホストが別のテンプレートでマップする場合のために、それにかかわらず表示します。`false` は非表示にします。 |
+| `Auth:ShowAccountErasure` | *(ルートに従う)* | **Delete my account** と `POST /api/v1/account/erasure` についての同様の設定です。両方のボタンを非表示にすると、アカウントページに「Your data」のブロックはありません。 |
 | `Auth:Pbkdf2Iterations` | `100000` | パスワードのハッシュ化における PBKDF2 の反復回数 |
 | `Auth:FailedLoginMinimumMilliseconds` | `250` | ログインに失敗したとき、`invalid_credentials` を返すまで待たせる実時間の下限で、リクエストの開始から計測されます。ユーザーの列挙につながるタイミングのオラクルを塞ぎます。存在しないアカウントはネイティブの PBKDF2 形式のダミーのハッシュに対して検証されますが、実在するアカウントは、インポートされた bcrypt、Scrypt.NET、ASP.NET Identity V3 のハッシュを異なるコストで保持している可能性があるため、作業量を等しくすることは不可能で、代わりに経過時間を等しくしています。デプロイメントが保持する最も遅いハッシュよりも大きな値にしてください。例えば、コスト 11 を超える bcrypt や、高い `N` の Scrypt.NET の `$s2$` ハッシュをインポートした場合や、`Pbkdf2Iterations` を既定値より大幅に上げた場合です。失敗したログインが初めてこの時間を超えたときに、警告が 1 回ログに記録されます。`0` にすると待機が無効になり、オラクルが再び開きます。 |
 | `Auth:RefreshTokenReuseGraceSeconds` | `0` | リフレッシュトークンの同時再利用に対するオプトインの猶予期間 (秒)。`0` (既定) では厳格な姿勢を維持し、消費済みのリフレッシュトークンが再利用されると、そのユーザーとクライアントのすべてのトークンが失効します。`> 0` に設定すると、期間内の再利用を冪等な再試行として扱い (後続のトークンを再送します)、接続が不安定なモバイルクライアントに役立ちます。 |
@@ -98,7 +100,7 @@ AWS バックエンドでは、S3 クライアントとバケットを `AddAutha
 | 設定 | 既定値 | 説明 |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `5` | キャッシュされた CORS オリジン一覧を応答に使える最長の経過時間 |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC ディスカバリードキュメントのキャッシュ期間。[SCIM の外部発行者](scim#external-issuers)の署名鍵のキャッシュ期間でもあります |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | 上流の IdP のディスカバリードキュメントと JWKS をキャッシュする期間。これらについては 1 未満の値は 1 として読み取られます。キャッシュされた鍵で検証できない id_token があると、より早く再取得します。取得に失敗した場合は、最後のコピーがさらに最大 24 時間使われます ([詳細](oidc-federation#upstream-metadata-and-key-rotation))。[SCIM の外部発行者](scim#external-issuers)の署名鍵のキャッシュ期間でもあります |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP メタデータのキャッシュ期間 |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC の認可における state パラメーターの有効期間 |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID の有効期間 (リプレイ防止) |
@@ -332,7 +334,7 @@ Clients__0__BrandingSet=reader
 
 ### プロビジョニング先アプリ {#provisioning-apps}
 
-クライアントの `ProvisioningApps` 配列 (認可時に読み取られます。`AuthorizeEndpoint.cs:578`。構成の初期投入処理はこれをバインドせず、管理 API のクライアントのルートもこれを扱わないため、ホストが保存済みのクライアントのレコードに設定します) は、`ProvisioningApps` 構成セクションで定義されたアプリの ID を参照します。ユーザーがこのクライアントを通じて認可すると、TCC によってそれらのアプリにプロビジョニングされます。詳しくは [プロビジョニング](provisioning) を参照してください。
+クライアントの `provisioningApps` 配列 (認可時に読み取られます) は、そのクライアントを通じて認可するユーザーを TCC でプロビジョニングするアプリを指定します。クライアントの[管理 API](admin-api) (`POST /api/v1/clients` または `PUT /api/v1/clients/{clientId}`) で設定してください。`Clients` の初期投入の構成はこのフィールドを持ちません。アプリ ID は[プロビジョニング先アプリ](#provisioning-apps-1)の ID です。アプリストアが登録されている場合はそこから、それ以外の場合は `ProvisioningApps` 構成セクションから取得されます。詳しくは [プロビジョニング](provisioning#2-assign-apps-to-clients) を参照してください。
 
 ## スコープ {#scopes}
 
@@ -360,7 +362,7 @@ Clients__0__BrandingSet=reader
 
 ## プロビジョニング先アプリ {#provisioning-apps-1}
 
-ユーザーをプロビジョニングすべき下流のアプリケーションを定義します。
+ユーザーをプロビジョニングすべき下流のアプリケーションを定義します。`ProvisioningApps` セクションが読み込まれるのは、`IProvisioningAppStore` が登録されていない場合だけです。Azure Table、AWS、SQL の各プロバイダーはそれぞれこれを登録するため、永続的なプロバイダーを使う場合は、`appsettings.json` ではなく[管理 API](admin-api#provisioning-apps) でアプリを定義してください ([カスタムのアプリ解決](provisioning#custom-app-resolution) を参照)。
 
 ```json
 {
@@ -913,9 +915,7 @@ CORS は動的に構成され、**パスによってスコープが決まりま�
       "RequireClientSecret": false,
       "AllowOfflineAccess": true,
       "MfaPolicy": "Enabled",
-      "RequireConsent": false,
-      "BackChannelLogoutUri": "https://app.example.com/logout-callback",
-      "ProvisioningApps": ["backend"]
+      "BackChannelLogoutUri": "https://app.example.com/logout-callback"
     }
   ]
 }

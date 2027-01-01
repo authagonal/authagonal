@@ -28,7 +28,7 @@ Uma `Organization` dá-lhe um registo: um id opaco imutável, um slug imutável 
 
 As organizações são guardadas através de `IOrganizationStore`. É necessária uma implementação durável antes de se poder criar qualquer uma. A predefinição integrada é vazia e só de leitura, e recusa escritas com uma mensagem que identifica o registo em falta. Isso é deliberado: os registos de organização decidem a emissão de tokens, e um dicionário local ao processo continuaria a emitir tokens em todos os nós que não tivessem visto uma revogação.
 
-Um armazenamento de organizações próprio tem de persistir `Organization.DomainsCheckedAt` e, em cada domínio, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`. Um armazenamento de associações próprio tem de persistir `NeverAdmitted` de uma associação e toda a sua ligação `Scim`, com `TurnedOff` e `RefusedUserName` entre os seus campos.
+Um armazenamento de organizações próprio tem de persistir `Organization.SignInRules`, `Organization.Scim` e `Organization.DomainsCheckedAt` e, em cada domínio, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`. Um armazenamento de associações próprio tem de persistir `GroupRoles` e `NeverAdmitted` de uma associação e toda a sua ligação `Scim`, com `TurnedOff` e `RefusedUserName` entre os seus campos. Um armazenamento de tokens SCIM próprio tem de persistir `ScimToken.OrganizationScoped`: um token com âmbito de organização lido sem ele é recusado com `401`. Um armazenamento de grupos SCIM próprio tem de definir um novo `ScimGroup.WriteId` em cada escrita, e persisti-lo, bem como `ScimGroup.Unconfirmed`.
 
 ```csharp
 await organizationStore.UpsertAsync(new Organization
@@ -131,7 +131,7 @@ A API de administração (`AdminApi:Enabled`, escopo de administração) gerenci
 
 Com os armazenamentos SQL, DynamoDB e Azure Table da biblioteca, uma atualização que coincida com a eliminação da organização responde `404 organization_not_found`: não volta a escrever a organização.
 
-Uma falha responde `{ "error": "<code>", "error_description": "..." }` com `400` (entrada inválida), `404` (não encontrado), `409` (conflito) ou `502` (`invite_email_failed`).
+Uma falha responde `{ "error": "<code>", "error_description": "..." }` com `400` (entrada inválida), `404` (não encontrado), `409` (conflito) ou `502` (`invite_email_failed`). Uma organização é um único item armazenado, com domínios, metadados e marca incluídos, pelo que uma maior do que o provedor de armazenamento comporta (no Azure Tables, 64 KiB numa propriedade ou 1 MiB no total; no DynamoDB, 400 KB) é `400 organization_too_large`.
 
 ## Verificação de domínios {#domain-verification}
 

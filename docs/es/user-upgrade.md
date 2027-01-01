@@ -32,7 +32,8 @@ es una vía de actualización legítima; el caso clásico es un invitado de un e
 cuenta real. Si su despliegue no tiene esa vía, déjelo desactivado (el valor por defecto): todo correo existente se
 trata entonces como duplicado, y el registro devuelve la respuesta normal, neutra frente a la enumeración.
 
-## 1. Activarlo {#1-enable-it}
+## 1. Activarlo
+{: id="1-enable-it"}
 
 La reclamación depende de una única opción opcional de la sección de configuración `Auth` (vinculada a `AuthOptions`):
 
@@ -56,7 +57,8 @@ Con el indicador desactivado, un correo existente es un duplicado. Con él activ
 (sin `PasswordHash`) admite una toma de posesión; una cuenta que ya tiene contraseña **nunca** se toca: un nuevo
 registro no puede sobrescribir una credencial real.
 
-## 2. La toma de posesión, de principio a fin {#2-the-claim-end-to-end}
+## 2. La toma de posesión, de principio a fin
+{: id="2-the-claim-end-to-end"}
 
 El usuario llama al endpoint de registro ordinario con el correo de la cuenta que quiere reclamar:
 
@@ -119,7 +121,8 @@ el usuario pide un enlace nuevo volviendo a registrarse.
 El id de usuario nunca cambia, así que el acceso a proyectos como invitado, la vinculación SCIM, la pertenencia a grupos y todo lo demás se conservan
 tras la actualización.
 
-## 3. Hacer la actualización en el sistema descendente {#3-do-the-upgrade-downstream}
+## 3. Hacer la actualización en el sistema descendente
+{: id="3-do-the-upgrade-downstream"}
 
 La confirmación de una toma de posesión llama a `ReprovisionAsync`, que, a diferencia del aprovisionamiento normal, vuelve a ejecutar el
 ciclo [TCC Try/Confirm/Cancel](provisioning) **incluso para las aplicaciones en las que el usuario ya está
@@ -179,7 +182,8 @@ registro que no es una toma de posesión y que una aplicación de aprovisionamie
 Un `organizationId` (o `customAttributes` adicionales) en la respuesta de aprobación se fusiona en el usuario y
 viaja en sus tokens.
 
-## 4. Transmitir el contexto de actualización de forma segura {#4-pass-upgrade-context-safely}
+## 4. Transmitir el contexto de actualización de forma segura
+{: id="4-pass-upgrade-context-safely"}
 
 Los `customAttributes` de la llamada de registro son la forma en que la toma de posesión lleva el contexto del alta (nombre de la organización, plan,
 referido) a su aprovisionador. Quedan **preparados**, se aplican solo al hacer clic en la verificación y se filtran según

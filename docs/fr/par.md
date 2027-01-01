@@ -21,7 +21,7 @@ POST /connect/par
 Content-Type: application/x-www-form-urlencoded
 ```
 
-L'authentification est la même que pour `/connect/token` : HTTP Basic avec `client_id`/`client_secret`, ou identifiants encodés dans le formulaire. Les clients confidentiels doivent s'authentifier ; les clients publics envoient la requête sans secret. Les échecs d'authentification du client renvoient `401` (conformément à la RFC 9126, contrairement au point de terminaison de jeton, où seul `invalid_client` donne un 401).
+L'authentification est la même que pour `/connect/token` : HTTP Basic avec `client_id`/`client_secret`, ou identifiants encodés dans le formulaire. Les clients confidentiels doivent s'authentifier ; les clients publics envoient la requête sans secret. Les échecs d'authentification du client renvoient `401` (conformément à la RFC 9126, contrairement au point de terminaison de jeton, où seul `invalid_client` donne un 401). Un client qui dépasse la limite de débit du secret client reçoit à la place `429 temporarily_unavailable` avec `Retry-After`.
 
 Le corps du formulaire transporte les mêmes paramètres que ceux qui figureraient normalement sur `/connect/authorize` (`response_type`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `nonce`, `resource`, etc.). `request_uri` lui-même est refusé : le chaînage de PAR est interdit par le §2.1 de la spécification. Si le corps contient un `client_id`, celui-ci doit correspondre au client authentifié. Comme le point de terminaison de jeton, la route refuse une requête `http` en clair, sauf si `AuthagonalProtocolOptions.AllowInsecureHttp` est défini.
 

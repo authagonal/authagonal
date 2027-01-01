@@ -17,7 +17,8 @@ Il est livré en deux versions, qui parlent le même protocole :
 
 Le BFF est un client confidentiel ordinaire de l'hôte d'authentification : il utilise la découverte OIDC et les points de terminaison d'autorisation, de jeton, de révocation et de fin de session ; il n'a donc besoin, côté hôte d'authentification, que d'un client enregistré.
 
-## 1. Enregistrer un client BFF {#1-register-a-bff-client}
+## 1. Enregistrer un client BFF
+{: id="1-register-a-bff-client"}
 
 Le client doit être **confidentiel** (il possède un secret), exiger PKCE et être autorisé à utiliser `offline_access` si vous voulez l'actualisation côté serveur. Enregistrez :
 
@@ -26,7 +27,8 @@ Le client doit être **confidentiel** (il possède un secret), exiger PKCE et ê
 
 Pour une « déconnexion partout » à l'échelle du sujet via la [déconnexion back-channel](index#key-features), enregistrez le client avec `BackChannelLogoutSessionRequired = false`. Le BFF accepte les jetons de déconnexion portant `sid` ou seulement `sub`.
 
-## 2. Le brancher (.NET) {#2-wire-it-up-net}
+## 2. Le brancher (.NET)
+{: id="2-wire-it-up-net"}
 
 ```csharp
 builder.Services.AddAuthagonalBff(o =>
@@ -119,7 +121,37 @@ Pour chaque amont (`BffUpstream`) :
 | `AuthorityLocation` | La racine `locations` sous laquelle cet amont est connu, lorsqu'elle diffère de `TargetBaseUrl`. |
 | `StrictAuthority` | Refuse l'appel lorsqu'un octroi porte une contrainte que le proxy ne peut pas évaluer, au lieu de la laisser passer. |
 
-Options associées : `AllowAnonymousProxyRequests` relaie une requête sans session (ou avec une session impossible à actualiser) sans en-tête `Authorization` au lieu de répondre 401, pour les API qui décident par elles-mêmes. Une route soumise à `RequiredAuthority` n'est jamais anonyme. `ExchangeRoutes` associe des routes du proxy à un [échange RFC 8693](agentic-auth), de sorte que l'amont reçoit un jeton aux droits réduits et lié au contexte au lieu du jeton principal de la session : chaque route a un `PathPattern` comportant exactement un espace réservé (la seule contrainte prise en charge est `:guid`), le segment capturé est envoyé comme paramètre de l'échange, et un échange refusé donne un 403. Une contrainte inconnue fait échouer le démarrage plutôt que de relayer silencieusement le jeton aux droits plus larges.
+Options associées : `AllowAnonymousProxyRequests` relaie une requête sans session (ou dont l'actualisation a été rejetée) sans en-tête `Authorization` au lieu de répondre 401, pour les API qui décident par elles-mêmes. Une route soumise à `RequiredAuthority` n'est jamais anonyme. `ExchangeRoutes` associe des routes du proxy à un [échange RFC 8693](agentic-auth), de sorte que l'amont reçoit un jeton aux droits réduits et lié au contexte au lieu du jeton principal de la session : chaque route a un `PathPattern` comportant exactement un espace réservé (la seule contrainte prise en charge est `:guid`), le segment capturé est envoyé comme paramètre de l'échange, et un échange refusé donne un 403 (un échange qui [n'a pas pu être mené à bien](#exchange-failures) donne un 503). Une contrainte inconnue fait échouer le démarrage plutôt que de relayer silencieusement le jeton aux droits plus larges.
+
+## Lorsque le fournisseur d'identité est indisponible {#when-the-identity-provider-is-unavailable}
+
+Une session ne prend fin à l'actualisation que lorsque le point de terminaison de jeton répond par un 4xx dont l'`error` OAuth est `invalid_grant` ([RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)). Tout le reste (un 5xx, un 408, un 429 ou un autre 4xx, `invalid_client` et `unauthorized_client` compris, une panne réseau, DNS ou TLS, un délai dépassé, un corps qui n'est pas du JSON) conserve la session, et un refus qui nomme une `error` est journalisé en avertissement avec ce code. Il est voulu que les sessions d'un client désactivé restent ainsi connectées, même s'il n'obtient plus de nouvelles connexions. L'actualisation commence `RefreshThresholdSeconds` avant l'expiration ; le jeton d'accès courant continue donc d'être utilisé jusqu'à ce qu'il expire réellement. Ensuite :
+
+| Chemin | Réponse |
+| --- | --- |
+| `/bff/user` | 200, `isAuthenticated: true`, les revendications conservées dans la session. Aucun jeton ne sort par cette route. |
+| `/bff/api/**` | 503 avec `Retry-After`, y compris avec `AllowAnonymousProxyRequests`. Le jeton expiré n'est jamais relayé. |
+| `/bff/ws-ticket`, `/bff/token` (.NET) | 503 avec `Retry-After`. |
+| `/bff/logout` | Déconnecte comme d'habitude : la session est supprimée et le cookie effacé. La révocation est tentée deux fois, et la déconnexion l'attend au plus 2 secondes. Si l'`end_session_endpoint` ne peut pas être consulté, la réponse est celle donnée pour un fournisseur qui n'en a pas : la session propre du fournisseur subsiste donc. |
+
+Hormis la déconnexion, le cookie de session n'est touché dans aucun cas, et le plafond de durée de vie propre à la session s'applique toujours : une session expirée est déconnectée, que le fournisseur soit disponible ou non. Après un échec, un processus ne réessaie pas la même session pendant 5 secondes ou, lorsqu'un 429 ou un 503 porte `Retry-After`, jusqu'à cette échéance, dans la limite de 60 secondes. Un 503 qui indique moins de 5 secondes est suivi, jusqu'à un minimum de 1 seconde, afin qu'une nouvelle tentative encore dans la fenêtre de grâce de réutilisation du serveur ne soit pas retenue au-delà de celle-ci ; un 429 qui indique moins attend tout de même 5 secondes.
+
+Un document de découverte mis en cache reste utilisé lorsque sa nouvelle récupération échoue ou renvoie un document qui ne passe pas les contrôles d'émetteur et de https. Après une récupération échouée, la tentative suivante attend 5 secondes. Après un document refusé, Node attend lui aussi 5 secondes ; .NET redemande immédiatement, puis au plus toutes les 5 minutes jusqu'à ce qu'un document passe. Un cas diffère en .NET : un document récupéré de nouveau avec un `jwks_uri` en `http` sous une autorité en `https` compte comme une récupération échouée, et non comme un document refusé. Un `revocation_endpoint` qui n'est pas en `https` sous une autorité en `https` ne fait pas refuser le document : seul ce point de terminaison est ignoré, avec un avertissement qui le nomme, et la déconnexion ne révoque alors rien auprès du fournisseur.
+
+Un `ITokenClient` personnalisé choisit de quel côté tombe un échec : levez `BffTokenException(message, statusCode, error)`. Le constructeur qui ne prend qu'un message est interprété comme un octroi rejeté et met fin à la session. Un hôte Node qui appelle lui-même `RefreshCoordinator.ensureFresh` doit gérer `BffRefreshUnavailableError`.
+
+## Lorsqu'une actualisation est interrompue {#when-a-refresh-is-interrupted}
+
+Un jeton d'actualisation est soumis à rotation : l'échanger le consomme. Une fois que le BFF en a envoyé un, le résultat est donc acheminé jusqu'au stockage de sessions :
+
+- L'actualisation ne s'arrête pas lorsque la requête qui l'a lancée est abandonnée.
+- Les requêtes attendent l'appel de jeton 10 secondes. Passé ce délai, elles obtiennent le jeton d'accès courant tant qu'il est valide, sinon un 503 avec `Retry-After`, et l'appel se poursuit sans elles : sa réponse est enregistrée comme une réponse rapide, et l'instance ne lance entre-temps aucun second échange pour la session.
+- L'appel de jeton lui-même est abandonné après 60 secondes, même si le `HttpClient` permet plus long (un délai d'expiration plus court du `HttpClient` ou de `fetch` s'applique toujours). Un `ITokenClient.RefreshAsync` personnalisé devrait respecter son jeton d'annulation : un résultat qui arrive après les 60 secondes est rejeté.
+- L'arrêt du processus peut encore faire perdre une actualisation. Un hôte .NET qui s'arrête laisse se terminer les requêtes encore en attente, mais n'attend pas un appel de jeton dont toutes les requêtes ont reçu leur réponse. Dans Node, un processus qui se termine perd l'appel ; `server.close()` sans `process.exit` le laisse aboutir. Sur un hôte qui suspend ou arrête une fonction une fois sa réponse envoyée (hébergement serverless de l'adaptateur Next.js), un appel de jeton qui survit à ses requêtes peut ne pas aboutir ou ne pas être enregistré. L'actualisation qui suit une actualisation perdue présente un jeton déjà consommé.
+- Une écriture de session échouée est retentée. Si elle échoue encore, les nouveaux jetons sont conservés en mémoire (au plus 1000 sessions, pendant au plus 10 minutes) et écrits par une requête ultérieure qui atteint la même instance. Une autre instance ne peut pas les voir, et une instance qui s'arrête les perd ; dans les deux cas, l'actualisation suivante présente un jeton déjà consommé.
+- Une session déconnectée via `/bff/logout` sur la même instance pendant que son actualisation était en cours n'est pas réécrite. Les autres suppressions sont traitées ci-dessous.
+
+`IBffSessionStore.SetAsync` crée aussi bien qu'il remplace ; le BFF lit donc la session juste avant de l'écrire. Entre ces deux appels, une suppression faite par une autre instance peut encore être écrasée. Un verrou inter-réplicas rend cela moins probable pour `/bff/logout`, sans l'exclure : la déconnexion attend le verrou 5 secondes puis supprime la session quand même, de sorte qu'une écriture de session en cours à ce moment peut faire réapparaître la session, tout comme une écriture qui se bloque plus de 3 secondes et arrive après la libération du verrou. La déconnexion back-channel ne prend pas le verrou ; sa suppression peut donc être écrasée par n'importe quelle instance ; les marqueurs d'arrêt (kill markers) du stockage .NET par défaut couvrent ce cas. Seul un stockage qui refuse une écriture pour une session supprimée exclut tout cela ; un stockage qui respecte le jeton d'annulation (.NET) ou annule lui-même une écriture dans les 3 secondes le rend moins probable.
 
 ## Déconnexion {#logout}
 
@@ -162,6 +194,8 @@ Un cache partagé ne suffit pas à lui seul. L'actualisation à exécution uniqu
 - **Enregistrez un `ILeaseProvider`** (quel que soit le backend). Les fournisseurs Azure, AWS et SQL en fournissent un via `AddAuthagonalClustering`. Voir [Mise à l'échelle](scaling).
 - **Implémentez `IBffRefreshLockStore` sur votre stockage de sessions** (`TryAcquireRefreshLockAsync(sessionId, ttl)` et `ReleaseRefreshLockAsync`). Il s'agit d'une écriture conditionnelle avec durée de vie, par exemple `SET NX PX` sur Redis. Le stockage par défaut ne peut pas l'offrir, car `IDistributedCache` ne propose pas d'écriture conditionnée à l'absence de la clé. Le stockage de sessions Node comporte l'équivalent, `acquireRefreshLock` / `releaseRefreshLock`.
 
+Le verrou est détenu pendant toute l'actualisation. Un bail `ILeaseProvider` est pris pour 30 secondes et renouvelé toutes les 10. `IBffRefreshLockStore` et le verrou Node ne peuvent pas être prolongés ; ils sont donc demandés pour 90 secondes (30 pour une déconnexion). Un verrou laissé derrière, par une instance qui meurt en le détenant ou par une libération qui échoue, retarde la prochaine actualisation de cette session de 30 secondes au plus avec un bail et de 90 avec les deux autres, sur une instance dont la libération a échoué autant que sur les autres ; les requêtes obtiennent entre-temps le jeton d'accès courant, ou un 503 une fois qu'il a expiré. Une instance qui détient de nouveaux jetons qu'elle n'a pas pu écrire continue de les servir tant que leur jeton d'accès reste valable, sans attendre le verrou. Un verrou accordé à une requête qui avait déjà été abandonnée est libéré à l'arrivée de la réponse.
+
 Sans l'un ni l'autre, le déploiement repose sur `Auth:RefreshTokenReuseGraceSeconds` de l'hôte d'authentification, qui vaut 0 (strict) par défaut dans l'hôte Server. Le BFF journalise un avertissement au démarrage lorsque le stockage de sessions semble partagé et qu'aucun verrou n'est présent.
 
 Un bail `ILeaseProvider` porte le nom du locataire suivi du SHA-256 de l'identifiant de session (`bff-refresh:<tenant>:<sha256>`) ; les versions précédentes utilisaient l'identifiant de session lui-même. Pendant une mise à niveau progressive, les anciennes et les nouvelles instances prennent donc des baux différents et ne s'excluent pas. Si une de chaque actualise la même session en même temps, les deux échangent le même jeton d'actualisation. Avec `Auth:RefreshTokenReuseGraceSeconds` à 0 (valeur par défaut de l'hôte Server), l'hôte d'authentification considère le second échange comme un rejeu : il révoque les jetons qu'il a émis à ce client pour cet utilisateur, et le BFF déconnecte la session. Avec une fenêtre de grâce, la seconde requête reçoit les jetons émis à la première. Définissez-en une le temps de la mise à niveau, ou arrêtez les anciennes instances avant de démarrer les nouvelles. `IBffRefreshLockStore` et le verrou Node sont inchangés. Une fois qu'aucune ancienne instance ne tourne, les baux portant les anciens noms peuvent être supprimés ; ces noms contiennent des identifiants de session.
@@ -175,3 +209,7 @@ Définissez `TenantQueryParam` (par exemple `"slug"`) et enregistrez un `IBffTen
 ## Jetons échangés pour une autre origine {#exchanged-tokens-for-another-origin}
 
 Le modèle à cookie ne permet pas d'atteindre un serveur de ressources situé sur une autre origine (par exemple une application en iframe que la SPA intègre). `TokenEndpointEnabled` ajoute `GET /bff/token?resource=<audience>`, qui renvoie `{ accessToken, expiresInSeconds }` pour un jeton **échangé** selon la RFC 8693 : destiné à une seule ressource de `TokenEndpointResources` (toute autre valeur donne un 400 `resource_not_allowed`), lié aux éventuelles valeurs `TokenEndpointExchangeParams` présentes dans la requête, et de courte durée. Le navigateur ne reçoit jamais le jeton principal de la session et ne doit conserver le jeton échangé qu'en mémoire. Le client du locataire a besoin de l'octroi d'échange de jetons et doit déclarer les ressources comme ses audiences. Un échange refusé donne un 403.
+
+### Échecs d'échange {#exchange-failures}
+
+Ceci vaut pour les `ExchangeRoutes` du proxy, `/bff/ws-ticket` et `/bff/token`. Un 5xx, un 408 ou un 429 du point de terminaison de jeton, une panne réseau, un délai dépassé ou un corps 2xx illisible reçoit pour réponse un 503 avec `Retry-After`, et la session est conservée. Toute autre réponse (tout autre 4xx, quelle que soit son `error`, et la `BffTokenException` ne portant qu'un message d'un `ITokenClient` personnalisé) donne un 403, journalisé au niveau Warning avec le statut et le code d'erreur. Aucune des deux n'est mise en cache.

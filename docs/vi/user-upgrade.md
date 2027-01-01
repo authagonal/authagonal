@@ -32,7 +32,8 @@ liên kết" là một đường nâng cấp hợp lệ, trường hợp điển
 tài khoản thật. Nếu bản triển khai của bạn không có đường như vậy, hãy để nó tắt (mặc định): khi đó mọi email đã tồn tại
 đều được coi là trùng lặp, và việc đăng ký trả về response thông thường không để lộ tài khoản có tồn tại hay không.
 
-## 1. Bật tính năng {#1-enable-it}
+## 1. Bật tính năng
+{: id="1-enable-it"}
 
 Việc nhận lại được kiểm soát bởi một tùy chọn bật duy nhất trong mục cấu hình `Auth` (gắn với `AuthOptions`):
 
@@ -56,7 +57,8 @@ Khi cờ tắt, một email đã tồn tại là trùng lặp. Khi cờ bật, m
 (không có `PasswordHash`) có thể được nhận lại; một tài khoản đã có mật khẩu thì **không bao giờ** bị đụng tới: việc
 đăng ký lại không thể ghi đè một thông tin xác thực thật.
 
-## 2. Việc nhận lại, từ đầu đến cuối {#2-the-claim-end-to-end}
+## 2. Việc nhận lại, từ đầu đến cuối
+{: id="2-the-claim-end-to-end"}
 
 Người dùng gọi endpoint đăng ký thông thường với email của tài khoản họ muốn nhận lại:
 
@@ -119,7 +121,8 @@ người dùng yêu cầu một liên kết mới bằng cách đăng ký lại.
 User id không bao giờ thay đổi, nên quyền truy cập dự án của khách, liên kết SCIM, tư cách thành viên nhóm, tất cả đều được giữ lại
 qua việc nâng cấp.
 
-## 3. Thực hiện nâng cấp ở downstream {#3-do-the-upgrade-downstream}
+## 3. Thực hiện nâng cấp ở downstream
+{: id="3-do-the-upgrade-downstream"}
 
 Việc xác nhận nhận lại gọi `ReprovisionAsync`, vốn khác với việc cấp phát thông thường ở chỗ chạy lại chu trình
 [TCC Try/Confirm/Cancel](provisioning) **ngay cả với các ứng dụng mà người dùng đã được
@@ -179,7 +182,8 @@ lần đăng ký không phải nhận lại mà bị một ứng dụng cấp ph
 Một `organizationId` (hoặc `customAttributes` bổ sung) trong response phê duyệt được hợp nhất vào người dùng và
 đi theo các token của họ.
 
-## 4. Truyền ngữ cảnh nâng cấp một cách an toàn {#4-pass-upgrade-context-safely}
+## 4. Truyền ngữ cảnh nâng cấp một cách an toàn
+{: id="4-pass-upgrade-context-safely"}
 
 `customAttributes` trên lời gọi đăng ký là cách lần nhận lại mang ngữ cảnh đăng ký (tên tổ chức, gói,
 giới thiệu) tới trình cấp phát của bạn. Chúng được **đặt tạm**, chỉ được áp dụng khi nhấp vào liên kết xác minh, và được lọc bởi

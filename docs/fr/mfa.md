@@ -83,8 +83,11 @@ Le flux de connexion avec MFA se déroule ainsi :
 | Politique | L'utilisateur a-t-il une MFA ? | Résultat |
 |---|---|---|
 | Toute | Oui | Renvoie `mfaRequired` : l'utilisateur doit vérifier |
+| Toute | Marqué comme ayant la MFA activée, sans aucun identifiant enregistré | Renvoie `mfaSetupRequired` : l'utilisateur doit s'enrôler |
 | `Disabled` / `Enabled` | Non | Cookie défini, connexion terminée |
 | `Required` | Non | Renvoie `mfaSetupRequired` : l'utilisateur doit s'enrôler |
+
+Un compte peut être marqué comme ayant la MFA activée et n'avoir aucun identifiant du tout ; c'est le plus souvent un compte [migré depuis ASP.NET Identity](migration#two-factor-users) avec des codes par e-mail ou SMS. Il n'y a rien avec quoi le mettre au défi ; la connexion lui demande donc de s'enrôler, que ce soit par mot de passe ou via une connexion SAML ou OIDC qui impose un défi MFA. Cela ne s'applique que lorsqu'aucun identifiant confirmé n'existe (un enrôlement à moitié terminé ne compte pas). Un compte qui a un identifiant enregistré, quel qu'il soit, est mis au défi, même lorsque cet identifiant ne peut pas être utilisé pour l'instant (codes de récupération épuisés, passkey que cet hôte ne peut pas vérifier, secret qui ne se déchiffre plus) ; un administrateur doit alors réinitialiser sa MFA.
 
 ### Défi MFA {#mfa-challenge}
 
@@ -117,7 +120,7 @@ Un défi absent, expiré ou déjà consommé renvoie `invalid_challenge`.
 
 ### Connexions fédérées {#federated-logins}
 
-Après une assertion SAML ou OIDC réussie, le serveur résout la même politique MFA effective. Un utilisateur enrôlé en MFA est redirigé vers la page de défi MFA hébergée (avec un `challengeId`) au lieu de recevoir une session ; un utilisateur sans MFA soumis à une politique `Required` est redirigé vers la page de configuration MFA (avec un `setupToken`). La session n'est marquée comme authentifiée par MFA qu'une fois la vérification terminée.
+Après une assertion SAML ou OIDC réussie, le serveur résout la même politique MFA effective. Un utilisateur enrôlé en MFA est redirigé vers la page de défi MFA hébergée (avec un `challengeId`) au lieu de recevoir une session ; un utilisateur sans MFA soumis à une politique `Required`, ou un utilisateur marqué comme ayant la MFA activée sans aucun identifiant enregistré, est redirigé vers la page de configuration MFA, avec le jeton de configuration dans un cookie HttpOnly plutôt que dans l'URL. La session n'est marquée comme authentifiée par MFA qu'une fois la vérification terminée.
 
 Ce défi est propre à chaque connexion : une connexion SAML ou OIDC dont `ChallengeMfaAfterLogin` vaut `false` ignore le défi local pour les utilisateurs qui arrivent par elle. La valeur par défaut est `true`.
 
@@ -127,7 +130,7 @@ Lorsque `mfaSetupRequired` est renvoyé, la réponse inclut un `setupToken`. Ce 
 
 ## Enrôlement MFA {#enrolling-mfa}
 
-Les utilisateurs enrôlent une MFA via les points de terminaison de configuration en libre-service. Ceux-ci exigent soit une session par cookie authentifiée, soit un jeton de configuration.
+Les utilisateurs enrôlent une MFA via les points de terminaison de configuration en libre-service. Ceux-ci exigent soit une session par cookie authentifiée, soit un jeton de configuration. Un jeton de configuration ne modifie plus les méthodes de connexion dès que le compte a un facteur (MFA activée et un authentificateur ou une passkey confirmés, ou un code de récupération non utilisé) : les appels de configuration et de confirmation répondent alors `403 mfa_required`, et l'utilisateur se reconnecte avec ce facteur.
 
 ### Quelles sessions peuvent modifier les facteurs {#which-sessions-can-change-factors}
 

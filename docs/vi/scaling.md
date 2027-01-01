@@ -12,7 +12,7 @@ Authagonal được thiết kế để mở rộng cả theo chiều dọc lẫn
 
 Mọi trạng thái bền vững được lưu trong store nền (Azure Table Storage, DynamoDB với backend AWS, hoặc PostgreSQL với backend SQL tự host). Không có trạng thái nào trong tiến trình đòi hỏi sticky session hay sự phối hợp giữa các instance:
 
-- **Khóa ký**: được tải từ Table Storage, làm mới mỗi giờ
+- **Khóa ký**: được tải từ Table Storage, làm mới mỗi giờ và khi khóa đang hoạt động hết hạn
 - **Authorization code và refresh token**: được lưu trong Table Storage với cơ chế bảo đảm chỉ dùng một lần
 - **Chống phát lại SAML**: ID của request được theo dõi trong Table Storage với thao tác xóa nguyên tử
 - **State OIDC và PKCE verifier**: được lưu trong Table Storage
@@ -97,6 +97,10 @@ builder.Services.AddAuthagonal(builder.Configuration,
 Việc **tạo** khóa ký tách biệt với việc vô hiệu hóa giới hạn cho leader nói trên, và không do nó điều khiển: mọi node gọi `EnsureActiveKeyAsync` lúc khởi động và ở mỗi lần làm mới theo `Auth:SigningKeyCacheRefreshMinutes`, nên khi `KeyRotationEnabled` tắt, tức mặc định, việc chuyển khóa ở mốc hết hạn 90 ngày hoàn toàn do đường đó điều khiển. Việc tạo khóa dùng một lease cluster ngắn riêng, nên nó chỉ có một bên ghi ở bất cứ đâu có cấu hình backend lease thực. Với mặc định trong tiến trình trên nhiều node thì không có sự phối hợp như vậy, và hai node cùng gặp một khóa hết hạn vào đúng một thời điểm có thể mỗi node tạo một khóa; cả hai đều nằm trong JWKS và token được ký bởi khóa nào cũng xác minh được, nhưng khóa nào được báo là đang hoạt động có thể dao động qua lại. Đây là thêm một lý do để cấu hình backend lease thực cho các bản triển khai nhiều node.
 
 Một nút ngừng ký bằng một khóa kể từ lần làm mới khóa tiếp theo sau khi khóa đó bị vô hiệu hóa hoặc dòng của nó bị xóa, kể cả khi lúc đó không đọc được mọi khóa khác. Khóa đã vô hiệu hóa không bao giờ trở lại làm khóa ký và vẫn nằm trong JWKS cho đến khi hết hạn; khóa đã xóa cũng rời khỏi JWKS. Nếu không khóa nào nút đọc được được phép ký, yêu cầu token trả về 503. Khi hoàn toàn không liệt kê được kho khóa, nút giữ nguyên các khóa đang có. `ISigningKeyStore` tùy chỉnh phải lưu `SigningKeyInfo.Deactivated`. Các khóa bị vô hiệu hóa bởi bản phát hành trước không có dấu này, vì vậy hãy xóa những khóa không được phép quay lại và nâng cấp mọi nút: một nút cũ có thể ghi lại khóa mà không có dấu đó.
+
+Một khóa đã lưu mà không đọc được, ví dụ trong khi bộ mã hóa dữ liệu lưu trữ không khả dụng, không bao giờ bị coi là thiếu. Nó được ghi log kèm id của nó và không bao giờ được dùng để ký. Một node đã công bố nó tiếp tục phục vụ khóa công khai của nó cho đến khi khóa đọc lại được hoặc thời gian lưu giữ của nó kết thúc; một node chưa bao giờ đọc được nó thì bỏ nó ra khỏi JWKS khi một khóa khác đang hoạt động, chưa hết hạn có thể ký. Nếu không, lần khởi động hoặc làm mới thất bại và không có gì được tạo ra, nên một node đang chạy tiếp tục ký bằng khóa nó đã lưu đệm cho đến khi khóa đó hết hạn, bị vô hiệu hóa hoặc dòng của nó bị xóa. Nếu khóa mã hóa bị mất vĩnh viễn, hãy xóa dòng được nêu tên.
+
+Một khóa kế nhiệm đã được công bố trước mà không đọc được sẽ được thay thế tối đa một lần, sau khi nó được một giờ tuổi. Khi có hai khóa kế nhiệm chưa hết hạn, không đọc được trở lên, không có gì thêm được công bố, và một lỗi nêu tên chúng.
 
 Xem trang [Cấu hình](configuration#cluster) để biết mọi thiết lập cluster.
 

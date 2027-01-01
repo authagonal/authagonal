@@ -32,7 +32,8 @@ Ist der Request nicht authentifiziert, leitet Authagonal an `/oidc/{connectionId
 
 ## Einrichtung {#setup}
 
-### 1. Einen OIDC-Anbieter anlegen {#1-create-an-oidc-provider}
+### 1. Einen OIDC-Anbieter anlegen
+{: id="1-create-an-oidc-provider"}
 
 **Option A, Konfiguration (empfohlen für statische Setups):**
 
@@ -96,7 +97,8 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 Der Body zum Anlegen akzeptiert `connectionName`, `metadataLocation`, `clientId` und `clientSecret` (alle Pflicht) sowie `iconUrl`, `redirectUrl` (ignoriert, optional), `organizationId`, `allowedDomains`, `passthroughParams`, `jitProvisioningEnabled` (Standard `false`), `challengeMfaAfterLogin` (Standard `true`), `allowUnstatedAuthTime` (Standard `false`) und `interactionPath`. Die Verbindungs-ID wird vom Server erzeugt und im Body der `201` zurückgegeben (das Client-Secret wird nie zurückgegeben). `metadataLocation` muss https verwenden und wird beim Anlegen gegen den Schutz für ausgehende Abrufe geprüft. Die übrigen Flags der obigen Tabelle (`SessionExpClaim`, `ShowOnLogin`, `IsExternalConnection`, `RevalidateOnRefresh` und der Rest) lassen sich über die Route zum Anlegen nicht setzen: Belegen Sie sie aus der Konfiguration vor oder schreiben Sie sie aus Hosting-Code über `IOidcProviderStore`. `PUT /api/v1/oidc/connections/{connectionId}` ändert ausschließlich `allowUnstatedAuthTime`; um etwas anderes zu ändern, löschen Sie die Verbindung und legen sie neu an (oder bearbeiten die Seed-Konfiguration). `GET /api/v1/oidc/connections/{connectionId}` und `DELETE` vervollständigen den Satz.
 
-### 2. SSO-Domain-Routing {#2-sso-domain-routing}
+### 2. SSO-Domain-Routing
+{: id="2-sso-domain-routing"}
 
 Ist `AllowedDomains` angegeben (in der Konfiguration oder über die API zum Anlegen), werden SSO-Domainzuordnungen automatisch registriert. Ohne Domain-Routing können Benutzer weiterhin über `/oidc/{connectionId}/login` zur OIDC-Anmeldung geleitet werden.
 
@@ -106,6 +108,13 @@ Ist `AllowedDomains` angegeben (in der Konfiguration oder über die API zum Anle
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Startet die OIDC-Anmeldung. Erzeugt PKCE, State und Nonce, leitet den Upstream-Scope und die durchgereichten Parameter aus `returnUrl` ab und leitet an den Autorisierungsendpunkt des IdP weiter (`loginHint` wird, sofern vorhanden, als `login_hint` an den Upstream gesendet). `404` bei einer unbekannten Verbindung. |
 | `GET /oidc/callback` | Verarbeitet den Callback des IdP. Tauscht den Code gegen Tokens, validiert das id_token, übernimmt jeden Claim, der kein Protokoll-Claim ist, als `federated:*` in das Cookie und legt den Benutzer an bzw. meldet ihn an. Antwortet der IdP mit einem Fehler (etwa bei einer abgebrochenen Anmeldung), landet der Browser auf `/login?error=oidc_error&error_description=...`. Auf einem Host mit [Branding-Sets](branding#branding-sets) wird, wenn der `state` mit dem State-Cookie des Browsers übereinstimmt, die `returnUrl` der Anmeldung an diese Adresse angehängt. Der `state` wird nicht verbraucht: Wer mit „Zurück“ zum Anbieter geht und die Anmeldung dort abschließt, wird weiterhin angemeldet. |
+
+## Upstream-Metadaten und Schlüsselrotation {#upstream-metadata-and-key-rotation}
+
+Das Discovery-Dokument und das JWKS einer Verbindung werden `Cache:OidcDiscoveryCacheMinutes` lang (Standard 60) zwischengespeichert, und Anmeldungen, die eintreffen, während ein Abruf läuft, teilen ihn sich.
+
+- **Schlüsselrotation:** Wenn ein id_token von keinem zwischengespeicherten Schlüssel verifiziert wird, werden beide erneut abgerufen und das Token wird noch einmal validiert, höchstens einmal alle 5 Minuten je Metadaten-URL. Ein erneut abgerufenes Dokument besteht dieselben Prüfungen wie das erste.
+- **Ausfall des IdP:** Schlägt ein Abruf fehl, wird das zuletzt gelesene Dokument weiter verwendet, bis zu 24 Stunden über den Ablauf seines Caches hinaus, und es wird eine Warnung protokolliert. Eine JWKS-Antwort ohne ein Array `keys`, etwa eine Wartungsseite oder ein JSON-Fehler, oder deren Array `keys` Einträge hat, von denen keiner ein Schlüssel ist, etwa `[null]`, zählt als fehlgeschlagener Abruf; ein leeres Array `keys` wird so genommen, wie es ist. Ein fehlgeschlagener Abruf wird 10 Sekunden lang nicht wiederholt. Auf einem Knoten, der keine frühere Kopie hat, schlägt die Anmeldung fehl: `/oidc/{connectionId}/login` leitet mit `error=oidc_error` an `returnUrl` weiter, so wie der Callback es tut, wenn er das Dokument nicht abrufen kann.
 
 ## Durchreichen von Scopes und Claims {#scope-and-claim-flow-through}
 

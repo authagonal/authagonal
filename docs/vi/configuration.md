@@ -55,6 +55,8 @@ Lưu trữ có thể được cấu hình theo một trong hai cách, cung cấp
 | `Auth:MfaChallengeExpiryMinutes` | `5` | Thời gian sống của token thử thách MFA |
 | `Auth:MfaSetupTokenExpiryMinutes` | `15` | Thời gian sống của setup token MFA (cho việc bắt buộc đăng ký) |
 | `Auth:WebAuthnAllowedHosts` | *(rỗng)* | Các host được phép đóng vai trò relying party WebAuthn. Rỗng chấp nhận mọi host (các bản triển khai hiện có tiếp tục hoạt động) và là một lỗ hổng: khi đó RP ID và origin mong đợi được suy ra từ chính request đang được kiểm tra. Trên một bản triển khai đa tenant, hãy liệt kê mọi host của tenant. Xem [MFA](mfa). |
+| `Auth:ShowAccountExport` | *(theo các route)* | Trang tài khoản có cung cấp **Download my data** hay không. Khi không đặt, nút chỉ hiển thị khi server map `GET /api/v1/account/export` đúng dưới đường dẫn đó; thư viện này không làm vậy, một host phải tự hiện thực. Trang đọc câu trả lời từ `GET /api/auth/profile`. `true` hiển thị nút bất kể, dành cho bản triển khai mà một gateway đứng trước server trả lời route đó, hoặc host map nó với một template khác. `false` ẩn nút. |
+| `Auth:ShowAccountErasure` | *(theo các route)* | Tương tự cho **Delete my account** và `POST /api/v1/account/erasure`. Khi cả hai nút đều ẩn, trang tài khoản không có khối "Your data". |
 | `Auth:Pbkdf2Iterations` | `100000` | Số vòng lặp PBKDF2 để hash mật khẩu |
 | `Auth:FailedLoginMinimumMilliseconds` | `250` | Mức sàn thời gian thực mà một lần đăng nhập thất bại bị giữ lại trước khi `invalid_credentials` được trả về, tính từ lúc bắt đầu request. Đóng kênh dò thời gian dùng để dò tìm người dùng: một tài khoản không tồn tại được kiểm tra với một hash giả ở định dạng PBKDF2 gốc, nhưng một tài khoản thật vẫn có thể giữ một hash bcrypt, Scrypt.NET hoặc ASP.NET Identity V3 được nhập vào với chi phí khác, nên không thể bảo đảm khối lượng công việc bằng nhau, và thứ được áp đặt là thời gian trôi qua bằng nhau. Hãy nâng giá trị này lên cao hơn hash chậm nhất mà bản triển khai đang giữ, ví dụ nếu bạn đã nhập bcrypt với cost trên 11, một hash Scrypt.NET `$s2$` với `N` cao, hoặc đã nâng `Pbkdf2Iterations` vượt xa mặc định. Một cảnh báo duy nhất được ghi vào lần đầu tiên một lần đăng nhập thất bại vượt quá mức này. `0` tắt phần độn thời gian và mở lại kênh dò. |
 | `Auth:RefreshTokenReuseGraceSeconds` | `0` | Cửa sổ ân hạn tùy chọn (giây) cho việc dùng lại refresh token đồng thời. `0` (mặc định) giữ tư thế nghiêm ngặt: mọi lần dùng lại một refresh token đã bị tiêu thụ sẽ thu hồi mọi token của cặp người dùng+client đó. Đặt `> 0` để coi một lần dùng lại trong cửa sổ là một lần thử lại lũy đẳng (giao lại các token kế tiếp), hữu ích cho các client di động có kết nối chập chờn. |
@@ -98,7 +100,7 @@ Lúc khởi động, quy tắc này được áp đặt dựa trên các tùy ch
 | Thiết lập | Mặc định | Mô tả |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `5` | Tuổi tối đa mà danh sách origin CORS đã lưu đệm còn được dùng để trả lời |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | Thời gian lưu đệm tài liệu OIDC discovery, và của các khóa ký của [issuer bên ngoài SCIM](scim#external-issuers) |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | Thời gian lưu đệm tài liệu discovery và JWKS của một IdP upstream; với hai thứ này, giá trị dưới 1 được đọc là 1. Một id_token mà các khóa đã lưu đệm không xác minh được sẽ khiến chúng được lấy lại sớm hơn, và nếu một lần lấy thất bại thì bản gần nhất được dùng thêm tối đa 24 giờ ([chi tiết](oidc-federation#upstream-metadata-and-key-rotation)). Đây cũng là thời gian lưu đệm các khóa ký của [issuer bên ngoài SCIM](scim#external-issuers) |
 | `Cache:SamlMetadataCacheMinutes` | `60` | Thời gian lưu đệm metadata của SAML IdP |
 | `Cache:OidcStateLifetimeMinutes` | `10` | Thời gian sống của tham số state trong ủy quyền OIDC |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | Thời gian sống của ID AuthnRequest SAML (chống phát lại) |
@@ -334,7 +336,7 @@ Thu hồi một refresh token tại `/connect/revocation` sẽ thu hồi các ac
 
 ### Ứng dụng cấp phát {#provisioning-apps}
 
-Mảng `ProvisioningApps` của một client (được đọc lúc authorize, `AuthorizeEndpoint.cs:578`; bộ nạp sẵn cấu hình không bind nó và các route client của Admin API không mang nó, nên host đặt nó trên bản ghi client đã lưu) tham chiếu tới các ID ứng dụng được định nghĩa trong section cấu hình `ProvisioningApps`. Khi người dùng ủy quyền qua client này, họ được cấp phát vào các ứng dụng đó qua TCC. Xem [Cấp phát](provisioning) để biết chi tiết.
+Mảng `provisioningApps` của một client (được đọc lúc authorize) nêu tên các ứng dụng mà người dùng của nó được cấp phát vào, qua TCC, khi họ ủy quyền qua client này. Đặt nó bằng [admin API](admin-api) của client (`POST /api/v1/clients` hoặc `PUT /api/v1/clients/{clientId}`). Cấu hình nạp sẵn `Clients` không mang trường này. Các ID ứng dụng là ID của các [ứng dụng cấp phát](#provisioning-apps-1): lấy từ app store khi có đăng ký một store, nếu không thì từ section cấu hình `ProvisioningApps`. Xem [Cấp phát](provisioning#2-assign-apps-to-clients) để biết chi tiết.
 
 ## Scope {#scopes}
 
@@ -362,7 +364,7 @@ Một trường bạn đặt sẽ ghi đè giá trị đã lưu ở mỗi lần 
 
 ## Ứng dụng cấp phát {#provisioning-apps-1}
 
-Định nghĩa các ứng dụng downstream mà người dùng cần được cấp phát vào:
+Định nghĩa các ứng dụng downstream mà người dùng cần được cấp phát vào. Section `ProvisioningApps` chỉ được đọc khi không có `IProvisioningAppStore` nào được đăng ký. Các provider Azure Table, AWS và SQL đều đăng ký một cái, nên với một provider lưu trữ bền vững, hãy định nghĩa ứng dụng qua [admin API](admin-api#provisioning-apps) thay vì trong `appsettings.json` (xem [Tùy biến cách phân giải ứng dụng](provisioning#custom-app-resolution)).
 
 ```json
 {
@@ -922,9 +924,7 @@ Thành phần này được cấu hình bằng code khi host dưới dạng thư
       "RequireClientSecret": false,
       "AllowOfflineAccess": true,
       "MfaPolicy": "Enabled",
-      "RequireConsent": false,
-      "BackChannelLogoutUri": "https://app.example.com/logout-callback",
-      "ProvisioningApps": ["backend"]
+      "BackChannelLogoutUri": "https://app.example.com/logout-callback"
     }
   ]
 }

@@ -21,7 +21,7 @@ POST /connect/par
 Content-Type: application/x-www-form-urlencoded
 ```
 
-La autenticación es la misma que en `/connect/token`: HTTP Basic con `client_id`/`client_secret`, o credenciales codificadas en el formulario. Los clientes confidenciales deben autenticarse; los clientes públicos envían sin secreto. Los fallos de autenticación del cliente devuelven `401` (según RFC 9126, a diferencia del endpoint de token, donde solo `invalid_client` es un 401).
+La autenticación es la misma que en `/connect/token`: HTTP Basic con `client_id`/`client_secret`, o credenciales codificadas en el formulario. Los clientes confidenciales deben autenticarse; los clientes públicos envían sin secreto. Los fallos de autenticación del cliente devuelven `401` (según RFC 9126, a diferencia del endpoint de token, donde solo `invalid_client` es un 401). Un cliente que supera el límite de frecuencia del secreto de cliente recibe en su lugar `429 temporarily_unavailable` con `Retry-After`.
 
 El cuerpo del formulario lleva los mismos parámetros que normalmente irían en `/connect/authorize` (`response_type`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `nonce`, `resource`, etc.). El propio `request_uri` se rechaza: el apartado 2.1 de la especificación prohíbe encadenar una PAR. Si el cuerpo lleva un `client_id`, debe coincidir con el cliente autenticado. Al igual que el endpoint de token, la ruta rechaza una solicitud `http` en texto plano salvo que esté establecido `AuthagonalProtocolOptions.AllowInsecureHttp`.
 

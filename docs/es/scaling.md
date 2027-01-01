@@ -12,7 +12,7 @@ Authagonal está diseñado para escalar tanto vertical como horizontalmente sin 
 
 Todo el estado persistente se guarda en el almacén subyacente (Azure Table Storage, DynamoDB en el backend de AWS o PostgreSQL en el backend SQL autoalojado). No hay estado en proceso que requiera sesiones persistentes (sticky sessions) ni coordinación entre instancias:
 
-- **Claves de firma**: se cargan desde Table Storage y se renuevan cada hora
+- **Claves de firma**: se cargan desde Table Storage y se renuevan cada hora y a medida que caduca la clave activa
 - **Códigos de autorización y tokens de actualización**: se guardan en Table Storage con uso único garantizado
 - **Prevención de reproducción en SAML**: los ID de solicitud se registran en Table Storage con eliminación atómica
 - **State de OIDC y verificadores PKCE**: se guardan en Table Storage
@@ -97,6 +97,10 @@ builder.Services.AddAuthagonal(builder.Configuration,
 La **generación** de claves de firma es independiente de esa desactivación reservada al líder y no depende de ella: todos los nodos llaman a `EnsureActiveKeyAsync` al arrancar y en cada renovación de `Auth:SigningKeyCacheRefreshMinutes`, de modo que con `KeyRotationEnabled` desactivado (el valor por defecto), la sustitución al caducar a los 90 días depende por completo de esa vía. La generación toma su propio arrendamiento breve del clúster, así que solo escribe un nodo siempre que haya configurado un backend de arrendamiento real. Con el valor por defecto en proceso en varios nodos no existe esa coordinación, y dos nodos que lleguen a una clave caducada en el mismo momento pueden generar una cada uno; ambas acaban en el JWKS y los tokens firmados con cualquiera de ellas se verifican, pero la clave que se indica como activa puede alternar. Es otro motivo para configurar un backend de arrendamiento real en despliegues con varios nodos.
 
 Un nodo deja de firmar con una clave en su siguiente actualización de claves después de que la clave se desactive o se elimine su fila, aunque en ese momento no puedan leerse todas las demás claves. Una clave desactivada nunca vuelve a ser la clave de firma y permanece en el JWKS hasta que caduca; una eliminada desaparece también del JWKS. Si ninguna clave que el nodo pueda leer puede firmar, las solicitudes de token responden 503. Mientras el almacén de claves no pueda listarse en absoluto, el nodo conserva las claves que tiene. Un `ISigningKeyStore` propio debe persistir `SigningKeyInfo.Deactivated`. Las claves desactivadas por una versión anterior no llevan esa marca: elimine las que no deban volver y actualice todos los nodos, porque uno antiguo puede volver a escribir una clave sin ella.
+
+Una clave guardada que no se puede leer, por ejemplo mientras el cifrado en reposo no está disponible, nunca se trata como si faltara. Se registra con su id y nunca se firma con ella. Un nodo que ya la había publicado sigue sirviendo su clave pública hasta que la clave se pueda volver a leer o termine su retención; un nodo que nunca la leyó la deja fuera del JWKS mientras otra clave activa y no caducada pueda firmar. En caso contrario, el arranque o la renovación falla y no se genera nada, así que un nodo en ejecución sigue firmando con la clave que tiene en caché hasta que esa clave caduque, se desactive o se elimine su fila. Si la clave de cifrado se ha perdido definitivamente, elimine la fila indicada.
+
+Un sucesor que se publicó por adelantado y no se puede leer se reemplaza como máximo una vez, cuando ya tiene una hora de antigüedad. Con dos o más sucesores ilegibles y no caducados no se publica nada más, y un error los nombra.
 
 Consulte la página de [Configuración](configuration#cluster) para ver todos los ajustes del clúster.
 

@@ -141,7 +141,8 @@ Le site de documentation est organisé par répertoires. Les pages anglaises son
 
 Pour prendre en charge une nouvelle langue (par exemple l'italien, `it`) :
 
-### 1. Serveur {#1-server}
+### 1. Serveur
+{: id="1-server"}
 
 Créez un nouveau fichier `.resx` en copiant le fichier anglais et en traduisant les valeurs :
 
@@ -155,7 +156,8 @@ Ajoutez `"it"` à `SupportedLocales.All` dans `src/Authagonal.Server/Services/Su
 public static readonly string[] All = ["en", "zh-Hans", "de", "fr", "es", "vi", "pt", "ja", "ar", "af", "hi", "it"];
 ```
 
-### 2. Interface de connexion {#2-login-ui}
+### 2. Interface de connexion
+{: id="2-login-ui"}
 
 Créez un nouveau fichier JSON de traduction en copiant `en.json` et en traduisant les valeurs :
 
@@ -172,7 +174,8 @@ import it from './it.json';
 { code: 'it', label: 'Italiano', resource: it },
 ```
 
-### 3. Documentation {#3-documentation}
+### 3. Documentation
+{: id="3-documentation"}
 
 Créez un nouveau répertoire contenant les fichiers markdown traduits :
 

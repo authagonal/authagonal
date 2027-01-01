@@ -1,9 +1,7 @@
-using System.Security.Cryptography;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
 using Authagonal.Server;
-using Authagonal.Server.Services;
 using CustomAuthServer.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -44,74 +42,9 @@ app.MapGet("/custom/health", () => Results.Ok(new
     timestamp = DateTimeOffset.UtcNow
 }));
 
-// ---------------------------------------------------------------------------
-// Demo: public self-service registration (no admin JWT required)
-// ---------------------------------------------------------------------------
-app.MapPost("/api/auth/register", async (
-    RegisterRequest request,
-    HttpContext http,
-    IUserStore userStore,
-    PasswordHasher passwordHasher,
-    IAuthHook authHook,
-    IRateLimiter rateLimiter,
-    CancellationToken ct) =>
-{
-    // This is an anonymous, antiforgery-disabled account-creation endpoint on a PUBLIC demo host, and
-    // it had no bound of any kind: a script could mint accounts (all with EmailConfirmed = true) as
-    // fast as the storage account would take them, which is both a free-storage sink and a way to make
-    // the demo look compromised. The purge service only removes them after 24 hours. A per-IP budget
-    // is the cheapest thing that makes the endpoint self-limiting without asking a demo visitor to
-    // solve a captcha.
-    var ip = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-    if (await rateLimiter.IsRateLimitedAsync($"demo-register|{ip}", 5, TimeSpan.FromHours(1), ct))
-        return Results.Json(new { error = "rate_limited", message = "Too many registrations from this address. Try again later." }, statusCode: 429);
-
-    if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrWhiteSpace(request.Password))
-        return Results.Json(new { error = "email_and_password_required" }, statusCode: 400);
-
-    var email = request.Email.Trim();
-    if (request.Password.Length < 8)
-        return Results.Json(new { error = "password_too_short", message = "Password must be at least 8 characters" }, statusCode: 400);
-
-    var existing = await userStore.FindByEmailAsync(email, ct);
-    if (existing is not null)
-        return Results.Json(new { error = "email_already_registered" }, statusCode: 409);
-
-    var user = new AuthUser
-    {
-        Id = Guid.NewGuid().ToString(),
-        Email = email,
-        NormalizedEmail = email.ToUpperInvariant(),
-        PasswordHash = passwordHasher.HashPassword(request.Password),
-        EmailConfirmed = true, // Demo: skip email verification
-        FirstName = request.FirstName?.Trim(),
-        LastName = request.LastName?.Trim(),
-        LockoutEnabled = true,
-        SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
-        CreatedAt = DateTimeOffset.UtcNow,
-    };
-
-    await userStore.CreateAsync(user, ct);
-    await authHook.OnUserCreatedAsync(user.Id, user.Email, "self-registration", ct);
-
-    return Results.Json(new
-    {
-        userId = user.Id,
-        email = user.Email,
-        firstName = user.FirstName,
-        lastName = user.LastName,
-        createdAt = user.CreatedAt,
-    }, statusCode: 201);
-}).DisableAntiforgery();
-
 app.MapFallbackToFile("index.html");
 
 app.Run();
-
-// ---------------------------------------------------------------------------
-// Request DTOs
-// ---------------------------------------------------------------------------
-public sealed record RegisterRequest(string? Email, string? Password, string? FirstName, string? LastName);
 
 // ---------------------------------------------------------------------------
 // Background service: purge demo users older than 24 hours

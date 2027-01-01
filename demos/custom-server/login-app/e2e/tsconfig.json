@@ -1,0 +1,18 @@
+{
+  // Type-checks the browser test on its own: `npx tsc -p e2e`. Not referenced from tsconfig.json, so the
+  // app's build never sees this directory.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["*.ts"]
+}

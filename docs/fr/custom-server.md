@@ -97,7 +97,7 @@ Enregistrez vos implémentations **avant** d'appeler `AddAuthagonal()` : Authag
 |---|---|---|
 | `IEmailService` | Envoyer les e-mails de vérification, de réinitialisation du mot de passe et d'avis de compte existant | Expéditeur Resend intégré lorsque `Email:ResendApiKey` est défini ; sinon aucune action (les messages sont ignorés sans avertissement) |
 | `IAuthHook` | Contrôler ou auditer les événements de connexion, d'inscription et de jeton | Aucune action |
-| `IProvisioningOrchestrator` | Provisionner les utilisateurs dans les applications en aval au moment de l'autorisation | Provisionnement TCC |
+| `IProvisioningOrchestrator` | Provisionner les utilisateurs dans les applications en aval lors de leur création et au moment de l'autorisation | Provisionnement TCC |
 | `ISecretProvider` | Résoudre les secrets des clients | Texte en clair (ou Key Vault avec `SecretProvider:VaultUri`) |
 
 #### Exemple : hook d'audit {#example-audit-hook}
@@ -209,13 +209,13 @@ Pour les déploiements exposés au public, désactivez les endpoints d'administr
 dotnet run
 ```
 
-Le serveur démarre sur l'URL configurée et sert le document de découverte OIDC sur `/.well-known/openid-configuration`, l'interface de connexion sur `/login`, ainsi que toutes les API d'authentification et d'administration.
+Le serveur démarre sur l'URL configurée et sert le document de découverte OIDC sur `/.well-known/openid-configuration` ainsi que toutes les API d'authentification et d'administration. Le paquet `Authagonal.Server` ne contient aucun fichier d'interface ; il n'y a donc pas d'interface de connexion sur `/login` tant que vous n'en avez pas compilé une dans `wwwroot` (partie 2).
 
 ---
 
 ## Partie 2 : interface de connexion personnalisée {#part-2-custom-login-ui}
 
-La SPA de connexion par défaut fonctionne telle quelle, mais vous pouvez la remplacer par votre propre application React, qui importe des composants et des clients d'API depuis le paquet npm `@authagonal/login`.
+L'image Docker est livrée avec la SPA de connexion par défaut. Le paquet NuGet, non : un hôte qui utilise la bibliothèque compile donc la sienne dans `wwwroot`. Cette partie le fait avec une application React qui importe des composants et des clients d'API depuis le paquet npm `@authagonal/login`.
 
 ### Créer la structure du frontend {#scaffold-the-frontend}
 

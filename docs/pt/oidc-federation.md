@@ -32,7 +32,8 @@ Quando o pedido não está autenticado, o Authagonal redireciona para `/oidc/{co
 
 ## Configuração {#setup}
 
-### 1. Criar um fornecedor OIDC {#1-create-an-oidc-provider}
+### 1. Criar um fornecedor OIDC
+{: id="1-create-an-oidc-provider"}
 
 **Opção A, configuração (recomendada para cenários estáticos):**
 
@@ -96,7 +97,8 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 O corpo de criação aceita `connectionName`, `metadataLocation`, `clientId` e `clientSecret` (todos obrigatórios), mais `iconUrl`, `redirectUrl` (ignorado, opcional), `organizationId`, `allowedDomains`, `passthroughParams`, `jitProvisioningEnabled` (predefinição `false`), `challengeMfaAfterLogin` (predefinição `true`), `allowUnstatedAuthTime` (predefinição `false`) e `interactionPath`. O ID da ligação é gerado pelo servidor e devolvido no corpo `201` (o segredo do cliente nunca é devolvido). `metadataLocation` tem de ser https e é verificado face à proteção de pedidos de saída no momento da criação. Os restantes indicadores da tabela acima (`SessionExpClaim`, `ShowOnLogin`, `IsExternalConnection`, `RevalidateOnRefresh` e os demais) não podem ser definidos através da rota de criação: carregue-os a partir da configuração ou escreva-os através de `IOidcProviderStore` a partir do código do anfitrião. `PUT /api/v1/oidc/connections/{connectionId}` altera `allowUnstatedAuthTime` e mais nada; para alterar outra coisa, elimine a ligação e crie-a de novo (ou edite a configuração de inicialização). `GET /api/v1/oidc/connections/{connectionId}` e `DELETE` completam o conjunto.
 
-### 2. Encaminhamento por domínio SSO {#2-sso-domain-routing}
+### 2. Encaminhamento por domínio SSO
+{: id="2-sso-domain-routing"}
 
 Quando `AllowedDomains` é especificado (na configuração ou através da API de criação), os mapeamentos de domínios SSO são registados automaticamente. Sem encaminhamento por domínio, os utilizadores podem continuar a ser direcionados para o início de sessão OIDC através de `/oidc/{connectionId}/login`.
 
@@ -106,6 +108,13 @@ Quando `AllowedDomains` é especificado (na configuração ou através da API de
 |---|---|
 | `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | Inicia o início de sessão OIDC. Gera PKCE + state + nonce, deriva o âmbito a montante e os parâmetros reencaminhados a partir de `returnUrl` e redireciona para o endpoint de autorização do IdP (`loginHint`, quando presente, é enviado a montante como `login_hint`). `404` para uma ligação desconhecida. |
 | `GET /oidc/callback` | Trata o callback do IdP. Troca o código por tokens, valida o id_token, guarda todas as claims que não são de protocolo no cookie como `federated:*` e cria o utilizador ou inicia-lhe a sessão. Quando o IdP responde com um erro (um início de sessão cancelado, por exemplo), o navegador chega a `/login?error=oidc_error&error_description=...`. Num host com [conjuntos de personalização](branding#branding-sets), se o `state` corresponder ao cookie de estado do navegador, o `returnUrl` do início de sessão é acrescentado a esse endereço. O `state` não é consumido, pelo que voltar atrás até ao fornecedor e concluir aí o início de sessão continua a funcionar. |
+
+## Metadados a montante e rotação de chaves {#upstream-metadata-and-key-rotation}
+
+O documento de descoberta e o JWKS de uma ligação são mantidos em cache durante `Cache:OidcDiscoveryCacheMinutes` (predefinição 60), e os inícios de sessão que chegam enquanto uma obtenção está em curso partilham-na.
+
+- **Rotação de chaves:** quando um id_token não é verificado por nenhuma chave em cache, ambos são obtidos de novo e o token é validado mais uma vez, no máximo uma vez a cada 5 minutos por URL de metadados. Um documento obtido de novo passa pelas mesmas verificações que o primeiro.
+- **Indisponibilidade do IdP:** quando uma obtenção falha, o último documento lido continua a ser usado, até 24 horas para além da expiração da sua cache, e é registado um aviso (Warning). Uma resposta JWKS sem uma matriz `keys`, como uma página de manutenção ou um erro JSON, ou cuja matriz `keys` tenha entradas nenhuma das quais é uma chave, como `[null]`, conta como uma obtenção falhada; uma matriz `keys` vazia é aceite tal como é dada. Uma obtenção falhada não é repetida durante 10 segundos. Num nó que não tenha nenhuma cópia anterior, o início de sessão falha: `/oidc/{connectionId}/login` redireciona para `returnUrl` com `error=oidc_error`, tal como faz o callback quando não consegue obter o documento.
 
 ## Propagação de âmbitos e claims {#scope-and-claim-flow-through}
 

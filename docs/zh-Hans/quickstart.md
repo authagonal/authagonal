@@ -8,7 +8,8 @@ locale: zh-Hans
 
 5 分钟内在本地运行 Authagonal。
 
-## 1. 启动服务器 {#1-start-the-server}
+## 1. 启动服务器
+{: id="1-start-the-server"}
 
 ```bash
 docker compose up
@@ -18,7 +19,8 @@ docker compose up
 
 > compose 文件设置了 `Auth__AllowInsecureHttp=true`，因为 RFC 6749 §3.1/§3.2 要求授权端点和令牌端点使用 TLS，否则 Authagonal 会拒绝发往 `/connect/*` 的明文请求。这个开关只适用于本机开发。任何其他人能够访问的部署，都必须放在一个终止 TLS 并转发 `X-Forwarded-Proto: https` 的代理之后，并移除该开关：参见[安装](installation)。
 
-## 2. 确认服务正在运行 {#2-verify-its-running}
+## 2. 确认服务正在运行
+{: id="2-verify-its-running"}
 
 ```bash
 # Health check
@@ -31,7 +33,8 @@ curl http://localhost:8080/.well-known/openid-configuration
 curl http://localhost:8080/login
 ```
 
-## 3. 注册客户端 {#3-register-a-client}
+## 3. 注册客户端
+{: id="3-register-a-client"}
 
 在 `appsettings.json` 中添加一个客户端（也可以通过环境变量传入）：
 
@@ -55,7 +58,8 @@ curl http://localhost:8080/login
 
 客户端会在启动时预置，每次部署都运行也是安全的。
 
-## 4. 发起登录 {#4-initiate-a-login}
+## 4. 发起登录
+{: id="4-initiate-a-login"}
 
 将用户重定向到：
 
@@ -74,7 +78,8 @@ http://localhost:8080/connect/authorize
 
 > **第一个用户：**在 `http://localhost:8080/login/register` 注册一个，或通过 [Admin API](admin-api) 创建。自助注册会发送一封验证邮件，而在未配置邮件发送方的情况下（本地默认如此），这封邮件会被丢弃。因此在本地测试时，可以设置 `Auth__AutoConfirmEmailDomains__0=example.dev`（填写你注册时使用的任意域名）以跳过验证，或者配置 `Email:ResendApiKey` + `Email:SenderEmail`。参见[配置 → 邮件](configuration#email)。
 
-## 5. 兑换授权码 {#5-exchange-the-code}
+## 5. 兑换授权码
+{: id="5-exchange-the-code"}
 
 ```bash
 curl -X POST http://localhost:8080/connect/token \

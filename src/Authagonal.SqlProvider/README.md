@@ -57,8 +57,7 @@ CREATE TABLE "Users" (
 );
 ```
 
-Table names match the other backends one-for-one, so a backup taken on Azure or AWS restores here
-without renaming anything.
+Table names match the other backends one-for-one.
 
 `COLLATE "C"` is load-bearing. The key scheme is byte-ordinal throughout — prefix bounds, the
 env-partition range, the grant expiry sweep, keyset paging — and a database created with a linguistic
@@ -84,7 +83,7 @@ window, no explicit transaction, no lock held across a round trip:
 
 Neither backend expires rows on its own the way DynamoDB TTL does, so `SqlExpiryReaper` (registered
 automatically) sweeps the transient tables — SAML replay ids, OIDC state, MFA challenges, upstream
-refresh tokens, the revocation list. Those rows are already ignored on read once expired; the sweep is
+refresh tokens, the revocation list, rate-limit counters. Those rows are already ignored on read once expired; the sweep is
 space reclamation, not correctness. Grant expiry is deliberately *not* handled there: grants span
 three tables that must be cleaned together with their tombstones, so `IGrantStore.RemoveExpiredAsync`
 stays the single owner.
@@ -95,7 +94,7 @@ The `IFieldCipher` / `IIndexTokenizer` seams work exactly as on the other backen
 before `AddSqlStorage` and the user document is encrypted and lookup keys become blind-index tokens;
 leave them out and the layout is plaintext. Rows written before you turned encryption on keep
 resolving, and `IUserStore.ReindexUserAsync` backfills them — so it can be switched on without
-downtime. For key material, pair with the HashiCorp Vault Transit signer.
+downtime.
 
 The same seam covers the `SigningKeys` table, whose `keyMaterialJson` is the *private* half of the
 token-signing key. That one is worth calling out, because the SQL backend changes its blast radius. On
@@ -164,6 +163,9 @@ identical to the other backends.
 
 ## Custom dialects
 
-`ISqlDialect` is small: a connection, the DDL, a JSON accessor and a JSON setter, and how to qualify a table name.
+`ISqlDialect` is small: a backend name (`Name`), a connection and its per-connection setup (`CreateConnection`,
+`PrepareAsync`), the DDL and a check of an existing table (`CreateTableStatements`, `VerifyTableAsync`), a JSON
+accessor, setter and parameter placeholder (`AttrExpression`, `AttrsWith`, `AttrsParameter`), and how to qualify
+a table name (`TableRef`). Only `KeysCanHoldNul` has a default (`true`); override it if your text keys cannot hold NUL.
 Everything else is SQL both engines accept verbatim. Implement it and pass your own `SqlDataSource` to
 `AddAuthagonalSqlStorage` to target another engine.

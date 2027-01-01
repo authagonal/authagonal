@@ -680,7 +680,7 @@ Deletes every membership, then the organization. Deleting an organization also d
 GET /api/v1/organizations/{id}/members?cursor={cursor}&limit={limit}
 ```
 
-A page, in user id order, of `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` and `name` come from the user record and are null when it no longer exists. `roles` are the roles this API sets. `groupRoles` are those the member's [SCIM groups](scim#groups) give, left out when empty. `scim` is `{ "userName", "externalId", "createdAccount", "roleNames" }`, what the organization's [directory](scim#members) calls the member, left out when SCIM has never touched the membership. `404 organization_not_found`, `400 invalid_cursor`. A [`removed`](organizations#granting-membership) membership is not listed and cannot be updated (`404 membership_not_found`). Adding the person replaces it, and [removing](#remove-member) it clears the account's `organizationId` where that names this organization.
+A page, in user id order, of `{ "organizationId", "userId", "email", "name", "status", "roles", "groupRoles", "scim", "createdAt", "updatedAt" }`; `email` and `name` come from the user record and are null when it no longer exists. `roles` are the roles this API sets. `groupRoles` are those the member's [SCIM groups](scim#groups) give, left out when empty. `scim` is `{ "userName", "refusedUserName", "externalId", "createdAccount", "roleNames", "turnedOff" }`, what the organization's [directory](scim#members) calls the member, left out when SCIM has never linked the membership. Inside it, `userName`, `refusedUserName`, `externalId` and `roleNames` are left out when unset, and `turnedOff` when false. `turnedOff` is true where the directory sent `active: false` for somebody who was never a member and whom it could not have taken in. `404 organization_not_found`, `400 invalid_cursor`. A [`removed`](organizations#granting-membership) membership is not listed and cannot be updated (`404 membership_not_found`). Adding the person replaces it, and [removing](#remove-member) it clears the account's `organizationId` where that names this organization.
 
 ### Add Member
 
@@ -710,7 +710,7 @@ Content-Type: application/json
 { "status": "suspended", "roles": [] }
 ```
 
-Both fields are optional. Returns `200` with the membership. A change of roles on its own fires `organization.member.roles_changed`, and a change of status fires `organization.member.invited`, `organization.member.joined` or `organization.member.suspended`, when events are on. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`.
+Both fields are optional. Returns `200` with the membership. A change of roles on its own fires `organization.member.roles_changed`, and a change of status fires `organization.member.invited`, `organization.member.joined` or `organization.member.suspended`, when events are on. `404 membership_not_found`, `400 invalid_status`, `400 invalid_role`, `409 membership_changed` (the membership kept changing while this update was being written; send it again).
 
 ### Remove Member
 

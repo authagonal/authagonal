@@ -23,7 +23,7 @@ docker run -p 10002:10002 mcr.microsoft.com/azure-storage/azurite azurite-table 
 
 # Build the login SPA and start the server
 cd demos/custom-server
-dotnet run
+dotnet run --urls http://localhost:8080
 ```
 
 ## 2. Sample App (`sample-app/`)
@@ -39,10 +39,10 @@ This demonstrates the "use Authagonal as your IdP" model — your app redirects 
 
 ```bash
 # Terminal 1: Authagonal (use the custom-server or stock Docker image)
-cd demos/custom-server && dotnet run
+cd demos/custom-server && dotnet run --urls http://localhost:8080
 
 # Terminal 2: Sample API
-cd demos/sample-app/SampleApp.Api && dotnet run
+cd demos/sample-app/SampleApp.Api && dotnet run --urls http://localhost:5001
 
 # Terminal 3: Sample frontend
 cd demos/sample-app/frontend && npm install && npm run dev

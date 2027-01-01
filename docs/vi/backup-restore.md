@@ -26,9 +26,11 @@ dotnet run --project tools/Authagonal.Backup -- \
 | `--tables <t1,t2,...>` | Danh sách bảng phân cách bằng dấu phẩy (mặc định: mọi bảng của Authagonal) |
 | `--prefix <prefix>` | Tiền tố tên bảng (cho lưu trữ đa tenant) |
 | `--gzip` | Nén các tệp sao lưu bằng gzip (`.jsonl.gz`) |
-| `--encryption-key <base64>` | Khóa mã hóa khóa (KEK) AES-256 dài 32 byte. Mã hóa mọi tệp dữ liệu. Hãy giữ nó **bên ngoài** đích sao lưu. Cũng đọc từ `BACKUP_ENCRYPTION_KEY` (nên dùng cách này; xem bên dưới). |
+| `--encryption-key <base64>` | Khóa mã hóa khóa (KEK) AES-256 dài 32 byte. Mã hóa mọi tệp dữ liệu và tệp `_tombstones`. Hãy giữ nó **bên ngoài** đích sao lưu. Cũng đọc từ `BACKUP_ENCRYPTION_KEY` (nên dùng cách này; xem bên dưới). |
 | `--manifest-key <base64>` | Khóa HMAC dài ≥32 byte. Ký manifest để bước khôi phục chứng minh được rằng các hash đã ghi không bị viết lại cùng với các tệp. Hãy giữ nó **bên ngoài** đích sao lưu. Cũng đọc từ `BACKUP_MANIFEST_KEY` (nên dùng cách này; xem bên dưới). |
 | `--dry-run` | Hiển thị những gì sẽ được sao lưu mà không ghi |
+
+Cả hai công cụ đều kiểm tra toàn bộ dòng lệnh trước khi kết nối tới bất cứ thứ gì. Một đối số chúng không biết, một tùy chọn thiếu giá trị hoặc một giá trị chúng không đọc được (một công tắc được cho giá trị khác `true` hoặc `false`, một `--mode` không xác định) sẽ được báo và công cụ thoát với mã `1`. Một công tắc đứng một mình nghĩa là `true`, `--DryRun` giống với `--dry-run`, tên và giá trị của công tắc và chế độ không phân biệt chữ hoa chữ thường, `--name=value` dùng được như `--name value`, và `--help` liệt kê các tùy chọn.
 
 ### Định dạng đầu ra {#output-format}
 
@@ -64,7 +66,11 @@ Giá trị entity được giữ nguyên chính xác qua vòng sao lưu và khô
 
 ### Kiểm tra tính toàn vẹn {#integrity-verification}
 
-Mỗi manifest sao lưu có một từ điển `FileHashes` ánh xạ tên tệp tới hash SHA-256 của chúng. Trong khi khôi phục, mỗi tệp được kiểm tra với hash đã ghi (dựa trên chính lượt đọc mà các entity được áp dụng từ đó, nên những byte được kiểm tra chính là những byte được ghi) trước khi bất kỳ dữ liệu nào của nó tới được bảng. Một tệp không qua được bước kiểm tra, một tệp dữ liệu không có trong manifest, hay một tệp có trong manifest nhưng thiếu trong kho đều làm hủy bước khôi phục. Các bản sao lưu được ghi trước khi có tính năng hash toàn vẹn (không có `FileHashes`) không thể được kiểm tra và bị từ chối trừ khi có `--allow-unverified`. Có thể tắt việc kiểm tra bằng code qua `RestoreOptions.VerifyIntegrity` (mặc định `true`).
+Mỗi manifest sao lưu có một từ điển `FileHashes` ánh xạ tên tệp tới hash SHA-256 của chúng. Bước khôi phục kiểm tra toàn bộ bản sao lưu trước khi thay đổi bất cứ thứ gì: mọi tệp trong phạm vi, kể cả tệp tombstone, được sao chép vào một tệp tạm, được kiểm tra với hash đã ghi, được giải mã, giải nén và phân tích từng dòng, và sau đó các hàng được ghi từ chính các bản sao đó, nên những byte được kiểm tra chính là những byte được ghi. Một tệp không qua được bất kỳ bước nào trong số này, một tệp dữ liệu không có trong manifest, hay một tệp có trong manifest nhưng thiếu trong kho đều khiến bước khôi phục bị từ chối mà đích không bị đụng tới, và thông báo nêu tên tệp. `--dry-run` chạy cùng các bước kiểm tra. Các bản sao lưu được ghi trước khi có tính năng hash toàn vẹn (không có `FileHashes`) không thể được kiểm tra và bị từ chối trừ khi có `--allow-unverified`. Một bản sao lưu không ghi nhận được gì (mọi bảng và số tombstone đều bằng 0) không ghi tệp nào nên không có hash; nó khôi phục được mà không cần tùy chọn đó, và một tệp tìm thấy trong đó bị từ chối vì không được liệt kê. Một backup id không có manifest và không có tệp nào bị từ chối là không tìm thấy, bất kể đặt tùy chọn nào. Một bản sao lưu mà manifest ghi có hàng cho một bảng trong phạm vi nhưng bảng đó không có tệp dữ liệu sẽ bị từ chối ở mọi chế độ khôi phục, dù việc kiểm tra đang bật hay tắt; `--tables` có thể khôi phục các bảng khác, trừ khi manifest còn ghi một hash cho tệp bị thiếu, điều này từ chối toàn bộ bước khôi phục khi việc kiểm tra đang bật. Merge và rollup cũng từ chối đầu vào như vậy, và cả đầu vào mà tệp dữ liệu của một bảng được ghi là có hàng lại không chứa hàng nào. Một bản sao lưu mà manifest ghi có thao tác xóa nhưng không có tệp tombstone bị từ chối ở cùng những chỗ đó, vì nếu không các hàng đã xóa sẽ vẫn còn; `--tables` không gỡ bỏ điều này. `RestoreOptions.ApplyTombstones = false` khôi phục các hàng của nó mà không áp dụng các thao tác xóa (`Authagonal.Restore` không có tùy chọn cho việc này), trừ khi manifest ghi một hash cho tệp bị thiếu và việc kiểm tra đang bật. Có thể tắt việc kiểm tra bằng code qua `RestoreOptions.VerifyIntegrity` (mặc định `true`); các tệp vẫn được đọc và phân tích toàn bộ trước khi có gì thay đổi.
+
+Trước khi đụng tới bảng đầu tiên, mọi tên bảng mà bước khôi phục sẽ ghi, kể cả `--prefix`, được kiểm tra theo quy tắc của Azure (3 đến 63 chữ cái và chữ số, không bắt đầu bằng chữ số, và không phải `tables`), cả khi chạy dry run.
+
+Sau đó các bảng được áp dụng lần lượt từng bảng theo thứ tự của tập bảng (`Users` trước), các thao tác xóa của mỗi bảng sau các hàng của nó. Nếu dịch vụ lưu trữ lỗi giữa chừng, thông báo lỗi nêu tên các bảng đã hoàn tất, bảng đang làm dở và các bảng chưa bắt đầu; hãy chạy lại bước khôi phục sau khi đã sửa nguyên nhân. Một hàng đơn lẻ bị dịch vụ từ chối (phản hồi 4xx) được tính là một lỗi và bước khôi phục tiếp tục. Dry run không thể dự đoán một lần từ chối, nên số đếm của nó có thể khác với lần chạy thật: nó tính hàng đó là đã khôi phục, và nếu hàng đó đã bị xóa rồi được tạo lại thì nó bỏ qua thao tác xóa, thao tác mà lần chạy thật áp dụng khi hàng mới bị từ chối. Thư mục tạm (`TMPDIR`) cần đủ chỗ cho tất cả các tệp trong phạm vi cùng một lúc, theo kích thước lưu trữ của chúng. Các bản sao chứa đúng những gì kho lưu trữ chứa (bản mã đối với bản sao lưu được mã hóa), bị xóa khi bước khôi phục kết thúc và, trên Linux và macOS nhưng không phải trên Windows, được tạo với quyền chỉ chủ sở hữu đọc được; trên Linux và macOS chúng không có tên trên đĩa trong khi đang mở, nên một tiến trình bị kill không để lại tệp nào.
 
 ### Truyền khóa qua biến môi trường, không qua dòng lệnh {#pass-the-keys-by-environment-variable-not-on-the-command-line}
 
@@ -118,7 +124,8 @@ Bảng `SigningKeys` có trong danh sách bảng mặc định nhưng **mặc đ
 
 > ⚠️ Chỉ chọn bật qua `BackupOptions.IncludeSigningKeys` khi bản thân đích sao lưu đã được mã hóa khi lưu trữ và được kiểm soát truy cập. Điều tương tự áp dụng cho phần còn lại của bản sao lưu: với secret provider **plaintext** mặc định, bản sao lưu cũng chứa client secret OIDC phía upstream và seed TOTP / MFA dưới dạng văn bản rõ. Xem [Cấu hình → Secret Provider](configuration#secret-provider).
 
-### `--tables` chỉ định bảng thuộc tập sao lưu {#--tables-names-tables-from-the-backup-set}
+### `--tables` chỉ định bảng thuộc tập sao lưu
+{: id="--tables-names-tables-from-the-backup-set"}
 
 Chỉ những bảng trong tập bảng đã khai báo (`BackupDefaults.Tables`, hoặc `KnownTables` bên dưới) mới được chỉ định. Một bảng nằm ngoài tập đó bị từ chối ngay từ đầu thay vì
 tạo ra một kho lưu trữ mà bước khôi phục sẽ từ chối. Danh sách cho phép của bước khôi phục chính là tập đó, nên một kho lưu trữ chỉ định
@@ -151,24 +158,27 @@ dotnet run --project tools/Authagonal.Restore -- \
 | `--encryption-key <base64>` | Khóa mã hóa khóa dài 32 byte đã dùng khi ghi bản sao lưu. Bắt buộc với kho lưu trữ được mã hóa. Cũng đọc từ `BACKUP_ENCRYPTION_KEY`. |
 | `--manifest-key <base64>` | Khóa HMAC đã dùng để ký bản sao lưu. **Bắt buộc** trừ khi có `--allow-unauthenticated-manifest`. Cũng đọc từ `BACKUP_MANIFEST_KEY`. |
 | `--allow-unauthenticated-manifest` | Khôi phục mà không có `--manifest-key`, chấp nhận các hash chỉ phát hiện được hư hỏng chứ không phát hiện được giả mạo |
+| `--allow-unencrypted` | Khi dùng với `--encryption-key`, chấp nhận một bản sao lưu không được mã hóa, hoặc tệp `_tombstones` văn bản thuần của một bản sao lưu mã hóa cũ được khôi phục mà không có `--manifest-key` (xem [Phát lại tombstone](#tombstone-replay)). Không bao giờ chấp nhận tệp dữ liệu văn bản thuần trong một bản sao lưu đã mã hóa |
 | `--allow-unverified` | Khôi phục một bản sao lưu mà manifest hoàn toàn không có hash tệp nào |
-| `--dry-run` | Hiển thị những gì sẽ được khôi phục mà không ghi |
+| `--dry-run` | Hiển thị những gì sẽ được khôi phục và dọn sạch mà không ghi hay xóa |
 
 ### Chế độ khôi phục {#restore-modes}
 
 | Chế độ | Hành vi |
 |---|---|
 | `upsert` | Chèn hoặc thay thế từng entity. Dữ liệu hiện có bị ghi đè. |
-| `merge` | Chèn hoặc hợp nhất. Các thuộc tính hiện có không nằm trong bản sao lưu được giữ lại. |
-| `clean` | Xóa mọi dữ liệu hiện có trong từng bảng trước khi khôi phục. |
+| `merge` | Chèn hoặc hợp nhất. Các thuộc tính hiện có không nằm trong bản sao lưu được giữ lại, trừ trên một hàng mà bản sao lưu ghi là đã bị xóa rồi tạo lại, hàng này được thay thế hoàn toàn: một cột chỉ có ở đích sẽ bị mất. |
+| `clean` | Xóa mọi dữ liệu hiện có trong từng bảng mà bản sao lưu đã ghi nhận, rồi khôi phục. |
 
 Các tệp sao lưu nén gzip (`.jsonl.gz`) được tự động phát hiện và giải nén; không cần thêm cờ nào.
 
 Khôi phục cũng đưa phiên bản của [sự kiện tổ chức](organizations#organization-events) lùi lại cùng với phần dữ liệu còn lại, nên mọi consumer của các sự kiện đó phải bỏ các mốc phiên bản đã áp dụng và [đọc lại trạng thái hiện tại](organizations#applying-events-in-a-consumer) trước khi áp dụng thêm.
 
+Khôi phục chế độ clean dọn sạch mọi bảng mà manifest liệt kê, kể cả bảng rỗng tại thời điểm sao lưu nên không có tệp dữ liệu, và mọi bảng mà bản sao lưu có tệp dữ liệu; `--tables` giới hạn những bảng nào. `SigningKeys` được để yên trừ khi đặt `RestoreOptions.IncludeSigningKeys`. Một bảng mà manifest không liệt kê và bản sao lưu không có tệp dữ liệu thì được để yên: bảng do một phiên bản mới hơn thêm vào, bảng bị loại khỏi bản sao lưu bằng `--tables`, hoặc bảng chưa tồn tại khi bản sao lưu được tạo. Một bảng được liệt kê nhưng nằm ngoài tập bảng của lần khôi phục này (`KnownTables`) và không có tệp dữ liệu cũng vậy, kèm một cảnh báo; bảng có tệp dữ liệu thì từ chối toàn bộ bước khôi phục, và `--tables` không gỡ bỏ điều đó. Khôi phục một bản tăng dần với `--allow-clean-from-incremental` chỉ dọn sạch những bảng mà nó có dữ liệu. Các bảng được dọn sạch được in ra (`RestoreResult.CleanedTables`), và với `--dry-run` chúng được in dưới dạng `Would clean` mà không có gì bị đụng tới.
+
 ### Phát lại tombstone {#tombstone-replay}
 
-Sau các tệp dữ liệu, bước khôi phục áp dụng tệp `_tombstones` của bản sao lưu: mỗi khóa được ghi lại sẽ bị xóa khỏi các bảng đã khôi phục (`RestoreOptions.ApplyTombstones`, mặc định `true`). Các thao tác xóa của một bản tăng dần cũng là một phần trạng thái của nó không kém các thao tác upsert; bỏ qua chúng sẽ làm sống lại các hàng đã xóa, kể cả những hàng đã bị xóa theo GDPR, khi khôi phục một chuỗi gồm bản đầy đủ cộng các bản tăng dần. Bản sao lưu đầy đủ không mang tệp tombstone. Khi khôi phục một bản đầy đủ theo sau là các bản tăng dần, hãy áp dụng chúng từ cũ nhất tới mới nhất để một lần tạo lại về sau được ghi sau một lần xóa trước đó. Hash của tệp tombstone được kiểm tra với manifest giống như các tệp dữ liệu.
+Bước khôi phục áp dụng tệp `_tombstones` của bản sao lưu, các thao tác xóa của mỗi bảng sau các hàng của nó: mỗi khóa được ghi lại sẽ bị xóa khỏi các bảng đã khôi phục (`RestoreOptions.ApplyTombstones`, mặc định `true`). Các thao tác xóa của một bản tăng dần cũng là một phần trạng thái của nó không kém các thao tác upsert; bỏ qua chúng sẽ làm sống lại các hàng đã xóa, kể cả những hàng đã bị xóa theo GDPR, khi khôi phục một chuỗi gồm bản đầy đủ cộng các bản tăng dần. Một khóa bị xóa rồi được tạo lại trước khi sao lưu nằm cả trong các tệp dữ liệu lẫn tệp tombstone; bước khôi phục giữ nó lại, theo cùng quy tắc dấu thời gian mà rollup áp dụng (xem [Rollup](#rollups)). Quy tắc này so sánh dấu thời gian của hàng như đã ghi trong các tệp dữ liệu của bản sao lưu đó, nên nó cần bảng của khóa nằm trong bản sao lưu. Hầu hết các store ghi log một thao tác xóa ngay trước khi thực hiện nó. Một hàng được cập nhật giữa hai thời điểm đó, và được bản sao lưu đọc trước khi bị xóa, có dấu thời gian muộn hơn thao tác xóa, nên nó được tính là đã tạo lại và được khôi phục dù nguồn không còn nó nữa. Khôi phục bản tăng dần kế tiếp thường sẽ loại bỏ nó. Có thể không khi store cũng ghi log các thao tác ghi của mình (xem [Sao lưu tăng dần dựa trên change-log](#change-log-driven-incrementals)), vì mục của lần cập nhật có thể thay thế mục của lần xóa trong change-log; và một rollup của chuỗi sẽ giữ hàng đó cho tới bản sao lưu đầy đủ kế tiếp. Bước khôi phục giữ các khóa đã xóa trong bộ nhớ khi chạy, khoảng 220 MB cho mỗi triệu khóa. Bản sao lưu đầy đủ không mang tệp tombstone. Khi khôi phục một bản đầy đủ theo sau là các bản tăng dần, hãy áp dụng chúng từ cũ nhất tới mới nhất để một lần tạo lại về sau được ghi sau một lần xóa trước đó. Hash của tệp tombstone được kiểm tra với manifest giống như các tệp dữ liệu, và trong một bản sao lưu được mã hóa thì nó được mã hóa như chúng.
 
 Các phiên bản trước ghi tệp tombstone của một bản tăng dần đã mã hóa dưới dạng văn bản thuần. Tệp như vậy được chấp nhận khi khớp với hash trong manifest và manifest đã được xác thực (có cung cấp `ManifestKey` và MAC của nó được xác minh), và được báo bằng cảnh báo (`RestoreOptions.OnWarning`, `MergeService.OnWarning`, `RollupService.OnWarning`; ra lỗi chuẩn nếu không đặt). Không có manifest đã xác thực thì hash không chứng minh được gì, vì ai ghi được vào đích sao lưu đều có thể viết lại cả hai. Khi đó bước khôi phục từ chối trước khi thay đổi bất cứ thứ gì, trừ khi đặt `RestoreOptions.AllowUnencrypted` (`--allow-unencrypted`), trong trường hợp đó nó áp dụng tệp kèm cảnh báo. Tùy chọn này cũng chấp nhận một bản sao lưu hoàn toàn không mã hóa, nên chỉ đặt nó cho bản sao lưu mà bạn biết là bản cũ. `AllowUnencrypted` của thao tác hợp nhất hoặc rollup chỉ dành cho đầu vào hoàn toàn không mã hóa, không dành cho tệp này: hãy cung cấp khóa manifest, hoặc tạo bản sao lưu đầy đủ mới. Tệp dữ liệu trong một bản sao lưu đã mã hóa không bao giờ được chấp nhận dưới dạng văn bản thuần.
 
@@ -241,7 +251,11 @@ Mọi bộ lọc tăng dần, kể cả lưới an toàn, đều trừ `BackupDe
 
 `RollupService.RollupAsync` hợp nhất một bản sao lưu đầy đủ và các bản tăng dần của nó thành một bản sao lưu đầy đủ mới; `RollupAndCleanAsync` còn xóa các bản đầu vào sau đó. Tham số tùy chọn `newBackupId` đặt tên cho kết quả (null thì suy ra một id dạng dấu thời gian); một snapshot được giữ lại đặc biệt (ví dụ rollup hằng tuần) phải truyền id của nó ở đây, vì cơ chế lưu giữ theo id liệt kê các backup id vật lý, không phải manifest.
 
-Trong khi hợp nhất, tombstone được áp dụng theo thứ tự thời gian: một thao tác xóa chỉ loại bỏ một hàng đã ghi nhận khi `Timestamp` của hàng không muộn hơn `DeletedAt` của tombstone. Một khóa bị xóa sớm trong cửa sổ và được tạo lại sau đó có cả một tombstone lẫn một bản ghi nhận đang tồn tại, và hàng được tạo lại sẽ tồn tại qua bước rollup. Các tombstone kiểu cũ không có `DeletedAt` sẽ xóa vô điều kiện.
+Một rollup nhận một backup id không có manifest và không có tệp nào, dù là bản đầy đủ hay tăng dần, sẽ bị từ chối là không tìm thấy trước khi có gì được ghi hoặc xóa. Rollup nhận một bản tăng dần làm bản đầy đủ của nó cũng bị từ chối theo cùng cách.
+
+Rollup từ chối một tệp mà manifest của nó không liệt kê, giống như bước khôi phục, trước khi ghi bất cứ thứ gì. Điều này áp dụng cho một tệp dữ liệu khi manifest ghi hash tệp, ghi một bản sao lưu không ghi nhận được gì, hoặc đã được xác minh với một `manifestKey`, và cho một tệp `_tombstones` chỉ khi có `manifestKey`: các bản tăng dần cũ hơn không ghi hash cho nó. Tệp dữ liệu là thứ mà bước khôi phục coi là tệp dữ liệu, tức mọi tệp không bắt đầu bằng `_` và có tên đứng trước phần mở rộng, nên một `README.md` hay `Users.jsonl.bak` lạc vào sẽ bị từ chối. Một bản sao lưu không có hash và không có `manifestKey` có thể chứa tệp dữ liệu không được liệt kê, nhưng mỗi tệp phải được đặt tên `{table}.jsonl` hoặc `{table}.jsonl.gz` cho một bảng của tập sao lưu hoặc của một manifest nguồn. Khi một bảng có cả hai, rollup chỉ đọc `.jsonl.gz`.
+
+Trong khi hợp nhất, và khi khôi phục một bản tăng dần, tombstone được áp dụng theo thứ tự thời gian: một thao tác xóa chỉ loại bỏ một hàng đã ghi nhận khi `Timestamp` của hàng không muộn hơn `DeletedAt` của tombstone (dấu thời gian bằng nhau thì xóa). Một khóa bị xóa sớm trong cửa sổ và được tạo lại sau đó có cả một tombstone lẫn một bản ghi nhận đang tồn tại, và hàng được tạo lại sẽ tồn tại qua bước rollup. Các tombstone kiểu cũ không có `DeletedAt` sẽ xóa vô điều kiện.
 
 ### Bước hợp nhất kiểm tra những gì {#what-a-merge-checks}
 
@@ -311,3 +325,5 @@ Công cụ khôi phục không có image; hãy chạy nó bằng .NET SDK (`dotn
 ```
 
 Các host nhúng thư viện thường chạy bản tăng dần hằng giờ với đường change-log được bật, một lượt quét toàn bộ làm lưới an toàn hằng ngày, và các lần rollup định kỳ để giới hạn độ dài chuỗi tăng dần.
+
+Để biết thiết kế đằng sau các bản sao lưu này, xem [Sao lưu Azure Table Storage: Một cách tiếp cận thực tiễn](whitepaper-table-storage-backup).

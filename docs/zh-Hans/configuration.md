@@ -55,6 +55,8 @@ Authagonal 通过 `appsettings.json` 或环境变量进行配置。环境变量�
 | `Auth:MfaChallengeExpiryMinutes` | `5` | MFA 质询令牌的有效期 |
 | `Auth:MfaSetupTokenExpiryMinutes` | `15` | MFA 设置令牌的有效期（用于强制注册） |
 | `Auth:WebAuthnAllowedHosts` | *（空）* | 允许作为 WebAuthn 依赖方的主机。为空则接受任何主机（现有部署可继续工作），这是一个缺口：否则 RP ID 和预期来源会从正在被验证的请求中推导出来。在多租户部署中，请列出每一个租户主机。参见 [MFA](mfa)。 |
+| `Auth:ShowAccountExport` | *（跟随路由）* | 账户页面是否提供 **Download my data**。未设置时，仅当服务器恰好以该路径映射了 `GET /api/v1/account/export` 时才显示该按钮；本库不映射它，由宿主实现。页面从 `GET /api/auth/profile` 读取结果。`true` 则无论如何都显示，用于服务器前面的网关响应该路由、或宿主以另一个路由模板映射它的部署。`false` 则隐藏。 |
+| `Auth:ShowAccountErasure` | *（跟随路由）* | 对 **Delete my account** 和 `POST /api/v1/account/erasure` 起同样作用。两个按钮都隐藏时，账户页面没有“Your data”区块。 |
 | `Auth:Pbkdf2Iterations` | `100000` | 密码哈希使用的 PBKDF2 迭代次数 |
 | `Auth:FailedLoginMinimumMilliseconds` | `250` | 失败登录在返回 `invalid_credentials` 之前被保持的最短实际耗时，从请求开始时计算。它消除了用户枚举的计时预言机：不存在的账户会用原生 PBKDF2 格式的虚拟哈希进行验证，但真实账户可能仍持有以不同成本导入的 bcrypt、Scrypt.NET 或 ASP.NET Identity V3 哈希，因此不可能做到工作量相等，所强制的是耗时相等。请将其提高到部署中最慢的哈希之上，例如你导入了成本高于 11 的 bcrypt、`N` 较高的 Scrypt.NET `$s2$` 哈希，或将 `Pbkdf2Iterations` 提高到远超默认值。失败登录第一次超出此值时会记录一条警告。`0` 会禁用填充，重新打开该预言机。 |
 | `Auth:RefreshTokenReuseGraceSeconds` | `0` | 针对刷新令牌并发重用的可选宽限窗口（秒）。`0`（默认）保持严格的姿态：对已被消耗的刷新令牌的任何重用，都会撤销该用户+客户端的所有令牌。设置为 `> 0` 时，窗口内的重用会被视为幂等重试（重新下发后继令牌），这对连接不稳定的移动客户端很有用。 |
@@ -98,7 +100,7 @@ ASP.NET Core 数据保护密钥（用于加密会话 Cookie）必须在各实例
 | 设置 | 默认值 | 说明 |
 |---|---|---|
 | `Cache:CorsCacheMinutes` | `5` | 缓存的 CORS 来源列表在被使用时允许的最长存在时间 |
-| `Cache:OidcDiscoveryCacheMinutes` | `60` | OIDC 发现文档的缓存时长，也是 [SCIM 外部颁发者](scim#external-issuers)签名密钥的缓存时长 |
+| `Cache:OidcDiscoveryCacheMinutes` | `60` | 上游 IdP 的发现文档和 JWKS 的缓存时长；对这两者而言，小于 1 的值按 1 处理。缓存的密钥无法验证某个 id_token 时会提前重新获取它们；如果获取失败，最后一份副本最多还会继续使用 24 小时（[详情](oidc-federation#upstream-metadata-and-key-rotation)）。它也是 [SCIM 外部颁发者](scim#external-issuers)签名密钥的缓存时长 |
 | `Cache:SamlMetadataCacheMinutes` | `60` | SAML IdP 元数据的缓存时长 |
 | `Cache:OidcStateLifetimeMinutes` | `10` | OIDC 授权 state 参数的生命周期 |
 | `Cache:SamlReplayLifetimeMinutes` | `10` | SAML AuthnRequest ID 的生命周期（防止重放） |
@@ -331,7 +333,7 @@ Clients__0__BrandingSet=reader
 
 ### 预配应用 {#provisioning-apps}
 
-客户端的 `ProvisioningApps` 数组（在授权时读取，`AuthorizeEndpoint.cs:578`；配置预置程序不绑定它，管理 API 的客户端路由也不携带它，因此它由宿主在已存储的客户端记录上设置）引用在 `ProvisioningApps` 配置节中定义的应用 ID。当用户通过该客户端进行授权时，会经由 TCC 被预配到这些应用中。详情参见[预配](provisioning)。
+客户端的 `provisioningApps` 数组（在授权时读取）指定其用户通过该客户端进行授权时，经由 TCC 被预配到哪些应用。使用客户端[管理 API](admin-api)（`POST /api/v1/clients` 或 `PUT /api/v1/clients/{clientId}`）设置它。`Clients` 预置配置不携带该字段。应用 ID 即[预配应用](#provisioning-apps-1)的 ID：注册了应用存储时来自应用存储，否则来自 `ProvisioningApps` 配置节。详情参见[预配](provisioning#2-assign-apps-to-clients)。
 
 ## 作用域 {#scopes}
 
@@ -359,7 +361,7 @@ Clients__0__BrandingSet=reader
 
 ## 预配应用配置 {#provisioning-apps-1}
 
-定义用户应当被预配到的下游应用：
+定义用户应当被预配到的下游应用。仅当没有注册任何 `IProvisioningAppStore` 时才读取 `ProvisioningApps` 配置节。Azure Table、AWS 和 SQL 提供程序各自都会注册一个，因此使用持久化提供程序时，应通过[管理 API](admin-api#provisioning-apps)而不是在 `appsettings.json` 中定义应用（参见[自定义应用解析](provisioning#custom-app-resolution)）。
 
 ```json
 {
@@ -912,9 +914,7 @@ CORS 是动态配置的，并且**按路径限定作用范围**：之前那句�
       "RequireClientSecret": false,
       "AllowOfflineAccess": true,
       "MfaPolicy": "Enabled",
-      "RequireConsent": false,
-      "BackChannelLogoutUri": "https://app.example.com/logout-callback",
-      "ProvisioningApps": ["backend"]
+      "BackChannelLogoutUri": "https://app.example.com/logout-callback"
     }
   ]
 }

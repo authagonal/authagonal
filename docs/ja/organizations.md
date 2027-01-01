@@ -28,7 +28,7 @@ locale: ja
 
 組織は `IOrganizationStore` を通じて保存されます。組織を作成するには、その前に永続的な実装が必要です。組み込みの既定実装は空で読み取り専用であり、書き込みは、欠けている登録を示すメッセージとともに拒否されます。これは意図的なものです。組織のレコードはトークンの発行を左右するものであり、プロセスローカルのディクショナリでは、失効を把握していないすべてのノードがトークンを発行し続けてしまうからです。
 
-独自の組織ストアは `Organization.DomainsCheckedAt` と、各ドメインの `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt` を永続化する必要があります。独自のメンバーシップストアは、メンバーシップの `NeverAdmitted` と、`TurnedOff` と `RefusedUserName` を含む `Scim` リンク全体を永続化する必要があります。
+独自の組織ストアは `Organization.SignInRules`、`Organization.Scim`、`Organization.DomainsCheckedAt` と、各ドメインの `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt` を永続化する必要があります。独自のメンバーシップストアは、メンバーシップの `GroupRoles`、`NeverAdmitted` と、`TurnedOff` と `RefusedUserName` を含む `Scim` リンク全体を永続化する必要があります。独自の SCIM トークンストアは `ScimToken.OrganizationScoped` を永続化する必要があります。これを持たずに読み戻された組織スコープのトークンは `401` で拒否されます。独自の SCIM グループストアは、書き込みのたびに新しい `ScimGroup.WriteId` を設定し、それと `ScimGroup.Unconfirmed` を永続化する必要があります。
 
 ```csharp
 await organizationStore.UpsertAsync(new Organization
@@ -131,7 +131,7 @@ await membershipStore.UpsertAsync(new OrganizationMembership
 
 ライブラリの SQL、DynamoDB、Azure Table ストアでは、組織の削除と重なった更新は `404 organization_not_found` を返し、組織を書き戻しません。
 
-失敗時は `{ "error": "<code>", "error_description": "..." }` を、`400`(入力が不正)、`404`(見つからない)、`409`(競合)、または `502`(`invite_email_failed`)で返します。
+失敗時は `{ "error": "<code>", "error_description": "..." }` を、`400`(入力が不正)、`404`(見つからない)、`409`(競合)、または `502`(`invite_email_failed`)で返します。組織は、ドメイン、メタデータ、ブランディングを含めて 1 つの保存項目であるため、ストレージプロバイダーが保持できる大きさ (Azure Tables では 1 つのプロパティで 64 KiB、全体で 1 MiB、DynamoDB では 400 KB) を超える組織は `400 organization_too_large` になります。
 
 ## ドメインの検証 {#domain-verification}
 

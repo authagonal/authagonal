@@ -141,7 +141,8 @@ i18n.changeLanguage('de');
 
 新しい言語 (例: イタリア語 `it`) のサポートを追加するには、次のようにします。
 
-### 1. サーバー {#1-server}
+### 1. サーバー
+{: id="1-server"}
 
 英語の `.resx` ファイルをコピーして値を翻訳し、新しい `.resx` ファイルを作成します。
 
@@ -155,7 +156,8 @@ src/Authagonal.Server/Resources/SharedMessages.it.resx
 public static readonly string[] All = ["en", "zh-Hans", "de", "fr", "es", "vi", "pt", "ja", "ar", "af", "hi", "it"];
 ```
 
-### 2. ログイン UI {#2-login-ui}
+### 2. ログイン UI
+{: id="2-login-ui"}
 
 `en.json` をコピーして値を翻訳し、新しい翻訳 JSON ファイルを作成します。
 
@@ -172,7 +174,8 @@ import it from './it.json';
 { code: 'it', label: 'Italiano', resource: it },
 ```
 
-### 3. ドキュメント {#3-documentation}
+### 3. ドキュメント
+{: id="3-documentation"}
 
 翻訳した Markdown ファイルを入れる新しいディレクトリを作成します。
 

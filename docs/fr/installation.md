@@ -87,7 +87,7 @@ docker build -f Dockerfile.migration -t authagonal-migration .
 
 ## En tant que bibliothèque (NuGet) {#as-a-library-nuget}
 
-Référencez les paquets Authagonal dans votre propre projet ASP.NET Core :
+Référencez les paquets Authagonal dans votre propre projet ASP.NET Core. Ils ne contiennent aucun fichier d'interface de connexion : compilez la SPA de connexion dans votre `wwwroot` (voir [Serveur personnalisé](custom-server#part-2-custom-login-ui)).
 
 ```xml
 <PackageReference Include="Authagonal.Server" Version="x.y.z" />
@@ -170,7 +170,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-Les tables DynamoDB reproduisent une à une la structure Azure et sont garanties au démarrage (opération idempotente, sans effet lorsqu'elles ont déjà été provisionnées par Terraform). Les identifiants sont résolus via la chaîne AWS standard (variables d'environnement / rôle d'instance EC2 / IRSA) : il n'y a donc pas de choix entre chaîne de connexion et identité managée, et aucune configuration `Storage:*` n'est nécessaire. Trois tables ne sont pas créées au démarrage : `BrandingSets`, à l'écriture du premier [jeu de personnalisation](branding#branding-sets) ; `OrganizationEvents`, à la première utilisation des [événements d'organisation](organizations#organization-events) ; et `OwedCompensations`, à l'enregistrement de la première suppression de compensation encore due. Un hôte qui n'utilise rien de tout cela n'a besoin ni de ces tables ni de l'autorisation de les créer. Un hôte qui provisionne lui-même ses tables crée `BrandingSets` avant de définir un jeu, `OrganizationEvents` avant d'activer les événements d'organisation et `OwedCompensations` avant de provisionner des utilisateurs dans des applications en aval.
+Les tables DynamoDB reproduisent une à une la structure Azure et sont garanties au démarrage (opération idempotente, sans effet lorsqu'elles ont déjà été provisionnées par Terraform). Les identifiants sont résolus via la chaîne AWS standard (variables d'environnement / rôle d'instance EC2 / IRSA) : il n'y a donc pas de choix entre chaîne de connexion et identité managée, et aucune configuration `Storage:*` n'est nécessaire. Trois tables ne sont pas créées au démarrage : `BrandingSets`, à l'écriture du premier [jeu de personnalisation](branding#branding-sets) ; `OrganizationEvents`, à la première utilisation des [événements d'organisation](organizations#organization-events) ; et `OwedCompensations`, à l'enregistrement de la première suppression de compensation encore due. Un hôte qui n'utilise rien de tout cela n'a besoin ni de ces tables ni de l'autorisation de les créer. Un hôte qui provisionne lui-même ses tables crée `BrandingSets` avant de définir un jeu, `OrganizationEvents` avant d'activer les événements d'organisation et `OwedCompensations` avant de provisionner des utilisateurs dans des applications en aval. Les trois ont la clé de partition `pk` et la clé de tri `sk`, toutes deux des chaînes.
 
 > ⚠️ **Clés DataProtection dans S3.** Sans client S3 ni bucket, le trousseau de clés Data Protection d'ASP.NET Core est conservé en mémoire, ce qui convient à un nœud unique en développement ; mais en production, les cookies et les jetons antifalsification cessent de fonctionner après un redémarrage et d'un nœud à l'autre. Passez toujours le client S3 et le bucket pour un déploiement AWS de production.
 

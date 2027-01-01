@@ -1,11 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams, Link, useNavigate } from 'react-router';
-import { login, logout, ssoCheck, getProviders, getSession, ApiRequestError, useBranding, useTranslation, resolveLocalized, Button, Input, Label, Alert, CardTitle, CardFooter, Separator } from '@authagonal/login';
+import { login, logout, ssoCheck, getProviders, getSession, ApiRequestError, useBranding, useTranslation, Button, Input, Label, Alert, CardTitle, CardFooter, Separator } from '@authagonal/login';
 import type { ExternalProvider } from '@authagonal/login';
 
-// Custom login page that adds a Terms of Service checkbox.
-// Built using the base package's API client, branding hooks, and UI components —
-// the form logic is the same, but the UI has Acme-specific requirements.
+// Acme's own sign-in page, built from the base package's API client, branding hooks and UI components.
+// Its paths are relative to the router's /login basename, so "/" is this page.
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
@@ -20,17 +19,22 @@ function isSafeReturnUrl(url: string): boolean {
 }
 
 export default function AcmeLoginPage() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const branding = useBranding();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const returnUrl = searchParams.get('returnUrl') || '';
   const loginHint = searchParams.get('login_hint') || '';
-  const oidcError = searchParams.get('error_description') || searchParams.get('error') || '';
+  // Only the error code is turned into a message. error_description is free text that anyone can put in a link,
+  // so it is never shown (as in the package's LoginPage).
+  const errorCode = searchParams.get('error') || '';
+  // What the confirm-email link and the register page say on the way here.
+  const notice = searchParams.get('email_confirmed') === '1' ? t('emailVerified')
+    : searchParams.get('message') === 'registration_success' ? t('registrationSuccess') : '';
 
   const [email, setEmail] = useState(loginHint);
   const [password, setPassword] = useState('');
-  const [error, setError] = useState(oidcError);
+  const [error, setError] = useState(errorCode ? t(`oidcError.${errorCode}`, { defaultValue: t('oidcErrorGeneric') }) : '');
   const [loading, setLoading] = useState(false);
   const [ssoInfo, setSsoInfo] = useState<{ redirectUrl: string } | null>(null);
   const [ssoChecked, setSsoChecked] = useState(false);
@@ -123,11 +127,13 @@ export default function AcmeLoginPage() {
       }
 
       if (result.mfaSetupRequired) {
-        const params = new URLSearchParams({
-          ...(returnUrl ? { returnUrl } : {}),
-          ...(result.setupToken ? { setupToken: result.setupToken } : {}),
+        // The setup token is a credential, so it reaches the page in router state and never in the URL (as the
+        // package's LoginPage does it). sessionStorage is what MfaSetupPage reads back after a reload; the key
+        // is the package's, which does not export its helper.
+        if (result.setupToken) sessionStorage.setItem('mfa-setup-token', result.setupToken);
+        navigate(returnUrl ? `/mfa-setup?returnUrl=${encodeURIComponent(returnUrl)}` : '/mfa-setup', {
+          state: { setupToken: result.setupToken },
         });
-        navigate(`/mfa-setup?${params.toString()}`);
         return;
       }
 
@@ -226,8 +232,8 @@ export default function AcmeLoginPage() {
 
   return (
     <div>
-      <CardTitle>{resolveLocalized(branding.welcomeTitle, i18n.language) ?? t('welcomeTitle', { appName: branding.appName })}</CardTitle>
-      <p className="text-center text-sm text-gray-500 mb-4">{resolveLocalized(branding.welcomeSubtitle, i18n.language) ?? t('welcomeSubtitle')}</p>
+      {/* branding.json's welcomeTitle and welcomeSubtitle, when set, are drawn by AuthLayout above this. */}
+      <CardTitle>{t('signIn')}</CardTitle>
 
       {providers.length > 0 && !showPasswordField && (
         <div className="mb-2">
@@ -268,6 +274,7 @@ export default function AcmeLoginPage() {
         </div>
       )}
 
+      {notice && <Alert variant="success">{notice}</Alert>}
       {error && <Alert variant="error">{error}</Alert>}
 
       <form onSubmit={handleSubmit}>

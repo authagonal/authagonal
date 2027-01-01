@@ -50,7 +50,7 @@ Content-Type: application/json
 
 クライアントは MFA チャレンジのページにリダイレクトし、`POST /api/auth/mfa/verify` を呼び出す必要があります。
 
-**MFA のセットアップが必要 (200):** `MfaPolicy` が `Required` で、ユーザーが MFA を登録していない場合です。
+**MFA のセットアップが必要 (200):** `MfaPolicy` が `Required` で、ユーザーが MFA を登録していない場合、または、どのポリシーの下でも、アカウントで MFA が有効なのに確認済みの要素がない場合です。
 
 ```json
 {
@@ -59,7 +59,7 @@ Content-Type: application/json
 }
 ```
 
-クライアントは MFA セットアップのページにリダイレクトする必要があります。セットアップトークンは、`X-MFA-Setup-Token` ヘッダーを通じて、MFA セットアップのエンドポイントに対してユーザーを認証します。
+クライアントは MFA セットアップのページにリダイレクトする必要があります。セットアップトークンは、`X-MFA-Setup-Token` ヘッダーを通じて、MFA セットアップのエンドポイントに対してユーザーを認証します。アカウントに要素がある状態になると、セットアップトークンではサインイン方法を変更できなくなりました。その場合、セットアップと確認の呼び出しは `403 mfa_required` を返します。
 
 **エラーレスポンス:**
 
@@ -155,6 +155,8 @@ POST /api/auth/logout
 
 `frontchannel_logout_uris` には、ブラウザーでのサインアウトを完了するために呼び出し元が (非表示の iframe で) 読み込むべきフロントチャネルログアウトの URL が列挙されます。どのクライアントも登録していなければ空です。[フロントチャネルログアウト](front-channel-logout) を参照してください。
 
+サーバーサイドセッションでは、セッションを読み取れない場合 (ストレージや保存時の暗号の障害)、何もサインアウトされません。応答は `503 temporarily_unavailable` と `Retry-After: 30` で、Cookie は保持されます。`/connect/endsession` と SAML のログアウトエンドポイントも同じように応答します。
+
 ### パスワードを忘れた場合 {#forgot-password}
 
 ```
@@ -239,7 +241,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-認証されたユーザーが、自分の機密性の低いプロファイルフィールド (`firstName`、`lastName`、`companyName`、`phone`、`locale`) を読み取り、更新します。null のフィールドは変更されません。メールアドレス、パスワード、ロール、有効状態、組織はここでは編集**できません**。どちらもプロファイル `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }` を返します。`PATCH` がアカウントへの別の変更と重なった場合は、その変更の上に改めて適用されます。アカウントが変わり続ける場合は `409 concurrent_update` が返り、何も書き込まれません。リクエストがアカウントを読み取った時点の値のまま送られたフィールドは、その別の変更が設定した値のままになります。
+認証されたユーザーが、自分の機密性の低いプロファイルフィールド (`firstName`、`lastName`、`companyName`、`phone`、`locale`) を読み取り、更新します。null のフィールドは変更されません。メールアドレス、パスワード、ロール、有効状態、組織はここでは編集**できません**。どちらもプロファイル `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }` を返します。`GET` は `accountExport` と `accountErasure` も返します。これらは、アカウントページがデータエクスポートとアカウント削除を提供するかどうかを示します ([`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication) を参照)。`PATCH` がアカウントへの別の変更と重なった場合は、その変更の上に改めて適用されます。アカウントが変わり続ける場合は `409 concurrent_update` が返り、何も書き込まれません。リクエストがアカウントを読み取った時点の値のまま送られたフィールドは、その別の変更が設定した値のままになります。
 
 ### セッション一覧 (セルフサービス) {#sessions-self-service}
 
@@ -455,6 +457,8 @@ POST /api/auth/mfa/totp/confirm
 ```
 
 確認が、パスワードの変更を求めるフラグが付いたユーザーによるパスワードサインインの最後の手順である場合 (セットアップトークンを使って行われた場合)、登録は有効のまま残り、セットアップトークンは使用済みになり、応答は `403 password_change_required` と `resetToken` になります ([ログイン](#login)を参照)。後述の WebAuthn の確認も同様です。
+
+セットアップトークンを使う場合、確認はサインインを完了させる操作になるため、ロックされたアカウントは `/api/auth/mfa/verify` と同じく `423 locked_out` で拒否されます。これは後述の WebAuthn の確認にも当てはまります。
 
 ### WebAuthn / パスキーのセットアップ {#webauthn--passkey-setup}
 

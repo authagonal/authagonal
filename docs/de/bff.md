@@ -17,7 +17,8 @@ Es wird zweimal ausgeliefert, mit demselben Protokoll:
 
 Das BFF ist ein gewöhnlicher vertraulicher Client des Auth-Hosts: Es nutzt die OIDC-Discovery sowie die Endpunkte für Authorize, Token, Revocation und End Sitzung. Vom Auth-Host braucht es also nur einen registrierten Client.
 
-## 1. Einen BFF-Client registrieren {#1-register-a-bff-client}
+## 1. Einen BFF-Client registrieren
+{: id="1-register-a-bff-client"}
 
 Der Client muss **vertraulich** sein (er hat ein Secret), PKCE verlangen und `offline_access` erlauben, wenn Sie serverseitige Erneuerung wünschen. Registrieren Sie:
 
@@ -26,7 +27,8 @@ Der Client muss **vertraulich** sein (er hat ein Secret), PKCE verlangen und `of
 
 Für ein subjektweites "überall abmelden" per [Back-Channel Logout](index#key-features) registrieren Sie den Client mit `BackChannelLogoutSessionRequired = false`. Das BFF akzeptiert Logout Tokens, die `sid` oder nur `sub` tragen.
 
-## 2. Einbinden (.NET) {#2-wire-it-up-net}
+## 2. Einbinden (.NET)
+{: id="2-wire-it-up-net"}
 
 ```csharp
 builder.Services.AddAuthagonalBff(o =>
@@ -119,7 +121,37 @@ Pro Upstream (`BffUpstream`):
 | `AuthorityLocation` | Die `locations`-Wurzel, unter der dieser Upstream bekannt ist, wenn sie von `TargetBaseUrl` abweicht. |
 | `StrictAuthority` | Lehnt den Aufruf ab, wenn ein Grant eine Einschränkung trägt, die der Proxy nicht auswerten kann, statt ihn durchzureichen. |
 
-Verwandte Optionen: `AllowAnonymousProxyRequests` leitet einen Request ohne Sitzung (oder mit einer nicht erneuerbaren) ohne `Authorization`-Header weiter, statt mit 401 zu antworten; gedacht für APIs, die selbst entscheiden. Eine durch `RequiredAuthority` geschützte Route ist nie anonym. `ExchangeRoutes` bindet Proxy-Routen an einen [Austausch nach RFC 8693](agentic-auth), sodass der Upstream statt des primären Tokens der Sitzung ein eingeschränktes, kontextgebundenes Token erhält: Jede Route hat ein `PathPattern` mit genau einem Platzhalter (die einzige unterstützte Einschränkung ist `:guid`), das erfasste Segment wird als Austauschparameter gesendet, und ein abgelehnter Austausch ergibt eine 403. Eine unbekannte Einschränkung führt schon beim Start zu einem Fehler, statt stillschweigend das weiter reichende Token weiterzuleiten.
+Verwandte Optionen: `AllowAnonymousProxyRequests` leitet einen Request ohne Sitzung (oder mit einer, deren Erneuerung abgelehnt wurde) ohne `Authorization`-Header weiter, statt mit 401 zu antworten; gedacht für APIs, die selbst entscheiden. Eine durch `RequiredAuthority` geschützte Route ist nie anonym. `ExchangeRoutes` bindet Proxy-Routen an einen [Austausch nach RFC 8693](agentic-auth), sodass der Upstream statt des primären Tokens der Sitzung ein eingeschränktes, kontextgebundenes Token erhält: Jede Route hat ein `PathPattern` mit genau einem Platzhalter (die einzige unterstützte Einschränkung ist `:guid`), das erfasste Segment wird als Austauschparameter gesendet, und ein abgelehnter Austausch ergibt eine 403 (einer, der [nicht abgeschlossen werden konnte](#exchange-failures), ergibt eine 503). Eine unbekannte Einschränkung führt schon beim Start zu einem Fehler, statt stillschweigend das weiter reichende Token weiterzuleiten.
+
+## Wenn der Identity Provider nicht verfügbar ist {#when-the-identity-provider-is-unavailable}
+
+Eine Sitzung endet bei der Erneuerung nur, wenn der Token-Endpunkt mit einer 4xx antwortet, deren OAuth-`error` `invalid_grant` ist ([RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)). Alles andere (eine 5xx, 408, 429 oder sonstige 4xx, `invalid_client` und `unauthorized_client` eingeschlossen, ein Netzwerk-, DNS- oder TLS-Fehler, eine Zeitüberschreitung, ein Body, der kein JSON ist) erhält die Sitzung, und eine Ablehnung, die einen `error` nennt, wird mit diesem Code als Warnung protokolliert. Dass die Sitzungen eines deaktivierten Clients auf diese Weise angemeldet bleiben, obwohl er keine neuen Anmeldungen erhält, ist beabsichtigt. Die Erneuerung beginnt `RefreshThresholdSeconds` vor dem Ablauf, sodass das aktuelle Access Token weiter verwendet wird, bis es tatsächlich abläuft. Danach gilt:
+
+| Pfad | Antwort |
+| --- | --- |
+| `/bff/user` | 200, `isAuthenticated: true`, die in der Sitzung gehaltenen Claims. Auf diesem Weg verlässt kein Token das BFF. |
+| `/bff/api/**` | 503 mit `Retry-After`, auch mit `AllowAnonymousProxyRequests`. Das abgelaufene Token wird nie weitergeleitet. |
+| `/bff/ws-ticket`, `/bff/token` (.NET) | 503 mit `Retry-After`. |
+| `/bff/logout` | Meldet wie üblich ab: Die Sitzung wird entfernt und das Cookie gelöscht. Der Widerruf wird zweimal versucht, und die Abmeldung wartet höchstens 2 Sekunden darauf. Kann der `end_session_endpoint` nicht ermittelt werden, entspricht die Antwort der für einen Provider, der keinen hat, sodass die Sitzung beim Provider selbst bestehen bleibt. |
+
+Abgesehen vom Logout bleibt das Sitzungscookie in jedem Fall unangetastet, und die eigene Lebensdauerobergrenze der Sitzung gilt weiterhin: Eine abgelaufene Sitzung wird abgemeldet, ob der Provider verfügbar ist oder nicht. Nach einem Fehlschlag versucht ein Prozess dieselbe Sitzung 5 Sekunden lang nicht erneut, oder, wenn eine 429 oder 503 `Retry-After` trägt, bis zu diesem Zeitpunkt, höchstens 60 Sekunden. Eine 503, die weniger als 5 Sekunden nennt, wird befolgt, bis hinunter zu 1 Sekunde, sodass ein Wiederholungsversuch, der noch im Wiederverwendungs-Kulanzfenster des Servers liegt, nicht darüber hinaus zurückgehalten wird; eine 429, die weniger nennt, wartet trotzdem 5.
+
+Ein zwischengespeichertes Discovery-Dokument bleibt in Gebrauch, wenn sein erneutes Abrufen fehlschlägt oder ein Dokument liefert, das die Issuer- und https-Prüfungen nicht besteht. Nach einem fehlgeschlagenen Abruf wartet der nächste Versuch 5 Sekunden. Nach einem abgelehnten Dokument wartet Node ebenfalls 5 Sekunden; .NET fragt sofort erneut an und dann höchstens alle 5 Minuten, bis ein Dokument die Prüfung besteht. Ein Fall ist in .NET anders: Ein erneut abgerufenes Dokument mit einer `http`-`jwks_uri` unter einer `https`-Authority zählt als fehlgeschlagener Abruf, nicht als abgelehntes Dokument. Ein `revocation_endpoint` ohne `https` unter einer `https`-Authority führt nicht zur Ablehnung des Dokuments: Nur dieser Endpunkt wird ignoriert, mit einer Warnung, die ihn nennt, und der Logout widerruft dann nichts beim Provider.
+
+Ein eigener `ITokenClient` entscheidet, auf welche Seite ein Fehlschlag fällt: Werfen Sie `BffTokenException(message, statusCode, error)`. Der Konstruktor, der nur eine Meldung nimmt, wird als abgelehnter Grant gelesen und beendet die Sitzung. Ein Node-Host, der `RefreshCoordinator.ensureFresh` selbst aufruft, muss `BffRefreshUnavailableError` behandeln.
+
+## Wenn eine Erneuerung unterbrochen wird {#when-a-refresh-is-interrupted}
+
+Ein Refresh Token wird rotiert: Es einzulösen verbraucht es. Hat das BFF also eines gesendet, wird das Ergebnis bis in den Sitzungsspeicher durchgeführt:
+
+- Die Erneuerung stoppt nicht, wenn die Anfrage, die sie ausgelöst hat, abgebrochen wird.
+- Anfragen warten 10 Sekunden auf den Token-Aufruf. Danach erhalten sie das aktuelle Access Token, solange es noch gültig ist, andernfalls eine 503 mit `Retry-After`, und der Aufruf läuft ohne sie weiter: Seine Antwort wird wie eine prompte gespeichert, und die Instanz startet währenddessen keine zweite Einlösung für die Sitzung.
+- Der Token-Aufruf selbst wird nach 60 Sekunden aufgegeben, auch wenn der `HttpClient` länger zulässt (ein kürzerer `HttpClient`- oder `fetch`-Timeout gilt weiterhin). Ein eigenes `ITokenClient.RefreshAsync` sollte sein Cancellation Token beachten: Ein Ergebnis, das nach den 60 Sekunden eintrifft, wird verworfen.
+- Das Stoppen des Prozesses kann weiterhin eine Erneuerung verlieren. Ein .NET-Host, der stoppt, lässt die noch wartenden Anfragen auslaufen, wartet aber nicht auf einen Token-Aufruf, dessen Anfragen alle beantwortet wurden. In Node verliert ein Prozess, der sich beendet, den Aufruf; `server.close()` ohne `process.exit` lässt ihn abschließen. Auf einem Host, der eine Funktion anhält oder stoppt, sobald ihre Antwort gesendet ist (serverloses Hosting des Next.js-Adapters), wird ein Token-Aufruf, der seine Anfragen überlebt, womöglich nicht abgeschlossen oder nicht gespeichert. Nach einer verlorenen Erneuerung legt die nächste ein verbrauchtes Token vor.
+- Ein fehlgeschlagener Schreibvorgang der Sitzung wird wiederholt. Schlägt er weiterhin fehl, werden die neuen Tokens im Arbeitsspeicher gehalten (höchstens 1000 Sitzungen, höchstens 10 Minuten) und von einer späteren Anfrage geschrieben, die dieselbe Instanz erreicht. Eine andere Instanz kann sie nicht sehen, und eine Instanz, die stoppt, verliert sie; in beiden Fällen legt die nächste Erneuerung ein verbrauchtes Token vor.
+- Eine Sitzung, die über `/bff/logout` auf derselben Instanz abgemeldet wurde, während ihre Erneuerung lief, wird nicht zurückgeschrieben. Andere Entfernungen werden unten behandelt.
+
+`IBffSessionStore.SetAsync` legt sowohl an als auch ersetzt, daher liest das BFF die Sitzung unmittelbar vor dem Schreiben. Zwischen diesen beiden Aufrufen kann eine von einer anderen Instanz vorgenommene Entfernung weiterhin überschrieben werden. Eine Sperre über Replikate hinweg macht das für `/bff/logout` weniger wahrscheinlich, schließt es aber nicht aus: Die Abmeldung wartet 5 Sekunden auf die Sperre und entfernt die Sitzung dann trotzdem, sodass ein in diesem Moment laufender Schreibvorgang der Sitzung diese zurückbringen kann, ebenso einer, der länger als 3 Sekunden stockt und erst nach Freigabe der Sperre ankommt. Der Back-Channel Logout nimmt die Sperre nicht, sodass seine Entfernung von jeder Instanz überschrieben werden kann; die Kill-Marker des .NET-Standardspeichers decken das ab. Nur ein Speicher, der einen Schreibvorgang für eine entfernte Sitzung ablehnt, schließt all das aus; einer, der das Cancellation Token beachtet (.NET) oder einen Schreibvorgang selbst innerhalb von 3 Sekunden abbricht, macht es weniger wahrscheinlich.
 
 ## Logout {#logout}
 
@@ -162,6 +194,8 @@ Ein gemeinsamer Cache allein reicht nicht. Die Absicherung, dass nur ein Erneuer
 - **Registrieren Sie einen `ILeaseProvider`** (beliebiges Backend). Die Provider für Azure, AWS und SQL liefern einen über `AddAuthagonalClustering` mit. Siehe [Skalierung](scaling).
 - **Implementieren Sie `IBffRefreshLockStore` in Ihrem Sitzungsspeicher** (`TryAcquireRefreshLockAsync(sessionId, ttl)` und `ReleaseRefreshLockAsync`). Das ist ein bedingter Schreibvorgang mit TTL, zum Beispiel `SET NX PX` bei Redis. Der Standardspeicher kann das nicht anbieten, weil `IDistributedCache` kein Setzen-falls-nicht-vorhanden kennt. Der Node-Sitzungsspeicher bietet die Entsprechungen `acquireRefreshLock` / `releaseRefreshLock`.
 
+Die Sperre wird während der gesamten Erneuerung gehalten. Ein `ILeaseProvider`-Lease wird für 30 Sekunden genommen und alle 10 erneuert. `IBffRefreshLockStore` und die Node-Sperre lassen sich nicht verlängern, sie werden daher für 90 Sekunden angefordert (30 für einen Logout). Eine zurückgelassene Sperre, durch eine Instanz, die stirbt, während sie sie hält, oder durch eine fehlgeschlagene Freigabe, verzögert die nächste Erneuerung dieser Sitzung um bis zu 30 Sekunden bei einem Lease und um 90 bei den anderen beiden, auf einer Instanz, deren Freigabe fehlgeschlagen ist, ebenso wie auf den anderen; Anfragen erhalten währenddessen das aktuelle Access Token oder, sobald es abgelaufen ist, eine 503. Eine Instanz, die neue Tokens hält, die sie nicht schreiben konnte, liefert diese weiter aus, solange ihr Access Token gültig ist, ohne auf die Sperre zu warten. Eine Sperre, die einer bereits aufgegebenen Anfrage gewährt wird, wird freigegeben, sobald die Antwort eintrifft.
+
 Fehlt beides, verlässt sich die Bereitstellung auf `Auth:RefreshTokenReuseGraceSeconds` des Auth-Hosts, das im Server-Host standardmäßig 0 ist (strikt). Das BFF protokolliert beim Start eine Warnung, wenn der Sitzungsspeicher geteilt aussieht und keine Sperre vorhanden ist.
 
 Ein `ILeaseProvider`-Lease wird nach dem Mandanten und dem SHA-256 der Sitzungs-ID benannt (`bff-refresh:<tenant>:<sha256>`); frühere Versionen verwendeten die Sitzungs-ID selbst. Während eines rollierenden Upgrades nehmen alte und neue Instanzen deshalb verschiedene Leases und schließen einander nicht aus. Erneuert je eine davon gleichzeitig dieselbe Sitzung, lösen beide dasselbe Refresh Token ein. Steht `Auth:RefreshTokenReuseGraceSeconds` auf 0 (Standard des Server-Hosts), wertet der Auth-Host die zweite Einlösung als Replay: Er widerruft die Tokens, die er diesem Client für diesen Benutzer ausgestellt hat, und das BFF meldet die Sitzung ab. Ist ein Kulanzfenster gesetzt, erhält die zweite Anfrage die Tokens, die für die erste ausgestellt wurden. Setzen Sie eines für die Dauer des Upgrades, oder stoppen Sie die alten Instanzen, bevor Sie die neuen starten. `IBffRefreshLockStore` und die Node-Sperre sind unverändert. Läuft keine alte Instanz mehr, können die Leases unter den alten Namen gelöscht werden; diese Namen enthalten Sitzungs-IDs.
@@ -175,3 +209,7 @@ Setzen Sie `TenantQueryParam` (zum Beispiel `"slug"`) und registrieren Sie einen
 ## Ausgetauschte Tokens für einen anderen Origin {#exchanged-tokens-for-another-origin}
 
 Das Cookie-Modell kann keinen Resource Server auf einem anderen Origin erreichen (etwa eine iframe-App, die die SPA einbettet). `TokenEndpointEnabled` fügt `GET /bff/token?resource=<audience>` hinzu, das `{ accessToken, expiresInSeconds }` für ein **ausgetauschtes** Token nach RFC 8693 zurückgibt: adressiert an genau eine Ressource aus `TokenEndpointResources` (alles andere ergibt eine 400 `resource_not_allowed`), gebunden an etwaige Werte aus `TokenEndpointExchangeParams` in der Query und kurzlebig. Der Browser erhält nie das primäre Token der Sitzung und sollte das ausgetauschte nur im Arbeitsspeicher halten. Der Client des Mandanten benötigt den Token-Exchange-Grant und muss die Ressourcen als seine Audiences deklarieren. Ein abgelehnter Austausch ergibt eine 403.
+
+### Fehlgeschlagener Austausch {#exchange-failures}
+
+Dies gilt für die `ExchangeRoutes` des Proxys, `/bff/ws-ticket` und `/bff/token`. Eine 5xx, 408 oder 429 vom Token-Endpunkt, ein Netzwerkfehler, eine Zeitüberschreitung oder ein 2xx-Body, der nicht gelesen werden kann, wird mit 503 und `Retry-After` beantwortet, und die Sitzung bleibt erhalten. Jede andere Antwort (jede sonstige 4xx, gleich welchen `error` sie hat, und die `BffTokenException` eines eigenen `ITokenClient` mit nur einer Meldung) ergibt eine 403, mit Status und Fehlercode auf Warning protokolliert. Keine davon wird zwischengespeichert.

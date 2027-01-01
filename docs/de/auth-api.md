@@ -50,7 +50,7 @@ Content-Type: application/json
 
 Der Client sollte auf eine Seite für die MFA-Abfrage weiterleiten und `POST /api/auth/mfa/verify` aufrufen.
 
-**MFA-Einrichtung erforderlich (200):** Wenn die `MfaPolicy` `Required` ist und der Benutzer keine MFA eingerichtet hat:
+**MFA-Einrichtung erforderlich (200):** Wenn die `MfaPolicy` `Required` ist und der Benutzer keine MFA eingerichtet hat, oder, unter jeder Richtlinie, wenn für das Konto MFA aktiviert ist und es keinen bestätigten Faktor hat:
 
 ```json
 {
@@ -59,7 +59,7 @@ Der Client sollte auf eine Seite für die MFA-Abfrage weiterleiten und `POST /ap
 }
 ```
 
-Der Client sollte auf eine Seite zur MFA-Einrichtung weiterleiten. Das Setup-Token authentifiziert den Benutzer über den Header `X-MFA-Setup-Token` gegenüber den Endpunkten zur MFA-Einrichtung.
+Der Client sollte auf eine Seite zur MFA-Einrichtung weiterleiten. Das Setup-Token authentifiziert den Benutzer über den Header `X-MFA-Setup-Token` gegenüber den Endpunkten zur MFA-Einrichtung. Ein Setup-Token ändert keine Anmeldeverfahren mehr, sobald das Konto einen Faktor hat: Die Setup- und Bestätigungsaufrufe antworten dann mit `403 mfa_required`.
 
 **Fehlerantworten:**
 
@@ -155,6 +155,8 @@ Beendet die Sitzung des Aufrufers auf dieselbe Weise wie `/connect/endsession`: 
 
 `frontchannel_logout_uris` listet die Front-Channel-Logout-URLs auf, die der Aufrufer laden sollte (in versteckten iframes), um die Abmeldung im Browser abzuschließen; die Liste ist leer, wenn kein Client eine registriert hat. Siehe [Front-Channel-Logout](front-channel-logout).
 
+Bei serverseitigen Sitzungen gilt: Kann die Sitzung nicht gelesen werden (ein Fehler des Speichers oder der Verschlüsselung ruhender Daten), wird nichts abgemeldet: Die Antwort ist `503 temporarily_unavailable` mit `Retry-After: 30`, und das Cookie bleibt erhalten. `/connect/endsession` und die SAML-Logout-Endpunkte antworten auf dieselbe Weise.
+
 ### Passwort vergessen {#forgot-password}
 
 ```
@@ -239,7 +241,7 @@ GET   /api/auth/profile
 PATCH /api/auth/profile
 ```
 
-Der authentifizierte Benutzer liest bzw. aktualisiert seine eigenen, nicht sensiblen Profilfelder: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Felder mit null bleiben unverändert; E-Mail-Adresse, Passwort, Rollen, Aktivstatus und Organisation sind hier **nicht** bearbeitbar. Beide liefern das Profil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. Trifft ein `PATCH` auf eine andere Änderung des Kontos, wird er auf dieser erneut angewendet; ändert sich das Konto fortlaufend, lautet die Antwort `409 concurrent_update` und es wird nichts geschrieben. Ein Feld, das mit dem Wert gesendet wird, den das Konto beim Lesen durch die Anfrage hatte, bleibt so, wie die andere Änderung es gesetzt hat.
+Der authentifizierte Benutzer liest bzw. aktualisiert seine eigenen, nicht sensiblen Profilfelder: `firstName`, `lastName`, `companyName`, `phone`, `locale`. Felder mit null bleiben unverändert; E-Mail-Adresse, Passwort, Rollen, Aktivstatus und Organisation sind hier **nicht** bearbeitbar. Beide liefern das Profil `{ email, emailConfirmed, firstName, lastName, companyName, phone, locale }`. `GET` liefert außerdem `accountExport` und `accountErasure`, die angeben, ob die Kontoseite den Datenexport und die Kontolöschung anbietet (siehe [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication)). Trifft ein `PATCH` auf eine andere Änderung des Kontos, wird er auf dieser erneut angewendet; ändert sich das Konto fortlaufend, lautet die Antwort `409 concurrent_update` und es wird nichts geschrieben. Ein Feld, das mit dem Wert gesendet wird, den das Konto beim Lesen durch die Anfrage hatte, bleibt so, wie die andere Änderung es gesetzt hat.
 
 ### Sitzungen (Self-Service) {#sessions-self-service}
 
@@ -455,6 +457,8 @@ POST /api/auth/mfa/totp/confirm
 ```
 
 Ist die Bestätigung der letzte Schritt einer Passwortanmeldung eines Benutzers, der zur Änderung seines Passworts markiert ist (sie erfolgte mit einem Setup-Token), bleibt die Einrichtung bestehen, das Setup-Token ist verbraucht, und die Antwort lautet `403 password_change_required` mit einem `resetToken` (siehe [Anmelden](#login)). Die WebAuthn-Bestätigung unten verhält sich genauso.
+
+Mit einem Setup-Token schließt die Bestätigung eine Anmeldung ab; ein gesperrtes Konto wird daher mit `423 locked_out` abgewiesen, so wie `/api/auth/mfa/verify` es abweist. Dies gilt auch für die WebAuthn-Bestätigung unten.
 
 ### Einrichtung von WebAuthn / Passkeys {#webauthn--passkey-setup}
 

@@ -97,7 +97,7 @@ Registrieren Sie Ihre Implementierungen **vor** dem Aufruf von `AddAuthagonal()`
 |---|---|---|
 | `IEmailService` | Versand von Verifizierungs-, Passwort-Reset- und „Konto existiert bereits“-E-Mails | Eingebauter Resend-Versand, wenn `Email:ResendApiKey` gesetzt ist; andernfalls wirkungslos (verwirft stillschweigend) |
 | `IAuthHook` | Anmelde-, Registrierungs- und Token-Ereignisse zulassen bzw. sperren oder protokollieren | Wirkungslos |
-| `IProvisioningOrchestrator` | Benutzer zum Zeitpunkt der Autorisierung in nachgelagerte Anwendungen provisionieren | TCC-Provisionierung |
+| `IProvisioningOrchestrator` | Benutzer beim Anlegen und zum Zeitpunkt der Autorisierung in nachgelagerte Anwendungen provisionieren | TCC-Provisionierung |
 | `ISecretProvider` | Client-Secrets auflösen | Klartext (oder Key Vault mit `SecretProvider:VaultUri`) |
 
 #### Beispiel: Audit-Hook {#example-audit-hook}
@@ -209,13 +209,13 @@ Deaktivieren Sie bei öffentlich erreichbaren Deployments die Admin-Endpunkte:
 dotnet run
 ```
 
-Der Server startet unter der konfigurierten URL und stellt das OIDC-Discovery-Dokument unter `/.well-known/openid-configuration`, die Login-UI unter `/login` sowie alle Auth- und Admin-APIs bereit.
+Der Server startet unter der konfigurierten URL und stellt das OIDC-Discovery-Dokument unter `/.well-known/openid-configuration` sowie alle Auth- und Admin-APIs bereit. Das Paket `Authagonal.Server` enthält keine UI-Dateien, daher gibt es unter `/login` keine Login-UI, bis Sie eine in `wwwroot` bauen (Teil 2).
 
 ---
 
 ## Teil 2: Eigene Login-UI {#part-2-custom-login-ui}
 
-Die Standard-Login-SPA funktioniert ohne weiteres Zutun, Sie können sie aber durch Ihre eigene React-App ersetzen, die Komponenten und API-Clients aus dem npm-Paket `@authagonal/login` importiert.
+Das Docker-Image liefert die Standard-Login-SPA mit. Das NuGet-Paket tut das nicht, daher baut ein Bibliotheks-Host seine eigene in `wwwroot`. Dieser Teil tut dies mit einer React-App, die Komponenten und API-Clients aus dem npm-Paket `@authagonal/login` importiert.
 
 ### Frontend-Gerüst anlegen {#scaffold-the-frontend}
 

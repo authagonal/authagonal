@@ -8,7 +8,8 @@ locale: fr
 
 Faites tourner Authagonal en local en 5 minutes.
 
-## 1. Démarrer le serveur {#1-start-the-server}
+## 1. Démarrer le serveur
+{: id="1-start-the-server"}
 
 ```bash
 docker compose up
@@ -18,7 +19,8 @@ Cette commande lance Authagonal sur `http://localhost:8080`, avec Azurite pour l
 
 > Le fichier compose définit `Auth__AllowInsecureHttp=true`, car les §3.1/§3.2 de la RFC 6749 exigent TLS sur les endpoints d'autorisation et de jeton, et Authagonal refuse sinon les requêtes en clair vers `/connect/*`. Ce réglage est réservé à un poste de développement. Tout ce qui est accessible à d'autres personnes doit se trouver derrière un proxy qui termine TLS et transmet `X-Forwarded-Proto: https`, sans ce réglage : voir [Installation](installation).
 
-## 2. Vérifier qu'il fonctionne {#2-verify-its-running}
+## 2. Vérifier qu'il fonctionne
+{: id="2-verify-its-running"}
 
 ```bash
 # Health check
@@ -31,7 +33,8 @@ curl http://localhost:8080/.well-known/openid-configuration
 curl http://localhost:8080/login
 ```
 
-## 3. Enregistrer un client {#3-register-a-client}
+## 3. Enregistrer un client
+{: id="3-register-a-client"}
 
 Ajoutez un client à votre `appsettings.json` (ou passez-le par des variables d'environnement) :
 
@@ -55,7 +58,8 @@ Ajoutez un client à votre `appsettings.json` (ou passez-le par des variables d'
 
 Les clients sont initialisés au démarrage, ce qui peut s'exécuter sans risque à chaque déploiement.
 
-## 4. Lancer une connexion {#4-initiate-a-login}
+## 4. Lancer une connexion
+{: id="4-initiate-a-login"}
 
 Redirigez vos utilisateurs vers :
 
@@ -74,7 +78,8 @@ L'utilisateur voit la page de connexion, s'authentifie, puis est redirigé vers 
 
 > **Premier utilisateur :** inscrivez-en un sur `http://localhost:8080/login/register`, ou créez-le via l'[API d'administration](admin-api). L'inscription en libre-service envoie un e-mail de vérification ; sans expéditeur d'e-mail configuré (la valeur par défaut en local), ce message est ignoré. Pour vos tests en local, définissez donc `Auth__AutoConfirmEmailDomains__0=example.dev` (n'importe quel domaine avec lequel vous vous inscrivez) pour sauter la vérification, ou configurez `Email:ResendApiKey` + `Email:SenderEmail`. Voir [Configuration → E-mail](configuration#email).
 
-## 5. Échanger le code {#5-exchange-the-code}
+## 5. Échanger le code
+{: id="5-exchange-the-code"}
 
 ```bash
 curl -X POST http://localhost:8080/connect/token \

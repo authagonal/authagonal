@@ -20,8 +20,8 @@ Credentials resolve via the standard AWS chain (env / EC2 instance role / IRSA),
 managed-identity-vs-connection-string split, pass a configured `IAmazonDynamoDB`.
 
 ```csharp
-services.AddDynamoStorage(dynamoDbClient);
-services.AddSecretsManager(secretsManagerClient);
+// DynamoDB stores, Secrets Manager, and the DataProtection key ring in S3. Call before AddAuthagonal.
+services.AddAuthagonalAwsStorage(dynamoDbClient, secretsManagerClient, s3Client, "my-auth-keys-bucket");
 // clustering:
 builder.UseAwsDynamo(dynamoDbClient);        // auth nodes (leader + bus)
 builder.UseAwsDynamoBus(dynamoDbClient);     // portal/admin nodes (bus only)
@@ -29,4 +29,5 @@ builder.UseAwsDynamoBus(dynamoDbClient);     // portal/admin nodes (bus only)
 
 > **Status:** every `Authagonal.Core` store and clustering interface has a DynamoDB implementation
 > (users, grants, clients, MFA, OIDC/SAML/SSO, SCIM, roles, scopes, revoked tokens, provisioning,
-> replay caches, change-log capture). `Authagonal.Backup` remains Azure-only.
+> replay caches, change-log capture, organizations and memberships, organization events, branding sets,
+> agent profiles, upstream refresh tokens, owed compensations, rate-limit counters). `Authagonal.Backup` remains Azure-only.

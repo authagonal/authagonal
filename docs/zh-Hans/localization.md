@@ -141,7 +141,8 @@ i18n.changeLanguage('de');
 
 要添加对一种新语言的支持（例如意大利语 `it`）：
 
-### 1. 服务器 {#1-server}
+### 1. 服务器
+{: id="1-server"}
 
 复制英文 `.resx` 文件并翻译其中的值，创建新的 `.resx` 文件：
 
@@ -155,7 +156,8 @@ src/Authagonal.Server/Resources/SharedMessages.it.resx
 public static readonly string[] All = ["en", "zh-Hans", "de", "fr", "es", "vi", "pt", "ja", "ar", "af", "hi", "it"];
 ```
 
-### 2. 登录界面 {#2-login-ui}
+### 2. 登录界面
+{: id="2-login-ui"}
 
 复制 `en.json` 并翻译其中的值，创建新的翻译 JSON 文件：
 
@@ -172,7 +174,8 @@ import it from './it.json';
 { code: 'it', label: 'Italiano', resource: it },
 ```
 
-### 3. 文档 {#3-documentation}
+### 3. 文档
+{: id="3-documentation"}
 
 创建一个新目录，放入翻译后的 markdown 文件：
 

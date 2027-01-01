@@ -50,6 +50,10 @@ Register a **BFF client** in the Authagonal portal (confidential + PKCE + `offli
 | `GET /bff/callback` | OIDC redirect URI (handled for you). |
 | `GET /bff/user` | `{ isAuthenticated, claims, sessionExpiresAt }`. Requires the anti-forgery header. |
 | `GET\|POST /bff/logout` | Ends the session locally + at Authagonal. |
+| `GET /bff/logout-callback` | Return leg of sign-out at Authagonal. |
+| `POST /bff/backchannel-logout` | OIDC back-channel logout consumer. |
+| `/bff/api/**` | Token-injecting proxy to your configured upstreams. |
+| `/bff/token`, `/bff/ws-ticket` | Opt-in. |
 
 ## From the browser
 
@@ -84,7 +88,10 @@ coordinator needs is "at most one holder for a short time", and the Azure, AWS a
 ship one:
 
 ```csharp
-builder.Services.AddAuthagonalClustering(/* … */);   // supplies ILeaseProvider
+// ILeaseProvider from Authagonal.Server; it must be given a shared backend (UseAzureStorage,
+// UseAwsDynamo or UseSql). UseSql is from Authagonal.SqlProvider.
+builder.Services.AddAuthagonalClustering(builder.Configuration, clustering =>
+    clustering.UseSql(new SqlDataSource(new PostgresDialect(connectionString))));
 ```
 
 **Or implement `IBffRefreshLockStore` on the session store**, which is the shorter route when you have
@@ -121,4 +128,4 @@ Swap any of these to move the BFF onto other infrastructure:
 - `ICookieProtector` — cookie payload encryption (default: ASP.NET Data Protection).
 - `ITokenClient` — talking to Authagonal's token/revocation endpoints.
 
-See `docs/bff.md` in the authagonal-cloud repo for the full protocol contract.
+See [the BFF guide](https://authagonal.github.io/authagonal/bff) for the full protocol contract.

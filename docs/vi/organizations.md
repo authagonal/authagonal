@@ -28,7 +28,7 @@ Một `Organization` cho nó một bản ghi: một id mờ bất biến, một 
 
 Tổ chức được lưu qua `IOrganizationStore`. Cần có một bản cài đặt lưu trữ bền vững trước khi có thể tạo bất kỳ tổ chức nào. Mặc định dựng sẵn là rỗng và chỉ đọc, và từ chối thao tác ghi bằng một thông báo nêu tên đăng ký còn thiếu. Điều đó là có chủ đích: bản ghi tổ chức quyết định việc phát hành token, và một dictionary cục bộ trong tiến trình sẽ tiếp tục phát token trên mọi node chưa thấy lệnh thu hồi.
 
-Kho tổ chức tự viết phải lưu `Organization.DomainsCheckedAt` và, trên mỗi miền, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`. Kho tư cách thành viên tự viết phải lưu `NeverAdmitted` của một tư cách thành viên và toàn bộ liên kết `Scim` của nó, trong đó có `TurnedOff` và `RefusedUserName`.
+Kho tổ chức tự viết phải lưu `Organization.SignInRules`, `Organization.Scim` và `Organization.DomainsCheckedAt` và, trên mỗi miền, `LastConfirmedAt`, `FirstMissedAt`, `LastMissedAt`, `MissedChecks`, `LapsedAt`. Kho tư cách thành viên tự viết phải lưu `GroupRoles`, `NeverAdmitted` của một tư cách thành viên và toàn bộ liên kết `Scim` của nó, trong đó có `TurnedOff` và `RefusedUserName`. Kho token SCIM tự viết phải lưu `ScimToken.OrganizationScoped`: một token theo phạm vi tổ chức được đọc lại mà thiếu trường này sẽ bị từ chối với `401`. Kho nhóm SCIM tự viết phải đặt một `ScimGroup.WriteId` mới ở mọi lần ghi, và lưu nó cùng `ScimGroup.Unconfirmed`.
 
 ```csharp
 await organizationStore.UpsertAsync(new Organization
@@ -131,7 +131,7 @@ API quản trị (`AdminApi:Enabled`, phạm vi quản trị) quản lý tổ ch
 
 Với các kho SQL, DynamoDB và Azure Table của thư viện, một lần cập nhật trùng với việc xóa tổ chức trả về `404 organization_not_found`: nó không ghi lại tổ chức đó.
 
-Một lỗi trả về `{ "error": "<code>", "error_description": "..." }` với `400` (đầu vào không hợp lệ), `404` (không tìm thấy), `409` (xung đột) hoặc `502` (`invite_email_failed`).
+Một lỗi trả về `{ "error": "<code>", "error_description": "..." }` với `400` (đầu vào không hợp lệ), `404` (không tìm thấy), `409` (xung đột) hoặc `502` (`invite_email_failed`). Một tổ chức là một mục được lưu duy nhất, bao gồm cả miền, metadata và branding, nên tổ chức lớn hơn mức mà storage provider chứa được (trên Azure Tables là 64 KiB trong một property hoặc 1 MiB tổng cộng; trên DynamoDB là 400 KB) sẽ bị `400 organization_too_large`.
 
 ## Xác minh miền {#domain-verification}
 

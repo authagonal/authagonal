@@ -32,7 +32,8 @@ federada" como uma via legítima de promoção, sendo o caso clássico um convid
 conta real. Se a sua implementação não tiver essa via, mantenha-o desativado (a predefinição): todos os emails existentes são
 então tratados como duplicados e o registo devolve a resposta normal, neutra quanto à enumeração.
 
-## 1. Ativar {#1-enable-it}
+## 1. Ativar
+{: id="1-enable-it"}
 
 A reivindicação é controlada por uma única opção opcional na secção de configuração `Auth` (associada a `AuthOptions`):
 
@@ -56,7 +57,8 @@ Com o indicador desativado, um email existente é um duplicado. Com ele ativo, u
 (sem `PasswordHash`) pode ser reivindicada; uma conta que já tem palavra-passe **nunca** é alterada: um
 novo registo não pode substituir uma credencial real.
 
-## 2. A reivindicação, do princípio ao fim {#2-the-claim-end-to-end}
+## 2. A reivindicação, do princípio ao fim
+{: id="2-the-claim-end-to-end"}
 
 O utilizador chama o endpoint de registo normal com o email da conta que pretende reivindicar:
 
@@ -119,7 +121,8 @@ o utilizador pede uma nova hiperligação registando-se de novo.
 O ID de utilizador nunca muda, pelo que o acesso de convidado a projetos, a vinculação SCIM, as associações a grupos, tudo isso, sobrevive
 à promoção.
 
-## 3. Fazer a promoção a jusante {#3-do-the-upgrade-downstream}
+## 3. Fazer a promoção a jusante
+{: id="3-do-the-upgrade-downstream"}
 
 A confirmação de uma reivindicação chama `ReprovisionAsync`, que, ao contrário do aprovisionamento normal, volta a executar o
 ciclo [TCC Try/Confirm/Cancel](provisioning) **mesmo para as aplicações em que o utilizador já está
@@ -179,7 +182,8 @@ registo que não é uma reivindicação e que uma aplicação de aprovisionament
 Um `organizationId` (ou `customAttributes` adicionais) na resposta de aprovação é fundido no utilizador e
 acompanha os seus tokens.
 
-## 4. Transmitir o contexto da promoção com segurança {#4-pass-upgrade-context-safely}
+## 4. Transmitir o contexto da promoção com segurança
+{: id="4-pass-upgrade-context-safely"}
 
 Os `customAttributes` da chamada de registo são a forma como a reivindicação transporta o contexto do registo (nome da organização, plano,
 referência) até ao seu aprovisionador. São **preparados**, aplicados apenas no clique de verificação e filtrados por
