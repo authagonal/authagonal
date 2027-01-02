@@ -606,7 +606,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 列表使用 `?cursor={cursor}&limit={limit}` 分页:`limit` 限制在 1..200(默认 50),响应为 `{ "items": [...], "nextCursor": "..." }`,最后一页的 `nextCursor` 为 null。请原样传回 `nextCursor`;列表未发出过的游标返回 `400 invalid_cursor`。
 
-组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。`domainsCheckedAt` 是[复查](organizations#re-checking-a-verified-domain)最近一次一起查询没有自己日期的健康域名的时间；在复查设置它之前省略，更新无法改变它。检查未能完成的域名，在组织的行有空间时带有自己的 `lastConfirmedAt`。`scim`,即组织的 [SCIM 设置](#scim-settings),在没有设置时省略,也只通过它自己的路由改变。
+组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。`domainsCheckedAt` 是[复查](organizations#re-checking-a-verified-domain)最近一次一起查询没有自己日期的健康域名的时间；在复查设置它之前省略，更新无法改变它。在设置它的那次运行中检查未能完成的域名，在组织的行有空间时带有自己的 `lastConfirmedAt`。`scim`,即组织的 [SCIM 设置](#scim-settings),在没有设置时省略,也只通过它自己的路由改变。
 
 ### 列出组织 {#list-organizations}
 

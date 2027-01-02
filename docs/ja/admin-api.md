@@ -581,7 +581,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 一覧は `?cursor={cursor}&limit={limit}` でページ分割されます。`limit` は 1..200 に制限され(既定は 50)、応答は `{ "items": [...], "nextCursor": "..." }` で、最後のページでは `nextCursor` が null になります。`nextCursor` はそのまま返してください。一覧が発行していないカーソルは `400 invalid_cursor` です。
 
-組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。`domainsCheckedAt` は、[再確認](organizations#re-checking-a-verified-domain)が独自の日時を持たない正常なドメインを最後にまとめて照会した日時です。再確認が設定するまでは省略され、更新では変更できません。確認が完了しなかったドメインは、組織の行に空きがあった場合、独自の `lastConfirmedAt` を持ちます。`scim` は組織の [SCIM 設定](#scim-settings)で、設定がない場合は省略され、これも専用のルートでのみ変わります。
+組織は `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }` です。 `signInRules` は組織の[サインインルール](#sign-in-rules)で、ない場合は `null` です。これはこれらのルートでのみ変わり、更新では変わりません。`domainsCheckedAt` は、[再確認](organizations#re-checking-a-verified-domain)が独自の日時を持たない正常なドメインを最後にまとめて照会した日時です。再確認が設定するまでは省略され、更新では変更できません。`domainsCheckedAt` を設定した実行で確認が完了しなかったドメインは、組織の行に空きがあった場合、独自の `lastConfirmedAt` を持ちます。`scim` は組織の [SCIM 設定](#scim-settings)で、設定がない場合は省略され、これも専用のルートでのみ変わります。
 
 ### 組織の一覧 {#list-organizations}
 
