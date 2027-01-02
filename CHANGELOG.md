@@ -224,6 +224,9 @@
 - **Device approval counts the roles a SCIM group mapping grants.** For a device client restricted to one organization,
   the approval screen and the approval dropped a role-gated scope for a role that only a group mapping gave, though the
   device's token carried the role. They now count it, as `/connect/authorize` does.
+- **A refused group member is withdrawn while a directory keeps patching the group.** After a change whose process stopped
+  before its confirm, each partial `PATCH` of an organization's SCIM group that named the refused person and somebody new
+  restarted the five minutes the old change counts as under way, so the person stayed in the group.
 
 ## [0.33.0], 2027-01-01
 

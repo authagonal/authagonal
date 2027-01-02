@@ -454,14 +454,15 @@ internal sealed class OrganizationScimGroupWriter(
             ? null
             : externalId;
 
+    private static bool Says(ScimGroupUnconfirmedChange c) =>
+        c.Deleted || c.Renamed || c.AddedUserIds.Count > 0 || c.RemovedUserIds.Count > 0;
+
     // A mark with nothing left to tell is no mark.
     private static void Prune(ScimGroup group)
     {
         if (group.Unconfirmed is not { } pending)
             return;
 
-        static bool Says(ScimGroupUnconfirmedChange c) =>
-            c.Deleted || c.Renamed || c.AddedUserIds.Count > 0 || c.RemovedUserIds.Count > 0;
         var first = pending.Changes.FindIndex(Says);
         if (first < 0)
             group.Unconfirmed = null;
@@ -634,6 +635,10 @@ internal sealed class OrganizationScimGroupWriter(
                     (entry.Renamed, entry.Created) = (false, false);
                 }
 
+                // This one is confirmed, so with nothing left to tell it protects nothing, and left on the mark it
+                // would count as under way (IsUnderWay) and keep an older, abandoned change from being withdrawn.
+                if (!Says(pending.Changes[own]))
+                    pending.Changes.RemoveAt(own);
                 Prune(group);
                 if (await groups.TryUpdateAsync(group, CancellationToken.None))
                     return;
