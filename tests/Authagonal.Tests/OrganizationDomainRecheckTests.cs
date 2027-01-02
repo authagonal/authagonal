@@ -807,6 +807,9 @@ public sealed class OrganizationDomainRecheckTests
         Assert.Equal("", claim.VerificationToken);
         Assert.NotNull(claim.VerifiedAt);
         Assert.Null(claim.LapsedAt);
+        // No record was ever found for it, so the admin API shows no date of one.
+        var shown = (await Operations().GetAsync("org-a", default)).Value!;
+        Assert.Null(Assert.Single(shown.Domains).LastConfirmedAt);
     }
 
     // ---- the claim ----------------------------------------------------------------------------------
