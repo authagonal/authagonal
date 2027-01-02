@@ -171,7 +171,7 @@ public sealed class OrganizationSelectionTests
     }
 
     /// Rule 2: a client restricted to exactly one organisation names it for every request, so a
-    /// per-customer application needs no parameter at all. This is the Mobiom shape.
+    /// per-customer application needs no parameter at all.
     [Fact]
     public async Task SingleClientRestriction_SelectsWithoutAParameter()
     {

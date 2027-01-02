@@ -34,8 +34,8 @@ Un stockage d'organisations personnalisé doit conserver `Organization.SignInRul
 await organizationStore.UpsertAsync(new Organization
 {
     Id = "org_7f3a",              // opaque, immutable, emitted as org_id
-    Slug = "international-sos",   // tenant-unique, immutable, emitted as org_slug
-    DisplayName = "International SOS",
+    Slug = "acme",                // tenant-unique, immutable, emitted as org_slug
+    DisplayName = "Acme",
     CreatedAt = DateTimeOffset.UtcNow,
 });
 ```
@@ -482,11 +482,11 @@ Envoyez `organization` avec le slug ou l'identifiant d'une organisation :
 
 ```http
 GET /connect/authorize
-  ?client_id=mobiom-web
+  ?client_id=acme-web
   &response_type=code
   &redirect_uri=https://audit.example.com/callback
   &scope=openid%20profile
-  &organization=international-sos
+  &organization=acme
   &code_challenge=...&code_challenge_method=S256
 ```
 
