@@ -19,7 +19,7 @@ namespace Authagonal.AwsProvider;
 /// </summary>
 public static class ServiceCollectionExtensions
 {
-    // Table names mirror the Azure layout one-for-one.
+    // The table names of the Azure layout, without UserRoles and with UserEmailDomains and UserEmailLocalPrefixes.
     private const string ClientsTable = "Clients";
     private const string GrantsTable = "Grants";
     private const string UpstreamRefreshTokensTable = "UpstreamRefreshTokens";
