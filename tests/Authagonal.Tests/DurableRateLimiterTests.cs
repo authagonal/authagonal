@@ -210,7 +210,7 @@ public class DurableRateLimiterTests
     [Fact]
     public void DynamoRateLimitIncrementWritesTheProvisionedTtlAttribute()
     {
-        var path = Path.Combine(RepositoryRoot(),
+        var path = Path.Combine(Repository.Root(),
             "src/Authagonal.AwsProvider/Dynamo/DynamoTable.cs".Replace('/', Path.DirectorySeparatorChar));
         Assert.True(File.Exists(path), $"expected {path}");
 
@@ -218,15 +218,5 @@ public class DurableRateLimiterTests
 
         Assert.Contains("DynamoTableProvisioner.TtlAttribute", text, StringComparison.Ordinal);
         Assert.DoesNotContain("\"_ttl\"", text, StringComparison.Ordinal);
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

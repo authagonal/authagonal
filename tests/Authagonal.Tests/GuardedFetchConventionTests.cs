@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
 
@@ -69,7 +70,7 @@ public sealed class GuardedFetchConventionTests
     [Fact]
     public void AGuardedClientIsNeverFetchedRaw()
     {
-        var src = Path.Combine(RepositoryRoot(), "src");
+        var src = Path.Combine(Repository.Root(), "src");
         Assert.True(Directory.Exists(src), $"Expected the source tree at '{src}'.");
 
         var offenders = new List<string>();
@@ -112,7 +113,7 @@ public sealed class GuardedFetchConventionTests
     [Fact]
     public void EveryPermittedFileStillNeedsItsPermission()
     {
-        var src = Path.Combine(RepositoryRoot(), "src");
+        var src = Path.Combine(Repository.Root(), "src");
         var stale = new List<string>();
 
         foreach (var (relative, _) in Allowed)
@@ -129,19 +130,5 @@ public sealed class GuardedFetchConventionTests
             "These files are permitted a raw guarded send and no longer make one. Remove the entry, so the "
             + "next raw send added there is caught rather than pre-authorised:"
             + Environment.NewLine + string.Join(Environment.NewLine, stale));
-    }
-
-    /// <summary>
-    /// Walks up from the test assembly to the directory holding the solution file. Fails loudly rather than
-    /// skipping: a lint that quietly finds nothing to scan is worse than no lint.
-    /// </summary>
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

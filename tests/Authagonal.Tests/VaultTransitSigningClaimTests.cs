@@ -1,4 +1,5 @@
 using Authagonal.Server.Services;
+using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Tests;
@@ -70,7 +71,7 @@ public class VaultTransitSigningClaimTests
 
         foreach (var doc in docs)
         {
-            var path = Path.Combine(RepositoryRoot(), doc.Replace('/', Path.DirectorySeparatorChar));
+            var path = Path.Combine(Repository.Root(), doc.Replace('/', Path.DirectorySeparatorChar));
             Assert.True(File.Exists(path), $"expected {path}");
 
             var text = File.ReadAllText(path);
@@ -81,16 +82,6 @@ public class VaultTransitSigningClaimTests
                 || text.Contains("not delegated", StringComparison.OrdinalIgnoreCase),
                 $"{doc} mentions Vault Transit without stating that JWT signing is not delegated to it");
         }
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 
     private sealed class StubServices(object? resolved) : IServiceProvider

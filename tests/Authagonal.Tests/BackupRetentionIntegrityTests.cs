@@ -389,7 +389,7 @@ public class BackupRetentionIntegrityTests(AzuriteFixture azurite)
         };
 
         var providerSource = File.ReadAllText(Path.Combine(
-            RepositoryRoot(), "src", "Authagonal.AzureProvider", "ServiceCollectionExtensions.cs"));
+            Repository.Root(), "src", "Authagonal.AzureProvider", "ServiceCollectionExtensions.cs"));
 
         // The table names the provider actually creates, as they appear in its own registration.
         var created = System.Text.RegularExpressions.Regex
@@ -433,15 +433,5 @@ public class BackupRetentionIntegrityTests(AzuriteFixture azurite)
         Assert.True(absent.Count == 0,
             "These tables are described to the operator as secret-bearing contents of the archive, but the "
             + "backup does not write them: " + string.Join(", ", absent));
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
 
@@ -41,7 +42,7 @@ public sealed class AdminAuditConventionTests
     [Fact]
     public void EveryAdminWriteEndpointRecordsAnAuditRow()
     {
-        var adminDir = Path.Combine(RepositoryRoot(), "src", "Authagonal.Server", "Endpoints", "Admin");
+        var adminDir = Path.Combine(Repository.Root(), "src", "Authagonal.Server", "Endpoints", "Admin");
         Assert.True(Directory.Exists(adminDir), $"Expected the admin endpoints at '{adminDir}'.");
 
         var offenders = new List<string>();
@@ -92,7 +93,7 @@ public sealed class AdminAuditConventionTests
     [Fact]
     public void TheReadOnlyExemptionsDoNotWrite()
     {
-        var adminDir = Path.Combine(RepositoryRoot(), "src", "Authagonal.Server", "Endpoints", "Admin");
+        var adminDir = Path.Combine(Repository.Root(), "src", "Authagonal.Server", "Endpoints", "Admin");
         var writers = new List<string>();
 
         foreach (var file in Directory.EnumerateFiles(adminDir, "*.cs"))
@@ -135,7 +136,7 @@ public sealed class AdminAuditConventionTests
         var calls = OperationCall.Matches(handlerBody).Select(m => m.Groups["method"].Value).Distinct().ToList();
         if (calls.Count == 0) return false;
 
-        var servicesDir = Path.Combine(RepositoryRoot(), "src", "Authagonal.Server", "Services");
+        var servicesDir = Path.Combine(Repository.Root(), "src", "Authagonal.Server", "Services");
         var operationSources = Directory.EnumerateFiles(servicesDir, "*Operations*.cs").Select(File.ReadAllText).ToList();
 
         return calls.All(method => operationSources.Any(source =>
@@ -165,15 +166,5 @@ public sealed class AdminAuditConventionTests
         var rest = text[declarationIndex..];
         var next = rest.IndexOf("\n    private static", 1, StringComparison.Ordinal);
         return next > 0 ? rest[..next] : rest;
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

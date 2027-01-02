@@ -1,5 +1,6 @@
 using Authagonal.Core.Clustering;
 using Authagonal.Core.Services;
+using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
 
@@ -192,7 +193,7 @@ public class ClusteringTests
 
         foreach (var (file, method) in helpers)
         {
-            var path = Path.Combine(RepositoryRoot(), file.Replace('/', Path.DirectorySeparatorChar));
+            var path = Path.Combine(Repository.Root(), file.Replace('/', Path.DirectorySeparatorChar));
             Assert.True(File.Exists(path), $"expected {path}");
 
             var text = File.ReadAllText(path);
@@ -205,16 +206,6 @@ public class ClusteringTests
 
             Assert.Contains("NeverLeaseProvider", body, StringComparison.Ordinal);
         }
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 
     // ----- InProcessLeaseProvider ----------------------------------------------

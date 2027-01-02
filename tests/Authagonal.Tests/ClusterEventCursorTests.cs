@@ -1,4 +1,5 @@
 using Authagonal.Core.Clustering;
+using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
 
@@ -131,22 +132,12 @@ public sealed class ClusterEventCursorTests
 
         foreach (var bus in buses)
         {
-            var path = Path.Combine(RepositoryRoot(), bus.Replace('/', Path.DirectorySeparatorChar));
+            var path = Path.Combine(Repository.Root(), bus.Replace('/', Path.DirectorySeparatorChar));
             Assert.True(File.Exists(path), $"expected {path}");
 
             var text = File.ReadAllText(path);
             Assert.Contains("ClusterEventCursor.IsAfter", text, StringComparison.Ordinal);
             Assert.Contains("Dedupe.ShouldDeliver", text, StringComparison.Ordinal);
         }
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

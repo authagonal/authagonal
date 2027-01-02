@@ -1,5 +1,6 @@
 using System.Reflection;
 using Authagonal.Server.Services.Cluster;
+using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
 
@@ -34,7 +35,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void EveryClusterOptionIsInTheConfigurationReference()
     {
-        var reference = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "configuration.md"));
+        var reference = File.ReadAllText(Path.Combine(Repository.Root(), "docs", "configuration.md"));
 
         var undocumented = typeof(ClusterOptions)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
@@ -59,7 +60,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void NoDocumentClaimsPrivateRangeAddressesReachTheInternalEndpoints()
     {
-        var root = RepositoryRoot();
+        var root = Repository.Root();
 
         var offenders = Directory
             .GetFiles(Path.Combine(root, "docs"), "*.md", SearchOption.AllDirectories)
@@ -84,7 +85,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void TheDocumentedLocaleCountMatchesWhatShips()
     {
-        var root = RepositoryRoot();
+        var root = Repository.Root();
 
         var shipped = Directory
             .GetFiles(Path.Combine(root, "login-app", "src", "i18n"), "*.json")
@@ -111,7 +112,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void NoLocalizationPageAdvertisesAnUnshippedLocale()
     {
-        var root = RepositoryRoot();
+        var root = Repository.Root();
 
         var shipped = Directory
             .GetFiles(Path.Combine(root, "login-app", "src", "i18n"), "*.json")
@@ -149,7 +150,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void EveryEnvironmentExampleThatMapsAClientToABrandingSetNamesTheClient()
     {
-        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "configuration.md", SearchOption.AllDirectories);
+        var pages = Directory.GetFiles(Path.Combine(Repository.Root(), "docs"), "configuration.md", SearchOption.AllDirectories);
         var blocks = pages
             .SelectMany(page => File.ReadAllText(page).Split("```")
                 .Where(block => block.Contains("Clients__0__BrandingSet=", StringComparison.Ordinal))
@@ -174,7 +175,7 @@ public sealed class DocumentationParityTests
     [InlineData("user-upgrade.md", "email_confirmed=1")]
     public void EveryPromiseOfAReturnUrlAfterConfirmingStatesTheLengthLimit(string name, string landing)
     {
-        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), name, SearchOption.AllDirectories);
+        var pages = Directory.GetFiles(Path.Combine(Repository.Root(), "docs"), name, SearchOption.AllDirectories);
         var promises = pages
             .SelectMany(page => File.ReadAllText(page).Split("\n\n")
                 .Where(p => p.Contains("continue_client", StringComparison.Ordinal)
@@ -192,7 +193,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void EveryAdminApiPageListsTheRefusalOfARuleTooLarge()
     {
-        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "admin-api.md", SearchOption.AllDirectories);
+        var pages = Directory.GetFiles(Path.Combine(Repository.Root(), "docs"), "admin-api.md", SearchOption.AllDirectories);
 
         Assert.NotEmpty(pages);
         Assert.All(pages, page => Assert.Contains("| 400 | `sign_in_rules_too_large` |", File.ReadAllText(page)));
@@ -201,7 +202,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void EveryScimPageSaysWhatElseAnExternalIssuersTokenIsRefusedFor()
     {
-        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "scim.md", SearchOption.AllDirectories);
+        var pages = Directory.GetFiles(Path.Combine(Repository.Root(), "docs"), "scim.md", SearchOption.AllDirectories);
 
         Assert.NotEmpty(pages);
         Assert.All(pages, page => Assert.Single(File.ReadAllLines(page), line =>
@@ -214,7 +215,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void EveryScimPageSaysATurnOffLeavesATakenOrUnusableEmail()
     {
-        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "scim.md", SearchOption.AllDirectories);
+        var pages = Directory.GetFiles(Path.Combine(Repository.Root(), "docs"), "scim.md", SearchOption.AllDirectories);
 
         Assert.NotEmpty(pages);
         Assert.All(pages, page => Assert.Single(File.ReadAllLines(page), line =>
@@ -225,7 +226,7 @@ public sealed class DocumentationParityTests
     [Fact]
     public void EveryScimPageSaysWhichFiltersARoleRemovalTakes()
     {
-        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "scim.md", SearchOption.AllDirectories);
+        var pages = Directory.GetFiles(Path.Combine(Repository.Root(), "docs"), "scim.md", SearchOption.AllDirectories);
 
         Assert.NotEmpty(pages);
         Assert.All(pages, page => Assert.Single(File.ReadAllLines(page), line =>
@@ -235,19 +236,9 @@ public sealed class DocumentationParityTests
     [Fact]
     public void EveryOrganizationsPageSaysAConnectionNamedAsABuiltInMethodIsMarked()
     {
-        var pages = Directory.GetFiles(Path.Combine(RepositoryRoot(), "docs"), "organizations.md", SearchOption.AllDirectories);
+        var pages = Directory.GetFiles(Path.Combine(Repository.Root(), "docs"), "organizations.md", SearchOption.AllDirectories);
 
         Assert.NotEmpty(pages);
         Assert.All(pages, page => Assert.Contains("`urn:authagonal:connection:password`", File.ReadAllText(page)));
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

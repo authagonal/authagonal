@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Authagonal.Migration;
+using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
 
@@ -38,7 +39,7 @@ public sealed class PackagingConventionTests
     public void EveryPackableProjectDeclaresIsTrimmable()
     {
         var projects = Directory.GetFiles(
-            Path.Combine(RepositoryRoot(), "src"), "*.csproj", SearchOption.AllDirectories);
+            Path.Combine(Repository.Root(), "src"), "*.csproj", SearchOption.AllDirectories);
 
         Assert.NotEmpty(projects);
 
@@ -74,7 +75,7 @@ public sealed class PackagingConventionTests
         foreach (var file in files)
         {
             var text = File.ReadAllText(
-                Path.Combine(RepositoryRoot(), file.Replace('/', Path.DirectorySeparatorChar)));
+                Path.Combine(Repository.Root(), file.Replace('/', Path.DirectorySeparatorChar)));
 
             Assert.Contains("MigrationJsonContext.Default", text, StringComparison.Ordinal);
             Assert.DoesNotContain("JsonSerializer.Serialize(report)", text, StringComparison.Ordinal);
@@ -150,7 +151,7 @@ public sealed class PackagingConventionTests
     [Fact]
     public void EveryModuleTheLoginBuildExternalizesIsAPeerDependency()
     {
-        var root = RepositoryRoot();
+        var root = Repository.Root();
         var vite = File.ReadAllText(Path.Combine(root, "login-app", "vite.config.ts"));
 
         var externalList = Regex.Match(vite, @"external:\s*\[(?<items>[^\]]*)\]");
@@ -192,7 +193,7 @@ public sealed class PackagingConventionTests
     public void ThePeerDependenciesAreAlsoAvailableToTheLoginAppsOwnBuild()
     {
         using var manifest = JsonDocument.Parse(
-            File.ReadAllText(Path.Combine(RepositoryRoot(), "login-app", "package.json")));
+            File.ReadAllText(Path.Combine(Repository.Root(), "login-app", "package.json")));
 
         var dev = Names(manifest.RootElement, "devDependencies");
 
@@ -226,7 +227,7 @@ public sealed class PackagingConventionTests
     [Fact]
     public void NoDocumentationInstallsOrImportsTheRemovedReactRouterDomPackage()
     {
-        var root = RepositoryRoot();
+        var root = Repository.Root();
 
         var docs = Directory.GetFiles(Path.Combine(root, "docs"), "*.md", SearchOption.AllDirectories)
             .Append(Path.Combine(root, "login-app", "README.md"))
@@ -254,14 +255,4 @@ public sealed class PackagingConventionTests
         manifest.TryGetProperty(section, out var node)
             ? node.EnumerateObject().Select(p => p.Name).ToList()
             : [];
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
 }

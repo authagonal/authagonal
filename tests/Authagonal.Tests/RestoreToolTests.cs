@@ -35,16 +35,7 @@ public class RestoreToolTests(AzuriteFixture azurite)
     private async Task<(int Exit, string Output, string Error)> RunToolAsync(
         string input, string workingDirectory, string prefix, params string[] args)
     {
-        // bin/<configuration>/<framework> of this project, the same two folders the tool was built into.
-        var framework = new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
-        var root = framework;
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Authagonal.slnx")))
-            root = root.Parent;
-        Assert.NotNull(root);
-
-        var dll = Path.Combine(root.FullName, "tools", "Authagonal.Restore", "bin",
-            framework.Parent!.Name, framework.Name, "authagonal-restore.dll");
-        Assert.True(File.Exists(dll), $"{dll} was not built.");
+        var dll = Repository.ToolAssembly("Authagonal.Restore", "authagonal-restore");
 
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {

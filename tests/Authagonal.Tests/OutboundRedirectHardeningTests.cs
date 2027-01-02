@@ -3,6 +3,7 @@ using Authagonal.Bff;
 using Authagonal.Core.Services;
 using Authagonal.Protocol;
 using Authagonal.Server;
+using Authagonal.Tests.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -379,7 +380,7 @@ public sealed class OutboundRedirectHardeningTests
     /// </summary>
     private static IReadOnlyList<string> CreateClientNamesInSource()
     {
-        var src = Path.Combine(RepositoryRoot(), "src");
+        var src = Path.Combine(Repository.Root(), "src");
         Assert.True(Directory.Exists(src), $"Expected the source tree at '{src}'.");
 
         var found = new SortedSet<string>(StringComparer.Ordinal);
@@ -454,19 +455,5 @@ public sealed class OutboundRedirectHardeningTests
             "These names are listed here but no longer asked for anywhere in the source, so the groups above "
             + "have stopped being an inventory of the product's outbound clients: "
             + Environment.NewLine + string.Join(Environment.NewLine, unused));
-    }
-
-    /// <summary>
-    /// Walks up from the test assembly to the directory holding the solution file. Fails loudly rather than
-    /// skipping: a lint that quietly finds nothing to scan is worse than no lint.
-    /// </summary>
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }
