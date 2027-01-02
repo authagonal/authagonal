@@ -16,7 +16,7 @@ public sealed class TableMfaStore(
 {
     public async Task<IReadOnlyList<MfaCredential>> GetCredentialsAsync(string userId, CancellationToken ct = default)
     {
-        var pk = partitioner.PK(userId);
+        var pk = partitioner.PK(TableKey.ForUserId(userId));
         var results = new List<MfaCredential>();
         await foreach (var entity in credentialsTable.QueryAsync<MfaCredentialEntity>(
             e => e.PartitionKey == pk, cancellationToken: ct))
@@ -31,7 +31,7 @@ public sealed class TableMfaStore(
         try
         {
             var response = await credentialsTable.GetEntityAsync<MfaCredentialEntity>(
-                partitioner.PK(userId), credentialId, cancellationToken: ct);
+                partitioner.PK(TableKey.ForUserId(userId)), credentialId, cancellationToken: ct);
             return ToModel(response.Value);
         }
         catch (Azure.RequestFailedException ex) when (ex.Status == 404)
@@ -133,7 +133,7 @@ public sealed class TableMfaStore(
         try
         {
             var response = await credentialsTable.GetEntityAsync<MfaCredentialEntity>(
-                partitioner.PK(userId), credentialId, cancellationToken: ct);
+                partitioner.PK(TableKey.ForUserId(userId)), credentialId, cancellationToken: ct);
             entity = response.Value;
         }
         catch (Azure.RequestFailedException ex) when (ex.Status == 404)
@@ -161,7 +161,7 @@ public sealed class TableMfaStore(
 
     public async Task DeleteCredentialAsync(string userId, string credentialId, CancellationToken ct = default)
     {
-        var pk = partitioner.PK(userId);
+        var pk = partitioner.PK(TableKey.ForUserId(userId));
         // Clear the WebAuthn credential-id index row too — a deleted authenticator must leave no
         // stale lookup pointing at a gone credential (and must be re-registrable).
         var existing = await GetCredentialAsync(userId, credentialId, ct);
@@ -184,7 +184,7 @@ public sealed class TableMfaStore(
     {
         // Tombstone-first (F24e): materialize the keys, record the whole batch, then delete — a crash
         // mid-way can no longer leave a delete that no backup ever sees.
-        var pk = partitioner.PK(userId);
+        var pk = partitioner.PK(TableKey.ForUserId(userId));
         var keys = new List<(string, string)>();
         await foreach (var entity in credentialsTable.QueryAsync<MfaCredentialEntity>(
             e => e.PartitionKey == pk, cancellationToken: ct))

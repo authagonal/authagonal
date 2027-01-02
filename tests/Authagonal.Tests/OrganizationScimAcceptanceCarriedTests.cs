@@ -131,19 +131,52 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
 
     // The directory that made an account and is still linked to it goes on moving its address after another
     // organization, which had invited the account, is deleted. (With a sign-in first: LaterSignInAcceptanceTests.)
+    // After an administrator has removed the member and added them again, the new row carries no link, and it is the
+    // account that says whose directory made it.
     [Theory]
-    [InlineData("patch")]
-    [InlineData("put")]
-    public async Task DeletingAnOrganizationThatInvitedTheDirectorysAccount_LeavesTheDirectoryItsAddress(string verb)
+    [InlineData("patch", false)]
+    [InlineData("put", false)]
+    [InlineData("patch", true)]
+    [InlineData("put", true)]
+    public async Task DeletingAnOrganizationThatInvitedTheDirectorysAccount_LeavesTheDirectoryItsAddress(
+        string verb, bool addedAgain)
     {
         var created = await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created);
         var userId = created.GetProperty("id").GetString()!;
         await OkAsync(_admin.PostAsJsonAsync(
             $"/api/v1/organizations/{Beta}/members", new { userId, status = MembershipStatus.Invited }),
             HttpStatusCode.Created);
+        if (addedAgain)
+        {
+            await RemoveByAdminAsync(userId, Acme);
+            await OkAsync(_admin.PostAsJsonAsync(
+                $"/api/v1/organizations/{Acme}/members", new { userId }), HttpStatusCode.Created);
+        }
 
         await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Beta}"), HttpStatusCode.NoContent);
+        // It goes on the account only for somebody who was only ever invited.
+        Assert.DoesNotContain(OpenInvitations.NoteAttribute + Beta, (await Accounts.GetAsync(userId))!.CustomAttributes.Keys);
         await OkAsync(RenameAsync(userId, verb, Moved));
+
+        Assert.Equal(Moved, (await Accounts.GetAsync(userId))!.Email);
+    }
+
+    // The note a removal left before the deletion is read by the same rule.
+    [Fact]
+    public async Task ADeletedOrganizationsEarlierNote_DoesNotHoldTheDirectorysAccount_AddedAgainByAnAdministrator()
+    {
+        var created = await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created);
+        var userId = created.GetProperty("id").GetString()!;
+        await OkAsync(_admin.PostAsJsonAsync(
+            $"/api/v1/organizations/{Beta}/members", new { userId, status = MembershipStatus.Invited }),
+            HttpStatusCode.Created);
+        await RemoveByAdminAsync(userId, Beta);
+        await RemoveByAdminAsync(userId, Acme);
+        await OkAsync(_admin.PostAsJsonAsync(
+            $"/api/v1/organizations/{Acme}/members", new { userId }), HttpStatusCode.Created);
+
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Beta}"), HttpStatusCode.NoContent);
+        await OkAsync(RenameAsync(userId, "patch", Moved));
 
         Assert.Equal(Moved, (await Accounts.GetAsync(userId))!.Email);
     }
@@ -793,6 +826,121 @@ public abstract class OrganizationScimAcceptanceCarriedScenarios : IAsyncLifetim
         "/api/auth/reset-password", new { token = InviteToken(), newPassword = Password }));
 
     /// <summary>Somebody with an account of their own, invited to Acme as a member.</summary>
+    // An invitation noted when its member was removed outlives the organization it was to. Nobody can end it there any
+    // more, so it holds nothing for an account that is somebody's already.
+    [Theory]
+    [InlineData("made by the directory", true)]
+    [InlineData("signed in", true)]
+    [InlineData("signed in through a provider", true)]
+    [InlineData("accepted", true)]
+    [InlineData("never used", false)]
+    public async Task ANoteOfADeletedOrganization_HoldsTheAddressOnlyOfAnAccountNobodyHasUsed(string who, bool moves)
+    {
+        string userId;
+        if (who == "made by the directory")
+        {
+            var created = await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created);
+            userId = created.GetProperty("id").GetString()!;
+        }
+        else
+        {
+            var user = await _factory.SeedTestUserAsync(Invited, Password);
+            if (_factory.UserStoreOverride is not null)
+                await Accounts.CreateAsync(user);
+            userId = user.Id;
+            await OkAsync(_admin.PostAsJsonAsync(
+                $"/api/v1/organizations/{Acme}/members", new { userId, status = MembershipStatus.Active }),
+                HttpStatusCode.Created);
+            var account = (await Accounts.GetAsync(userId))!;
+            if (who == "signed in")
+                account.LastLoginAt = DateTimeOffset.UtcNow;
+            if (who == "accepted")
+                account.CustomAttributes[UserInviteOperations.ConfirmedByLinkAttribute] =
+                    PasswordResetTokens.AddressHash(account.Email);
+            await Accounts.UpdateAsync(account);
+            // A federated sign-in records nothing on the account but the login it came by.
+            if (who == "signed in through a provider")
+                await Accounts.AddLoginAsync(new ExternalLoginInfo { UserId = userId, Provider = "idp", ProviderKey = userId });
+        }
+
+        await OkAsync(_admin.PostAsJsonAsync(
+            $"/api/v1/organizations/{Beta}/members", new { userId, status = MembershipStatus.Invited }),
+            HttpStatusCode.Created);
+        await RemoveByAdminAsync(userId, Beta);
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Beta}"), HttpStatusCode.NoContent);
+        Assert.True((await Accounts.GetAsync(userId))!.CustomAttributes.ContainsKey(OpenInvitations.NoteAttribute + Beta));
+
+        if (moves)
+            await AssertMovesAsync(userId);
+        else
+            await AssertNotMovedAsync(userId);
+    }
+
+    // A DELETE and the POST that adds them again leave the account made by the directory that made it, and no other
+    // directory's. With automatic membership on the DELETE leaves a row behind; off, it deletes the row.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ADirectoryDeleteAndCreate_KeepsWhoMadeTheAccount(bool made, bool keepsARemovedRow)
+    {
+        if (keepsARemovedRow)
+            await AutoMembershipAsync();
+        string userId;
+        if (made)
+        {
+            var created = await OkAsync(_directory.PostAsJsonAsync(Users, new { userName = Invited }), HttpStatusCode.Created);
+            userId = created.GetProperty("id").GetString()!;
+        }
+        else
+        {
+            var user = await _factory.SeedTestUserAsync(Invited, Password);
+            if (_factory.UserStoreOverride is not null)
+                await Accounts.CreateAsync(user);
+            userId = user.Id;
+            await CreateAsync(_directory, userId, null);
+        }
+        await OkAsync(_admin.PostAsJsonAsync(
+            $"/api/v1/organizations/{Beta}/members", new { userId, status = MembershipStatus.Invited }),
+            HttpStatusCode.Created);
+
+        await DeleteAsync(_directory, userId);
+        Assert.Equal(keepsARemovedRow, await Memberships.GetAsync(Acme, userId) is not null);
+        await CreateAsync(_directory, userId, null);
+
+        Assert.Equal(made, (await RowAsync(userId)).Scim!.CreatedAccount);
+
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Beta}"), HttpStatusCode.NoContent);
+
+        Assert.Equal(!made, (await Accounts.GetAsync(userId))!.CustomAttributes.ContainsKey(OpenInvitations.NoteAttribute + Beta));
+        if (made)
+            await AssertMovesAsync(userId);
+        else
+            await AssertNotMovedAsync(userId);
+    }
+
+    // An address outside the organization's domains leaves the directory the names only of an account it made, and the
+    // POST that adds the person again is one of its writes.
+    [Fact]
+    public async Task ADirectoryCreatingItsAccountAgain_MayStillWriteItsNames()
+    {
+        const string Elsewhere = "person@elsewhere.test";
+        object Named(string given) => new
+        {
+            userName = Invited,
+            name = new { givenName = given },
+            emails = new[] { new { value = Elsewhere, type = "work", primary = true } },
+        };
+        var created = await OkAsync(_directory.PostAsJsonAsync(Users, Named("Ada")), HttpStatusCode.Created);
+        var userId = created.GetProperty("id").GetString()!;
+        await DeleteAsync(_directory, userId);
+
+        await OkAsync(_directory.PostAsJsonAsync(Users, Named("Grace")), HttpStatusCode.Created);
+
+        Assert.Equal("Grace", (await Accounts.GetAsync(userId))!.FirstName);
+    }
+
     private async Task<string> AddAsInvitedAsync()
     {
         var user = await _factory.SeedTestUserAsync(Invited, Password);

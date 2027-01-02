@@ -597,59 +597,74 @@ public static class ScimGroupEndpoints
                 $"A PATCH may not name more than {authOptions.Value.MaxScimGroupMembers} members "
                 + "(Auth:MaxScimGroupMembers).");
 
-        // Report what could not be applied instead of answering 200 regardless — the same contract the
-        // user endpoint got. A membership change the applier dropped but reported as done leaves the
-        // departed user holding this group's mapped roles, and the IdP never retries it.
-        IReadOnlyList<string> unsupported;
-        try
+        // Written only over the group as read: where another request has written it since, the operations are applied
+        // again to what it now says, so that neither request's members are lost.
+        for (var attempt = 1; ; attempt++)
         {
-            unsupported = ScimPatchApplier.ApplyToGroup(group, operations);
-        }
-        catch (ScimPatchException ex)
-        {
-            return ScimResults.Error(400, ex.ScimType, ex.Message);
-        }
-        if (unsupported.Count > 0)
-            return ScimResults.Error(400, "invalidPath",
-                "Unsupported PATCH operation(s): " + string.Join("; ", unsupported));
+            // Report what could not be applied instead of answering 200 regardless — the same contract the
+            // user endpoint got. A membership change the applier dropped but reported as done leaves the
+            // departed user holding this group's mapped roles, and the IdP never retries it.
+            IReadOnlyList<string> unsupported;
+            try
+            {
+                unsupported = ScimPatchApplier.ApplyToGroup(group, operations);
+            }
+            catch (ScimPatchException ex)
+            {
+                return ScimResults.Error(400, ex.ScimType, ex.Message);
+            }
+            if (unsupported.Count > 0)
+                return ScimResults.Error(400, "invalidPath",
+                    "Unsupported PATCH operation(s): " + string.Join("; ", unsupported));
 
-        if (RefuseOversizedMembership(group.MemberUserIds, authOptions.Value) is { } oversized) return oversized;
+            if (RefuseOversizedMembership(group.MemberUserIds, authOptions.Value) is { } oversized) return oversized;
 
-        // Checked AFTER the applier, because a PATCH sets externalId through a path expression rather than a
-        // typed field — so the only place the resulting value is knowable is here. Same rule as create and
-        // replace: externalId is the PartitionKey of the external-id index, and this write repoints it.
-        if (!string.IsNullOrEmpty(group.ExternalId)
-            && !StorageKeySafety.IsUsableExternalId(group.ExternalId))
-            return ScimResults.BadRequest(StorageKeySafety.ExternalIdRefusal);
+            // Checked AFTER the applier, because a PATCH sets externalId through a path expression rather than a
+            // typed field — so the only place the resulting value is knowable is here. Same rule as create and
+            // replace: externalId is the PartitionKey of the external-id index, and this write repoints it.
+            if (!string.IsNullOrEmpty(group.ExternalId)
+                && !StorageKeySafety.IsUsableExternalId(group.ExternalId))
+                return ScimResults.BadRequest(StorageKeySafety.ExternalIdRefusal);
 
-        // And uniqueness, for the same reason and at the same point: a PATCH sets externalId through a path
-        // expression, so this is where the resulting value is knowable.
-        if (!string.IsNullOrEmpty(group.ExternalId))
-        {
-            var patchExternalIdOwner = await groupStore.FindByExternalIdAsync(
-                CallerClientId(httpContext) ?? "", group.ExternalId, ct);
-            if (patchExternalIdOwner is not null
-                && !string.Equals(patchExternalIdOwner.Id, group.Id, StringComparison.Ordinal))
-                return ScimResults.Conflict($"Group with externalId '{group.ExternalId}' already exists");
-        }
+            // And uniqueness, for the same reason and at the same point: a PATCH sets externalId through a path
+            // expression, so this is where the resulting value is knowable.
+            if (!string.IsNullOrEmpty(group.ExternalId))
+            {
+                var patchExternalIdOwner = await groupStore.FindByExternalIdAsync(
+                    CallerClientId(httpContext) ?? "", group.ExternalId, ct);
+                if (patchExternalIdOwner is not null
+                    && !string.Equals(patchExternalIdOwner.Id, group.Id, StringComparison.Ordinal))
+                    return ScimResults.Conflict($"Group with externalId '{group.ExternalId}' already exists");
+            }
 
-        group.UpdatedAt = DateTimeOffset.UtcNow;
-        // Membership must name users THIS client provisioned. Group membership drives role assignment, so
-        // an unchecked id in a role-mapped group is a privilege path.
-        var rejectedMembers = await RetainOwnedMembersAsync(group, CallerClientId(httpContext) ?? "", userStore, ct);
-        if (rejectedMembers.Count > 0)
-            return ScimResults.Error(400, "invalidValue",
-                "These member ids do not name users provisioned by this client: " + string.Join(", ", rejectedMembers));
+            group.UpdatedAt = DateTimeOffset.UtcNow;
+            // Membership must name users THIS client provisioned. Group membership drives role assignment, so
+            // an unchecked id in a role-mapped group is a privilege path.
+            var rejectedMembers = await RetainOwnedMembersAsync(group, CallerClientId(httpContext) ?? "", userStore, ct);
+            if (rejectedMembers.Count > 0)
+                return ScimResults.Error(400, "invalidValue",
+                    "These member ids do not name users provisioned by this client: " + string.Join(", ", rejectedMembers));
 
-        try
-        {
+            try
+            {
+                if (await groupStore.TryUpdateAsync(group, ct))
+                    break;
+            }
+            catch (StoreItemTooLargeException ex)
+            {
+                return TooLargeToStore(group, ex);
+            }
+
+            if (attempt == OrganizationScimGroupWriter.MaxWrites)
+            {
+                var refusal = ScimRefusal.Unavailable();
+                return ScimResults.Error(refusal.Status, refusal.ScimType, refusal.Message);
+            }
+
             // Deleted since it was read: it stays deleted.
-            if (!await groupStore.TryReplaceAsync(group, ct))
+            group = await groupStore.GetAsync(id, ct);
+            if (group is null || !OwnedByCaller(group, httpContext))
                 return ScimResults.NotFound($"Group '{id}' not found");
-        }
-        catch (StoreItemTooLargeException ex)
-        {
-            return TooLargeToStore(group, ex);
         }
 
         logger.LogInformation("SCIM group patched: {GroupId}", group.Id);

@@ -20,7 +20,10 @@ public sealed class SessionStoreSlowWriteTests(AzuriteFixture azurite) : IAsyncL
     {
         public Func<string, Task>? OnDelete;
         public bool RefuseUpserts;
+        public bool RefuseUpdates;
+        public bool RefuseIfExistsReads;
         public Func<Task>? BeforeUpsert;
+        public Func<Task>? BeforeUpdate;
 
         public override async Task<Response> DeleteEntityAsync(
             string partitionKey, string rowKey, ETag ifMatch = default, CancellationToken cancellationToken = default)
@@ -37,6 +40,23 @@ public sealed class SessionStoreSlowWriteTests(AzuriteFixture azurite) : IAsyncL
                 ? throw new RequestFailedException(500, "write refused")
                 : await base.UpsertEntityAsync(entity, mode, cancellationToken);
         }
+
+        public override async Task<Response> UpdateEntityAsync<T>(
+            T entity, ETag ifMatch, TableUpdateMode mode = TableUpdateMode.Merge,
+            CancellationToken cancellationToken = default)
+        {
+            if (BeforeUpdate is { } first) await first();
+            return RefuseUpdates
+                ? throw new RequestFailedException(500, "write refused")
+                : await base.UpdateEntityAsync(entity, ifMatch, mode, cancellationToken);
+        }
+
+        public override Task<NullableResponse<T>> GetEntityIfExistsAsync<T>(
+            string partitionKey, string rowKey, IEnumerable<string>? select = null,
+            CancellationToken cancellationToken = default) =>
+            RefuseIfExistsReads
+                ? throw new RequestFailedException(500, "read refused")
+                : base.GetEntityIfExistsAsync<T>(partitionKey, rowKey, select, cancellationToken);
     }
 
     private sealed class SwitchableCipher : IFieldCipher
@@ -113,37 +133,78 @@ public sealed class SessionStoreSlowWriteTests(AzuriteFixture azurite) : IAsyncL
         }
     }
 
-    [Fact]
-    public async Task ARenewalWhoseListEntryCannotBeWritten_StillSendsItsCookie()
+    // The two ways a renewal writes its list entry: over the row that is there, or new where there is none.
+    private async Task FailTheListEntryAsync(bool listed, Func<Task>? first = null)
+    {
+        if (listed)
+        {
+            _byUser.BeforeUpdate = first;
+            _byUser.RefuseUpdates = true;
+            return;
+        }
+
+        await foreach (var entry in _byUser.QueryAsync<SessionIndexEntity>())
+            await _byUser.DeleteEntityAsync(entry.PartitionKey, entry.RowKey);
+        _byUser.BeforeUpsert = first;
+        _byUser.RefuseUpserts = true;
+    }
+
+    private static bool SendsSessionCookie(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Set-Cookie", out var cookies)
+        && cookies.Any(c => c.StartsWith(".AspNetCore.Cookies", StringComparison.Ordinal));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARenewalWhoseListEntryCannotBeWritten_StillSendsItsCookie(bool listed)
     {
         await LoginAsync();
         var row = await RowAsync();
-        await foreach (var entry in _byUser.QueryAsync<SessionIndexEntity>())
-            await _byUser.DeleteEntityAsync(entry.PartitionKey, entry.RowKey);
-        _byUser.RefuseUpserts = true;
+        await FailTheListEntryAsync(listed);
 
         var response = await _client.GetAsync("/api/auth/session");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains(response.Headers.TryGetValues("Set-Cookie", out var cookies) ? cookies : [],
-            c => c.StartsWith(".AspNetCore.Cookies", StringComparison.Ordinal));
+        Assert.True(SendsSessionCookie(response));
         Assert.Equal(row.RowKey, (await RowAsync()).RowKey);
     }
 
-    [Fact]
-    public async Task ARenewalOfASessionRemovedMeanwhile_SendsNoCookieThoughItsListEntryFails()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARenewalOfASessionRemovedMeanwhile_SendsNoCookieThoughItsListEntryFails(bool listed)
     {
         await LoginAsync();
         var row = await RowAsync();
-        await foreach (var entry in _byUser.QueryAsync<SessionIndexEntity>())
-            await _byUser.DeleteEntityAsync(entry.PartitionKey, entry.RowKey);
         // Another request signs the browser out, or in again, between the two writes.
-        _byUser.BeforeUpsert = () => _sessions.DeleteEntityAsync(row.PartitionKey, row.RowKey);
-        _byUser.RefuseUpserts = true;
+        await FailTheListEntryAsync(listed, () => _sessions.DeleteEntityAsync(row.PartitionKey, row.RowKey));
 
         var response = await _client.GetAsync("/api/auth/session");
 
-        Assert.DoesNotContain(response.Headers.TryGetValues("Set-Cookie", out var cookies) ? cookies : [],
-            c => c.StartsWith(".AspNetCore.Cookies", StringComparison.Ordinal));
+        Assert.False(SendsSessionCookie(response));
+    }
+
+    // Whether it was removed is not known, so no cookie goes: the browser keeps the one it has, which still opens
+    // the session where it does stand.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARenewalWhoseSessionCannotBeReadBack_SendsNoCookie_AndTheOldOneStillWorks(bool listed)
+    {
+        await LoginAsync();
+        var row = await RowAsync();
+        await FailTheListEntryAsync(listed);
+        _sessions.RefuseIfExistsReads = true;
+
+        var response = await _client.GetAsync("/api/auth/session");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(SendsSessionCookie(response));
+
+        _sessions.RefuseIfExistsReads = _byUser.RefuseUpdates = _byUser.RefuseUpserts = false;
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/auth/session")).StatusCode);
+        var renewed = await RowAsync();
+        Assert.Equal(row.RowKey, renewed.RowKey);
+        Assert.True(renewed.ExpiresUtc >= row.ExpiresUtc);
     }
 }

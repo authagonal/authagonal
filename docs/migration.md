@@ -243,9 +243,16 @@ top-level fields fail that line** (strict by default) unless `--AllowUnknownFiel
 | `organizationId` | string | → `AuthUser.OrganizationId` |
 | `attributes` | object (string→string) | Merged into `AuthUser.CustomAttributes` |
 | `phoneNumber` | string | → `AuthUser.Phone` |
-| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Defaults to active when absent. |
+| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Defaults to active when absent. Switching an existing account off also ends the links it was mailed, see below. |
 | `createdAt` | string (ISO 8601) | → `AuthUser.CreatedAt`. Defaults to import time when absent. |
 | `externalId` | string | → `AuthUser.ExternalId`, the same field the Duende importer occupies with the source database's user id. |
+
+When `--OnDuplicate update` turns an active account off (`"disabled": true`), the password-reset,
+invitation and email-verification links mailed to it stop working, and stay dead if the account is
+switched on again: the import gives the account a new security stamp and removes its reset and
+invitation grants. Importing the same record again changes neither. Only the links are ended; unlike an
+administrator's deactivation, the import does not revoke the account's other grants, such as refresh
+tokens.
 
 Example file (5 lines):
 

@@ -82,6 +82,49 @@ public sealed class AuthenticatorSetUpCleanupTests : IAsyncLifetime
         (await ConfirmAsync(client, last)).EnsureSuccessStatusCode();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SetUpsFromASessionAndWithASetupToken_AreCountedApart(bool tokenFirst)
+    {
+        var relyingParty = (await _factory.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId))!;
+        relyingParty.MfaPolicy = MfaPolicy.Required;
+        await _factory.ClientStore.UpsertAsync(relyingParty);
+        var (session, _) = await LoginAsync();
+        var (holder, login) = await LoginAsync($"?returnUrl=/connect/authorize?client_id={AuthagonalTestFactory.TestClientId}");
+        holder.DefaultRequestHeaders.Add("X-MFA-Setup-Token", login.GetProperty("setupToken").GetString());
+
+        foreach (var caller in tokenFirst ? new[] { holder, session } : [session, holder])
+        {
+            for (var i = 0; i < 10; i++)
+                await SetUpAsync(caller);
+            var refused = await caller.PostAsync("/api/auth/mfa/totp/setup", null);
+            Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task ConfirmsFromASession_DoNotUseUpTheSetupTokensConfirms()
+    {
+        var relyingParty = (await _factory.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId))!;
+        relyingParty.MfaPolicy = MfaPolicy.Required;
+        await _factory.ClientStore.UpsertAsync(relyingParty);
+        var (session, _) = await LoginAsync();
+        var (holder, login) = await LoginAsync($"?returnUrl=/connect/authorize?client_id={AuthagonalTestFactory.TestClientId}");
+        holder.DefaultRequestHeaders.Add("X-MFA-Setup-Token", login.GetProperty("setupToken").GetString());
+
+        var theirs = await SetUpAsync(session);
+        Task<HttpResponseMessage> GuessAsync() =>
+            session.PostAsJsonAsync("/api/auth/mfa/totp/confirm", new { setupToken = theirs, code = "000000x" });
+        for (var i = 0; i < 10; i++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await GuessAsync()).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await GuessAsync()).StatusCode);
+
+        var confirmed = await ConfirmAsync(holder, await SetUpAsync(holder));
+
+        Assert.True(confirmed.IsSuccessStatusCode, await confirmed.Content.ReadAsStringAsync());
+    }
+
     [Fact]
     public async Task ConfirmingAFirstAuthenticator_RemovesTheUnfinishedOnes()
     {

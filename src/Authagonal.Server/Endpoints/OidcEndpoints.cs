@@ -70,12 +70,21 @@ public static class OidcEndpoints
         OidcDiscoveryClient discoveryClient,
         Authagonal.Core.Services.IOidcStateStore stateStore,
         Authagonal.Core.Services.ITenantContext tenantContext,
+        Authagonal.Core.Services.IRateLimiter rateLimiter,
         ILogger<Program> logger,
         CancellationToken ct)
     {
         var config = await oidcStore.GetAsync(connectionId, ct);
         if (config is null)
             return Results.NotFound(new { error = "not_found", error_description = $"OIDC connection '{connectionId}' not found" });
+
+        // Anonymous, and each hit stores a state row, so it has a budget, keyed on the connection and the source.
+        var loginPeer = Services.Cluster.InternalEndpointGuard.SourceQuotaKey(httpContext);
+        if (await rateLimiter.IsRateLimitedAsync($"oidc-login|{connectionId}|{loginPeer}", 60, TimeSpan.FromMinutes(1), ct))
+        {
+            logger.LogWarning("OIDC login rate limit hit for connection {ConnectionId}", connectionId);
+            return Results.StatusCode(429);
+        }
 
         // Fetch discovery document. An upstream that cannot be reached is answered as the callback answers it; a
         // connection that is wrong itself is left to fail.
@@ -460,15 +469,21 @@ public static class OidcEndpoints
         // nothing of email_verified, userinfo's. An address the token did not carry has had userinfo read for it above.
         // Asked at most once, and only by a sign-in about to adopt an account or to record its address.
         var userinfoAsked = false;
+        var userinfoHasAWord = tokenCarriedEmail && !validationResult.Claims.ContainsKey("email_verified")
+            && !string.IsNullOrEmpty(accessToken) && !string.IsNullOrEmpty(discovery.UserinfoEndpoint);
+        var disowned = httpContext.RequestServices.GetRequiredService<DisownedAddresses>();
+        var thisSignIn = new DisownedAddresses.SignIn(
+            tenantContext.TenantId, tenantContext.Env, stateData.ConnectionId, sub, email);
         async Task<bool> EmailDisownedAsync()
         {
-            if (!emailDenied && !userinfoAsked && tokenCarriedEmail && !validationResult.Claims.ContainsKey("email_verified")
-                && !string.IsNullOrEmpty(accessToken) && !string.IsNullOrEmpty(discovery.UserinfoEndpoint))
+            if (!emailDenied && !userinfoAsked && userinfoHasAWord)
             {
                 userinfoAsked = true;
                 emailDenied = await UserinfoDisownsEmailAsync(
-                    httpClientFactory, discovery.UserinfoEndpoint, accessToken, sub, email,
+                    httpClientFactory, discovery.UserinfoEndpoint!, accessToken!, sub, email,
                     stateData.ConnectionId, logger, ct);
+                if (emailDenied)
+                    disowned.Remember(thisSignIn);
             }
 
             return emailDenied;
@@ -498,6 +513,9 @@ public static class OidcEndpoints
         // email alone, which an upstream could spoof.
         var provider = $"oidc:{stateData.ConnectionId}";
         var providerKey = sub;
+        // Once more from here where another sign-in takes the address while this one is creating its account.
+        var lookedAgain = false;
+    LookUp:
         var existingLogin = await userStore.FindLoginAsync(provider, providerKey, ct);
         var user = existingLogin is not null ? await userStore.GetAsync(existingLogin.UserId, ct) : null;
         // Set only when this request creates the account, so a failed link can take it back.
@@ -545,7 +563,13 @@ public static class OidcEndpoints
         {
             var decided = await accountAdoption.DecideAsync(existingByEmail, ct);
             if (decided.Refusal is { } refusal)
-                return RedirectWithError(returnUrl, "access_denied", refusal);
+            {
+                // Looking again, the account is most likely one whose login is still being written: the next sign-in
+                // finds it, or is told why this connection may not have it.
+                return lookedAgain
+                    ? RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined))
+                    : RedirectWithError(returnUrl, "access_denied", refusal);
+            }
             await accountAdoption.EvictAsync(decided, ct);
 
             user = existingByEmail;
@@ -646,7 +670,35 @@ public static class OidcEndpoints
                 UserInviteOperations.NoteAccepted(user, email, logger);
             }
 
-            await userStore.CreateAsync(user, ct);
+            try
+            {
+                await userStore.CreateAsync(user, ct);
+            }
+            // Where the address has been taken since it was looked up, most likely by this same person's first
+            // sign-in elsewhere, the lookup and everything decided from it are run again, once, as for any later
+            // sign-in. The collision itself is no ground for linking anything.
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                if (await userStore.FindByEmailAsync(email, ct) is null)
+                {
+                    // Under the upstream subject, another first sign-in of this person writes the same id, and its
+                    // account is there a moment before its address is. There is nothing yet to look at again.
+                    if (!config.EffectiveUseUpstreamSubjectAsUserId || await userStore.GetAsync(user.Id, ct) is null)
+                        throw;
+                    // The create can also have failed of something else that leaves the id held, so the failure is
+                    // logged with it.
+                    logger.LogWarning(ex,
+                        "OIDC sign-in for {Email} on connection {ConnectionId} found the id taken and the address not yet while creating the account",
+                        email, stateData.ConnectionId);
+                    return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+                }
+                if (lookedAgain)
+                    return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+                logger.LogInformation(
+                    "OIDC sign-in for {Email} found the address taken while creating the account; looking again", email);
+                lookedAgain = true;
+                goto LookUp;
+            }
             createdUser = true;
 
             try
@@ -716,10 +768,21 @@ public static class OidcEndpoints
                 logger.LogWarning("OIDC login for user {UserId} stopped: its address was confirmed while signing in", user.Id);
                 return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
             }
-            user = await FederatedAdoptionReset.AdoptAsync(
-                user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
-                userStore, mfaStore, grantStore,
-                httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, provesAddress: true, ct: ct);
+            try
+            {
+                user = await FederatedAdoptionReset.AdoptAsync(
+                    user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
+                    userStore, mfaStore, grantStore,
+                    httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, provesAddress: true, ct: ct);
+            }
+            // Nothing is linked. Where something was removed before the write that failed, the next sign-in removes
+            // it all again.
+            catch (Exception ex) when (ex is AdoptionNotWrittenException or UserNotFoundException)
+            {
+                var outcome = (ex as AdoptionNotWrittenException)?.Outcome ?? AccountWriteOutcome.NotFound;
+                logger.LogWarning("OIDC login for user {UserId} stopped while the account was being adopted: {Outcome}", user.Id, outcome);
+                return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(outcome));
+            }
             // A sign-in through a provider trusted for the address accepts an invitation as a mailed link does.
             if (adoption == FederatedDomainTrust.Adoption.Trusted)
             {
@@ -746,9 +809,15 @@ public static class OidcEndpoints
         else if (!createdUser && !emailDenied && !UserInviteOperations.HasAccepted(user)
             && string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase)
             && UserInviteOperations.HasRoomToNoteAccepted(user, logger)
-            && await FederatedDomainTrust.MayRecordLaterSignInAsync(
-                signInRules, organizationStore, ssoDomainStore, stateData.ConnectionId,
-                config.OrganizationId, config.AllowedDomains, emailDomain, logger, ct)
+            // Where this request has just adopted the account, that decision answers, without a second listing.
+            && (adoption != FederatedDomainTrust.Adoption.Refused
+                ? adoption == FederatedDomainTrust.Adoption.Trusted
+                // Disowned within the hour: nothing to list the organizations for. Unless this request has
+                // userinfo's answer.
+                : !(userinfoHasAWord && !userinfoAsked && disowned.Holds(thisSignIn))
+                    && await FederatedDomainTrust.MayRecordLaterSignInAsync(
+                        signInRules, organizationStore, ssoDomainStore, stateData.ConnectionId,
+                        config.OrganizationId, config.AllowedDomains, emailDomain, logger, ct))
             && !await EmailDisownedAsync())
         {
             var (outcome, current) = await FederatedSignInWrite.NoteAcceptedAsync(userStore, user, email, logger, ct);
@@ -758,6 +827,32 @@ public static class OidcEndpoints
                 return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(outcome));
             }
             user = current;
+        }
+
+        // What an account read again is refused with, where it was deleted, switched off or moved to another address
+        // since this request found it.
+        async Task<IResult?> RefusedAsync(AuthUser? stored)
+        {
+            if (stored is null)
+            {
+                logger.LogWarning("OIDC login for user {UserId} stopped: the account was deleted meanwhile", user.Id);
+                return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.NotFound));
+            }
+            if (!stored.IsActive)
+            {
+                logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
+                return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
+            }
+            // Moved to another address since it was read above: this sign-in proved nothing of that one.
+            if (MovedAddress.IsMarked(stored))
+            {
+                logger.LogWarning("OIDC login for user {UserId} stopped: its address was changed meanwhile", user.Id);
+                var (refusalCode, refusalMessage) = await MovedAddress.RefusalAsync(
+                    stored, MovedAddress.CompanyLoginMessage, ssoDomainStore, signInRules, ct);
+                return RedirectWithError(returnUrl, refusalCode, refusalMessage);
+            }
+
+            return null;
         }
 
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or
@@ -772,6 +867,10 @@ public static class OidcEndpoints
                 ProviderKey = providerKey,
                 DisplayName = config.ConnectionName
             };
+            // Another sign-in may have linked this login since it was looked for: that link is not this one's to take
+            // off. An account made here has none.
+            var linkedBefore = !createdUser
+                && (await userStore.FindLoginAsync(provider, providerKey, ct))?.UserId == user.Id;
             try
             {
                 await userStore.AddLoginAsync(login, ct);
@@ -785,6 +884,22 @@ public static class OidcEndpoints
 
             logger.LogInformation("Linked external login {Provider}:{ProviderKey} to user {UserId}",
                 provider, providerKey, user.Id);
+
+            // The account can have been written since it was last read. One deleted, or moved to another address, which
+            // the provider was not asked about, is not left linked. One only switched off keeps the login, so that it
+            // can be used once the account is on again.
+            var linked = await userStore.GetAsync(user.Id, ct);
+            var elsewhere = linked is not null && !string.Equals(linked.Email, email, StringComparison.OrdinalIgnoreCase);
+            if ((linked is null || elsewhere) && !linkedBefore)
+                await userStore.RemoveLoginAsync(user.Id, provider, providerKey, ct);
+            if (await RefusedAsync(linked) is { } refusedAsLinked)
+                return refusedAsLinked;
+            // Moved by something that leaves no mark.
+            if (elsewhere)
+            {
+                logger.LogWarning("OIDC login for user {UserId} stopped: its address was changed meanwhile", user.Id);
+                return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+            }
         }
         // Somebody new proving the address of an account a directory moved takes this login off it, and replaces the
         // security stamp once it is off. Found still there after the last read of the account above, the login is
@@ -853,28 +968,27 @@ public static class OidcEndpoints
             // The binding accepts the organisation's invitation and may activate the membership, so the account is
             // asked for once more: a sign-in refused for a deactivation or a change of address does neither.
             var stored = await userStore.GetAsync(user.Id, ct);
-            if (stored is null)
-            {
-                logger.LogWarning("OIDC login for user {UserId} stopped: the account was deleted meanwhile", user.Id);
-                return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.NotFound));
-            }
-            if (!stored.IsActive)
-            {
-                logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
-                return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
-            }
-            // Moved to another address since it was read above: this sign-in proved nothing of that one.
-            if (MovedAddress.IsMarked(stored))
+            if (await RefusedAsync(stored) is { } refused)
+                return refused;
+
+            var (organizationClaim, takeBackBinding) = await FederatedOrganizationBinding.BindUndoablyAsync(
+                organizationStore, memberships, userStore, config.OrganizationId, stored!, stateData.ConnectionId, logger,
+                httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct);
+
+            // And once more after it, for what landed while it was writing: the membership goes back as it was.
+            var bound = await userStore.GetAsync(user.Id, ct);
+            var refusedSince = await RefusedAsync(bound);
+            if (refusedSince is null && !string.Equals(bound!.NormalizedEmail, stored!.NormalizedEmail, StringComparison.Ordinal))
             {
                 logger.LogWarning("OIDC login for user {UserId} stopped: its address was changed meanwhile", user.Id);
-                var (refusalCode, refusalMessage) = await MovedAddress.RefusalAsync(
-                    stored, MovedAddress.CompanyLoginMessage, ssoDomainStore, signInRules, ct);
-                return RedirectWithError(returnUrl, refusalCode, refusalMessage);
+                refusedSince = RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
             }
-
-            federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
-                memberships, userStore, config.OrganizationId, user.Id, stateData.ConnectionId, logger,
-                httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
+            if (refusedSince is not null)
+            {
+                await takeBackBinding();
+                return refusedSince;
+            }
+            federationClaims.Add(organizationClaim);
 
             // Somebody removed and signing in through it again gets back what the removal took off their account.
             if (OrganizationOperations.HasClearedTag(user))
@@ -886,6 +1000,9 @@ public static class OidcEndpoints
                 if (!user.IsActive)
                 {
                     logger.LogWarning("OIDC login denied for deactivated user {UserId}", user.Id);
+                    await takeBackBinding();
+                    await FederatedOrganizationBinding.TakeBackRestoredTagAsync(
+                        organizationStore, memberships, userStore, config.OrganizationId, bound!, logger);
                     return RedirectWithError(returnUrl, "account_disabled", "Account has been deactivated.");
                 }
                 // Replaced since the login was found on the account: the session would carry the stamp of whoever
@@ -893,6 +1010,9 @@ public static class OidcEndpoints
                 if (!AuthEndpoints.SameStamp(user.SecurityStamp, stampThen))
                 {
                     logger.LogWarning("OIDC login for user {UserId} stopped: the account's sessions were ended meanwhile", user.Id);
+                    await takeBackBinding();
+                    await FederatedOrganizationBinding.TakeBackRestoredTagAsync(
+                        organizationStore, memberships, userStore, config.OrganizationId, bound!, logger);
                     return RedirectWithError(returnUrl, "oidc_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
                 }
             }

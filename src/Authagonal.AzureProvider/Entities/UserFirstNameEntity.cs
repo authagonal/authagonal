@@ -37,8 +37,13 @@ public sealed class UserFirstNameEntity : ITableEntity
     public static string GetPartitionKey(string normalizedName)
         => TableKey.Encode(Authagonal.Core.Services.TextPrefix.Take(normalizedName, PartitionKeyLength));
 
+    // A name too long to fit beside the id is cut, never the id: such a key was refused whole, so no row is
+    // stored under it.
     public static string MakeRowKey(string normalizedFirstName, string userId)
-        => $"{TableKey.Encode(normalizedFirstName)}|{userId}";
+    {
+        var user = TableKey.ForUserId(userId);
+        return $"{TableKey.EncodeWithin(normalizedFirstName, TableKey.MaxLength - user.Length - 1)}|{user}";
+    }
 
     public static UserFirstNameEntity Create(string normalizedFirstName, string userId) => new()
     {

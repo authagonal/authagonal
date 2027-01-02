@@ -1,13 +1,18 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Server;
+using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
@@ -969,7 +974,16 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         }
 
         var (_, claimed) = await ClaimAsync("claimed@example.com");
-        await AssertLandsOnTheSignInAsync(factory, from, await PostConfirmFormAsync(client, claimed), ("email_confirmed", "1"));
+        // A claim that goes through lands on the set-password page, carrying the sign-in as a mailed reset link does.
+        var landing = await PostConfirmFormAsync(client, claimed);
+        Assert.Equal("/login/reset-password", landing!.Split('?')[0]);
+        var query = LoginPageBranding.QueryOf(landing);
+        Assert.Equal(from is SentFrom.Nowhere ? ["p"] : ["p", "returnUrl"], query.Select(q => q.Name));
+        if (from is not SentFrom.Nowhere)
+            Assert.Equal(SignInReturnUrl, query[1].Value);
+        Assert.Equal(
+            from is SentFrom.AnAppWithASet ? LoginPageBranding.SetAppName : LoginPageBranding.TenantAppName,
+            await factory.AppNameAtAsync(landing));
 
         var (supersededId, superseded) = await ClaimAsync("superseded@example.com");
         var staged = (await factory.UserStore.GetAsync(supersededId))!;
@@ -1231,6 +1245,266 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         Assert.False(after!.EmailConfirmed);
     }
 
+    /// <summary>
+    /// The click on the mailed link proves the address. It does not make the password typed at registration the
+    /// account's.
+    /// </summary>
+    [Fact]
+    public async Task PasswordlessClaim_TheClickInstallsNoPasswordAndLeadsTheClickerToChooseOne()
+    {
+        await using var factory = new AuthagonalTestFactory { ConfigureAuthOptions = o => o.AllowPasswordlessAccountClaim = true };
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await factory.SeedTestDataAsync();
+        var user = await factory.SeedTestUserAsync("claimable@example.com");
+        user.PasswordHash = null;
+        await factory.UserStore.UpdateAsync(user);
+
+        // A registration at the address, with a password.
+        var token = await RegisterForATokenAsync(factory, client, SentFrom.Nowhere, "claimable@example.com", "Stranger1234!");
+        // The owner, who got the mail, presses the button.
+        var landing = await PostConfirmFormAsync(client, token);
+
+        var stranger = await client.PostAsJsonAsync("/api/auth/login",
+            new { email = "claimable@example.com", password = "Stranger1234!" });
+        Assert.NotEqual(HttpStatusCode.OK, stranger.StatusCode);
+        var after = await factory.UserStore.GetAsync(user.Id);
+        Assert.Null(after!.PasswordHash);
+        Assert.Null(after.PendingPasswordHash);
+        Assert.True(after.EmailConfirmed);
+
+        // The owner chooses theirs on the set-password page the click led to.
+        Assert.StartsWith("/login/reset-password?p=", landing, StringComparison.Ordinal);
+        var reset = await client.PostAsJsonAsync("/api/auth/reset-password",
+            new { token = LoginPageBranding.QueryOf(landing!)[0].Value, newPassword = "Owners1234!" });
+        Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
+        var owner = await client.PostAsJsonAsync("/api/auth/login",
+            new { email = "claimable@example.com", password = "Owners1234!" });
+        Assert.Equal(HttpStatusCode.OK, owner.StatusCode);
+    }
+
+    /// <summary>
+    /// The click on a claim's link leaves the account with no password until one is chosen on the page it leads to.
+    /// Whoever closes that page has still proven the address, and asks for another link as anybody else does.
+    /// </summary>
+    [Fact]
+    public async Task PasswordlessClaim_ClosedBeforeAPasswordWasChosen_ForgotPasswordMailsALink()
+    {
+        await using var claim = await ClaimedAndClosedAsync("closed@example.com");
+
+        var answer = await claim.ForgotAsync();
+
+        var link = Assert.Single(claim.ResetMails());
+        var reset = await claim.Client.PostAsJsonAsync("/api/auth/reset-password",
+            new { token = LoginPageBranding.QueryOf(link)[0].Value, newPassword = "Owners1234!" });
+        Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
+        var login = await claim.Client.PostAsJsonAsync("/api/auth/login",
+            new { email = claim.Email, password = "Owners1234!" });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+
+        // The answer is the one an address with no account gets.
+        var nobody = await claim.Client.PostAsJsonAsync("/api/auth/forgot-password", new { email = "nobody@example.com" });
+        Assert.Equal($"{(int)nobody.StatusCode} {await nobody.Content.ReadAsStringAsync()}", answer);
+
+        // With a password set, the note of the claim has nothing left to say.
+        Assert.DoesNotContain(PasswordlessClaim.ConfirmedAttribute, (await claim.UserAsync()).CustomAttributes.Keys);
+    }
+
+    [Theory]
+    [InlineData("option off")]
+    [InlineData("routed domain")]
+    [InlineData("registration domain of a connection")]
+    [InlineData("deactivated")]
+    public async Task PasswordlessClaim_ForgotPasswordMailsNothing_WhereRegisteringWouldNotClaim(string because)
+    {
+        await using var claim = await ClaimedAndClosedAsync("closed@routed.test");
+        switch (because)
+        {
+            case "option off":
+                claim.Factory.Services.GetRequiredService<IOptions<AuthOptions>>().Value.AllowPasswordlessAccountClaim = false;
+                break;
+            case "routed domain":
+                await claim.Factory.SsoDomainStore.UpsertAsync(new SsoDomain
+                {
+                    Domain = "routed.test", ProviderType = "oidc", ConnectionId = "c-routed", Scheme = "oidc-c-routed",
+                });
+                break;
+            case "registration domain of a connection":
+                await claim.Factory.OidcProviderStore.UpsertAsync(new OidcProviderConfig
+                {
+                    ConnectionId = "c-registers", ConnectionName = "Routed", ClientId = "x", ClientSecret = "y",
+                    MetadataLocation = "https://idp.test/.well-known/openid-configuration",
+                    RedirectUrl = "https://x.test/cb", RegistrationDomains = ["routed.test"],
+                    CreatedAt = System.DateTimeOffset.UtcNow,
+                });
+                break;
+            default:
+                var user = await claim.UserAsync();
+                user.IsActive = false;
+                await claim.Factory.UserStore.UpdateAsync(user);
+                break;
+        }
+
+        var answer = await claim.ForgotAsync();
+
+        Assert.Equal("200 {\"success\":true}", answer);
+        Assert.Empty(claim.ResetMails());
+    }
+
+    [Fact]
+    public async Task PasswordlessAccount_NeverClaimed_IsMailedNothingAndIsStillClaimedByRegistering()
+    {
+        await using var claim = await PasswordlessAsync("never@example.com");
+        var upgrades = 0;
+        claim.Factory.Provisioning.DuringReprovision = _ =>
+        {
+            upgrades++;
+            return Task.CompletedTask;
+        };
+
+        await claim.ForgotAsync();
+        Assert.Empty(claim.ResetMails());
+
+        var token = await RegisterForATokenAsync(claim.Factory, claim.Client, SentFrom.Nowhere, claim.Email);
+        var landing = await PostConfirmFormAsync(claim.Client, token);
+
+        Assert.StartsWith("/login/reset-password?p=", landing, StringComparison.Ordinal);
+        Assert.Equal(1, upgrades);
+    }
+
+    /// <summary>Registering stages a claim, which proves nothing until its link is pressed.</summary>
+    [Fact]
+    public async Task PasswordlessClaim_NobodyConfirmed_IsMailedNoResetLink()
+    {
+        await using var claim = await PasswordlessAsync("unconfirmed@example.com");
+        await RegisterForATokenAsync(claim.Factory, claim.Client, SentFrom.Nowhere, claim.Email);
+
+        var answer = await claim.ForgotAsync();
+
+        Assert.Equal("200 {\"success\":true}", answer);
+        Assert.Empty(claim.ResetMails());
+    }
+
+    [Fact]
+    public async Task PasswordlessClaim_Confirmed_IsStillMailedALinkAfterRegisteringAgain()
+    {
+        await using var claim = await ClaimedAndClosedAsync("again@example.com");
+        // Stages a second claim, which nobody presses.
+        await RegisterForATokenAsync(claim.Factory, claim.Client, SentFrom.Nowhere, claim.Email);
+        Assert.NotNull((await claim.UserAsync()).PendingPasswordHash);
+
+        await claim.ForgotAsync();
+
+        Assert.Single(claim.ResetMails());
+    }
+
+    /// <summary>An account with no room left for the note of its claim is claimed all the same.</summary>
+    [Fact]
+    public async Task PasswordlessClaim_WithNoRoomForTheNote_StillGoesThrough()
+    {
+        await using var claim = await PasswordlessAsync("full@example.com");
+        var user = await claim.UserAsync();
+        user.CustomAttributes["filler"] = new string('x', 32_400);
+        await claim.Factory.UserStore.UpdateAsync(user);
+
+        var token = await RegisterForATokenAsync(claim.Factory, claim.Client, SentFrom.Nowhere, claim.Email);
+        var landing = await PostConfirmFormAsync(claim.Client, token);
+
+        Assert.StartsWith("/login/reset-password?p=", landing, StringComparison.Ordinal);
+        await claim.ForgotAsync();
+        Assert.Empty(claim.ResetMails());
+        // Registering again is the way on, as before.
+        await RegisterForATokenAsync(claim.Factory, claim.Client, SentFrom.Nowhere, claim.Email);
+    }
+
+    [Fact]
+    public async Task PasswordlessClaim_TheNoteGoes_WhenAnAdministratorSetsAPassword()
+    {
+        await using var claim = await ClaimedAndClosedAsync("set@example.com");
+        var user = await claim.UserAsync();
+
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/profile/{user.Id}/set-password")
+        {
+            Content = JsonContent.Create(new { password = "Admins1234!" }),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await claim.Factory.GetAdminTokenAsync(claim.Client));
+        Assert.Equal(HttpStatusCode.NoContent, (await claim.Client.SendAsync(request)).StatusCode);
+
+        Assert.DoesNotContain(PasswordlessClaim.ConfirmedAttribute, (await claim.UserAsync()).CustomAttributes.Keys);
+    }
+
+    [Fact]
+    public async Task PasswordlessClaim_TheNoteGoes_WhenTheAddressIsChanged()
+    {
+        await using var claim = await ClaimedAndClosedAsync("was@example.com");
+        var user = await claim.UserAsync();
+        Assert.Contains(PasswordlessClaim.ConfirmedAttribute, user.CustomAttributes.Keys);
+
+        // As a directory's change of address is noted; there and back, so that the note would name the address again.
+        var left = user.Email;
+        (user.Email, user.NormalizedEmail) = ("now@example.com", "NOW@EXAMPLE.COM");
+        Assert.True(MovedAddress.TryNote(user, left, leftConfirmed: true, NullLogger.Instance));
+
+        Assert.DoesNotContain(PasswordlessClaim.ConfirmedAttribute, user.CustomAttributes.Keys);
+    }
+
+    /// <summary>
+    /// The attributes a registration brings are bounded together, as they are stored, so that the account keeps room for
+    /// what the server notes on it. One over the bound is dropped like one over the other limits.
+    /// </summary>
+    [Fact]
+    public async Task Register_AttributesOverTheTotal_AreDroppedAndTheAccountKeepsRoom()
+    {
+        // Each accented letter is stored as six characters.
+        var attributes = Enumerable.Range(0, 31).ToDictionary(i => $"k{i:00}", _ => new string('é', 1024));
+        attributes["last"] = "short";
+
+        var response = await _client.PostAsJsonAsync("/api/auth/register",
+            new { email = "many@example.com", password = "NewPass1234!", customAttributes = attributes });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var user = (await _factory.UserStore.FindByEmailAsync("many@example.com"))!;
+        var stored = JsonSerializer.Serialize(user.CustomAttributes);
+        Assert.True(stored.Length <= 12_000, $"{stored.Length} characters");
+        // The first that fits is there, and so is a later one that still did.
+        Assert.Equal(["k00", "last"], user.CustomAttributes.Keys.Order());
+    }
+
+    private sealed record Claim(AuthagonalTestFactory Factory, HttpClient Client, string Id, string Email) : IAsyncDisposable
+    {
+        public async Task<string> ForgotAsync()
+        {
+            var response = await Client.PostAsJsonAsync("/api/auth/forgot-password", new { email = Email });
+            return $"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}";
+        }
+
+        public List<string> ResetMails() => Factory.EmailService.SentEmails
+            .Where(e => e.Type == "password_reset" && e.Email == Email).Select(e => e.CallbackUrl).ToList();
+
+        public async Task<AuthUser> UserAsync() => (await Factory.UserStore.GetAsync(Id))!;
+
+        public ValueTask DisposeAsync() => Factory.DisposeAsync();
+    }
+
+    private static async Task<Claim> PasswordlessAsync(string email)
+    {
+        var factory = new AuthagonalTestFactory { ConfigureAuthOptions = o => o.AllowPasswordlessAccountClaim = true };
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await factory.SeedTestDataAsync();
+        var user = await factory.SeedTestUserAsync(email);
+        user.PasswordHash = null;
+        await factory.UserStore.UpdateAsync(user);
+        return new Claim(factory, client, user.Id, email);
+    }
+
+    /// <summary>A claim confirmed by its link, and the page the click led to left without choosing a password.</summary>
+    private static async Task<Claim> ClaimedAndClosedAsync(string email)
+    {
+        var claim = await PasswordlessAsync(email);
+        var token = await RegisterForATokenAsync(claim.Factory, claim.Client, SentFrom.Nowhere, email);
+        await PostConfirmFormAsync(claim.Client, token);
+        return claim;
+    }
+
     [Fact]
     public async Task Register_PasswordlessAccountClaim_StagesCredentialUntilFreshEmailProof()
     {
@@ -1270,7 +1544,8 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         Assert.NotEqual(HttpStatusCode.OK, earlyLogin.StatusCode);
         var mail = factory.EmailService.SentEmails.Last(e => e.Email == "federated@example.com" && e.Type == "verification");
 
-        // The click IS the proof: credential promoted, then login works.
+        // The click IS the proof of the address. The password typed at registration is discarded, and the clicker
+        // is sent to choose one.
         var token = System.Web.HttpUtility.ParseQueryString(new System.Uri(mail.CallbackUrl).Query)["token"];
         // GET only renders the page now; the confirmation happens on the form post.
         var page = await client.GetAsync($"/api/auth/confirm-email?token={System.Uri.EscapeDataString(token!)}");
@@ -1278,32 +1553,22 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         var confirm = await client.PostAsync("/api/auth/confirm-email",
             new FormUrlEncodedContent([new KeyValuePair<string, string>("token", token!)]));
         Assert.Equal(HttpStatusCode.Redirect, confirm.StatusCode);
+        Assert.StartsWith("/login/reset-password?p=", confirm.Headers.Location?.OriginalString, StringComparison.Ordinal);
 
         var after = await factory.UserStore.GetAsync(federated.Id);
-        Assert.NotNull(after!.PasswordHash);
+        Assert.Null(after!.PasswordHash);
         Assert.Null(after.PendingPasswordHash);
         var login = await client.PostAsJsonAsync("/api/auth/login",
             new { email = "federated@example.com", password = "Claim1234!" });
-        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        Assert.NotEqual(HttpStatusCode.OK, login.StatusCode);
     }
 
     /// <summary>
-    /// The claimed profile must actually reach the store, not be applied in memory and then dropped.
+    /// The page the link opens shows nothing of what was typed at registration, and whoever registered need not be
+    /// whoever presses its button, so the typed name does not reach the account.
     /// </summary>
-    /// <remarks>
-    /// <c>ApplyPendingClaim</c> puts the staged first/last name and custom attributes on the in-memory user
-    /// before the provisioning round-trip, so the downstream conversion sees the claim's signup context. The
-    /// rebase then re-reads the row and copies only the credential fields across — so the claimed profile was
-    /// dropped, and <c>PendingClaimJson</c> was nulled in the same breath, which makes it destroyed rather
-    /// than deferred. Nothing could recover it afterwards.
-    /// <para>
-    /// The failure path already reloads a clean copy "so none of the staged profile/attributes applied above
-    /// persist", which is only a meaningful precaution if the success path persists them. This asserts the
-    /// half that was missing.
-    /// </para>
-    /// </remarks>
     [Fact]
-    public async Task PasswordlessClaim_PersistsTheClaimedProfile()
+    public async Task PasswordlessClaim_AppliesNoNameTheRegistrantTyped()
     {
         await using var factory = new AuthagonalTestFactory { ConfigureAuthOptions = o => o.AllowPasswordlessAccountClaim = true };
         var client = factory.CreateClient(new() { AllowAutoRedirect = false });
@@ -1332,10 +1597,8 @@ public sealed class AuthEndpointTests : IAsyncLifetime
             new FormUrlEncodedContent([new KeyValuePair<string, string>("token", token!)]));
 
         var after = await factory.UserStore.GetAsync(federated.Id);
-        Assert.Equal("Ada", after!.FirstName);
-        Assert.Equal("Lovelace", after.LastName);
-        // And the credential still promoted, so the profile fix did not displace the point of the claim.
-        Assert.NotNull(after.PasswordHash);
+        Assert.Equal("Placeholder", after!.FirstName);
+        Assert.Null(after.LastName);
         Assert.Null(after.PendingClaimJson);
     }
 
@@ -1509,18 +1772,13 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         var confirmSecond = await client.PostAsync("/api/auth/confirm-email",
             new FormUrlEncodedContent([new KeyValuePair<string, string>("token", secondToken)]));
         Assert.Equal(HttpStatusCode.Redirect, confirmSecond.StatusCode);
-
-        var final = await factory.UserStore.GetAsync(federated.Id);
-        Assert.NotNull(final!.PasswordHash);
-        var ok = await client.PostAsJsonAsync("/api/auth/login",
-            new { email = "race@example.com", password = "Second999!" });
-        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
-
-        _ = confirm;
+        Assert.StartsWith("/login/reset-password?p=", confirmSecond.Headers.Location?.OriginalString, StringComparison.Ordinal);
+        // The stale link led nowhere a password could be chosen.
+        Assert.DoesNotContain("reset-password", confirm.Headers.Location?.OriginalString ?? "", StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Register_PasswordlessAccountClaim_StagesProfileAndWhitelistsAttributes()
+    public async Task Register_PasswordlessAccountClaim_StagesAndWhitelistsAttributes()
     {
         // N1: a claim's profile/attributes must NOT touch the victim account until the fresh verification
         // click, and custom-attribute keys are whitelisted — so merely knowing a federated email can't
@@ -1565,7 +1823,8 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         Assert.False(staged.CustomAttributes.ContainsKey("org_name"));
         Assert.False(staged.CustomAttributes.ContainsKey("evil_key"));
 
-        // The click applies the staged claim — the whitelisted key lands, the non-whitelisted key is gone.
+        // The click applies the staged attributes — the whitelisted key lands, the non-whitelisted key is gone. The
+        // typed name does not: the page does not show it.
         var mail = factory.EmailService.SentEmails.Last(e => e.Email == "claim-attrs@example.com" && e.Type == "verification");
         var token = System.Web.HttpUtility.ParseQueryString(new System.Uri(mail.CallbackUrl).Query)["token"];
         // GET only renders the page now; the confirmation happens on the form post.
@@ -1576,7 +1835,7 @@ public sealed class AuthEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Redirect, confirm.StatusCode);
 
         var after = await factory.UserStore.GetAsync(federated.Id);
-        Assert.Equal("Attacker", after!.FirstName);
+        Assert.Equal("Original", after!.FirstName);
         Assert.Equal("Acme", after.CustomAttributes.GetValueOrDefault("org_name"));
         Assert.False(after.CustomAttributes.ContainsKey("evil_key"));
     }

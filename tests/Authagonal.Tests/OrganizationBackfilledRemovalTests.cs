@@ -207,6 +207,24 @@ public sealed class OrganizationBackfilledRemovalTests : BackfilledOrganizationT
         Assert.Equal("org-beta", (await _factory.UserStore.GetAsync(user.Id))!.OrganizationId);
     }
 
+    [Fact]
+    public async Task AMemberAddedBackAfterTheOrganizationWasRenamed_GetsItsId()
+    {
+        // Tagged with the organization's name, which is all that says the tag is its own until it is renamed.
+        var organization = new Organization { Id = "org-acme", Slug = "acme", DisplayName = Legacy, CreatedAt = DateTimeOffset.UtcNow };
+        await _factory.OrganizationStore.UpsertAsync(organization);
+        var user = await TaggedUserAsync();
+        await AdminAsync(HttpMethod.Post, $"/api/v1/organizations/{organization.Id}/members", new { userId = user.Id });
+        await RemoveAsync(organization.Id, user.Id);
+        await AdminAsync(HttpMethod.Put, $"/api/v1/organizations/{organization.Id}", new { name = "Acme Limited" });
+        Assert.Equal("Acme Limited", (await _factory.OrganizationStore.GetAsync(organization.Id))!.DisplayName);
+
+        await AdminAsync(HttpMethod.Post, $"/api/v1/organizations/{organization.Id}/members", new { userId = user.Id });
+
+        AssertOrganization(await SignInAndRedeemAsync(), expected: organization.Id);
+        Assert.Equal(organization.Id, (await _factory.UserStore.GetAsync(user.Id))!.OrganizationId);
+    }
+
     private Task RemoveAsync(string organizationId, string userId) =>
         AdminAsync(HttpMethod.Delete, $"/api/v1/organizations/{organizationId}/members/{userId}");
 

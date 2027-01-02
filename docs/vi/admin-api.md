@@ -122,8 +122,10 @@ Content-Type: application/json
 `isActive` vô hiệu hóa hoặc kích hoạt lại tài khoản. `emailConfirmed` (cũng chấp nhận dưới tên `emailVerified`)
 đánh dấu địa chỉ là đã xác nhận mà không gửi thư xác minh, dùng khi quyền sở hữu địa chỉ đã được
 xác lập bằng cách khác. Nó cũng mở tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address),
-giữ lại các phương thức đăng nhập của nó, kể cả khi tài khoản đã hiển thị là đã xác nhận. Vì vậy, một biểu mẫu gửi lại
-`emailConfirmed: true` mỗi lần lưu sẽ xác nhận địa chỉ như thế.
+giữ lại các phương thức đăng nhập của nó, kể cả khi tài khoản đã hiển thị là đã xác nhận. Tài khoản như vậy chỉ được xác nhận bởi một
+yêu cầu nêu địa chỉ đang được xác nhận, trong `email`: nếu thiếu nó, hoặc nêu một địa chỉ khác với địa chỉ của tài khoản, phản hồi là
+`409 confirmed_email_required` và không có gì trong yêu cầu được áp dụng. `email` không được đọc cho mục đích nào khác và
+không bao giờ thay đổi địa chỉ.
 
 Thay đổi `organizationId`, hoặc vô hiệu hóa, sẽ kích hoạt:
 - Xoay vòng SecurityStamp (vô hiệu hóa mọi phiên cookie trong vòng 30 phút)
@@ -206,7 +208,7 @@ POST /api/v1/profile/{userId}/unlock
 Xóa trạng thái khóa và bộ đếm số lần thất bại, cho phép người đó vào lại ngay thay vì đợi tới khi
 thời hạn khóa tình cờ hết.
 
-Đặt mật khẩu, mở khóa và cập nhật: một thay đổi trùng với một lần ghi khác vào tài khoản sẽ được áp dụng lại lên tài khoản ở trạng thái lúc đó, và trả về `409` `concurrent_update` nếu tài khoản cứ thay đổi liên tục. Việc đổi tổ chức hoặc vô hiệu hóa nhận phản hồi này thì các refresh token đã bị thu hồi rồi. Tương tự, việc đặt mật khẩu nhận phản hồi này thì các liên kết đặt lại mật khẩu của tài khoản đã bị hủy rồi: chúng bị hủy trước khi ghi, để một liên kết được mở trong lúc đó không thể thay mật khẩu. Một trường được gửi với đúng giá trị mà tài khoản có khi yêu cầu đọc nó sẽ giữ nguyên như lần ghi kia đã đặt, và `emailConfirmed: true` gửi cho một địa chỉ mà tài khoản đã được chuyển khỏi sẽ không được áp dụng.
+Đặt mật khẩu, mở khóa và cập nhật: một thay đổi trùng với một lần ghi khác vào tài khoản sẽ được áp dụng lại lên tài khoản ở trạng thái lúc đó, và trả về `409` `concurrent_update` nếu tài khoản cứ thay đổi liên tục. Việc đổi tổ chức hoặc vô hiệu hóa nhận phản hồi này thì các refresh token đã bị thu hồi rồi. Tương tự, việc đặt mật khẩu nhận phản hồi này thì các liên kết đặt lại mật khẩu của tài khoản đã bị hủy rồi: chúng bị hủy trước khi ghi, để một liên kết được mở trong lúc đó không thể thay mật khẩu. Một trường được gửi với đúng giá trị mà tài khoản có khi yêu cầu đọc nó sẽ giữ nguyên như lần ghi kia đã đặt, và `emailConfirmed: true` gửi cho một địa chỉ mà tài khoản đã được chuyển khỏi sẽ không được áp dụng (khi chính một thư mục đã chuyển nó, phản hồi là `409 confirmed_email_required`).
 
 ### Xóa người dùng {#delete-user}
 
@@ -295,7 +297,7 @@ Trả về `200` với `{ "userId": "...", "email": "ada@acme.com" }` (địa ch
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Tạo một liên kết mới và gửi đi. Trả về `200` với `{ "sent": true }`. `404 user_not_found` với người dùng không rõ, `400 already_accepted` sau khi địa chỉ đã được xác nhận (hãy dùng đặt lại mật khẩu; thư này chỉ được gửi cho tài khoản có mật khẩu), và `502 invite_email_failed` khi không thể gửi email. Chừng nào [việc đổi địa chỉ](scim#a-change-of-address) của một thư mục chưa được chứng minh thì không có `already_accepted`, dù đã xác nhận hay chưa: những gì tài khoản có bị gỡ và liên kết được gửi đến địa chỉ mới. Khi địa chỉ chưa từng được xác nhận và tài khoản chưa ghi nhận lần chấp nhận nào cho địa chỉ hiện tại, mật khẩu, đăng nhập bên ngoài, yếu tố thứ hai, phiên và grant của tài khoản (trừ các liên kết mật khẩu và liên kết mời đã gửi) sẽ bị xóa trước. Tài khoản từ bản trước mà vẫn chưa xác nhận thì không có ghi nhận này, trừ khi một lần đăng nhập qua kết nối được tin cậy đã ghi nhận kể từ khi nâng cấp; cho đến lúc đó, trong số này có tài khoản đã chấp nhận lời mời trên v0.32.0 chỉ bằng cách đăng nhập qua một kết nối: gửi lại sẽ bắt đầu tài khoản lại từ đầu, và người đó chấp nhận lại từ thư. Xem [Tổ chức](organizations).
+Tạo một liên kết mới và gửi đi. Trả về `200` với `{ "sent": true }`. `404 user_not_found` với người dùng không rõ, `400 already_accepted` sau khi địa chỉ đã được xác nhận (hãy dùng đặt lại mật khẩu; thư này chỉ được gửi cho tài khoản có mật khẩu), và `502 invite_email_failed` khi không thể gửi email. Chừng nào [việc đổi địa chỉ](scim#a-change-of-address) của một thư mục chưa được chứng minh thì không có `already_accepted`, dù đã xác nhận hay chưa: những gì tài khoản có bị gỡ và liên kết được gửi đến địa chỉ mới. Khi không mật khẩu nào đăng nhập được ở địa chỉ đó, vì tên miền của nó được định tuyến đến một kết nối công ty hoặc một [quy tắc đăng nhập](organizations#sign-in-rules) loại mật khẩu ra, thay vào đó phản hồi là `409 address_confirmation_required` và không có gì bị gỡ: hãy [xác nhận địa chỉ](scim#what-an-administrator-can-do) (`PUT /api/v1/profile` với `emailConfirmed: true` và địa chỉ đó trong `email`). Mọi tài khoản chưa được xác nhận đều nhận cùng phản hồi đó khi một quy tắc đăng nhập trên tên miền của địa chỉ loại mật khẩu ra: không có gì bị gỡ và không thư nào được gửi. Khi một đăng nhập công ty đã tạo một tài khoản thứ hai cho cùng một người, hãy gộp hai tài khoản. Lấy `provider` và `providerKey` mà tài khoản thứ hai liệt kê trong `externalLogins`, thêm chúng vào tài khoản thứ nhất bằng [Liên kết danh tính bên ngoài](#link-external-identity), và xác nhận địa chỉ của tài khoản thứ nhất nếu địa chỉ đó vẫn chưa được chứng minh. Sau đó đăng nhập công ty mở tài khoản thứ nhất, và có thể xóa tài khoản thứ hai. Khi địa chỉ chưa từng được xác nhận và tài khoản chưa ghi nhận lần chấp nhận nào cho địa chỉ hiện tại, mật khẩu, đăng nhập bên ngoài, yếu tố thứ hai, phiên và grant của tài khoản (trừ các liên kết mật khẩu và liên kết mời đã gửi) sẽ bị xóa trước. Tài khoản từ bản trước mà vẫn chưa xác nhận thì không có ghi nhận này, trừ khi một lần đăng nhập qua kết nối được tin cậy đã ghi nhận kể từ khi nâng cấp; cho đến lúc đó, trong số này có tài khoản đã chấp nhận lời mời trên v0.32.0 chỉ bằng cách đăng nhập qua một kết nối: gửi lại sẽ bắt đầu tài khoản lại từ đầu, và người đó chấp nhận lại từ thư. Xem [Tổ chức](organizations).
 
 ## Quản lý MFA {#mfa-management}
 
@@ -609,7 +611,7 @@ Tổ chức, thành viên và miền email của chúng (xem [Tổ chức](organ
 
 Danh sách được phân trang bằng `?cursor={cursor}&limit={limit}`: `limit` bị giới hạn trong 1..200 (mặc định 50) và phản hồi là `{ "items": [...], "nextCursor": "..." }`, với `nextCursor` là null ở trang cuối. Hãy gửi lại `nextCursor` nguyên vẹn; một cursor mà danh sách không phát ra là `400 invalid_cursor`.
 
-Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật. `domainsCheckedAt`, thời điểm [kiểm tra lại](organizations#re-checking-a-verified-domain) lần cuối tra cứu cùng lúc các miền khỏe mạnh không có ngày riêng, bị bỏ qua cho đến khi lần kiểm tra lại đặt nó; một lần cập nhật không thể thay đổi nó. Miền mà lần kiểm tra không hoàn tất có `lastConfirmedAt` riêng khi dòng của tổ chức còn chỗ cho nó. `scim`, tức [cài đặt SCIM](#scim-settings) của tổ chức, được bỏ ra khi không có, và cũng chỉ thay đổi qua các route riêng của nó.
+Một tổ chức có dạng `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` là [quy tắc đăng nhập](#sign-in-rules) của tổ chức, là `null` khi không có; nó chỉ thay đổi qua các route này, không bao giờ qua một lần cập nhật. `domainsCheckedAt`, thời điểm [kiểm tra lại](organizations#re-checking-a-verified-domain) lần cuối tra cứu cùng lúc các miền khỏe mạnh không có ngày riêng, bị bỏ qua cho đến khi lần kiểm tra lại đặt nó; một lần cập nhật không thể thay đổi nó. Miền mà lần kiểm tra không hoàn tất trong lượt chạy đã đặt nó có `lastConfirmedAt` riêng khi dòng của tổ chức còn chỗ cho nó. `scim`, tức [cài đặt SCIM](#scim-settings) của tổ chức, được bỏ ra khi không có, và cũng chỉ thay đổi qua các route riêng của nó.
 
 ### Liệt kê tổ chức {#list-organizations}
 
@@ -698,6 +700,7 @@ Chỉ định một người dùng đã có bằng `userId` (được kiểm tra
 | 404 | `organization_not_found` | không có tổ chức đó |
 | 404 | `user_not_found` | cả `userId` lẫn `email` đều không trỏ tới người dùng nào |
 | 409 | `membership_exists` | người dùng đã là thành viên |
+| 409 | `membership_changed` | tư cách thành viên đã thay đổi hoặc bị xóa trong lúc đang được ghi, và hiện không có tư cách thành viên nào; hãy gửi lại |
 | 400 | `invalid_role` | một vai trò bắt đầu bằng `tenant:` hoặc `platform:` |
 | 400 | `invalid_status` | `status` không phải một trong ba giá trị |
 

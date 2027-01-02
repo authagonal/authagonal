@@ -73,7 +73,7 @@ public sealed class SessionAndMfaGapTests : IAsyncLifetime
     [Fact]
     public void NoCookieTakesItsSecureFlagFromRequestIsHttps()
     {
-        var root = RepositoryRoot();
+        var root = Repository.Root();
         string[] files =
         [
             "src/Authagonal.Server/Endpoints/OidcEndpoints.cs",
@@ -167,15 +167,5 @@ public sealed class SessionAndMfaGapTests : IAsyncLifetime
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadFromJsonAsync<JsonElement>();
         return (json.GetProperty("device_code").GetString()!, json.GetProperty("user_code").GetString()!);
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

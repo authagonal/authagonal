@@ -10,7 +10,7 @@ Authagonal provisionne les utilisateurs dans les applications en aval selon le m
 
 ## Quand le provisionnement s'exécute {#when-provisioning-runs}
 
-Le provisionnement s'exécute automatiquement à chaque création d'utilisateur, quelle que soit la voie de création :
+Le provisionnement s'exécute automatiquement à chaque création d'utilisateur, quelle que soit la voie de création, sauf qu'un utilisateur invité est provisionné non pas à l'invitation, mais à sa première autorisation via un client doté de `ProvisioningApps` :
 
 | Point de terminaison | Déclencheur |
 |---|---|

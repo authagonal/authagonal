@@ -163,10 +163,14 @@ export default function LoginPage() {
     }
   }, [loginHint, performSsoCheck]);
 
+  // A lookup that leaving the field scheduled and that has not been sent yet holds the address as it then was.
+  const cancelScheduledLookup = useCallback(() => {
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+  }, []);
+  useEffect(() => cancelScheduledLookup, [cancelScheduledLookup]);
+
   function handleEmailBlur() {
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-    }
+    cancelScheduledLookup();
     debounceTimerRef.current = setTimeout(() => {
       performSsoCheck(email);
     }, 300);
@@ -174,6 +178,7 @@ export default function LoginPage() {
 
   function handleEmailChange(value: string) {
     setEmail(value);
+    cancelScheduledLookup();
     // Reset SSO state when email changes
     if (value !== lastCheckedEmailRef.current) {
       // Drops any lookup still out and forgets which address was checked, so coming back to it checks again.

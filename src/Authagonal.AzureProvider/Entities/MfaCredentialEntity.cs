@@ -24,7 +24,7 @@ public sealed class MfaCredentialEntity : ITableEntity
 
     public static MfaCredentialEntity FromModel(MfaCredential cred) => new()
     {
-        PartitionKey = cred.UserId,
+        PartitionKey = TableKey.ForUserId(cred.UserId),
         RowKey = cred.Id,
         Type = (int)cred.Type,
         Name = cred.Name,
@@ -47,7 +47,7 @@ public sealed class MfaCredentialEntity : ITableEntity
     public MfaCredential ToModel(EnvPartitioner partitioner) => new()
     {
         Id = RowKey,
-        UserId = partitioner.Strip(PartitionKey),
+        UserId = TableKey.UserIdOf(partitioner.Strip(PartitionKey)),
         Type = (MfaCredentialType)Type,
         Name = Name,
         SecretProtected = SecretProtected,

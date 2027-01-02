@@ -97,7 +97,7 @@ Enregistrez vos implémentations **avant** d'appeler `AddAuthagonal()` : Authag
 |---|---|---|
 | `IEmailService` | Envoyer les e-mails de vérification, de réinitialisation du mot de passe et d'avis de compte existant | Expéditeur Resend intégré lorsque `Email:ResendApiKey` est défini ; sinon aucune action (les messages sont ignorés sans avertissement) |
 | `IAuthHook` | Contrôler ou auditer les événements de connexion, d'inscription et de jeton | Aucune action |
-| `IProvisioningOrchestrator` | Provisionner les utilisateurs dans les applications en aval lors de leur création et au moment de l'autorisation | Provisionnement TCC |
+| `IProvisioningOrchestrator` | Provisionner les utilisateurs dans les applications en aval lors de leur création et au moment de l'autorisation (un utilisateur invité à l'autorisation, et non à l'invitation) | Provisionnement TCC |
 | `ISecretProvider` | Résoudre les secrets des clients | Texte en clair (ou Key Vault avec `SecretProvider:VaultUri`) |
 
 #### Exemple : hook d'audit {#example-audit-hook}
@@ -222,9 +222,29 @@ L'image Docker est livrée avec la SPA de connexion par défaut. Le paquet NuGet
 ```bash
 mkdir login-app && cd login-app
 npm init -y
+npm pkg set type=module scripts.build="vite build"
 npm install react react-dom react-router @authagonal/login
 npm install -D vite @vitejs/plugin-react typescript @types/react @types/react-dom
 ```
+
+`npm run build` a aussi besoin d'une page de départ. Enregistrez celle-ci sous `login-app/index.html` :
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+Les fichiers `.tsx` ci-dessous vont dans `login-app/src/`, et `vite.config.ts` dans `login-app/`. La compilation écrit dans `login-app/dist`, que la [cible de build](#build-and-serve) copie dans `wwwroot`.
 
 ### Ce qu'exporte le paquet npm {#what-the-npm-package-exports}
 

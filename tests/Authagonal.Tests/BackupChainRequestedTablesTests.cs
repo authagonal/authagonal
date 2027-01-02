@@ -462,6 +462,7 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
     [InlineData("an earlier host's wider full beside this run's rolled-up one", true)]
     [InlineData("another account's wider full beside this run's rolled-up one", true)]
     [InlineData("another account's full that fits, beside this run's rolled-up one", true)]
+    [InlineData("another prefix's full that fits and records no storage account, beside this run's rolled-up one", true)]
     [InlineData("the run falls back to another prefix's full", false)]
     [InlineData("the run falls back to another account's full", false)]
     [InlineData("the run falls back to an earlier host's full", false)]
@@ -486,6 +487,8 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
         }
         // The digest a manifest records of the account and prefix it was taken from.
         Task FromAnotherAccountAsync(string id) => RewriteAsync(dir, id, m => m.Source = new string('0', 64));
+        // Its table prefix is then all that tells it from this run's.
+        Task WithNoStorageAccountAsync(string id) => RewriteAsync(dir, id, m => m.Source = null);
         // What a run with neither a table prefix nor a list leaves, for a run with no watermark of its own to read.
         async Task AsTheUnscopedRunsLastFullAsync(BackupManifest full)
         {
@@ -511,6 +514,14 @@ public sealed class BackupChainRequestedTablesTests(AzuriteFixture azurite) : ID
                     signingKeys: how.Contains("wider", StringComparison.Ordinal))).BackupId;
                 Directory.Move(Path.Combine(elsewhereToo, other), Path.Combine(dir, other));
                 await FromAnotherAccountAsync(other);
+                break;
+            case "another prefix's full that fits and records no storage account, beside this run's rolled-up one":
+                await RolledUpOwnAsync();
+                var elsewhereAgain = NewDir();
+                other = (await BackUpAsync(elsewhereAgain, incremental: false, tables: null, prefix: otherPrefix))
+                    .BackupId;
+                Directory.Move(Path.Combine(elsewhereAgain, other), Path.Combine(dir, other));
+                await WithNoStorageAccountAsync(other);
                 break;
             default:
                 var theirs = await BackUpAsync(dir, incremental: false, tables: null, signingKeys: true,

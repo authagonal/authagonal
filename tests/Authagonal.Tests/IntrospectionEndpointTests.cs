@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Web;
+using Authagonal.Core.Models;
+using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
@@ -207,6 +209,61 @@ public sealed class IntrospectionEndpointTests : IAsyncLifetime
         var json = await response.Content.ReadFromJsonAsync<JsonElement>();
 
         Assert.False(json.GetProperty("active").GetBoolean());
+    }
+
+    // What the grant holds is read only to date it against a proof of the account's address, so a row that is not in
+    // this server's shape is answered from its columns, as before, where there is no such proof.
+    [Theory]
+    [InlineData("""{"CreationTime":"2026-01-01T00:00:00Z","Lifetime":3600,"Version":4}""")]
+    [InlineData("not JSON")]
+    public async Task Introspect_ARefreshGrantHoldingOtherData_ReturnsActive(string data)
+    {
+        var user = await _factory.SeedTestUserAsync();
+
+        Assert.True(await IntrospectARefreshGrantHoldingAsync(user, data));
+    }
+
+    // With a proof on record the chain has to be dated from the data. One that cannot be is not known to be from
+    // after the proof, and the token endpoint issues nothing for it.
+    [Theory]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("""{"Scopes":["openid"],"SubjectId":"x","ClientId":"y"}""")]
+    [InlineData("""{"scopes":["openid"],"subjectId":"x","clientId":"y","subject":null}""")]
+    public async Task Introspect_ARefreshGrantHoldingNoSubject_OfAnAccountWithAProof_ReturnsInactive(string data)
+    {
+        var user = await _factory.SeedTestUserAsync();
+        user.CustomAttributes[MovedAddress.ProvenAttribute] = "5";
+        await _factory.UserStore.UpdateAsync(user);
+
+        Assert.False(await IntrospectARefreshGrantHoldingAsync(user, data));
+    }
+
+    private async Task<bool> IntrospectARefreshGrantHoldingAsync(AuthUser user, string data)
+    {
+        var token = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        await _factory.GrantStore.StoreAsync(new PersistedGrant
+        {
+            Key = token,
+            Type = "refresh_token",
+            SubjectId = user.Id,
+            ClientId = AuthagonalTestFactory.AdminClientId,
+            CreatedAt = now,
+            ExpiresAt = now.AddHours(1),
+            Data = data,
+        });
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/connect/introspect")
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["token"] = token }),
+        };
+        request.Headers.Authorization = BasicAuth(AuthagonalTestFactory.AdminClientId, AuthagonalTestFactory.AdminClientSecret);
+        var response = await _client.SendAsync(request);
+
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, $"{(int)response.StatusCode}: {body}");
+        return JsonDocument.Parse(body).RootElement.GetProperty("active").GetBoolean();
     }
 
     private static AuthenticationHeaderValue BasicAuth(string clientId, string secret) =>

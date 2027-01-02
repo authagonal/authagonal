@@ -44,7 +44,7 @@ HTTP/1.1 201 Created
 }
 ```
 
-Le `request_uri` est à usage unique. Il est retiré du stockage lorsque le code d'autorisation est émis pour lui. S'il n'est jamais utilisé, il expire au bout de 90 secondes.
+Le `request_uri` est à usage unique. Il est retiré du stockage lorsque le code d'autorisation est émis pour lui. S'il n'est jamais utilisé, il expire 90 secondes après le push, ou 15 minutes après le push une fois que `/connect/authorize` l'a accepté, ce qui laisse le temps de se connecter. Une requête que `/connect/authorize` refuse à cause de son issuer ou de l'organisation à laquelle l'hôte est épinglé garde les 90 secondes.
 
 ### Étape d'autorisation {#authorization-step}
 
@@ -73,7 +73,7 @@ C'est la configuration recommandée pour les clients qui manipulent des scopes s
 
 ## Durée de vie et stockage {#lifetime-and-storage}
 
-La valeur `expires_in` renvoyée par l'envoi est de 90 secondes, et cette fenêtre couvre le trajet entre l'envoi et la première requête `/connect/authorize`. Dès que l'enregistrement est pris en charge pour la première fois, il est prolongé (une seule fois) jusqu'à une échéance absolue de 15 minutes après l'envoi, afin que l'utilisateur puisse terminer la connexion, la MFA et le consentement. Les valeurs de 90 secondes et de 15 minutes sont des constantes, pas des paramètres de configuration. Les charges utiles envoyées sont stockées via le même `IGrantStore` que les codes d'autorisation et les jetons d'actualisation, et héritent donc automatiquement de la stratégie de persistance et de réplication de l'hôte.
+La valeur `expires_in` renvoyée par l'envoi est de 90 secondes, et cette fenêtre couvre le trajet entre l'envoi et la première requête `/connect/authorize`. Une fois que `/connect/authorize` a accepté la requête, l'enregistrement est prolongé (une seule fois) jusqu'à une échéance absolue de 15 minutes après l'envoi, afin que l'utilisateur puisse terminer la connexion, la MFA et le consentement. Les valeurs de 90 secondes et de 15 minutes sont des constantes, pas des paramètres de configuration. Les charges utiles envoyées sont stockées via le même `IGrantStore` que les codes d'autorisation et les jetons d'actualisation, et héritent donc automatiquement de la stratégie de persistance et de réplication de l'hôte.
 
 ## Découverte {#discovery}
 

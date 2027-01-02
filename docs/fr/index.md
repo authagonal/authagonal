@@ -45,7 +45,7 @@ Un déploiement unique et autonome. Le serveur et l'interface de connexion sont 
   placé devant le serveur répond à une route, activez son bouton avec
   [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication). La page apprend
   lesquels afficher via `GET /api/auth/profile` ; cela fonctionne donc quelle que soit la façon dont l'hôte sert l'application de connexion.
-- **Provisionnement TCC** : provisionnement Try-Confirm-Cancel dans les applications en aval lors de la création d'un utilisateur et au moment de l'autorisation ([Provisionnement](provisioning))
+- **Provisionnement TCC** : provisionnement Try-Confirm-Cancel dans les applications en aval lors de la création d'un utilisateur et au moment de l'autorisation (un utilisateur invité à l'autorisation, et non à l'invitation) ([Provisionnement](provisioning))
 - **Interface de connexion personnalisable** : configurable à l'exécution via un fichier JSON (logo, couleurs, propriétés CSS personnalisées), sans recompilation ; traduite en 11 langues
 - **Hooks d'authentification** : extensibilité `IAuthHook` pour la journalisation d'audit, la validation personnalisée, les webhooks
 - **Points d'extension pour le chiffrement des données personnelles** : `IFieldCipher` / `IIndexTokenizer` pour le chiffrement au repos champ par champ avec une recherche par index aveugle à clé (HMAC) ; codes de récupération chiffrés via `ISecretProvider`

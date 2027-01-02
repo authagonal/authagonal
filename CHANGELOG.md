@@ -1,5 +1,235 @@
 # Changelog
 
+## [Unreleased]
+
+### Upgrading
+- **`NdjsonUserImportStores` has a new `required` member, `Grants`.** A host that builds the import engine itself passes
+  its `IGrantStore` there.
+- **A host with its own authorize endpoint must extend a pushed request it accepts.**
+  `ProtocolPushedAuthorizationService.LoadAsync` lengthened a request's life to 15 minutes before the issuer and
+  organization were checked, and no longer does. Call the new `ExtendForInteractiveLegAsync` once the request is
+  accepted, or it runs out 90 seconds after it was pushed.
+- **`UserInviteOperations` takes two more constructor arguments,** an `ISsoDomainStore` and a `SignInRuleService`. A
+  host that resolves it from the container needs no change.
+- **Confirming an address that a directory changed now takes the address.** `PUT /api/v1/profile` with
+  `emailConfirmed: true` (or `emailVerified`) opened such an account on the flag alone, so a form that sent the flag back
+  with every save confirmed an address nobody had looked at. It now answers `409 confirmed_email_required` and applies
+  nothing unless the new `email` field is the account's address; `email` never changes it.
+- **`resend-invite` can answer `409 address_confirmation_required`.** Where a sign-in rule on the address's domain
+  leaves out password, or a directory had changed the address and the domain is routed to a connection, it mailed a link
+  to set a password that could not be used there, after removing the account's sign-in methods where no acceptance was
+  on record. It now removes nothing and mails nothing. Where a directory had changed the address, confirm it. Otherwise
+  the person signs in through the organization, where the rule allows a company connection and that connection may open
+  the account: it lists the address's domain, or links accounts by address. Confirming the address sends nothing, and a
+  resend after it answers `already_accepted`.
+- **Confirming a passwordless-account claim now ends on choosing a password** (`Auth:AllowPasswordlessAccountClaim`).
+  The password and names typed at registration are now discarded; before, they became the account's when its owner
+  confirmed. The click leads to `/login/reset-password?p=...` (a JSON caller gets `setPasswordUrl` to send the person
+  to), and forgot password mails a link to somebody who closed that page. A claim nobody confirmed is no longer mailed a
+  reset link: the account's address gets one once a claim of it was confirmed, or from registering again. A `returnUrl`
+  on a registered app's own origin is no longer carried past the click: as on a mailed reset link, a `returnUrl` is kept
+  only where it leads back to this server, and otherwise the page gets the `continue_client` it named.
+- **A claim begun on 0.33.0 can be left with no self-service way to a password.** Where
+  `Auth:AllowPasswordlessAccountClaim` is off by now, asking for a password reset no longer finishes it, whether the
+  emailed link expired, or had not and the person followed it and then closed the page that asks for a password: an
+  administrator sets a password, or the person signs in through their company.
+- **The SAML and OIDC login routes answer `429` past 60 requests a minute** for one connection from one source address.
+  `GET /saml/{connectionId}/login` and `GET /oidc/{connectionId}/login` are anonymous, store a row on every hit and had
+  no limit. Behind a proxy that is not declared, everybody shares one source address: see
+  [Undeclared proxy](docs/configuration.md#undeclared-proxy-every-per-source-quota-is-shared).
+- **The SAML logout route answers `429` past 60 requests a minute** for one connection from one source address, `GET`
+  and `POST /saml/{connectionId}/slo` together. The budget is separate from the sign-in ones. Behind a proxy that is not
+  declared, everybody shares it.
+- **Tokens from before an address was proven stay refused after the proof.** Proving an address a directory had changed
+  let earlier access tokens be accepted again and an earlier code or device approval be redeemed, and introspection
+  never looked. Introspection now answers `active: false` while the address is unproven, and what came before the proof
+  is refused at userinfo, token exchange, introspection and code, device and refresh redemption; a proof made before
+  this upgrade recorded no time, so nothing is refused for it. The token endpoint refuses such a refresh, and a refresh
+  of an account whose address is unproven (but for a token an administrator minted), also where the host resolves
+  refreshes with an `IOidcSubjectResolver` of its own; there a consumed token of such a chain is answered the same way
+  and not taken for a replay, so it ends no sign-in made since. That resolver need not return
+  `OidcSubject.AddressProvenAt` or `OidcSubject.SignInMethod` from a refresh: the grant keeps what it has. A host that
+  serves authorize from Authagonal.Protocol with a resolver of its own, beside this server's token endpoint, has to
+  carry `OidcSubject.AddressProvenAt` over from the server's resolver. Without it, the authorization code of an account
+  that was moved to another address and has since proven it is refused.
+- **Introspection fails with `500 server_error` when a store cannot be read.** A revocation read that failed while a JWT
+  was being judged was answered `{ "active": false }`, which a resource server takes to mean the token is dead. The user
+  and organization reads that introspection now makes fail the request the same way. Ask again.
+- **Userinfo and introspection drop the organization claims once the organization no longer stands for the person.** A
+  token issued before somebody was removed or suspended went on answering `org_id` until it expired. Both now leave out
+  `org_id` and `org_slug` (userinfo `org_name` and that organization's `groups` too), and introspection does so for a
+  deleted account's token as well; the token stays valid, and an API that reads it itself still sees the claims. Both
+  ask `IOidcSubjectResolver.ResolveExchangeStandingAsync`: a host's own resolver that does not implement it leaves
+  nothing out, and one that does is now also called by userinfo and introspection, with an empty list of audiences. An
+  organization that a token exchange transformer bound is the exception: see the next entry.
+- **A token exchange whose transformer binds an organization now carries `org_bound_by_host`.** Userinfo and
+  introspection report such an organization as the token says, without that membership check: also where the person has
+  no membership of it that stands, or it has no record. **The host answers for ending it**: no change to a membership or
+  an organization takes it off a token already issued. `org_bound_by_host` is a reserved claim name. Where the
+  transformer binds another organization, an `org_slug` or `org_name` that still reads as it was handed over is no
+  longer issued; set both for the organization you bind. An organization with the very same name as the one left
+  therefore gets no `org_name`.
+- **A host that switches new accounts off in `OnUserCreatedAsync` now has the first company sign-in refused.** Where the
+  connection belongs to no organization, that sign-in went through. The company login is kept, so the person gets in once
+  the account is switched on.
+- **A domain claim added with `"verified": true` by a build from master before domains were re-checked lapses.** Such a
+  claim kept a verification token whose record nobody was asked to publish, so the re-check finds nothing and lapses it
+  after about a week. Remove the claim and add it again; no release wrote one.
+- **A host with its own `IScimGroupStore`: implement `TryUpdateAsync` if the backend can write conditionally.** The
+  client-scoped SCIM group `PATCH` now writes with it. Its default writes with `TryReplaceAsync`, so a group deleted
+  under a `PATCH` stays deleted where the store implements `TryReplaceAsync`, but without a conditional write two
+  `PATCH`es at once can still lose one's change.
+- **A host with its own `IOrganizationMembershipStore`: a delete beside a write must not leave the row under the
+  person.** Such a row reads as a membership, or as an invitation nobody can close. Write both rows so that a delete
+  cannot fall between them, or read the membership again after writing the row under the person, and remove that row,
+  only while it is still the one you wrote, if the membership has gone; `ReplaceIfUnchangedAsync` then answers false.
+- **A host with its own `IMfaStore`: `StoreChallengeAsync` must replace what is stored under the id,** a consumed
+  challenge included. A first enrolment that is undone stores its set-up token again; where that fails, the person has
+  to sign in again for a new one.
+
+### Changed
+- **A company sign-in refused at a changed address names the administrator first.** The message now says to contact the
+  administrator, or to reset the password with a link sent to the new address, which ends that company sign-in. The
+  device page shows the reason, where it showed only "Sign in to continue".
+- **The custom attributes of a self-service registration may take 12,000 characters in all,** counted as the JSON they
+  are stored as (non-ASCII takes six each). One that would go over is dropped, as one over the other limits is; without a
+  total, an account could be left with no room for the server's own records.
+- **A provider's userinfo is asked less often.** An `email_verified: false` for a linked account with no acceptance on
+  record is now remembered in memory for an hour. Linking a confirmed account lists its organizations once, not twice.
+- **A SAML signature's `SignedInfo` may hold only what the XML Signature schema gives it.** That is
+  `CanonicalizationMethod`, `SignatureMethod` and one `Reference`, with `Transforms`, `DigestMethod` and `DigestValue`
+  inside it, each in the schema's order and with the schema's attributes, plus namespace declarations and the
+  `InclusiveNamespaces` of exclusive canonicalization. No `xml:` attribute is accepted inside it. Any other signature on
+  a response, an assertion or a logout message does not verify, and metadata carrying one is refused.
+- **SAML XML may nest at most 32 elements deep** (it was 64), **and one element may carry at most 256 attributes,**
+  namespace declarations included. This applies to responses, decrypted assertions, logout messages and metadata. A
+  response over a limit is answered as unreadable XML is, pasted metadata is refused with a `400`, and a connection whose
+  metadata URL serves such a document cannot sign anybody in.
+
+### Fixed
+- **A fetched metadata or OIDC document that starts with a byte order mark is read.** Microsoft Entra's SAML metadata
+  starts with one: from v0.22.0 to v0.33.0, a SAML connection added with such a metadata URL answered its sign-in with
+  `500`. Pasted metadata was not affected. OIDC discovery documents and key sets sent with the mark were refused and are
+  now read, as are SAML responses and logout messages that start with a UTF-8 mark.
+- **A first company sign-in whose adoption cannot be written is no longer answered `500`.** Where the account had been
+  deleted, it was a JSON `404`. Both are now sent back with `oidc_error` or `saml_error`, with nothing linked and no
+  session.
+- **Two first sign-ins of one new person at once no longer answer one of them `500`.** The second looks the account up
+  again and is judged as any later sign-in is. With `UseUpstreamSubjectAsUserId`, one that arrives while the account is
+  still being written is sent back with `oidc_error`, to sign in again.
+- **An account changed while a company sign-in was linking or joining it is noticed.** A deactivation, deletion or
+  change of address landing then could leave the login linked, the invitation accepted or the browser signed in. The
+  sign-in is now refused, the login it added is removed where the account is gone or has moved, and the membership or
+  invitation it wrote is taken back. An invitation it had accepted is open again even where the member was written
+  since, so an administrator who set the same member active in that instant sets them active again; a suspension stands,
+  and so does a member removed and added again. A membership the sign-in made that somebody has changed since is left.
+  An organization tag the sign-in had put back on the account comes off again with the membership. What the refused
+  sign-in made or accepted is taken back also where another sign-in of the same person, or an invitation link they
+  followed, relied on it in that instant: they are a member again at their next sign-in through their company, and until
+  then, where the organization requires membership for tokens, such a session can be answered `access_denied`.
+- **Nobody is left a member of an organization that is being deleted.** A membership written during the deletion is now
+  taken back: the members API and an invitation answer `404 organization_not_found` (the invitation removing the account
+  it made), a directory's create answers `404`, and a client-scoped SCIM create keeps the account without the
+  organization. A sign-in that would have made the membership is refused, as for any organization that is gone.
+- **A membership deleted while it was being written no longer leaves a row under the person.** Where an organization was
+  deleted as a member was added or changed, the person could keep its row; an invited one read as an open invitation
+  that could not be closed, and stopped a directory moving their address. Rows already left are not removed. On Azure
+  Table Storage, adding a member whose membership is removed as it is written now answers `409 membership_changed`. A
+  company sign-in, an automatic join and a directory's create leave such a removal standing; the directory's create
+  answers `503`, to be sent again.
+- **A restore from the change log no longer brings back the row under a person for a membership deleted as it was
+  written** (Azure Table Storage). The log's last word could be the write, for a row that was gone. A row a restore has
+  already brought back is not removed.
+- **A directory `DELETE` no longer writes back a member an administrator removed while it ran.** Where the row keeps
+  changing, it answers `503`.
+- **Two SCIM group `PATCH` requests at once from a client-scoped token keep both changes.** One lost its members with no
+  error. Where the group keeps changing under a request, it answers `503`. A group store of your own needs a conditional
+  `TryUpdateAsync` for this (see Upgrading).
+- **Adding back somebody removed before their organization was renamed tags them with the organization's id.** They got
+  the old display name, which no longer named it.
+- **A lapsed domain no longer lets a directory with `Scim:DeactivateAccounts` close an account it only invited.** It
+  could be the account of the domain's new holder. Accounts the directory made, people who accepted and domains that have
+  not lapsed are as before.
+- **A deleted organization's invitation no longer holds the address of an account in use.** The person's own directory
+  could not move the address, though the account had accepted, signed in, or been made by that directory. A directory
+  that deletes a person and creates them again also still counts as having made the account, as does one whose member an
+  administrator removed.
+- **Azure Table Storage: an over-long paging cursor is `400 invalid_cursor`.** On the organization and member listings, a
+  made-up cursor longer than a key can be was answered `500`.
+- **A factor deleted by a session the account has moved past is put back.** A password session signed in while the first
+  factor was being turned on could delete it, switching multi-factor off after the owner was told it had worked. That
+  delete is now answered `401` and the factor stays.
+- **A first enrolment that cannot turn multi-factor on is undone.** It answered `500` and left the factor active with
+  multi-factor off. The factor is now removed where the write that turns multi-factor on is refused or fails, where a
+  read before that write fails, and where the write that activates the factor fails after reaching the store and
+  multi-factor is not on by then. A refused write answers `409 concurrent_update`, and the set-up page asks the person to
+  try again, with the same session or set-up token; any other failure is answered as it was. Once the write that turns
+  multi-factor on has gone through, the enrolment stands: a later failure, a dropped connection included, leaves the
+  factor and multi-factor on, the person signs in with the factor, and `OnMfaEnrolledAsync` runs for it. Where the
+  password was set or reset before that write, the factor is removed whether or not anything then fails, and a session or
+  set-up token from before stays refused. A factor another sign-in enrols meanwhile counts: removing a failed one leaves
+  it, and multi-factor on for it, while the password and address are unchanged, and an enrolment that finds its own
+  factor gone with another authenticator app or passkey stored leaves multi-factor on and answers `400 setup_expired`.
+- **The forced set-up page offers sign-in when its set-up token no longer works.** Reloading it showed only a generic
+  error.
+- **Authenticator set-up is limited separately for sessions and set-up tokens:** starting one, 10 in 30 minutes each,
+  and confirming one, 10 a minute each. A signed-in session could use up the limit the owner needed.
+- **Confirming a passkey removes unfinished authenticator set-ups,** as confirming an authenticator does.
+- **Fewer refresh retries are taken for replay on a slow server or with no signing key.** A retry is judged against the
+  reuse window on when it arrived, so the time its own reads of the grant and the account take does not count. Its client
+  authentication and a host's `OnTokenIssuedAsync` still do, as does the time the first request takes after reading the
+  token, from which the window runs. The busy `503` is sent only to a retry that arrives with at least 6 seconds of
+  window left, and after a slow write only while more than 4 are left. A server with no key asks the retry back after 30
+  seconds where the window will still be open then, and otherwise after 2, running that token's window on once where even
+  that is too long; a retry it cannot make room for is `invalid_grant`. The ID token is also signed before anything is
+  written.
+- **A refresh retry by a user who has lost every role its scopes need no longer signs them out elsewhere.** It was
+  handled as replay; it is now `invalid_grant`. A deactivated or deleted account is still revoked.
+- **The log limit on refusals for a missing signing key is per issuer,** up to 1,000 of them. One tenant's line hid
+  another's.
+- **SQLite rate limits hold through a burst.** With another process writing the database, queued counts ran out of time,
+  were counted in the instance past the budget, and the store was logged as unreachable. Waiting counts are now written
+  in one transaction.
+- **An older request no longer signs a newer sign-in out,** with server-side sessions. A renewal could send its cookie
+  for a session already removed, and a sign-out of a session signed in over deleted the newer cookie. Both now leave the
+  newer one.
+- **A refused revocation at BFF sign-out is logged, and a `429` is tried again.** A 429 or 5xx is retried once, after the
+  `Retry-After` asked where it fits in 2 seconds; any other refusal logs its status. `OidcClient.revoke` now rejects on a
+  429, and an `ITokenClient` of your own should throw on one as on a 5xx.
+- **An NDJSON import that switches an account off ends the links mailed to it.** With `--OnDuplicate update`, reset,
+  invitation and verification links stayed and worked again once the account was switched back on. The account also gets
+  a new security stamp, so cookie sessions and pending sign-ins from before stay ended once it is switched on again.
+- **Azure Table Storage: an account with a very long name can be saved, renamed and deleted.** A name too long for a row
+  key was refused after the profile had been written. Keys that already fit are unchanged.
+- **DynamoDB: an account with a very long name can be saved, renamed and deleted.** A name too long for a sort key was
+  refused after the profile had been written, and the account could then not be deleted. Names that could be saved
+  before are keyed as before. Without an `IIndexTokenizer`, a search by more of such a name than its key holds, close to
+  1,000 bytes, does not find it. A search text over 1,024 bytes matches no name, and up to about 2,000 bytes no longer
+  fails the search.
+- **Azure Table Storage: an account id holding `/ \ # ?` or a control character works.** With
+  `UseUpstreamSubjectAsUserId`, such an account could not be created or given a membership. Every id that could be
+  stored before keeps its key, except one that reads as the encoded key of another, digest included. An id holding `/`
+  still cannot be addressed by admin routes that take it in the path.
+- **A factor being confirmed while the account's password is set or reset is not kept.** The authenticator app or
+  passkey could be left stored on the account. It is now removed and the confirm answers `401`; recovery codes left
+  from an earlier authenticator do not keep multi-factor on after it. A delete of a factor that overlaps its first
+  enrolment no longer leaves the factor stored with multi-factor off.
+- **A reset of an account with an unproven change of address removes the second factors again where the address was
+  proven while it ran.** They are removed after the password is written, and sessions begun since that write end.
+- **`/health` judges every active signing key.** It read only the one the store handed out first, so an unreadable
+  key beside a readable one could be reported Healthy. It now answers Degraded while another active key signs, and
+  Unhealthy when none does.
+- **A merge refuses a data file holding another number of rows than its manifest records.** A file cut off at a line
+  end was merged, and the loss stopped showing.
+- **Device approval counts the roles a SCIM group mapping grants.** For a device client restricted to one organization,
+  the approval screen and the approval dropped a role-gated scope for a role that only a group mapping gave, though the
+  device's token carried the role. They now count it, as `/connect/authorize` does.
+- **A refused group member is withdrawn while a directory keeps patching the group.** After a change whose process stopped
+  before its confirm, each partial `PATCH` of an organization's SCIM group that named the refused person and somebody new
+  restarted the five minutes the old change counts as under way, so the person stayed in the group.
+- **The sign-in page no longer looks up an address that has been edited since.** Leaving the field and changing the
+  address at once could show the earlier address's company sign-in button over the new one.
+
 ## [0.33.0], 2027-01-01
 
 ### Upgrading
@@ -231,17 +461,21 @@
     reset would only take the company login away there. So none is mailed, and the answer is the one any address there
     gets; registering claims nothing; and a link mailed before the domain was routed is refused with
     `address_changed_contact_admin` while the account has a company login or a second factor to lose. It removes
-    nothing then, and stays good. The link of `resend-invite` works there as before.
+    nothing then, and stays good. The link of `resend-invite` works on a routed domain as before. Under a sign-in rule
+    that leaves out password, `resend-invite` removes the account's sign-in methods and its link is then refused with
+    `403 sign_in_method_not_allowed`.
   - **What they are answered until then.** The right password, or a passkey, gets `403` with the new error
     `address_changed` and a message saying to reset the password. A wrong one is answered as before. A company login
     that does not prove the address comes back to the sign-in page with `error=address_changed`, or to the
     application, with an `error_description`, where the application or its organization chose the connection. A login
     page of your own needs a text for that code. A token from before is refused with `invalid_grant`, and by
     `/connect/userinfo` with `401`; an API that checks access tokens by itself accepts one until it expires. The
-    login app shows the `address_changed` answer with a link to the password reset. Where no password can sign in at
-    the new address, a company login or a passkey gets `address_changed_contact_admin` instead, with a message saying
-    to contact the administrator, and the login app shows no link with it; a login page of your own needs a text for
-    that code too.
+    login app shows the `address_changed` answer with a link to the password reset. Where no password can sign in at the
+    new address, a company login gets `address_changed_contact_admin` instead, and so does a passkey under a sign-in
+    rule that leaves out password and still allows passkeys, with a message saying to contact the administrator, and the
+    login app shows no link with it; a login page of your own needs a text for that code too. A passkey on a domain
+    routed to a company connection is answered `409 sso_required`, and one under a rule that leaves passkeys out
+    `403 sign_in_method_not_allowed`, as for any account.
   - **What an administrator can do.** Confirm the address: `PUT /api/v1/profile` with `emailConfirmed: true`, also
     where it already reads as confirmed, or `POST /api/v1/profile/confirm-email` with the token mailed to it. That
     opens the account again and keeps everything on it. Sessions and refresh tokens are not kept: here, and at the
@@ -1306,9 +1540,11 @@
   `emails` `value` and `primary`, and `members` `value`. A pathless operation naming `members` is refused however it is
   spelled.
 - **A SCIM PATCH that cannot be read one way is refused with `400 invalidValue`.** `active` must be a boolean, or `true`
-  or `false` as a string; a number, `null`, an object or an array used to be answered `200` and leave the account as it
-  was. One value object carrying the same attribute twice, under any spelling, is refused. So are a `members` entry that
-  is not an object, and a string attribute (`userName`, `externalId`, the name parts, `displayName`,
+  or `false` as a string; a number, an object or an array, or a `null` in an operation with no `path`, used to be
+  answered `200` and leave the account as it was (a `null` where the `path` names `active` is refused with `invalidPath`
+  for a client-scoped token and `invalidValue` for an organization-scoped one, whose `null` with no `path` is still
+  ignored). One value object carrying the same attribute twice, under any spelling, is refused. So are a `members` entry
+  that is not an object, and a string attribute (`userName`, `externalId`, the name parts, `displayName`,
   `preferredLanguage`, `locale`) given a value that is not a string; these used to answer `500`, or `200` with the value
   ignored or misread. `null` for a string attribute in an operation with no `path` is still ignored. Nothing in a
   refused request is applied.

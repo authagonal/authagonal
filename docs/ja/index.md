@@ -34,7 +34,7 @@ locale: ja
 - **サーバーサイドセッション** *(オプトイン)*: `AddAuthagonalServerSideSessions` は SSO チケットをストレージに保持するため、認証 Cookie には不透明な ID だけが載ります。さらに、セルフサービスの `GET /api/auth/sessions` による一覧表示とデバイスごとの失効が有効になります ([認証 API](auth-api#sessions-self-service))
 - **Backend-for-Frontend**: `Authagonal.Bff` (.NET) と `@authagonal/bff` (Node)。コンフィデンシャルクライアントとして動作する BFF により、SPA がトークンを保持することはありません ([BFF](bff))
 - **GDPR セルフサービス** *(Authagonal Cloud)*: ホストされたアカウントページからのデータエクスポートとアカウント削除の予約。ログインアプリはそのための UI を同梱していますが、UI が呼び出すエンドポイント (`GET /api/v1/account/export`、`POST /api/v1/account/erasure`) は Cloud の認証ホストが提供するものであり、本ライブラリの提供範囲には**含まれません**。2 つのボタンはルートに従い、サーバーがそのルートをマップしている場合にのみそれぞれ表示されるため、どちらも実装していないセルフホスト環境ではどちらも表示されません。サーバーの前段にある何かがルートに応答する場合は、[`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication) でそのボタンを有効にしてください。ページはどれを表示するかを `GET /api/auth/profile` から知るため、ホストがログインアプリをどのように配信していても機能します。
-- **TCC プロビジョニング**: ユーザーの作成時と認可時に、下流アプリへ Try-Confirm-Cancel 方式でプロビジョニングします ([プロビジョニング](provisioning))
+- **TCC プロビジョニング**: ユーザーの作成時と認可時に、下流アプリへ Try-Confirm-Cancel 方式でプロビジョニングします。招待されたユーザーは招待時ではなく認可時です ([プロビジョニング](provisioning))
 - **ブランド設定可能なログイン UI**: JSON ファイル、ロゴ、色、CSS カスタムプロパティで実行時に設定でき、再ビルドは不要です。11 言語にローカライズされています
 - **認証フック**: 監査ログ、独自の検証、Webhook のための `IAuthHook` 拡張機構
 - **PII 暗号化の拡張点**: 保存時のフィールドレベル暗号化と、鍵付きブラインドインデックス (HMAC) による検索のための `IFieldCipher` / `IIndexTokenizer` 拡張点。リカバリーコードは `ISecretProvider` で暗号化されます

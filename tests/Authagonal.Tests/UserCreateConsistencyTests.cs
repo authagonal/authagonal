@@ -230,6 +230,17 @@ public class SqlUserCreateConsistencyTests : IAsyncLifetime
         Assert.Equal(second.Id, (await Store().FindByEmailAsync("retry@example.com"))?.Id);
     }
 
+    // The last-name rows are the last a create writes, so only a failure once they are written leaves any behind.
+    [Fact]
+    public async Task ACreateThatFailsAfterTheLastNameRows_RemovesThemToo()
+    {
+        var first = NewUser();
+        await Assert.ThrowsAsync<IOException>(() => Store(changes: new LastNamesUpsertFails()).CreateAsync(first));
+        Assert.Null(await Store().GetAsync(first.Id));
+        foreach (var table in new[] { "Users", "UserEmails", "UserEmailDomains", "UserFirstNames", "UserLastNames" })
+            Assert.Empty(await _tables[table].QueryAsync(new SqlKeyFilter()).ToListAsync());
+    }
+
     [Fact]
     public async Task AFailedCreate_WhoseTombstoneFails_StillRemovesTheProfile()
     {
@@ -291,6 +302,18 @@ public class DynamoUserCreateConsistencyTests(DynamoFixture dynamo)
         Assert.Equal(second.Id, (await store.FindByEmailAsync("retry@example.com"))?.Id);
     }
 
+    // The last-name rows are the last a create writes, so only a failure once they are written leaves any behind.
+    [Fact]
+    public async Task ACreateThatFailsAfterTheLastNameRows_RemovesThemToo()
+    {
+        var first = NewUser();
+        var broken = await Store(changes: new LastNamesUpsertFails());
+        await Assert.ThrowsAsync<IOException>(() => broken.CreateAsync(first));
+        Assert.Null(await (await Store()).GetAsync(first.Id));
+        foreach (var table in new[] { "Users", "Emails", "EmailDomains", "FirstNames", "LastNames" })
+            Assert.Empty(await new DynamoTable(_db, $"{_prefix}{table}").ScanAsync().ToListAsync());
+    }
+
     [Fact]
     public async Task AFailedCreate_WhoseTombstoneFails_StillRemovesTheProfile()
     {
@@ -323,4 +346,26 @@ internal sealed class UsersTombstoneFails : IChangeWriter
     public Task WriteUpsertBatchAsync(
         string tableName, IEnumerable<(string PartitionKey, string RowKey)> keys, CancellationToken ct = default)
         => Task.CompletedTask;
+}
+
+/// <summary>A change log that cannot record a write to the last-name index, which is logged once the row is there.</summary>
+internal sealed class LastNamesUpsertFails : IChangeWriter
+{
+    private static Task Upsert(string tableName) => tableName == "UserLastNames"
+        ? Task.FromException(new IOException("change log unavailable"))
+        : Task.CompletedTask;
+
+    public Task WriteAsync(string tableName, string partitionKey, string rowKey, CancellationToken ct = default)
+        => Task.CompletedTask;
+
+    public Task WriteBatchAsync(
+        string tableName, IEnumerable<(string PartitionKey, string RowKey)> keys, CancellationToken ct = default)
+        => Task.CompletedTask;
+
+    public Task WriteUpsertAsync(string tableName, string partitionKey, string rowKey, CancellationToken ct = default)
+        => Upsert(tableName);
+
+    public Task WriteUpsertBatchAsync(
+        string tableName, IEnumerable<(string PartitionKey, string RowKey)> keys, CancellationToken ct = default)
+        => Upsert(tableName);
 }

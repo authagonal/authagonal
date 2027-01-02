@@ -75,8 +75,6 @@ curl -X POST https://auth.example.com/api/auth/register \
   -d '{
     "email": "grace@acme.com",
     "password": "a-strong-passphrase",
-    "firstName": "Grace",
-    "lastName": "Hopper",
     "customAttributes": { "org_name": "Acme Inc" }
   }'
 # → 201 Created (enumeration-neutral: the same response a brand-new signup returns)
@@ -86,8 +84,8 @@ La réponse est un `201` avec `{ "success": true, "userId": "..." }`. Dans le ca
 une valeur jetable et non l'identifiant réel du compte, de sorte que la réponse ne permet pas de distinguer une
 réclamation d'une inscription entièrement nouvelle.
 
-Rien n'est encore actif. Le serveur **met en attente** le mot de passe ainsi que le profil et les attributs, et envoie
-par e-mail un nouveau lien de vérification. L'utilisateur l'ouvre :
+Rien n'est encore actif. Le serveur **met en attente** la réclamation et ses attributs, et envoie par e-mail un nouveau
+lien de vérification. L'utilisateur l'ouvre :
 
 ```
 GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
@@ -95,35 +93,57 @@ GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 
 Ce `GET` affiche seulement une page de confirmation en un clic (afin que les analyseurs de messagerie et les
 préchargeurs de liens qui récupèrent l'URL ne consomment pas le jeton). C'est **l'appui sur le bouton** de cette page
-qui envoie `POST /api/auth/confirm-email`, promeut l'identifiant en attente et exécute la promotion. Ce même `POST`
-accepte aussi le jeton en paramètre de requête ou dans un corps JSON (`{ "token": "..." }`) ; un appelant JSON reçoit
-`{ "message": "Email confirmed successfully.", "appLink": ... }`, tandis que l'envoi du formulaire depuis la page
-redirige vers `/login?email_confirmed=1`, avec le `continue_client` et le `returnUrl` de l'inscription lorsqu'elle en avait. Un `returnUrl` de plus de 2048 caractères est omis.
-Ensuite, l'utilisateur se connecte normalement avec son nouveau mot de passe.
+qui envoie `POST /api/auth/confirm-email`, prouve l'adresse et exécute la promotion.
+
+Le mot de passe envoyé avec l'inscription n'est **pas** installé, pas plus que le prénom et le nom : la personne qui
+appuie sur le bouton n'est pas forcément celle qui s'est inscrite, et la page ne lui montre ni l'un ni les autres. À la place, le clic mène
+au choix d'un mot de passe, sur la page qu'ouvre un lien de réinitialisation de mot de passe (`/login/reset-password?p={token}`, valable
+[`Auth:PasswordResetExpiryMinutes`](configuration), 60 par défaut). L'envoi du formulaire depuis la page de confirmation
+y redirige, et non vers `/login?email_confirmed=1`, en transportant la connexion de l'inscription comme le fait un lien de
+réinitialisation envoyé par e-mail : son `returnUrl` lorsque celui-ci ramène à ce serveur et ne désigne aucune requête poussée, et sinon son
+`continue_client`. Un `returnUrl` de plus de 2048 caractères est omis. Ce même
+`POST` accepte aussi le jeton en paramètre de requête ou dans un corps JSON (`{ "token": "..." }`) ; un appelant JSON
+reçoit `{ "message": "Email confirmed successfully.", "appLink": ..., "setPasswordUrl": ... }`, où
+`setPasswordUrl` est l'adresse complète de cette page, vers laquelle l'appelant doit envoyer la personne.
+
+Les attributs personnalisés qu'autorise `Auth:ClaimAllowedAttributeKeys` **sont** repris de l'inscription, et le clic
+les applique. La page ne les montre pas non plus : votre application doit donc considérer leurs valeurs comme saisies par quiconque
+a rempli le formulaire, et non par le propriétaire de l'adresse : vérifiez ce qui compte avant que votre gestionnaire `Try` n'accorde quoi que ce soit
+sur la foi de l'une d'elles.
+
+Après l'avoir choisi, l'utilisateur se connecte avec. Appuyer de nouveau sur le bouton de confirmation ne donne pas de second lien. Si la
+page est fermée avant qu'un mot de passe soit choisi, le compte n'en a toujours pas, et
+[mot de passe oublié](auth-api#forgot-password) envoie un lien vers la même page : le serveur note sur le compte qu'une
+réclamation de son adresse a été confirmée, jusqu'à ce qu'un mot de passe soit défini ou que l'adresse change. Cet e-mail ne part que tant que
+`Auth:AllowPasswordlessAccountClaim` est activé, que le compte est actif, qu'une inscription ne serait ni envoyée vers une connexion ni
+refusée, et qu'un mot de passe permet de se connecter à l'adresse (son domaine n'est routé vers aucune connexion, et aucune règle de connexion n'exclut
+le mot de passe). « Mot de passe oublié » répond `200`, qu'un e-mail parte ou non. Un seul refus dépend de l'adresse : lorsqu'une règle de connexion exclut le mot de passe, toute adresse de ce domaine, avec ou sans compte, reçoit la réponse `403`. Un compte sans mot de passe dont la réclamation
+n'a jamais été confirmée ne reçoit rien. S'inscrire de nouveau envoie aussi un nouveau lien, et c'est la marche à suivre lorsque les
+attributs personnalisés du compte ne laissaient pas de place à la note.
 
 ### Ce que fait le serveur {#what-the-server-does}
 
 1. **Inscription** : comme le compte existe et n'a pas de mot de passe, la requête est traitée comme une
-   réclamation. Le mot de passe choisi est haché dans `PendingPasswordHash` (inerte : aucune voie d'authentification
-   ne le lit), et le prénom et le nom ainsi que les `customAttributes` autorisés par la liste blanche sont mis en
+   réclamation. Le mot de passe envoyé est haché dans `PendingPasswordHash`, qui ne fait que marquer que la réclamation est en attente (aucune voie d'authentification
+   ne le lit, et il ne devient jamais le mot de passe du compte), et les `customAttributes` autorisés par la liste blanche sont mis en
    attente dans `PendingClaimJson`. Le tampon de sécurité du compte est renouvelé au même moment, ce qui invalide tout
    lien de vérification se trouvant déjà dans une boîte de réception. Le compte n'est **pas** modifié par ailleurs. Un
    e-mail de vérification est envoyé même si l'adresse du compte a déjà été confirmée par son flux d'origine : cette
    preuve antérieure appartenait à un *autre* acteur, et la réclamation a besoin de la sienne. Le lien porte un
-   condensé `pc=` de l'identifiant mis en attente pour lui.
+   condensé `pc=` de ce qui a été mis en attente pour lui.
 2. **Confirmation** : la confirmation constitue la preuve de propriété. Le serveur vérifie que le lien est lié à
-   l'identifiant *actuellement* en attente, applique le profil et les attributs en attente, exécute
-   **`ReprovisionAsync`** (voir la section suivante), puis promeut `PendingPasswordHash` en `PasswordHash` et
-   renouvelle de nouveau le tampon de sécurité. Si le provisionnement rejette la promotion, l'identifiant et le profil
-   en attente sont abandonnés, et le compte reste sans mot de passe et réclamable : rien de partiel ne subsiste. Sur un compte dont
-    [un annuaire a changé l'adresse](scim#a-change-of-address) sans que personne l'ait prouvée, la confirmation retire d'abord les
-    anciens seconds facteurs, passkeys, authentifications d'entreprise et sessions : qui le revendique est pris pour quelqu'un de nouveau. Lorsqu'on ne peut pas se connecter avec un mot de passe à l'adresse (son domaine est routé vers une connexion, ou une règle de connexion exclut le mot de passe), un tel compte ne peut pas être revendiqué, et une revendication faite auparavant est refusée au clic avec `address_changed_contact_admin`.
+   la réclamation *actuellement* en attente, applique les attributs en attente, exécute
+   **`ReprovisionAsync`** (voir la section suivante), puis abandonne `PendingPasswordHash`, renouvelle de nouveau le tampon de sécurité et envoie la personne
+   choisir un mot de passe. Si le provisionnement rejette la promotion, la réclamation et les attributs en attente sont abandonnés,
+   et le compte reste sans mot de passe et réclamable : rien de partiel ne subsiste. Sur un compte dont
+   [un annuaire a changé l'adresse](scim#a-change-of-address) sans que personne l'ait prouvée, la confirmation retire d'abord les
+   anciens seconds facteurs, passkeys, authentifications d'entreprise et sessions : qui le revendique est pris pour quelqu'un de nouveau. Lorsqu'on ne peut pas se connecter avec un mot de passe à l'adresse (son domaine est routé vers une connexion, ou une règle de connexion exclut le mot de passe), un tel compte ne peut pas être revendiqué, et une revendication faite auparavant est refusée au clic avec `address_changed_contact_admin`.
 
-Si une seconde réclamation est soumise avant que la première ne soit confirmée, elle remplace l'identifiant en
+Si une seconde réclamation est soumise avant que la première ne soit confirmée, elle remplace celle qui est en
 attente et le premier lien cesse de fonctionner : sa confirmation répond `claim_superseded` (`400` en JSON, ou une
 redirection vers `/login?error=claim_superseded` depuis la page de confirmation, avec les deux mêmes paramètres). Un lien dépourvu de condensé `pc=`,
 comme celui produit par une action d'administration « envoyer l'e-mail de vérification », échoue de la même manière
-tant qu'un identifiant est en attente. Dans les deux cas, l'utilisateur obtient un nouveau lien en s'inscrivant de
+tant qu'une réclamation est en attente. Dans les deux cas, l'utilisateur obtient un nouveau lien en s'inscrivant de
 nouveau.
 
 L'identifiant utilisateur ne change jamais ; l'accès aux projets en tant qu'invité, le rattachement SCIM, les
@@ -206,6 +226,9 @@ Quel que soit le contenu de la liste blanche, le filtre applique toujours ces li
 ce qui les enfreint (l'inscription réussit tout de même) :
 
 - 32 attributs au maximum, avec des clés de 64 caractères au plus et des valeurs de 1024 caractères au plus ;
+- 12 000 caractères au maximum pour l'ensemble, dans le JSON sous lequel ils sont stockés, où un caractère hors ASCII,
+  et une ponctuation telle que `<` ou `&`, en prend six. Un attribut qui ferait dépasser est écarté, et les suivants qui
+  tiennent encore sont conservés ;
 - les clés réservées suivantes ne sont jamais acceptées, même si elles figurent dans `ClaimAllowedAttributeKeys` :
   `federated_connection`, `org_id`, `roles`, `groups`, `sub`, `iss`, `aud`, `scope`, `client_id`, `sid`, `acr`,
   `amr`, `email`, `email_verified`.
@@ -216,14 +239,15 @@ Le même filtre s'applique à l'inscription ordinaire en libre-service (hors ré
 
 - **Connaître l'adresse e-mail ne suffit pas.** La réclamation n'aboutit que lorsque la boîte de réception du compte
   lui-même reçoit et confirme le lien de vérification. Un attaquant qui connaît l'adresse ne reçoit jamais l'e-mail.
-- **Un seul identifiant en attente à la fois.** Le lien est lié à l'identifiant mis en attente pour lui ; une
-  réclamation ultérieure ne peut donc pas être promue par un lien antérieur (`claim_superseded`).
+- **Une seule réclamation en attente à la fois.** Le lien est lié à la réclamation mise en attente pour lui ; une
+  réclamation ultérieure ne peut donc pas être appliquée par un lien antérieur (`claim_superseded`).
 - **Un identifiant réel n'est jamais écrasé.** Seul un compte dépourvu de `PasswordHash` peut être réclamé ; une
   réclamation visant un compte doté d'identifiants reçoit la réponse de doublon habituelle, qui ne permet pas
   l'énumération.
-- **Rien n'est actif avant la confirmation.** Le mot de passe en attente ne permet pas de s'authentifier, et le profil
-  et les attributs en attente ne sont pas appliqués, tant que la confirmation n'a pas eu lieu. Une promotion rejetée
-  annule tout.
+- **La personne qui s'est inscrite ne définit pas le mot de passe.** Celui saisi à l'inscription ne permet jamais de
+  se connecter ; la personne qui reçoit l'e-mail choisit le sien.
+- **Rien n'est actif avant la confirmation.** Les attributs en attente ne sont pas appliqués tant que la confirmation
+  n'a pas eu lieu. Une promotion rejetée annule tout.
 - **L'injection d'attributs est bornée** par `ClaimAllowedAttributeKeys`.
 
 ## Voir aussi {#related}

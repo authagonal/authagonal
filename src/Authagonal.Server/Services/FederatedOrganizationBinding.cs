@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
+using Authagonal.Server.Services.OrganizationEvents;
 using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Server.Services;
@@ -70,6 +71,178 @@ public static class FederatedOrganizationBinding
         CancellationToken ct = default) =>
         BindAsync(memberships, null, organizationId, userId, connectionId, logger, groupRoles, ct);
 
+    /// <summary>
+    /// The binding for a callback, which reads the account once more afterwards: returns, with the claim, how to take
+    /// back what was written here for a sign-in refused by then. <paramref name="account"/> is the account as read
+    /// just before. A membership made of an organisation that has been deleted is taken back here. The claim is
+    /// returned all the same, so that authorization refuses the session as for any connection whose organisation is
+    /// gone.
+    /// </summary>
+    internal static async Task<(Claim Claim, Func<Task> UndoAsync)> BindUndoablyAsync(
+        IOrganizationStore organizations,
+        IOrganizationMembershipStore memberships,
+        IUserStore users,
+        string organizationId,
+        AuthUser account,
+        string connectionId,
+        ILogger logger,
+        OrganizationGroupRoles? groupRoles,
+        CancellationToken ct = default)
+    {
+        var recorded = new Recorded(memberships);
+        var claim = await BindAsync(recorded, users, organizationId, account.Id, connectionId, logger, groupRoles, ct);
+        if (recorded.Writes.FirstOrDefault(w => w.Before is null).Written is { } made)
+            await OrganizationOperations.TakeBackIfDeletedAsync(organizations, users, memberships, made, logger);
+        return (claim, () => UndoAsync(memberships, users, organizationId, account, recorded.Writes, logger));
+    }
+
+    /// <summary>
+    /// For a sign-in refused after <c>RestoreTagAsync</c> ran, once its membership has been taken back: where no active
+    /// membership is left, the notes that call dropped go back on the account and the tag it put there comes off.
+    /// <paramref name="before"/> is the account as read just before it. A tag the account had then, or a different one
+    /// set since, stays.
+    /// </summary>
+    internal static async Task TakeBackRestoredTagAsync(
+        IOrganizationStore organizations,
+        IOrganizationMembershipStore memberships,
+        IUserStore users,
+        string organizationId,
+        AuthUser before,
+        ILogger logger)
+    {
+        var cleared = OrganizationOperations.ClearedTagAttribute + organizationId;
+        var had = OrganizationOperations.DirectoryHadAttribute + organizationId;
+        try
+        {
+            if ((await memberships.GetAsync(organizationId, before.Id, CancellationToken.None))?.Status
+                == MembershipStatus.Active)
+                return;
+
+            // What RestoreTagAsync puts on the tag for this organisation's note: its id, where the noted value no
+            // longer names it.
+            string? put = null;
+            if (before.CustomAttributes.TryGetValue(cleared, out var noted))
+            {
+                put = OrganizationOperations.NotedValue(noted);
+                if (await organizations.GetAsync(organizationId, CancellationToken.None) is { } organization
+                    && !await OrganizationOperations.TagNamesAsync(
+                        organizations, put, organizationId, organization, CancellationToken.None))
+                    put = organizationId;
+            }
+
+            await OrganizationOperations.ChangeAccountAsync(users, before.Id, stored =>
+            {
+                var changed = false;
+                foreach (var (key, value) in before.CustomAttributes)
+                {
+                    if (stored.CustomAttributes.ContainsKey(key))
+                        continue;
+                    // The note the tag was filled from: this organisation's own, or, where it had none, another's
+                    // that names it too.
+                    var tagNote = key == cleared
+                        || put is null
+                        && key.StartsWith(OrganizationOperations.ClearedTagAttribute, StringComparison.Ordinal)
+                        && OrganizationOperations.NotedValue(value) == stored.OrganizationId;
+                    if (!tagNote && key != had)
+                        continue;
+
+                    changed |= OwnMarks.TryAdd(stored, key, value, logger);
+                    if (tagNote && string.IsNullOrEmpty(before.OrganizationId)
+                        && stored.OrganizationId == (put ?? OrganizationOperations.NotedValue(value)))
+                    {
+                        stored.OrganizationId = null;
+                        changed = true;
+                    }
+                }
+
+                return changed;
+            }, CancellationToken.None);
+
+            // Added back meanwhile: the tag is theirs again.
+            await OrganizationOperations.RestoreTagAsync(
+                organizations, users, memberships, organizationId, before.Id, logger, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex,
+                "Could not take the tag of organization {OrganizationId} off the account of {UserId} again after a "
+                + "refused sign-in", organizationId, before.Id);
+        }
+    }
+
+    // Best effort and on no caller's token, as other rollbacks are: the sign-in is refused either way.
+    private static async Task UndoAsync(
+        IOrganizationMembershipStore memberships,
+        IUserStore users,
+        string organizationId,
+        AuthUser account,
+        IReadOnlyList<(OrganizationMembership? Before, OrganizationMembership Written)> writes,
+        ILogger logger)
+    {
+        try
+        {
+            // A row that now says somebody else joined them, as one removed and added again does, is theirs: it is
+            // left, and the note stays dropped.
+            var now = await memberships.GetAsync(organizationId, account.Id, CancellationToken.None);
+            if (writes is [.., var last] && now?.JoinedAt is { } joined && joined != last.Written.JoinedAt)
+                return;
+
+            // The account's note of the invitation went with the acceptance. It goes back first, so that a failure
+            // on the row leaves the invitation open.
+            var note = OpenInvitations.NoteAttribute + organizationId;
+            if (account.CustomAttributes.TryGetValue(note, out var noted))
+            {
+                await OrganizationOperations.ChangeAccountAsync(users, account.Id,
+                    stored => !stored.CustomAttributes.ContainsKey(note) && OwnMarks.TryAdd(stored, note, noted, logger),
+                    CancellationToken.None);
+            }
+
+            foreach (var (before, written) in writes.Reverse())
+                await TakeBackAsync(memberships, before, written);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex,
+                "Could not take back what a refused sign-in wrote to {UserId}'s membership of organization "
+                + "{OrganizationId}", account.Id, organizationId);
+        }
+    }
+
+    // Of a row made here, only one still as written goes. Of an acceptance, the acceptance alone comes off, whatever
+    // has been written since: no session came of the sign-in, so an administrator who set the same member active in
+    // that instant has to set them active again.
+    private static async Task TakeBackAsync(
+        IOrganizationMembershipStore memberships, OrganizationMembership? before, OrganizationMembership written)
+    {
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            var current = await memberships.GetAsync(written.OrganizationId, written.UserId, CancellationToken.None);
+            if (current is null)
+                return;
+            var next = OrganizationEventDiff.Clone(current)!;
+
+            if (before is null)
+            {
+                // Made here. Group roles are worked out apart, and do not make the row anybody else's.
+                next.GroupRoles = written.GroupRoles;
+                if (next.IsSameRowAs(written))
+                    await memberships.DeleteAsync(written.OrganizationId, written.UserId, CancellationToken.None);
+                return;
+            }
+
+            // Accepted here: the stamp says whose acceptance it is.
+            if (next.JoinedAt != written.JoinedAt)
+                return;
+            next.JoinedAt = before.JoinedAt;
+            if (before.Status == MembershipStatus.Invited && next.Status == MembershipStatus.Active)
+                next.Status = MembershipStatus.Invited;
+            if (next.UpdatedAt == written.UpdatedAt)
+                next.UpdatedAt = before.UpdatedAt;
+            if (await memberships.ReplaceIfUnchangedAsync(current, next, CancellationToken.None))
+                return;
+        }
+    }
+
     // With the account store, the invitation is ended on the account as well as on the row.
     internal static async Task<Claim> BindAsync(
         IOrganizationMembershipStore memberships,
@@ -90,7 +263,7 @@ public static class FederatedOrganizationBinding
                 break;
 
             var current = await memberships.GetAsync(organizationId, userId, ct);
-            if (current is null && existing is not null)
+            if (current is null)
             {
                 logger.LogInformation(
                     "{UserId}'s membership of organization {OrganizationId} was removed as they signed in, and stays removed",
@@ -159,5 +332,47 @@ public static class FederatedOrganizationBinding
 
             return true;
         }
+    }
+
+    /// <summary>The memberships, noting each row the binding writes, with the row it replaced.</summary>
+    private sealed class Recorded(IOrganizationMembershipStore inner) : IOrganizationMembershipStore
+    {
+        public List<(OrganizationMembership? Before, OrganizationMembership Written)> Writes { get; } = [];
+
+        public async Task<bool> ReplaceIfUnchangedAsync(
+            OrganizationMembership? expected, OrganizationMembership membership, CancellationToken ct = default)
+        {
+            // Copied first: a store may hand out, and keep, the instances it is given.
+            var before = OrganizationEventDiff.Clone(expected);
+            var written = OrganizationEventDiff.Clone(membership)!;
+            if (!await inner.ReplaceIfUnchangedAsync(expected, membership, ct))
+                return false;
+            Writes.Add((before, written));
+            return true;
+        }
+
+        public Task<OrganizationMembership?> GetAsync(string organizationId, string userId, CancellationToken ct = default) =>
+            inner.GetAsync(organizationId, userId, ct);
+
+        public Task<IReadOnlyList<OrganizationMembership>> ListByUserAsync(string userId, CancellationToken ct = default) =>
+            inner.ListByUserAsync(userId, ct);
+
+        public Task<IReadOnlyList<OrganizationMembership>> ListByOrganizationAsync(string organizationId, CancellationToken ct = default) =>
+            inner.ListByOrganizationAsync(organizationId, ct);
+
+        public Task<OrganizationMembershipPage> ListByOrganizationPageAsync(
+            string organizationId, string? cursor, int limit, CancellationToken ct = default) =>
+            inner.ListByOrganizationPageAsync(organizationId, cursor, limit, ct);
+
+        public Task UpsertAsync(OrganizationMembership membership, CancellationToken ct = default) =>
+            inner.UpsertAsync(membership, ct);
+
+        public Task<bool> SetGroupRolesAsync(
+            string organizationId, string userId, IReadOnlyList<string> groupRoles, DateTimeOffset updatedAt,
+            CancellationToken ct = default) =>
+            inner.SetGroupRolesAsync(organizationId, userId, groupRoles, updatedAt, ct);
+
+        public Task DeleteAsync(string organizationId, string userId, CancellationToken ct = default) =>
+            inner.DeleteAsync(organizationId, userId, ct);
     }
 }

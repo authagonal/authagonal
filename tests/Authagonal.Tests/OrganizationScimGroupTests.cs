@@ -1140,11 +1140,11 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
     }
 
     // Makes the stored group's unconfirmed changes older than any confirm takes.
-    private async Task AgeAsync(string id)
+    private async Task AgeAsync(string id, int minutes = 6)
     {
         var group = (await StoredAsync(id))!;
         foreach (var change in group.Unconfirmed!.Changes)
-            change.At -= TimeSpan.FromMinutes(6);
+            change.At -= TimeSpan.FromMinutes(minutes);
         Assert.True(await _factory.ScimGroupStore.TryUpdateAsync(group));
     }
 
@@ -1331,6 +1331,59 @@ public sealed class OrganizationScimGroupTests : IAsyncDisposable
         }
 
         Assert.Equal(["ada", "cyd"], (await InAsync(id)).Order(StringComparer.Ordinal));
+        Assert.Null((await StoredAsync(id))!.Unconfirmed);
+    }
+
+    [Fact]
+    public async Task PatchesThatKeepComing_DoNotKeepAnAbandonedAddUnderWay()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd", "dan");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        // Left as by a process that stopped before it recorded the confirm: not given up, so under way for a while.
+        ConfirmWithoutTheNote();
+        await AnswerAsync(PatchAsync(acme, id, Add("bob")));
+        _apps.Answers.Clear();
+        _apps.OnAsync("seats", "groups/try", () => Task.FromResult(
+            Ids(_apps.Calls[^1].Body, "addMembers").Contains("bob") ? FakeApps.Json(NoBob) : new HttpResponseMessage(HttpStatusCode.OK)));
+
+        // Four minutes on bob may yet be confirmed, and stays.
+        await AgeAsync(id, 4);
+        await RefusedAsync(PatchAsync(acme, id, Add("bob", "cyd")));
+        Assert.Equal(["ada", "bob", "cyd"], (await InAsync(id)).Order(StringComparer.Ordinal));
+
+        // Eight minutes after bob was added nothing of that change is on its way, whatever was patched since.
+        await AgeAsync(id, 4);
+        await RefusedAsync(PatchAsync(acme, id, Add("bob", "dan")));
+        Assert.Equal(["ada", "cyd", "dan"], (await InAsync(id)).Order(StringComparer.Ordinal));
+        Assert.Null((await StoredAsync(id))!.Unconfirmed);
+    }
+
+    [Fact]
+    public async Task ARefusalWhileAnOldAddIsBeingToldAgain_LeavesThePersonIn()
+    {
+        App();
+        var acme = await DirectoryAsync();
+        Members("ada", "bob", "cyd");
+        var id = await MakeAsync(acme, "Reviewers", "ada");
+        ConfirmWithoutTheNote();
+        await AnswerAsync(PatchAsync(acme, id, Add("bob")));
+        await AgeAsync(id);
+        _apps.Answers.Clear();
+        // The request that tells of bob again changes nothing itself, and is between its write and its confirm.
+        _apps.OnAsync("seats", "groups/confirm", async () =>
+        {
+            _apps.Answers.Clear();
+            _apps.OnAsync("seats", "groups/try", () => Task.FromResult(
+                Ids(_apps.Calls[^1].Body, "addMembers").Contains("bob") ? FakeApps.Json(NoBob) : new HttpResponseMessage(HttpStatusCode.OK)));
+            await RefusedAsync(PatchAsync(acme, id, Add("bob", "cyd")));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        await AnswerAsync(PatchAsync(acme, id, Add("ada")));
+
+        Assert.Equal(["ada", "bob", "cyd"], (await InAsync(id)).Order(StringComparer.Ordinal));
         Assert.Null((await StoredAsync(id))!.Unconfirmed);
     }
 

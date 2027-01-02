@@ -141,6 +141,21 @@ public sealed class OrganizationGroupClaimTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AGroupBeingDeleted_IsNamedNowhere_AndTheOthersStillAre()
+    {
+        var earlier = await SignInAsync("acme");
+        Assert.Contains("Acme reviewers", earlier.Groups);
+
+        // How a deletion leaves the group until every provisioning app has confirmed it.
+        var group = (await _factory.ScimGroupStore.GetAsync("Acme reviewers"))!;
+        group.Unconfirmed = new() { Changes = [new() { At = DateTimeOffset.UtcNow, Deleted = true }] };
+        await _factory.ScimGroupStore.UpdateAsync(group);
+
+        Assert.Equal(["Directory staff", "Tenant staff"], await AtUserinfoAsync(earlier.AccessToken));
+        Assert.Equal(["Directory staff", "Tenant staff"], (await SignInAsync("acme")).Groups);
+    }
+
+    [Fact]
     public async Task ATenantMappingOfAnOrganisationsGroup_OpensNoGatedScope()
     {
         await _factory.ScimGroupRoleMappingStore.SetAsync(new ScimGroupRoleMapping { GroupId = "Labs reviewers", Role = "Administrator" });

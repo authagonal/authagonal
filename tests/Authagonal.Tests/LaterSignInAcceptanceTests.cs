@@ -173,6 +173,116 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
         Assert.Equal(1, _userinfo.Calls);
     }
 
+    // What userinfo disowns is remembered, so that the sign-ins after it neither list the organizations nor ask again.
+    [Fact]
+    public async Task ASignInUserinfoDisowns_ListsAndAsksOnce()
+    {
+        var connection = await OidcConnectionAsync(null, []);
+        var id = await LinkedAsync($"oidc:{connection}", "upstream-ceo");
+        _idp.OmitEmailVerified = true;
+        _userinfo.Claims = new() { ["sub"] = _idp.Subject, ["email"] = Email, ["email_verified"] = false };
+        _organizationLists = 0;
+
+        for (var visit = 0; visit < 10; visit++)
+            Assert.Equal(id, await SignInAsync("oidc", connection, visit % 2 == 0 ? Email : "CEO@Acme.com"));
+
+        Assert.False(await HasRecordAsync(id));
+        Assert.Equal(1, _userinfo.Calls);
+        // The sign-in rules' copy, and the one check.
+        Assert.Equal(2, _organizationLists);
+    }
+
+    // It is kept for that address, subject and connection, and no other.
+    [Theory]
+    [InlineData("address")]
+    [InlineData("subject")]
+    [InlineData("connection")]
+    public async Task ADisownedAnswer_IsNotTakenForAnotherSignIn(string differs)
+    {
+        var connection = await OidcConnectionAsync(null, []);
+        var id = await LinkedAsync($"oidc:{connection}", "upstream-ceo");
+        _idp.OmitEmailVerified = true;
+        _userinfo.Claims = new() { ["sub"] = _idp.Subject, ["email"] = Email, ["email_verified"] = false };
+        await SignInAsync("oidc", connection, Email);
+        var email = Email;
+        switch (differs)
+        {
+            case "address":
+                email = "cfo@acme.com";
+                var account = (await Users.GetAsync(id))!;
+                (account.Email, account.NormalizedEmail) = (email, email.ToUpperInvariant());
+                await Users.UpdateAsync(account);
+                break;
+            case "subject":
+                _idp.Subject = "upstream-second";
+                break;
+            default:
+                connection = await OidcConnectionAsync(null, []);
+                break;
+        }
+        if (differs != "address")
+            await Users.AddLoginAsync(new ExternalLoginInfo { UserId = id, Provider = $"oidc:{connection}", ProviderKey = _idp.Subject });
+        _userinfo.Claims = new() { ["sub"] = _idp.Subject, ["email"] = email, ["email_verified"] = true };
+
+        Assert.Equal(id, await SignInAsync("oidc", connection, email));
+
+        Assert.True(await HasRecordAsync(id));
+        Assert.Equal(2, _userinfo.Calls);
+    }
+
+    // It saves a call and no more: where the token now vouches for the address, userinfo is not in question.
+    [Fact]
+    public async Task ATokenThatNowVouchesForADisownedAddress_IsRecorded()
+    {
+        var connection = await OidcConnectionAsync(null, []);
+        var id = await LinkedAsync($"oidc:{connection}", "upstream-ceo");
+        _idp.OmitEmailVerified = true;
+        _userinfo.Claims = new() { ["sub"] = _idp.Subject, ["email"] = Email, ["email_verified"] = false };
+        await SignInAsync("oidc", connection, Email);
+        _idp.OmitEmailVerified = false;
+
+        await SignInAsync("oidc", connection, Email);
+
+        Assert.True(await HasRecordAsync(id));
+        Assert.Equal(1, _userinfo.Calls);
+    }
+
+    // Refused for it at first, and verified at the provider within the hour: the sign-in that then adopts the account
+    // has userinfo's answer of today, and records.
+    [Fact]
+    public async Task AnAddressVerifiedSinceItWasDisowned_IsRecordedAsTheAccountIsAdopted()
+    {
+        var connection = await OidcConnectionAsync(null, ["acme.com"]);
+        var account = await _factory.SeedTestUserAsync(email: Email);
+        _idp.OmitEmailVerified = true;
+        _userinfo.Claims = new() { ["sub"] = _idp.Subject, ["email"] = Email, ["email_verified"] = false };
+        Assert.Null(await SignInAsync("oidc", connection, Email));
+        _userinfo.Claims["email_verified"] = true;
+
+        Assert.Equal(account.Id, await SignInAsync("oidc", connection, Email));
+
+        Assert.True(await HasRecordAsync(account.Id));
+    }
+
+    [Fact]
+    public async Task AnAnswerOfVerified_IsNotRemembered()
+    {
+        var connection = await OidcConnectionAsync(null, []);
+        var id = await LinkedAsync($"oidc:{connection}", "upstream-ceo");
+        _idp.OmitEmailVerified = true;
+        _userinfo.Claims = new() { ["sub"] = _idp.Subject, ["email"] = Email, ["email_verified"] = true };
+        await SignInAsync("oidc", connection, Email);
+        var account = (await Users.GetAsync(id))!;
+        account.CustomAttributes.Clear();
+        await Users.UpdateAsync(account);
+        _userinfo.Claims["email_verified"] = false;
+
+        await SignInAsync("oidc", connection, Email);
+
+        Assert.False(await HasRecordAsync(id));
+        Assert.Equal(2, _userinfo.Calls);
+    }
+
     // A first adoption of a confirmed account goes on to the later sign-in's question in the same request.
     [Fact]
     public async Task UserinfoIsAskedOnceForARequestThatAdoptsAndRecords()
@@ -186,6 +296,36 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
 
         Assert.True(await HasRecordAsync(account.Id));
         Assert.Equal(1, _userinfo.Calls);
+    }
+
+    // The first link of a confirmed account is an adoption that goes on to record, and the adoption's own answer
+    // decides it: the organizations are not listed a second time.
+    [Theory]
+    [InlineData("oidc", "org-acme")]
+    [InlineData("saml", "org-acme")]
+    [InlineData("oidc", null)]
+    public async Task AFirstLinkOfAConfirmedAccount_ListsTheOrganizationsOnce(string protocol, string? organization)
+    {
+        if (organization is not null)
+            await OrganizationAsync(organization, "acme.com");
+        var connection = protocol == "oidc"
+            ? await OidcConnectionAsync(organization, organization is null ? [] : ["acme.com"])
+            : await SamlConnectionAsync(organization, ["acme.com"]);
+        // With no organization, a connection that links by address and lists no domain.
+        if (organization is null)
+        {
+            var config = (await _factory.OidcProviderStore.GetAsync(connection))!;
+            config.AutoLinkExistingByEmail = true;
+            await _factory.OidcProviderStore.UpsertAsync(config);
+        }
+        var account = await _factory.SeedTestUserAsync(email: Email);
+        _organizationLists = 0;
+
+        Assert.Equal(account.Id, await SignInAsync(protocol, connection, Email));
+
+        Assert.True(await HasRecordAsync(account.Id));
+        // The sign-in rules' copy, and the adoption's.
+        Assert.Equal(2, _organizationLists);
     }
 
     // A directory's account moves to a new address. A sign-in by the earlier person asserting it, which their
@@ -359,7 +499,9 @@ public sealed class LaterSignInAcceptanceTests : IAsyncLifetime, IClassFixture<D
 
         Assert.Equal(records, await HasRecordAsync(id));
         Assert.Equal(records ? 2 : 1, _organizationLists);
-        Assert.Equal(records && organization is not null ? 1 : 0, _organizationReads);
+        // The connection's organization is read once to record, and once as the first visit makes the membership.
+        var made = organization is null ? 0 : 1;
+        Assert.Equal(made + (records && organization is not null ? 1 : 0), _organizationReads);
     }
 
     // The record is of the account's address: a sign-in asserting another one records nothing, for either.

@@ -122,8 +122,11 @@ Content-Type: application/json
 `isActive` desativa ou reativa a conta. `emailConfirmed` (também aceite como `emailVerified`)
 marca o endereço como confirmado sem enviar um email de verificação, para quando a posse
 tiver sido comprovada de outra forma. Também abre uma conta cujo [endereço um diretório mudou](scim#a-change-of-address),
-mantendo os seus métodos de início de sessão, também quando a conta já aparece como confirmada. Por isso, um formulário que devolve
-`emailConfirmed: true` em cada gravação confirma um endereço assim.
+mantendo os seus métodos de início de sessão, também quando a conta já aparece como confirmada.
+Uma conta assim só é confirmada por um
+pedido que indique, em `email`, o endereço a confirmar: sem ele, ou com um endereço diferente do da conta, a
+resposta é `409 confirmed_email_required` e nada do pedido é aplicado. `email` não é lido para mais nada e
+nunca altera o endereço.
 
 Alterar `organizationId`, ou desativar a conta, desencadeia:
 - A rotação do SecurityStamp (invalida todas as sessões por cookie no prazo de 30 minutos)
@@ -206,7 +209,7 @@ POST /api/v1/profile/{userId}/unlock
 Limpa o bloqueio e a respetiva contagem de tentativas falhadas, deixando a pessoa voltar a entrar já, em vez de quando o
 bloqueio acabar por expirar.
 
-Definir palavra-passe, desbloquear e atualizar: uma alteração que coincide com outra escrita na conta é aplicada de novo sobre a conta tal como esta então se encontra, e responde `409` `concurrent_update` se a conta continuar a mudar. Uma mudança de organização ou uma desativação que receba esta resposta já revogou os tokens de atualização. Do mesmo modo, uma definição de palavra-passe que receba esta resposta já terminou as ligações de reposição da conta: termina-as antes de escrever, para que uma ligação seguida entretanto não possa substituir a palavra-passe. Um campo enviado com o valor que a conta tinha quando o pedido a leu fica como a outra escrita o deixou, e um `emailConfirmed: true` enviado para um endereço do qual a conta entretanto saiu não é aplicado.
+Definir palavra-passe, desbloquear e atualizar: uma alteração que coincide com outra escrita na conta é aplicada de novo sobre a conta tal como esta então se encontra, e responde `409` `concurrent_update` se a conta continuar a mudar. Uma mudança de organização ou uma desativação que receba esta resposta já revogou os tokens de atualização. Do mesmo modo, uma definição de palavra-passe que receba esta resposta já terminou as ligações de reposição da conta: termina-as antes de escrever, para que uma ligação seguida entretanto não possa substituir a palavra-passe. Um campo enviado com o valor que a conta tinha quando o pedido a leu fica como a outra escrita o deixou, e um `emailConfirmed: true` enviado para um endereço do qual a conta entretanto saiu não é aplicado (quando foi um diretório a mudá-lo, a resposta é `409 confirmed_email_required`).
 
 ### Eliminar utilizador {#delete-user}
 
@@ -295,7 +298,7 @@ Devolve `200` com `{ "userId": "...", "email": "ada@acme.com" }` (endereço em m
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Gera um link novo e o envia. Devolve `200` com `{ "sent": true }`. `404 user_not_found` para um usuário desconhecido, `400 already_accepted` depois que o endereço é confirmado (use uma redefinição de senha, cujo e-mail só é enviado a uma conta que tem senha) e `502 invite_email_failed` quando o e-mail não pode ser enviado. Enquanto uma [mudança de endereço](scim#a-change-of-address) feita por um diretório não está comprovada, não há `already_accepted`, confirmado ou não: o que a conta tinha é removido e o link é enviado ao novo endereço. Quando o endereço nunca foi confirmado e não há na conta nenhuma aceitação registada para o endereço que tem agora, são primeiro removidos a palavra-passe, os inícios de sessão externos, os segundos fatores, as sessões e os grants que ela tenha, exceto as ligações de palavra-passe e de convite já enviadas. Uma conta de uma versão anterior ainda por confirmar não tem esse registo, a não ser que um início de sessão através de uma ligação de confiança o tenha feito desde a atualização; até lá, isso inclui a que aceitou um convite na v0.32.0 apenas iniciando sessão através de uma ligação: o reenvio recomeça-a do zero e a pessoa volta a aceitar a partir do e-mail. Ver [Organizações](organizations).
+Gera um link novo e o envia. Devolve `200` com `{ "sent": true }`. `404 user_not_found` para um usuário desconhecido, `400 already_accepted` depois que o endereço é confirmado (use uma redefinição de senha, cujo e-mail só é enviado a uma conta que tem senha) e `502 invite_email_failed` quando o e-mail não pode ser enviado. Enquanto uma [mudança de endereço](scim#a-change-of-address) feita por um diretório não está comprovada, não há `already_accepted`, confirmado ou não: o que a conta tinha é removido e o link é enviado ao novo endereço. Quando nenhuma palavra-passe permite iniciar sessão nesse endereço, porque o seu domínio está encaminhado para uma ligação da empresa ou uma [regra de login](organizations#sign-in-rules) exclui a palavra-passe, a resposta é antes `409 address_confirmation_required` e nada é removido: [confirme o endereço](scim#what-an-administrator-can-do) (`PUT /api/v1/profile` com `emailConfirmed: true` e esse endereço como `email`). Toda conta que ainda não está confirmada recebe a mesma resposta quando uma regra de login no domínio do seu endereço exclui a palavra-passe: nada é removido e nada é enviado por correio. Quando um início de sessão da empresa já criou uma segunda conta para a mesma pessoa, junte as duas. Pegue no `provider` e no `providerKey` que a segunda conta indica em `externalLogins`, acrescente-os à primeira conta com [Associar identidade externa](#link-external-identity) e confirme o endereço da primeira conta se ainda não estiver comprovado. O início de sessão da empresa passa então a abrir a primeira conta, e a segunda conta pode ser eliminada. Quando o endereço nunca foi confirmado e não há na conta nenhuma aceitação registada para o endereço que tem agora, são primeiro removidos a palavra-passe, os inícios de sessão externos, os segundos fatores, as sessões e os grants que ela tenha, exceto as ligações de palavra-passe e de convite já enviadas. Uma conta de uma versão anterior ainda por confirmar não tem esse registo, a não ser que um início de sessão através de uma ligação de confiança o tenha feito desde a atualização; até lá, isso inclui a que aceitou um convite na v0.32.0 apenas iniciando sessão através de uma ligação: o reenvio recomeça-a do zero e a pessoa volta a aceitar a partir do e-mail. Ver [Organizações](organizations).
 
 ## Gestão de MFA {#mfa-management}
 
@@ -609,7 +612,7 @@ As organizações, seus membros e seus domínios de e-mail (veja [Organizações
 
 As listagens são paginadas com `?cursor={cursor}&limit={limit}`: `limit` é limitado a 1..200 (padrão 50) e a resposta é `{ "items": [...], "nextCursor": "..." }`, com `nextCursor` nulo na última página. Devolva `nextCursor` sem modificação; um cursor que a listagem não emitiu é `400 invalid_cursor`.
 
-Uma organização é `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` é a [regra de login](#sign-in-rules) da organização, `null` quando não há nenhuma; ela só muda por estas rotas, nunca por uma atualização. `domainsCheckedAt`, quando a [nova verificação](organizations#re-checking-a-verified-domain) consultou pela última vez em conjunto os domínios sãos sem data própria, é omitido até a verificação o definir; uma atualização não o pode alterar. Um domínio cuja verificação não foi concluída tem um `lastConfirmedAt` próprio quando a linha da organização tinha espaço para ele. `scim`, as [configurações SCIM](#scim-settings) da organização, é omitido quando não há nenhuma, e também só muda pelas suas próprias rotas.
+Uma organização é `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`. `signInRules` é a [regra de login](#sign-in-rules) da organização, `null` quando não há nenhuma; ela só muda por estas rotas, nunca por uma atualização. `domainsCheckedAt`, quando a [nova verificação](organizations#re-checking-a-verified-domain) consultou pela última vez em conjunto os domínios sãos sem data própria, é omitido até a verificação o definir; uma atualização não o pode alterar. Um domínio cuja verificação não foi concluída na execução que o definiu tem um `lastConfirmedAt` próprio quando a linha da organização tinha espaço para ele. `scim`, as [configurações SCIM](#scim-settings) da organização, é omitido quando não há nenhuma, e também só muda pelas suas próprias rotas.
 
 ### Listar organizações {#list-organizations}
 
@@ -698,6 +701,7 @@ Designa um usuário existente por `userId` (verificado primeiro) ou por `email`.
 | 404 | `organization_not_found` | essa organização não existe |
 | 404 | `user_not_found` | nem `userId` nem `email` designam um usuário |
 | 409 | `membership_exists` | o usuário já é membro |
+| 409 | `membership_changed` | a associação mudou ou foi removida enquanto era escrita, e não existe nenhuma; envie-a de novo |
 | 400 | `invalid_role` | um papel começa com `tenant:` ou `platform:` |
 | 400 | `invalid_status` | `status` não é nenhum dos três |
 

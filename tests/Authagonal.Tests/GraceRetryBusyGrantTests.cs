@@ -32,6 +32,8 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
         _factory.GrantStoreDecorator = inner => _grants = new InterleavingGrantStore(inner);
         _client = _factory.CreateClient(new() { AllowAutoRedirect = false });
         await _factory.SeedTestDataAsync();
+        // Once: each seed is a new user under the same address, and every sign-in here is the one user's.
+        await _factory.SeedTestUserAsync();
     }
 
     public Task DisposeAsync() => _factory.DisposeAsync().AsTask();
@@ -42,10 +44,10 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
     /// </summary>
     [Theory]
     // window, seconds after the rotation at which the first retry comes, seconds it takes to give up
-    [InlineData(5, 0, 2)]
-    [InlineData(7, 0, 4)]
+    [InlineData(8, 0, 2)]
+    [InlineData(10, 0, 4)]
     [InlineData(30, 0, 5)]
-    [InlineData(30, 24, 3)]
+    [InlineData(30, 21, 3)]
     public async Task ARetryAskedForByA503_ArrivesInsideTheWindow_AndIsServed(int window, int at, int givesUpAfter)
     {
         var (presented, successor, other) = await ARotatedTokenAsync(window);
@@ -57,6 +59,29 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
 
         Assert.InRange((clock.GetUtcNow() - started).TotalSeconds, givesUpAfter - 0.5, givesUpAfter + 0.3);
         clock.Advance(RetryAfter);
+        _grants.ConditionalUpdatesToLose = 0;
+        var served = await RefreshAsync(clock, presented);
+        Assert.Equal(successor, served.RefreshToken);
+        await AssertStillSignedInAsync(successor, other);
+    }
+
+    /// <summary>
+    /// The time left over is for the answer to reach the client and the next request to reach the server, which on a
+    /// loaded server take seconds.
+    /// </summary>
+    [Theory]
+    // window, seconds after the rotation at which the first retry comes, seconds the two journeys take together
+    [InlineData(8, 0, 1.9)]
+    [InlineData(30, 22, 1.9)]
+    public async Task ARetryAskedForByA503_IsServed_ThoughItsJourneysTakeSeconds(int window, int at, double journeys)
+    {
+        var (presented, successor, other) = await ARotatedTokenAsync(window);
+        var clock = await ClockAsync(presented, at);
+        _grants.ConditionalUpdatesToLose = int.MaxValue;
+
+        await Assert.ThrowsAsync<GrantBusyException>(() => RefreshAsync(clock, presented));
+
+        clock.Advance(RetryAfter + TimeSpan.FromSeconds(journeys));
         _grants.ConditionalUpdatesToLose = 0;
         var served = await RefreshAsync(clock, presented);
         Assert.Equal(successor, served.RefreshToken);
@@ -120,9 +145,9 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
     /// </summary>
     [Theory]
     // window, seconds after the rotation at which the retry comes, seconds the lost write takes
-    [InlineData(5, 1, 1.5)]
-    [InlineData(5, 0, 3)]
-    [InlineData(30, 26, 1.5)]
+    [InlineData(8, 1, 3)]
+    [InlineData(8, 0, 4)]
+    [InlineData(30, 23, 3)]
     public async Task ARetryWhoseOneLostWriteWasSlow_IsStillServed(int window, int at, double writeTakes)
     {
         var (presented, successor, other) = await ARotatedTokenAsync(window);
@@ -141,9 +166,9 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
     /// may use the successor between those writes; that ends this retry and nothing else.
     /// </summary>
     [Theory]
-    [InlineData(5, 1, 1.5)]
-    [InlineData(5, 0, 3)]
-    [InlineData(30, 26, 1.5)]
+    [InlineData(8, 1, 3)]
+    [InlineData(8, 0, 4)]
+    [InlineData(30, 23, 3)]
     public async Task ASuccessorUsedBeforeASlowRetryWritesAgain_RefusesThatRetryOnly(int window, int at, double writeTakes)
     {
         var (presented, successor, other) = await ARotatedTokenAsync(window);
@@ -183,6 +208,66 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
         await AssertStillSignedInAsync(successor, other);
     }
 
+    /// <summary>
+    /// The window is judged on when the request arrived, so a retry that came inside it is not read as replay
+    /// because the server was long over reading its grant.
+    /// </summary>
+    [Theory]
+    // window, seconds after the rotation at which the retry comes, seconds the read of its grant takes
+    [InlineData(5, 4, 1.5)]
+    [InlineData(30, 29, 5)]
+    public async Task ARetryThatArrivedInsideTheWindow_IsServed_HoweverLongTheGrantReadTakes(
+        int window, int at, double readTakes)
+    {
+        var (presented, successor, other) = await ARotatedTokenAsync(window);
+        var clock = await ClockAsync(presented, at);
+        _grants.AfterNextRead(presented, () =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(readTakes));
+            return Task.CompletedTask;
+        });
+
+        var served = await RefreshAsync(clock, presented);
+
+        Assert.Equal(successor, served.RefreshToken);
+        await AssertStillSignedInAsync(successor, other);
+    }
+
+    /// <summary>A retry that arrives after the window is replay, as before, and ends the user's sign-ins.</summary>
+    [Fact]
+    public async Task ARetryThatArrivedAfterTheWindow_IsReplay_AndRevokes()
+    {
+        var (presented, successor, other) = await ARotatedTokenAsync(5);
+        var clock = await ClockAsync(presented, 6);
+
+        var refused = await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAsync(clock, presented));
+
+        Assert.Contains("replay detected", refused.Message);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostRefreshAsync(successor)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostRefreshAsync(other)).StatusCode);
+    }
+
+    /// <summary>A rotation that loses the race for its token is judged again on when it arrived.</summary>
+    [Fact]
+    public async Task ARotationThatLostTheRace_IsJudgedOnWhenItArrived()
+    {
+        _factory.Services.GetRequiredService<IOptions<AuthagonalProtocolOptions>>().Value.RefreshTokenReuseGraceSeconds = 5;
+        var other = await SignInAsync();
+        var presented = await SignInAsync();
+        var clock = new SteppingClock(DateTimeOffset.UtcNow);
+        string? successor = null;
+        _grants.LoseNextClaimTo(async () =>
+        {
+            successor = await RotateAsync(presented);
+            clock.Advance(TimeSpan.FromSeconds(10));
+        });
+
+        var served = await RefreshAsync(clock, presented);
+
+        Assert.Equal(successor, served.RefreshToken);
+        await AssertStillSignedInAsync(successor!, other);
+    }
+
     /// <summary>The successor of the retried token works, and so does the user's other sign-in at the client.</summary>
     private async Task AssertStillSignedInAsync(string successor, string other)
     {
@@ -216,7 +301,6 @@ public sealed class GraceRetryBusyGrantTests : IAsyncLifetime
 
     private async Task<string> SignInAsync()
     {
-        await _factory.SeedTestUserAsync();
         await _client.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
 
         var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));

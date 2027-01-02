@@ -221,6 +221,103 @@ public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsync
         public AuthenticationTicket? Unprotect(string? protectedText, string? purpose) => inner.Unprotect(protectedText, purpose);
     }
 
+    /// <summary>
+    /// A request authenticated before the user signed in again, which then signs itself out, does not take the new
+    /// cookie out of the browser.
+    /// </summary>
+    [Fact]
+    public async Task ASignOutThatOutlivesASignIn_LeavesTheNewCookie()
+    {
+        await _factory.SeedTestUserAsync(email: "overtaken@example.com");
+        var first = await LoginAsync("overtaken@example.com");
+        var pending = SendWithAsync(HttpMethod.Post, "/api/auth/logout", first, hold: true);
+        await _held.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        var second = await LoginAsync("overtaken@example.com");
+
+        _release.SetResult();
+        var late = await pending;
+
+        Assert.Equal(HttpStatusCode.OK, late.StatusCode);
+        Assert.Empty(SessionCookieHeaders(late));
+        Assert.Equal(HttpStatusCode.OK, (await GetSessionWithAsync(second)).StatusCode);
+        Assert.Equal(HttpStatusCode.Found, (await GetSessionWithAsync(first)).StatusCode);
+    }
+
+    /// <summary>The same where the sign-in had already happened when the request with the old cookie arrived.</summary>
+    [Fact]
+    public async Task ASignOutWithACookieThatWasSignedOver_LeavesTheNewCookie()
+    {
+        await _factory.SeedTestUserAsync(email: "late@example.com");
+        var first = await LoginAsync("late@example.com");
+        var second = await LoginAsync("late@example.com");
+
+        var late = await SendWithAsync(HttpMethod.Get, "/connect/endsession", first);
+
+        Assert.Equal(HttpStatusCode.OK, late.StatusCode);
+        Assert.Empty(SessionCookieHeaders(late));
+        Assert.Equal(HttpStatusCode.OK, (await GetSessionWithAsync(second)).StatusCode);
+    }
+
+    [Fact]
+    public async Task AnOrdinarySignOut_ClearsTheCookie()
+    {
+        await _factory.SeedTestUserAsync(email: "leaving@example.com");
+        var cookie = await LoginAsync("leaving@example.com");
+
+        var response = await SendWithAsync(HttpMethod.Post, "/api/auth/logout", cookie);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        AssertClearsTheCookie(response);
+    }
+
+    /// <summary>A session that only ended, with no sign-in over it: signing out of it clears the cookie.</summary>
+    [Theory]
+    [InlineData("expired")]
+    [InlineData("swept")]
+    public async Task SigningOutOfASessionThatEnded_ClearsTheCookie(string ended)
+    {
+        await _factory.SeedTestUserAsync(email: $"{ended}@example.com");
+        var cookie = await LoginAsync($"{ended}@example.com");
+        var key = Assert.Single(await SessionsAsync()).GetProperty("sessionId").GetString()!;
+        var table = new TableServiceClient(azurite.ConnectionString).GetTableClient("Sessions");
+        if (ended == "swept")
+        {
+            await table.DeleteEntityAsync("session", key);
+        }
+        else
+        {
+            var row = (await table.GetEntityAsync<TableEntity>("session", key)).Value;
+            var ticket = TicketSerializer.Default.Deserialize(Convert.FromBase64String(row.GetString("Data")))!;
+            ticket.Properties.ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(-1);
+            row["Data"] = Convert.ToBase64String(TicketSerializer.Default.Serialize(ticket));
+            await table.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace);
+        }
+
+        var response = await SendWithAsync(HttpMethod.Get, "/connect/endsession", cookie);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        AssertClearsTheCookie(response);
+    }
+
+    /// <summary>A revocation while the request runs is not a sign-in, so its sign-out clears the cookie.</summary>
+    [Fact]
+    public async Task ASignOutThatOutlivesItsSessionsRevocation_ClearsTheCookie()
+    {
+        await _factory.SeedTestUserAsync(email: "revoked-out@example.com");
+        var cookie = await LoginAsync("revoked-out@example.com");
+        var key = Assert.Single(await SessionsAsync()).GetProperty("sessionId").GetString();
+        var pending = SendWithAsync(HttpMethod.Post, "/api/auth/logout", cookie, hold: true);
+        await _held.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(HttpStatusCode.OK, (await _client.DeleteAsync($"/api/auth/sessions/{key}")).StatusCode);
+
+        _release.SetResult();
+
+        AssertClearsTheCookie(await pending);
+    }
+
+    private static void AssertClearsTheCookie(HttpResponseMessage response) =>
+        Assert.Contains("expires=Thu, 01 Jan 1970", Assert.Single(SessionCookieHeaders(response)));
+
     private static IEnumerable<string> SessionCookieHeaders(HttpResponseMessage response) =>
         response.Headers.TryGetValues("Set-Cookie", out var values)
             ? values.Where(v => v.StartsWith(".AspNetCore.Cookies", StringComparison.Ordinal))
@@ -398,9 +495,12 @@ public sealed class ServerSideSessionRenewTests(AzuriteFixture azurite) : IAsync
     }
 
     // A client with no cookie jar, so that the request carries exactly the cookie given.
-    private Task<HttpResponseMessage> GetSessionWithAsync(string cookie, bool hold = false)
+    private Task<HttpResponseMessage> GetSessionWithAsync(string cookie, bool hold = false) =>
+        SendWithAsync(HttpMethod.Get, "/api/auth/session", cookie, hold);
+
+    private Task<HttpResponseMessage> SendWithAsync(HttpMethod method, string path, string cookie, bool hold = false)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/session");
+        var request = new HttpRequestMessage(method, path);
         request.Headers.Add("Cookie", cookie);
         if (hold) request.Headers.Add(HoldHeader, "1");
         return _factory.CreateClient().SendAsync(request);

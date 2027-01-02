@@ -19,6 +19,18 @@ namespace Authagonal.Protocol;
 /// to the client as <c>invalid_target</c>.
 /// </para>
 /// <para>
+/// The transformer may also BIND an organization: where the subject it returns has an
+/// <see cref="OidcSubject.OrganizationId"/> that differs from the one on the subject it was handed, the
+/// exchanged token carries <c>org_bound_by_host</c>, and this server's userinfo and introspection report
+/// that organization as the token says, without asking whether the person's membership stands. The host then
+/// answers for ending it: no change of membership or to the organization takes it off a token already issued.
+/// Only this sets the claim, and a further exchange of the token does not carry it over. The host sets the slug
+/// and the name of the organization it binds: a slug or a name left as it was handed over is dropped from the token.
+/// Left is judged by the value: where the bound organization has the very same name as the one handed over, the token
+/// carries no <c>org_name</c>. Roles and groups stay as handed over, those held in the organization bound away from
+/// included, so a transformer that binds another organization sets them itself.
+/// </para>
+/// <para>
 /// The transformer may SHORTEN the token lifetime by lowering
 /// <see cref="OidcSubject.SessionMaxExpiresAt"/>; it can never lengthen it — the service re-clamps
 /// to the subject token's expiry after the transformer runs.

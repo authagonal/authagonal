@@ -18,7 +18,7 @@ public sealed class TableOrganizationMembershipStore(
         try
         {
             var response = await organizationMembersTable.GetEntityAsync<OrganizationMembershipEntity>(
-                partitioner.PK(OrganizationMembershipEntity.OrgPartition(organizationId)), userId, cancellationToken: ct);
+                partitioner.PK(OrganizationMembershipEntity.OrgPartition(organizationId)), TableKey.ForUserId(userId), cancellationToken: ct);
             return response.Value.ToModel();
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
@@ -59,12 +59,17 @@ public sealed class TableOrganizationMembershipStore(
         string organizationId, string? cursor, int limit, CancellationToken ct = default)
     {
         var after = KeysetCursor.Decode(cursor);
+        var afterKey = after is null ? null : TableKey.ForUserId(after);
+        // A user id is a row key here, as TableKey writes it, so this listing never issued a cursor whose key is longer
+        // than one.
+        if (afterKey is { Length: > TableOrganizationStore.MaxKeyLength })
+            throw new ArgumentException(KeysetCursor.MalformedMessage, nameof(cursor));
         var take = KeysetCursor.ClampLimit(limit);
         var pk = partitioner.PK(OrganizationMembershipEntity.OrgPartition(organizationId));
 
-        var filter = after is null
+        var filter = afterKey is null
             ? TableClient.CreateQueryFilter($"PartitionKey eq {pk}")
-            : TableClient.CreateQueryFilter($"PartitionKey eq {pk} and RowKey gt {after}");
+            : TableClient.CreateQueryFilter($"PartitionKey eq {pk} and RowKey gt {afterKey}");
 
         var window = new List<OrganizationMembership>(take + 1);
         await foreach (var entity in organizationMembersTable.QueryAsync<OrganizationMembershipEntity>(
@@ -86,11 +91,7 @@ public sealed class TableOrganizationMembershipStore(
         if (changeWriter is not null)
             await changeWriter.WriteUpsertAsync("OrganizationMembers", orgRow.PartitionKey, orgRow.RowKey, ct);
 
-        var userRow = OrganizationMembershipEntity.FromModelForUser(membership);
-        userRow.PartitionKey = partitioner.PK(userRow.PartitionKey);
-        await userMembershipsTable.UpsertEntityAsync(userRow, TableUpdateMode.Replace, ct);
-        if (changeWriter is not null)
-            await changeWriter.WriteUpsertAsync("UserMemberships", userRow.PartitionKey, userRow.RowKey, ct);
+        await WriteUserRowAsync(membership, ct);
     }
 
     public async Task<bool> ReplaceIfUnchangedAsync(
@@ -128,12 +129,29 @@ public sealed class TableOrganizationMembershipStore(
         if (changeWriter is not null)
             await changeWriter.WriteUpsertAsync("OrganizationMembers", orgRow.PartitionKey, orgRow.RowKey, ct);
 
+        return await WriteUserRowAsync(membership, ct);
+    }
+
+    /// <summary>
+    /// Writes the row under the person, after the forward row. The two are not one write, and the forward row is the
+    /// membership: where a delete has taken it in between, the row just written is taken back and this answers false.
+    /// </summary>
+    private async Task<bool> WriteUserRowAsync(OrganizationMembership membership, CancellationToken ct)
+    {
         var userRow = OrganizationMembershipEntity.FromModelForUser(membership);
         userRow.PartitionKey = partitioner.PK(userRow.PartitionKey);
         await userMembershipsTable.UpsertEntityAsync(userRow, TableUpdateMode.Replace, ct);
         if (changeWriter is not null)
             await changeWriter.WriteUpsertAsync("UserMemberships", userRow.PartitionKey, userRow.RowKey, ct);
-        return true;
+
+        // Not on the caller's token: the row is written, and nothing else would take it back.
+        if (await GetAsync(membership.OrganizationId, membership.UserId, CancellationToken.None) is not null)
+            return true;
+
+        await DeleteRowIfPresentAsync(
+            userMembershipsTable, "UserMemberships", userRow.PartitionKey, userRow.RowKey, CancellationToken.None,
+            membership);
+        return false;
     }
 
     public async Task<bool> SetGroupRolesAsync(
@@ -147,7 +165,7 @@ public sealed class TableOrganizationMembershipStore(
         // The forward row is the membership, and what a refresh compares: written last, so that one sent again after
         // half a write still finds it wrong and repairs both. Each row is changed from what it holds itself.
         await SetAsync(userMembershipsTable, "UserMemberships", userPk, organizationId);
-        return await SetAsync(organizationMembersTable, "OrganizationMembers", orgPk, userId);
+        return await SetAsync(organizationMembersTable, "OrganizationMembers", orgPk, TableKey.ForUserId(userId));
 
         async Task<bool> SetAsync(TableClient table, string logicalTable, string pk, string rk)
         {
@@ -189,29 +207,75 @@ public sealed class TableOrganizationMembershipStore(
         // existence check made BEFORE the tombstone, not from the delete's own 404, or a row that
         // does exist would have its data removed before the crash-safe (F24e) tombstone-first record
         // of that removal.
-        await DeleteRowIfPresentAsync(organizationMembersTable, "OrganizationMembers", orgPk, userId, ct);
+        await DeleteRowIfPresentAsync(organizationMembersTable, "OrganizationMembers", orgPk, TableKey.ForUserId(userId), ct);
         await DeleteRowIfPresentAsync(userMembershipsTable, "UserMemberships", userPk, organizationId, ct);
     }
 
-    private async Task DeleteRowIfPresentAsync(TableClient table, string logicalTable, string pk, string rk, CancellationToken ct)
+    // How often a take-back goes round while other writes keep moving the row's ETag.
+    private const int TakeBackAttempts = 5;
+
+    /// <param name="takenBack">
+    /// Where given, the caller wrote this membership's row under the person, recorded that, and then found the
+    /// membership gone. The row goes only while it is still that membership's and the membership is still gone, so
+    /// somebody added again in between keeps their row. Another write can move its ETag meanwhile, as
+    /// <see cref="SetGroupRolesAsync"/> does, and it is then read again. A row already gone is recorded as deleted again.
+    /// </param>
+    private async Task DeleteRowIfPresentAsync(
+        TableClient table, string logicalTable, string pk, string rk, CancellationToken ct,
+        OrganizationMembership? takenBack = null)
     {
-        try
+        for (var attempt = 1; attempt <= TakeBackAttempts; attempt++)
         {
-            await table.GetEntityAsync<OrganizationMembershipEntity>(pk, rk, cancellationToken: ct);
-        }
-        catch (RequestFailedException ex) when (ex.Status == 404)
-        {
-            return; // Nothing there — nothing to tombstone or delete.
+            ETag only = default;
+            try
+            {
+                OrganizationMembershipEntity row =
+                    await table.GetEntityAsync<OrganizationMembershipEntity>(pk, rk, cancellationToken: ct);
+                if (takenBack is not null)
+                {
+                    if (row.JoinedAt != takenBack.JoinedAt
+                        || await GetAsync(takenBack.OrganizationId, takenBack.UserId, ct) is not null)
+                        return;
+                    only = row.ETag;
+                }
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                // The delete that took a row written here may have recorded itself before the write was recorded.
+                if (takenBack is not null && changeWriter is not null)
+                {
+                    await changeWriter.WriteAsync(logicalTable, pk, rk, ct);
+                    // An add since that read may have recorded itself first, and the last record for a key is the one
+                    // that counts.
+                    if (await RowExistsAsync())
+                        await changeWriter.WriteUpsertAsync(logicalTable, pk, rk, ct);
+                }
+                return; // Nothing there — nothing to delete.
+            }
+
+            // Tombstone-first (F24e): record the delete before removing the row.
+            if (changeWriter is not null)
+                await changeWriter.WriteAsync(logicalTable, pk, rk, ct);
+
+            try
+            {
+                await table.DeleteEntityAsync(pk, rk, only, ct);
+                return;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 412)
+            {
+                // Written since it was read: the record has to say what is there now. A row already gone keeps the
+                // delete recorded above, and going round again records it after any upsert that came between.
+                if (changeWriter is not null && await RowExistsAsync())
+                    await changeWriter.WriteUpsertAsync(logicalTable, pk, rk, ct);
+            }
         }
 
-        // Tombstone-first (F24e): record the delete before removing the row.
-        if (changeWriter is not null)
-            await changeWriter.WriteAsync(logicalTable, pk, rk, ct);
-
-        try
-        {
-            await table.DeleteEntityAsync(pk, rk, cancellationToken: ct);
-        }
-        catch (RequestFailedException ex) when (ex.Status == 404) { }
+        async Task<bool> RowExistsAsync() =>
+            (await table.GetEntityIfExistsAsync<TableEntity>(pk, rk, select: ["PartitionKey"], cancellationToken: ct)).HasValue;
     }
 }

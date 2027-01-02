@@ -178,6 +178,24 @@ public sealed class UserStoreOidcSubjectResolver(
         return result;
     }
 
+    /// <summary>
+    /// What a move of the account's address says of a refresh, or null where it says nothing. The token endpoint asks
+    /// this too, as a host may resolve refreshes itself.
+    /// </summary>
+    internal static OidcSubjectResult? MovedAddressRefusal(AuthUser user, OidcSubject priorSubject)
+    {
+        // A token an administrator minted is that administrator's own act, on an account moved to another address too.
+        if (MovedAddress.IsMarked(user)
+            && !string.Equals(priorSubject.SignInMethod, SignInRuleService.AdminSignInMethod, StringComparison.Ordinal))
+            return OidcSubjectResult.Reject(OidcRejection.AccessDenied, AddressMoved);
+
+        // The chain is from before the address was last proven, even where its grant was written after: refused,
+        // and nothing is revoked over it.
+        return MovedAddress.ProvenSince(user, priorSubject.AddressProvenAt)
+            ? new OidcSubjectResult.Rejected(OidcRejection.AccessDenied, AddressMoved) { KeepsGrant = true }
+            : null;
+    }
+
     public async Task<OidcSubjectResult> ResolveRefreshAsync(
         OidcSubject priorSubject,
         OidcSubjectResolutionContext context,
@@ -187,10 +205,8 @@ public sealed class UserStoreOidcSubjectResolver(
         if (user is null || !user.IsActive)
             return OidcSubjectResult.Reject(OidcRejection.AccessDenied, "User not found or inactive");
 
-        // A token an administrator minted is that administrator's own act, on an account moved to another address too.
-        if (MovedAddress.IsMarked(user)
-            && !string.Equals(priorSubject.SignInMethod, SignInRuleService.AdminSignInMethod, StringComparison.Ordinal))
-            return OidcSubjectResult.Reject(OidcRejection.AccessDenied, AddressMoved);
+        if (MovedAddressRefusal(user, priorSubject) is { } moved)
+            return moved;
 
         // The organisation sign-in rule, again (D-6), against the way in this grant's session signed in. Refuses
         // this refresh and revokes nothing, on a grace-window retry too (KeepsGrant, which the deactivated user
@@ -635,6 +651,7 @@ public sealed class UserStoreOidcSubjectResolver(
             AuthTime = authTime,
             UpstreamRefreshToken = upstreamRefreshToken,
             UpstreamConnectionId = upstreamConnectionId,
+            AddressProvenAt = MovedAddress.ProvenAt(user),
         };
     }
 }

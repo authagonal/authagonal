@@ -49,5 +49,6 @@ authorization policy like the other admin endpoints.
 
 A second, independent import source: `NdjsonUserImportEngine` reads a flat NDJSON file (one JSON
 object per line — `email` required; `passwordHash` stored verbatim) and writes users only, through
-the same `IUserStore` abstraction. Wired into the CLI as `import-ndjson-users`. See
+the same `IUserStore` abstraction. An update that switches an active account off also removes its
+mailed reset and invitation links, through `IGrantStore`. Wired into the CLI as `import-ndjson-users`. See
 `docs/migration.md` — "NDJSON user import" — for the record schema and full CLI reference.

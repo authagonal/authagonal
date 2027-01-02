@@ -22,17 +22,17 @@ public interface IScimGroupStore
     /// (<see cref="ScimGroup.ConcurrencyToken"/>), and answers whether it did. False when somebody changed or
     /// deleted the group in between: nothing is written, and a deleted group is not brought back.
     /// </summary>
-    /// <remarks>A store that has no conditional write overwrites, as <see cref="UpdateAsync"/> does.</remarks>
-    async Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default)
-    {
-        await UpdateAsync(group, ct).ConfigureAwait(false);
-        return true;
-    }
+    /// <remarks>
+    /// The default is <see cref="TryReplaceAsync"/>: a deleted group stays deleted where the store implements
+    /// <see cref="TryReplaceAsync"/>, but a group another request has changed is overwritten, so without a conditional
+    /// write two PATCHes at once can still lose one's change.
+    /// </remarks>
+    Task<bool> TryUpdateAsync(ScimGroup group, CancellationToken ct = default) => TryReplaceAsync(group, ct);
 
     /// <summary>
     /// Writes <paramref name="group"/> over the stored one, whatever it now says, and answers true. False, with
     /// nothing written, when the group is not there: a group deleted since the caller read it stays deleted,
-    /// where <see cref="UpdateAsync"/> would create it. The SCIM PUT and PATCH write with this.
+    /// where <see cref="UpdateAsync"/> would create it. The SCIM PUT writes with this.
     /// </summary>
     /// <remarks>
     /// The default reads and then calls <see cref="UpdateAsync"/>, so in a store that does not implement this a

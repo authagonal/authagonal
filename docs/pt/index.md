@@ -45,7 +45,7 @@ Uma única implementação autónoma. O servidor e a interface de início de ses
   algo à frente do servidor responde a uma rota, ative o respetivo botão com
   [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication). A página fica a saber
   quais mostrar através de `GET /api/auth/profile`, pelo que isto funciona independentemente da forma como o anfitrião serve a aplicação de início de sessão.
-- **Aprovisionamento TCC**: aprovisionamento Try-Confirm-Cancel em aplicações a jusante quando um utilizador é criado e no momento da autorização ([Aprovisionamento](provisioning))
+- **Aprovisionamento TCC**: aprovisionamento Try-Confirm-Cancel em aplicações a jusante quando um utilizador é criado e no momento da autorização (um utilizador convidado na autorização, e não no convite) ([Aprovisionamento](provisioning))
 - **Interface de início de sessão personalizável**: configurável em tempo de execução através de um ficheiro JSON, logótipo, cores e propriedades personalizadas de CSS, sem necessidade de recompilar; localizada em 11 idiomas
 - **Auth Hooks**: extensibilidade `IAuthHook` para registo de auditoria, validação personalizada e webhooks
 - **Pontos de extensão para encriptação de PII**: pontos de extensão `IFieldCipher` / `IIndexTokenizer` para encriptação ao nível do campo em repouso, com pesquisa por índice cego com chave (HMAC); códigos de recuperação encriptados através de `ISecretProvider`

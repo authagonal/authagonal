@@ -44,7 +44,7 @@ HTTP/1.1 201 Created
 }
 ```
 
-`request_uri` chỉ dùng một lần. Nó bị xóa khỏi store khi authorization code được cấp cho nó. Nếu không bao giờ được dùng, nó hết hạn sau 90 giây.
+`request_uri` chỉ dùng một lần. Nó bị xóa khỏi store khi authorization code được cấp cho nó. Nếu không bao giờ được dùng, nó hết hạn 90 giây sau khi đẩy (push), hoặc 15 phút sau khi đẩy một khi `/connect/authorize` đã chấp nhận nó, để còn thời gian đăng nhập. Một yêu cầu mà `/connect/authorize` từ chối vì issuer của nó hoặc vì tổ chức mà host được ghim vào thì giữ mức 90 giây.
 
 ### Bước authorize {#authorization-step}
 
@@ -73,7 +73,7 @@ new OAuthClient
 
 ## Thời hạn và lưu trữ {#lifetime-and-storage}
 
-`expires_in` trả về từ lần push là 90 giây, và khoảng thời gian đó bao trùm chặng từ lần push tới request `/connect/authorize` đầu tiên. Khi bản ghi được lấy ra lần đầu, nó được gia hạn (một lần) tới một hạn chót tuyệt đối là 15 phút kể từ lần push, để người dùng có thể hoàn tất đăng nhập, MFA và chấp thuận. Các giá trị 90 giây và 15 phút là hằng số, không phải cấu hình. Payload đã push được lưu qua cùng `IGrantStore` với authorization code và refresh token, nên chúng tự động kế thừa chiến lược lưu bền vững và nhân bản của host.
+`expires_in` trả về từ lần push là 90 giây, và khoảng thời gian đó bao trùm chặng từ lần push tới request `/connect/authorize` đầu tiên. Một khi `/connect/authorize` đã chấp nhận yêu cầu, bản ghi được gia hạn (một lần) tới một hạn chót tuyệt đối là 15 phút kể từ lần push, để người dùng có thể hoàn tất đăng nhập, MFA và chấp thuận. Các giá trị 90 giây và 15 phút là hằng số, không phải cấu hình. Payload đã push được lưu qua cùng `IGrantStore` với authorization code và refresh token, nên chúng tự động kế thừa chiến lược lưu bền vững và nhân bản của host.
 
 ## Discovery {#discovery}
 

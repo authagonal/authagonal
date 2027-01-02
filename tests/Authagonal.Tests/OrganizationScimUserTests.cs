@@ -1433,7 +1433,8 @@ public sealed class OrganizationScimUserTests : IAsyncDisposable
         var again = await OkAsync(directory.PostAsJsonAsync(Users, body), HttpStatusCode.Created);
 
         Assert.Equal(id, again.GetProperty("id").GetString());
-        Assert.False((await RowAsync(id))!.Scim!.CreatedAccount);
+        // The account is still the one the directory made.
+        Assert.True((await RowAsync(id))!.Scim!.CreatedAccount);
     }
 
     [Theory]

@@ -249,9 +249,16 @@ superior desconhecidos fazem falhar essa linha** (estrito por predefinição), a
 | `organizationId` | string | → `AuthUser.OrganizationId` |
 | `attributes` | objeto (string→string) | Fundido em `AuthUser.CustomAttributes` |
 | `phoneNumber` | string | → `AuthUser.Phone` |
-| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Ativo por predefinição quando está ausente. |
+| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Ativo por predefinição quando está ausente. Desativar uma conta existente também termina as ligações que lhe foram enviadas, ver abaixo. |
 | `createdAt` | string (ISO 8601) | → `AuthUser.CreatedAt`. Predefinição: a hora da importação, quando está ausente. |
 | `externalId` | string | → `AuthUser.ExternalId`, o mesmo campo que o importador do Duende preenche com o ID de utilizador da base de dados de origem. |
+
+Quando `--OnDuplicate update` desativa uma conta ativa (`"disabled": true`), as ligações de reposição de palavra-passe,
+de convite e de verificação de email que lhe foram enviadas deixam de funcionar, e continuam mortas se a conta for
+novamente ativada: a importação dá à conta um novo carimbo de segurança e remove os seus grants de reposição e de
+convite. Importar de novo o mesmo registo não altera nenhuma das duas coisas. Só as ligações são terminadas; ao contrário da
+desativação por um administrador, a importação não revoga os outros grants da conta, como os tokens de
+atualização.
 
 Ficheiro de exemplo (5 linhas):
 

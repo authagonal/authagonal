@@ -44,7 +44,7 @@ HTTP/1.1 201 Created
 }
 ```
 
-Die `request_uri` ist nur einmal verwendbar. Sie wird aus dem Speicher entfernt, sobald der Autorisierungscode für sie ausgestellt ist. Wird sie nie eingelöst, läuft sie nach 90 Sekunden ab.
+Die `request_uri` ist nur einmal verwendbar. Sie wird aus dem Speicher entfernt, sobald der Autorisierungscode für sie ausgestellt ist. Wird sie nie eingelöst, läuft sie 90 Sekunden nach dem Push ab, oder 15 Minuten nach dem Push, sobald `/connect/authorize` sie angenommen hat, was Zeit zum Anmelden lässt. Ein Request, den `/connect/authorize` wegen seines Issuers oder wegen der Organisation ablehnt, auf die der Host festgelegt ist, behält die 90 Sekunden.
 
 ### Autorisierungsschritt {#authorization-step}
 
@@ -73,7 +73,7 @@ Das ist die empfohlene Einstellung für Clients, die mit sensiblen Scopes arbeit
 
 ## Lebensdauer und Speicherung {#lifetime-and-storage}
 
-Das vom Push zurückgegebene `expires_in` beträgt 90 Sekunden, und dieses Zeitfenster deckt den Schritt vom Push bis zum ersten `/connect/authorize`-Request ab. Sobald der Datensatz zum ersten Mal abgerufen wird, wird er (einmalig) bis zu einer absoluten Frist von 15 Minuten ab dem Push verlängert, damit der Benutzer Login, MFA und Zustimmung abschließen kann. Die Werte 90 Sekunden und 15 Minuten sind Konstanten, keine Konfiguration. Gepushte Payloads werden über denselben `IGrantStore` gespeichert wie Autorisierungscodes und Refresh Tokens und übernehmen damit automatisch die Persistenz- und Replikationsstrategie des Hosts.
+Das vom Push zurückgegebene `expires_in` beträgt 90 Sekunden, und dieses Zeitfenster deckt den Schritt vom Push bis zum ersten `/connect/authorize`-Request ab. Sobald `/connect/authorize` den Request angenommen hat, wird der Datensatz (einmalig) bis zu einer absoluten Frist von 15 Minuten ab dem Push verlängert, damit der Benutzer Login, MFA und Zustimmung abschließen kann. Die Werte 90 Sekunden und 15 Minuten sind Konstanten, keine Konfiguration. Gepushte Payloads werden über denselben `IGrantStore` gespeichert wie Autorisierungscodes und Refresh Tokens und übernehmen damit automatisch die Persistenz- und Replikationsstrategie des Hosts.
 
 ## Discovery {#discovery}
 

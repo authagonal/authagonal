@@ -92,7 +92,9 @@ public sealed class SessionLoginReplacementTests(AzuriteFixture azurite) : IAsyn
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
-    private async Task<List<SessionEntity>> RowsAsync() => await _sessions.QueryAsync<SessionEntity>().ToListAsync();
+    // The sessions only: a sign-in over one also leaves a mark in this table, in a partition of its own.
+    private async Task<List<SessionEntity>> RowsAsync() =>
+        await _sessions.QueryAsync<SessionEntity>(row => row.PartitionKey == TableTicketStore.Partition).ToListAsync();
 
     [Fact]
     public async Task ALoginOverASessionWhoseRemovalDoesNotReturn_IsNotHeld_AndTheRemovalCarriesOn()

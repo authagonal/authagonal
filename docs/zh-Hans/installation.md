@@ -145,7 +145,7 @@ builder.Services.AddAuthagonalSqlite("Data Source=authagonal.db");
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-各表与 Azure 和 DynamoDB 的布局一一对应，并在启动时如不存在则创建（每条语句都是 `IF NOT EXISTS`，因此多个 Pod 并发执行是安全的，对你自行预配的架构则不产生任何操作）。无需任何 `Storage:*` 配置。DataProtection 密钥环也持久化到同一数据库中，因此 Cookie 和防伪令牌在重启后依然有效，并可跨 Pod 使用，无需额外服务。
+各表如不存在，会在启动时创建（每条语句都是 `IF NOT EXISTS`，因此多个 Pod 并发执行是安全的，对你自行预配的架构则不产生任何操作）。表名与 DynamoDB 的布局一致。Azure 的布局有所不同：它有 `UserRoles`，没有 `UserEmailDomains` 和 `UserEmailLocalPrefixes`。无需任何 `Storage:*` 配置。DataProtection 密钥环也持久化到同一数据库中，因此 Cookie 和防伪令牌在重启后依然有效，并可跨 Pod 使用，无需额外服务。
 
 SQLite 会将写入者串行化，因此它是单节点后端：默认注册的进程内租约和集群事件总线正是与之匹配的组合。多 Pod 的 PostgreSQL 部署则应使用 `clustering.UseSql(dataSource)` 进行领导者选举。
 
@@ -170,7 +170,7 @@ builder.Services.AddAuthagonalAwsStorage(
 builder.Services.AddAuthagonal(builder.Configuration);
 ```
 
-DynamoDB 表与 Azure 布局一一对应，并在启动时确保存在（幂等；如果已由 Terraform 预配，则不执行任何操作）。凭据通过标准的 AWS 凭据链解析（环境变量 / EC2 实例角色 / IRSA），因此不存在连接字符串与托管标识之分，也无需任何 `Storage:*` 配置。有三张表不在启动时创建：`BrandingSets` 在写入第一个[品牌配置集](branding#branding-sets)时创建；`OrganizationEvents` 在首次使用[组织事件](organizations#organization-events)时创建；`OwedCompensations` 在记录第一条尚欠的补偿删除时创建。不使用这些功能的主机既不需要这些表，也不需要创建它们的权限。自行预配表的主机应在定义品牌配置集之前创建 `BrandingSets`，在启用组织事件之前创建 `OrganizationEvents`，在向下游应用预配用户之前创建 `OwedCompensations`。这三张表的分区键都是 `pk`，排序键都是 `sk`，两者均为字符串。
+DynamoDB 表沿用 Azure 的布局，但没有 `UserRoles` 表，并多出 `UserEmailDomains` 和 `UserEmailLocalPrefixes` 两张表。这些表在启动时确保存在（幂等；如果已由 Terraform 预配，则不执行任何操作）。凭据通过标准的 AWS 凭据链解析（环境变量 / EC2 实例角色 / IRSA），因此不存在连接字符串与托管标识之分，也无需任何 `Storage:*` 配置。有三张表不在启动时创建：`BrandingSets` 在写入第一个[品牌配置集](branding#branding-sets)时创建；`OrganizationEvents` 在首次使用[组织事件](organizations#organization-events)时创建；`OwedCompensations` 在记录第一条尚欠的补偿删除时创建。不使用这些功能的主机既不需要这些表，也不需要创建它们的权限。自行预配表的主机应在定义品牌配置集之前创建 `BrandingSets`，在启用组织事件之前创建 `OrganizationEvents`，在向下游应用预配用户之前创建 `OwedCompensations`。这三张表的分区键都是 `pk`，排序键都是 `sk`，两者均为字符串。
 
 > ⚠️ **S3 DataProtection 密钥。**如果没有 S3 客户端 + 存储桶，ASP.NET Core Data Protection 密钥环会保存在内存中；这对开发环境中的单节点没有问题，但在生产环境中，Cookie 和防伪令牌会在重启后以及跨节点时失效。生产环境的 AWS 部署务必传入 S3 客户端和存储桶。
 

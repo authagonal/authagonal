@@ -21,7 +21,7 @@ public sealed class ProtocolPushedAuthorizationService(
     //
     // This bounds the push → FIRST /connect/authorize hop only. It cannot bound the whole flow: the record
     // is deliberately not consumed until the authorization code is issued, so that the user can round-trip
-    // through login (see LoadAsync), and both hosts keep request_uri on the returnUrl they hand to the login
+    // through login (see ExtendForInteractiveLegAsync), and both hosts keep request_uri on the returnUrl they hand to the login
     // app. Everything the user has to do sits between those two points — load the SPA, enter credentials,
     // clear MFA (a TOTP code, or one emailed to them), possibly a step-up that signs the session out and
     // starts again, then read and answer the consent screen. Ninety seconds from the POST for all of that
@@ -29,12 +29,12 @@ public sealed class ProtocolPushedAuthorizationService(
     public const int RequestUriLifetimeSeconds = 90;
 
     /// <summary>
-    /// Total life of the record, measured from the push, once it has actually been picked up.
+    /// Total life of the record, measured from the push, once an authorize endpoint has accepted it.
     /// </summary>
     /// <remarks>
-    /// Extended ONCE, on the first successful load, to an absolute deadline computed from
-    /// <see cref="PushedAuthorizationRequest.CreatedAt"/> — not slid forward on each load. So the extension
-    /// is idempotent, repeated loads cannot keep the row alive indefinitely, and the whole flow is still
+    /// Extended ONCE, the first time the request is accepted, to an absolute deadline computed from
+    /// <see cref="PushedAuthorizationRequest.CreatedAt"/> — not slid forward on each resume. So the extension
+    /// is idempotent, repeated resumes cannot keep the row alive indefinitely, and the whole flow is still
     /// bounded from the moment the client pushed it. Matches the interactive window an authorization code
     /// gets, because it covers the same user journey.
     /// </remarks>
@@ -114,7 +114,9 @@ public sealed class ProtocolPushedAuthorizationService(
     /// to a different client — the caller should translate that into invalid_request rather
     /// than leaking which condition failed. Callers MUST invoke <see cref="RemoveAsync"/> once
     /// the authorization code has been issued, so consumption only happens on success (this
-    /// lets the user round-trip through login without burning the request_uri).
+    /// lets the user round-trip through login without burning the request_uri). Loading does not
+    /// lengthen the record's life: that is <see cref="ExtendForInteractiveLegAsync"/>, once the
+    /// request has been accepted.
     /// </summary>
     public async Task<PushedAuthorizationRequest?> LoadAsync(
         string requestUri,
@@ -143,28 +145,6 @@ public sealed class ProtocolPushedAuthorizationService(
             if (record is null)
                 return null;
 
-            // The record has been picked up, so it now has to survive the interactive leg. Extended once, to
-            // an absolute deadline from the push — see InteractiveLifetimeSeconds. A read that writes, but
-            // only on the first load of each record: after this the condition is false.
-            var deadline = record.CreatedAt.AddSeconds(InteractiveLifetimeSeconds);
-            if (grant.ExpiresAt < deadline)
-            {
-                record.ExpiresAt = deadline;
-                grant.ExpiresAt = deadline;
-                grant.Data = JsonSerializer.Serialize(record, ProtocolJsonContext.Default.PushedAuthorizationRequest);
-
-                // Re-set explicitly: a grant read back from storage carries NO Key — the handle is hashed
-                // into the partition and not recoverable — so re-storing the fetched object as-is writes into
-                // the SHA-256("") partition on the real stores. IGrantStore says so, and the in-memory double
-                // throws to make it impossible to miss. Which it did, on the first run of this.
-                grant.Key = requestUri;
-                await grantStore.StoreAsync(grant, ct);
-
-                logger.LogDebug(
-                    "Pushed authorization request {RequestUri} extended to {ExpiresAt} for its interactive leg",
-                    requestUri, deadline);
-            }
-
             return record;
         }
         catch (JsonException ex)
@@ -173,6 +153,46 @@ public sealed class ProtocolPushedAuthorizationService(
             await grantStore.RemoveAsync(requestUri, ct);
             return null;
         }
+    }
+
+    /// <summary>
+    /// Keeps a loaded request for the interactive leg, to <see cref="InteractiveLifetimeSeconds"/> from the push.
+    /// An authorize endpoint calls this once it has accepted the request, so that one it refuses keeps the life
+    /// it was pushed with. Writes only the first time.
+    /// </summary>
+    public async Task ExtendForInteractiveLegAsync(
+        string requestUri,
+        PushedAuthorizationRequest record,
+        CancellationToken ct = default)
+    {
+        var deadline = record.CreatedAt.AddSeconds(InteractiveLifetimeSeconds);
+        if (record.ExpiresAt >= deadline)
+            return;
+
+        // Read again, so that what is stored stays what was pushed whatever the caller has since done to the
+        // record, and so that one consumed meanwhile is not put back.
+        var grant = await grantStore.GetAsync(requestUri, ct);
+        if (grant is null || grant.Type != GrantType || grant.ExpiresAt >= deadline)
+            return;
+
+        var stored = JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.PushedAuthorizationRequest);
+        if (stored is null)
+            return;
+
+        stored.ExpiresAt = deadline;
+        grant.ExpiresAt = deadline;
+        grant.Data = JsonSerializer.Serialize(stored, ProtocolJsonContext.Default.PushedAuthorizationRequest);
+
+        // Re-set explicitly: a grant read back from storage carries NO Key — the handle is hashed
+        // into the partition and not recoverable — so re-storing the fetched object as-is writes into
+        // the SHA-256("") partition on the real stores. IGrantStore says so, and the in-memory double
+        // throws to make it impossible to miss. Which it did, on the first run of this.
+        grant.Key = requestUri;
+        await grantStore.StoreAsync(grant, ct);
+
+        logger.LogDebug(
+            "Pushed authorization request {RequestUri} extended to {ExpiresAt} for its interactive leg",
+            requestUri, deadline);
     }
 
     public Task RemoveAsync(string requestUri, CancellationToken ct = default) =>

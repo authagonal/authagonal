@@ -1,5 +1,6 @@
 using Azure;
 using Azure.Data.Tables;
+using Authagonal.AzureProvider;
 using Authagonal.AzureProvider.Entities;
 using Microsoft.Extensions.Options;
 
@@ -141,7 +142,7 @@ public sealed class GrantReconciliationService(
             try
             {
                 await grantsBySubjectTable.GetEntityAsync<GrantBySubjectEntity>(
-                    partitioner.PK(grant.SubjectId), subjectRk, cancellationToken: ct);
+                    partitioner.PK(TableKey.ForUserId(grant.SubjectId)), subjectRk, cancellationToken: ct);
             }
             catch (RequestFailedException ex) when (ex.Status == 404)
             {

@@ -203,6 +203,8 @@ public static class DeviceAuthorizationEndpoint
             IUserStore userStore,
             IScopeRoleGate scopeRoleGate,
             OrganizationSelector organizationSelector,
+            IScimGroupRoleMappingStore groupRoleMappingStore,
+            IScimGroupStore scimGroupStore,
             IRateLimiter rateLimiter,
             CancellationToken ct) =>
         {
@@ -240,7 +242,7 @@ public static class DeviceAuthorizationEndpoint
             var subjectId = httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
                 ?? httpContext.User.FindFirst("sub")?.Value;
             var approver = subjectId is null ? null : await userStore.GetAsync(subjectId, ct);
-            var entitled = await FilterForDeviceAsync(scopeRoleGate, organizationSelector, data.Scopes, approver, client, ct);
+            var entitled = await FilterForDeviceAsync(scopeRoleGate, organizationSelector, groupRoleMappingStore, scimGroupStore, data.Scopes, approver, client, ct);
 
             return TypedResults.Json(new DeviceInfoResponse
             {
@@ -390,6 +392,8 @@ public static class DeviceAuthorizationEndpoint
             IUserStore userStore,
             IScopeRoleGate scopeRoleGate,
             OrganizationSelector organizationSelector,
+            IScimGroupRoleMappingStore groupRoleMappingStore,
+            IScimGroupStore scimGroupStore,
             IRateLimiter rateLimiter,
             IEnumerable<IAuthHook> authHooks,
             SignInRuleService signInRules,
@@ -525,7 +529,7 @@ public static class DeviceAuthorizationEndpoint
                         }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 403);
             }
 
-            var entitledScopes = await FilterForDeviceAsync(scopeRoleGate, organizationSelector, data.Scopes, approver, deviceClient, ct);
+            var entitledScopes = await FilterForDeviceAsync(scopeRoleGate, organizationSelector, groupRoleMappingStore, scimGroupStore, data.Scopes, approver, deviceClient, ct);
             if (entitledScopes.Count == 0)
                 return TypedResults.Json(
                     new ErrorInfoResponse { Error = "access_denied", Message = "You are not entitled to any of the requested scopes" },
@@ -548,6 +552,8 @@ public static class DeviceAuthorizationEndpoint
 
             data.IsApproved = true;
             data.SubjectId = subjectId;
+            // From the row the session was just checked against, so a proof after this is seen as one.
+            data.AddressProvenAt = approver is null ? null : Services.MovedAddress.ProvenAt(approver);
 
             // Off the approving browser's principal, which is the only place this state exists — the polling
             // device has no cookie. Same claims UserStoreOidcSubjectResolver.ResolveAsync reads for the
@@ -705,21 +711,29 @@ public static class DeviceAuthorizationEndpoint
 
     /// <summary>
     /// The role gate for a device approval: the approver's own roles plus, for a client restricted to
-    /// exactly one organisation, the grantable roles of the approver's active membership of it, the roles
-    /// the device-code exchange's token will carry. Found by the same read-only lookup
-    /// <c>/connect/authorize</c> uses, made only when the account's own roles already cost a scope.
+    /// exactly one organisation, those a SCIM group mapping grants and the grantable roles of the approver's
+    /// active membership of it, all roles the device-code exchange's token will carry. Found by the same
+    /// read-only lookups <c>/connect/authorize</c> uses, made only when the account's own roles already cost
+    /// a scope.
     /// </summary>
     private static async Task<IReadOnlyList<string>> FilterForDeviceAsync(
         IScopeRoleGate scopeRoleGate, OrganizationSelector organizationSelector,
+        IScimGroupRoleMappingStore groupRoleMappingStore, IScimGroupStore scimGroupStore,
         IEnumerable<string> scopes, AuthUser? approver, OAuthClient? client, CancellationToken ct)
     {
         var requested = scopes as IReadOnlyList<string> ?? [.. scopes];
         var entitled = await scopeRoleGate.FilterAsync(requested, approver?.Roles, ct);
         if (entitled.Count < requested.Count && approver is not null)
         {
+            // A device request selects an organisation through the client's restriction alone, and authorize
+            // counts mapped roles only where one is selected.
+            var mappedRoles = client?.RestrictedToOrganizationIds.Count == 1
+                ? await OrganizationGroups.MappedRolesAsync(approver.Id, groupRoleMappingStore, scimGroupStore, ct)
+                : [];
             var organizationRoles = await organizationSelector.PeekGrantableRolesAsync(approver, client, null, null, ct);
-            if (organizationRoles.Count > 0)
-                entitled = await scopeRoleGate.FilterAsync(requested, approver.Roles.Concat(organizationRoles), ct);
+            if (mappedRoles.Count > 0 || organizationRoles.Count > 0)
+                entitled = await scopeRoleGate.FilterAsync(
+                    requested, approver.Roles.Concat(mappedRoles).Concat(organizationRoles), ct);
         }
         return entitled;
     }
@@ -833,4 +847,10 @@ internal sealed class DeviceCodeData
     /// <see cref="SignInTenantId"/>, for a rule that pins a hosted domain.
     /// </summary>
     public string? SignInHostedDomain { get; set; }
+
+    /// <summary>
+    /// When the approver's address had last been proven as of the approval (see
+    /// <see cref="Services.MovedAddress.ProvenAt"/>), so that an approval from before a later proof buys nothing.
+    /// </summary>
+    public long? AddressProvenAt { get; set; }
 }

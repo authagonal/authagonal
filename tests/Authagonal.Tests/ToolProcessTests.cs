@@ -15,16 +15,8 @@ public sealed class ToolProcessTests(AzuriteFixture azurite)
 
     internal static async Task<(int Exit, string Output, string Error)> RunToolAsync(string project, params string[] args)
     {
-        // bin/<configuration>/<framework> of this project, the same two folders the tool was built into.
-        var framework = new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
-        var root = framework;
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Authagonal.slnx")))
-            root = root.Parent;
-        Assert.NotNull(root);
-
         var assembly = project switch { Backup => "authagonal-backup", Restore => "authagonal-restore", _ => project };
-        var dll = Path.Combine(root.FullName, "tools", project, "bin", framework.Parent!.Name, framework.Name, assembly + ".dll");
-        Assert.True(File.Exists(dll), $"{dll} was not built.");
+        var dll = Repository.ToolAssembly(project, assembly);
 
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {

@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using Authagonal.Core.Models;
+using Authagonal.Core.Services;
 using Authagonal.Protocol.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -42,8 +44,11 @@ internal static class TokenGrantHandlers
         }
     }
 
+    // arrived is given by a caller that has read from a store since the request came in, and the reuse grace window
+    // is judged on it. Only ProtocolTokenService takes it: another implementation is called as without.
     public static async Task<IResult> HandleRefreshToken(
-        IFormCollection form, IProtocolTokenService tokenService, string clientId, CancellationToken ct)
+        IFormCollection form, IProtocolTokenService tokenService, string clientId, CancellationToken ct,
+        DateTimeOffset? arrived = null)
     {
         var refreshToken = form["refresh_token"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(refreshToken))
@@ -53,8 +58,10 @@ internal static class TokenGrantHandlers
 
         try
         {
-            var response = await tokenService.HandleRefreshTokenAsync(
-                refreshToken, clientId, resources.Length > 0 ? resources : null, ct);
+            var requested = resources.Length > 0 ? resources : null;
+            var response = arrived is { } at && tokenService is ProtocolTokenService protocol
+                ? await protocol.RedeemRefreshTokenAsync(refreshToken, clientId, requested, at, ct)
+                : await tokenService.HandleRefreshTokenAsync(refreshToken, clientId, requested, ct);
             return TokenSuccess(response);
         }
         catch (ProtocolTokenException ex)
@@ -237,28 +244,48 @@ internal static class TokenGrantHandlers
         return JsonResults.OAuthError("temporarily_unavailable", ex.Message, StatusCodes.Status503ServiceUnavailable);
     }
 
-    /// <summary>When each host last logged that it had read no key.</summary>
-    private static readonly ConditionalWeakTable<ILoggerFactory, StrongBox<long>> NoKeyReadLogged = new();
+    /// <summary>When each host last logged, for each issuer, that it had read no key.</summary>
+    private static readonly ConditionalWeakTable<ILoggerFactory, ConcurrentDictionary<string, long>> NoKeyReadLogged =
+        new();
+
+    /// <summary>
+    /// How many issuers a host remembers, since a host may take the issuer from the request. Past it, those not
+    /// remembered share one line.
+    /// </summary>
+    private const int NoKeyReadIssuersKept = 1000;
 
     /// <summary>
     /// The key set and userinfo answer anyone, so a node that has read no key says so at most once in 30 seconds
-    /// rather than for every request. Once for the whole host (its <see cref="ILoggerFactory"/>): where one host
-    /// serves several tenants with keys of their own, one tenant's line stands in for another's for that long.
+    /// rather than for every request: once for each host (its <see cref="ILoggerFactory"/>) and issuer, so that one
+    /// tenant's line does not stand in for another's.
     /// </summary>
-    private static bool NoKeyReadIsDue(ILoggerFactory host)
+    private static bool NoKeyReadIsDue(ILoggerFactory host, string issuer)
     {
-        var last = NoKeyReadLogged.GetValue(host, static _ => new StrongBox<long>(long.MinValue));
-        var seen = Interlocked.Read(ref last.Value);
+        var logged = NoKeyReadLogged.GetValue(host, static _ => new(StringComparer.Ordinal));
         var now = Environment.TickCount64;
-        return (seen == long.MinValue || now - seen >= 30_000)
-            && Interlocked.CompareExchange(ref last.Value, now, seen) == seen;
+        if (logged.Count >= NoKeyReadIssuersKept && !logged.ContainsKey(issuer))
+        {
+            foreach (var entry in logged)
+            {
+                if (now - entry.Value >= 30_000)
+                    logged.TryRemove(entry);
+            }
+
+            if (logged.Count >= NoKeyReadIssuersKept)
+                issuer = "";
+        }
+
+        return logged.TryGetValue(issuer, out var last)
+            ? now - last >= 30_000 && logged.TryUpdate(issuer, now, last)
+            : logged.TryAdd(issuer, now);
     }
 
     /// <summary>503 while there is no usable signing key, so that a client keeps its grant and retries.</summary>
     public static IResult SigningKeyUnavailable(HttpContext httpContext, SigningKeyUnavailableException ex)
     {
         var loggers = httpContext.RequestServices.GetRequiredService<ILoggerFactory>();
-        if (!ex.NoKeyRead || NoKeyReadIsDue(loggers))
+        if (!ex.NoKeyRead
+            || NoKeyReadIsDue(loggers, httpContext.RequestServices.GetRequiredService<ITenantContext>().Issuer))
             loggers.CreateLogger("Authagonal.TokenEndpoint")
                 .LogError(ex, "No usable signing key; the request is answered 503");
 

@@ -353,6 +353,8 @@ public partial class DuendeMigrationArchetypeTests
             Id = id, Email = $"{id}-grace@held.test", NormalizedEmail = $"{id}-grace@held.test".ToUpperInvariant(), EmailConfirmed = true,
         };
         held.CustomAttributes[MovedAddress.Attribute] = PasswordResetTokens.AddressHash($"{id}-ada@held.test") + "|1";
+        // Proven once before, ahead of this move.
+        held.CustomAttributes[MovedAddress.ProvenAttribute] = "1000";
         await stores.Users.CreateAsync(held);
 
         var report = await NewEngine(stores).RunAsync(RunOptions(source, UsersMode.Upsert));
@@ -361,6 +363,9 @@ public partial class DuendeMigrationArchetypeTests
         var after = (await stores.Users.GetAsync(id))!;
         Assert.Equal($"{id}-{inSource}", after.Email);
         Assert.Equal(waits, MovedAddress.IsMarked(after));
+        // The record of the last proof stays with the account, and is written anew where this write is the proof.
+        Assert.Equal(waits, MovedAddress.ProvenAt(after) == 1000);
+        Assert.True(MovedAddress.ProvenAt(after) >= 1000);
 
         GC.KeepAlive(tableClients);
     }

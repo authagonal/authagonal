@@ -139,7 +139,12 @@ public static class SafeOutboundHttp
                     limited.Write(buffer, 0, read);
                 }
 
-                return System.Text.Encoding.UTF8.GetString(limited.ToArray());
+                // As HttpContent.ReadAsStringAsync does: a byte order mark names the encoding and is no part
+                // of the text, and what has none is UTF-8. Microsoft Entra's metadata starts with one.
+                limited.Position = 0;
+                using var text = new StreamReader(
+                    limited, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                return text.ReadToEnd();
             }
             finally
             {

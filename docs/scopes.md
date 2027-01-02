@@ -87,7 +87,7 @@ The gate applies everywhere a token is minted for a human:
 | Authorization code | At `/connect/authorize`, once the user is known and **before** consent, so the screen never offers a permission that cannot be granted |
 | Device code | At `/api/auth/device/approve`, the first point in that flow at which the subject is known |
 | Refresh | On every rotation, against freshly resolved roles. This is where revoking a role actually takes effect, since the grant still records what was approved at login |
-| Token exchange | For a subject token that names an organization, the subject's roles are resolved again. A request that names a scope open only to a role they no longer hold is refused with `invalid_scope`. A request that names no scopes has such a scope left off, and is refused the same way when nothing is left (see [Organizations](organizations#userinfo-introspection-and-token-exchange)). A subject token with no organization is not gated again. An exchange never adds a scope the subject token does not have |
+| Token exchange | For a subject token that names an organization, and where the subject resolver can say the person's standing (the built-in one can), the subject's roles are resolved again. A request that names a scope open only to a role they no longer hold is refused with `invalid_scope`. A request that names no scopes has such a scope left off, and is refused the same way when nothing is left (see [Organizations](organizations#userinfo-introspection-and-token-exchange)). A subject token with no organization is not gated again. An exchange never adds a scope the subject token does not have |
 
 Client-credentials grants have no subject and are deliberately untouched: a machine client's
 authority is its registration.

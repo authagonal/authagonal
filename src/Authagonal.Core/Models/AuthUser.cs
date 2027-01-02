@@ -10,20 +10,19 @@ public sealed class AuthUser
     public string? PasswordHash { get; set; }
 
     /// <summary>
-    /// A password STAGED by a passwordless-account claim (AllowPasswordlessAccountClaim), inert
-    /// until the claim's fresh email confirmation promotes it to PasswordHash. Staging — instead of
-    /// setting PasswordHash gated on EmailConfirmed — keeps the account genuinely passwordless in
-    /// the meantime: still claimable (latest claim wins; the inbox owner arbitrates by clicking),
-    /// federation login untouched, and an attacker's unconfirmed claim can never block the real
-    /// owner's later upgrade.
+    /// Marks a passwordless-account claim (AllowPasswordlessAccountClaim) as waiting for its fresh email
+    /// confirmation, and binds the confirmation link to it. The hash of the password typed at registration,
+    /// which never becomes PasswordHash: the confirmation discards it, as whoever typed it need not be whoever
+    /// gets the mail. Holding it apart keeps the account genuinely passwordless in the meantime: still
+    /// claimable (latest claim wins; the inbox owner arbitrates by clicking), federation login untouched,
+    /// and an attacker's unconfirmed claim can never block the real owner's later upgrade.
     /// </summary>
     public string? PendingPasswordHash { get; set; }
 
     /// <summary>
-    /// Profile/attribute changes STAGED by a passwordless-account claim, held as JSON until the claim's
-    /// fresh email confirmation applies them (alongside promoting <see cref="PendingPasswordHash"/>).
-    /// Staging keeps a claim from mutating the victim account's name/custom-attributes — which ride the
-    /// real owner's tokens — before inbox ownership is proven.
+    /// Custom-attribute changes STAGED by a passwordless-account claim, held as JSON until the claim's
+    /// fresh email confirmation applies them. Staging keeps a claim from mutating the victim account's
+    /// custom-attributes — which ride the real owner's tokens — before inbox ownership is proven.
     /// </summary>
     public string? PendingClaimJson { get; set; }
     public bool EmailConfirmed { get; set; }

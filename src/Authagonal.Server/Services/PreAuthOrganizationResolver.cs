@@ -275,9 +275,8 @@ public sealed class PreAuthOrganizationResolver(
     }
 
     /// <summary>
-    /// Reads a pushed authorization request for display only, without either side effect
-    /// <see cref="ProtocolPushedAuthorizationService.LoadAsync"/> carries: it never extends the record's
-    /// expiry and never deletes an expired or malformed one.
+    /// Reads a pushed authorization request for display only: it writes nothing, not even the removal of an expired
+    /// or malformed one that <see cref="ProtocolPushedAuthorizationService.LoadAsync"/> makes.
     /// </summary>
     private static async Task<PushedAuthorizationRequest?> PeekPushedAuthorizationAsync(
         IGrantStore grants, string requestUri, string clientId, CancellationToken ct)

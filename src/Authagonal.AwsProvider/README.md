@@ -6,7 +6,7 @@ AWS implementation of the Authagonal storage and clustering seams, the counterpa
 
 | Authagonal seam | AWS service | Notes |
 |---|---|---|
-| Stores (`IUserStore`, `IGrantStore`, `ISigningKeyStore`, …) | **DynamoDB** | One table per Azure table; composite key `pk`+`sk` mirrors PartitionKey/RowKey. |
+| Stores (`IUserStore`, `IGrantStore`, `ISigningKeyStore`, …) | **DynamoDB** | The Azure tables, without `UserRoles` and with `UserEmailDomains` and `UserEmailLocalPrefixes`; composite key `pk`+`sk` mirrors PartitionKey/RowKey. |
 | Leader election (`ILeaseProvider`) | **DynamoDB** conditional-write lease | No native lease primitive; a conditional `PutItem` gives single-holder semantics. |
 | Cluster event bus (`IClusterEventBus`) | **DynamoDB** append-log + poll | Mirrors the Azure table-log bus. At-least-once, unordered. |
 | Secrets (`ISecretProvider`) | **Secrets Manager** | Substitute for Azure Key Vault; references stored as `sm:{name}`. |

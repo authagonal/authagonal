@@ -13,7 +13,8 @@ namespace Authagonal.Server.Services;
 /// <para>
 /// An invitation is open from the invite until the person accepts it. Removal by a directory or an administrator and
 /// adding them again leave it open, and so does deleting the organisation, but for an account with an acceptance on
-/// record or one an organisation's directory made and is still linked to (<see cref="RememberDeletedAsync"/>).
+/// record or one an organisation's directory made and is still linked to (<see cref="RememberDeletedAsync"/>). A note
+/// left from before the deletion is read by the same rule, and a sign-in (<see cref="AnyAsync"/>).
 /// <see cref="CloseAsync"/> ends it, and is called by the person following a mailed link (all of the account's), by a
 /// sign-in through the organisation's own connection (that organisation's), and by an administrator adding the member
 /// or setting them active (that organisation's). Nothing a directory does ends one.
@@ -36,13 +37,49 @@ internal static class OpenInvitations
 
     /// <summary>
     /// Whether the account has an open invitation, of any organisation. <paramref name="row"/> is the membership at
-    /// hand, where there is one.
+    /// hand, where there is one. A note of an organisation that has since been deleted counts only for an account
+    /// that is not yet somebody's: one no directory made, with no acceptance on record and no sign-in.
     /// </summary>
     internal static async Task<bool> AnyAsync(
-        IOrganizationMembershipStore memberships, AuthUser account, OrganizationMembership? row, CancellationToken ct) =>
-        (row is not null && IsOpen(row))
-        || account.CustomAttributes.Keys.Any(k => k.StartsWith(NoteAttribute, StringComparison.Ordinal))
-        || (await memberships.ListByUserAsync(account.Id, ct)).Any(IsOpen);
+        IOrganizationMembershipStore memberships, IOrganizationStore? organizations, IUserStore users,
+        AuthUser account, OrganizationMembership? row, CancellationToken ct)
+    {
+        if (row is not null && IsOpen(row))
+            return true;
+
+        var rows = await memberships.ListByUserAsync(account.Id, ct);
+        if (rows.Any(IsOpen))
+            return true;
+
+        var noted = account.CustomAttributes.Keys
+            .Where(k => k.StartsWith(NoteAttribute, StringComparison.Ordinal))
+            .ToList();
+        if (noted.Count == 0)
+            return false;
+
+        if (organizations is null
+            || !(UserInviteOperations.HasAccepted(account) || account.LastLoginAt is not null || MadeByDirectory(account, rows)
+                // Federated and social sign-ins record neither of the first two.
+                || (await users.GetLoginsAsync(account.Id, ct)).Count > 0))
+            return true;
+
+        foreach (var key in noted)
+        {
+            if (await organizations.GetAsync(key[NoteAttribute.Length..], ct) is not null)
+                return true;
+        }
+
+        return false;
+    }
+
+    // Whether an organisation's directory made the account and is still linked to it: by the member's link, or, where
+    // an administrator has removed them and added them again, which makes a row with no link, by the account's own
+    // record of whose directory made it. A row still "invited" does not count: a directory's removal leaves that
+    // record too.
+    private static bool MadeByDirectory(AuthUser account, IEnumerable<OrganizationMembership> rows) =>
+        rows.Any(m => m.Scim is { CreatedAccount: true, Unlinked: false }
+            || (m.Scim is null && !IsOpen(m)
+                && account.CustomAttributes.ContainsKey(OrganizationOperations.DirectoryMadeAttribute + m.OrganizationId)));
 
     /// <summary>
     /// The person, or somebody who may answer for them, has accepted: ends the open invitations of
@@ -144,10 +181,9 @@ internal static class OpenInvitations
         IOrganizationMembershipStore memberships, IUserStore users, OrganizationMembership row, ILogger logger,
         CancellationToken ct)
     {
-        var madeByDirectory = (await memberships.ListByUserAsync(row.UserId, ct)).Append(row)
-            .Any(m => m.Scim is { CreatedAccount: true, Unlinked: false });
+        var rows = (await memberships.ListByUserAsync(row.UserId, ct)).Append(row).ToList();
         await OrganizationOperations.ChangeAccountAsync(users, row.UserId, account =>
-            UserInviteOperations.HasAccepted(account) || madeByDirectory
+            UserInviteOperations.HasAccepted(account) || MadeByDirectory(account, rows)
                 ? account.CustomAttributes.Remove(NoteAttribute + row.OrganizationId)
                 : OrganizationOperations.NoteRemoval(account, NoteAttribute, row.OrganizationId, Invited(row), logger), ct);
     }

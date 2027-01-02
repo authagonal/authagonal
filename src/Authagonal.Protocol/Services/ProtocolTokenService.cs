@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -68,11 +67,14 @@ public sealed class ProtocolTokenService(
     /// <summary>
     /// What is left of the reuse grace window, beyond the <c>Retry-After</c>, when a retry's grant write is given up
     /// in time to be sent again: time for the answer to reach the client and the next request to reach the server.
+    /// A later answer may still ask for that request while half of this is left, and on a loaded server the two
+    /// journeys take seconds.
     /// </summary>
-    private static readonly TimeSpan RetryTravelTime = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan RetryTravelTime = TimeSpan.FromSeconds(4);
 
     /// <summary>
-    /// The clock a refresh is timed by: the reuse grace window, and the time its grant write is given. A test seam.
+    /// The clock a refresh is timed by (the reuse grace window, and the time its grant write is given), and a
+    /// revocation's claim. A test seam.
     /// </summary>
     internal TimeProvider Clock { get; set; } = TimeProvider.System;
 
@@ -81,6 +83,13 @@ public sealed class ProtocolTokenService(
 
     private string Issuer => tenantContext.Issuer;
     private IEnumerable<IAuthHook> Hooks => authHooks ?? [];
+
+    /// <summary>
+    /// On an exchanged access token whose organization the host's <see cref="ITokenExchangeSubjectTransformer"/> bound:
+    /// userinfo and introspection report that organization as the token says, without asking what the person's
+    /// membership is. The token exchange alone writes it.
+    /// </summary>
+    internal const string HostBoundOrganizationClaim = "org_bound_by_host";
 
     // Protocol-level claims that custom attributes / additional claims must never shadow —
     // even if a scope lists them in UserClaims. Overriding these would let configuration
@@ -105,6 +114,9 @@ public sealed class ProtocolTokenService(
         // self-asserted one is a phishing surface rather than an authorization one.
         "org_slug",
         "org_name",
+
+        // Whether the organization is the host's binding, which this server's own answers then take as given.
+        HostBoundOrganizationClaim,
 
         // The marker SAML/OIDC just-in-time provisioning writes to record that an account came from
         // a trusted upstream. Only the federation callbacks may assert it; from user-controlled
@@ -150,7 +162,8 @@ public sealed class ProtocolTokenService(
         // A subject carries its own forced claims in OidcSubject.AdditionalClaims; this is the same
         // mechanism for a mint that has no subject to hang them on. Trailing so the positional
         // callers above stay as they are.
-        IReadOnlyDictionary<string, string>? forcedClaims = null)
+        IReadOnlyDictionary<string, string>? forcedClaims = null,
+        bool organizationBoundByHost = false)
     {
         var now = DateTimeOffset.UtcNow;
         var scopeList = scopes.ToList();
@@ -169,7 +182,8 @@ public sealed class ProtocolTokenService(
                 $"Refusing to mint a token for client '{client.ClientId}': scope entry '{malformed}' is not a " +
                 "single scope token. A scope containing whitespace expands into several scopes in the claim.");
 
-        var jti = Guid.NewGuid().ToString("N");
+        // Version 7: the id begins with the milliseconds of issue, which iat rounds down to the second.
+        var jti = Guid.CreateVersion7(now).ToString("N");
 
         var claims = new Dictionary<string, object>
         {
@@ -328,6 +342,8 @@ public sealed class ProtocolTokenService(
             using var doc = JsonDocument.Parse(actorJson);
             claims[AuthorityClaims.Actor] = doc.RootElement.Clone();
         }
+        if (organizationBoundByHost)
+            claims[HostBoundOrganizationClaim] = true;
 
         var expires = EffectiveAccessTokenExpiry(subject, client, notAfter, now);
 
@@ -710,11 +726,25 @@ public sealed class ProtocolTokenService(
         };
     }
 
-    public async Task<TokenResponse> HandleRefreshTokenAsync(
+    public Task<TokenResponse> HandleRefreshTokenAsync(
         string refreshToken,
         string clientId,
         IEnumerable<string>? resources = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        // The reuse grace window is judged on when the request arrived. Judged once the grant has been read, a
+        // retry that came inside it is read as replay because the store was slow.
+        RedeemRefreshTokenAsync(refreshToken, clientId, resources, arrived: Clock.GetUtcNow(), ct);
+
+    /// <summary>
+    /// <see cref="HandleRefreshTokenAsync"/> for a request that <paramref name="arrived"/> before now: the server's
+    /// token endpoint reads the grant and the account first, and that time is not counted against the reuse window.
+    /// </summary>
+    internal async Task<TokenResponse> RedeemRefreshTokenAsync(
+        string refreshToken,
+        string clientId,
+        IEnumerable<string>? resources,
+        DateTimeOffset arrived,
+        CancellationToken ct)
     {
         var grant = await grantStore.GetAsync(refreshToken, ct);
         if (grant is null || grant.Type != "refresh_token")
@@ -740,28 +770,30 @@ public sealed class ProtocolTokenService(
         // reuse outside it (or of a missing successor) revokes the whole family.
         if (grant.ConsumedAt.HasValue)
         {
-            if (RefreshTokenReuseGraceWindow > TimeSpan.Zero &&
-                !string.IsNullOrEmpty(data.SuccessorKey) &&
-                now - grant.ConsumedAt.Value <= RefreshTokenReuseGraceWindow)
+            if (RefreshTokenReuseGraceWindow > TimeSpan.Zero && !string.IsNullOrEmpty(data.SuccessorKey))
             {
                 var successor = await grantStore.GetAsync(data.SuccessorKey, ct);
-                if (successor is not null &&
-                    successor.Type == "refresh_token" &&
-                    !successor.ConsumedAt.HasValue &&
-                    successor.ExpiresAt > now &&
-                    // Null means the successor was consumed or revoked underneath us, which puts this
-                    // presentation outside the grace window after all — fall through to replay handling.
-                    await ReissueFromSuccessorAsync(
-                        successor, data.SuccessorKey, grant.ConsumedAt.Value + RefreshTokenReuseGraceWindow,
-                        resources, ct) is { } reissued)
+                var windowEnds = ReuseWindowEnds(
+                    grant.ConsumedAt.Value + RefreshTokenReuseGraceWindow, successor, refreshToken);
+                if (arrived <= windowEnds)
                 {
-                    return reissued;
-                }
+                    if (successor is not null &&
+                        successor.Type == "refresh_token" &&
+                        !successor.ConsumedAt.HasValue &&
+                        successor.ExpiresAt > now &&
+                        // Null means the successor was consumed or revoked underneath us, which puts this
+                        // presentation outside the grace window after all — fall through to replay handling.
+                        await ReissueFromSuccessorAsync(
+                            successor, data.SuccessorKey, refreshToken, windowEnds, resources, ct) is { } reissued)
+                    {
+                        return reissued;
+                    }
 
-                // A successor that a revocation has claimed is not evidence of replay either.
-                if (await grantStore.GetAsync(data.SuccessorKey, ct) is { } claimed
-                    && ReadRefreshTokenData(claimed)?.Revoked == true)
-                    throw new TokenRefusedException("Refresh token has been revoked");
+                    // A successor that a revocation has claimed is not evidence of replay either.
+                    if (await grantStore.GetAsync(data.SuccessorKey, ct) is { } claimed
+                        && ReadRefreshTokenData(claimed)?.Revoked == true)
+                        throw new TokenRefusedException("Refresh token has been revoked");
+                }
             }
 
             logger.LogError(
@@ -788,6 +820,15 @@ public sealed class ProtocolTokenService(
                 $"Subject resolver rejected refresh: {r.Reason}{(r.Description is null ? "" : $" ({r.Description})")}"),
             _ => throw new InvalidOperationException("Unknown subject resolver result"),
         };
+
+        // A resolver that builds its subject anew may not know the note of when the address was last proven. The grant
+        // keeps the one it had: without it the chain would read as from before any proof.
+        if (freshSubject.AddressProvenAt is null)
+            freshSubject = freshSubject with { AddressProvenAt = data.Subject.AddressProvenAt };
+
+        // Nor how the session signed in: without it, a token an administrator minted would lose the mark that says so.
+        if (freshSubject.SignInMethod is null)
+            freshSubject = freshSubject with { SignInMethod = data.Subject.SignInMethod };
 
         // Re-apply per-user scope entitlement against the FRESHLY resolved roles. This is where
         // revoking a role actually takes effect: the grant still records the scopes approved at
@@ -866,6 +907,12 @@ public sealed class ProtocolTokenService(
         // jti expires with it — the token is never returned to any caller.
         var accessToken = await MintAccessTokenAsync(freshSubject, client, data.Scopes, tokenResources, ct: ct);
 
+        // Signed with it, before the presented token is spent: a cached key can expire between the two, and a 503
+        // answered after the consume sends the client back with a token already used.
+        var idToken = data.Scopes.Contains(StandardScopes.OpenId)
+            ? await CreateIdTokenAsync(freshSubject, client, data.Scopes, ct: ct)
+            : null;
+
         // ReUse clients keep their refresh token; only OneTime clients rotate.
         //
         // RefreshTokenUsage was persisted, seeded, migrated and documented — and read nowhere, so
@@ -924,15 +971,11 @@ public sealed class ProtocolTokenService(
                     ?? throw new TokenRefusedException("Failed to deserialize refresh token data");
             }
 
-            string? reuseIdToken = null;
-            if (scopes.Contains(StandardScopes.OpenId))
-                reuseIdToken = await CreateIdTokenAsync(freshSubject, client, scopes, ct: ct);
-
             return new TokenResponse
             {
                 AccessToken = accessToken.Token,
                 ExpiresIn = accessToken.ExpiresInSeconds,
-                IdToken = reuseIdToken,
+                IdToken = idToken,
                 RefreshToken = refreshToken,
                 Scope = string.Join(' ', scopes),
             };
@@ -970,13 +1013,7 @@ public sealed class ProtocolTokenService(
             logger.LogWarning(
                 "Refresh-token rotation lost the consume race; re-evaluating as replay/grace. Client: {ClientId}, Subject: {SubjectId}",
                 clientId, grant.SubjectId);
-            return await HandleRefreshTokenAsync(refreshToken, clientId, resources, ct);
-        }
-
-        string? idToken = null;
-        if (data.Scopes.Contains(StandardScopes.OpenId))
-        {
-            idToken = await CreateIdTokenAsync(freshSubject, client, data.Scopes, ct: ct);
+            return await RedeemRefreshTokenAsync(refreshToken, clientId, resources, arrived, ct);
         }
 
         logger.LogInformation(
@@ -1023,14 +1060,21 @@ public sealed class ProtocolTokenService(
     /// <summary>
     /// What a grace-window retry is told when there is no key to sign with. The token it presents is spent, so like
     /// a busy grant it is asked to come back only while the window will still be open then: after the usual wait if
-    /// that fits, else after the shorter one, else not at all.
+    /// that fits, else after the shorter one. Where neither does, the window is run on, once, far enough for the
+    /// shorter one: the retry came in time and only a key was missing.
     /// </summary>
-    private Exception NoKeyForARetry(SigningKeyUnavailableException ex, DateTimeOffset windowEnds, string clientId)
+    private async Task<Exception> NoKeyForARetryAsync(
+        SigningKeyUnavailableException ex, DateTimeOffset windowEnds, string successorKey, string spentToken,
+        string clientId, CancellationToken ct)
     {
         var left = windowEnds - Clock.GetUtcNow();
         if (left > ex.RetryAfter + RetryTravelTime / 2)
             return ex;
         if (left > GrantBusyException.RetryAfter + RetryTravelTime / 2)
+            return ex.Asking(GrantBusyException.RetryAfter);
+
+        if (await RunOnReuseWindowAsync(successorKey, spentToken, clientId, ct) is { } until
+            && until - Clock.GetUtcNow() > GrantBusyException.RetryAfter + RetryTravelTime / 2)
             return ex.Asking(GrantBusyException.RetryAfter);
 
         logger.LogWarning(ex,
@@ -1039,6 +1083,64 @@ public sealed class ProtocolTokenService(
             clientId);
         return new TokenRefusedException("The refresh token could not be used in time. Sign in again.");
     }
+
+    /// <summary>
+    /// Records on a spent token's successor that its reuse grace window runs long enough for one more retry. Returns
+    /// the end recorded, by this call or an earlier one, which stands: a window is run on once. Null when nothing
+    /// could be recorded, the successor having been used or revoked, or the store refusing the write.
+    /// </summary>
+    private async Task<DateTimeOffset?> RunOnReuseWindowAsync(
+        string successorKey, string spentToken, string clientId, CancellationToken ct)
+    {
+        var spent = HandleHash(spentToken);
+        try
+        {
+            // Retries of one token can all arrive at once, and each write lost is read again: the first recorded
+            // is every other's answer.
+            for (var losses = 1; losses <= 3; losses++)
+            {
+                var successor = await grantStore.GetAsync(successorKey, ct);
+                if (successor is not { Type: "refresh_token", ConsumedAt: null }
+                    || ReadRefreshTokenData(successor) is not { Revoked: false } data)
+                    return null;
+                if (data.RetryExtendedFor == spent)
+                    return data.RetryExtendedUntil;
+
+                data.RetryExtendedFor = spent;
+                data.RetryExtendedUntil = Clock.GetUtcNow() + GrantBusyException.RetryAfter + RetryTravelTime;
+                successor.Key = successorKey;
+                successor.Data = JsonSerializer.Serialize(data, ProtocolJsonContext.Default.RefreshTokenData);
+                if (await grantStore.TryUpdateDataIfUnconsumedAsync(successor, ct))
+                    return data.RetryExtendedUntil;
+
+                await DelayBeforeRewriteAsync(losses, ct);
+            }
+        }
+        // A store's own timeout arrives as a cancellation too; only this request's is let through.
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "The reuse grace window of a refresh token of client {ClientId} could not be recorded as run on",
+                clientId);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// When the reuse grace window of a spent token ends: at its own time, or at the later one its successor records
+    /// for it (<see cref="RefreshTokenData.RetryExtendedUntil"/>).
+    /// </summary>
+    private static DateTimeOffset ReuseWindowEnds(DateTimeOffset own, PersistedGrant? successor, string spentToken) =>
+        successor is not null
+        && ReadRefreshTokenData(successor) is { RetryExtendedFor: { } spent, RetryExtendedUntil: { } until }
+        && until > own
+        && spent == HandleHash(spentToken)
+            ? until
+            : own;
+
+    private static string HandleHash(string handle) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(handle)));
 
     /// <summary>
     /// Serves a retry from the successor of an already-consumed refresh token, or null when it cannot.
@@ -1052,6 +1154,7 @@ public sealed class ProtocolTokenService(
     private async Task<TokenResponse?> ReissueFromSuccessorAsync(
         PersistedGrant successor,
         string successorKey, // successor.Key is empty on grants read back from storage
+        string spentToken, // the one this retry presents
         DateTimeOffset windowEnds, // of the reuse grace window this retry came inside
         IEnumerable<string>? resources,
         CancellationToken ct)
@@ -1118,13 +1221,9 @@ public sealed class ProtocolTokenService(
         var graceEntitled = await _scopeRoleGate.FilterAsync(graceScopes, graceSubject.Roles, ct);
         if (graceEntitled.Count < graceScopes.Count)
         {
+            // Refused as an ordinary refresh is: the roles changed, and nothing says the token was replayed.
             if (graceEntitled.Count == 0)
-            {
-                logger.LogWarning(
-                    "Grace-window retry for client {ClientId} refused: the subject is no longer entitled to "
-                    + "any of this grant's scopes.", successor.ClientId);
-                return null;
-            }
+                throw new TokenRefusedException("The subject is no longer entitled to any of this grant's scopes");
 
             graceScopes = [.. graceEntitled];
         }
@@ -1146,14 +1245,21 @@ public sealed class ProtocolTokenService(
         await RunIssuanceGateAsync(
             successor.ClientId, graceSubject, GrantTypes.RefreshToken, graceScopes, ct);
 
+        // Both signed before anything is written, so that a key missing for either is answered the same way. The
+        // id_token carries the refreshed subject and the gated scope set, not the frozen snapshot — otherwise it
+        // would carry claims the access token beside it no longer does.
         MintedAccessToken accessToken;
+        string? idToken = null;
         try
         {
             accessToken = await MintAccessTokenAsync(graceSubject, client, graceScopes, tokenResources, ct: ct);
+            if (graceScopes.Contains(StandardScopes.OpenId))
+                idToken = await CreateIdTokenAsync(graceSubject, client, graceScopes, ct: ct);
         }
         catch (SigningKeyUnavailableException ex)
         {
-            throw NoKeyForARetry(ex, windowEnds, successor.ClientId);
+            throw await NoKeyForARetryAsync(
+                ex, windowEnds, successorKey, spentToken, successor.ClientId, ct);
         }
 
         // The grace path mints against a successor that already exists, so the jti has to be appended
@@ -1239,15 +1345,6 @@ public sealed class ProtocolTokenService(
             successor = current;
             data = JsonSerializer.Deserialize(successor.Data, ProtocolJsonContext.Default.RefreshTokenData)
                 ?? throw new TokenRefusedException("Failed to deserialize successor refresh token data");
-        }
-
-        // The refreshed subject and the gated scope set, not the frozen snapshot — otherwise the id_token
-        // would carry claims the access token beside it no longer does, and the reported `scope` would name
-        // scopes this token was not minted with.
-        string? idToken = null;
-        if (graceScopes.Contains(StandardScopes.OpenId))
-        {
-            idToken = await CreateIdTokenAsync(graceSubject, client, graceScopes, ct: ct);
         }
 
         logger.LogInformation(
@@ -1702,6 +1799,7 @@ public sealed class ProtocolTokenService(
         // Host seam for context-bound exchanges (e.g. project/workspace tokens): the transformer
         // validates any extra request parameters against the host's own authority and forces the
         // resulting binding claims onto the subject. Rejection surfaces as invalid_target.
+        var handed = subject;
         var transformed = await exchangeTransformer.TransformAsync(
             subject, client, grantedScopes, extraParameters ?? EmptyExtraParameters,
             new TokenExchangeContext(subjectClientId), ct);
@@ -1713,6 +1811,24 @@ public sealed class ProtocolTokenService(
             case OidcSubjectResult.Allowed allowed:
                 subject = allowed.Subject;
                 break;
+        }
+
+        // An organization the transformer put there is the host's binding, which the person's standing does not decide.
+        var organizationBoundByHost = subject.OrganizationId is { Length: > 0 } bound
+            && !string.Equals(bound, handed.OrganizationId, StringComparison.Ordinal);
+
+        // A slug and a name it was handed and left are those of the organization it bound away from.
+        if (organizationBoundByHost)
+        {
+            subject = subject with
+            {
+                OrganizationSlug = string.Equals(subject.OrganizationSlug, handed.OrganizationSlug, StringComparison.Ordinal)
+                    ? null
+                    : subject.OrganizationSlug,
+                OrganizationName = string.Equals(subject.OrganizationName, handed.OrganizationName, StringComparison.Ordinal)
+                    ? null
+                    : subject.OrganizationName,
+            };
         }
 
         // The transformer may shorten the lifetime but never lengthen it past the subject token.
@@ -1978,9 +2094,9 @@ public sealed class ProtocolTokenService(
             }, ct);
         }
 
-        var accessToken = await CreateAccessTokenAsync(
+        var accessToken = (await MintAccessTokenAsync(
             subject, client, grantedScopes, targetAudiences.Count > 0 ? targetAudiences : null,
-            effectiveJson, actorJson, null, ct);
+            effectiveJson, actorJson, null, ct, organizationBoundByHost: organizationBoundByHost)).Token;
 
         var expiresIn = (int)Math.Max(0, Math.Min(
             client.AccessTokenLifetimeSeconds,
@@ -2487,7 +2603,7 @@ public sealed class ProtocolTokenService(
     private async Task<PersistedGrant?> ClaimLiveEndAsync(string key, PersistedGrant grant, CancellationToken ct)
     {
         var current = grant;
-        var claimingSince = Stopwatch.GetTimestamp();
+        var claimingSince = Clock.GetTimestamp();
         var lostClaims = 0;
         while (current is { Type: "refresh_token" })
         {
@@ -2506,7 +2622,7 @@ public sealed class ProtocolTokenService(
 
                 // Rotated, rewritten or removed since it was read: the re-read says which.
                 await DelayBeforeRewriteAsync(++lostClaims, ct);
-                if (Stopwatch.GetElapsedTime(claimingSince) >= GrantWriteBudget)
+                if (Clock.GetElapsedTime(claimingSince) >= GrantWriteBudget)
                 {
                     logger.LogWarning(
                         "A refresh token grant of client {ClientId} could not be claimed for revocation in {Seconds}s "

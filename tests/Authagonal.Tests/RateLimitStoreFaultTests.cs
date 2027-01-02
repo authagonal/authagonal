@@ -1,3 +1,5 @@
+using System.Data;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
@@ -14,6 +16,7 @@ using Azure.Data.Tables;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Xunit.Abstractions;
 
 namespace Authagonal.Tests;
 
@@ -21,7 +24,7 @@ namespace Authagonal.Tests;
 /// With <c>Auth:DurableRateLimiting</c> on, a counter store that throws or runs out of time leaves the
 /// instance limiting by itself, under the same budgets.
 /// </summary>
-public sealed class RateLimitStoreFaultTests
+public sealed class RateLimitStoreFaultTests(ITestOutputHelper output)
 {
     private sealed class SilentCounterStore : IRateLimitCounterStore
     {
@@ -175,6 +178,183 @@ public sealed class RateLimitStoreFaultTests
                 try { File.Delete(file); }
                 catch (IOException) { }
             }
+        }
+    }
+
+    /// <summary>
+    /// A queue for SQLite's one writer is not a store that cannot be reached: with another writer on the database,
+    /// every check is still counted in the store, and no outage is logged.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 5000, 10)] // keys, checks, budget of each
+    [InlineData(100, 5000, 5)]
+    public async Task ABurstOnASqliteDatabaseAnotherIsWriting_IsHeldToItsBudget(int keys, int checks, int budget)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"authagonal-busy-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={path}";
+        try
+        {
+            await using var source = new SqlDataSource(new SqliteDialect(connectionString));
+            await source.EnsureTableAsync("RateLimitCounters");
+            var logs = new RecordingLoggerProvider();
+            using var loggers = LoggerFactory.Create(builder => builder.AddProvider(logs));
+            var limiter = new DurableRateLimiter(
+                new SqlRateLimitCounterStore(new SqlTable(source, "RateLimitCounters"), EnvPartitioner.Live),
+                loggers.CreateLogger<DurableRateLimiter>());
+
+            // Holds the write lock 5 to 50 ms at a time, and waits for it again as another instance would.
+            await using var other = new SqliteConnection(connectionString + ";Pooling=False");
+            await other.OpenAsync();
+            await using (var pragma = other.CreateCommand())
+            {
+                pragma.CommandText = "PRAGMA busy_timeout=5000";
+                await pragma.ExecuteNonQueryAsync();
+            }
+
+            using var holding = new ManualResetEventSlim();
+            using var done = new CancellationTokenSource();
+            var random = new Random(1);
+            var writing = new Thread(() =>
+            {
+                while (!done.IsCancellationRequested)
+                {
+                    using (var transaction = other.BeginTransaction())
+                    {
+                        holding.Set();
+                        Thread.Sleep(random.Next(5, 51));
+                        transaction.Commit();
+                    }
+
+                    Thread.Sleep(10);
+                }
+            });
+            writing.Start();
+            holding.Wait();
+
+            var clock = Stopwatch.StartNew();
+            bool[] answers;
+            try
+            {
+                answers = await Task.WhenAll(Enumerable.Range(0, checks).Select(i => Task.Run(
+                    () => limiter.IsRateLimitedAsync($"burst{i % keys}", budget, TimeSpan.FromHours(1)))));
+            }
+            finally
+            {
+                done.Cancel();
+                writing.Join();
+            }
+
+            output.WriteLine(
+                $"{checks} checks on {keys} keys: {answers.Count(limited => !limited)} let through of {keys * budget} "
+                + $"allowed, in {clock.Elapsed.TotalSeconds:F2} s");
+            Assert.Equal(keys * budget, answers.Count(limited => !limited));
+            Assert.DoesNotContain(logs.Messages, m => m.StartsWith("Durable rate limiter", StringComparison.Ordinal));
+        }
+        finally
+        {
+            using (var pooled = new SqliteConnection(connectionString))
+                SqliteConnection.ClearPool(pooled);
+            foreach (var file in new[] { path, path + "-wal", path + "-shm" })
+            {
+                try { File.Delete(file); }
+                catch (IOException) { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ChecksQueuedForSqlite_AreCountedInTheirTurn_AndOneThatStoppedWaitingIsNotCounted()
+    {
+        // The writer is stopped where it is about to take the write lock until all three are queued, and the first
+        // caller gives up there. Nothing waits on a clock: kept off by another connection's lock instead, the writer
+        // gives up after 1.5 seconds, which a busy machine can spend between two lines of a test.
+        using var queued = new ManualResetEventSlim();
+        using var leaving = new CancellationTokenSource();
+        await WithSqliteCounterAsync(async (store, _) =>
+        {
+            var expires = DateTimeOffset.UtcNow.AddHours(1);
+            var gaveUp = store.IncrementAsync("queue", expires, leaving.Token);
+            var second = store.IncrementAsync("queue", expires);
+            var third = store.IncrementAsync("queue", expires);
+            queued.Set();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => gaveUp);
+            Assert.Equal(1, await second);
+            Assert.Equal(2, await third);
+            Assert.Equal(3, await store.IncrementAsync("queue", expires));
+        }, connectionString => new PausingDialect(connectionString, () =>
+        {
+            queued.Wait(TimeSpan.FromMinutes(1));
+            leaving.Cancel();
+        }));
+    }
+
+    [Fact]
+    public async Task AfterSqliteStayedLocked_TheNextCheckIsCountedAgain()
+    {
+        await WithSqliteCounterAsync(async (store, other) =>
+        {
+            var expires = DateTimeOffset.UtcNow.AddHours(1);
+            using (var writing = other.BeginTransaction())
+            {
+                var refused = await Assert.ThrowsAsync<SqliteException>(() => store.IncrementAsync("queue", expires));
+                Assert.Contains("database is locked", refused.Message);
+                writing.Commit();
+            }
+
+            Assert.Equal(1, await store.IncrementAsync("queue", expires));
+        });
+    }
+
+    /// <summary>A counter store on a SQLite file of its own, and a second connection to hold its write lock with.</summary>
+    private static async Task WithSqliteCounterAsync(
+        Func<SqlRateLimitCounterStore, SqliteConnection, Task> body, Func<string, ISqlDialect>? dialect = null)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"authagonal-queue-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={path};Pooling=False";
+        try
+        {
+            await using var source = new SqlDataSource(
+                dialect?.Invoke(connectionString) ?? new SqliteDialect(connectionString));
+            await source.EnsureTableAsync("RateLimitCounters");
+            await using var other = new SqliteConnection(connectionString);
+            await other.OpenAsync();
+            await body(new SqlRateLimitCounterStore(new SqlTable(source, "RateLimitCounters"), EnvPartitioner.Live), other);
+        }
+        finally
+        {
+            foreach (var file in new[] { path, path + "-wal", path + "-shm" })
+            {
+                try { File.Delete(file); }
+                catch (IOException) { }
+            }
+        }
+    }
+
+    /// <summary>SQLite, with <paramref name="beforeLock"/> run by a connection about to begin a transaction.</summary>
+    private sealed class PausingDialect(string connectionString, Action beforeLock) : ISqlDialect
+    {
+        private readonly SqliteDialect _sqlite = new(connectionString);
+
+        public string Name => _sqlite.Name;
+        public DbConnection CreateConnection() => new PausingConnection(connectionString, beforeLock);
+        public Task PrepareAsync(DbConnection connection, CancellationToken ct) => _sqlite.PrepareAsync(connection, ct);
+        public string TableRef(string table) => _sqlite.TableRef(table);
+        public string AttrExpression(string attribute, string? alias = null) => _sqlite.AttrExpression(attribute, alias);
+        public string AttrsWith(params (string Attribute, string Value)[] assignments) => _sqlite.AttrsWith(assignments);
+        public string AttrsParameter => _sqlite.AttrsParameter;
+        public IReadOnlyList<string> CreateTableStatements(string table) => _sqlite.CreateTableStatements(table);
+
+        public Task VerifyTableAsync(DbConnection connection, string table, CancellationToken ct)
+            => _sqlite.VerifyTableAsync(connection, table, ct);
+    }
+
+    private sealed class PausingConnection(string connectionString, Action beforeLock) : SqliteConnection(connectionString)
+    {
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
+        {
+            beforeLock();
+            return base.BeginDbTransaction(isolationLevel);
         }
     }
 
@@ -383,7 +563,7 @@ public sealed class AzureRateLimitSlowContentionTests(AzuriteFixture azurite)
     public async Task ACallerThatLeavesWhileTheCounterIsContended_IsNotAnsweredAsRefused()
     {
         var limiter = await ContendedAsync();
-        using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+        using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             limiter.IsRateLimitedAsync("k", 100, TimeSpan.FromHours(1), caller.Token));

@@ -74,7 +74,7 @@ public sealed class ChangelogNewFieldsTests : IAsyncLifetime
             Added(listedUser, ListedUser),
         }.SelectMany(keys => keys).Distinct().Order();
 
-        var changelog = File.ReadAllText(Path.Combine(RepositoryRoot(), "CHANGELOG.md")).ReplaceLineEndings("\n");
+        var changelog = File.ReadAllText(Path.Combine(Repository.Root(), "CHANGELOG.md")).ReplaceLineEndings("\n");
         var entry = Regex.Match(changelog, @"- \*\*[^*]*show with nothing configured:\*\*(?:(?!\n- |\n###).)*", RegexOptions.Singleline);
         var named = Regex.Matches(entry.Value, @"`(\w+): [^`]*`").Select(m => m.Groups[1].Value).Order();
 
@@ -91,13 +91,5 @@ public sealed class ChangelogNewFieldsTests : IAsyncLifetime
         var response = await _client.PostAsJsonAsync(url, body);
         Assert.True(response.IsSuccessStatusCode, $"{url}: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
         return await response.Content.ReadFromJsonAsync<JsonElement>();
-    }
-
-    private static string RepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (!File.Exists(Path.Combine(directory.FullName, "global.json")))
-            directory = directory.Parent ?? throw new InvalidOperationException("No global.json above the tests.");
-        return directory.FullName;
     }
 }

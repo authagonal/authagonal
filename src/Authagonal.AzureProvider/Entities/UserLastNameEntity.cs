@@ -23,8 +23,13 @@ public sealed class UserLastNameEntity : ITableEntity
             ? normalizedName[..PartitionKeyLength]
             : normalizedName);
 
+    // A name too long to fit beside the id is cut, never the id: such a key was refused whole, so no row is
+    // stored under it.
     public static string MakeRowKey(string normalizedLastName, string userId)
-        => $"{TableKey.Encode(normalizedLastName)}|{userId}";
+    {
+        var user = TableKey.ForUserId(userId);
+        return $"{TableKey.EncodeWithin(normalizedLastName, TableKey.MaxLength - user.Length - 1)}|{user}";
+    }
 
     public static UserLastNameEntity Create(string normalizedLastName, string userId) => new()
     {

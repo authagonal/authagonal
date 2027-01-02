@@ -141,7 +141,7 @@ public sealed class ServerRenderedPageLocaleTests : IAsyncLifetime
     [Fact]
     public void EveryLocaleResxCarriesExactlyTheBaseKeysAndPlaceholders()
     {
-        var dir = Path.Combine(RepositoryRoot(), "src", "Authagonal.Server", "Resources");
+        var dir = Path.Combine(Repository.Root(), "src", "Authagonal.Server", "Resources");
         static Dictionary<string, string> Read(string path) =>
             XDocument.Load(path).Root!.Elements("data")
                 .ToDictionary(d => (string)d.Attribute("name")!, d => (string)d.Element("value")!);
@@ -163,15 +163,5 @@ public sealed class ServerRenderedPageLocaleTests : IAsyncLifetime
                 Assert.DoesNotContain((char)0x2014, entries[key]);
             }
         }
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

@@ -121,7 +121,7 @@ Content-Type: application/json
 
 `isActive` 用于停用或重新激活账户。`emailConfirmed`（也接受 `emailVerified`）
 会在不发送验证邮件的情况下将地址标记为已确认，适用于已通过其他方式确认
-地址归属的情况。它还会打开[目录修改了地址](scim#a-change-of-address)的账户，并保留其登录方式，账户已经显示为已确认时也一样。因此，每次保存都把 `emailConfirmed: true` 原样发回的表单会确认这样的地址。
+地址归属的情况。它还会打开[目录修改了地址](scim#a-change-of-address)的账户，并保留其登录方式，账户已经显示为已确认时也一样。这样的账户只有在请求的 `email` 中指明要确认的地址时才会被确认：如果缺少它，或给出的地址与账户的地址不同，则返回 `409 confirmed_email_required`，请求中的任何内容都不会应用。`email` 不会用于其他任何用途，也从不更改地址。
 
 修改 `organizationId` 或停用账户会触发：
 - SecurityStamp 轮换（在 30 分钟内使所有 Cookie 会话失效）
@@ -203,7 +203,7 @@ POST /api/v1/profile/{userId}/unlock
 清除锁定及其失败尝试计数，让用户现在就能重新登录，而不必等到锁定
 自然过期。
 
-设置密码、解锁和更新：与账户的另一次写入相遇的更改，会在账户当时的状态上重新应用；如果账户一直在变化，则返回 `409` `concurrent_update`。收到该响应的组织变更或停用操作，刷新令牌已经被吊销。同样，收到该响应的设置密码操作，账户的密码重置链接已经失效：这些链接在写入之前就被作废，因此期间打开的链接无法替换密码。请求读取账户时的原值若原样发回，该字段保留另一次写入所设的值；账户此后已改用其他邮箱时，针对原邮箱发送的 `emailConfirmed: true` 不会生效。
+设置密码、解锁和更新：与账户的另一次写入相遇的更改，会在账户当时的状态上重新应用；如果账户一直在变化，则返回 `409` `concurrent_update`。收到该响应的组织变更或停用操作，刷新令牌已经被吊销。同样，收到该响应的设置密码操作，账户的密码重置链接已经失效：这些链接在写入之前就被作废，因此期间打开的链接无法替换密码。请求读取账户时的原值若原样发回，该字段保留另一次写入所设的值；账户此后已改用其他邮箱时，针对原邮箱发送的 `emailConfirmed: true` 不会生效（如果是目录改了邮箱，则返回 `409 confirmed_email_required`）。
 
 ### 删除用户 {#delete-user}
 
@@ -292,7 +292,7 @@ Content-Type: application/json
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-生成新链接并发送。返回 `200`,内容为 `{ "sent": true }`。用户未知时为 `404 user_not_found`,地址确认后为 `400 already_accepted`(请使用密码重置;重置邮件只发给有密码的账户),邮件无法发送时为 `502 invite_email_failed`。在目录做出的[地址变更](scim#a-change-of-address)尚未得到证明期间，无论地址是否已确认，都不会返回 `already_accepted`：账户原有的内容会被移除，链接发到新地址。如果该地址从未确认过，且账户上没有为其当前地址记录过接受，会先移除账户的密码、外部登录、第二因素、会话和授权(已经发出的密码链接和邀请链接除外)。来自旧版本且仍未确认的账户没有这条记录,除非升级后通过受信任连接的登录已经记录下来;在此之前,这包括在 v0.32.0 上仅通过连接登录接受邀请的账户:重新发送会让账户从头开始,本人需从邮件中重新接受。参见[组织](organizations)。
+生成新链接并发送。返回 `200`,内容为 `{ "sent": true }`。用户未知时为 `404 user_not_found`,地址确认后为 `400 already_accepted`(请使用密码重置;重置邮件只发给有密码的账户),邮件无法发送时为 `502 invite_email_failed`。在目录做出的[地址变更](scim#a-change-of-address)尚未得到证明期间，无论地址是否已确认，都不会返回 `already_accepted`：账户原有的内容会被移除，链接发到新地址。如果在该地址上无法用任何密码登录（其域名被路由到某个公司连接，或某条[登录规则](organizations#sign-in-rules)不包含密码），则改为返回 `409 address_confirmation_required`，且不移除任何内容：请[确认该地址](scim#what-an-administrator-can-do)（发送 `PUT /api/v1/profile`，带 `emailConfirmed: true`，并在 `email` 中给出该地址）。任何尚未确认的账户，如果其地址域名上的某条登录规则不包含密码，也会得到同样的响应：不移除任何内容，也不发送任何邮件。如果公司登录已经为同一个人创建了第二个账户，请将两者合并。取第二个账户在 `externalLogins` 中列出的 `provider` 和 `providerKey`，通过[关联外部身份](#link-external-identity)把它们添加到第一个账户；如果第一个账户的地址仍未得到证明，请确认该地址。之后公司登录会打开第一个账户，第二个账户可以删除。如果该地址从未确认过，且账户上没有为其当前地址记录过接受，会先移除账户的密码、外部登录、第二因素、会话和授权(已经发出的密码链接和邀请链接除外)。来自旧版本且仍未确认的账户没有这条记录,除非升级后通过受信任连接的登录已经记录下来;在此之前,这包括在 v0.32.0 上仅通过连接登录接受邀请的账户:重新发送会让账户从头开始,本人需从邮件中重新接受。参见[组织](organizations)。
 
 ## MFA 管理 {#mfa-management}
 
@@ -606,7 +606,7 @@ GET /api/v1/roles/{roleName}/users?maxResults=200
 
 列表使用 `?cursor={cursor}&limit={limit}` 分页:`limit` 限制在 1..200(默认 50),响应为 `{ "items": [...], "nextCursor": "..." }`,最后一页的 `nextCursor` 为 null。请原样传回 `nextCursor`;列表未发出过的游标返回 `400 invalid_cursor`。
 
-组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。`domainsCheckedAt` 是[复查](organizations#re-checking-a-verified-domain)最近一次一起查询没有自己日期的健康域名的时间；在复查设置它之前省略，更新无法改变它。检查未能完成的域名，在组织的行有空间时带有自己的 `lastConfirmedAt`。`scim`,即组织的 [SCIM 设置](#scim-settings),在没有设置时省略,也只通过它自己的路由改变。
+组织的结构为 `{ "id", "slug", "name", "brandingJson", "metadata", "enabled", "requireMembershipForTokens", "allowAutoMembership", "createdAt", "updatedAt", "domains", "signInRules" }`。 `signInRules` 是组织的[登录规则](#sign-in-rules),没有时为 `null`;它只通过这些路由改变,绝不会通过更新改变。`domainsCheckedAt` 是[复查](organizations#re-checking-a-verified-domain)最近一次一起查询没有自己日期的健康域名的时间；在复查设置它之前省略，更新无法改变它。在设置它的那次运行中检查未能完成的域名，在组织的行有空间时带有自己的 `lastConfirmedAt`。`scim`,即组织的 [SCIM 设置](#scim-settings),在没有设置时省略,也只通过它自己的路由改变。
 
 ### 列出组织 {#list-organizations}
 
@@ -695,6 +695,7 @@ Content-Type: application/json
 | 404 | `organization_not_found` | 没有该组织 |
 | 404 | `user_not_found` | `userId` 和 `email` 都不指向任何用户 |
 | 409 | `membership_exists` | 用户已经是成员 |
+| 409 | `membership_changed` | 写入期间成员关系发生了变化或被移除，现在没有成员关系；请重新发送 |
 | 400 | `invalid_role` | 某个角色以 `tenant:` 或 `platform:` 开头 |
 | 400 | `invalid_status` | `status` 不是这三个值之一 |
 

@@ -115,7 +115,7 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Xác nhận địa chỉ email của người dùng bằng token trong email xác minh. `GET` là liên kết bấm được trong email: nó hiển thị một trang một-cú-bấm và không thay đổi gì. Nút trên trang gửi token bằng `POST`, và trình duyệt được chuyển hướng tới `/login?email_confirmed=1`. Chương trình gọi `POST` nhận JSON (token cũng có thể được gửi trong body JSON dưới dạng `{ "token": "..." }`); phản hồi có thể kèm một `appLink` tùy chọn (đích "tiếp tục tới ứng dụng"). Với tài khoản đã được xác nhận, bấm nút không làm liên kết mất hiệu lực, trừ khi lần bấm đó hoàn tất việc nhận lại một tài khoản không mật khẩu: cho đến khi liên kết hết hạn, địa chỉ của tài khoản thay đổi, hoặc điều gì khác làm thay đổi security stamp của tài khoản (chẳng hạn đặt lại mật khẩu), bấm lại sẽ chấp nhận lời mời đang mở vào lúc đó.
+Xác nhận địa chỉ email của người dùng bằng token trong email xác minh. `GET` là liên kết bấm được trong email: nó hiển thị một trang một-cú-bấm và không thay đổi gì. Nút trên trang gửi token bằng `POST`, và trình duyệt được chuyển hướng tới `/login?email_confirmed=1`. Chương trình gọi `POST` nhận JSON (token cũng có thể được gửi trong body JSON dưới dạng `{ "token": "..." }`); phản hồi có thể kèm một `appLink` tùy chọn (đích "tiếp tục tới ứng dụng"). Một lần xác nhận hoàn tất việc [nhận lại một tài khoản không mật khẩu](user-upgrade) thay vào đó dẫn tới việc chọn mật khẩu: trình duyệt được chuyển hướng tới `/login/reset-password?p={token}`, và phản hồi JSON mang địa chỉ đầy đủ của trang đó trong `setPasswordUrl` (`null` trong các trường hợp khác). Với tài khoản đã được xác nhận, bấm nút không làm liên kết mất hiệu lực, trừ khi lần bấm đó hoàn tất việc nhận lại một tài khoản không mật khẩu: cho đến khi liên kết hết hạn, địa chỉ của tài khoản thay đổi, hoặc điều gì khác làm thay đổi security stamp của tài khoản (chẳng hạn đặt lại mật khẩu), bấm lại sẽ chấp nhận lời mời đang mở vào lúc đó.
 
 Khi việc đăng ký bắt nguồn từ một lần đăng nhập, mọi địa chỉ `/login` mà trình duyệt được dẫn tới đều giữ lần đăng nhập đó: `continue_client` nêu client và `returnUrl` chứa request cần quay lại, mỗi tham số có mặt khi lần đăng ký có giá trị đó. `returnUrl` dài hơn 2048 ký tự sẽ bị bỏ qua. Điều này áp dụng cho chuyển hướng thành công, các chuyển hướng `error=` và liên kết đăng nhập trên các phản hồi đã hết hạn và đã xác nhận của trang một-cú-bấm.
 
@@ -168,7 +168,7 @@ Content-Type: application/json
 }
 ```
 
-Luôn trả về `200` (chống dò tìm tài khoản). Nếu người dùng tồn tại và có mật khẩu, hoặc một thư mục [đã đổi địa chỉ của tài khoản](scim#a-change-of-address) và chưa ai chứng minh địa chỉ đó, một email đặt lại mật khẩu sẽ được gửi. Tài khoản như vậy không được gửi gì khi việc đặt lại mật khẩu [không phải là đường vào](scim#how-the-person-gets-back-in).
+Trả về `200` dù tài khoản có tồn tại hay không (chống dò tìm tài khoản), trừ khi request bị từ chối: quá nhiều request từ một địa chỉ (`429`), không vượt qua kiểm tra bot ở nơi có cấu hình kiểm tra đó (`400`), hoặc quy tắc đăng nhập bên dưới (`403`). Không trường hợp nào trong số này phụ thuộc vào tài khoản. Nếu người dùng tồn tại và có mật khẩu, hoặc một thư mục [đã đổi địa chỉ của tài khoản](scim#a-change-of-address) và chưa ai chứng minh địa chỉ đó, hoặc một [việc nhận lại tài khoản không mật khẩu](user-upgrade) đã được xác nhận mà chưa chọn mật khẩu, một email đặt lại mật khẩu sẽ được gửi. Tài khoản như vậy không được gửi gì khi việc đặt lại mật khẩu [không phải là đường vào](scim#how-the-person-gets-back-in).
 
 Tham số query tùy chọn `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) là lần đăng nhập mà người dùng đang rời đi. Giao diện đăng nhập mặc định gửi tham số này. Liên kết đặt lại mang nó theo:
 
@@ -199,7 +199,7 @@ Content-Type: application/json
 | `token_expired` | Token đã hết hạn (mặc định có hiệu lực 60 phút, có thể cấu hình qua `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | Tài khoản thay đổi liên tục trong khi mật khẩu đang được ghi (`409`). Không có gì bị thay đổi và liên kết vẫn dùng được. |
 | `sign_in_method_not_allowed` | Tổ chức của người dùng đã lưu không cho phép mật khẩu (`403`, kèm `allowedMethods`). Được kiểm tra khi dùng token, nên cũng bao phủ liên kết gửi trước quy tắc, và token không bị tiêu hao. |
-| `address_changed_contact_admin` | Tên miền của địa chỉ được [định tuyến đến một kết nối](scim#how-the-person-gets-back-in), và tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address) và chưa ai chứng minh vẫn còn một đăng nhập công ty, một passkey hoặc một yếu tố thứ hai (`403`). Không có gì bị gỡ và token không bị tiêu hao. Liên kết của lời mời được gửi lại vẫn dùng được. |
+| `address_changed_contact_admin` | Tên miền của địa chỉ được [định tuyến đến một kết nối](scim#how-the-person-gets-back-in), và tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address) và chưa ai chứng minh vẫn còn một đăng nhập công ty, một passkey hoặc một yếu tố thứ hai (`403`). Không có gì bị gỡ và token không bị tiêu hao. Chỉ tài khoản vẫn còn một trong ba thứ này mới bị từ chối. Vì vậy liên kết của lời mời đã được gửi lại trước khi tên miền được định tuyến vẫn dùng được, vì việc gửi lại lời mời đã gỡ cả ba trước đó. |
 
 Trên tài khoản mà [một thư mục đã đổi địa chỉ](scim#a-change-of-address) và chưa ai chứng minh, chỉ liên kết gửi đến địa chỉ mới mới dùng được; mọi token khác là `invalid_token`. Dùng liên kết đó trước tiên gỡ mật khẩu cũ, yếu tố thứ hai, passkey, các đăng nhập công ty và các phiên, rồi đặt mật khẩu và xác nhận địa chỉ.
 
@@ -423,7 +423,7 @@ Khi tài khoản có một yếu tố thứ hai đang hoạt động, `totp/setu
 { "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
 ```
 
-Yếu tố đầu tiên có thể được đăng ký từ một phiên chỉ đăng nhập bằng mật khẩu. Security stamp được xoay vòng trước khi yếu tố có hiệu lực, nên các phiên khác kết thúc, và phiên hiện tại được cấp lại. Các endpoint này trả lời `401` cho một phiên hoặc setup token được cấp dưới stamp trước đó, và `/api/auth/mfa/verify` trả lời `invalid_challenge` cho một thử thách như vậy. Liên kết xác minh email được gửi trước khi đăng ký cũng không còn dùng được. Người dùng có mật khẩu xác nhận địa chỉ bằng cách đặt lại mật khẩu; với tài khoản không có mật khẩu, quản trị viên gửi một email xác minh mới (`POST /api/v1/profile/{userId}/send-verification-email`, xem [Admin API](admin-api#send-verification-email)).
+Yếu tố đầu tiên có thể được đăng ký từ một phiên chỉ đăng nhập bằng mật khẩu. Security stamp được xoay vòng trước khi yếu tố có hiệu lực, nên các phiên khác kết thúc, và phiên hiện tại được cấp lại. Các endpoint này trả lời `401` cho một phiên được cấp dưới stamp trước đó. Một setup token được cấp dưới stamp trước đó được trả lời `401` chừng nào tài khoản chưa có yếu tố thứ hai nào đang hoạt động, và `403` `mfa_required` khi đã có. `/api/auth/mfa/verify` trả lời `invalid_challenge` cho một thử thách được cấp dưới stamp trước đó. Liên kết xác minh email được gửi trước khi đăng ký cũng không còn dùng được. Người dùng có mật khẩu xác nhận địa chỉ bằng cách đặt lại mật khẩu; với tài khoản không có mật khẩu, quản trị viên gửi một email xác minh mới (`POST /api/v1/profile/{userId}/send-verification-email`, xem [Admin API](admin-api#send-verification-email)).
 
 ### Trạng thái MFA {#mfa-status}
 
@@ -459,6 +459,8 @@ POST /api/auth/mfa/totp/confirm
 Khi bước xác nhận là bước cuối của một lần đăng nhập bằng mật khẩu của người dùng bị gắn cờ phải đổi mật khẩu (nó được thực hiện bằng setup token), việc đăng ký vẫn có hiệu lực, setup token bị tiêu thụ, và câu trả lời là `403 password_change_required` kèm một `resetToken` (xem [Đăng nhập](#login)). Bước xác nhận WebAuthn bên dưới cũng làm như vậy.
 
 Với setup token, việc xác nhận sẽ hoàn tất một lần đăng nhập, nên tài khoản đang bị khóa bị từ chối với `423 locked_out`, giống như `/api/auth/mfa/verify` từ chối nó. Điều này cũng đúng với bước xác nhận WebAuthn bên dưới.
+
+Xác nhận yếu tố đầu tiên cũng bật xác thực đa yếu tố cho tài khoản. Khi không ghi được thay đổi đó vì tài khoản cứ thay đổi liên tục, yếu tố bị gỡ trở lại và phản hồi là `409 concurrent_update`: không có gì được đăng ký. Hãy bắt đầu lại việc thiết lập từ cùng phiên đó, hoặc bằng chính setup token đó, token này hết hạn đúng vào lúc nó vốn sẽ hết hạn; nếu trong thời gian đó người khác đã kết thúc các phiên của tài khoản, hãy đăng nhập lại. Điều này cũng đúng với bước xác nhận WebAuthn bên dưới.
 
 ### Thiết lập WebAuthn / passkey {#webauthn--passkey-setup}
 
@@ -626,7 +628,11 @@ Trả về metadata của token:
 
 Token không còn hiệu lực hoặc không hợp lệ trả về `{ "active": false }`. Hỗ trợ cả access token JWT lẫn refresh token mờ.
 
+Khi một thư mục đã gán cho tài khoản của token một địa chỉ email khác, phản hồi là `{ "active": false }` cho đến khi địa chỉ mới được chứng minh, và sau đó vẫn như vậy đối với token có từ trước khi chứng minh (xem [Đổi địa chỉ](scim#a-change-of-address)).
+
 Server chưa đọc được khóa ký nào thì không thể đánh giá một JWT và trả về `503` `temporarily_unavailable` kèm `Retry-After: 30`, không phải `{ "active": false }`; refresh token, vốn không cần khóa, vẫn được introspect.
+
+Nếu không đọc được một store trong lúc token đang được đánh giá, yêu cầu sẽ thất bại với `500` `server_error`, để `{ "active": false }` không bao giờ là câu trả lời cho một token mà không ai kiểm tra được. Hãy hỏi lại.
 
 ## Endpoint chấp thuận {#consent-endpoints}
 

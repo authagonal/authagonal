@@ -22,8 +22,8 @@ namespace Authagonal.SqlProvider;
 /// </summary>
 public static class ServiceCollectionExtensions
 {
-    // Table names mirror the Azure and AWS layouts one-for-one, so a backup taken on one backend
-    // restores onto another without renaming anything.
+    // Each table has the name it has on DynamoDB. Azure Table Storage has UserRoles as well, and has neither
+    // UserEmailDomains nor UserEmailLocalPrefixes.
     private const string ClientsTable = "Clients";
     private const string GrantsTable = "Grants";
     private const string UpstreamRefreshTokensTable = "UpstreamRefreshTokens";

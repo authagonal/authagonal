@@ -244,9 +244,16 @@ Felder auf oberster Ebene lassen die Zeile fehlschlagen** (standardmäßig strik
 | `organizationId` | string | → `AuthUser.OrganizationId` |
 | `attributes` | object (string→string) | Wird in `AuthUser.CustomAttributes` zusammengeführt |
 | `phoneNumber` | string | → `AuthUser.Phone` |
-| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Fehlt es, ist der Benutzer aktiv. |
+| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Fehlt es, ist der Benutzer aktiv. Wird ein bestehendes Konto deaktiviert, enden auch die an es verschickten Links, siehe unten. |
 | `createdAt` | string (ISO 8601) | → `AuthUser.CreatedAt`. Fehlt es, gilt der Importzeitpunkt. |
 | `externalId` | string | → `AuthUser.ExternalId`, dasselbe Feld, das der Duende-Import mit der Benutzer-ID der Quelldatenbank belegt. |
+
+Wenn `--OnDuplicate update` ein aktives Konto deaktiviert (`"disabled": true`), funktionieren die an es verschickten Links zum Zurücksetzen des Passworts,
+zur Einladung und zur E-Mail-Bestätigung nicht mehr und bleiben tot, wenn das Konto wieder
+aktiviert wird: Der Import gibt dem Konto einen neuen Security Stamp und entfernt seine Grants zum Zurücksetzen und
+zur Einladung. Denselben Datensatz erneut zu importieren, ändert keines von beiden. Beendet werden nur die Links; anders als
+die Deaktivierung durch einen Administrator widerruft der Import die anderen Grants des Kontos, etwa Refresh
+Tokens, nicht.
 
 Beispieldatei (5 Zeilen):
 

@@ -138,7 +138,7 @@ public sealed class InteractiveOriginCoverageTests : IAsyncLifetime
     [Fact]
     public void EveryInteractiveStateChangingRouteCarriesTheGuard()
     {
-        var src = Path.Combine(RepositoryRoot(), "src", "Authagonal.Server", "Endpoints");
+        var src = Path.Combine(Repository.Root(), "src", "Authagonal.Server", "Endpoints");
 
         // Groups whose declaration carries RequireOwnOrigin cover every route inside them.
         var guardedGroups = new[] { "/api/auth/mfa" };
@@ -215,15 +215,5 @@ public sealed class InteractiveOriginCoverageTests : IAsyncLifetime
             + "— delivered without a preflight whatever the CORS policy says. Add .RequireOwnOrigin(), or "
             + "list the route as anonymous with the reason it has no ambient credential to abuse. Offenders:"
             + Environment.NewLine + string.Join(Environment.NewLine, offenders));
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

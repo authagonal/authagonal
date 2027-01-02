@@ -183,6 +183,6 @@ public static class SamlRedirectBinding
         if (total > MaxRedirectMessageBytes)
             throw new InvalidOperationException("SAML redirect-binding message exceeds the maximum inflated size");
 
-        return Encoding.UTF8.GetString(buffer, 0, total);
+        return SamlResponseParser.DecodeMessage(buffer.AsSpan(0, total));
     }
 }

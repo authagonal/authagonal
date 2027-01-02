@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.RegularExpressions;
 using Authagonal.Server.Services.Cluster;
+using Authagonal.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 
 namespace Authagonal.Tests;
@@ -54,7 +55,7 @@ public sealed class SourceQuotaKeyConventionTests
     [Fact]
     public void EveryPerSourceQuotaKeyComesFromSourceQuotaKey()
     {
-        var src = Path.Combine(RepositoryRoot(), "src");
+        var src = Path.Combine(Repository.Root(), "src");
         Assert.True(Directory.Exists(src), $"Expected the source tree at '{src}'.");
 
         var offenders = new List<string>();
@@ -163,19 +164,5 @@ public sealed class SourceQuotaKeyConventionTests
         ctx.Connection.RemoteIpAddress = IPAddress.Parse(forwarded);
 
         return InternalEndpointGuard.SourceQuotaKey(ctx);
-    }
-
-    /// <summary>
-    /// Walks up from the test assembly to the directory holding the solution file. Fails loudly rather
-    /// than skipping: a lint that quietly finds nothing to scan is worse than no lint.
-    /// </summary>
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 }

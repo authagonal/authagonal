@@ -97,7 +97,7 @@ Registre sus implementaciones **antes** de llamar a `AddAuthagonal()`; Authagona
 |---|---|---|
 | `IEmailService` | Enviar correos de verificación, de restablecimiento de contraseña y de cuenta ya existente | Remitente integrado de Resend cuando `Email:ResendApiKey` está establecido; en caso contrario, sin efecto (descarta sin aviso) |
 | `IAuthHook` | Controlar o auditar los eventos de inicio de sesión, registro y tokens | Sin efecto |
-| `IProvisioningOrchestrator` | Aprovisionar usuarios en aplicaciones descendentes cuando se crean y en el momento de la autorización | Aprovisionamiento TCC |
+| `IProvisioningOrchestrator` | Aprovisionar usuarios en aplicaciones descendentes cuando se crean y en el momento de la autorización (a un usuario invitado, en la autorización y no al invitarlo) | Aprovisionamiento TCC |
 | `ISecretProvider` | Resolver los secretos de cliente | Texto plano (o Key Vault con `SecretProvider:VaultUri`) |
 
 #### Ejemplo: hook de auditoría {#example-audit-hook}
@@ -222,9 +222,29 @@ La imagen Docker incluye la SPA de inicio de sesión predeterminada. El paquete 
 ```bash
 mkdir login-app && cd login-app
 npm init -y
+npm pkg set type=module scripts.build="vite build"
 npm install react react-dom react-router @authagonal/login
 npm install -D vite @vitejs/plugin-react typescript @types/react @types/react-dom
 ```
+
+`npm run build` necesita además una página de partida. Guarde esta como `login-app/index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+Los archivos `.tsx` que siguen van en `login-app/src/`, y `vite.config.ts` va en `login-app/`. La compilación escribe en `login-app/dist`, que el [destino de compilación](#build-and-serve) copia en `wwwroot`.
 
 ### Qué exporta el paquete npm {#what-the-npm-package-exports}
 

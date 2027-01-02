@@ -115,7 +115,7 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Confirme l'adresse e-mail de l'utilisateur à l'aide du jeton contenu dans l'e-mail de vérification. `GET` correspond au lien cliquable de l'e-mail : il affiche une page à un clic et ne change rien. Le bouton de la page envoie le jeton par `POST`, et le navigateur est redirigé vers `/login?email_confirmed=1`. Un programme qui appelle `POST` reçoit du JSON (le jeton peut aussi être fourni dans un corps JSON sous la forme `{ "token": "..." }`) ; la réponse comporte un `appLink` facultatif (cible « continuer vers l'application »). Sur un compte déjà confirmé, appuyer sur le bouton n'épuise pas le lien, sauf si cet appui achève la réclamation d'un compte sans mot de passe : jusqu'à ce que le lien expire, que l'adresse du compte change ou qu'autre chose change le tampon de sécurité du compte (une réinitialisation de mot de passe, par exemple), un nouvel appui accepte l'invitation ouverte à ce moment-là.
+Confirme l'adresse e-mail de l'utilisateur à l'aide du jeton contenu dans l'e-mail de vérification. `GET` correspond au lien cliquable de l'e-mail : il affiche une page à un clic et ne change rien. Le bouton de la page envoie le jeton par `POST`, et le navigateur est redirigé vers `/login?email_confirmed=1`. Un programme qui appelle `POST` reçoit du JSON (le jeton peut aussi être fourni dans un corps JSON sous la forme `{ "token": "..." }`) ; la réponse comporte un `appLink` facultatif (cible « continuer vers l'application »). Une confirmation qui achève la [réclamation d'un compte sans mot de passe](user-upgrade) mène à la place au choix d'un mot de passe : le navigateur est redirigé vers `/login/reset-password?p={token}`, et la réponse JSON porte l'adresse complète de cette page dans `setPasswordUrl` (`null` sinon). Sur un compte déjà confirmé, appuyer sur le bouton n'épuise pas le lien, sauf si cet appui achève la réclamation d'un compte sans mot de passe : jusqu'à ce que le lien expire, que l'adresse du compte change ou qu'autre chose change le tampon de sécurité du compte (une réinitialisation de mot de passe, par exemple), un nouvel appui accepte l'invitation ouverte à ce moment-là.
 
 Lorsque l'inscription provenait d'une connexion, toutes les adresses `/login` vers lesquelles le navigateur est conduit la conservent : `continue_client` nomme le client et `returnUrl` contient la demande à laquelle revenir, chacun lorsque l'inscription en avait un. Un `returnUrl` de plus de 2048 caractères est omis. Cela couvre la redirection de succès, les redirections `error=` et le lien de connexion des réponses « expiré » et « déjà confirmé » de la page à un clic.
 
@@ -168,7 +168,7 @@ Content-Type: application/json
 }
 ```
 
-Renvoie toujours `200` (protection contre l'énumération). Si l'utilisateur existe et a un mot de passe, ou si un annuaire [a changé l'adresse du compte](scim#a-change-of-address) et que personne ne l'a prouvée, un e-mail de réinitialisation lui est envoyé. Rien n'est envoyé à un tel compte lorsqu'une réinitialisation de mot de passe [ne permet pas d'entrer](scim#how-the-person-gets-back-in).
+Renvoie `200`, que le compte existe ou non (protection contre l'énumération), sauf si la requête est refusée : trop de requêtes depuis une même adresse (`429`), un contrôle anti-robot échoué là où il est configuré (`400`), ou la règle de connexion ci-dessous (`403`). Aucun de ces cas ne dépend du compte. Si l'utilisateur existe et a un mot de passe, ou si un annuaire [a changé l'adresse du compte](scim#a-change-of-address) et que personne ne l'a prouvée, ou si la [réclamation d'un compte sans mot de passe](user-upgrade) a été confirmée et qu'aucun mot de passe n'a été choisi, un e-mail de réinitialisation lui est envoyé. Rien n'est envoyé à un tel compte lorsqu'une réinitialisation de mot de passe [ne permet pas d'entrer](scim#how-the-person-gets-back-in).
 
 Le paramètre de requête facultatif `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) est la connexion que la personne est en train de quitter. L'interface de connexion par défaut l'envoie. Le lien de réinitialisation la reporte :
 
@@ -199,7 +199,7 @@ Content-Type: application/json
 | `token_expired` | Le jeton a expiré (validité de 60 minutes par défaut, configurable via `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | Le compte n'a cessé de changer pendant l'écriture du mot de passe (`409`). Rien n'a été modifié et le lien reste utilisable. |
 | `sign_in_method_not_allowed` | L'organisation de l'utilisateur enregistré n'autorise pas le mot de passe (`403`, avec `allowedMethods`). Contrôlé à l'utilisation du jeton, il couvre donc aussi un lien envoyé avant la règle, et le jeton n'est pas consommé. |
-| `address_changed_contact_admin` | Le domaine de l'adresse est [routé vers une connexion](scim#how-the-person-gets-back-in), et le compte, dont [un annuaire a changé l'adresse](scim#a-change-of-address) sans que personne l'ait prouvée, a encore une authentification d'entreprise, une passkey ou un second facteur (`403`). Rien n'est retiré et le jeton n'est pas consommé. Le lien d'une invitation renvoyée fonctionne. |
+| `address_changed_contact_admin` | Le domaine de l'adresse est [routé vers une connexion](scim#how-the-person-gets-back-in), et le compte, dont [un annuaire a changé l'adresse](scim#a-change-of-address) sans que personne l'ait prouvée, a encore une authentification d'entreprise, une passkey ou un second facteur (`403`). Rien n'est retiré et le jeton n'est pas consommé. Seul un compte qui a encore l'un de ces trois éléments est refusé. Le lien d'une invitation renvoyée avant que le domaine ne soit routé fonctionne donc toujours, parce que le nouvel envoi de l'invitation les avait déjà tous retirés. |
 
 Sur un compte dont [un annuaire a changé l'adresse](scim#a-change-of-address) sans que personne l'ait prouvée, seul un lien envoyé à la nouvelle adresse fonctionne ; tout autre jeton donne `invalid_token`. Son utilisation retire d'abord l'ancien mot de passe, les seconds facteurs, les passkeys, les authentifications d'entreprise et les sessions, puis définit le mot de passe et confirme l'adresse.
 
@@ -423,7 +423,7 @@ Lorsqu'un second facteur est actif sur le compte, `totp/setup`, `totp/confirm`, 
 { "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
 ```
 
-Le premier facteur peut être enrôlé depuis une session ouverte avec le seul mot de passe. Le tampon de sécurité est renouvelé avant que le facteur ne devienne actif, ce qui met fin aux autres sessions, et la session en cours est réémise. Ces points de terminaison répondent `401` à une session ou à un jeton de configuration émis sous un tampon antérieur, et `/api/auth/mfa/verify` répond `invalid_challenge` à un tel défi. Un lien de vérification d'e-mail envoyé avant l'enrôlement cesse aussi de fonctionner. Un utilisateur qui a un mot de passe confirme l'adresse par une réinitialisation du mot de passe ; pour un compte qui n'en a pas, un administrateur envoie un nouvel e-mail de vérification (`POST /api/v1/profile/{userId}/send-verification-email`, voir l'[API d'administration](admin-api#send-verification-email)).
+Le premier facteur peut être enrôlé depuis une session ouverte avec le seul mot de passe. Le tampon de sécurité est renouvelé avant que le facteur ne devienne actif, ce qui met fin aux autres sessions, et la session en cours est réémise. Ces points de terminaison répondent `401` à une session émise sous un tampon antérieur. Un jeton de configuration émis sous un tampon antérieur reçoit `401` tant que le compte n'a aucun second facteur actif, et `403` `mfa_required` dès qu'il en a un. `/api/auth/mfa/verify` répond `invalid_challenge` à un défi émis sous un tampon antérieur. Un lien de vérification d'e-mail envoyé avant l'enrôlement cesse aussi de fonctionner. Un utilisateur qui a un mot de passe confirme l'adresse par une réinitialisation du mot de passe ; pour un compte qui n'en a pas, un administrateur envoie un nouvel e-mail de vérification (`POST /api/v1/profile/{userId}/send-verification-email`, voir l'[API d'administration](admin-api#send-verification-email)).
 
 ### État de la MFA {#mfa-status}
 
@@ -459,6 +459,8 @@ POST /api/auth/mfa/totp/confirm
 Lorsque la confirmation est la dernière étape d'une connexion par mot de passe d'un utilisateur marqué comme devant changer son mot de passe (elle a été faite avec un jeton de configuration), l'enrôlement est conservé, le jeton de configuration est consommé, et la réponse est `403 password_change_required` avec un `resetToken` (voir [Connexion](#login)). La confirmation WebAuthn ci-dessous fait de même.
 
 Avec un jeton de configuration, la confirmation achève une connexion ; un compte verrouillé est donc refusé avec `423 locked_out`, comme le refuse `/api/auth/mfa/verify`. Cela vaut aussi pour la confirmation WebAuthn ci-dessous.
+
+Confirmer un premier facteur active aussi l'authentification multifacteur pour le compte. Lorsque cela ne peut pas être écrit parce que le compte ne cesse de changer, le facteur est de nouveau retiré et la réponse est `409 concurrent_update` : rien n'a été enrôlé. Recommencez la configuration depuis la même session, ou avec le même jeton de configuration, qui expire au moment où il aurait expiré ; si quelqu'un d'autre a entre-temps mis fin aux sessions du compte, reconnectez-vous. Cela vaut aussi pour la confirmation WebAuthn ci-dessous.
 
 ### Configuration de WebAuthn / des passkeys {#webauthn--passkey-setup}
 
@@ -626,7 +628,11 @@ Renvoie les métadonnées du jeton :
 
 Les jetons inactifs ou invalides renvoient `{ "active": false }`. Prend en charge à la fois les jetons d'accès JWT et les jetons de rafraîchissement opaques.
 
+Lorsqu'un annuaire a donné une autre adresse e-mail au compte du jeton, la réponse est `{ "active": false }` jusqu'à ce que la nouvelle adresse soit prouvée, et elle le reste ensuite pour un jeton antérieur à la preuve (voir [Un changement d'adresse](scim#a-change-of-address)).
+
 Un serveur qui n'a lu aucune clé de signature ne peut pas juger un JWT et répond `503` `temporarily_unavailable` avec `Retry-After: 30`, et non `{ "active": false }` ; un jeton de rafraîchissement, qui n'a pas besoin de clé, est toujours inspecté.
+
+Un stockage qui ne peut pas être lu pendant que le jeton est jugé fait échouer la requête avec `500` `server_error`, de sorte que `{ "active": false }` n'est jamais la réponse pour un jeton que personne n'a pu vérifier. Redemandez.
 
 ## Endpoints de consentement {#consent-endpoints}
 

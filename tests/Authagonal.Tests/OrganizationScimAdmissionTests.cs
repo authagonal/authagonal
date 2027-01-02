@@ -968,6 +968,49 @@ public sealed class OrganizationScimAdmissionTests : IAsyncDisposable
 
     // ----- somebody never admitted, at a domain whose claim has lapsed -----
 
+    // An account the directory did not make, holding nothing but an invitation, may be the domain's new holder's.
+    [Theory]
+    [InlineData("invited", "patch", true, false)]
+    [InlineData("invited", "put", true, false)]
+    [InlineData("invited", "delete", true, false)]
+    [InlineData("invited", "patch", false, true)]
+    [InlineData("accepted", "patch", true, true)]
+    [InlineData("accepted", "delete", true, true)]
+    [InlineData("made", "patch", true, true)]
+    [InlineData("made", "delete", true, true)]
+    public async Task AtALapsedDomain_ADirectoryClosesNoAccountItOnlyInvited(
+        string kind, string by, bool lapsed, bool closes)
+    {
+        var directory = await DirectoryAsync();
+        const string email = "ada@acme.test";
+        string id;
+        if (kind == "made")
+        {
+            var made = await directory.PostAsJsonAsync(Users, new { userName = email, active = true });
+            Assert.Equal(HttpStatusCode.Created, made.StatusCode);
+            id = (await made.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        }
+        else
+        {
+            id = await InvitedAtAsync(email);
+            if (kind == "accepted")
+                await ActivateAsAdministratorAsync(id);
+        }
+
+        await LapseAsync(lapsed);
+
+        var path = $"{Users}/{id}";
+        var response = by switch
+        {
+            "patch" => await PatchAsync(directory, id, ("active", false)),
+            "put" => await directory.PutAsJsonAsync(path, new { userName = email, active = false }),
+            _ => await directory.DeleteAsync(path),
+        };
+
+        await SucceedsAsync(response);
+        Assert.Equal(!closes, (await _factory.UserStore.GetAsync(id))!.IsActive);
+    }
+
     private async Task LapseAsync(bool lapsed = true)
     {
         var organization = (await _factory.OrganizationStore.GetAsync(Acme))!;

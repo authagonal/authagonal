@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net;
 using System.Text;
 using Authagonal.Bff;
@@ -7,12 +6,20 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Authagonal.Tests;
 
 /// <summary>A sign-out always ends the session here, whatever the identity provider does.</summary>
 public sealed class BffLogoutOutageTests
 {
+    /// <summary>Only to stop a hang; nothing asserted depends on how long anything takes.</summary>
+    private static readonly TimeSpan Hang = TimeSpan.FromSeconds(30);
+
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan Pause = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(1);
+
     [Theory]
     [InlineData(Discovery.Unreachable)]
     [InlineData(Discovery.Unavailable)]
@@ -44,18 +51,31 @@ public sealed class BffLogoutOutageTests
     [Fact]
     public async Task ARevocationThatNeverAnswers_IsGivenUpOn()
     {
+        var clock = new RevocationClock();
         await using var idp = Idp.Start(Discovery.Works);
-        await using var host = await Host.StartAsync(idp.Authority);
-        var watch = Stopwatch.StartNew();
+        await using var host = await Host.StartAsync(idp.Authority, clock: clock);
+        var logout = host.LogoutAsync();
 
-        var response = await host.LogoutAsync();
+        // The first attempt's limit and the sign-out's own.
+        await clock.StartedAsync(Limit, 2);
+        await idp.RevocationReceived.WaitAsync(Hang);
+        clock.Advance(Limit - Tick);
+        Assert.False(logout.IsCompleted);
+        clock.Advance(Tick);
+        var response = await logout.WaitAsync(Hang);
 
-        // Two seconds for the revocation, and not the second attempt's as well.
-        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(4.4));
+        // Answered with the second attempt still to come.
+        Assert.Equal(1, idp.Revocations);
+        Assert.Empty(host.Warnings);
         AssertCookieCleared(response);
         Assert.Null(await host.Store.GetAsync("s1"));
         Assert.StartsWith($"{idp.Authority}/end?", response.Headers.Location!.ToString());
+
+        await clock.StartedAsync(Pause);
+        clock.Advance(Pause);
+        await clock.StartedAsync(Limit, 3);
         await UntilAsync(() => idp.Revocations == 2);
+        clock.Advance(Limit);
         await UntilAsync(() => host.Warnings.Count == 1);
         Assert.DoesNotContain("refresh-1", host.Warnings.Single());
     }
@@ -66,10 +86,17 @@ public sealed class BffLogoutOutageTests
     [InlineData(500, 503, 2, 1)]
     public async Task ARevocationAnswered5xx_IsTriedOnceMore(int first, int second, int requests, int warnings)
     {
+        var clock = new RevocationClock();
         await using var idp = Idp.Start(Discovery.Works, first, second);
-        await using var host = await Host.StartAsync(idp.Authority);
+        await using var host = await Host.StartAsync(idp.Authority, clock: clock);
 
-        var response = await host.LogoutAsync();
+        var logout = host.LogoutAsync();
+        if (requests == 2)
+        {
+            await clock.StartedAsync(Pause);
+            clock.Advance(Pause);
+        }
+        var response = await logout.WaitAsync(Hang);
 
         AssertCookieCleared(response);
         Assert.Null(await host.Store.GetAsync("s1"));
@@ -80,7 +107,7 @@ public sealed class BffLogoutOutageTests
 
     private static async Task UntilAsync(Func<bool> met)
     {
-        for (var i = 0; i < 100 && !met(); i++)
+        for (var i = 0; i < 300 && !met(); i++)
             await Task.Delay(100);
         Assert.True(met());
     }
@@ -93,10 +120,10 @@ public sealed class BffLogoutOutageTests
 
         using var request = new CancellationTokenSource();
         var logout = host.LogoutAsync(request.Token);
-        await idp.RevocationReceived.WaitAsync(TimeSpan.FromSeconds(10));
+        await idp.RevocationReceived.WaitAsync(Hang);
         request.Cancel();
         await Record.ExceptionAsync(() => logout);
-        for (var i = 0; i < 60 && await host.Store.GetAsync("s1") is not null; i++)
+        for (var i = 0; i < 300 && await host.Store.GetAsync("s1") is not null; i++)
             await Task.Delay(100);
 
         Assert.Null(await host.Store.GetAsync("s1"));
@@ -201,13 +228,16 @@ public sealed class BffLogoutOutageTests
             Store = app.Services.GetRequiredService<IBffSessionStore>();
         }
 
-        public static async Task<Host> StartAsync(string authority, string? postLogoutRedirectUri = null)
+        public static async Task<Host> StartAsync(
+            string authority, string? postLogoutRedirectUri = null, TimeProvider? clock = null)
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseTestServer();
             var warnings = new ConcurrentQueue<string>();
             builder.Logging.AddProvider(new RevocationWarnings(warnings));
             builder.Services.AddSingleton<IBffSessionStore, CancellableStore>();
+            if (clock is not null)
+                builder.Services.AddSingleton(clock);
             builder.Services.AddAuthagonalBff(o =>
             {
                 o.Authority = authority;
@@ -286,5 +316,34 @@ public sealed class BffLogoutOutageTests
         }
 
         public void Dispose() { }
+    }
+}
+
+/// <summary>A clock that moves only when told to, and says which waits have been started on it.</summary>
+internal sealed class RevocationClock : TimeProvider
+{
+    private readonly FakeTimeProvider _clock = new();
+    private readonly ConcurrentQueue<TimeSpan> _waits = new();
+
+    public override long TimestampFrequency => _clock.TimestampFrequency;
+    public override long GetTimestamp() => _clock.GetTimestamp();
+    public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
+    public void Advance(TimeSpan by) => _clock.Advance(by);
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = _clock.CreateTimer(callback, state, dueTime, period);
+        _waits.Enqueue(dueTime);
+        return timer;
+    }
+
+    /// <summary>Returns once <paramref name="count"/> waits of this length have been started, so that an advance
+    /// cannot come before the wait it is meant to end.</summary>
+    public async Task StartedAsync(TimeSpan length, int count = 1)
+    {
+        for (var i = 0; i < 3000 && _waits.Count(w => w == length) < count; i++)
+            await Task.Delay(10);
+        var started = _waits.Count(w => w == length);
+        Assert.True(started >= count, $"{started} of {count} waits of {length} were started");
     }
 }

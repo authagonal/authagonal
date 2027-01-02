@@ -1,4 +1,3 @@
-using System.Globalization;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
@@ -21,6 +20,7 @@ public static class UserinfoEndpoint
             IUserStore userStore,
             IScimGroupStore scimGroupStore,
             IOrganizationMembershipStore organizationMemberships,
+            Authagonal.Protocol.IOidcSubjectResolver subjectResolver,
             IRevokedTokenStore revokedTokenStore,
             Authagonal.Core.Services.ITenantContext tenantContext,
             CancellationToken ct) =>
@@ -117,8 +117,9 @@ public static class UserinfoEndpoint
             if (!user.IsActive)
                 return UnauthorizedWithChallenge();
 
-            // For the same reason: a directory gave the account another address, which nobody has proven since.
-            if (MovedAddress.Ends(user, result.Claims.TryGetValue("iat", out var iat) ? Convert.ToInt64(iat, CultureInfo.InvariantCulture) : 0))
+            // For the same reason: a directory gave the account another address, and the token is from before that
+            // or from before the new address was proven.
+            if (MovedAddress.Ends(user, result.Claims))
                 return UnauthorizedWithChallenge();
 
             var claims = new Dictionary<string, object?> { ["sub"] = user.Id };
@@ -170,10 +171,16 @@ public static class UserinfoEndpoint
             // they say which customer this token acts for, which a multi-customer resource server has
             // to know before it has decided whether it cares about a name. Only org_name is profile
             // data — it is presentation, and nothing should authorise on it.
-            CopyStringFromToken("org_id");
-            CopyStringFromToken("org_slug");
-            if (hasProfile)
-                CopyStringFromToken("org_name");
+            // Left off once the person has been removed from or suspended in the organization since the token was
+            // issued. The token stays good for the person.
+            var organizationStands = await TokenOrganization.StandsAsync(subjectResolver, user.Id, result.Claims, ct);
+            if (organizationStands)
+            {
+                CopyStringFromToken("org_id");
+                CopyStringFromToken("org_slug");
+                if (hasProfile)
+                    CopyStringFromToken("org_name");
+            }
 
             if (scopes.Contains(StandardScopes.Roles, StringComparer.Ordinal)
                 && ReadStringArray(result.Claims, "roles") is { Count: > 0 } tokenRoles)
@@ -193,7 +200,7 @@ public static class UserinfoEndpoint
                 // rule the token's own groups claim is made by.
                 var groups = await OrganizationGroups.ForTokenAsync(
                     await scimGroupStore.GetGroupsByUserIdAsync(user.Id, ct), user.Id,
-                    result.Claims.TryGetValue("org_id", out var orgId) ? orgId as string : null,
+                    organizationStands && result.Claims.TryGetValue("org_id", out var orgId) ? orgId as string : null,
                     organizationMemberships, ct);
                 if (groups.Count > 0)
                 {

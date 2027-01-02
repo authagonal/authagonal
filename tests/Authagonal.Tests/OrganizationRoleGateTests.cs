@@ -145,7 +145,8 @@ public sealed class OrganizationRoleGateTests
     /// token carries the member's membership roles, and the approval gates must grant the same scope.
     /// </summary>
     private static async Task<(HttpStatusCode Approve, string[] Scopes, string[] Roles)> RunDeviceAsync(
-        string[] membershipRoles, bool approveOnly = false, string[]? groupRoles = null)
+        string[] membershipRoles, bool approveOnly = false, string[]? groupRoles = null,
+        Func<AuthagonalTestFactory, AuthUser, Task>? seed = null, bool restrictToOrgA = true)
     {
         await using var f = new AuthagonalTestFactory();
         var http = f.CreateClient(new() { AllowAutoRedirect = false });
@@ -155,10 +156,11 @@ public sealed class OrganizationRoleGateTests
         var dc = (await f.ClientStore.GetAsync(AuthagonalTestFactory.AdminClientId))!;
         dc.AllowedGrantTypes = ["client_credentials", GrantTypes.DeviceCode];
         dc.AllowedScopes = ["openid", Staff, StandardScopes.Roles];
-        dc.RestrictedToOrganizationIds = [OrgA];
+        if (restrictToOrgA) dc.RestrictedToOrganizationIds = [OrgA];
         await f.ClientStore.UpsertAsync(dc);
         f.OrganizationStore.With(OrgA, SlugA, "Acme Corporation");
         f.OrganizationMembershipStore.With(OrgA, user.Id, MembershipStatus.Active, membershipRoles);
+        if (seed is not null) await seed(f, user);
         await ((IOrganizationMembershipStore)f.OrganizationMembershipStore).SetGroupRolesAsync(OrgA, user.Id, groupRoles ?? [], DateTimeOffset.UtcNow);
         var login = await http.PostAsJsonAsync("/api/auth/login", new { email = "test@example.com", password = "Test1234!" });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
@@ -219,6 +221,47 @@ public sealed class OrganizationRoleGateTests
         var (status, scopes, _) = await RunDeviceAsync(["Member"]);
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.DoesNotContain(Staff, scopes);
+    }
+
+    /// <summary>A group holding <paramref name="member"/> (or else the user), which the tenant's mapping gives the Administrator role.</summary>
+    private static Func<AuthagonalTestFactory, AuthUser, Task> MappedGroup(string? owner = null, string? member = null) =>
+        async (f, user) =>
+        {
+            await f.ScimGroupStore.CreateAsync(new ScimGroup { Id = "grp-1", DisplayName = "Staff", OrganizationId = owner, MemberUserIds = [member ?? user.Id], CreatedAt = DateTimeOffset.UtcNow });
+            await f.ScimGroupRoleMappingStore.SetAsync(new ScimGroupRoleMapping { GroupId = "grp-1", Role = "Administrator" });
+        };
+
+    /// <summary>The same when the tenant's mapping of a SCIM group gives the role, as at authorize.</summary>
+    [Fact]
+    public async Task DeviceClientRestrictedToOneOrganisation_ScimGroupMappedRole_KeepsTheGatedScope_AtInfoAndApproval()
+    {
+        var (status, scopes, seen) = await RunDeviceAsync(["Member"], seed: MappedGroup());
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains(Staff, scopes);
+        Assert.Contains("Administrator", seen);
+        Assert.Contains(Staff, seen); // the info screen offered it too
+    }
+
+    [Fact]
+    public async Task DeviceClientWithNoOrganisationSelected_ScimGroupMappedRole_LeavesTheGatesOnTheAccountsOwnRoles()
+    {
+        var (status, scopes, seen) = await RunDeviceAsync(["Member"], seed: MappedGroup(), restrictToOrgA: false);
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.DoesNotContain(Staff, scopes);
+        Assert.DoesNotContain(Staff, seen);
+    }
+
+    /// <summary>A mapping the token does not read: an organisation's own group, and a group the person is not in.</summary>
+    [Theory]
+    [InlineData("organization:" + OrgA, null)]
+    [InlineData(null, "somebody-else")]
+    public async Task DeviceClientRestrictedToOneOrganisation_MappedRoleTheTokenDoesNotCarry_StillDropsTheScope(string? owner, string? member)
+    {
+        var (status, scopes, seen) = await RunDeviceAsync(["Member"], seed: MappedGroup(owner, member));
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.DoesNotContain(Staff, scopes);
+        Assert.DoesNotContain(Staff, seen); // nor did the info screen offer it
+        Assert.DoesNotContain("Administrator", seen);
     }
 
     [Fact]

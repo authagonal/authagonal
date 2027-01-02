@@ -49,7 +49,7 @@ public sealed class UserEntity : ITableEntity
 
     public static UserEntity FromModel(AuthUser user) => new()
     {
-        PartitionKey = user.Id,
+        PartitionKey = TableKey.ForUserId(user.Id),
         RowKey = ProfileRowKey,
         Email = user.Email,
         NormalizedEmail = user.NormalizedEmail,
@@ -101,7 +101,7 @@ public sealed class UserEntity : ITableEntity
 
     private AuthUser ToModelCore(EnvPartitioner partitioner) => new()
     {
-        Id = partitioner.Strip(PartitionKey),
+        Id = TableKey.UserIdOf(partitioner.Strip(PartitionKey)),
         Email = Email,
         NormalizedEmail = NormalizedEmail,
         PasswordHash = PasswordHash,

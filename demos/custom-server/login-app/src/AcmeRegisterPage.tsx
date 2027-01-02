@@ -16,9 +16,7 @@ export default function AcmeRegisterPage() {
 
   return (
     <div onSubmitCapture={requireConsent}>
-      <RegisterPage />
-
-      <label htmlFor="terms" className="flex items-start gap-2 text-[13px] text-gray-600 cursor-pointer mt-4">
+      <label htmlFor="terms" className="flex items-start gap-2 text-[13px] text-gray-600 cursor-pointer mb-4">
         <input
           id="terms"
           type="checkbox"
@@ -38,10 +36,12 @@ export default function AcmeRegisterPage() {
         </span>
       </label>
       {refused && !agreed && (
-        <div className="mt-3">
+        <div className="mb-4">
           <Alert variant="error">You must agree to the Terms of Service to continue.</Alert>
         </div>
       )}
+
+      <RegisterPage />
     </div>
   );
 }

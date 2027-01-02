@@ -77,7 +77,10 @@ public sealed class HealthCheckTests : IAsyncLifetime
         }
 
         public Task<IReadOnlyList<SigningKeyInfo>> GetAllAsync(CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<SigningKeyInfo>>([]);
+        {
+            Interlocked.Increment(ref _reads);
+            return Task.FromResult<IReadOnlyList<SigningKeyInfo>>([]);
+        }
 
         public Task StoreAsync(SigningKeyInfo key, CancellationToken ct = default) => Task.CompletedTask;
         public Task DeactivateKeyAsync(string keyId, CancellationToken ct = default) => Task.CompletedTask;

@@ -243,7 +243,8 @@ export class OidcClient {
     }, signal);
   }
 
-  /** Rejects when the provider answers 5xx or not at all, so that the caller can try again. */
+  /** Rejects when the provider answers 5xx or 429, or not at all, so that the caller can try again. Any other
+   * refusal is final: it is logged, with the status only, and the promise resolves. */
   async revoke(clientId: string, clientSecret: string, refreshToken: string): Promise<void> {
     const m = await this.meta();
     if (!m.revocation_endpoint) return;
@@ -253,7 +254,15 @@ export class OidcClient {
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId, client_secret: clientSecret }),
     });
-    if (res.status >= 500) throw new BffTokenError(`Revocation endpoint returned ${res.status}.`, res.status);
+    if (res.status >= 500 || res.status === 429) {
+      throw new BffTokenError(`Revocation endpoint returned ${res.status}.`, res.status, undefined, retryAfterSeconds(res));
+    }
+    if (!res.ok) {
+      console.warn(
+        `[authagonal-bff] refresh-token revocation failed: the revocation endpoint returned ${res.status}. ` +
+          'The token was not revoked.',
+      );
+    }
   }
 
   private async postToken(endpoint: string, form: Record<string, string>, signal?: AbortSignal): Promise<TokenResult> {

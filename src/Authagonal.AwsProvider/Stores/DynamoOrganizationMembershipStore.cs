@@ -23,6 +23,8 @@ public sealed class DynamoOrganizationMembershipStore(
     EnvPartitioner partitioner,
     IChangeWriter? tombstones = null) : IOrganizationMembershipStore
 {
+    private const int MaxAttempts = 50;
+
     private string OrgPk(string organizationId) => partitioner.PK($"org|{organizationId}");
     private string UserPk(string userId) => partitioner.PK($"user|{userId}");
 
@@ -61,8 +63,7 @@ public sealed class DynamoOrganizationMembershipStore(
         var reverse = Dyn.Item(userPk, membership.OrganizationId);
         reverse.PutS("data", json);
 
-        await orgMembers.PutAsync(forward, ct).ConfigureAwait(false);
-        await userMemberships.PutAsync(reverse, ct).ConfigureAwait(false);
+        await WriteBothAsync(new Put { TableName = orgMembers.Name, Item = forward }, reverse, ct).ConfigureAwait(false);
 
         if (tombstones is not null)
         {
@@ -79,22 +80,29 @@ public sealed class DynamoOrganizationMembershipStore(
         var userPk = UserPk(membership.UserId);
         var forward = Dyn.Item(orgPk, membership.UserId);
         forward.PutS("data", json);
-
-        // The forward row is the membership, so it carries the condition; the other follows it.
-        var written = expected is null
-            ? await orgMembers.PutIfAbsentAsync(forward, ct).ConfigureAwait(false)
-            : await orgMembers.GetAsync(orgPk, membership.UserId, ct).ConfigureAwait(false) is { } stored
-                && Read(stored).IsSameRowAs(expected)
-                && await orgMembers.PutIfAttrsEqualAsync(
-                    forward, new Dictionary<string, string> { ["data"] = stored.GetStr("data") }, ct).ConfigureAwait(false);
-        // The SDK makes a write whose answer it lost again, and that one finds the row the first one wrote, which
-        // the other row and the change log have still to follow.
-        if (!written && (await GetAsync(membership.OrganizationId, membership.UserId, ct).ConfigureAwait(false))?.IsSameRowAs(membership) != true)
-            return false;
-
         var reverse = Dyn.Item(userPk, membership.OrganizationId);
         reverse.PutS("data", json);
-        await userMemberships.PutAsync(reverse, ct).ConfigureAwait(false);
+
+        // The forward row is the membership, so it carries the condition; the other is written with it.
+        var put = new Put { TableName = orgMembers.Name, Item = forward };
+        var written = false;
+        if (expected is null)
+        {
+            put.ConditionExpression = "attribute_not_exists(pk)";
+            written = await WriteBothAsync(put, reverse, ct).ConfigureAwait(false);
+        }
+        else if (await orgMembers.GetAsync(orgPk, membership.UserId, ct).ConfigureAwait(false) is { } stored
+            && Read(stored).IsSameRowAs(expected))
+        {
+            put.ConditionExpression = "#data = :data";
+            put.ExpressionAttributeNames = new Dictionary<string, string> { ["#data"] = "data" };
+            put.ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":data"] = new() { S = stored.GetStr("data") } };
+            written = await WriteBothAsync(put, reverse, ct).ConfigureAwait(false);
+        }
+        // The SDK makes a write whose answer it lost again, and that one can find the row the first one wrote,
+        // which the change log has still to follow.
+        if (!written && (await GetAsync(membership.OrganizationId, membership.UserId, ct).ConfigureAwait(false))?.IsSameRowAs(membership) != true)
+            return false;
 
         if (tombstones is not null)
         {
@@ -124,8 +132,8 @@ public sealed class DynamoOrganizationMembershipStore(
                 membership.UpdatedAt = updatedAt;
                 var next = Dyn.Item(pk, sk);
                 next.PutS("data", JsonSerializer.Serialize(membership, AwsJsonContext.Default.OrganizationMembership));
-                if (!await table.PutIfAttrsEqualAsync(
-                        next, new Dictionary<string, string> { ["data"] = stored.GetStr("data") }, ct).ConfigureAwait(false))
+                if (!await PastTransactionsAsync(() => table.PutIfAttrsEqualAsync(
+                        next, new Dictionary<string, string> { ["data"] = stored.GetStr("data") }, ct), ct).ConfigureAwait(false))
                     continue;
 
                 if (tombstones is not null)
@@ -146,8 +154,10 @@ public sealed class DynamoOrganizationMembershipStore(
         // reverse row stranded forever if the two ever fell out of sync), but also no tombstone for a
         // row that was never there: ALL_OLD comes back null when nothing was removed, and that is
         // exactly when this store should stay silent about that row in the change log.
-        var forwardRemoved = await orgMembers.DeleteIfExistsReturningAsync(orgPk, userId, ct).ConfigureAwait(false);
-        var reverseRemoved = await userMemberships.DeleteIfExistsReturningAsync(userPk, organizationId, ct).ConfigureAwait(false);
+        var forwardRemoved = await PastTransactionsAsync(
+            () => orgMembers.DeleteIfExistsReturningAsync(orgPk, userId, ct), ct).ConfigureAwait(false);
+        var reverseRemoved = await PastTransactionsAsync(
+            () => userMemberships.DeleteIfExistsReturningAsync(userPk, organizationId, ct), ct).ConfigureAwait(false);
 
         if (tombstones is not null)
         {
@@ -157,6 +167,60 @@ public sealed class DynamoOrganizationMembershipStore(
                 await tombstones.WriteAsync("UserMemberships", userPk, organizationId, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Writes both rows in one transaction, so that a write beside this one finds both or neither. False, with neither
+    /// written, where the condition on the forward row does not hold.
+    /// </summary>
+    private async Task<bool> WriteBothAsync(
+        Put forward, Dictionary<string, AttributeValue> reverse, CancellationToken ct)
+    {
+        var request = new TransactWriteItemsRequest
+        {
+            TransactItems =
+            [
+                new TransactWriteItem { Put = forward },
+                new TransactWriteItem { Put = new Put { TableName = userMemberships.Name, Item = reverse } },
+            ],
+        };
+
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await orgMembers.Client.TransactWriteItemsAsync(request, ct).ConfigureAwait(false);
+                return true;
+            }
+            catch (TransactionCanceledException ex) when (ex.CancellationReasons is [{ Code: "ConditionalCheckFailed" }, ..])
+            {
+                return false;
+            }
+            // Another write of one of the rows in flight, or throttling: the SDK does not send a transaction again.
+            catch (TransactionCanceledException) when (attempt < MaxAttempts)
+            {
+                await BackoffAsync(attempt, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>A write of one item that meets a transaction in flight over it is refused, and is sent again.</summary>
+    private static async Task<T> PastTransactionsAsync<T>(Func<Task<T>> write, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await write().ConfigureAwait(false);
+            }
+            catch (TransactionConflictException) when (attempt < MaxAttempts)
+            {
+                await BackoffAsync(attempt, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static Task BackoffAsync(int attempt, CancellationToken ct) =>
+        Task.Delay(Random.Shared.Next(1, Math.Min(2 << Math.Min(attempt, 5), 50) + 1), ct);
 
     private static OrganizationMembership Read(Dictionary<string, AttributeValue> item)
         => JsonSerializer.Deserialize(item.GetStr("data"), AwsJsonContext.Default.OrganizationMembership)!;

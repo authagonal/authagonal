@@ -88,12 +88,22 @@ public static class SamlEndpoints
         Authagonal.Core.Services.ITenantContext tenantContext,
         Authagonal.Core.Services.ISecretProvider secretProvider,
         IOptions<CacheOptions> cacheOptions,
+        Authagonal.Core.Services.IRateLimiter rateLimiter,
         ILogger<Program> logger,
         CancellationToken ct)
     {
         var config = await samlStore.GetAsync(connectionId, ct);
         if (config is null)
             return Results.NotFound(new { error = "not_found", error_description = $"SAML connection '{connectionId}' not found" });
+
+        // Anonymous, and each hit stores a request row, so it has a budget of its own: as large as the one the ACS
+        // route gives the same sign-in, and keyed the same way.
+        var loginPeer = Services.Cluster.InternalEndpointGuard.SourceQuotaKey(httpContext);
+        if (await rateLimiter.IsRateLimitedAsync($"saml-login|{connectionId}|{loginPeer}", 60, TimeSpan.FromMinutes(1), ct))
+        {
+            logger.LogWarning("SAML login rate limit hit for connection {ConnectionId}", connectionId);
+            return Results.StatusCode(429);
+        }
 
         // Parse IdP metadata (cached)
         var metadata = await GetCachedMetadataAsync(config, metadataParser, memoryCache, cacheOptions.Value, ct);
@@ -240,7 +250,7 @@ public static class SamlEndpoints
                 logger.LogWarning("SAML response exceeds {Max} bytes; refusing", MaxSamlResponseBytes);
                 return RedirectWithError(relayState, "saml_error", "SAML response is too large.");
             }
-            var responseXml = System.Text.Encoding.UTF8.GetString(responseBytes);
+            var responseXml = Services.Saml.SamlResponseParser.DecodeMessage(responseBytes);
             var quickDoc = Services.Saml.SamlResponseParser.LoadHardened(responseXml);
             expectedInResponseTo = quickDoc.DocumentElement?.Attributes?["InResponseTo"]?.Value;
         }
@@ -559,6 +569,9 @@ public static class SamlEndpoints
                     "The IdP sent a transient NameID and no stable identifier. Configure a persistent or emailAddress NameID format at your IdP, or assert an object-id attribute.");
             }
         }
+        // Once more from here where another sign-in takes the address while this one is creating its account.
+        var lookedAgain = false;
+    LookUp:
         var existingLogin = await userStore.FindLoginAsync(provider, providerKey, ct);
         var user = existingLogin is not null ? await userStore.GetAsync(existingLogin.UserId, ct) : null;
         // Set only when this request creates the account, so a failed link can take it back.
@@ -604,7 +617,13 @@ public static class SamlEndpoints
         {
             var decided = await accountAdoption.DecideAsync(existingByEmail, ct);
             if (decided.Refusal is { } refusal)
-                return RedirectWithError(relayState, "access_denied", refusal);
+            {
+                // Looking again, the account is most likely one whose login is still being written: the next sign-in
+                // finds it, or is told why this connection may not have it.
+                return lookedAgain
+                    ? RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined))
+                    : RedirectWithError(relayState, "access_denied", refusal);
+            }
             await accountAdoption.EvictAsync(decided, ct);
 
             user = existingByEmail;
@@ -694,7 +713,24 @@ public static class SamlEndpoints
                 UserInviteOperations.NoteAccepted(user, email, logger);
             }
 
-            await userStore.CreateAsync(user, ct);
+            try
+            {
+                await userStore.CreateAsync(user, ct);
+            }
+            // Where the address has been taken since it was looked up, most likely by this same person's first
+            // sign-in elsewhere, the lookup and everything decided from it are run again, once, as for any later
+            // sign-in. The collision itself is no ground for linking anything.
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                if (await userStore.FindByEmailAsync(email, ct) is null)
+                    throw;
+                if (lookedAgain)
+                    return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+                logger.LogInformation(
+                    "SAML sign-in for {Email} found the address taken while creating the account; looking again", email);
+                lookedAgain = true;
+                goto LookUp;
+            }
             createdUser = true;
 
             try
@@ -764,10 +800,21 @@ public static class SamlEndpoints
                 logger.LogWarning("SAML login for user {UserId} stopped: its address was confirmed while signing in", user.Id);
                 return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
             }
-            user = await FederatedAdoptionReset.AdoptAsync(
-                user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
-                userStore, mfaStore, grantStore,
-                httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, provesAddress: true, ct: ct);
+            try
+            {
+                user = await FederatedAdoptionReset.AdoptAsync(
+                    user, adoption == FederatedDomainTrust.Adoption.Trusted, config.OrganizationId,
+                    userStore, mfaStore, grantStore,
+                    httpContext.RequestServices.GetService<IRevokedTokenStore>(), logger, provesAddress: true, ct: ct);
+            }
+            // Nothing is linked. Where something was removed before the write that failed, the next sign-in removes
+            // it all again.
+            catch (Exception ex) when (ex is AdoptionNotWrittenException or UserNotFoundException)
+            {
+                var outcome = (ex as AdoptionNotWrittenException)?.Outcome ?? AccountWriteOutcome.NotFound;
+                logger.LogWarning("SAML login for user {UserId} stopped while the account was being adopted: {Outcome}", user.Id, outcome);
+                return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(outcome));
+            }
             // A sign-in through a provider trusted for the address accepts an invitation as a mailed link does.
             if (adoption == FederatedDomainTrust.Adoption.Trusted)
             {
@@ -794,9 +841,12 @@ public static class SamlEndpoints
         else if (!createdUser && !UserInviteOperations.HasAccepted(user)
             && string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase)
             && UserInviteOperations.HasRoomToNoteAccepted(user, logger)
-            && await FederatedDomainTrust.MayRecordLaterSignInAsync(
-                signInRules, organizationStore, ssoDomainStore, connectionId,
-                config.OrganizationId, config.AllowedDomains, emailDomain, logger, ct))
+            // Where this request has just adopted the account, that decision answers, without a second listing.
+            && (adoption != FederatedDomainTrust.Adoption.Refused
+                ? adoption == FederatedDomainTrust.Adoption.Trusted
+                : await FederatedDomainTrust.MayRecordLaterSignInAsync(
+                    signInRules, organizationStore, ssoDomainStore, connectionId,
+                    config.OrganizationId, config.AllowedDomains, emailDomain, logger, ct)))
         {
             var (outcome, current) = await FederatedSignInWrite.NoteAcceptedAsync(userStore, user, email, logger, ct);
             if (current is null)
@@ -805,6 +855,32 @@ public static class SamlEndpoints
                 return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(outcome));
             }
             user = current;
+        }
+
+        // What an account read again is refused with, where it was deleted, switched off or moved to another address
+        // since this request found it.
+        async Task<IResult?> RefusedAsync(AuthUser? stored)
+        {
+            if (stored is null)
+            {
+                logger.LogWarning("SAML login for user {UserId} stopped: the account was deleted meanwhile", user.Id);
+                return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.NotFound));
+            }
+            if (!stored.IsActive)
+            {
+                logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
+                return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
+            }
+            // Moved to another address since it was read above: this sign-in proved nothing of that one.
+            if (MovedAddress.IsMarked(stored))
+            {
+                logger.LogWarning("SAML login for user {UserId} stopped: its address was changed meanwhile", user.Id);
+                var (refusalCode, refusalMessage) = await MovedAddress.RefusalAsync(
+                    stored, MovedAddress.CompanyLoginMessage, ssoDomainStore, signInRules, ct);
+                return RedirectWithError(relayState, refusalCode, refusalMessage);
+            }
+
+            return null;
         }
 
         // Establish the federated identity link on first sign-in (provider/providerKey resolved above), or
@@ -819,6 +895,10 @@ public static class SamlEndpoints
                 ProviderKey = providerKey,
                 DisplayName = config.ConnectionName
             };
+            // Another sign-in may have linked this login since it was looked for: that link is not this one's to take
+            // off. An account made here has none.
+            var linkedBefore = !createdUser
+                && (await userStore.FindLoginAsync(provider, providerKey, ct))?.UserId == user.Id;
             try
             {
                 await userStore.AddLoginAsync(login, ct);
@@ -832,6 +912,22 @@ public static class SamlEndpoints
 
             logger.LogInformation("Linked external login {Provider}:{ProviderKey} to user {UserId}",
                 provider, providerKey, user.Id);
+
+            // The account can have been written since it was last read. One deleted, or moved to another address, which
+            // the provider was not asked about, is not left linked. One only switched off keeps the login, so that it
+            // can be used once the account is on again.
+            var linked = await userStore.GetAsync(user.Id, ct);
+            var elsewhere = linked is not null && !string.Equals(linked.Email, email, StringComparison.OrdinalIgnoreCase);
+            if ((linked is null || elsewhere) && !linkedBefore)
+                await userStore.RemoveLoginAsync(user.Id, provider, providerKey, ct);
+            if (await RefusedAsync(linked) is { } refusedAsLinked)
+                return refusedAsLinked;
+            // Moved by something that leaves no mark.
+            if (elsewhere)
+            {
+                logger.LogWarning("SAML login for user {UserId} stopped: its address was changed meanwhile", user.Id);
+                return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
+            }
         }
         // Somebody new proving the address of an account a directory moved takes this login off it, and replaces the
         // security stamp once it is off. Found still there after the last read of the account above, the login is
@@ -871,28 +967,27 @@ public static class SamlEndpoints
             // The binding accepts the organisation's invitation and may activate the membership, so the account is
             // asked for once more: a sign-in refused for a deactivation or a change of address does neither.
             var stored = await userStore.GetAsync(user.Id, ct);
-            if (stored is null)
-            {
-                logger.LogWarning("SAML login for user {UserId} stopped: the account was deleted meanwhile", user.Id);
-                return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.NotFound));
-            }
-            if (!stored.IsActive)
-            {
-                logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
-                return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
-            }
-            // Moved to another address since it was read above: this sign-in proved nothing of that one.
-            if (MovedAddress.IsMarked(stored))
+            if (await RefusedAsync(stored) is { } refused)
+                return refused;
+
+            var (organizationClaim, takeBackBinding) = await FederatedOrganizationBinding.BindUndoablyAsync(
+                organizationStore, memberships, userStore, config.OrganizationId, stored!, connectionId, logger,
+                httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct);
+
+            // And once more after it, for what landed while it was writing: the membership goes back as it was.
+            var bound = await userStore.GetAsync(user.Id, ct);
+            var refusedSince = await RefusedAsync(bound);
+            if (refusedSince is null && !string.Equals(bound!.NormalizedEmail, stored!.NormalizedEmail, StringComparison.Ordinal))
             {
                 logger.LogWarning("SAML login for user {UserId} stopped: its address was changed meanwhile", user.Id);
-                var (refusalCode, refusalMessage) = await MovedAddress.RefusalAsync(
-                    stored, MovedAddress.CompanyLoginMessage, ssoDomainStore, signInRules, ct);
-                return RedirectWithError(relayState, refusalCode, refusalMessage);
+                refusedSince = RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
             }
-
-            federationClaims.Add(await FederatedOrganizationBinding.BindAsync(
-                memberships, userStore, config.OrganizationId, user.Id, connectionId, logger,
-                httpContext.RequestServices.GetService<OrganizationGroupRoles>(), ct));
+            if (refusedSince is not null)
+            {
+                await takeBackBinding();
+                return refusedSince;
+            }
+            federationClaims.Add(organizationClaim);
 
             // Somebody removed and signing in through it again gets back what the removal took off their account.
             if (OrganizationOperations.HasClearedTag(user))
@@ -904,6 +999,9 @@ public static class SamlEndpoints
                 if (!user.IsActive)
                 {
                     logger.LogWarning("SAML login denied for deactivated user {UserId}", user.Id);
+                    await takeBackBinding();
+                    await FederatedOrganizationBinding.TakeBackRestoredTagAsync(
+                        organizationStore, memberships, userStore, config.OrganizationId, bound!, logger);
                     return RedirectWithError(relayState, "account_disabled", "Account has been deactivated.");
                 }
                 // Replaced since the login was found on the account: the session would carry the stamp of whoever
@@ -911,6 +1009,9 @@ public static class SamlEndpoints
                 if (!AuthEndpoints.SameStamp(user.SecurityStamp, stampThen))
                 {
                     logger.LogWarning("SAML login for user {UserId} stopped: the account's sessions were ended meanwhile", user.Id);
+                    await takeBackBinding();
+                    await FederatedOrganizationBinding.TakeBackRestoredTagAsync(
+                        organizationStore, memberships, userStore, config.OrganizationId, bound!, logger);
                     return RedirectWithError(relayState, "saml_error", FederatedSignInWrite.Stopped(AccountWriteOutcome.Declined));
                 }
             }
@@ -1361,12 +1462,22 @@ public static class SamlEndpoints
         Authagonal.Core.Services.ITenantContext tenantContext,
         Authagonal.Core.Services.ISecretProvider secretProvider,
         IOptions<CacheOptions> cacheOptions,
+        Authagonal.Core.Services.IRateLimiter rateLimiter,
         ILogger<Program> logger,
         CancellationToken ct)
     {
         var config = await samlStore.GetAsync(connectionId, ct);
         if (config is null)
             return Results.NotFound(new { error = "not_found", error_description = $"SAML connection '{connectionId}' not found" });
+
+        // Anonymous, so it has a budget of its own, both bindings together: as large as the one the ACS route gives
+        // a sign-in, and keyed the same way.
+        var sloPeer = Services.Cluster.InternalEndpointGuard.SourceQuotaKey(httpContext);
+        if (await rateLimiter.IsRateLimitedAsync($"saml-slo|{connectionId}|{sloPeer}", 60, TimeSpan.FromMinutes(1), ct))
+        {
+            logger.LogWarning("SAML logout rate limit hit for connection {ConnectionId}", connectionId);
+            return Results.StatusCode(429);
+        }
 
         var isPost = HttpMethods.IsPost(httpContext.Request.Method);
         string? samlRequest, samlResponse;
@@ -1712,7 +1823,7 @@ public static class SamlEndpoints
                 var bytes = Convert.FromBase64String(value);
                 if (bytes.Length > SamlRedirectBinding.MaxRedirectMessageBytes)
                     throw new InvalidOperationException("SAML SLO message exceeds the size limit.");
-                xml = System.Text.Encoding.UTF8.GetString(bytes);
+                xml = SamlResponseParser.DecodeMessage(bytes);
             }
             else
             {

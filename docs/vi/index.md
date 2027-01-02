@@ -45,7 +45,7 @@ Một bản triển khai duy nhất, khép kín. Máy chủ và giao diện đă
   thứ gì đó đứng trước server trả lời một route, hãy bật nút của nó bằng
   [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication). Trang biết
   cần hiển thị nút nào từ `GET /api/auth/profile`, nên cách này hoạt động dù host phục vụ ứng dụng đăng nhập theo cách nào.
-- **Cấp phát TCC**: cấp phát theo mô hình Try-Confirm-Cancel vào các ứng dụng downstream khi một người dùng được tạo và tại thời điểm authorize ([Cấp phát](provisioning))
+- **Cấp phát TCC**: cấp phát theo mô hình Try-Confirm-Cancel vào các ứng dụng downstream khi một người dùng được tạo và tại thời điểm authorize (người dùng được mời thì tại thời điểm authorize, không phải lúc mời) ([Cấp phát](provisioning))
 - **Giao diện đăng nhập tùy biến thương hiệu**: cấu hình lúc chạy qua một tệp JSON, logo, màu sắc, CSS custom property, không cần build lại; đã bản địa hóa sang 11 ngôn ngữ
 - **Auth Hook**: khả năng mở rộng qua `IAuthHook` cho ghi nhật ký kiểm toán, kiểm tra hợp lệ tùy chỉnh, webhook
 - **Điểm mở rộng mã hóa PII**: các điểm mở rộng `IFieldCipher` / `IIndexTokenizer` để mã hóa dữ liệu lưu trữ ở cấp trường, kèm tìm kiếm bằng blind index có khóa (HMAC); mã khôi phục được mã hóa qua `ISecretProvider`

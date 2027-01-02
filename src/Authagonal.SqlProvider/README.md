@@ -57,7 +57,8 @@ CREATE TABLE "Users" (
 );
 ```
 
-Table names match the other backends one-for-one.
+The store tables have the same names as on DynamoDB. Azure Table Storage differs: it has a `UserRoles` table,
+which SQL does not, and no `UserEmailDomains` or `UserEmailLocalPrefixes`.
 
 `COLLATE "C"` is load-bearing. The key scheme is byte-ordinal throughout — prefix bounds, the
 env-partition range, the grant expiry sweep, keyset paging — and a database created with a linguistic

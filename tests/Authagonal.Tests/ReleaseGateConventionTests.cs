@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Authagonal.Tests.Infrastructure;
 
 namespace Authagonal.Tests;
 
@@ -41,7 +42,7 @@ public sealed class ReleaseGateConventionTests
     [Fact]
     public void EveryPublishingJobIsGatedOnTheTestSuite()
     {
-        var path = Path.Combine(RepositoryRoot(), ".github", "workflows", "release.yml");
+        var path = Path.Combine(Repository.Root(), ".github", "workflows", "release.yml");
         Assert.True(File.Exists(path), $"Expected the release workflow at '{path}'.");
 
         var jobs = ReadJobs(File.ReadAllText(path));
@@ -75,7 +76,7 @@ public sealed class ReleaseGateConventionTests
     [Fact]
     public void TheGateJobRunsTheDotnetTestSuite()
     {
-        var release = File.ReadAllText(Path.Combine(RepositoryRoot(), ".github", "workflows", "release.yml"));
+        var release = File.ReadAllText(Path.Combine(Repository.Root(), ".github", "workflows", "release.yml"));
         var jobs = ReadJobs(release);
 
         // The gate is allowed to be a reusable-workflow call; follow it to whatever runs the tests.
@@ -83,7 +84,7 @@ public sealed class ReleaseGateConventionTests
         var called = Regex.Match(body, @"uses:\s*\./(?<path>\.github/workflows/[A-Za-z0-9._-]+)");
         if (called.Success)
         {
-            var calledPath = Path.Combine(RepositoryRoot(), called.Groups["path"].Value.Replace('/', Path.DirectorySeparatorChar));
+            var calledPath = Path.Combine(Repository.Root(), called.Groups["path"].Value.Replace('/', Path.DirectorySeparatorChar));
             Assert.True(File.Exists(calledPath), $"release.yml's '{GateJob}' job calls '{calledPath}', which does not exist.");
             body = File.ReadAllText(calledPath);
         }
@@ -170,14 +171,4 @@ public sealed class ReleaseGateConventionTests
     }
 
     private sealed record Job(string Body, string[] Needs);
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
 }

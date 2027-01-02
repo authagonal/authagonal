@@ -76,6 +76,8 @@ Authagonal 可以将认证联合到外部 OIDC 身份提供方（Google、Apple�
 | `InteractionPath` | 无 | 在对 `idp_hint` 请求进行联合认证之前显示的登录应用路径（必须以 `/` 开头） |
 | `OrganizationId` | 无 | 将连接限定在某个组织范围内，参见[自助 SSO](self-service-sso#organisation-scoped-connections) |
 
+使用 `UseUpstreamSubjectAsUserId` 时，含有 `/` 的上游 `sub` 可以登录，但路径中带 `{userId}` 的管理路由无法指向该账户。
+
 > **位于你自己私有网络中的 IdP。** `MetadataLocation` 必须是 https，并且默认必须解析为可公开路由的地址：对于它获取的每个 URL，Authagonal 都会拒绝内部目标，在 URL 层面检查一次，在套接字层面再检查一次。若要与本地部署的 IdP 进行联合，请在 [`Auth:AllowedInternalTargets`](configuration#outbound-fetches-ssrf-guard) 中列出它。这会覆盖整个交互过程，包括发现文档中指定的 `token_endpoint`、`userinfo_endpoint` 和 `jwks_uri`。https 仍然是必需的：该文档提供了用于验证每个上游 `id_token` 的密钥，而私有网络并不是安全信道。
 
 **方式 B，管理 API（用于运行时管理）：**
@@ -106,7 +108,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 | 端点 | 说明 |
 |---|---|
-| `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | 发起 OIDC 登录。生成 PKCE + state + nonce，从 `returnUrl` 推导上游作用域和透传参数，重定向到 IdP 的授权端点（如果存在 `loginHint`，会以 `login_hint` 的形式发送给上游）。未知连接返回 `404`。 |
+| `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | 发起 OIDC 登录。生成 PKCE + state + nonce，从 `returnUrl` 推导上游作用域和透传参数，重定向到 IdP 的授权端点（如果存在 `loginHint`，会以 `login_hint` 的形式发送给上游）。未知连接返回 `404`。每个连接和来源地址每分钟限 60 次；超过后返回 429。 |
 | `GET /oidc/callback` | 处理 IdP 回调。用授权码兑换令牌，验证 id_token，将每个非协议声明以 `federated:*` 的形式捕获到 Cookie 中，创建用户或让用户登录。当 IdP 返回错误时（例如取消登录），浏览器会到达 `/login?error=oidc_error&error_description=...`。在配置了[品牌配置集](branding#branding-sets)的主机上，如果 `state` 与浏览器的状态 Cookie 匹配，这次登录的 `returnUrl` 会添加到该地址。`state` 不会被消费，因此按“后退”回到提供方并在那里完成，仍可登录。 |
 
 ## 上游元数据与密钥轮换 {#upstream-metadata-and-key-rotation}
@@ -144,7 +146,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 - **nonce 验证**：nonce 与 state 一起存储，必须出现在 id_token 中并且一致
 - **state 验证**：一次性使用（通过 `IOidcStateStore` 原子消费，带过期时间持久化）**并且绑定浏览器**：登录时会设置一个作用于 `/oidc` 的 `SameSite=Lax` Cookie，它必须与回调中的 `state` 一致，因此攻击者无法把自己发起的联合流程的回调 URL 交给受害者来完成（登录 CSRF）
 - **id_token 签名验证**：密钥从 IdP 的 JWKS 端点获取；验证签发者、受众和有效期
-- **userinfo 后备**：如果 id_token 中不含邮箱，会尝试 userinfo 端点。userinfo 的 `sub` 必须与 id_token 的 `sub` 一致（OIDC Core 5.3.2），否则忽略该响应。当 id_token 带有邮箱但没有 `email_verified` 时，在首次登录接管现有账户之前、以及之后的登录将账户地址记录为已接受或证明[已变更的地址](scim#a-change-of-address)之前，也会读取该端点。如果此时无法读取 userinfo（出错、超时、`sub` 不一致），则不视为否认：首次登录仍会接管账户，之后的登录仍会记录或证明地址。如果首次登录的 id_token 声明 `email_verified: false` 且未给出邮箱，即使 userinfo 提供了地址并称其已验证，也不会创建账户
+- **userinfo 后备**：如果 id_token 中不含邮箱，会尝试 userinfo 端点。userinfo 的 `sub` 必须与 id_token 的 `sub` 一致（OIDC Core 5.3.2），否则忽略该响应。当 id_token 带有邮箱但没有 `email_verified` 时，在首次登录接管现有账户之前、以及之后的登录将账户地址记录为已接受或证明[已变更的地址](scim#a-change-of-address)之前，也会读取该端点。如果此时无法读取 userinfo（出错、超时、`sub` 不一致），则不视为否认：首次登录仍会接管账户，之后的登录仍会记录或证明地址。当它返回 `email_verified: false` 时，服务器会针对此连接、subject 和地址把这一回答记住一小时。在这一小时内，匹配的后续登录不会仅为记录地址而再次询问 userinfo，也不记录任何内容。因此，如果用户在此期间于提供方处验证了地址，它会在这一小时之后的某次登录时被记录。每个服务器进程在自己的内存中分别记住这一点。如果首次登录的 id_token 声明 `email_verified: false` 且未给出邮箱，即使 userinfo 提供了地址并称其已验证，也不会创建账户
 - **稳定的身份关联**：回访用户按提供方 + `sub` 解析，绝不仅凭邮箱。要按邮箱将联合身份关联到**已存在的**本地账户，需要连接的 `AllowedDomains` 覆盖该邮箱的域名（即管理员明确担保该 IdP 拥有该域名），或者在第一方连接上设置 `AutoLinkExistingByEmail`；当该域名被路由到其他连接时，关联会被拒绝。已经绑定到其他连接联合身份的账户，只有在当前连接是该域名的权威连接时才会被接管，此时旧的绑定会被移除。上游声明的 `email_verified` *不足以*夺取一个现有账户，而明确的 `false` 则排除接管。接管和创建还都受[其他组织已验证的域名](self-service-sso#domains-an-organization-has-verified)限制。此外，属于某个组织的连接不会在其所属组织未验证的域名下接管[属于其他组织的账户](self-service-sso#an-account-that-belongs-to-another-organization)。接管一个从未确认过邮箱、或已变更地址尚未得到证明的账户会[移除其先前的登录方式](self-service-sso#adopting-an-account-that-never-confirmed-its-email)
 - **域名强制**：设置了 `AllowedDomains` 时，该连接只能声明这些域名内的身份（否则返回 `access_denied`）
 - **JIT 需显式启用**：除非连接设置了 `JitProvisioningEnabled`，否则未知用户会以 `access_denied` 被拒绝。即使 JIT 适用，不声明 `email_verified` 的上游也无法创建账户，邮箱域名被路由到其他连接的连接同样不能

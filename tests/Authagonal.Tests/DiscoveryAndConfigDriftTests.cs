@@ -140,7 +140,7 @@ public sealed class DiscoveryAndConfigDriftTests : IAsyncDisposable
     [Fact]
     public void TheDocumentedCookieKeysAreTheOnesTheCodeReads()
     {
-        var root = RepositoryRoot();
+        var root = Repository.Root();
 
         var extensions = File.ReadAllText(Path.Combine(
             root, "src/Authagonal.Server/AuthagonalExtensions.cs".Replace('/', Path.DirectorySeparatorChar)));
@@ -162,16 +162,6 @@ public sealed class DiscoveryAndConfigDriftTests : IAsyncDisposable
                 text.Contains("Authentication:CookieDomain", StringComparison.Ordinal),
                 $"{name} does not document Authentication:CookieDomain, which costs the __Host- prefix");
         }
-    }
-
-    private static string RepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Authagonal.slnx")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
     }
 
     public ValueTask DisposeAsync() => _factory.DisposeAsync();

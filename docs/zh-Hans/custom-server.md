@@ -97,7 +97,7 @@ app.Run();
 |---|---|---|
 | `IEmailService` | 发送验证邮件、密码重置邮件和账户已存在邮件 | 设置了 `Email:ResendApiKey` 时使用内置的 Resend 发送器；否则为空操作（静默丢弃） |
 | `IAuthHook` | 对登录、注册和令牌事件进行拦截或审计 | 空操作 |
-| `IProvisioningOrchestrator` | 在用户创建时和授权时将用户预配到下游应用 | TCC 预配 |
+| `IProvisioningOrchestrator` | 在用户创建时和授权时将用户预配到下游应用（受邀用户在授权时预配，而不是在邀请时） | TCC 预配 |
 | `ISecretProvider` | 解析客户端密钥 | 明文（或在设置 `SecretProvider:VaultUri` 时使用 Key Vault） |
 
 #### 示例：审计钩子 {#example-audit-hook}
@@ -222,9 +222,29 @@ Docker 镜像自带默认的登录 SPA。NuGet 包则不带，因此库宿主需
 ```bash
 mkdir login-app && cd login-app
 npm init -y
+npm pkg set type=module scripts.build="vite build"
 npm install react react-dom react-router @authagonal/login
 npm install -D vite @vitejs/plugin-react typescript @types/react @types/react-dom
 ```
+
+`npm run build` 还需要一个作为起点的页面。将以下内容保存为 `login-app/index.html`：
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+下文的 `.tsx` 文件放在 `login-app/src/` 中，`vite.config.ts` 放在 `login-app/` 中。构建结果写入 `login-app/dist`，由[构建目标](#build-and-serve)复制到 `wwwroot`。
 
 ### npm 包导出的内容 {#what-the-npm-package-exports}
 

@@ -115,7 +115,7 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Confirma la dirección de correo electrónico del usuario con el token del correo de verificación. `GET` es el enlace en el que se hace clic en el correo: muestra una página de un solo clic y no cambia nada. El botón de la página envía el token con `POST`, y el navegador es redirigido a `/login?email_confirmed=1`. Un programa que llama a `POST` recibe JSON (el token también puede enviarse en un cuerpo JSON como `{ "token": "..." }`); la respuesta incluye un `appLink` opcional (destino de "continuar a la aplicación"). En una cuenta ya confirmada, pulsar el botón no agota el enlace, salvo que esa pulsación complete la toma de posesión de una cuenta sin contraseña: hasta que el enlace caduque, cambie la dirección de la cuenta u otra cosa cambie el sello de seguridad de la cuenta (un restablecimiento de contraseña, por ejemplo), pulsarlo de nuevo acepta la invitación que esté abierta en ese momento.
+Confirma la dirección de correo electrónico del usuario con el token del correo de verificación. `GET` es el enlace en el que se hace clic en el correo: muestra una página de un solo clic y no cambia nada. El botón de la página envía el token con `POST`, y el navegador es redirigido a `/login?email_confirmed=1`. Un programa que llama a `POST` recibe JSON (el token también puede enviarse en un cuerpo JSON como `{ "token": "..." }`); la respuesta incluye un `appLink` opcional (destino de "continuar a la aplicación"). Una confirmación que completa la [reclamación de una cuenta sin contraseña](user-upgrade) lleva en su lugar a elegir una contraseña: el navegador es redirigido a `/login/reset-password?p={token}`, y la respuesta JSON lleva la dirección completa de esa página en `setPasswordUrl` (`null` en otro caso). En una cuenta ya confirmada, pulsar el botón no agota el enlace, salvo que esa pulsación complete la toma de posesión de una cuenta sin contraseña: hasta que el enlace caduque, cambie la dirección de la cuenta u otra cosa cambie el sello de seguridad de la cuenta (un restablecimiento de contraseña, por ejemplo), pulsarlo de nuevo acepta la invitación que esté abierta en ese momento.
 
 Cuando el registro provino de un inicio de sesión, todas las direcciones `/login` a las que se lleva al navegador lo conservan: `continue_client` nombra el cliente y `returnUrl` contiene la solicitud a la que volver, cada uno cuando el registro lo tenía. Un `returnUrl` de más de 2048 caracteres se omite. Eso abarca la redirección de éxito, las redirecciones con `error=` y el enlace de inicio de sesión de las respuestas de enlace caducado y de correo ya confirmado de la página de un solo clic.
 
@@ -168,7 +168,7 @@ Content-Type: application/json
 }
 ```
 
-Siempre devuelve `200` (contra la enumeración). Si el usuario existe y tiene contraseña, o un directorio [cambió la dirección de la cuenta](scim#a-change-of-address) y nadie la ha demostrado, envía un correo de restablecimiento. A una cuenta así no se le envía nada cuando un restablecimiento de contraseña [no es una vía de entrada](scim#how-the-person-gets-back-in).
+Devuelve `200` exista o no la cuenta (contra la enumeración), salvo que la solicitud se rechace: demasiadas solicitudes desde una misma dirección (`429`), una comprobación antibot fallida donde haya una configurada (`400`) o la regla de inicio de sesión de más abajo (`403`). Ninguno de estos casos depende de la cuenta. Si el usuario existe y tiene contraseña, o un directorio [cambió la dirección de la cuenta](scim#a-change-of-address) y nadie la ha demostrado, o se confirmó la [reclamación de una cuenta sin contraseña](user-upgrade) y no se eligió ninguna contraseña, envía un correo de restablecimiento. A una cuenta así no se le envía nada cuando un restablecimiento de contraseña [no es una vía de entrada](scim#how-the-person-gets-back-in).
 
 El parámetro de consulta opcional `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) es el inicio de sesión que la persona está dejando. La interfaz de inicio de sesión predeterminada lo envía. El enlace de restablecimiento lo arrastra:
 
@@ -199,7 +199,7 @@ Content-Type: application/json
 | `token_expired` | El token ha caducado (validez predeterminada de 60 minutos, configurable mediante `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | La cuenta no dejó de cambiar mientras se escribía la contraseña (`409`). No se cambió nada y el enlace todavía se puede usar. |
 | `sign_in_method_not_allowed` | La organización del usuario almacenado no permite la contraseña (`403`, con `allowedMethods`). Se comprueba al canjear el token, así que también cubre un enlace enviado antes de la regla, y el token no se gasta. |
-| `address_changed_contact_admin` | El dominio de la dirección está [encaminado a una conexión](scim#how-the-person-gets-back-in), y la cuenta, cuya [dirección cambió un directorio](scim#a-change-of-address) y nadie ha demostrado, todavía tiene un inicio de sesión de empresa, una passkey o un segundo factor (`403`). No se elimina nada y el token no se gasta. El enlace de una invitación reenviada funciona. |
+| `address_changed_contact_admin` | El dominio de la dirección está [encaminado a una conexión](scim#how-the-person-gets-back-in), y la cuenta, cuya [dirección cambió un directorio](scim#a-change-of-address) y nadie ha demostrado, todavía tiene un inicio de sesión de empresa, una passkey o un segundo factor (`403`). No se elimina nada y el token no se gasta. Solo se rechaza una cuenta que todavía tenga uno de estos tres. Por eso, el enlace de una invitación que se envió de nuevo antes de que el dominio se encaminara sigue funcionando, porque al enviar de nuevo la invitación ya se habían eliminado todos. |
 
 En una cuenta cuya [dirección cambió un directorio](scim#a-change-of-address) y nadie ha demostrado, solo funciona un enlace enviado a la nueva dirección; cualquier otro token es `invalid_token`. Canjearlo elimina primero la contraseña anterior, los segundos factores, las passkeys, los inicios de sesión de empresa y las sesiones, y después establece la contraseña y confirma la dirección.
 
@@ -423,7 +423,7 @@ Con un segundo factor activo en la cuenta, `totp/setup`, `totp/confirm`, `webaut
 { "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
 ```
 
-El primer factor se puede inscribir desde una sesión iniciada solo con contraseña. El sello de seguridad se rota antes de que el factor quede activo, por lo que las demás sesiones terminan, y la actual se vuelve a emitir. Estos endpoints responden `401` a una sesión o un token de configuración inicial emitidos con un sello anterior, y `/api/auth/mfa/verify` responde `invalid_challenge` a una comprobación así. Un enlace de verificación de correo enviado antes de la inscripción también deja de funcionar. Un usuario con contraseña confirma la dirección mediante un restablecimiento de contraseña; para una cuenta sin ella, un administrador envía un nuevo correo de verificación (`POST /api/v1/profile/{userId}/send-verification-email`, véase la [API de administración](admin-api#send-verification-email)).
+El primer factor se puede inscribir desde una sesión iniciada solo con contraseña. El sello de seguridad se rota antes de que el factor quede activo, por lo que las demás sesiones terminan, y la actual se vuelve a emitir. Estos endpoints responden `401` a una sesión emitida con un sello anterior. Un token de configuración inicial emitido con un sello anterior recibe `401` mientras la cuenta no tenga ningún segundo factor activo, y `403` `mfa_required` una vez que tenga uno. `/api/auth/mfa/verify` responde `invalid_challenge` a una comprobación emitida con un sello anterior. Un enlace de verificación de correo enviado antes de la inscripción también deja de funcionar. Un usuario con contraseña confirma la dirección mediante un restablecimiento de contraseña; para una cuenta sin ella, un administrador envía un nuevo correo de verificación (`POST /api/v1/profile/{userId}/send-verification-email`, véase la [API de administración](admin-api#send-verification-email)).
 
 ### Estado de MFA {#mfa-status}
 
@@ -459,6 +459,8 @@ POST /api/auth/mfa/totp/confirm
 Cuando la confirmación es el último paso de un inicio de sesión con contraseña de un usuario marcado para cambiar su contraseña (se hizo con un token de configuración inicial), el registro se mantiene, el token de configuración inicial se consume y la respuesta es `403 password_change_required` con un `resetToken` (véase [Inicio de sesión](#login)). La confirmación de WebAuthn que sigue hace lo mismo.
 
 Con un token de configuración inicial, confirmar completa un inicio de sesión, por lo que una cuenta bloqueada se rechaza con `423 locked_out`, igual que la rechaza `/api/auth/mfa/verify`. Esto vale también para la confirmación de WebAuthn que sigue.
+
+Confirmar un primer factor activa además la autenticación multifactor en la cuenta. Cuando eso no se puede escribir porque la cuenta no deja de cambiar, el factor se vuelve a quitar y la respuesta es `409 concurrent_update`: no se ha inscrito nada. Empiece de nuevo la configuración desde la misma sesión, o con el mismo token de configuración inicial, que caduca cuando habría caducado; si entretanto otra persona ha cerrado las sesiones de la cuenta, inicie sesión otra vez. Esto vale también para la confirmación de WebAuthn de más abajo.
 
 ### Configuración inicial de WebAuthn / passkey {#webauthn--passkey-setup}
 
@@ -626,7 +628,11 @@ Devuelve los metadatos del token:
 
 Los tokens inactivos o no válidos devuelven `{ "active": false }`. Admite tanto tokens de acceso JWT como tokens de actualización opacos.
 
+Cuando un directorio ha dado a la cuenta del token otra dirección de correo, la respuesta es `{ "active": false }` hasta que se demuestre la nueva dirección, y lo sigue siendo después para un token anterior a la demostración (véase [Un cambio de dirección](scim#a-change-of-address)).
+
 Un servidor que no ha leído ninguna clave de firma no puede juzgar un JWT y responde `503` `temporarily_unavailable` con `Retry-After: 30`, no `{ "active": false }`; un token de actualización, que no necesita clave, se sigue inspeccionando.
+
+Un almacén que no se puede leer mientras se juzga el token hace que la solicitud falle con `500` `server_error`, de modo que `{ "active": false }` nunca es la respuesta para un token que nadie pudo comprobar. Vuelva a preguntar.
 
 ## Endpoints de consentimiento {#consent-endpoints}
 

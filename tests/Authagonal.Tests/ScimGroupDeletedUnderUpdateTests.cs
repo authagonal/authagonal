@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using Amazon.Runtime;
@@ -19,7 +20,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Authagonal.Tests;
 
-/// <summary>A group deleted while an update of it is under way stays deleted.</summary>
+/// <summary>
+/// A group deleted while an update of it is under way stays deleted, and one another PATCH wrote meanwhile keeps
+/// what that one added.
+/// </summary>
 public abstract class GroupDeletedUnderUpdateScenarios : IAsyncLifetime
 {
     private const string ScimClient = "scim-client";
@@ -137,6 +141,175 @@ public abstract class GroupDeletedUnderUpdateScenarios : IAsyncLifetime
         Assert.Null(_beforeNextWrite);
         Assert.Null(await plain.GetAsync(group.Id));
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task TwoPatchesAddingAMemberAtOnce_KeepBoth()
+    {
+        var plain = await StoreAsync();
+        var hooked = await StoreAsync(hooked: true);
+        await using var factory = new AuthagonalTestFactory
+        {
+            OverrideStores = services => services.AddSingleton<IScimGroupStore>(hooked),
+        };
+        using var client = factory.CreateClient();
+        await factory.SeedTestDataAsync();
+        var (_, token) = await factory.SeedScimClientAsync(ScimClient);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var group = Group("member-1");
+        group.MemberUserIds = [];
+        await plain.CreateAsync(group);
+        var ada = await ProvisionedAsync(client, "ada@example.com");
+        var bob = await ProvisionedAsync(client, "bob@example.com");
+        var url = $"/scim/v2/Groups/{group.Id}";
+        HttpResponseMessage? theirs = null;
+        _beforeNextWrite = async () => theirs = await client.PatchAsJsonAsync(url, Adding(bob));
+
+        var mine = await client.PatchAsJsonAsync(url, Adding(ada));
+
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (theirs!.StatusCode, mine.StatusCode));
+        Assert.Equal(new[] { ada, bob }.Order(), (await plain.GetAsync(group.Id))!.MemberUserIds.Order());
+    }
+
+    private static async Task<string> ProvisionedAsync(HttpClient client, string email)
+    {
+        var response = await client.PostAsJsonAsync("/scim/v2/Users",
+            new { userName = email, emails = new[] { new { value = email } }, active = true });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+    }
+
+    private static object Adding(string userId) => new
+    {
+        schemas = new[] { "urn:ietf:params:scim:api:messages:2.0:PatchOp" },
+        Operations = new[] { new { op = "add", path = "members", value = new[] { new { value = userId } } } },
+    };
+}
+
+/// <summary>A group that is never the one just read is given up on, as an organization's group is.</summary>
+public sealed class GroupKeptChangingUnderPatchTests
+{
+    [Fact]
+    public async Task APatchThatLosesEveryTime_Is503_AndWritesNothing()
+    {
+        var writes = 0;
+        await using var factory = new AuthagonalTestFactory();
+        factory.OverrideStores = services => services.AddSingleton(Intercept<IScimGroupStore>.Around(
+            factory.ScimGroupStore, (method, args, call) =>
+            {
+                if (method.Name != nameof(IScimGroupStore.TryUpdateAsync))
+                    return call();
+                writes++;
+                return Task.FromResult(false);
+            }));
+        using var client = factory.CreateClient();
+        await factory.SeedTestDataAsync();
+        var (_, token) = await factory.SeedScimClientAsync("scim-client");
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var group = new ScimGroup
+        {
+            Id = Guid.NewGuid().ToString("N"), DisplayName = "staff", OrganizationId = "scim-client",
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+        await factory.ScimGroupStore.CreateAsync(group);
+
+        var response = await client.PatchAsJsonAsync($"/scim/v2/Groups/{group.Id}", new
+        {
+            schemas = new[] { "urn:ietf:params:scim:api:messages:2.0:PatchOp" },
+            Operations = new[] { new { op = "replace", path = "displayName", value = "renamed" } },
+        });
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Contains("Send it again later", await response.Content.ReadAsStringAsync());
+        Assert.Equal(20, writes);
+        Assert.Equal("staff", (await factory.ScimGroupStore.GetAsync(group.Id))!.DisplayName);
+    }
+}
+
+/// <summary>A host's own store with no conditional write: it has <c>UpdateAsync</c> and no
+/// <c>TryUpdateAsync</c> of its own.</summary>
+public sealed class HostGroupStoreUpdateTests
+{
+    [Fact]
+    public async Task ATryUpdateOfADeletedGroup_DoesNotBringItBack()
+    {
+        IScimGroupStore store = new HostGroupStore(new InMemoryScimGroupStore());
+        var group = Group();
+        await store.CreateAsync(group);
+        await store.DeleteAsync(group.Id);
+
+        var written = await store.TryUpdateAsync(group);
+
+        Assert.Null(await store.GetAsync(group.Id));
+        Assert.False(written);
+    }
+
+    [Fact]
+    public async Task APatchOverlappingTheDelete_Is404_AndTheGroupStaysDeleted()
+    {
+        var rows = new InMemoryScimGroupStore();
+        var group = Group();
+        var deleted = false;
+        var host = new HostGroupStore(rows)
+        {
+            // The PATCH asks who has the externalId after reading the group and before writing it.
+            OnFindByExternalId = async () =>
+            {
+                deleted = true;
+                await rows.DeleteAsync(group.Id);
+            },
+        };
+        await using var factory = new AuthagonalTestFactory
+        {
+            OverrideStores = services => services.AddSingleton<IScimGroupStore>(host),
+        };
+        using var client = factory.CreateClient();
+        await factory.SeedTestDataAsync();
+        var (_, token) = await factory.SeedScimClientAsync("scim-client");
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        await rows.CreateAsync(group);
+
+        var response = await client.PatchAsJsonAsync($"/scim/v2/Groups/{group.Id}", new
+        {
+            schemas = new[] { "urn:ietf:params:scim:api:messages:2.0:PatchOp" },
+            Operations = new[] { new { op = "replace", path = "displayName", value = "renamed" } },
+        });
+
+        Assert.True(deleted);
+        Assert.Null(await rows.GetAsync(group.Id));
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    private static ScimGroup Group() => new()
+    {
+        Id = Guid.NewGuid().ToString("N"), DisplayName = "staff", ExternalId = $"ext-{Guid.NewGuid():N}",
+        OrganizationId = "scim-client", CreatedAt = DateTimeOffset.UtcNow,
+    };
+
+    private sealed class HostGroupStore(InMemoryScimGroupStore inner) : IScimGroupStore
+    {
+        public Func<Task>? OnFindByExternalId { get; init; }
+
+        public Task<ScimGroup?> GetAsync(string groupId, CancellationToken ct = default) => inner.GetAsync(groupId, ct);
+
+        public async Task<ScimGroup?> FindByExternalIdAsync(
+            string organizationId, string externalId, CancellationToken ct = default)
+        {
+            if (OnFindByExternalId is { } hook)
+                await hook();
+            return await inner.FindByExternalIdAsync(organizationId, externalId, ct);
+        }
+
+        public Task<(IReadOnlyList<ScimGroup> Groups, int TotalCount)> ListAsync(
+            string? organizationId, int startIndex, int count, CancellationToken ct = default)
+            => inner.ListAsync(organizationId, startIndex, count, ct);
+
+        public Task<IReadOnlyList<ScimGroup>> GetGroupsByUserIdAsync(string userId, CancellationToken ct = default)
+            => inner.GetGroupsByUserIdAsync(userId, ct);
+
+        public Task CreateAsync(ScimGroup group, CancellationToken ct = default) => inner.CreateAsync(group, ct);
+        public Task UpdateAsync(ScimGroup group, CancellationToken ct = default) => inner.UpdateAsync(group, ct);
+        public Task DeleteAsync(string groupId, CancellationToken ct = default) => inner.DeleteAsync(groupId, ct);
     }
 }
 

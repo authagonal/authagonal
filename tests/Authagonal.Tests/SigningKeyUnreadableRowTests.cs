@@ -107,6 +107,14 @@ public sealed class SigningKeyUnreadableRowTests(AzuriteFixture azurite)
         return key;
     }
 
+    /// <summary>A key past its expiry that is still marked active, and still within the time it is read for.</summary>
+    private static SigningKeyInfo ExpiredActiveKey()
+    {
+        var key = Key(ageDays: 90);
+        key.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        return key;
+    }
+
     private static SigningKeyInfo ExpiredPoisonRow() => Key(ageDays: 400, active: false, material: Poison);
 
     private static async Task<Node> StoredAsync(Node node, params SigningKeyInfo[] keys)
@@ -326,28 +334,55 @@ public sealed class SigningKeyUnreadableRowTests(AzuriteFixture azurite)
         new TableStorageHealthCheck(node.Store, Options.Create(new CacheOptions()))
             .CheckHealthAsync(new HealthCheckContext());
 
-    [Fact]
-    public async Task HealthCheck_WithAnotherActiveKeyThatSigns_IsDegradedAndNamesTheUnreadableKey()
+    // The store reads rows in key id order, so each of these is run with the unreadable key read first and read last.
+    [Theory]
+    [InlineData("a-unreadable", "b-signing")]
+    [InlineData("b-unreadable", "a-signing")]
+    public async Task HealthCheck_WithAnotherActiveKeyThatSigns_IsDegradedAndNamesTheUnreadableKey(
+        string unreadableId, string signingId)
     {
         using var node = await StoredAsync(
-            await NewAsync(), Named("a-unreadable", Key(material: Poison)), Named("b-signing", Key()));
+            await NewAsync(), Named(unreadableId, Key(material: Poison)), Named(signingId, Key()));
 
         var result = await ProbeAsync(node);
 
         Assert.Equal(HealthStatus.Degraded, result.Status);
-        Assert.Contains("a-unreadable", result.Description);
+        Assert.Contains(unreadableId, result.Description);
         Assert.Null(result.Exception);
     }
 
-    [Fact]
-    public async Task HealthCheck_WithTheOtherActiveKeyExpired_IsUnhealthy()
+    [Theory]
+    [InlineData("a-unreadable", "b-expired")]
+    [InlineData("b-unreadable", "a-expired")]
+    public async Task HealthCheck_WithTheOtherActiveKeyExpired_IsUnhealthy(string unreadableId, string expiredId)
     {
-        var expired = Key(ageDays: 90);
-        expired.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
         using var node = await StoredAsync(
-            await NewAsync(), Named("a-unreadable", Key(material: Poison)), Named("b-expired", expired));
+            await NewAsync(), Named(unreadableId, Key(material: Poison)), Named(expiredId, ExpiredActiveKey()));
 
         Assert.Equal(HealthStatus.Unhealthy, (await ProbeAsync(node)).Status);
+    }
+
+    [Fact]
+    public async Task HealthCheck_WithOnlyAnExpiredActiveKeyThatCannotBeRead_IsUnhealthy()
+    {
+        var expired = ExpiredActiveKey();
+        expired.KeyMaterialJson = Poison;
+        using var node = await StoredAsync(await NewAsync(), Named("a-expired", expired));
+
+        Assert.Equal(HealthStatus.Unhealthy, (await ProbeAsync(node)).Status);
+    }
+
+    [Theory]
+    [InlineData("a-expired", "b-signing")]
+    [InlineData("b-expired", "a-signing")]
+    public async Task HealthCheck_WithAnExpiredUnreadableKeyBesideOneThatSigns_IsHealthy(
+        string expiredId, string signingId)
+    {
+        var expired = ExpiredActiveKey();
+        expired.KeyMaterialJson = Poison;
+        using var node = await StoredAsync(await NewAsync(), Named(expiredId, expired), Named(signingId, Key()));
+
+        Assert.Equal(HealthStatus.Healthy, (await ProbeAsync(node)).Status);
     }
 
     [Fact]
@@ -502,11 +537,9 @@ public sealed class SigningKeyUnreadableRowTests(AzuriteFixture azurite)
 
         Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
 
-        // What is read between the two writes. The health check looks at the first active row only.
+        // What is read between the two writes.
         Assert.Equal(Sorted(unreadableId, expiredId, "c-successor"), await ActiveKidsAsync(node));
-        Assert.Equal(
-            string.CompareOrdinal(unreadableId, expiredId) < 0 ? HealthStatus.Degraded : HealthStatus.Healthy,
-            (await ProbeAsync(node)).Status);
+        Assert.Equal(HealthStatus.Degraded, (await ProbeAsync(node)).Status);
 
         Assert.Equal("c-successor", (await EnsureAsync(store)).KeyId);
         Assert.Equal(Sorted(unreadableId, "c-successor"), await ActiveKidsAsync(node));

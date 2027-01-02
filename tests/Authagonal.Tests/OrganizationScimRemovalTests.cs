@@ -185,6 +185,39 @@ public sealed class OrganizationScimRemovalTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AfterAnAdministratorRemovesThem_TheDirectoryHasStillMadeTheirAccount(bool inDomain)
+    {
+        var (id, _, body) = await DirectoryCreatesAsync(inDomain);
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Acme}/members/{id}"), HttpStatusCode.NoContent);
+
+        await OkAsync(_directory.PostAsJsonAsync(Users, body), HttpStatusCode.Created);
+
+        var row = (await RowAsync(id))!;
+        Assert.Equal((MembershipStatus.Active, true), (row.Status, row.Scim!.CreatedAccount));
+    }
+
+    // A deleted organization's invitation says nothing of an account a directory made.
+    [Fact]
+    public async Task ADeletedOrganizationsInvitation_DoesNotHoldTheAddress_OfSomebodyTheDirectoryAddedAgain()
+    {
+        var (id, _, body) = await DirectoryCreatesAsync(inDomain: true);
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Acme}/members/{id}"), HttpStatusCode.NoContent);
+        // Another organization invites them, and is deleted before anybody accepts.
+        await OkAsync(_admin.PostAsJsonAsync($"/api/v1/organizations/{Labs}/members", new { userId = id, status = "invited" }),
+            HttpStatusCode.Created);
+        await OkAsync(_admin.DeleteAsync($"/api/v1/organizations/{Labs}"), HttpStatusCode.NoContent);
+        await OkAsync(_directory.PostAsJsonAsync(Users, body), HttpStatusCode.Created);
+
+        const string moved = "ada.lovelace@acme.test";
+        await OkAsync(_directory.PutAsJsonAsync($"{Users}/{id}",
+            new { userName = "ada@acme.test", emails = new[] { new { value = moved, type = "work" } }, active = true }));
+
+        Assert.Equal(moved, (await _factory.UserStore.GetAsync(id))!.Email);
+    }
+
+    [Theory]
     [InlineData(false, false, "removed", true)]
     [InlineData(false, true, "removed", true)]
     [InlineData(true, false, null, false)]

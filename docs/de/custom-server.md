@@ -97,7 +97,7 @@ Registrieren Sie Ihre Implementierungen **vor** dem Aufruf von `AddAuthagonal()`
 |---|---|---|
 | `IEmailService` | Versand von Verifizierungs-, Passwort-Reset- und „Konto existiert bereits“-E-Mails | Eingebauter Resend-Versand, wenn `Email:ResendApiKey` gesetzt ist; andernfalls wirkungslos (verwirft stillschweigend) |
 | `IAuthHook` | Anmelde-, Registrierungs- und Token-Ereignisse zulassen bzw. sperren oder protokollieren | Wirkungslos |
-| `IProvisioningOrchestrator` | Benutzer beim Anlegen und zum Zeitpunkt der Autorisierung in nachgelagerte Anwendungen provisionieren | TCC-Provisionierung |
+| `IProvisioningOrchestrator` | Benutzer beim Anlegen und zum Zeitpunkt der Autorisierung in nachgelagerte Anwendungen provisionieren (eingeladene Benutzer bei der Autorisierung, nicht bei der Einladung) | TCC-Provisionierung |
 | `ISecretProvider` | Client-Secrets auflösen | Klartext (oder Key Vault mit `SecretProvider:VaultUri`) |
 
 #### Beispiel: Audit-Hook {#example-audit-hook}
@@ -222,9 +222,29 @@ Das Docker-Image liefert die Standard-Login-SPA mit. Das NuGet-Paket tut das nic
 ```bash
 mkdir login-app && cd login-app
 npm init -y
+npm pkg set type=module scripts.build="vite build"
 npm install react react-dom react-router @authagonal/login
 npm install -D vite @vitejs/plugin-react typescript @types/react @types/react-dom
 ```
+
+`npm run build` braucht außerdem eine Seite als Ausgangspunkt. Speichern Sie diese als `login-app/index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+Die folgenden `.tsx`-Dateien gehören in `login-app/src/`, `vite.config.ts` gehört in `login-app/`. Der Build schreibt nach `login-app/dist`; das [Build-Target](#build-and-serve) kopiert diesen Ordner nach `wwwroot`.
 
 ### Was das npm-Paket exportiert {#what-the-npm-package-exports}
 

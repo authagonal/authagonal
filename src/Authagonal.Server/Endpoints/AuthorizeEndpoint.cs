@@ -110,6 +110,7 @@ public static class AuthorizeEndpoint
                     return AuthorizeRequestSupport.BuildErrorRedirect(null, "invalid_request", "request_uri is unknown, expired, or already consumed", initialState, tenantContext.Issuer);
                 if (await OrganizationPin.ApplyToPushedParametersAsync(httpContext, record.Parameters, logger))
                     return Results.Empty;
+                await parService.ExtendForInteractiveLegAsync(requestUri, record, ct);
                 source = new ParRequestParameters(record.Parameters);
                 parCreatedAt = record.CreatedAt;
             }
@@ -578,15 +579,8 @@ public static class AuthorizeEndpoint
             {
                 // Roles a SCIM group mapping grants, which the subject resolver puts in the token's
                 // `roles` beside the account's own.
-                var mappedRoles = new List<string>();
-                var mappings = await groupRoleMappingStore.GetAllAsync(ct);
-                if (mappings.Count > 0)
-                {
-                    var memberGroupIds = OrganizationGroups
-                        .TenantWide(await scimGroupStore.GetGroupsByUserIdAsync(authenticatedUser.Id, ct))
-                        .Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
-                    mappedRoles.AddRange(mappings.Where(m => memberGroupIds.Contains(m.GroupId)).Select(m => m.Role));
-                }
+                var mappedRoles = await OrganizationGroups.MappedRolesAsync(
+                    authenticatedUser.Id, groupRoleMappingStore, scimGroupStore, ct);
 
                 var organizationRoles = await organizationSelector.PeekGrantableRolesAsync(
                     authenticatedUser, client, request.Organization, connectionOrganization, ct);

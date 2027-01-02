@@ -115,7 +115,7 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Bestätigt die E-Mail-Adresse des Benutzers mit dem Token aus der Verifizierungs-E-Mail. `GET` ist der anklickbare Link in der E-Mail: Er zeigt eine Ein-Klick-Seite und ändert nichts. Die Schaltfläche der Seite sendet das Token per `POST`, und der Browser wird auf `/login?email_confirmed=1` weitergeleitet. Ein Programm, das `POST` aufruft, erhält JSON (das Token kann auch in einem JSON-Body als `{ "token": "..." }` übergeben werden); die Antwort enthält einen optionalen `appLink` (Ziel für „Weiter zur App“). Bei einem bereits bestätigten Konto verbraucht das Drücken der Schaltfläche den Link nicht, es sei denn, dieser Klick schließt die Übernahme eines passwortlosen Kontos ab: Bis der Link abläuft, sich die Adresse des Kontos ändert oder etwas anderes den Security Stamp des Kontos ändert (etwa ein Zurücksetzen des Passworts), nimmt erneutes Drücken jede dann offene Einladung an.
+Bestätigt die E-Mail-Adresse des Benutzers mit dem Token aus der Verifizierungs-E-Mail. `GET` ist der anklickbare Link in der E-Mail: Er zeigt eine Ein-Klick-Seite und ändert nichts. Die Schaltfläche der Seite sendet das Token per `POST`, und der Browser wird auf `/login?email_confirmed=1` weitergeleitet. Ein Programm, das `POST` aufruft, erhält JSON (das Token kann auch in einem JSON-Body als `{ "token": "..." }` übergeben werden); die Antwort enthält einen optionalen `appLink` (Ziel für „Weiter zur App“). Eine Bestätigung, die die [Übernahme eines passwortlosen Kontos](user-upgrade) abschließt, führt stattdessen zur Wahl eines Passworts: Der Browser wird auf `/login/reset-password?p={token}` weitergeleitet, und die JSON-Antwort enthält die vollständige Adresse dieser Seite als `setPasswordUrl` (sonst `null`). Bei einem bereits bestätigten Konto verbraucht das Drücken der Schaltfläche den Link nicht, es sei denn, dieser Klick schließt die Übernahme eines passwortlosen Kontos ab: Bis der Link abläuft, sich die Adresse des Kontos ändert oder etwas anderes den Security Stamp des Kontos ändert (etwa ein Zurücksetzen des Passworts), nimmt erneutes Drücken jede dann offene Einladung an.
 
 Stammte die Registrierung aus einer Anmeldung, behält jede `/login`-Adresse, zu der der Browser geführt wird, diese Anmeldung: `continue_client` nennt den Client und `returnUrl` enthält die Anfrage, zu der zurückzukehren ist, jeweils sofern die Registrierung eine Angabe dazu hatte. Eine `returnUrl` mit mehr als 2048 Zeichen wird weggelassen. Das gilt für die Weiterleitung bei Erfolg, die `error=`-Weiterleitungen und den Anmeldelink in den Antworten „abgelaufen“ und „bereits bestätigt“ der Ein-Klick-Seite.
 
@@ -168,7 +168,7 @@ Content-Type: application/json
 }
 ```
 
-Liefert immer `200` (Schutz vor Aufzählung). Existiert der Benutzer und hat er ein Passwort, oder hat ein Verzeichnis [die Adresse des Kontos geändert](scim#a-change-of-address) und niemand sie nachgewiesen, wird eine E-Mail zum Zurücksetzen gesendet. An ein solches Konto wird nichts geschickt, wo das Zurücksetzen des Passworts [kein Weg hinein](scim#how-the-person-gets-back-in) ist.
+Liefert `200`, ob das Konto existiert oder nicht (Schutz vor Aufzählung), sofern die Anfrage nicht abgelehnt wird: zu viele Anfragen von einer Adresse (`429`), eine fehlgeschlagene Bot-Prüfung, wo eine konfiguriert ist (`400`), oder die unten genannte Anmelderegel (`403`). Keine davon hängt vom Konto ab. Existiert der Benutzer und hat er ein Passwort, oder hat ein Verzeichnis [die Adresse des Kontos geändert](scim#a-change-of-address) und niemand sie nachgewiesen, oder wurde die [Übernahme eines passwortlosen Kontos](user-upgrade) bestätigt und kein Passwort gewählt, wird eine E-Mail zum Zurücksetzen gesendet. An ein solches Konto wird nichts geschickt, wo das Zurücksetzen des Passworts [kein Weg hinein](scim#how-the-person-gets-back-in) ist.
 
 Der optionale Query-Parameter `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) ist die Anmeldung, die die Person gerade verlässt. Die Standard-Login-UI sendet ihn. Der Link zum Zurücksetzen führt ihn weiter:
 
@@ -199,7 +199,7 @@ Content-Type: application/json
 | `token_expired` | Das Token ist abgelaufen (standardmäßig 60 Minuten gültig, konfigurierbar über `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | Das Konto hat sich während des Schreibens des Passworts fortlaufend geändert (`409`). Es wurde nichts geändert, und der Link kann weiterhin verwendet werden. |
 | `sign_in_method_not_allowed` | Die Organisation des gespeicherten Benutzers erlaubt kein Passwort (`403`, mit `allowedMethods`). Wird bei der Einlösung des Tokens geprüft, daher gilt es auch für einen Link, der vor der Regel verschickt wurde, und das Token wird nicht verbraucht. |
-| `address_changed_contact_admin` | Die Domain der Adresse wird [an eine Verbindung geleitet](scim#how-the-person-gets-back-in), und das Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address) und niemand nachgewiesen hat, hat noch eine Unternehmensanmeldung, einen Passkey oder einen zweiten Faktor (`403`). Nichts wird entfernt, und das Token wird nicht verbraucht. Der Link einer erneut gesendeten Einladung funktioniert. |
+| `address_changed_contact_admin` | Die Domain der Adresse wird [an eine Verbindung geleitet](scim#how-the-person-gets-back-in), und das Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address) und niemand nachgewiesen hat, hat noch eine Unternehmensanmeldung, einen Passkey oder einen zweiten Faktor (`403`). Nichts wird entfernt, und das Token wird nicht verbraucht. Abgelehnt wird nur ein Konto, das noch eines dieser drei hat. Der Link einer Einladung, die erneut gesendet wurde, bevor die Domain geleitet wurde, funktioniert also weiterhin, weil das erneute Senden der Einladung sie alle bereits entfernt hatte. |
 
 Bei einem Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address) und niemand nachgewiesen hat, funktioniert nur ein an die neue Adresse geschickter Link; jedes andere Token ergibt `invalid_token`. Seine Einlösung entfernt zuerst das frühere Passwort, zweite Faktoren, Passkeys, Unternehmensanmeldungen und Sitzungen, setzt dann das Passwort und bestätigt die Adresse.
 
@@ -423,7 +423,7 @@ Hat das Konto einen aktiven zweiten Faktor, benötigen `totp/setup`, `totp/confi
 { "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
 ```
 
-Der erste Faktor kann aus einer Sitzung eingerichtet werden, die nur per Passwort angemeldet ist. Der Security Stamp wird rotiert, bevor der Faktor aktiv wird, sodass andere Sitzungen enden, und die aktuelle wird neu ausgestellt. Diese Endpunkte antworten auf eine Sitzung oder ein Setup-Token, die unter einem früheren Stamp ausgestellt wurden, mit `401`, und `/api/auth/mfa/verify` beantwortet eine solche Abfrage mit `invalid_challenge`. Ein vor der Einrichtung versendeter Link zur E-Mail-Bestätigung funktioniert ebenfalls nicht mehr. Ein Benutzer mit Passwort bestätigt die Adresse über das Zurücksetzen des Passworts; für ein Konto ohne Passwort sendet ein Administrator eine neue Bestätigungs-E-Mail (`POST /api/v1/profile/{userId}/send-verification-email`, siehe [Admin-API](admin-api#send-verification-email)).
+Der erste Faktor kann aus einer Sitzung eingerichtet werden, die nur per Passwort angemeldet ist. Der Security Stamp wird rotiert, bevor der Faktor aktiv wird, sodass andere Sitzungen enden, und die aktuelle wird neu ausgestellt. Diese Endpunkte antworten auf eine Sitzung, die unter einem früheren Stamp ausgestellt wurde, mit `401`. Ein Setup-Token, das unter einem früheren Stamp ausgestellt wurde, wird mit `401` beantwortet, solange das Konto keinen aktiven zweiten Faktor hat, und mit `403` `mfa_required`, sobald es einen hat. `/api/auth/mfa/verify` beantwortet eine unter einem früheren Stamp ausgestellte Abfrage mit `invalid_challenge`. Ein vor der Einrichtung versendeter Link zur E-Mail-Bestätigung funktioniert ebenfalls nicht mehr. Ein Benutzer mit Passwort bestätigt die Adresse über das Zurücksetzen des Passworts; für ein Konto ohne Passwort sendet ein Administrator eine neue Bestätigungs-E-Mail (`POST /api/v1/profile/{userId}/send-verification-email`, siehe [Admin-API](admin-api#send-verification-email)).
 
 ### MFA-Status {#mfa-status}
 
@@ -459,6 +459,8 @@ POST /api/auth/mfa/totp/confirm
 Ist die Bestätigung der letzte Schritt einer Passwortanmeldung eines Benutzers, der zur Änderung seines Passworts markiert ist (sie erfolgte mit einem Setup-Token), bleibt die Einrichtung bestehen, das Setup-Token ist verbraucht, und die Antwort lautet `403 password_change_required` mit einem `resetToken` (siehe [Anmelden](#login)). Die WebAuthn-Bestätigung unten verhält sich genauso.
 
 Mit einem Setup-Token schließt die Bestätigung eine Anmeldung ab; ein gesperrtes Konto wird daher mit `423 locked_out` abgewiesen, so wie `/api/auth/mfa/verify` es abweist. Dies gilt auch für die WebAuthn-Bestätigung unten.
+
+Das Bestätigen eines ersten Faktors schaltet auch die Multi-Faktor-Authentifizierung für das Konto ein. Lässt sich das nicht schreiben, weil sich das Konto fortlaufend ändert, wird der Faktor wieder entfernt, und die Antwort ist `409 concurrent_update`: Nichts wurde eingerichtet. Beginnen Sie die Einrichtung erneut aus derselben Sitzung oder mit demselben Setup-Token, das weiterhin zum ursprünglichen Zeitpunkt abläuft; hat inzwischen jemand anderes die Sitzungen des Kontos beendet, melden Sie sich erneut an. Das gilt auch für die WebAuthn-Bestätigung unten.
 
 ### Einrichtung von WebAuthn / Passkeys {#webauthn--passkey-setup}
 
@@ -626,7 +628,11 @@ Liefert die Metadaten des Tokens:
 
 Inaktive oder ungültige Tokens liefern `{ "active": false }`. Unterstützt werden sowohl JWT-Access-Tokens als auch opake Refresh Tokens.
 
+Hat ein Verzeichnis dem Konto des Tokens eine andere E-Mail-Adresse gegeben, lautet die Antwort `{ "active": false }`, bis die neue Adresse nachgewiesen ist, und sie bleibt es auch danach für ein Token von vor dem Nachweis (siehe [Ein Wechsel der Adresse](scim#a-change-of-address)).
+
 Ein Server, der keinen Signaturschlüssel gelesen hat, kann ein JWT nicht beurteilen und antwortet mit `503` `temporarily_unavailable` und `Retry-After: 30`, nicht mit `{ "active": false }`; ein Refresh Token, für das kein Schlüssel nötig ist, wird weiterhin geprüft.
+
+Lässt sich beim Beurteilen des Tokens ein Store nicht lesen, schlägt die Anfrage mit `500` `server_error` fehl, damit `{ "active": false }` nie die Antwort für ein Token ist, das niemand prüfen konnte. Fragen Sie erneut an.
 
 ## Endpunkte für die Zustimmung {#consent-endpoints}
 

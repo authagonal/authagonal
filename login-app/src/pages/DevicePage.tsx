@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams, useNavigate, useHref } from 'react-router';
 import { getSession } from '../api';
 import { signInRefusalMessage } from '../lib/signInRefusal';
+import { addressChangedMessage } from '../lib/addressChanged';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -196,9 +197,10 @@ export default function DevicePage() {
     if (clientId) query.push(`client_id=${encodeURIComponent(clientId)}`);
     const returnUrl = query.length ? `${devicePath}?${query.join('&')}` : devicePath;
 
-    // A sign-in begun here that the organization's rule refused comes back here with `?error=`. The sentence is
+    // A sign-in begun here that was refused comes back here with `?error=`. The sentence is
     // chosen by the code, never taken from `error_description`, which anyone can write into a link.
-    const refusal = signInRefusalMessage(t, i18n.language, searchParams.get('error'));
+    const errorCode = searchParams.get('error');
+    const refusal = addressChangedMessage(t, errorCode, true) ?? signInRefusalMessage(t, i18n.language, errorCode);
 
     return (
       <div className="text-center">

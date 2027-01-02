@@ -2,6 +2,7 @@ using Authagonal.AzureProvider.Entities;
 using Authagonal.AzureProvider.Stores;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
+using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Azure.Data.Tables;
@@ -615,6 +616,65 @@ public class TableOrganizationStoresTests(AzuriteFixture azurite)
         var p = Prefix();
         var store = NewMembershipStore(p);
         await store.DeleteAsync("org1", "user1"); // must not throw
+    }
+
+    // A key is a string of up to 1,024 characters, counted as the UTF-16 it is stored as. A cursor naming a longer one
+    // is none these listings issued, and the service can refuse the query that carries it.
+    [Theory]
+    [InlineData("a", 1025)]
+    [InlineData("a", 40_000)]
+    [InlineData("\U0001F600", 513)]
+    public async Task A_cursor_longer_than_a_key_can_be_is_refused(string unit, int times)
+    {
+        var p = Prefix();
+        var orgs = NewOrgStore(p);
+        var members = NewMembershipStore(p);
+        var cursor = KeysetCursor.Encode(string.Concat(Enumerable.Repeat(unit, times)));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => orgs.ListPageAsync(cursor, 10));
+        await Assert.ThrowsAsync<ArgumentException>(() => members.ListByOrganizationPageAsync("org1", cursor, 10));
+    }
+
+    // A member's row key is their id as a key writes it, five characters for each one a key refuses, so the cursor
+    // that is too long can be one that looks short enough.
+    [Theory]
+    [InlineData(205)]
+    [InlineData(1024)]
+    public async Task A_member_cursor_whose_row_key_would_be_longer_than_a_key_is_refused(int slashes)
+    {
+        var cursor = KeysetCursor.Encode(new string('/', slashes));
+
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => NewMembershipStore(Prefix()).ListByOrganizationPageAsync("org1", cursor, 10));
+    }
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("\u4E00")] // three bytes of UTF-8 each, so the longest request a cursor of this length makes
+    public async Task A_cursor_as_long_as_a_key_can_be_is_followed(string unit)
+    {
+        var p = Prefix();
+        var cursor = KeysetCursor.Encode(string.Concat(Enumerable.Repeat(unit, 1024)));
+
+        Assert.Empty((await NewOrgStore(p).ListPageAsync(cursor, 10)).Items);
+        Assert.Empty((await NewMembershipStore(p).ListByOrganizationPageAsync("org1", cursor, 10)).Items);
+    }
+
+    // The cursor a listing issues is a row key it read. Azurite holds keys of at most 512 characters, and a member's
+    // user-keyed row has "user|" and their id as its partition key, so this is as long a member's id as it stores.
+    [Fact]
+    public async Task A_cursor_issued_for_the_longest_member_id_is_followed()
+    {
+        var members = NewMembershipStore(Prefix());
+        var longest = new string('a', 512 - "user|".Length);
+        await members.UpsertAsync(Membership("org1", longest));
+        await members.UpsertAsync(Membership("org1", "b"));
+
+        var first = await members.ListByOrganizationPageAsync("org1", null, 1);
+        var second = await members.ListByOrganizationPageAsync("org1", first.NextCursor, 1);
+
+        Assert.Equal(longest, Assert.Single(first.Items).UserId);
+        Assert.Equal("b", Assert.Single(second.Items).UserId);
     }
 
     [Fact]

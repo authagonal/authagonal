@@ -21,7 +21,7 @@ public sealed class UserProvisionEntity : ITableEntity
 
     public static UserProvisionEntity FromModel(UserProvision model) => new()
     {
-        PartitionKey = model.UserId,
+        PartitionKey = TableKey.ForUserId(model.UserId),
         RowKey = model.AppId,
         ProvisionedAt = model.ProvisionedAt,
         TransactionId = model.TransactionId
@@ -36,7 +36,7 @@ public sealed class UserProvisionEntity : ITableEntity
     /// </remarks>
     public UserProvision ToModel(EnvPartitioner partitioner) => new()
     {
-        UserId = partitioner.Strip(PartitionKey),
+        UserId = TableKey.UserIdOf(partitioner.Strip(PartitionKey)),
         AppId = RowKey,
         ProvisionedAt = ProvisionedAt,
         TransactionId = TransactionId

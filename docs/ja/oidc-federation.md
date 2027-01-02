@@ -76,6 +76,8 @@ Authagonal は、外部の OIDC アイデンティティプロバイダー (Goog
 | `InteractionPath` | なし | `idp_hint` リクエストをフェデレーションする前に表示するログインアプリのパスです (`/` で始まる必要があります) |
 | `OrganizationId` | なし | 接続を 1 つの組織にスコープします。[セルフサービス SSO](self-service-sso#organisation-scoped-connections) を参照してください |
 
+`UseUpstreamSubjectAsUserId` を使う場合、`/` を含む上流の `sub` はサインインできますが、パスに `{userId}` を取る管理ルートではそのアカウントを指定できません。
+
 > **自社のプライベートネットワーク上にある IdP。** `MetadataLocation` は https でなければならず、既定では公開ルーティング可能なアドレスに解決される必要があります。Authagonal は、取得するすべての URL について、URL の段階とソケットの段階の両方で内部のターゲットを拒否します。オンプレミスの IdP とフェデレーションするには、それを [`Auth:AllowedInternalTargets`](configuration#outbound-fetches-ssrf-guard) に指定してください。これにより、ディスカバリドキュメントが示す `token_endpoint`、`userinfo_endpoint`、`jwks_uri` を含む、やり取り全体が対象になります。それでも https は必須です。このドキュメントは上流のすべての `id_token` の検証に使う鍵を提供するものであり、プライベートネットワークは安全な通信路ではないからです。
 
 **オプション B: 管理 API (実行時の管理向け)**
@@ -106,7 +108,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 
 | エンドポイント | 説明 |
 |---|---|
-| `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | OIDC ログインを開始します。PKCE + state + nonce を生成し、`returnUrl` から上流のスコープとパススルーのパラメーターを導出し、IdP の認可エンドポイントにリダイレクトします (`loginHint` がある場合は、`login_hint` として上流に送られます)。未知の接続には `404` を返します。 |
+| `GET /oidc/{connectionId}/login?returnUrl=...&loginHint=...` | OIDC ログインを開始します。PKCE + state + nonce を生成し、`returnUrl` から上流のスコープとパススルーのパラメーターを導出し、IdP の認可エンドポイントにリダイレクトします (`loginHint` がある場合は、`login_hint` として上流に送られます)。未知の接続には `404` を返します。接続と送信元アドレスごとに 1 分間 60 回に制限されており、それを超えると 429 を返します。 |
 | `GET /oidc/callback` | IdP のコールバックを処理します。コードをトークンと交換し、id_token を検証し、プロトコル以外のすべてのクレームを `federated:*` として Cookie に取り込み、ユーザーを作成/サインインさせます。IdP がエラーで応答した場合 (サインインのキャンセルなど)、ブラウザーは `/login?error=oidc_error&error_description=...` に移動します。[ブランディングセット](branding#branding-sets)のあるホストでは、`state` がブラウザーの state Cookie と一致すれば、サインインの `returnUrl` がそのアドレスに追加されます。`state` は消費されないため、「戻る」でプロバイダーに戻り、そこで完了すればサインインできます。 |
 
 ## 上流のメタデータと鍵のローテーション {#upstream-metadata-and-key-rotation}
@@ -144,7 +146,7 @@ curl -X POST https://auth.example.com/api/v1/oidc/connections \
 - **nonce の検証**: nonce は state とともに保存され、id_token に存在し、かつ一致する必要があります
 - **state の検証**: 1 回限り (`IOidcStateStore` によってアトミックに消費され、有効期限付きで永続化されます) **かつブラウザに束縛**されています。ログイン時に `/oidc` にスコープされた `SameSite=Lax` Cookie が設定され、コールバック時の `state` と一致する必要があります。そのため、攻撃者が自分で開始したフェデレーションフローのコールバック URL を被害者に送り付けて完了させることはできません (ログイン CSRF)
 - **id_token の署名検証**: 鍵は IdP の JWKS エンドポイントから取得され、発行者、オーディエンス、有効期間が検証されます
-- **userinfo へのフォールバック**: id_token にメールアドレスが含まれていない場合は、userinfo エンドポイントを試します。userinfo の `sub` は id_token の `sub` と一致する必要があり (OIDC Core 5.3.2)、一致しない場合はレスポンスが無視されます。また、id_token にメールアドレスがあり `email_verified` がない場合は、初回サインインが既存のアカウントを引き継ぐ前と、以降のサインインがアカウントのアドレスを受諾済みとして記録する前や、[変更されたアドレス](scim#a-change-of-address)を証明する前にも読み取られます。この時点で userinfo を読み取れない場合 (エラー、タイムアウト、異なる `sub`) は、否認とは見なしません。初回サインインはそのままアカウントを引き継ぎ、以降のサインインはそのままアドレスを記録または証明します。id_token が `email_verified: false` とし、メールアドレスを含まない初回サインインは、userinfo がアドレスを返して確認済みとしていても、アカウントを作成しません
+- **userinfo へのフォールバック**: id_token にメールアドレスが含まれていない場合は、userinfo エンドポイントを試します。userinfo の `sub` は id_token の `sub` と一致する必要があり (OIDC Core 5.3.2)、一致しない場合はレスポンスが無視されます。また、id_token にメールアドレスがあり `email_verified` がない場合は、初回サインインが既存のアカウントを引き継ぐ前と、以降のサインインがアカウントのアドレスを受諾済みとして記録する前や、[変更されたアドレス](scim#a-change-of-address)を証明する前にも読み取られます。この時点で userinfo を読み取れない場合 (エラー、タイムアウト、異なる `sub`) は、否認とは見なしません。初回サインインはそのままアカウントを引き継ぎ、以降のサインインはそのままアドレスを記録または証明します。userinfo が `email_verified: false` と答えた場合、サーバーはその応答を、この接続、subject、アドレスについて 1 時間覚えています。その 1 時間の間は、一致する後のサインインは、アドレスを記録するためだけに userinfo へ改めて問い合わせることはせず、何も記録しません。そのため、本人がその間にプロバイダーでアドレスを確認した場合は、1 時間が過ぎた後のサインインで記録されます。各サーバープロセスは、これを自分のメモリに別々に覚えています。id_token が `email_verified: false` とし、メールアドレスを含まない初回サインインは、userinfo がアドレスを返して確認済みとしていても、アカウントを作成しません
 - **安定したアイデンティティの紐付け**: 再訪したユーザーは、プロバイダー + `sub` で特定され、メールアドレスだけで特定されることは決してありません。フェデレーションのアイデンティティを**既存の**ローカルアカウントにメールアドレスで紐付けるには、接続の `AllowedDomains` がそのメールアドレスのドメインを含んでいる (その IdP がドメインを所有していることを管理者が明示的に保証している) か、ファーストパーティの接続で `AutoLinkExistingByEmail` が設定されている必要があり、そのドメインが別の接続にルーティングされている場合は拒否されます。すでに別の接続のフェデレーションアイデンティティに紐付いているアカウントを引き継ぐのは、この接続がそのドメインの権威である場合だけで、その場合は古い紐付けが削除されます。上流が表明した `email_verified` だけでは、既存のアカウントを乗っ取るのに*十分ではありません*。また、明示的な `false` がある場合は引き継ぎが行われません。引き継ぎと作成はどちらも、[別の組織が検証したドメイン](self-service-sso#domains-an-organization-has-verified)によっても制限されます。また、組織に属する接続は、自身の組織が検証していないドメインでは、[別の組織に属するアカウント](self-service-sso#an-account-that-belongs-to-another-organization)を引き継ぎません。メールアドレスを一度も確認していないアカウント、または変更されたアドレスが未証明のアカウントを引き継ぐと、[それまでのサインイン方法は削除されます](self-service-sso#adopting-an-account-that-never-confirmed-its-email)
 - **ドメインの強制**: `AllowedDomains` が設定されている場合、接続はそれらのドメイン内のアイデンティティしか表明できません (それ以外は `access_denied`)
 - **JIT はオプトイン**: 接続が `JitProvisioningEnabled` を設定していない限り、未知のユーザーは `access_denied` で拒否されます。JIT が適用される場合でも、`email_verified` を表明しない上流はアカウントを作成できず、メールドメインが別の接続にルーティングされている接続も同様に作成できません

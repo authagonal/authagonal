@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Azure.Data.Tables;
 using Authagonal.Core.Services;
 
@@ -6,7 +8,8 @@ namespace Authagonal.AzureProvider.Stores;
 /// <summary>
 /// Records row-level changes to a dedicated change-log table (physically still named <c>Tombstones</c>) so
 /// incremental backups can enumerate what changed without a <c>Timestamp</c> scan of the live data tables.
-/// Each row: PK = logical table name (e.g. "Users"), RK = "{originalPK}|{originalRK}", <c>Op</c> = "U"/"D",
+/// Each row: PK = logical table name (e.g. "Users"), RK = "{originalPK}|{originalRK}" (its digest where that is
+/// longer than a key may be), <c>Op</c> = "U"/"D",
 /// plus authoritative <c>OrigPK</c>/<c>OrigRK</c> columns. The composite RK stays as the upsert-replace dedup
 /// key, but the backup reader recovers the original key from the columns — a '|' in the PK (sandbox
 /// <c>{env}|</c> prefix, legacy <c>{clientId}|{externalId}</c> / <c>{provider}|{providerKey}</c>) makes
@@ -28,7 +31,7 @@ public sealed class TableChangeWriter(TableClient changeLogTable) : IChangeWrite
 
     private Task WriteOneAsync(string tableName, string partitionKey, string rowKey, string op, CancellationToken ct)
     {
-        var entity = new TableEntity(tableName, $"{partitionKey}|{rowKey}")
+        var entity = new TableEntity(tableName, LogRowKey(partitionKey, rowKey))
         {
             { "Op", op },
             { "OrigPK", partitionKey }, // authoritative key columns — see the class summary (RK '|' is ambiguous)
@@ -37,6 +40,16 @@ public sealed class TableChangeWriter(TableClient changeLogTable) : IChangeWrite
         // DeletedAt preserved for the backup's tombstone file (Table (from PK), PK/RK (from OrigPK/OrigRK), DeletedAt).
         if (op == DeleteOp) entity["DeletedAt"] = DateTimeOffset.UtcNow;
         return changeLogTable.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
+    }
+
+    // The two keys joined can be longer than a row key may be, where each of them fits. Their digest stands in
+    // then: it holds no '|', so it is no other row's joined key, and the keys are read from the columns.
+    private static string LogRowKey(string partitionKey, string rowKey)
+    {
+        var joined = $"{partitionKey}|{rowKey}";
+        return joined.Length <= TableKey.MaxLength
+            ? joined
+            : "~sha256~" + Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(joined.AsSpan())));
     }
 
     public Task WriteBatchAsync(string tableName, IEnumerable<(string PartitionKey, string RowKey)> keys, CancellationToken ct = default)
@@ -53,7 +66,7 @@ public sealed class TableChangeWriter(TableClient changeLogTable) : IChangeWrite
 
         foreach (var (pk, rk) in keys)
         {
-            var entity = new TableEntity(tableName, $"{pk}|{rk}")
+            var entity = new TableEntity(tableName, LogRowKey(pk, rk))
             {
                 { "Op", op },
                 { "OrigPK", pk },

@@ -244,9 +244,15 @@ cao nhất không xác định sẽ làm dòng đó thất bại** (mặc địn
 | `organizationId` | string | → `AuthUser.OrganizationId` |
 | `attributes` | object (string→string) | Được gộp vào `AuthUser.CustomAttributes` |
 | `phoneNumber` | string | → `AuthUser.Phone` |
-| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Mặc định là đang hoạt động khi vắng mặt. |
+| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Mặc định là đang hoạt động khi vắng mặt. Tắt một tài khoản đang có cũng chấm dứt các liên kết đã gửi cho nó qua thư, xem bên dưới. |
 | `createdAt` | string (ISO 8601) | → `AuthUser.CreatedAt`. Mặc định là thời điểm import khi vắng mặt. |
 | `externalId` | string | → `AuthUser.ExternalId`, cũng là trường mà công cụ import Duende dùng để chứa id người dùng của cơ sở dữ liệu nguồn. |
+
+Khi `--OnDuplicate update` tắt một tài khoản đang hoạt động (`"disabled": true`), các liên kết đặt lại mật khẩu,
+lời mời và xác minh email đã gửi cho nó qua thư ngừng hoạt động, và vẫn không dùng được nếu tài khoản được
+bật lại: việc import cấp cho tài khoản một security stamp mới và xóa các grant đặt lại mật khẩu và lời mời của nó.
+Import lại cùng bản ghi đó không thay đổi cả hai điều này. Chỉ các liên kết bị chấm dứt; khác với việc quản trị viên
+vô hiệu hóa, việc import không thu hồi các grant khác của tài khoản, chẳng hạn refresh token.
 
 Tệp ví dụ (5 dòng):
 

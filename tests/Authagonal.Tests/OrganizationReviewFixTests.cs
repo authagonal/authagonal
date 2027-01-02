@@ -121,7 +121,7 @@ public sealed class OrganizationReviewFixTests
     [Theory]
     [InlineData("acme")]
     [InlineData("a")]
-    [InlineData("international-sos")]
+    [InlineData("acme-web")]
     [InlineData("a1b2")]
     public void Slug_AcceptsWellFormedValues(string slug) => Assert.True(OrganizationSlug.IsValid(slug));
 
