@@ -221,6 +221,9 @@
   Unhealthy when none does.
 - **A merge refuses a data file holding another number of rows than its manifest records.** A file cut off at a line
   end was merged, and the loss stopped showing.
+- **Device approval counts the roles a SCIM group mapping grants.** For a device client restricted to one organization,
+  the approval screen and the approval dropped a role-gated scope for a role that only a group mapping gave, though the
+  device's token carried the role. They now count it, as `/connect/authorize` does.
 
 ## [0.33.0], 2027-01-01
 
