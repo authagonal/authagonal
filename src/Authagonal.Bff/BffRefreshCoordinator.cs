@@ -55,9 +55,13 @@ internal sealed class BffRefreshCoordinator(
     IOptions<AuthagonalBffOptions> options,
     ILogger<BffRefreshCoordinator> logger,
     ILeaseProvider? leases = null,
-    IBffIdTokenReader? idTokens = null)
+    IBffIdTokenReader? idTokens = null,
+    TimeProvider? time = null)
 {
     private readonly AuthagonalBffOptions _o = options.Value;
+
+    /// <summary>What times the waits of a revocation. Nothing else here goes by it.</summary>
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     /// <summary>The refresh under way for each session, shared by the requests waiting for it.</summary>
     private readonly ConcurrentDictionary<string, Lazy<Flight>> _inflight = new();
@@ -533,26 +537,26 @@ internal sealed class BffRefreshCoordinator(
     /// <see cref="RevokeTimeout"/>, whatever the token client or the discovery fetch in front of it does; what is
     /// still outstanding then carries on without it.</summary>
     private async Task RevokeQuietlyAsync(BffTenantConfig tenant, string refreshToken) =>
-        await Task.WhenAny(RevokeWithRetryAsync(tenant, refreshToken), Task.Delay(RevokeTimeout));
+        await Task.WhenAny(RevokeWithRetryAsync(tenant, refreshToken), Task.Delay(RevokeTimeout, _time));
 
     /// <summary>Never faults. A <c>Retry-After</c> longer than what is left of <see cref="RevokeTimeout"/> ends it
     /// after the first attempt.</summary>
     private async Task RevokeWithRetryAsync(BffTenantConfig tenant, string refreshToken)
     {
-        var elapsed = Stopwatch.StartNew();
+        var started = _time.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                using var cts = new CancellationTokenSource(RevokeTimeout);
+                using var cts = new CancellationTokenSource(RevokeTimeout, _time);
                 await tokens.RevokeAsync(tenant, refreshToken, cts.Token).WaitAsync(cts.Token);
                 return;
             }
             catch (Exception ex) when (
-                attempt == 1 && !((ex as BffTokenException)?.RetryAfter > RevokeTimeout - elapsed.Elapsed))
+                attempt == 1 && !((ex as BffTokenException)?.RetryAfter > RevokeTimeout - _time.GetElapsedTime(started)))
             {
                 var asked = (ex as BffTokenException)?.RetryAfter;
-                await Task.Delay(asked > RevokeRetryDelay ? asked.Value : RevokeRetryDelay);
+                await Task.Delay(asked > RevokeRetryDelay ? asked.Value : RevokeRetryDelay, _time);
             }
             catch (Exception ex)
             {

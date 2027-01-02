@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net;
 using System.Text;
 using Authagonal.Bff;
@@ -61,7 +60,7 @@ public sealed class BffLogoutRevocationTests
     [InlineData(401)]
     public async Task ARefusedRevocation_IsLoggedOnceWithItsStatus_AndNotSentAgain(int status)
     {
-        var (posts, warnings, _) = await SignOutAsync((status, null), (200, null));
+        var (posts, warnings) = await SignOutAsync(null, (status, null), (200, null));
 
         Assert.Equal(1, posts);
         var warning = Assert.Single(warnings);
@@ -74,7 +73,7 @@ public sealed class BffLogoutRevocationTests
     [Fact]
     public async Task ARateLimitedRevocation_IsSentAgain()
     {
-        var (posts, warnings, _) = await SignOutAsync((429, null), (200, null));
+        var (posts, warnings) = await SignOutAsync(TimeSpan.FromMilliseconds(500), (429, null), (200, null));
 
         Assert.Equal(2, posts);
         Assert.Empty(warnings);
@@ -83,11 +82,10 @@ public sealed class BffLogoutRevocationTests
     [Fact]
     public async Task TheSecondAttempt_WaitsAsLongAsRetryAfterAsks()
     {
-        var (posts, warnings, took) = await SignOutAsync((429, "1"), (200, null));
+        var (posts, warnings) = await SignOutAsync(TimeSpan.FromSeconds(1), (429, "1"), (200, null));
 
         Assert.Equal(2, posts);
         Assert.Empty(warnings);
-        Assert.True(took >= TimeSpan.FromMilliseconds(950), $"sign-out took {took}");
     }
 
     [Theory]
@@ -97,17 +95,19 @@ public sealed class BffLogoutRevocationTests
     {
         var after = asADate ? DateTimeOffset.UtcNow.AddHours(1).ToString("R") : "3600";
 
-        var (posts, warnings, took) = await SignOutAsync((429, after), (200, null));
+        // The clock is never moved, so a sign-out that waited for anything would not return.
+        var (posts, warnings) = await SignOutAsync(null, (429, after), (200, null));
 
         Assert.Equal(1, posts);
         Assert.Contains("429", Assert.Single(warnings));
-        Assert.True(took < TimeSpan.FromMilliseconds(1900), $"sign-out took {took}");
     }
 
-    /// <summary>Signs a session out against a revocation endpoint that gives <paramref name="answers"/> in turn.</summary>
-    private static async Task<(int Posts, string[] Warnings, TimeSpan Took)> SignOutAsync(
-        params (int Status, string? RetryAfter)[] answers)
+    /// <summary>Signs a session out against a revocation endpoint that gives <paramref name="answers"/> in turn.
+    /// <paramref name="pause"/> is how long the second attempt should wait, or null if there should be none.</summary>
+    private static async Task<(int Posts, string[] Warnings)> SignOutAsync(
+        TimeSpan? pause, params (int Status, string? RetryAfter)[] answers)
     {
+        var clock = new RevocationClock();
         await using var idp = Idp.Start(answers);
         var tenant = new BffTenantConfig { Authority = idp.Authority, ClientId = "bff", ClientSecret = "client-secret-9Xv4", Scope = ["openid"] };
         var warnings = new ConcurrentQueue<string>();
@@ -120,7 +120,7 @@ public sealed class BffLogoutRevocationTests
         var store = new DistributedCacheBffSessionStore(new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())));
         var coordinator = new BffRefreshCoordinator(
             ActivatorUtilities.CreateInstance<AuthagonalTokenClient>(services), store, new StaticBffTenantResolver(options),
-            options, new Lines<BffRefreshCoordinator>(warnings));
+            options, new Lines<BffRefreshCoordinator>(warnings), time: clock);
         var session = new BffSession
         {
             SessionId = "session-1", Subject = "user-1", IdToken = "id-1", AccessToken = "access-1",
@@ -129,12 +129,18 @@ public sealed class BffLogoutRevocationTests
         };
         await store.SetAsync(session);
 
-        var watch = Stopwatch.StartNew();
-        await coordinator.EndSessionAsync(session, tenant);
-        var took = watch.Elapsed;
+        var signOut = coordinator.EndSessionAsync(session, tenant);
+        if (pause is { } wait)
+        {
+            await clock.StartedAsync(wait);
+            clock.Advance(wait - TimeSpan.FromMilliseconds(1));
+            Assert.Single(idp.Revocations);
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+        }
+        await signOut.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Null(await store.GetAsync(session.SessionId));
-        return (idp.Revocations.Count, warnings.ToArray(), took);
+        return (idp.Revocations.Count, warnings.ToArray());
     }
 
     /// <summary>An https identity provider whose document names one plaintext endpoint.</summary>
