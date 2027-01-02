@@ -9,7 +9,7 @@ Authagonal provisions users into downstream applications using the **Try-Confirm
 
 ## When Provisioning Runs
 
-Provisioning runs automatically whenever a user is created, regardless of the creation path:
+Provisioning runs automatically whenever a user is created, regardless of the creation path, except that an invited user is provisioned not at invitation but at their first authorization through a client with `ProvisioningApps`:
 
 | Endpoint | Trigger |
 |---|---|

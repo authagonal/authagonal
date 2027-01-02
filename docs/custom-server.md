@@ -96,7 +96,7 @@ Register your implementations **before** calling `AddAuthagonal()`, Authagonal u
 |---|---|---|
 | `IEmailService` | Send verification, password reset and account-exists emails | Built-in Resend sender when `Email:ResendApiKey` is set; otherwise no-op (silently discards) |
 | `IAuthHook` | Gate or audit login, registration, and token events | No-op |
-| `IProvisioningOrchestrator` | Provision users into downstream apps when they are created and at authorize time | TCC provisioning |
+| `IProvisioningOrchestrator` | Provision users into downstream apps when they are created and at authorize time (an invited user at authorize time, not at invitation) | TCC provisioning |
 | `ISecretProvider` | Resolve client secrets | Plaintext (or Key Vault with `SecretProvider:VaultUri`) |
 
 #### Example: audit hook
@@ -221,9 +221,29 @@ The Docker image ships the default login SPA. The NuGet package does not, so a l
 ```bash
 mkdir login-app && cd login-app
 npm init -y
+npm pkg set type=module scripts.build="vite build"
 npm install react react-dom react-router @authagonal/login
 npm install -D vite @vitejs/plugin-react typescript @types/react @types/react-dom
 ```
+
+`npm run build` also needs a page to start from. Save this as `login-app/index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+The `.tsx` files below go in `login-app/src/`, and `vite.config.ts` goes in `login-app/`. The build writes to `login-app/dist`, which the [build target](#build-and-serve) copies into `wwwroot`.
 
 ### What the npm package exports
 

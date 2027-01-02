@@ -10,7 +10,7 @@ Authagonal cấp phát người dùng vào các ứng dụng downstream theo m�
 
 ## Khi nào việc cấp phát chạy {#when-provisioning-runs}
 
-Việc cấp phát chạy tự động mỗi khi người dùng được tạo, bất kể theo đường tạo nào:
+Việc cấp phát chạy tự động mỗi khi người dùng được tạo, bất kể theo đường tạo nào, trừ việc người dùng được mời không được cấp phát lúc mời mà ở lần authorize đầu tiên qua một client có `ProvisioningApps`:
 
 | Endpoint | Điều kiện kích hoạt |
 |---|---|

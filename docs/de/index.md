@@ -45,7 +45,7 @@ Ein einziges, in sich geschlossenes Deployment. Server und Login-UI werden als e
   vor dem Server eine Route beantwortet, schalten Sie ihre Schaltfläche mit
   [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication) ein. Die Seite erfährt,
   welche sie anzeigen soll, aus `GET /api/auth/profile`, sodass dies funktioniert, wie auch immer der Host die Login-App ausliefert.
-- **TCC-Provisionierung**: Try-Confirm-Cancel-Provisionierung in nachgelagerte Anwendungen beim Anlegen eines Benutzers und zum Zeitpunkt der Autorisierung ([Provisionierung](provisioning))
+- **TCC-Provisionierung**: Try-Confirm-Cancel-Provisionierung in nachgelagerte Anwendungen beim Anlegen eines Benutzers und zum Zeitpunkt der Autorisierung (eingeladene Benutzer bei der Autorisierung, nicht bei der Einladung) ([Provisionierung](provisioning))
 - **Anpassbare Login-UI**: zur Laufzeit über eine JSON-Datei konfigurierbar (Logo, Farben, CSS Custom Properties), ohne Neubau; in 11 Sprachen lokalisiert
 - **Auth-Hooks**: Erweiterbarkeit über `IAuthHook` für Audit-Logging, eigene Validierung und Webhooks
 - **Erweiterungspunkte für PII-Verschlüsselung**: `IFieldCipher` / `IIndexTokenizer` für die Verschlüsselung auf Feldebene im Ruhezustand mit Suche über einen schlüsselbasierten Blind Index (HMAC); Wiederherstellungscodes werden über `ISecretProvider` verschlüsselt

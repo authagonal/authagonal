@@ -10,7 +10,7 @@ Authagonal aprovisiona usuarios en las aplicaciones descendentes mediante el pat
 
 ## Cuándo se ejecuta el aprovisionamiento {#when-provisioning-runs}
 
-El aprovisionamiento se ejecuta automáticamente cada vez que se crea un usuario, sea cual sea la vía de creación:
+El aprovisionamiento se ejecuta automáticamente cada vez que se crea un usuario, sea cual sea la vía de creación, salvo que un usuario invitado no se aprovisiona al invitarlo, sino en su primera autorización a través de un cliente con `ProvisioningApps`:
 
 | Endpoint | Desencadenante |
 |---|---|

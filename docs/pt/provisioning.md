@@ -10,7 +10,7 @@ O Authagonal aprovisiona utilizadores em aplicações a jusante através do padr
 
 ## Quando é executado o aprovisionamento {#when-provisioning-runs}
 
-O aprovisionamento é executado automaticamente sempre que um utilizador é criado, qualquer que seja a via de criação:
+O aprovisionamento é executado automaticamente sempre que um utilizador é criado, qualquer que seja a via de criação, exceto que um utilizador convidado não é aprovisionado no convite, mas na sua primeira autorização através de um cliente com `ProvisioningApps`:
 
 | Endpoint | Acionador |
 |---|---|

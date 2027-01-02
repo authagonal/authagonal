@@ -43,7 +43,7 @@ locale: zh-Hans
   因此两个端点都未实现的自托管部署两个按钮都不显示。如果服务器前面有别的组件响应某个路由，
   请用 [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication) 打开对应按钮。页面从
   `GET /api/auth/profile` 获知应显示哪些按钮，因此无论宿主以何种方式提供登录应用，这都有效。
-- **TCC 预配**：在用户创建时和授权时以 Try-Confirm-Cancel 方式预配到下游应用（[预配](provisioning)）
+- **TCC 预配**：在用户创建时和授权时以 Try-Confirm-Cancel 方式预配到下游应用，受邀用户在授权时预配而不是在邀请时（[预配](provisioning)）
 - **可定制品牌的登录界面**：通过 JSON 文件在运行时配置徽标、颜色、CSS 自定义属性，无需重新构建；已本地化为 11 种语言
 - **身份验证钩子**：通过 `IAuthHook` 扩展实现审计日志、自定义校验、Webhook
 - **PII 加密扩展点**：`IFieldCipher` / `IIndexTokenizer` 扩展点，用于字段级静态加密，并支持带密钥的盲索引（HMAC）搜索；恢复码通过 `ISecretProvider` 加密

@@ -10,7 +10,7 @@ Authagonal provisioniert Benutzer in nachgelagerte Anwendungen nach dem Muster *
 
 ## Wann die Provisionierung läuft {#when-provisioning-runs}
 
-Die Provisionierung läuft automatisch, sobald ein Benutzer angelegt wird, unabhängig vom Weg, auf dem er angelegt wird:
+Die Provisionierung läuft automatisch, sobald ein Benutzer angelegt wird, unabhängig vom Weg, auf dem er angelegt wird; nur ein eingeladener Benutzer wird nicht bei der Einladung provisioniert, sondern bei seiner ersten Autorisierung über einen Client mit `ProvisioningApps`:
 
 | Endpunkt | Auslöser |
 |---|---|

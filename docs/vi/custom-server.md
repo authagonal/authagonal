@@ -97,7 +97,7 @@ app.Run();
 |---|---|---|
 | `IEmailService` | Gửi email xác minh, đặt lại mật khẩu và thông báo tài khoản đã tồn tại | Bên gửi Resend dựng sẵn khi `Email:ResendApiKey` được đặt; nếu không thì không làm gì (âm thầm loại bỏ) |
 | `IAuthHook` | Chặn hoặc kiểm toán các sự kiện đăng nhập, đăng ký và token | Không làm gì |
-| `IProvisioningOrchestrator` | Cấp phát người dùng vào các ứng dụng downstream khi họ được tạo và tại thời điểm authorize | Cấp phát TCC |
+| `IProvisioningOrchestrator` | Cấp phát người dùng vào các ứng dụng downstream khi họ được tạo và tại thời điểm authorize (người dùng được mời thì tại thời điểm authorize, không phải lúc mời) | Cấp phát TCC |
 | `ISecretProvider` | Phân giải client secret | Plaintext (hoặc Key Vault với `SecretProvider:VaultUri`) |
 
 #### Ví dụ: hook kiểm toán {#example-audit-hook}
@@ -222,9 +222,29 @@ Docker image đi kèm SPA đăng nhập mặc định. Gói NuGet thì không, n
 ```bash
 mkdir login-app && cd login-app
 npm init -y
+npm pkg set type=module scripts.build="vite build"
 npm install react react-dom react-router @authagonal/login
 npm install -D vite @vitejs/plugin-react typescript @types/react @types/react-dom
 ```
+
+`npm run build` còn cần một trang để bắt đầu. Lưu nội dung sau thành `login-app/index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+Các tệp `.tsx` bên dưới nằm trong `login-app/src/`, còn `vite.config.ts` nằm trong `login-app/`. Bản build được ghi vào `login-app/dist`, và [build target](#build-and-serve) sao chép thư mục này vào `wwwroot`.
 
 ### Những gì gói npm export {#what-the-npm-package-exports}
 

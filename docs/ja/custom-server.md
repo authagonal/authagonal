@@ -97,7 +97,7 @@ app.Run();
 |---|---|---|
 | `IEmailService` | 確認、パスワードリセット、アカウント既存通知のメールを送信する | `Email:ResendApiKey` が設定されていれば組み込みの Resend 送信機能。それ以外は何もしない (何も通知せずに破棄する) |
 | `IAuthHook` | ログイン、登録、トークンのイベントを制御または監査する | 何もしない |
-| `IProvisioningOrchestrator` | ユーザーの作成時と認可時に下流アプリへプロビジョニングする | TCC プロビジョニング |
+| `IProvisioningOrchestrator` | ユーザーの作成時と認可時に下流アプリへプロビジョニングする (招待されたユーザーは招待時ではなく認可時) | TCC プロビジョニング |
 | `ISecretProvider` | クライアントシークレットを解決する | 平文 (または `SecretProvider:VaultUri` を指定した場合は Key Vault) |
 
 #### 例: 監査フック {#example-audit-hook}
@@ -222,9 +222,29 @@ Docker イメージには既定のログイン SPA が同梱されています�
 ```bash
 mkdir login-app && cd login-app
 npm init -y
+npm pkg set type=module scripts.build="vite build"
 npm install react react-dom react-router @authagonal/login
 npm install -D vite @vitejs/plugin-react typescript @types/react @types/react-dom
 ```
+
+`npm run build` には起点となるページも必要です。次の内容を `login-app/index.html` として保存します。
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+以下の `.tsx` ファイルは `login-app/src/` に、`vite.config.ts` は `login-app/` に置きます。ビルドの出力先は `login-app/dist` で、[ビルドターゲット](#build-and-serve)がこれを `wwwroot` にコピーします。
 
 ### npm パッケージがエクスポートするもの {#what-the-npm-package-exports}
 

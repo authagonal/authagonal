@@ -97,7 +97,7 @@ Registe as suas implementações **antes** de chamar `AddAuthagonal()`: a Authag
 |---|---|---|
 | `IEmailService` | Enviar emails de verificação, de redefinição da palavra-passe e de conta já existente | Remetente Resend integrado quando `Email:ResendApiKey` está definido; caso contrário, sem efeito (descarta sem aviso) |
 | `IAuthHook` | Controlar ou auditar eventos de início de sessão, de registo e de tokens | Sem efeito |
-| `IProvisioningOrchestrator` | Aprovisionar utilizadores em aplicações a jusante quando são criados e no momento da autorização | Aprovisionamento TCC |
+| `IProvisioningOrchestrator` | Aprovisionar utilizadores em aplicações a jusante quando são criados e no momento da autorização (um utilizador convidado na autorização, e não no convite) | Aprovisionamento TCC |
 | `ISecretProvider` | Resolver segredos de cliente | Texto simples (ou Key Vault com `SecretProvider:VaultUri`) |
 
 #### Exemplo: hook de auditoria {#example-audit-hook}
@@ -222,9 +222,29 @@ A imagem Docker traz a SPA de início de sessão predefinida. O pacote NuGet nã
 ```bash
 mkdir login-app && cd login-app
 npm init -y
+npm pkg set type=module scripts.build="vite build"
 npm install react react-dom react-router @authagonal/login
 npm install -D vite @vitejs/plugin-react typescript @types/react @types/react-dom
 ```
+
+O `npm run build` precisa também de uma página de partida. Guarde esta como `login-app/index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+Os ficheiros `.tsx` abaixo ficam em `login-app/src/`, e o `vite.config.ts` fica em `login-app/`. A compilação escreve em `login-app/dist`, que o [target de compilação](#build-and-serve) copia para `wwwroot`.
 
 ### O que o pacote npm exporta {#what-the-npm-package-exports}
 

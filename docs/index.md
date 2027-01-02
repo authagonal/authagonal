@@ -44,7 +44,7 @@ A single, self-contained deployment. The server and login UI ship as one Docker 
   in front of the server answers a route, turn its button on with
   [`Auth:ShowAccountExport` / `Auth:ShowAccountErasure`](configuration#authentication). The page learns
   which to show from `GET /api/auth/profile`, so this works however the host serves the login app.
-- **TCC Provisioning**: Try-Confirm-Cancel provisioning into downstream apps when a user is created and at authorize time ([Provisioning](provisioning))
+- **TCC Provisioning**: Try-Confirm-Cancel provisioning into downstream apps when a user is created and at authorize time (an invited user at authorize time, not at invitation) ([Provisioning](provisioning))
 - **Brandable Login UI**: runtime-configurable via a JSON file, logo, colors, CSS custom properties, no rebuild needed; localized into 11 languages
 - **Auth Hooks**: `IAuthHook` extensibility for audit logging, custom validation, webhooks
 - **PII Encryption Seams**: `IFieldCipher` / `IIndexTokenizer` extension points for field-level encryption at rest with keyed blind-index (HMAC) search; recovery codes encrypted via `ISecretProvider`
