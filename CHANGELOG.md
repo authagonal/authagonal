@@ -216,6 +216,9 @@
   enrolment no longer leaves the factor stored with multi-factor off.
 - **A reset of an account with an unproven change of address removes the second factors again where the address was
   proven while it ran.** They are removed after the password is written, and sessions begun since that write end.
+- **`/health` judges every active signing key.** It read only the one the store handed out first, so an unreadable
+  key beside a readable one could be reported Healthy. It now answers Degraded while another active key signs, and
+  Unhealthy when none does.
 
 ## [0.33.0], 2027-01-01
 
