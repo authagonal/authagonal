@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -74,7 +73,8 @@ public sealed class ProtocolTokenService(
     private static readonly TimeSpan RetryTravelTime = TimeSpan.FromSeconds(4);
 
     /// <summary>
-    /// The clock a refresh is timed by: the reuse grace window, and the time its grant write is given. A test seam.
+    /// The clock a refresh is timed by (the reuse grace window, and the time its grant write is given), and a
+    /// revocation's claim. A test seam.
     /// </summary>
     internal TimeProvider Clock { get; set; } = TimeProvider.System;
 
@@ -2603,7 +2603,7 @@ public sealed class ProtocolTokenService(
     private async Task<PersistedGrant?> ClaimLiveEndAsync(string key, PersistedGrant grant, CancellationToken ct)
     {
         var current = grant;
-        var claimingSince = Stopwatch.GetTimestamp();
+        var claimingSince = Clock.GetTimestamp();
         var lostClaims = 0;
         while (current is { Type: "refresh_token" })
         {
@@ -2622,7 +2622,7 @@ public sealed class ProtocolTokenService(
 
                 // Rotated, rewritten or removed since it was read: the re-read says which.
                 await DelayBeforeRewriteAsync(++lostClaims, ct);
-                if (Stopwatch.GetElapsedTime(claimingSince) >= GrantWriteBudget)
+                if (Clock.GetElapsedTime(claimingSince) >= GrantWriteBudget)
                 {
                     logger.LogWarning(
                         "A refresh token grant of client {ClientId} could not be claimed for revocation in {Seconds}s "

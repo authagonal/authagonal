@@ -28,12 +28,23 @@ public sealed class ReusedRefreshTokenWriteTests : IAsyncLifetime
     private InterleavingGrantStore _grants = null!;
     private RefusingRevokedTokenStore _revoked = null!;
     private HttpClient _client = null!;
+    private bool _steppingClocks;
 
     public async Task InitializeAsync()
     {
         _factory.GrantStoreDecorator = inner => _grants = new InterleavingGrantStore(inner);
         _revoked = new RefusingRevokedTokenStore(_factory.RevokedTokenStore);
-        _factory.ConfigureServices = services => services.AddSingleton<IRevokedTokenStore>(_revoked);
+        _factory.ConfigureServices = services =>
+        {
+            services.AddSingleton<IRevokedTokenStore>(_revoked);
+            services.AddScoped<IProtocolTokenService>(provider =>
+            {
+                var service = ActivatorUtilities.CreateInstance<ProtocolTokenService>(provider);
+                if (_steppingClocks)
+                    service.Clock = new GraceRetryBusyGrantTests.SteppingClock(DateTimeOffset.UtcNow);
+                return service;
+            });
+        };
         _client = _factory.CreateClient(new() { AllowAutoRedirect = false });
         await _factory.SeedTestDataAsync();
         var client = (await _factory.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId))!;
@@ -126,12 +137,16 @@ public sealed class ReusedRefreshTokenWriteTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await CallUserinfoAsync(outside)).StatusCode);
     }
 
-    /// <summary>Ten at once, all working from the same read: each succeeds and each is tracked.</summary>
+    /// <summary>
+    /// Ten at once, all working from the same read: each succeeds and each is tracked. Each request is timed by a
+    /// clock of its own that only its pauses between attempts move.
+    /// </summary>
     [Fact]
     public async Task TenConcurrentRefreshes_AllSucceedAndAreAllTracked()
     {
         const int concurrent = 10;
         var token = await SignInAsync();
+        _steppingClocks = true;
         _grants.GatherReads(token, concurrent);
 
         var accessTokens = await Task.WhenAll(
@@ -159,15 +174,21 @@ public sealed class ReusedRefreshTokenWriteTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await CallUserinfoAsync(during!)).StatusCode);
     }
 
-    /// <summary>A claim beaten many times over is still made, as any other grant write is.</summary>
+    /// <summary>
+    /// A claim beaten many times over is still made, as any other grant write is. Timed by a clock that only the
+    /// pauses between attempts move.
+    /// </summary>
     [Fact]
     public async Task ARevocationBeatenManyTimes_IsStillMade()
     {
         var token = await SignInAsync();
         var accessToken = await RefreshAsync(token);
         _grants.ClaimsToLose = 25;
+        using var scope = _factory.Services.CreateScope();
+        var service = (ProtocolTokenService)scope.ServiceProvider.GetRequiredService<IProtocolTokenService>();
+        service.Clock = new GraceRetryBusyGrantTests.SteppingClock(DateTimeOffset.UtcNow);
 
-        await RevokeAsync(token);
+        Assert.True(await service.RevokeRefreshTokenAsync(token, AuthagonalTestFactory.TestClientId));
 
         Assert.Equal(0, _grants.ClaimsToLose);
         await AssertInvalidGrantAsync(await PostRefreshAsync(token));
