@@ -17,6 +17,9 @@ public class BackupEncryptedTombstoneTests(AzuriteFixture azurite)
 {
     private readonly TableServiceClient _svc = new(azurite.ConnectionString);
 
+    /// <summary>The user the chain deletes. Long enough that encrypted bytes do not spell it by chance.</summary>
+    private const string DeletedUserId = "deleted-user-9c41f7d2a6b84e0f";
+
     private TableClient Table(string name)
     {
         var c = _svc.GetTableClient(name);
@@ -48,7 +51,7 @@ public class BackupEncryptedTombstoneTests(AzuriteFixture azurite)
             EnvPartitioner.Live, tombstoneWriter: new TableChangeWriter(log));
 
         await store.CreateAsync(new Core.Models.AuthUser { Id = "u1", Email = "a@x.test", NormalizedEmail = "A@X.TEST" });
-        await store.CreateAsync(new Core.Models.AuthUser { Id = "u2", Email = "b@x.test", NormalizedEmail = "B@X.TEST" });
+        await store.CreateAsync(new Core.Models.AuthUser { Id = DeletedUserId, Email = "b@x.test", NormalizedEmail = "B@X.TEST" });
 
         var dir = Path.Combine(Path.GetTempPath(), $"et{Guid.NewGuid():N}");
         var target = new FileSystemBackupTarget(dir);
@@ -56,7 +59,7 @@ public class BackupEncryptedTombstoneTests(AzuriteFixture azurite)
             new BackupOptions { TablePrefix = prefix, Gzip = gzip, EncryptionKey = kek, ManifestKey = manifestKey })
             .RunAsync();
 
-        await store.DeleteAsync("u2");
+        await store.DeleteAsync(DeletedUserId);
         if (userAddedAfterDelete)
             await store.CreateAsync(new Core.Models.AuthUser { Id = "u3", Email = "c@x.test", NormalizedEmail = "C@X.TEST" });
         var incr = await new BackupService(_svc, target,
@@ -105,7 +108,7 @@ public class BackupEncryptedTombstoneTests(AzuriteFixture azurite)
     {
         var users = Table($"{restorePrefix}Users");
         Assert.NotNull((await users.GetEntityIfExistsAsync<TableEntity>("u1", "profile")).Value);
-        Assert.False((await users.GetEntityIfExistsAsync<TableEntity>("u2", "profile")).HasValue);
+        Assert.False((await users.GetEntityIfExistsAsync<TableEntity>(DeletedUserId, "profile")).HasValue);
     }
 
     private static string NewRestorePrefix() => $"etr{Guid.NewGuid():N}";
@@ -120,7 +123,7 @@ public class BackupEncryptedTombstoneTests(AzuriteFixture azurite)
         var bytes = await File.ReadAllBytesAsync(chain.TombstonePath);
 
         Assert.Equal("AGBK1", Encoding.ASCII.GetString(bytes, 0, 5));
-        Assert.DoesNotContain("u2", Encoding.UTF8.GetString(bytes), StringComparison.Ordinal);
+        Assert.DoesNotContain(DeletedUserId, Encoding.UTF8.GetString(bytes), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -261,7 +264,7 @@ public class BackupEncryptedTombstoneTests(AzuriteFixture azurite)
         Assert.Contains("AllowUnencrypted (--allow-unencrypted)", ex.Message, StringComparison.Ordinal);
         Assert.Equal("since@x.test",
             (await users.GetEntityAsync<TableEntity>("u1", "profile")).Value.GetString("Email"));
-        Assert.True((await users.GetEntityIfExistsAsync<TableEntity>("u2", "profile")).HasValue);
+        Assert.True((await users.GetEntityIfExistsAsync<TableEntity>(DeletedUserId, "profile")).HasValue);
     }
 
     [Fact]
