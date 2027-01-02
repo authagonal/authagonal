@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import i18n from '../i18n';
 import LoginPage from './LoginPage';
@@ -266,6 +266,49 @@ describe('LoginPage lookups that resolve out of order', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText(NOTICE)).toBeNull();
     expect(passwordField()).not.toBeNull();
+  });
+});
+
+describe('LoginPage and an address edited before its lookup was sent', () => {
+  // The mocks keep their calls from one test to the next, and these count them.
+  beforeEach(() => {
+    vi.mocked(getSignInMethods).mockClear();
+    vi.mocked(ssoCheck).mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const type = (value: string) => fireEvent.change(document.getElementById('email')!, { target: { value } });
+  const leave = () => fireEvent.blur(document.getElementById('email')!);
+
+  it('does not look up the address the field was left on once it has been edited', async () => {
+    vi.mocked(getSignInMethods).mockResolvedValue({ restricted: true, methods: [entra] });
+    await renderAt();
+    vi.useFakeTimers();
+
+    type('ann@corp.example');
+    leave();
+    type('ann@free.example');
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+
+    expect(getSignInMethods).not.toHaveBeenCalled();
+    expect(ssoCheck).not.toHaveBeenCalled();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it('does not send a lookup still waiting when the page goes away', async () => {
+    const page = render(<MemoryRouter><LoginPage /></MemoryRouter>);
+    await screen.findByText('Continue with Contoso Entra');
+    vi.useFakeTimers();
+
+    type('ann@corp.example');
+    leave();
+    page.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+
+    expect(getSignInMethods).not.toHaveBeenCalled();
+    expect(ssoCheck).not.toHaveBeenCalled();
   });
 });
 
