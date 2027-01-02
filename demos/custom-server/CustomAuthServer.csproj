@@ -5,6 +5,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ErrorOnDuplicatePublishOutputFiles>false</ErrorOnDuplicatePublishOutputFiles>
+    <!-- NuGet calls a restore "up to date" without reading what packages.lock.json says, so an updated
+         checkout would keep the packages obj/ was last restored with. With this property a restore of this
+         project reads the lock file, and still restores the versions it names. A restore through
+         Authagonal.slnx does not read the property. -->
+    <RestoreForce>true</RestoreForce>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,15 +18,48 @@
     <PackageReference Include="Authagonal.AzureProvider" Version="0.*" />
   </ItemGroup>
 
-  <!-- Build the custom login SPA (which imports @authagonal/login
-       as an npm dependency) and copy into wwwroot. -->
-  <Target Name="BuildLoginApp" BeforeTargets="Build" Condition="!Exists('wwwroot/index.html')">
-    <Exec Command="npm install" WorkingDirectory="login-app" />
+  <ItemGroup>
+    <!-- What the login app is built from. Not what it builds or installs, nor its browser test. -->
+    <LoginAppSources Include="login-app/**/*" Exclude="login-app/node_modules/**;login-app/dist/**;login-app/e2e/**" />
+    <!-- The SDK lists any JSON in dist, such as a copy of one in public/, as content of this project before
+         npm run build empties dist, and then fails to copy a file that has gone. The app is served from wwwroot. -->
+    <Content Remove="login-app/dist/**" />
+  </ItemGroup>
+
+  <!-- A file removed or renamed leaves no newer file behind it, so the names are an input too: a list of them,
+       rewritten only when it changes. -->
+  <Target Name="ListLoginAppSources" BeforeTargets="BuildLoginApp" Condition="Exists('login-app/package.json')">
+    <WriteLinesToFile File="$(BaseIntermediateOutputPath)login-app.sources" Lines="@(LoginAppSources)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+
+  <!-- Build the custom login SPA (which imports @authagonal/login as an npm dependency) and copy it
+       into wwwroot, whenever one of its sources or its lock file is newer than wwwroot/index.html, or a
+       file is added, removed or renamed.
+       Skipped without a login-app directory: the Dockerfile's backend stage is handed a built wwwroot.
+       Runs before the build proper, so that build and publish see the files it leaves. -->
+  <Target Name="BuildLoginApp" BeforeTargets="BeforeBuild" Condition="Exists('login-app/package.json')"
+          Inputs="@(LoginAppSources);$(BaseIntermediateOutputPath)login-app.sources" Outputs="wwwroot/index.html">
+    <!-- ci, not install: it builds what the lock file names and never rewrites it. -->
+    <Exec Command="npm ci" WorkingDirectory="login-app" />
     <Exec Command="npm run build" WorkingDirectory="login-app" />
+    <!-- wwwroot is replaced whole, so that earlier builds' hashed bundles do not pile up. The SDK listed its
+         files before this target ran, so they come off that list while they are still there to be matched,
+         and the new ones go on it. MSBuild runs these two item groups also when it skips the target as up to
+         date, which leaves the list as it was. -->
+    <ItemGroup>
+      <Content Remove="wwwroot/**" />
+    </ItemGroup>
+    <RemoveDir Directories="wwwroot" />
     <ItemGroup>
       <LoginAppFiles Include="login-app/dist/**/*" />
     </ItemGroup>
     <Copy SourceFiles="@(LoginAppFiles)" DestinationFolder="wwwroot/%(RecursiveDir)" />
+    <!-- Copy keeps the source file's time, and the output has to be newer than every input. -->
+    <Touch Files="wwwroot/index.html" />
+    <ItemGroup>
+      <Content Include="wwwroot/**" ExcludeFromSingleFile="true" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
   </Target>
 
 </Project>

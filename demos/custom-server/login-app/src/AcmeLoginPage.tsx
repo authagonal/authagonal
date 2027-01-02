@@ -45,21 +45,26 @@ export default function AcmeLoginPage() {
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCheckedEmailRef = useRef('');
+  // Which lookup the page is waiting on: an answer that arrives after the address was edited is dropped.
+  const lookupSeqRef = useRef(0);
 
   const performSsoCheck = useCallback(async (emailToCheck: string) => {
     if (!emailToCheck.includes('@') || emailToCheck === lastCheckedEmailRef.current) return;
     lastCheckedEmailRef.current = emailToCheck;
+    const seq = ++lookupSeqRef.current;
     setSsoChecking(true);
     setError('');
     try {
       const result = await ssoCheck(emailToCheck);
+      if (seq !== lookupSeqRef.current) return;
       setSsoInfo(result.ssoRequired && result.redirectUrl ? { redirectUrl: result.redirectUrl } : null);
       setSsoChecked(true);
     } catch {
+      if (seq !== lookupSeqRef.current) return;
       setSsoInfo(null);
       setSsoChecked(true);
     } finally {
-      setSsoChecking(false);
+      if (seq === lookupSeqRef.current) setSsoChecking(false);
     }
   }, []);
 
@@ -89,7 +94,13 @@ export default function AcmeLoginPage() {
 
   function handleEmailChange(value: string) {
     setEmail(value);
+    // Any edit drops a lookup that leaving the field has scheduled but not yet sent.
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     if (value !== lastCheckedEmailRef.current) {
+      // Drop any lookup still out, and forget the address looked up, so that coming back to it looks it up again.
+      lookupSeqRef.current++;
+      lastCheckedEmailRef.current = '';
+      setSsoChecking(false);
       setSsoChecked(false);
       setSsoInfo(null);
     }
@@ -110,6 +121,11 @@ export default function AcmeLoginPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    // With no password field there is nothing to sign in with: Enter in the email field does what Continue does.
+    if (!showPasswordField) {
+      performSsoCheck(email);
+      return;
+    }
     setError('');
     setLoading(true);
     try {

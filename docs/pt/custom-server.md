@@ -487,13 +487,32 @@ export default defineConfig({
 Adicione um destino de compilação ao seu `.csproj` para compilar automaticamente a SPA e copiá-la para `wwwroot`:
 
 ```xml
-<Target Name="BuildLoginApp" BeforeTargets="Build" Condition="!Exists('wwwroot/index.html')">
+<ItemGroup>
+  <LoginAppSources Include="login-app/**/*" Exclude="login-app/node_modules/**;login-app/dist/**" />
+  <Content Remove="login-app/dist/**" />
+</ItemGroup>
+
+<!-- The list of file names is an input too, so that removing or renaming a file rebuilds the app. -->
+<Target Name="ListLoginAppSources" BeforeTargets="BuildLoginApp">
+  <WriteLinesToFile File="$(BaseIntermediateOutputPath)login-app.sources" Lines="@(LoginAppSources)"
+                    Overwrite="true" WriteOnlyWhenDifferent="true" />
+</Target>
+
+<Target Name="BuildLoginApp" BeforeTargets="BeforeBuild" Condition="Exists('login-app/package.json')"
+        Inputs="@(LoginAppSources);$(BaseIntermediateOutputPath)login-app.sources" Outputs="wwwroot/index.html">
   <Exec Command="npm ci" WorkingDirectory="login-app" />
   <Exec Command="npm run build" WorkingDirectory="login-app" />
   <ItemGroup>
     <LoginAppFiles Include="login-app/dist/**/*" />
   </ItemGroup>
   <Copy SourceFiles="@(LoginAppFiles)" DestinationFolder="wwwroot/%(RecursiveDir)" />
+  <!-- Copy keeps each file's time, and the output has to be newer than every input. -->
+  <Touch Files="wwwroot/index.html" />
+  <!-- Publish the files this build made, and not only those that were there before it. -->
+  <ItemGroup>
+    <Content Remove="wwwroot/**" />
+    <Content Include="wwwroot/**" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Target>
 ```
 

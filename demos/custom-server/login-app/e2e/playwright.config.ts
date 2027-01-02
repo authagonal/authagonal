@@ -8,7 +8,8 @@ import { defineConfig } from '@playwright/test';
  *   DEMO_URL         optional: the server. Default http://localhost:8080, the Issuer the printed links carry.
  *
  * Run: npm run test:e2e   (`npx playwright install chromium` fetches the browser once). Each run registers one
- * account, and the server allows five registrations an hour from one address.
+ * account (the first against an empty store, two), and the server allows five registrations an hour from one
+ * address.
  */
 export default defineConfig({
   testDir: '.',

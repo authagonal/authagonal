@@ -88,6 +88,101 @@ test('register, confirm, reset the password and enrol in MFA through an OIDC sig
   expect(refreshed.status()).toBe(200);
 });
 
+test('every page says that the demo sends no email', async ({ page }) => {
+  for (const path of ['/login', '/register', '/login/forgot-password']) {
+    await page.goto(path);
+    await expect(page.getByText('This demo prints its emails to the server\'s console'), path).toBeVisible();
+    await expect(page.getByText('@example.com address can sign in without confirming'), path).toBeVisible();
+  }
+});
+
+test('Enter on the email step does what Continue does', async ({ page }) => {
+  await page.goto('/login');
+  await page.fill('#email', 'jane@acme.test');
+  await page.press('#email', 'Enter');
+  await expect(page.locator('#password')).toBeFocused();
+  await expect(page.getByText('password_required')).toHaveCount(0);
+});
+
+// Under a domain the demo confirms by itself, so it can sign in as soon as it is registered. Registered by the first
+// run against a store and reused by later ones, which keeps within the five registrations an hour.
+const returning = { email: 'returning@example.com', password: 'Sup3r-Secret-Pw!' };
+
+for (const how of ['Enter', 'Continue']) {
+  test(`an address changed and changed back is looked up again by ${how}`, async ({ page, request }) => {
+    const known = await request.post('/api/auth/login', { data: returning });
+    if (!known.ok()) {
+      const made = await request.post('/api/auth/register', {
+        data: { ...returning, firstName: 'Jane', lastName: 'Doe' },
+      });
+      expect(made.status(), 'registering the account this test signs in with').toBe(201);
+    }
+
+    await page.goto('/login');
+    await page.fill('#email', returning.email);
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.fill('#password', returning.password);
+    await page.fill('#email', `${returning.email}x`);
+    await expect(page.locator('#password')).toHaveCount(0);
+    await page.fill('#email', returning.email);
+
+    if (how === 'Enter') await page.press('#email', 'Enter');
+    else await page.getByRole('button', { name: 'Continue', exact: true }).click();
+
+    await page.fill('#password', returning.password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByText('Signed in as Jane Doe')).toBeVisible();
+  });
+}
+
+test('an SSO answer that arrives after the one for the address typed next is dropped', async ({ page }) => {
+  const letAnswer = await holdSsoAnswer(page, 'jane@sso.test');
+  await page.goto('/login');
+  await page.fill('#email', 'jane@sso.test');
+  await page.press('#email', 'Enter');
+  await page.fill('#email', 'jane@acme.test');
+  await page.press('#email', 'Enter');
+  await expect(page.locator('#password')).toBeVisible();
+
+  await letAnswer();
+
+  await expect(page.getByRole('button', { name: 'Continue with SSO' })).toHaveCount(0);
+  await expect(page.locator('#password')).toBeVisible();
+});
+
+test('an SSO answer for an address edited while it was looked up does not outlast clearing the field', async ({ page }) => {
+  const letAnswer = await holdSsoAnswer(page, 'jane@sso.test');
+  await page.goto('/login');
+  await page.fill('#email', 'jane@sso.test');
+  await page.press('#email', 'Enter');
+  await page.fill('#email', 'jane@sso.testx');
+
+  await letAnswer();
+  await page.fill('#email', '');
+
+  await expect(page.getByRole('button', { name: 'Continue with SSO' })).toHaveCount(0);
+});
+
+/**
+ * Answers the SSO lookup of this address as one that has single sign-on, but only once the returned function is
+ * called, which comes back when the page has had the answer and drawn what it made of it.
+ */
+async function holdSsoAnswer(page: Page, email: string): Promise<() => Promise<void>> {
+  const isLookup = (url: URL) => url.pathname === '/api/auth/sso-check' && url.searchParams.get('email') === email;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(isLookup, async (route) => {
+    await released;
+    await route.fulfill({ json: { ssoRequired: true, redirectUrl: '/oidc/acme/login' } });
+  });
+  return async () => {
+    const answered = page.waitForResponse((response) => isLookup(new URL(response.url())));
+    release();
+    await (await answered).finished();
+    await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+  };
+}
+
 async function signIn(page: Page, email: string, password: string) {
   await page.fill('#email', email);
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
