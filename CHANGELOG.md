@@ -227,6 +227,8 @@
 - **A refused group member is withdrawn while a directory keeps patching the group.** After a change whose process stopped
   before its confirm, each partial `PATCH` of an organization's SCIM group that named the refused person and somebody new
   restarted the five minutes the old change counts as under way, so the person stayed in the group.
+- **The sign-in page no longer looks up an address that has been edited since.** Leaving the field and changing the
+  address at once could show the earlier address's company sign-in button over the new one.
 
 ## [0.33.0], 2027-01-01
 
