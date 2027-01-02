@@ -219,6 +219,8 @@
 - **`/health` judges every active signing key.** It read only the one the store handed out first, so an unreadable
   key beside a readable one could be reported Healthy. It now answers Degraded while another active key signs, and
   Unhealthy when none does.
+- **A merge refuses a data file holding another number of rows than its manifest records.** A file cut off at a line
+  end was merged, and the loss stopped showing.
 
 ## [0.33.0], 2027-01-01
 

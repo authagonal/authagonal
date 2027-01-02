@@ -686,12 +686,13 @@ public sealed class MergeService(IBackupSource source)
                 yield return ((pk, rk), line);
             }
 
-            // A file emptied, or cut down to nothing, is still there, so only reading it shows the rows are gone.
-            if (rows == 0 && inputs.Manifests.TryGetValue(backupId, out var manifest)
-                && manifest.Tables.TryGetValue(tableName, out var info) && info.EntityCount > 0)
+            // A file emptied, or cut short at a line end, is still there and still reads, so only counting its rows
+            // shows some are gone. A backup records one for each line it writes.
+            if (inputs.Manifests.TryGetValue(backupId, out var manifest)
+                && manifest.Tables.TryGetValue(tableName, out var info) && rows != info.EntityCount)
                 throw new InvalidOperationException(
-                    $"Backup '{backupId}' manifest records {info.EntityCount} row(s) for '{tableName}' and none were "
-                    + $"read from '{fileName}'. Refusing to merge it: the result would omit those rows.");
+                    $"Backup '{backupId}' manifest records {info.EntityCount} row(s) for '{tableName}' and "
+                    + $"'{fileName}' holds {rows}. Refusing to merge it: the result would not be what was backed up.");
         }
     }
 
