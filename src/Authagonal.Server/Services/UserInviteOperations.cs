@@ -38,6 +38,8 @@ public sealed class UserInviteOperations(
     IConfiguration configuration,
     ILogger<UserInviteOperations> logger,
     IMfaStore mfaStore,
+    ISsoDomainStore ssoDomainStore,
+    SignInRuleService signInRules,
     IRevokedTokenStore? revokedTokenStore = null)
 {
     /// <summary>How long an invite link stays redeemable. An invite can sit in an inbox, so it is longer than a reset.</summary>
@@ -145,7 +147,7 @@ public sealed class UserInviteOperations(
         if (organization is not null)
         {
             var invitedAt = DateTimeOffset.UtcNow;
-            await membershipStore.UpsertAsync(new OrganizationMembership
+            var membership = new OrganizationMembership
             {
                 OrganizationId = organization.Id,
                 UserId = user.Id,
@@ -156,7 +158,14 @@ public sealed class UserInviteOperations(
                 InvitedByUserId = actor == "unknown" ? null : actor,
                 InvitedAt = invitedAt,
                 CreatedAt = invitedAt,
-            }, ct);
+            };
+            await membershipStore.UpsertAsync(membership, ct);
+            if (await OrganizationOperations.TakeBackIfDeletedAsync(orgStore, userStore, membershipStore, membership, logger))
+            {
+                // A refused organisation must not leave a stray pending user behind.
+                await userStore.DeleteAsync(user.Id, CancellationToken.None);
+                return OperationResult<InvitedUser>.NotFound("organization_not_found");
+            }
             await audit.LogAsync(new AuditEntry(actor, "organization.member.invited", "organization", organization.Id,
                 $"user={user.Id}", OrganizationId: organization.Id), ct);
         }
@@ -213,7 +222,13 @@ public sealed class UserInviteOperations(
     /// </para>
     /// <para>
     /// So is an account whose address a directory changed, confirmed or not, until somebody proves the new address:
-    /// what it accepted before does not count. The link then opens it to whoever has the new address.
+    /// what it accepted before does not count. The link then opens it to whoever has the new address. Where no password
+    /// can sign in at that address (<see cref="MovedAddress.PasswordCanSignInAsync"/>) the link would open nothing, so
+    /// the answer is <c>address_confirmation_required</c> and nothing is removed: an administrator confirms the address.
+    /// </para>
+    /// <para>
+    /// The answer is the same for any account whose address an organisation's sign-in rule governs and leaves password
+    /// out of: the link sets a password, and setting one is refused there.
     /// </para>
     /// </remarks>
     public async Task<OperationResult<SentResult>> ResendInviteAsync(
@@ -224,6 +239,31 @@ public sealed class UserInviteOperations(
             return OperationResult<SentResult>.NotFound("user_not_found");
         if (user.EmailConfirmed && !MovedAddress.IsMarked(user))
             return OperationResult<SentResult>.Invalid("already_accepted");
+
+        if (MovedAddress.IsMarked(user)
+            && !await MovedAddress.PasswordCanSignInAsync(user.Email, ssoDomainStore, signInRules, ct))
+        {
+            return OperationResult<SentResult>.Conflict("address_confirmation_required",
+                "The address of this account has changed, and no password can sign in at the new one, so an invitation "
+                + "would take away what the account signs in with and give nothing back. Confirm the address instead: "
+                + "PUT /api/v1/profile with emailConfirmed: true and the new address as email.");
+        }
+
+        // Any account: setting a password through the link is refused under such a rule.
+        var passwordRule = await signInRules.EvaluateAsync(user.Email, OrganizationSignInRules.Password, ct: ct);
+        if (!passwordRule.IsAllowed)
+        {
+            var companySignIn = passwordRule.AllowedMethods.Any(m => m.Type is SignInMethodOption.Oidc or SignInMethodOption.Saml);
+            return OperationResult<SentResult>.Conflict("address_confirmation_required",
+                "The sign-in rule for this account's address leaves out password, so the invitation link would be "
+                + "refused. Nothing was removed and no mail was sent. "
+                + (companySignIn
+                    ? "The person can sign in through the organization instead, where its connection may open this "
+                        + "account: it lists the address's domain, or links accounts by address. "
+                    : "")
+                + "Confirming the address (PUT /api/v1/profile with emailConfirmed: true) mails nothing: after it a "
+                + "resend answers already_accepted.");
+        }
 
         if (!HasAccepted(user))
         {
@@ -278,6 +318,7 @@ public sealed class UserInviteOperations(
             if (IsAccepted(stored))
                 return Task.FromResult(false);
             stored.PasswordHash = unguessable;
+            PasswordlessClaim.Forget(stored);
             stored.UpdatedAt = DateTimeOffset.UtcNow;
             return Task.FromResult(true);
         }, ct);

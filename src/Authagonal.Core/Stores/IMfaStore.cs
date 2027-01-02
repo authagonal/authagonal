@@ -121,6 +121,10 @@ public interface IMfaStore
     Task DeleteWebAuthnCredentialIdMappingAsync(byte[] webAuthnCredentialId, CancellationToken ct = default);
 
     // Challenges
+    /// <summary>
+    /// Stores a challenge, replacing whatever is stored under its id, a consumed one included: a set-up token is
+    /// taken and stored again.
+    /// </summary>
     Task StoreChallengeAsync(MfaChallenge challenge, CancellationToken ct = default);
     Task<MfaChallenge?> GetChallengeAsync(string challengeId, CancellationToken ct = default);
     Task<MfaChallenge?> ConsumeChallengeAsync(string challengeId, CancellationToken ct = default);

@@ -69,8 +69,6 @@ curl -X POST https://auth.example.com/api/auth/register \
   -d '{
     "email": "grace@acme.com",
     "password": "a-strong-passphrase",
-    "firstName": "Grace",
-    "lastName": "Hopper",
     "customAttributes": { "org_name": "Acme Inc" }
   }'
 # → 201 Created (enumeration-neutral: the same response a brand-new signup returns)
@@ -80,7 +78,7 @@ Response là `201` với `{ "success": true, "userId": "..." }`. Trên đường
 giá trị dùng một lần, không phải id tài khoản thật, nên không thể dùng response để phân biệt một lần nhận lại với một lần đăng ký
 hoàn toàn mới.
 
-Chưa có gì có hiệu lực. Máy chủ **đặt tạm** mật khẩu cùng hồ sơ/thuộc tính và gửi email một liên kết xác minh
+Chưa có gì có hiệu lực. Máy chủ **đặt tạm** yêu cầu nhận lại cùng các thuộc tính của nó và gửi email một liên kết xác minh
 mới. Người dùng mở nó:
 
 ```
@@ -89,33 +87,56 @@ GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 
 `GET` đó chỉ hiển thị một trang xác nhận một cú nhấp (để các trình quét thư và trình tải trước liên kết truy cập
 URL không tiêu thụ token). **Việc nhấn nút** trên trang đó gửi
-`POST /api/auth/confirm-email` và chính nó mới nâng thông tin xác thực đã đặt tạm lên và chạy việc nâng cấp. Cùng
+`POST /api/auth/confirm-email` và chính nó mới chứng minh địa chỉ và chạy việc nâng cấp.
+
+Mật khẩu gửi kèm lần đăng ký **không** được cài đặt, tên và họ cũng vậy: người
+nhấn nút không nhất thiết là người đã đăng ký, và trang không cho họ thấy cả hai. Thay vào đó, cú nhấp dẫn tới
+việc chọn mật khẩu, trên trang mà một liên kết đặt lại mật khẩu mở ra (`/login/reset-password?p={token}`, có hiệu lực trong
+[`Auth:PasswordResetExpiryMinutes`](configuration), mặc định 60 phút). Form post từ trang xác nhận
+chuyển hướng tới đó, không phải `/login?email_confirmed=1`, mang theo lần đăng nhập của lần đăng ký như liên kết đặt lại gửi qua thư
+vẫn làm: `returnUrl` của nó khi giá trị đó dẫn về server này và không nêu một pushed request, còn nếu không thì
+`continue_client` của nó. `returnUrl` dài hơn 2048 ký tự sẽ bị bỏ qua. Cùng
 `POST` đó cũng chấp nhận token dưới dạng tham số query hoặc JSON body (`{ "token": "..." }`); một bên gọi JSON
-nhận `{ "message": "Email confirmed successfully.", "appLink": ... }`, còn form post từ trang
-chuyển hướng tới `/login?email_confirmed=1`, kèm `continue_client` và `returnUrl` của lần đăng ký nếu có. `returnUrl` dài hơn 2048 ký tự sẽ bị bỏ qua.
-Sau đó, người dùng đăng nhập bình thường bằng mật khẩu mới.
+nhận `{ "message": "Email confirmed successfully.", "appLink": ..., "setPasswordUrl": ... }`, trong đó
+`setPasswordUrl` là địa chỉ đầy đủ của trang đó, để bên gọi đưa người dùng tới.
+
+Các thuộc tính tùy chỉnh mà `Auth:ClaimAllowedAttributeKeys` cho phép thì **được** lấy từ lần đăng ký, và cú nhấp
+áp dụng chúng. Trang cũng không hiển thị chúng, nên ứng dụng của bạn phải coi giá trị của chúng là do bất kỳ ai
+đã điền biểu mẫu gõ vào, chứ không phải do chủ sở hữu địa chỉ: hãy kiểm tra những gì quan trọng trước khi trình xử lý `Try` của bạn cấp bất cứ thứ gì dựa trên
+một giá trị như vậy.
+
+Sau khi chọn mật khẩu, người dùng đăng nhập bằng mật khẩu đó. Nhấn lại nút xác nhận không cho liên kết thứ hai. Nếu
+trang bị đóng trước khi chọn mật khẩu, tài khoản vẫn chưa có mật khẩu, và
+[quên mật khẩu](auth-api#forgot-password) gửi một liên kết tới cùng trang đó: server ghi trên tài khoản rằng một
+yêu cầu nhận lại địa chỉ của nó đã được xác nhận, cho đến khi mật khẩu được đặt hoặc địa chỉ thay đổi. Thư đó chỉ được gửi khi
+`Auth:AllowPasswordlessAccountClaim` đang bật, tài khoản đang hoạt động, việc đăng ký sẽ không bị chuyển sang một kết nối hoặc
+bị từ chối, và mật khẩu đăng nhập được ở địa chỉ đó (tên miền của nó không được định tuyến tới kết nối nào, và không có quy tắc đăng nhập nào loại
+mật khẩu). Quên mật khẩu trả lời `200` dù có gửi thư hay không. Có một trường hợp từ chối phụ thuộc vào địa chỉ: khi một quy tắc đăng nhập loại mật khẩu ra, mọi địa chỉ ở tên miền đó, dù có tài khoản hay không, đều được trả lời `403`. Tài khoản không mật khẩu mà yêu cầu nhận lại
+chưa từng được xác nhận thì không được gửi gì. Đăng ký lại cũng gửi một liên kết mới, và là cách đi tiếp khi
+thuộc tính tùy chỉnh của tài khoản không còn chỗ cho ghi chú.
 
 ### Máy chủ làm gì {#what-the-server-does}
 
 1. **Đăng ký**: vì tài khoản tồn tại và không có mật khẩu, request được coi là một lần nhận lại. Mật khẩu
-   được chọn được băm vào `PendingPasswordHash` (bất hoạt, không đường xác thực nào đọc nó), và tên, họ
-   cùng các `customAttributes` nằm trong danh sách cho phép được đặt tạm trong `PendingClaimJson`. Security stamp của tài khoản
+   được gửi được băm vào `PendingPasswordHash`, vốn chỉ đánh dấu rằng yêu cầu nhận lại đang chờ (không đường xác thực
+   nào đọc nó, và nó không bao giờ trở thành mật khẩu của tài khoản), còn các `customAttributes` nằm trong danh sách cho phép được đặt tạm trong
+   `PendingClaimJson`. Security stamp của tài khoản
    được xoay vòng ngay lúc đó, làm mất hiệu lực mọi liên kết xác minh đang nằm sẵn trong một
    hộp thư. Ngoài ra tài khoản **không** bị thay đổi gì. Một email xác minh được gửi dù
    email của tài khoản đã được xác nhận bởi flow ban đầu của nó: bằng chứng trước đó thuộc về một chủ thể *khác*,
-   và việc nhận lại cần bằng chứng riêng. Liên kết mang một digest `pc=` của thông tin xác thực được đặt tạm cho nó.
-2. **Xác nhận**: việc xác nhận là bằng chứng sở hữu. Máy chủ kiểm tra liên kết được gắn với thông tin xác thực
-   *hiện đang* được đặt tạm, áp dụng hồ sơ/thuộc tính đã đặt tạm, chạy **`ReprovisionAsync`** (xem
-   mục tiếp theo), rồi nâng `PendingPasswordHash` thành `PasswordHash` và xoay vòng security stamp
-   một lần nữa. Nếu việc cấp phát từ chối việc nâng cấp, thông tin xác thực và hồ sơ đã đặt tạm bị loại bỏ và
+   và việc nhận lại cần bằng chứng riêng. Liên kết mang một digest `pc=` của những gì đã được đặt tạm cho nó.
+2. **Xác nhận**: việc xác nhận là bằng chứng sở hữu. Máy chủ kiểm tra liên kết được gắn với yêu cầu nhận lại
+   *hiện đang* được đặt tạm, áp dụng các thuộc tính đã đặt tạm, chạy **`ReprovisionAsync`** (xem
+   mục tiếp theo), rồi loại bỏ `PendingPasswordHash`, xoay vòng security stamp
+   một lần nữa và đưa người dùng tới việc chọn mật khẩu. Nếu việc cấp phát từ chối việc nâng cấp, yêu cầu nhận lại và các thuộc tính đã đặt tạm bị loại bỏ và
    tài khoản vẫn không mật khẩu và vẫn có thể nhận lại, nên không có gì dở dang được lưu lại. Trên tài khoản mà
     [một thư mục đã đổi địa chỉ](scim#a-change-of-address) và chưa ai chứng minh, việc xác nhận trước tiên gỡ các yếu tố
     thứ hai, passkey, đăng nhập công ty và phiên trước đó: người nhận lại tài khoản được coi là người mới. Khi không thể đăng nhập bằng mật khẩu ở địa chỉ đó (tên miền được định tuyến đến một kết nối, hoặc một quy tắc đăng nhập loại mật khẩu), không thể nhận lại tài khoản như vậy, và yêu cầu nhận lại đã gửi trước đó bị từ chối khi bấm liên kết với `address_changed_contact_admin`.
 
-Nếu một lần nhận lại thứ hai được gửi trước khi lần đầu được xác nhận, nó thay thế thông tin xác thực đã đặt tạm và
+Nếu một lần nhận lại thứ hai được gửi trước khi lần đầu được xác nhận, nó thay thế yêu cầu đã đặt tạm và
 liên kết đầu tiên ngừng hoạt động: xác nhận nó sẽ trả về `claim_superseded` (JSON `400`, hoặc chuyển hướng tới
 `/login?error=claim_superseded` từ trang xác nhận, với cùng hai tham số đó). Một liên kết không có digest `pc=`, chẳng hạn liên kết từ
-hành động "send verification email" của quản trị viên, cũng thất bại theo cách này khi đang có một thông tin xác thực được đặt tạm. Trong cả hai trường hợp,
+hành động "send verification email" của quản trị viên, cũng thất bại theo cách này khi đang có một yêu cầu nhận lại được đặt tạm. Trong cả hai trường hợp,
 người dùng yêu cầu một liên kết mới bằng cách đăng ký lại.
 
 User id không bao giờ thay đổi, nên quyền truy cập dự án của khách, liên kết SCIM, tư cách thành viên nhóm, tất cả đều được giữ lại
@@ -196,6 +217,9 @@ Bất kể danh sách cho phép nói gì, bộ lọc luôn áp dụng các giớ
 vi phạm chúng (việc đăng ký vẫn thành công):
 
 - tối đa 32 thuộc tính, với khóa dài tối đa 64 ký tự và giá trị dài tối đa 1024 ký tự;
+- tối đa 12.000 ký tự cho tất cả chúng cộng lại, ở dạng JSON mà chúng được lưu, trong đó một ký tự ngoài ASCII,
+  và dấu câu như `<` hoặc `&`, tính là sáu. Thuộc tính nào làm vượt quá sẽ bị bỏ, còn các thuộc tính sau vẫn
+  vừa thì được giữ;
 - các khóa dành riêng sau không bao giờ được chấp nhận, kể cả khi được liệt kê trong `ClaimAllowedAttributeKeys`: `federated_connection`,
   `org_id`, `roles`, `groups`, `sub`, `iss`, `aud`, `scope`, `client_id`, `sid`, `acr`, `amr`, `email`,
   `email_verified`.
@@ -206,12 +230,14 @@ Cùng bộ lọc đó chạy trên việc đăng ký tự phục vụ thông th�
 
 - **Biết email là không đủ.** Việc nhận lại chỉ hoàn tất khi chính hộp thư của tài khoản nhận và
   xác nhận liên kết xác minh. Kẻ tấn công biết địa chỉ không bao giờ nhận được email đó.
-- **Mỗi lúc chỉ một thông tin xác thực được đặt tạm.** Liên kết được gắn với thông tin xác thực được đặt tạm cho nó, nên một lần nhận lại về sau
-  không thể được nâng lên bằng một liên kết cũ hơn (`claim_superseded`).
+- **Mỗi lúc chỉ một yêu cầu nhận lại được đặt tạm.** Liên kết được gắn với yêu cầu được đặt tạm cho nó, nên một lần nhận lại về sau
+  không thể được áp dụng bằng một liên kết cũ hơn (`claim_superseded`).
 - **Một thông tin xác thực thật không bao giờ bị ghi đè.** Chỉ tài khoản không có `PasswordHash` mới có thể nhận lại; một lần nhận lại
   nhắm vào một tài khoản đã có thông tin xác thực sẽ nhận response trùng lặp thông thường, không để lộ tài khoản có tồn tại hay không.
-- **Không có gì có hiệu lực cho tới khi được xác nhận.** Mật khẩu đã đặt tạm không thể dùng để xác thực, và
-  hồ sơ/thuộc tính đã đặt tạm không được áp dụng, cho tới khi xác nhận. Một lần nâng cấp bị từ chối sẽ quay lui mọi thứ.
+- **Người đăng ký không đặt mật khẩu.** Mật khẩu gõ lúc đăng ký không bao giờ đăng nhập được; người
+  nhận thư tự chọn mật khẩu của mình.
+- **Không có gì có hiệu lực cho tới khi được xác nhận.** Các thuộc tính đã đặt tạm không được áp dụng cho tới khi xác nhận. Một
+  lần nâng cấp bị từ chối sẽ quay lui mọi thứ.
 - **Việc chèn thuộc tính bị giới hạn** bởi `ClaimAllowedAttributeKeys`.
 
 ## Liên quan {#related}

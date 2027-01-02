@@ -504,17 +504,19 @@ public static class ScimUserEndpoints
             && await organizations.GetAsync(boundOrganizationId, ct) is { } organization)
         {
             var joinedAt = DateTimeOffset.UtcNow;
-            await memberships.UpsertAsync(new OrganizationMembership
+            var membership = new OrganizationMembership
             {
                 OrganizationId = organization.Id,
                 UserId = user.Id,
                 Status = MembershipStatus.Active,
                 JoinedAt = joinedAt,
                 CreatedAt = joinedAt,
-            }, ct);
-            await audit.LogAsync(new AuditEntry(
-                ScimActor.Of(httpContext), "scim.organization_member_added", "organization", organization.Id, user.Id,
-                OrganizationId: organization.Id), ct);
+            };
+            await memberships.UpsertAsync(membership, ct);
+            if (!await OrganizationOperations.TakeBackIfDeletedAsync(organizations, userStore, memberships, membership, logger))
+                await audit.LogAsync(new AuditEntry(
+                    ScimActor.Of(httpContext), "scim.organization_member_added", "organization", organization.Id, user.Id,
+                    OrganizationId: organization.Id), ct);
         }
 
         logger.LogInformation("SCIM user created: {UserId} ({Email}) by client {ClientId}", user.Id, email, clientId);

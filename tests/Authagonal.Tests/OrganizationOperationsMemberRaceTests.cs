@@ -3,6 +3,7 @@ using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 using Authagonal.Server.Services.OrganizationEvents;
+using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Authagonal.Tests;
@@ -72,6 +73,33 @@ public sealed partial class OrganizationOperationsTests
 
         AssertFailure(result, OperationOutcome.NotFound, "membership_not_found");
         Assert.Null(await _members.GetAsync(org.Id, user.Id, Ct));
+        Assert.Equal(audited, _audit.Entries.Count);
+    }
+
+    // The deletion takes the row as it is written, which a provider writing the two rows in turn answers false for.
+    [Fact]
+    public async Task AddMember_WhereTheOrganizationIsDeletedUnderIt_IsNotFound()
+    {
+        var org = await CreateOkAsync("racing");
+        var user = await SeedUserAsync();
+        var store = Intercept<IOrganizationMembershipStore>.Around(_members, (method, _, call) =>
+        {
+            if (method.Name != nameof(IOrganizationMembershipStore.ReplaceIfUnchangedAsync))
+                return call();
+            return DeletedUnderAsync();
+
+            async Task<bool> DeletedUnderAsync()
+            {
+                await _orgs.DeleteAsync(org.Id, Ct);
+                return false;
+            }
+        });
+        var ops = new OrganizationOperations(_orgs, store, _users, _audit, _dns, NullLogger<OrganizationOperations>.Instance);
+        var audited = _audit.Entries.Count;
+
+        var result = await ops.AddMemberAsync(org.Id, user.Id, null, null, null, Actor, Ct);
+
+        AssertFailure(result, OperationOutcome.NotFound, "organization_not_found");
         Assert.Equal(audited, _audit.Entries.Count);
     }
 

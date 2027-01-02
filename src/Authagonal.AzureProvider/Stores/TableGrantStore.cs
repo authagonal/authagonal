@@ -30,6 +30,9 @@ public sealed class TableGrantStore(
     private Task<string> ResolveAsync(string data, CancellationToken ct)
         => string.IsNullOrEmpty(data) ? Task.FromResult(data) : _cipher.ResolveAsync(data, ct);
 
+    // A subject is a user id, so its partition is keyed as every user id is.
+    private string SubjectPk(string subjectId) => partitioner.PK(TableKey.ForUserId(subjectId));
+
     public async Task StoreAsync(PersistedGrant grant, CancellationToken ct = default)
     {
         // GetAsync deliberately returns Key empty (only the hash is persisted), so a fetched grant
@@ -134,7 +137,7 @@ public sealed class TableGrantStore(
                 try
                 {
                     var subjectResponse = await grantsBySubjectTable.GetEntityAsync<GrantBySubjectEntity>(
-                        partitioner.PK(entity.SubjectId), subjectRk, cancellationToken: ct);
+                        SubjectPk(entity.SubjectId), subjectRk, cancellationToken: ct);
 
                     var subjectEntity = subjectResponse.Value;
                     subjectEntity.ConsumedAt = entity.ConsumedAt;
@@ -178,7 +181,7 @@ public sealed class TableGrantStore(
             await tombstoneWriter.WriteAsync("Grants", hashedKeyPk, GrantEntity.GrantRowKey, ct);
             await tombstoneWriter.WriteAsync("GrantsByExpiry", expiryPartition, hashedKey, ct);
             if (!string.IsNullOrEmpty(entity.SubjectId))
-                await tombstoneWriter.WriteAsync("GrantsBySubject", partitioner.PK(entity.SubjectId), $"{entity.Type}|{hashedKey}", ct);
+                await tombstoneWriter.WriteAsync("GrantsBySubject", SubjectPk(entity.SubjectId), $"{entity.Type}|{hashedKey}", ct);
         }
 
         // Atomic single-use: only the caller whose conditional (ETag) delete matches the current
@@ -204,7 +207,7 @@ public sealed class TableGrantStore(
         if (!string.IsNullOrEmpty(entity.SubjectId))
         {
             var subjectRk = $"{entity.Type}|{hashedKey}";
-            var subjectPk = partitioner.PK(entity.SubjectId);
+            var subjectPk = SubjectPk(entity.SubjectId);
             try
             {
                 await grantsBySubjectTable.DeleteEntityAsync(subjectPk, subjectRk, cancellationToken: ct);
@@ -266,7 +269,7 @@ public sealed class TableGrantStore(
             try
             {
                 var subjectResponse = await grantsBySubjectTable.GetEntityAsync<GrantBySubjectEntity>(
-                    partitioner.PK(entity.SubjectId), subjectRk, cancellationToken: ct);
+                    SubjectPk(entity.SubjectId), subjectRk, cancellationToken: ct);
 
                 var subjectEntity = subjectResponse.Value;
                 subjectEntity.Data = entity.Data;
@@ -331,7 +334,7 @@ public sealed class TableGrantStore(
             try
             {
                 var subjectResponse = await grantsBySubjectTable.GetEntityAsync<GrantBySubjectEntity>(
-                    partitioner.PK(entity.SubjectId), subjectRk, cancellationToken: ct);
+                    SubjectPk(entity.SubjectId), subjectRk, cancellationToken: ct);
 
                 var subjectEntity = subjectResponse.Value;
                 subjectEntity.ConsumedAt = entity.ConsumedAt;
@@ -368,7 +371,7 @@ public sealed class TableGrantStore(
                 await tombstoneWriter.WriteAsync("Grants", hashedKeyPk, GrantEntity.GrantRowKey, ct);
                 await tombstoneWriter.WriteAsync("GrantsByExpiry", expiryPartition, hashedKey, ct);
                 if (!string.IsNullOrEmpty(entity.SubjectId))
-                    await tombstoneWriter.WriteAsync("GrantsBySubject", partitioner.PK(entity.SubjectId), $"{entity.Type}|{hashedKey}", ct);
+                    await tombstoneWriter.WriteAsync("GrantsBySubject", SubjectPk(entity.SubjectId), $"{entity.Type}|{hashedKey}", ct);
             }
 
             // Delete from primary table
@@ -385,7 +388,7 @@ public sealed class TableGrantStore(
             if (!string.IsNullOrEmpty(entity.SubjectId))
             {
                 var subjectRk = $"{entity.Type}|{hashedKey}";
-                var subjectPk = partitioner.PK(entity.SubjectId);
+                var subjectPk = SubjectPk(entity.SubjectId);
                 try
                 {
                     await grantsBySubjectTable.DeleteEntityAsync(subjectPk, subjectRk, cancellationToken: ct);
@@ -398,7 +401,7 @@ public sealed class TableGrantStore(
 
     public async Task RemoveAllBySubjectAsync(string subjectId, CancellationToken ct = default)
     {
-        var subjectPk = partitioner.PK(subjectId);
+        var subjectPk = SubjectPk(subjectId);
         var entities = new List<GrantBySubjectEntity>();
         var query = grantsBySubjectTable.QueryAsync<GrantBySubjectEntity>(
             e => e.PartitionKey == subjectPk,
@@ -414,7 +417,7 @@ public sealed class TableGrantStore(
 
     public async Task RemoveAllBySubjectAndClientAsync(string subjectId, string clientId, CancellationToken ct = default)
     {
-        var subjectPk = partitioner.PK(subjectId);
+        var subjectPk = SubjectPk(subjectId);
         var entities = new List<GrantBySubjectEntity>();
         var query = grantsBySubjectTable.QueryAsync<GrantBySubjectEntity>(
             e => e.PartitionKey == subjectPk && e.ClientId == clientId,
@@ -436,7 +439,7 @@ public sealed class TableGrantStore(
     {
         if (types.Count == 0) return;
 
-        var subjectPk = partitioner.PK(subjectId);
+        var subjectPk = SubjectPk(subjectId);
         // Type is materialized on the index row (and leads its RowKey), so this needs no primary-table
         // reads. The type filter is applied client-side rather than in the OData filter because the set
         // is small and a multi-value `or` chain is both slower to plan and easy to get wrong.
@@ -466,7 +469,7 @@ public sealed class TableGrantStore(
     {
         if (types.Count == 0 || string.IsNullOrEmpty(sessionId)) return 0;
 
-        var subjectPk = partitioner.PK(subjectId);
+        var subjectPk = SubjectPk(subjectId);
         var wanted = new HashSet<string>(types, StringComparer.Ordinal);
         var entities = new List<GrantBySubjectEntity>();
 
@@ -547,7 +550,7 @@ public sealed class TableGrantStore(
     {
         if (types.Count == 0 || string.IsNullOrEmpty(sessionId)) return 0;
 
-        var subjectPk = partitioner.PK(subjectId);
+        var subjectPk = SubjectPk(subjectId);
         var entities = new List<GrantBySubjectEntity>();
         var query = grantsBySubjectTable.QueryAsync<GrantBySubjectEntity>(
             e => e.PartitionKey == subjectPk, cancellationToken: ct);
@@ -569,7 +572,7 @@ public sealed class TableGrantStore(
 
     public async Task<IReadOnlyList<PersistedGrant>> GetBySubjectAsync(string subjectId, CancellationToken ct = default)
     {
-        var subjectPk = partitioner.PK(subjectId);
+        var subjectPk = SubjectPk(subjectId);
         var results = new List<PersistedGrant>();
         var query = grantsBySubjectTable.QueryAsync<GrantBySubjectEntity>(
             e => e.PartitionKey == subjectPk,
@@ -622,7 +625,7 @@ public sealed class TableGrantStore(
                 expiredEntries.Select(e => (e.PartitionKey, e.RowKey)), ct);
             await tombstoneWriter.WriteBatchAsync("GrantsBySubject",
                 expiredEntries.Where(e => !string.IsNullOrEmpty(e.SubjectId))
-                              .Select(e => (partitioner.PK(e.SubjectId), $"{e.Type}|{e.RowKey}")), ct);
+                              .Select(e => (SubjectPk(e.SubjectId!), $"{e.Type}|{e.RowKey}")), ct);
         }
 
         // Delete primary grants and subject index entries
@@ -639,7 +642,7 @@ public sealed class TableGrantStore(
                 var subjectRk = $"{entry.Type}|{entry.RowKey}";
                 try
                 {
-                    await grantsBySubjectTable.DeleteEntityAsync(partitioner.PK(entry.SubjectId), subjectRk, cancellationToken: ct);
+                    await grantsBySubjectTable.DeleteEntityAsync(SubjectPk(entry.SubjectId), subjectRk, cancellationToken: ct);
                 }
                 catch (RequestFailedException ex) when (ex.Status == 404) { }
             }

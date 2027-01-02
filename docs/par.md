@@ -43,7 +43,7 @@ HTTP/1.1 201 Created
 }
 ```
 
-The `request_uri` is single-use. It's removed from the store when the authorization code is issued for it. If it is never redeemed, it expires after 90 seconds.
+The `request_uri` is single-use. It's removed from the store when the authorization code is issued for it. If it is never redeemed, it expires 90 seconds after the push, or 15 minutes after the push once `/connect/authorize` has accepted it, which leaves time to sign in. A request that `/connect/authorize` refuses for its issuer or for the organization the host is pinned to keeps the 90 seconds.
 
 ### Authorization step
 
@@ -72,7 +72,7 @@ This is the recommended posture for clients that handle sensitive scopes, combin
 
 ## Lifetime and storage
 
-The `expires_in` returned from the push is 90 seconds, and that window covers the hop from the push to the first `/connect/authorize` request. Once the record is first picked up, it is extended (once) to an absolute deadline of 15 minutes from the push, so the user can finish login, MFA and consent. The 90 and 15 minute values are constants, not configuration. Pushed payloads are stored via the same `IGrantStore` as auth codes and refresh tokens, so they inherit the host's persistence and replication strategy automatically.
+The `expires_in` returned from the push is 90 seconds, and that window covers the hop from the push to the first `/connect/authorize` request. Once `/connect/authorize` has accepted the request, it is extended (once) to an absolute deadline of 15 minutes from the push, so the user can finish login, MFA and consent. The 90 and 15 minute values are constants, not configuration. Pushed payloads are stored via the same `IGrantStore` as auth codes and refresh tokens, so they inherit the host's persistence and replication strategy automatically.
 
 ## Discovery
 

@@ -33,7 +33,7 @@ public sealed class GrantBySubjectEntity : ITableEntity
 
     public static GrantBySubjectEntity FromModel(PersistedGrant grant, string hashedKey) => new()
     {
-        PartitionKey = grant.SubjectId ?? string.Empty,
+        PartitionKey = TableKey.ForUserId(grant.SubjectId ?? string.Empty),
         RowKey = $"{grant.Type}|{hashedKey}",
         HashedKey = hashedKey,
         Type = grant.Type,
@@ -58,7 +58,7 @@ public sealed class GrantBySubjectEntity : ITableEntity
     {
         Key = string.Empty, // not persisted (see note above); no read path consumes it
         Type = Type,
-        SubjectId = partitioner.Strip(PartitionKey),
+        SubjectId = TableKey.UserIdOf(partitioner.Strip(PartitionKey)),
         ClientId = ClientId,
         Data = Data,
         CreatedAt = CreatedAt,

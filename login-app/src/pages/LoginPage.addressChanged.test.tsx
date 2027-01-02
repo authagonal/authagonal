@@ -36,7 +36,7 @@ vi.mock('../webauthn', () => ({
 }));
 
 const TEXT = 'The email address of this account has changed. To sign in, reset your password: the link is sent to the new address.';
-const EXTERNAL = 'The email address of this account has changed, and this sign-in did not confirm the new one. Reset your password with a link sent to the new address, or contact your administrator.';
+const EXTERNAL = 'The email address of this account has changed, and this sign-in did not confirm the new one. Contact your administrator, or reset your password with a link sent to the new address. Resetting the password ends this company sign-in.';
 const CONTACT_ADMIN =
   'The email address of this account has changed, and this sign-in did not confirm the new one. Contact your administrator.';
 const SERVER_TEXT = 'Server English text that must not be what is shown.';

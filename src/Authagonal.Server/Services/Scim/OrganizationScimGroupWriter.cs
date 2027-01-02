@@ -46,7 +46,7 @@ internal sealed class OrganizationScimGroupWriter(
 
     // How often a write is made again on the group somebody else wrote first. Losing is another write landing, and
     // a directory has a few requests for one group in flight.
-    private const int MaxWrites = 20;
+    internal const int MaxWrites = 20;
 
     // Longer than any request takes to have its change confirmed: each app is given seconds.
     private static readonly TimeSpan LongestConfirm = TimeSpan.FromMinutes(5);

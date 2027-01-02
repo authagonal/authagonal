@@ -25,6 +25,7 @@ public sealed class OwnMarksTests : IAsyncLifetime
     [
         FederatedAdoptionReset.Attribute,
         MovedAddress.Attribute,
+        MovedAddress.ProvenAttribute,
         OrganizationOperations.ClearedTagAttribute + "org-a",
         OrganizationOperations.DirectoryHadAttribute + "org-a",
     ];
@@ -52,6 +53,7 @@ public sealed class OwnMarksTests : IAsyncLifetime
             [
                 FederatedAdoptionReset.Attribute,
                 MovedAddress.Attribute,
+                MovedAddress.ProvenAttribute,
                 OrganizationOperations.ClearedTagAttribute,
                 OrganizationOperations.DirectoryHadAttribute,
             ],
@@ -99,10 +101,10 @@ public sealed class OwnMarksTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
 
         var after = (await _factory.UserStore.FindByEmailAsync("staged@example.com"))!;
-        // The server's own record of the link just followed is the one other name on the account.
-        Assert.Contains(UserInviteOperations.ConfirmedByLinkAttribute, after.CustomAttributes.Keys);
-        Assert.Equal(["harmless"],
-            after.CustomAttributes.Keys.Where(k => k != UserInviteOperations.ConfirmedByLinkAttribute));
+        // The server's own records of the link just followed are the only other names on the account.
+        string[] records = [UserInviteOperations.ConfirmedByLinkAttribute, PasswordlessClaim.ConfirmedAttribute];
+        Assert.Equal(records.Order(), after.CustomAttributes.Keys.Where(OwnMarks.Is).Order());
+        Assert.Equal(["harmless"], after.CustomAttributes.Keys.Where(k => !OwnMarks.Is(k)));
     }
 
     [Fact]

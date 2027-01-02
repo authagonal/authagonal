@@ -71,6 +71,7 @@ internal static class AuthorizeEndpoint
                 var record = await parService.LoadAsync(requestUri, clientId, ct);
                 if (record is null || !AuthorizeRequestSupport.IsResumableUnder(record, tenantContext.Issuer))
                     return AuthorizeRequestSupport.BuildErrorRedirect(null, "invalid_request", "request_uri is unknown, expired, or already consumed", initialState, tenantContext.Issuer);
+                await parService.ExtendForInteractiveLegAsync(requestUri, record, ct);
                 source = new ParRequestParameters(record.Parameters);
                 parCreatedAt = record.CreatedAt;
             }

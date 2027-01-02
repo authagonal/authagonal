@@ -66,8 +66,6 @@ curl -X POST https://auth.example.com/api/auth/register \
   -d '{
     "email": "grace@acme.com",
     "password": "a-strong-passphrase",
-    "firstName": "Grace",
-    "lastName": "Hopper",
     "customAttributes": { "org_name": "Acme Inc" }
   }'
 # → 201 Created (enumeration-neutral: the same response a brand-new signup returns)
@@ -77,7 +75,7 @@ The response is `201` with `{ "success": true, "userId": "..." }`. On the claim 
 throwaway value, not the real account id, so the response cannot be used to tell a claim from a brand-new
 signup.
 
-Nothing is live yet. The server **stages** the password and the profile/attributes and emails a fresh
+Nothing is live yet. The server **stages** the claim and its attributes and emails a fresh
 verification link. The user opens it:
 
 ```
@@ -86,33 +84,56 @@ GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 
 That `GET` only renders a one-click confirmation page (so mail scanners and link prefetchers that fetch
 the URL do not consume the token). **Pressing the button** on that page submits
-`POST /api/auth/confirm-email` and is what promotes the staged credential and runs the upgrade. The same
+`POST /api/auth/confirm-email` and is what proves the address and runs the upgrade.
+
+The password sent with the registration is **not** installed, and neither are the first and last name: whoever
+presses the button need not be whoever registered, and the page shows them neither. Instead the click leads to
+choosing a password, on the page a password-reset link opens (`/login/reset-password?p={token}`, good for
+[`Auth:PasswordResetExpiryMinutes`](configuration), 60 by default). The form post from the confirmation page
+redirects there, not to `/login?email_confirmed=1`, carrying the registration's sign-in on as a mailed reset link
+does: its `returnUrl` where that leads back to this server and names no pushed request, and otherwise its
+`continue_client`. A `returnUrl` over 2048 characters is left out. The same
 `POST` also accepts the token as a query parameter or a JSON body (`{ "token": "..." }`); a JSON caller
-gets `{ "message": "Email confirmed successfully.", "appLink": ... }`, while the form post from the page
-redirects to `/login?email_confirmed=1`, with the registration's `continue_client` and `returnUrl` when it had them. A `returnUrl` over 2048 characters is left out.
-After it, the user signs in normally with their new password.
+gets `{ "message": "Email confirmed successfully.", "appLink": ..., "setPasswordUrl": ... }`, where
+`setPasswordUrl` is that page's full address, for the caller to send the person to.
+
+The custom attributes that `Auth:ClaimAllowedAttributeKeys` allows **are** taken from the registration, and the click
+applies them. The page does not show them either, so your application must treat their values as typed by whoever
+filled in the form, not by the owner of the address: check what matters before your `Try` handler grants anything on
+the strength of one.
+
+After choosing it, the user signs in with it. Pressing the confirmation button again gives no second link. If the
+page is closed before a password is chosen, the account is still without one, and
+[forgot password](auth-api#forgot-password) mails a link to the same page: the server notes on the account that a
+claim of its address was confirmed, until a password is set or the address changes. That mail goes only while
+`Auth:AllowPasswordlessAccountClaim` is on, the account is active, registering would not be sent to a connection or
+refused, and a password can sign in at the address (its domain is routed to no connection, and no sign-in rule leaves
+out password). Forgot password answers `200` whether or not it sends a mail. One refusal depends on the address: where a sign-in rule leaves out password, every address at that domain, with or without an account, is answered `403`. An account with no password whose claim
+was never confirmed is mailed nothing. Registering again also mails a new link, and is the way on where the
+account's custom attributes left no room for the note.
 
 ### What the server does
 
 1. **Register**: because the account exists and has no password, the request is treated as a claim. The
-   chosen password is hashed into `PendingPasswordHash` (inert, no auth path reads it), and the first and
-   last name plus whitelisted `customAttributes` are staged in `PendingClaimJson`. The account's security
+   password sent is hashed into `PendingPasswordHash`, which only marks the claim as waiting (no auth path
+   reads it, and it never becomes the account's password), and whitelisted `customAttributes` are staged in
+   `PendingClaimJson`. The account's security
    stamp is rotated at the same moment, which invalidates any verification link already sitting in an
    inbox. The account is **not** modified otherwise. A verification email is sent even though the
    account's email was already confirmed by its original flow: that prior proof belonged to a *different*
-   actor, and the claim needs its own. The link carries a `pc=` digest of the credential staged for it.
+   actor, and the claim needs its own. The link carries a `pc=` digest of what was staged for it.
 2. **Confirm**: the confirmation is the ownership proof. The server checks the link is bound to the
-   *currently* staged credential, applies the staged profile/attributes, runs **`ReprovisionAsync`** (see
-   next section), then promotes `PendingPasswordHash` to `PasswordHash` and rotates the security stamp
-   again. If provisioning rejects the upgrade, the staged credential and profile are discarded and the
-   account stays passwordless and re-claimable, so nothing partial persists. On an account whose
+   *currently* staged claim, applies the staged attributes, runs **`ReprovisionAsync`** (see
+   next section), then discards `PendingPasswordHash`, rotates the security stamp again and sends the person
+   to choose a password. If provisioning rejects the upgrade, the staged claim and attributes are discarded
+   and the account stays passwordless and re-claimable, so nothing partial persists. On an account whose
    [address a directory changed](scim#a-change-of-address) and nobody has proven, the confirmation first removes the
    earlier second factors, passkeys, company logins and sessions: whoever claims it is taken for somebody new. Where no password can sign in at the address (its domain is routed to a connection, or a sign-in rule leaves out password), such an account cannot be claimed, and a claim made earlier is refused at the click with `address_changed_contact_admin`.
 
-If a second claim is submitted before the first is confirmed, it replaces the staged credential and the
+If a second claim is submitted before the first is confirmed, it replaces the staged one and the
 first link stops working: confirming it answers `claim_superseded` (JSON `400`, or a redirect to
 `/login?error=claim_superseded` from the confirmation page, with the same two parameters). A link with no `pc=` digest, such as one from
-an admin "send verification email" action, also fails this way while a credential is staged. In both cases
+an admin "send verification email" action, also fails this way while a claim is staged. In both cases
 the user asks for a fresh link by registering again.
 
 The user id never changes, so guest project access, SCIM linkage, group memberships, all of it, survive
@@ -191,6 +212,9 @@ Whatever the whitelist says, the filter always applies these limits, and silentl
 breaks them (the registration still succeeds):
 
 - at most 32 attributes, with keys up to 64 characters and values up to 1024 characters;
+- at most 12,000 characters for all of them together, as the JSON they are stored as, where a character outside ASCII,
+  and punctuation such as `<` or `&`, takes six. An attribute that would go over is dropped, and later ones that still
+  fit are kept;
 - these reserved keys are never accepted, even if listed in `ClaimAllowedAttributeKeys`: `federated_connection`,
   `org_id`, `roles`, `groups`, `sub`, `iss`, `aud`, `scope`, `client_id`, `sid`, `acr`, `amr`, `email`,
   `email_verified`.
@@ -201,12 +225,14 @@ The same filter runs on ordinary (non-claim) self-service registration.
 
 - **Knowing the email is not enough.** The claim only completes when the account's own inbox receives and
   confirms the verification link. An attacker who knows the address never gets the email.
-- **One staged credential at a time.** The link is bound to the credential staged for it, so a later claim
-  cannot be promoted by an earlier link (`claim_superseded`).
+- **One staged claim at a time.** The link is bound to the claim staged for it, so a later claim
+  cannot be applied by an earlier link (`claim_superseded`).
 - **A real credential is never overwritten.** Only a `PasswordHash`-less account is claimable; a claim
   against a credentialed account is the normal enumeration-neutral duplicate response.
-- **Nothing is live until confirmed.** The staged password can't authenticate, and the staged
-  profile/attributes aren't applied, until the confirmation. A rejected upgrade rolls everything back.
+- **Whoever registered does not set the password.** The one typed at registration never signs in; the
+  person who receives the mail chooses their own.
+- **Nothing is live until confirmed.** The staged attributes aren't applied until the confirmation. A
+  rejected upgrade rolls everything back.
 - **Attribute injection is bounded** by `ClaimAllowedAttributeKeys`.
 
 ## Related

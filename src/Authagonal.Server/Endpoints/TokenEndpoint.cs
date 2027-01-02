@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Text.Json;
 using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
@@ -25,6 +24,7 @@ public static class TokenEndpoint
             IUserStore userStore,
             IGrantStore grantStore,
             UserStoreOidcSubjectResolver subjectResolver,
+            IOidcSubjectResolver registeredResolver,
             IClientSecretVerifier secretVerifier,
             IEnumerable<IAuthHook> authHooks,
             Authagonal.Core.Services.IRateLimiter rateLimiter,
@@ -65,12 +65,19 @@ public static class TokenEndpoint
                     return TokenGrantHandlers.TokenError("invalid_grant", ex.Message);
                 }
 
+                // A refresh token's reuse window is judged on when the request arrived, so that is taken before the
+                // moved-account check below reads the grant and the account.
+                var arrived = (tokenService as ProtocolTokenService)?.Clock.GetUtcNow();
+
                 var result = grantType switch
                 {
                     GrantTypes.AuthorizationCode when await IsForAMovedAccountAsync(form["code"].FirstOrDefault(), grantStore, userStore, ct)
-                        => TokenGrantHandlers.TokenError("invalid_grant", "The email address of this account has changed and has not been proven since"),
+                        => TokenGrantHandlers.TokenError("invalid_grant", "The email address of this account has changed since this sign-in"),
                     GrantTypes.AuthorizationCode => await TokenGrantHandlers.HandleAuthorizationCode(form, tokenService, clientId, ct),
-                    GrantTypes.RefreshToken => await TokenGrantHandlers.HandleRefreshToken(form, tokenService, clientId, ct),
+                    GrantTypes.RefreshToken when await IsRefreshForAMovedAccountAsync(
+                            form["refresh_token"].FirstOrDefault(), clientId, registeredResolver, grantStore, userStore, ct)
+                        => TokenGrantHandlers.TokenError("invalid_grant", "The email address of this account has changed since this sign-in"),
+                    GrantTypes.RefreshToken => await TokenGrantHandlers.HandleRefreshToken(form, tokenService, clientId, ct, arrived),
                     GrantTypes.ClientCredentials => await TokenGrantHandlers.HandleClientCredentials(form, tokenService, clientId, ct),
                     GrantTypes.DeviceCode => await HandleDeviceCode(form, tokenService, grantStore, userStore, subjectResolver, rateLimiter, keyManager, client, ct),
                     GrantTypes.TokenExchange when await IsFromBeforeAMoveAsync(form["subject_token"].FirstOrDefault(), userStore, keyManager, ct)
@@ -102,21 +109,57 @@ public static class TokenEndpoint
     }
 
     /// <summary>
-    /// Whether an authorization code is for an account that a directory moved to an address nobody has proven since (see
-    /// <see cref="MovedAddress"/>). The move removes such codes; this holds where that failed, and for one stored just
-    /// after it by a request already under way.
+    /// Whether an authorization code is for an account that a directory moved to an address nobody has proven since, or
+    /// is from before the address was proven (see <see cref="MovedAddress"/>). The move removes such codes; this holds
+    /// where that failed, and for one stored after it by a request already under way.
     /// </summary>
     private static async Task<bool> IsForAMovedAccountAsync(
         string? code, IGrantStore grantStore, IUserStore userStore, CancellationToken ct) =>
         !string.IsNullOrEmpty(code)
-        && await grantStore.GetAsync(code, ct) is { Type: PersistedGrantTypes.AuthorizationCode, SubjectId: { Length: > 0 } userId }
+        && await grantStore.GetAsync(code, ct) is { Type: PersistedGrantTypes.AuthorizationCode, SubjectId: { Length: > 0 } userId } grant
         && await userStore.GetAsync(userId, ct) is { } user
-        && MovedAddress.IsMarked(user);
+        && (MovedAddress.IsMarked(user)
+            || MovedAddress.ProvenSince(user, JsonSerializer.Deserialize(
+                grant.Data, ProtocolJsonContext.Default.ProtocolAuthorizationCode)?.Subject.AddressProvenAt));
 
     /// <summary>
-    /// Whether a subject token was issued before a directory moved its account to an address nobody has proven since
-    /// (see <see cref="MovedAddress"/>). The move revokes such tokens; this holds where that failed. Only the signature
-    /// is judged here, so that nothing is looked up for a token this server did not issue; the exchange does the rest.
+    /// The same for a refresh token where the host resolves refreshes with a resolver of its own: the server's refuses
+    /// these itself. A consumed token of such a chain is refused here too rather than taken for a replay, since every
+    /// token of the chain is refused, so a replay has nothing left to protect, and it must not end the sign-ins made
+    /// after the proof.
+    /// </summary>
+    private static async Task<bool> IsRefreshForAMovedAccountAsync(
+        string? refreshToken, string clientId, IOidcSubjectResolver resolver, IGrantStore grantStore,
+        IUserStore userStore, CancellationToken ct)
+    {
+        if (resolver is UserStoreOidcSubjectResolver || string.IsNullOrWhiteSpace(refreshToken))
+            return false;
+        if (await grantStore.GetAsync(refreshToken, ct) is not
+                { Type: PersistedGrantTypes.RefreshToken, SubjectId: { Length: > 0 } userId } grant
+            || !string.Equals(grant.ClientId, clientId, StringComparison.Ordinal))
+            return false;
+
+        OidcSubject? prior;
+        try
+        {
+            prior = JsonSerializer.Deserialize(grant.Data, ProtocolJsonContext.Default.RefreshTokenData)?.Subject;
+        }
+        catch (JsonException)
+        {
+            // Not a token of ours: the redemption answers it.
+            return false;
+        }
+
+        return prior is not null
+            && await userStore.GetAsync(userId, ct) is { } user
+            && UserStoreOidcSubjectResolver.MovedAddressRefusal(user, prior) is not null;
+    }
+
+    /// <summary>
+    /// Whether a subject token is from before a directory moved its account, or before the new address was proven (see
+    /// <see cref="MovedAddress.Ends"/>). The move revokes such tokens; this holds where that failed, and for one no
+    /// refresh token recorded. Only the signature is judged here, so that nothing is looked up for a token this server
+    /// did not issue; the exchange does the rest.
     /// </summary>
     private static async Task<bool> IsFromBeforeAMoveAsync(
         string? subjectToken, IUserStore userStore, Authagonal.Core.Services.IKeyManager keyManager, CancellationToken ct)
@@ -135,7 +178,7 @@ public static class TokenEndpoint
         return token.IsValid
             && token.Claims.TryGetValue("sub", out var subject) && subject is string { Length: > 0 } userId
             && await userStore.GetAsync(userId, ct) is { } user
-            && MovedAddress.Ends(user, token.Claims.TryGetValue("iat", out var iat) ? Convert.ToInt64(iat, CultureInfo.InvariantCulture) : 0);
+            && MovedAddress.Ends(user, token.Claims);
     }
 
     private static async Task<IResult> HandleDeviceCode(
@@ -213,6 +256,9 @@ public static class TokenEndpoint
         // Approved from a session that a change of the account's address has ended (see MovedAddress).
         if (MovedAddress.IsMarked(user))
             return TokenGrantHandlers.TokenError("invalid_grant", "The email address of this account has changed and has not been proven since");
+        // The same for one whose address has been proven again since, approved before that.
+        if (MovedAddress.ProvenSince(user, data.AddressProvenAt))
+            return TokenGrantHandlers.TokenError("invalid_grant", "The email address of this account has changed since this sign-in");
 
         // Before the consume: a node that cannot sign must leave the device code redeemable.
         SigningKeyUnavailableException.Require(keyManager);

@@ -646,6 +646,8 @@ public static class AuthagonalExtensions
         // drop on each write.
         services.TryAddSingleton<SignInRuleSnapshots>();
         services.TryAddScoped<SignInRuleService>();
+        // What userinfo lately disowned, so that a later sign-in does not ask again. In this process only.
+        services.TryAddSingleton<DisownedAddresses>();
         // Inviting someone by email and resending the invite, the same way: scoped, TryAdd so a host may
         // substitute it. The link the email carries is built by IInviteLinkBuilder, whose default is the
         // issuer's own /accept-invite page; a host serving the accept page elsewhere registers its own.

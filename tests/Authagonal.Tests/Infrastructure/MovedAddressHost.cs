@@ -67,7 +67,7 @@ internal sealed class MovedAddressHost : IAsyncDisposable
     public TotpService Totp => Factory.Services.GetRequiredService<TotpService>();
 
     public static async Task<MovedAddressHost> StartAsync(
-        IUserStore? users = null, Action<AuthOptions>? options = null)
+        IUserStore? users = null, Action<AuthOptions>? options = null, Action<IServiceCollection>? services = null)
     {
         var state = SqlTestSource.Sqlite();
         var tables = await state.EnsureTablesAsync(["OidcState", "SamlReplay"]);
@@ -82,10 +82,11 @@ internal sealed class MovedAddressHost : IAsyncDisposable
                 o.SecurityStampRevalidationMinutes = 0;
                 options?.Invoke(o);
             },
-            ConfigureServices = services =>
+            ConfigureServices = collection =>
             {
-                services.AddSingleton<IOidcStateStore>(new SqlOidcStateStore(tables["OidcState"], TimeSpan.FromMinutes(10)));
-                services.AddSingleton<ISamlReplayCache>(new SqlSamlReplayCache(tables["SamlReplay"], TimeSpan.FromMinutes(10)));
+                collection.AddSingleton<IOidcStateStore>(new SqlOidcStateStore(tables["OidcState"], TimeSpan.FromMinutes(10)));
+                collection.AddSingleton<ISamlReplayCache>(new SqlSamlReplayCache(tables["SamlReplay"], TimeSpan.FromMinutes(10)));
+                services?.Invoke(collection);
             },
         };
         var host = new MovedAddressHost(state, factory, users ?? factory.UserStore) { Oidc = oidc };
@@ -267,15 +268,32 @@ internal sealed class MovedAddressHost : IAsyncDisposable
 
     public async Task<VirtualAuthenticator> EnrolPasskeyAsync(HttpClient browser)
     {
+        var (passkey, confirm) = await BeginPasskeyAsync(browser);
+        await OkAsync(confirm());
+        return passkey;
+    }
+
+    /// <summary>Begins an authenticator-app enrolment and returns the request that completes it.</summary>
+    public async Task<Func<Task<HttpResponseMessage>>> BeginTotpAsync(HttpClient browser, string userId)
+    {
+        var setup = await OkAsync(browser.PostAsync("/api/auth/mfa/totp/setup", null));
+        var setupToken = setup.GetProperty("setupToken").GetString()!;
+        var secret = Convert.FromBase64String((await Mfa.GetCredentialAsync(userId, setupToken))!.SecretProtected!);
+        return () => browser.PostAsJsonAsync("/api/auth/mfa/totp/confirm",
+            new { setupToken, code = Totp.GenerateCode(secret) });
+    }
+
+    /// <summary>The same for a passkey.</summary>
+    public async Task<(VirtualAuthenticator Passkey, Func<Task<HttpResponseMessage>> Confirm)> BeginPasskeyAsync(
+        HttpClient browser)
+    {
         var passkey = new VirtualAuthenticator(RpId, Origin);
         var setup = await OkAsync(browser.PostAsync("/api/auth/mfa/webauthn/setup", null));
         var options = CredentialCreateOptions.FromJson(setup.GetProperty("options").GetRawText());
-        await OkAsync(browser.PostAsJsonAsync("/api/auth/mfa/webauthn/confirm", new
-        {
-            setupToken = setup.GetProperty("setupToken").GetString(),
-            attestationResponse = JsonSerializer.Serialize(passkey.Attestation(options.Challenge)),
-        }));
-        return passkey;
+        var attestationResponse = JsonSerializer.Serialize(passkey.Attestation(options.Challenge));
+        var setupToken = setup.GetProperty("setupToken").GetString();
+        return (passkey, () => browser.PostAsJsonAsync("/api/auth/mfa/webauthn/confirm",
+            new { setupToken, attestationResponse }));
     }
 
     public async Task<HttpResponseMessage> PasskeyAsync(HttpClient browser, VirtualAuthenticator passkey, string userId, uint count)
@@ -314,12 +332,12 @@ internal sealed class MovedAddressHost : IAsyncDisposable
 
     // ── tokens ──────────────────────────────────────────────────────────────────
 
-    public async Task<string> CodeAsync(HttpClient browser, string verifier)
+    public async Task<string> CodeAsync(HttpClient browser, string verifier, string scope = "openid email offline_access")
     {
         var challenge = Url64(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var authorize = await browser.GetAsync(
             $"/connect/authorize?client_id={AuthagonalTestFactory.TestClientId}&redirect_uri={Uri.EscapeDataString("https://app.test/callback")}"
-            + $"&response_type=code&scope={Uri.EscapeDataString("openid email offline_access")}&state=s&code_challenge={challenge}&code_challenge_method=S256");
+            + $"&response_type=code&scope={Uri.EscapeDataString(scope)}&state=s&code_challenge={challenge}&code_challenge_method=S256");
         var location = authorize.Headers.Location?.ToString() ?? "";
         Assert.True(location.Contains("code=", StringComparison.Ordinal), $"authorize -> {(int)authorize.StatusCode} {location}");
         return HttpUtility.ParseQueryString(new Uri(location).Query)["code"]!;

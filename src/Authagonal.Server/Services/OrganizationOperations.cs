@@ -263,12 +263,36 @@ public sealed partial class OrganizationOperations(
         return OperationResult<bool>.Ok(true);
     }
 
+    /// <summary>
+    /// Asked by whatever adds a membership, once the row is written: where the organisation has been deleted since
+    /// the look that let the add through, its sweeps may have run before the row was there to take, so it is taken
+    /// here.
+    /// </summary>
+    /// <returns>Whether the organisation is gone, and the add taken back.</returns>
+    internal static async Task<bool> TakeBackIfDeletedAsync(
+        IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
+        OrganizationMembership written, ILogger logger)
+    {
+        // Not on the caller's token, here or below: the row is written.
+        if (await orgStore.GetAsync(written.OrganizationId, CancellationToken.None) is not null)
+            return false;
+        await DeleteWithOrganizationAsync(
+            orgStore, userStore, membershipStore, written, logger, CancellationToken.None);
+        return true;
+    }
+
+    private Task DeleteWithOrganizationAsync(OrganizationMembership membership, CancellationToken ct) =>
+        DeleteWithOrganizationAsync(orgStore, userStore, membershipStore, membership, logger, ct);
+
     // Deleting the organisation is not its people's accepting: somebody only invited is noted before the row goes.
-    private async Task DeleteWithOrganizationAsync(OrganizationMembership membership, CancellationToken ct)
+    private static async Task DeleteWithOrganizationAsync(
+        IOrganizationStore orgStore, IUserStore userStore, IOrganizationMembershipStore membershipStore,
+        OrganizationMembership membership, ILogger logger, CancellationToken ct)
     {
         if (OpenInvitations.IsOpen(membership))
             await OpenInvitations.RememberDeletedAsync(membershipStore, userStore, membership, logger, ct);
-        await DeleteMembershipAsync(membership.OrganizationId, membership.UserId, ct);
+        await DeleteMembershipAsync(orgStore, userStore, membershipStore,
+            membership.OrganizationId, membership.UserId, logger, ct);
     }
 
     // A token store finds by hash or by client alone, so the organisation's tokens are found through the clients.
@@ -400,7 +424,18 @@ public sealed partial class OrganizationOperations(
 
         // Only where there is still none, or the removed row: a directory may have created one since the look above.
         if (!await membershipStore.ReplaceIfUnchangedAsync(held, membership, ct))
-            return OperationResult<MembershipDto>.Conflict("membership_exists");
+        {
+            // Or a deletion has taken the row as it was written, and then there is no membership to speak of.
+            if (await orgStore.GetAsync(organizationId, ct) is null)
+                return OperationResult<MembershipDto>.NotFound("organization_not_found");
+            return OperationResult<MembershipDto>.Conflict(
+                await membershipStore.GetAsync(organizationId, user.Id, ct) is { Status: not MembershipStatus.Removed }
+                    ? "membership_exists"
+                    : "membership_changed");
+        }
+        if (await TakeBackIfDeletedAsync(orgStore, userStore, membershipStore, membership, logger))
+            return OperationResult<MembershipDto>.NotFound("organization_not_found");
+
         await RestoreTagAsync(orgStore, userStore, membershipStore, organizationId, user.Id, logger, CancellationToken.None);
         if (resolvedStatus == MembershipStatus.Active)
             await CloseForAdministratorAsync(organizationId, user.Id);
@@ -515,6 +550,9 @@ public sealed partial class OrganizationOperations(
         // Before the row goes, which is the only record that the organisation's directory had them.
         if (row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false })
             await RememberDirectoryHadAsync(userStore, organizationId, userId, logger, ct);
+        // And that the directory made the account, which its adding them again keeps.
+        if (row.Scim is { CreatedAccount: true })
+            await RememberDirectoryMadeAsync(userStore, organizationId, userId, logger, ct);
 
         // The membership last, because it is what a repeated removal is allowed by.
         if (groupStore is not null)
@@ -575,10 +613,12 @@ public sealed partial class OrganizationOperations(
     }
 
     // Followed by an organisation's id: what a removal from it took off the account's tag, so that adding the
-    // person back puts it on again; and that its directory had them linked when an administrator deleted the
-    // membership, which lets the directory add them again.
+    // person back puts it on again; that its directory had them linked when an administrator deleted the
+    // membership, which lets the directory add them again; and that its directory made the account, of somebody
+    // whom either of the two has since removed.
     internal const string ClearedTagAttribute = OwnMarks.Record + "cleared_organization:";
     internal const string DirectoryHadAttribute = OwnMarks.Record + "directory_had:";
+    internal const string DirectoryMadeAttribute = OwnMarks.Record + "directory_made:";
 
     /// <summary>
     /// Clears the account tag where it names this organisation, unless it is a legacy value that also names one
@@ -646,6 +686,11 @@ public sealed partial class OrganizationOperations(
         ChangeAccountAsync(userStore, userId,
             user => NoteRemoval(user, DirectoryHadAttribute, organizationId, "true", logger), ct);
 
+    internal static Task RememberDirectoryMadeAsync(
+        IUserStore userStore, string organizationId, string userId, ILogger logger, CancellationToken ct) =>
+        ChangeAccountAsync(userStore, userId,
+            user => NoteRemoval(user, DirectoryMadeAttribute, organizationId, "true", logger), ct);
+
     /// <summary>
     /// How many organisations an account is remembered as removed from: those with an open invitation first, then the
     /// latest.
@@ -686,6 +731,7 @@ public sealed partial class OrganizationOperations(
     private static string? NotedOrganization(string attribute) =>
         attribute.StartsWith(ClearedTagAttribute, StringComparison.Ordinal) ? attribute[ClearedTagAttribute.Length..]
         : attribute.StartsWith(DirectoryHadAttribute, StringComparison.Ordinal) ? attribute[DirectoryHadAttribute.Length..]
+        : attribute.StartsWith(DirectoryMadeAttribute, StringComparison.Ordinal) ? attribute[DirectoryMadeAttribute.Length..]
         : attribute.StartsWith(OpenInvitations.NoteAttribute, StringComparison.Ordinal)
             ? attribute[OpenInvitations.NoteAttribute.Length..]
         : null;
@@ -799,6 +845,7 @@ public sealed partial class OrganizationOperations(
         IOrganizationStore orgStore, IUserStore userStore, string organizationId, string userId, CancellationToken ct)
     {
         var shared = await NoteUnderAnotherNamingAsync(orgStore, userStore, organizationId, userId, ct);
+        var renamed = await RenamedAwayFromAsync(orgStore, userStore, organizationId, userId, ct);
         var set = false;
         var wrote = await ChangeAccountAsync(userStore, userId, user =>
         {
@@ -810,12 +857,26 @@ public sealed partial class OrganizationOperations(
                 cleared = user.CustomAttributes.Remove(shared, out noted);
             if (cleared && string.IsNullOrEmpty(user.OrganizationId))
             {
-                user.OrganizationId = NotedValue(noted!);
+                var value = NotedValue(noted!);
+                user.OrganizationId = value == renamed ? organizationId : value;
                 set = true;
             }
             return cleared || had;
         }, ct);
         return (wrote, wrote && set);
+    }
+
+    // What the removal from this organisation noted, where that no longer names it: the organisation has been renamed
+    // since, say.
+    private static async Task<string?> RenamedAwayFromAsync(
+        IOrganizationStore orgStore, IUserStore userStore, string organizationId, string userId, CancellationToken ct)
+    {
+        var user = await userStore.GetAsync(userId, ct);
+        if (user is null || !user.CustomAttributes.TryGetValue(ClearedTagAttribute + organizationId, out var note)
+            || await orgStore.GetAsync(organizationId, ct) is not { } organization)
+            return null;
+
+        return await TagNamesAsync(orgStore, NotedValue(note), organizationId, organization, ct) ? null : NotedValue(note);
     }
 
     // The latest note, of a removal from another organisation, that holds a value naming this one too.
@@ -1428,14 +1489,17 @@ public sealed partial class OrganizationOperations(
                 if (!dryRun)
                 {
                     var now = DateTimeOffset.UtcNow;
-                    await membershipStore.UpsertAsync(new OrganizationMembership
+                    var membership = new OrganizationMembership
                     {
                         OrganizationId = org.Id,
                         UserId = userId,
                         Status = MembershipStatus.Active,
                         JoinedAt = now,
                         CreatedAt = now,
-                    }, ct);
+                    };
+                    await membershipStore.UpsertAsync(membership, ct);
+                    if (await TakeBackIfDeletedAsync(orgStore, userStore, membershipStore, membership, logger))
+                        continue;
                 }
                 result.MembershipsCreated++;
             }

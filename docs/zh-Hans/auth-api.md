@@ -115,7 +115,7 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-使用验证邮件中的令牌确认用户的邮箱地址。`GET` 是邮件中可点击的链接：它显示一个一键页面，不做任何更改。页面上的按钮以 `POST` 提交令牌，浏览器随后被重定向到 `/login?email_confirmed=1`。调用 `POST` 的程序会收到 JSON（令牌也可以在 JSON 正文中以 `{ "token": "..." }` 的形式提供）；响应包含一个可选的 `appLink`（“继续前往应用”的目标）。对于已经确认的账户，按下按钮不会用掉该链接(除非这次按下完成了无密码账户的认领)：在链接过期、账户地址变更或其他操作(例如密码重置)更改账户的安全戳之前，再次按下会接受当时尚未接受的邀请。
+使用验证邮件中的令牌确认用户的邮箱地址。`GET` 是邮件中可点击的链接：它显示一个一键页面，不做任何更改。页面上的按钮以 `POST` 提交令牌，浏览器随后被重定向到 `/login?email_confirmed=1`。调用 `POST` 的程序会收到 JSON（令牌也可以在 JSON 正文中以 `{ "token": "..." }` 的形式提供）；响应包含一个可选的 `appLink`（“继续前往应用”的目标）。完成[无密码账户认领](user-upgrade)的确认则改为引导用户选择密码：浏览器被重定向到 `/login/reset-password?p={token}`，JSON 响应通过 `setPasswordUrl` 给出该页面的完整地址（其他情况下为 `null`）。对于已经确认的账户，按下按钮不会用掉该链接(除非这次按下完成了无密码账户的认领)：在链接过期、账户地址变更或其他操作(例如密码重置)更改账户的安全戳之前，再次按下会接受当时尚未接受的邀请。
 
 当注册来自某次登录时，浏览器被引导到的每个 `/login` 地址都会保留它：`continue_client` 指明客户端，`returnUrl` 保存要返回的请求，注册时有哪一项就带哪一项。超过 2048 个字符的 `returnUrl` 会被省略。这涵盖成功重定向、`error=` 重定向，以及一键页面的“已过期”和“已确认”响应上的登录链接。
 
@@ -168,7 +168,7 @@ Content-Type: application/json
 }
 ```
 
-始终返回 `200`（防止枚举）。如果用户存在且设有密码，或者目录[修改了账户的地址](scim#a-change-of-address)且尚无人证明，则发送重置邮件。如果密码重置[无法让人进入](scim#how-the-person-gets-back-in)，这样的账户不会收到任何邮件。
+无论账户是否存在都返回 `200`（防止枚举），除非请求被拒绝：来自同一地址的请求过多（`429`）、在配置了机器人检查时未通过检查（`400`），或下述登录规则（`403`）。这些情况都与账户无关。如果用户存在且设有密码，或者目录[修改了账户的地址](scim#a-change-of-address)且尚无人证明，或者某次[无密码账户的认领](user-upgrade)已经确认但尚未选择密码，则发送重置邮件。如果密码重置[无法让人进入](scim#how-the-person-gets-back-in)，这样的账户不会收到任何邮件。
 
 可选的查询参数 `returnUrl`（`POST /api/auth/forgot-password?returnUrl=...`）是用户正在离开的那次登录。默认登录界面会发送它。重置链接会将其沿用下去：
 
@@ -199,7 +199,7 @@ Content-Type: application/json
 | `token_expired` | 令牌已过期（默认有效期 60 分钟，可通过 `Auth:PasswordResetExpiryMinutes` 配置） |
 | `concurrent_update` | 写入密码期间账户一直在变化（`409`）。未做任何更改，该链接仍可使用。 |
 | `sign_in_method_not_allowed` | 已存储用户所在的组织不允许密码(`403`,带 `allowedMethods`)。它在兑换令牌时检查,因此也覆盖规则之前发出的链接,并且令牌不会被消耗。 |
-| `address_changed_contact_admin` | 该地址的域名被[路由到某个连接](scim#how-the-person-gets-back-in)，而这个[地址被目录修改](scim#a-change-of-address)且尚无人证明的账户仍带有公司登录、通行密钥或第二因素（`403`）。不移除任何内容，令牌也不会被消耗。重新发送的邀请链接可以使用。 |
+| `address_changed_contact_admin` | 该地址的域名被[路由到某个连接](scim#how-the-person-gets-back-in)，而这个[地址被目录修改](scim#a-change-of-address)且尚无人证明的账户仍带有公司登录、通行密钥或第二因素（`403`）。不移除任何内容，令牌也不会被消耗。只有仍带有这三者之一的账户才会被拒绝。因此，在域名被路由之前重新发送过的邀请，其链接仍然可用，因为重新发送邀请时已经把这三者全部移除了。 |
 
 在[目录修改了地址](scim#a-change-of-address)且尚无人证明的账户上，只有发到新地址的链接有效；任何其他令牌都是 `invalid_token`。兑换它时会先移除此前的密码、第二因素、通行密钥、公司登录和会话，然后设置密码并确认地址。
 
@@ -423,7 +423,7 @@ Content-Type: application/json
 { "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
 ```
 
-第一个因素可以从仅用密码登录的会话中注册。安全戳会在因素生效之前轮换，因此其他会话结束，当前会话会重新签发。对于在更早的安全戳下签发的会话或设置令牌，这些端点返回 `401`；对于这样的质询，`/api/auth/mfa/verify` 返回 `invalid_challenge`。注册之前发送的邮箱验证链接也会失效。有密码的用户通过重置密码来确认该地址；对于没有密码的账户，由管理员发送新的验证邮件（`POST /api/v1/profile/{userId}/send-verification-email`，参见[管理 API](admin-api#send-verification-email)）。
+第一个因素可以从仅用密码登录的会话中注册。安全戳会在因素生效之前轮换，因此其他会话结束，当前会话会重新签发。对于在更早的安全戳下签发的会话，这些端点返回 `401`。对于在更早的安全戳下签发的设置令牌，当账户没有启用中的第二因素时返回 `401`，一旦有了则返回 `403` `mfa_required`。对于在更早的安全戳下签发的质询，`/api/auth/mfa/verify` 返回 `invalid_challenge`。注册之前发送的邮箱验证链接也会失效。有密码的用户通过重置密码来确认该地址；对于没有密码的账户，由管理员发送新的验证邮件（`POST /api/v1/profile/{userId}/send-verification-email`，参见[管理 API](admin-api#send-verification-email)）。
 
 ### MFA 状态 {#mfa-status}
 
@@ -459,6 +459,8 @@ POST /api/auth/mfa/totp/confirm
 当该确认是一个被标记为需要修改密码的用户的密码登录的最后一步时（使用设置令牌完成），注册会保留，设置令牌随即作废，响应为 `403 password_change_required` 和一个 `resetToken`（参见[登录](#login)）。下面的 WebAuthn 确认也是如此。
 
 使用设置令牌时，确认即完成一次登录，因此被锁定的账户会以 `423 locked_out` 被拒绝，与 `/api/auth/mfa/verify` 的拒绝方式相同。下面的 WebAuthn 确认也适用这一点。
+
+确认第一个因素还会为账户开启多因素认证。如果因账户一直在变化而无法写入这一项，该因素会再次被移除，返回 `409 concurrent_update`：没有注册任何内容。请在同一会话中，或使用同一个设置令牌重新开始设置，该令牌仍在原定时间过期；如果在此期间账户的会话已被他人结束，请重新登录。下面的 WebAuthn 确认也适用这一点。
 
 ### WebAuthn / 通行密钥设置 {#webauthn--passkey-setup}
 
@@ -626,7 +628,11 @@ token=eyJhbGci...&client_id=my-app&client_secret=secret
 
 非活动或无效的令牌返回 `{ "active": false }`。同时支持 JWT 访问令牌和不透明的刷新令牌。
 
+如果目录给该令牌的账户设置了另一个邮箱地址，在新地址得到证明之前返回 `{ "active": false }`，证明之后，对证明之前的令牌仍然如此（参见[地址变更](scim#a-change-of-address)）。
+
 尚未读取到任何签名密钥的服务器无法判断 JWT，会返回 `503` `temporarily_unavailable` 并附带 `Retry-After: 30`，而不是 `{ "active": false }`；不需要密钥的刷新令牌仍可内省。
+
+在判断令牌期间如果某个存储无法读取，请求会以 `500` `server_error` 失败，这样 `{ "active": false }` 永远不会成为一个无人能够检查的令牌的答案。请再次查询。
 
 ## 同意端点 {#consent-endpoints}
 

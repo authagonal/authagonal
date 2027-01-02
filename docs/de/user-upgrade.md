@@ -73,8 +73,6 @@ curl -X POST https://auth.example.com/api/auth/register \
   -d '{
     "email": "grace@acme.com",
     "password": "a-strong-passphrase",
-    "firstName": "Grace",
-    "lastName": "Hopper",
     "customAttributes": { "org_name": "Acme Inc" }
   }'
 # → 201 Created (enumeration-neutral: the same response a brand-new signup returns)
@@ -84,8 +82,8 @@ Die Antwort ist `201` mit `{ "success": true, "userId": "..." }`. Im Übernahmep
 Wegwerfwert, nicht die echte Konto-ID, sodass sich anhand der Antwort eine Übernahme nicht von einer völlig neuen
 Registrierung unterscheiden lässt.
 
-Noch ist nichts wirksam. Der Server **hinterlegt** das Passwort sowie Profil und Attribute vorläufig und versendet
-einen neuen Bestätigungslink per E-Mail. Der Benutzer öffnet ihn:
+Noch ist nichts wirksam. Der Server **hinterlegt** die Übernahme und ihre Attribute vorläufig und versendet einen neuen
+Bestätigungslink per E-Mail. Der Benutzer öffnet ihn:
 
 ```
 GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
@@ -93,36 +91,58 @@ GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 
 Dieses `GET` rendert nur eine Bestätigungsseite mit einem Klick (damit Mail-Scanner und Link-Prefetcher, die die
 URL abrufen, das Token nicht verbrauchen). Erst **der Klick auf die Schaltfläche** dieser Seite sendet
-`POST /api/auth/confirm-email` und hebt den hinterlegten Berechtigungsnachweis an bzw. führt das Upgrade aus. Dasselbe
+`POST /api/auth/confirm-email` und weist die Adresse nach und führt das Upgrade aus.
+
+Das mit der Registrierung gesendete Passwort wird **nicht** installiert, ebenso wenig Vor- und Nachname: Wer die
+Schaltfläche drückt, muss nicht die Person sein, die sich registriert hat, und die Seite zeigt ihr keines davon. Stattdessen führt der Klick
+zur Wahl eines Passworts, auf der Seite, die ein Link zum Zurücksetzen des Passworts öffnet (`/login/reset-password?p={token}`, gültig für
+[`Auth:PasswordResetExpiryMinutes`](configuration), standardmäßig 60). Das Formular-POST der Bestätigungsseite
+leitet dorthin weiter, nicht auf `/login?email_confirmed=1`, und führt die Anmeldung aus der Registrierung mit, wie es ein
+zugesandter Link zum Zurücksetzen tut: deren `returnUrl`, wo diese auf diesen Server zurückführt und keinen gepushten Request nennt, und andernfalls deren
+`continue_client`. Eine `returnUrl` mit mehr als 2048 Zeichen wird weggelassen. Dasselbe
 `POST` akzeptiert das Token auch als Query-Parameter oder im JSON-Body (`{ "token": "..." }`); ein JSON-Aufrufer
-erhält `{ "message": "Email confirmed successfully.", "appLink": ... }`, während das Formular-POST der Seite auf
-`/login?email_confirmed=1` weiterleitet, mit `continue_client` und `returnUrl` der Registrierung, wenn sie diese hatte. Eine `returnUrl` mit mehr als 2048 Zeichen wird weggelassen.
-Danach meldet sich der Benutzer ganz normal mit seinem neuen Passwort an.
+erhält `{ "message": "Email confirmed successfully.", "appLink": ..., "setPasswordUrl": ... }`, wobei
+`setPasswordUrl` die vollständige Adresse dieser Seite ist, an die der Aufrufer die Person schicken soll.
+
+Die benutzerdefinierten Attribute, die `Auth:ClaimAllowedAttributeKeys` erlaubt, **werden** aus der Registrierung übernommen, und der Klick
+wendet sie an. Die Seite zeigt auch sie nicht, Ihre Anwendung muss ihre Werte also als von der Person eingegeben behandeln, die
+das Formular ausgefüllt hat, nicht vom Inhaber der Adresse: Prüfen Sie, worauf es ankommt, bevor Ihr `Try`-Handler
+aufgrund eines solchen Wertes etwas gewährt.
+
+Nach der Wahl meldet sich der Benutzer damit an. Ein erneutes Drücken der Bestätigungsschaltfläche liefert keinen zweiten Link. Wird die
+Seite geschlossen, bevor ein Passwort gewählt ist, hat das Konto weiterhin keines, und
+[Passwort vergessen](auth-api#forgot-password) schickt einen Link zur selben Seite: Der Server vermerkt am Konto, dass eine
+Übernahme seiner Adresse bestätigt wurde, bis ein Passwort gesetzt ist oder sich die Adresse ändert. Diese E-Mail geht nur raus, solange
+`Auth:AllowPasswordlessAccountClaim` eingeschaltet ist, das Konto aktiv ist, eine Registrierung weder an eine Verbindung geschickt noch
+abgelehnt würde und sich unter der Adresse ein Passwort anmelden kann (ihre Domain wird an keine Verbindung geleitet, und keine Anmelderegel schließt
+das Passwort aus). „Passwort vergessen“ antwortet mit `200`, ob eine E-Mail verschickt wird oder nicht. Eine Ablehnung hängt von der Adresse ab: Wo eine Anmelderegel das Passwort ausschließt, wird jede Adresse dieser Domain, mit oder ohne Konto, mit `403` beantwortet. Ein Konto ohne Passwort, dessen Übernahme
+nie bestätigt wurde, bekommt nichts geschickt. Erneutes Registrieren verschickt ebenfalls einen neuen Link und ist der Weg weiter, wo die
+benutzerdefinierten Attribute des Kontos keinen Platz für den Vermerk ließen.
 
 ### Was der Server tut {#what-the-server-does}
 
 1. **Registrieren**: Weil das Konto existiert und kein Passwort hat, wird der Request als Übernahme behandelt. Das
-   gewählte Passwort wird gehasht in `PendingPasswordHash` abgelegt (wirkungslos, kein Authentifizierungspfad liest
-   es), und Vor- und Nachname sowie die erlaubten `customAttributes` werden in `PendingClaimJson` hinterlegt. Im
+   gesendete Passwort wird gehasht in `PendingPasswordHash` abgelegt, was nur kennzeichnet, dass die Übernahme wartet (kein Authentifizierungspfad
+   liest es, und es wird nie zum Passwort des Kontos), und die erlaubten `customAttributes` werden in
+   `PendingClaimJson` hinterlegt. Im
    selben Moment wird der Security Stamp des Kontos rotiert, wodurch jeder Bestätigungslink ungültig wird, der bereits
    in einem Postfach liegt. Ansonsten wird das Konto **nicht** verändert. Es wird eine Bestätigungs-E-Mail versendet,
    obwohl die E-Mail-Adresse des Kontos bereits durch den ursprünglichen Ablauf bestätigt wurde: Dieser frühere
    Nachweis stammte von einem *anderen* Akteur, und die Übernahme braucht einen eigenen. Der Link trägt einen
-   `pc=`-Digest des für ihn hinterlegten Berechtigungsnachweises.
-2. **Bestätigen**: Die Bestätigung ist der Nachweis der Inhaberschaft. Der Server prüft, ob der Link an den *aktuell*
-   hinterlegten Berechtigungsnachweis gebunden ist, übernimmt das hinterlegte Profil und die Attribute, führt
-   **`ReprovisionAsync`** aus (siehe nächster Abschnitt), hebt dann `PendingPasswordHash` zu `PasswordHash` an und
-   rotiert den Security Stamp erneut. Lehnt die Provisionierung das Upgrade ab, werden der hinterlegte
-   Berechtigungsnachweis und das Profil verworfen, und das Konto bleibt passwortlos und erneut übernehmbar; es bleibt
-   also nichts halb Fertiges zurück. Bei einem Konto, dessen
-    [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address) und niemand nachgewiesen hat, entfernt die Bestätigung zuerst die
-    früheren zweiten Faktoren, Passkeys, Unternehmensanmeldungen und Sitzungen: Wer es beansprucht, gilt als jemand Neues. Wo man sich unter der Adresse nicht mit einem Passwort anmelden kann (ihre Domain wird an eine Verbindung geleitet, oder eine Anmelderegel schließt das Passwort aus), kann ein solches Konto nicht beansprucht werden, und ein früher gestellter Anspruch wird beim Klick mit `address_changed_contact_admin` abgelehnt.
+   `pc=`-Digest dessen, was für ihn hinterlegt wurde.
+2. **Bestätigen**: Die Bestätigung ist der Nachweis der Inhaberschaft. Der Server prüft, ob der Link an die *aktuell*
+   hinterlegte Übernahme gebunden ist, übernimmt die hinterlegten Attribute, führt
+   **`ReprovisionAsync`** aus (siehe nächster Abschnitt), verwirft dann `PendingPasswordHash`, rotiert den Security Stamp erneut und schickt die Person
+   zur Wahl eines Passworts. Lehnt die Provisionierung das Upgrade ab, werden die hinterlegte Übernahme und die Attribute verworfen,
+   und das Konto bleibt passwortlos und erneut übernehmbar; es bleibt also nichts halb Fertiges zurück. Bei einem Konto, dessen
+   [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address) und niemand nachgewiesen hat, entfernt die Bestätigung zuerst die
+   früheren zweiten Faktoren, Passkeys, Unternehmensanmeldungen und Sitzungen: Wer es beansprucht, gilt als jemand Neues. Wo man sich unter der Adresse nicht mit einem Passwort anmelden kann (ihre Domain wird an eine Verbindung geleitet, oder eine Anmelderegel schließt das Passwort aus), kann ein solches Konto nicht beansprucht werden, und ein früher gestellter Anspruch wird beim Klick mit `address_changed_contact_admin` abgelehnt.
 
-Wird eine zweite Übernahme eingereicht, bevor die erste bestätigt ist, ersetzt sie den hinterlegten
-Berechtigungsnachweis, und der erste Link funktioniert nicht mehr: Seine Bestätigung liefert `claim_superseded`
+Wird eine zweite Übernahme eingereicht, bevor die erste bestätigt ist, ersetzt sie die hinterlegte,
+und der erste Link funktioniert nicht mehr: Seine Bestätigung liefert `claim_superseded`
 (JSON `400` bzw. von der Bestätigungsseite eine Weiterleitung auf `/login?error=claim_superseded`, mit denselben zwei Parametern). Ein Link ohne
-`pc=`-Digest, etwa aus der Admin-Aktion "Bestätigungs-E-Mail senden", scheitert auf dieselbe Weise, solange ein
-Berechtigungsnachweis hinterlegt ist. In beiden Fällen fordert der Benutzer durch eine erneute Registrierung einen
+`pc=`-Digest, etwa aus der Admin-Aktion "Bestätigungs-E-Mail senden", scheitert auf dieselbe Weise, solange eine
+Übernahme hinterlegt ist. In beiden Fällen fordert der Benutzer durch eine erneute Registrierung einen
 neuen Link an.
 
 Die Benutzer-ID ändert sich nie; Projektzugriffe als Gast, SCIM-Verknüpfungen, Gruppenmitgliedschaften und alles
@@ -205,6 +225,9 @@ Unabhängig vom Inhalt der Allowlist wendet der Filter immer diese Grenzen an un
 gegen sie verstößt (die Registrierung gelingt trotzdem):
 
 - höchstens 32 Attribute, mit Schlüsseln bis 64 Zeichen und Werten bis 1024 Zeichen;
+- höchstens 12.000 Zeichen für alle zusammen, als das JSON, in dem sie gespeichert werden, wobei ein Zeichen außerhalb von ASCII
+  und Satzzeichen wie `<` oder `&` sechs belegen. Ein Attribut, das darüber hinausginge, wird verworfen, und spätere, die noch
+  hineinpassen, werden behalten;
 - diese reservierten Schlüssel werden nie akzeptiert, selbst wenn sie in `ClaimAllowedAttributeKeys` stehen: `federated_connection`,
   `org_id`, `roles`, `groups`, `sub`, `iss`, `aud`, `scope`, `client_id`, `sid`, `acr`, `amr`, `email`,
   `email_verified`.
@@ -215,15 +238,16 @@ Derselbe Filter läuft auch bei der gewöhnlichen Selbstregistrierung (ohne Übe
 
 - **Die E-Mail-Adresse zu kennen reicht nicht.** Die Übernahme wird erst abgeschlossen, wenn das eigene Postfach des
   Kontos den Bestätigungslink erhält und bestätigt. Ein Angreifer, der die Adresse kennt, bekommt die E-Mail nie.
-- **Immer nur ein hinterlegter Berechtigungsnachweis.** Der Link ist an den für ihn hinterlegten
-  Berechtigungsnachweis gebunden, sodass eine spätere Übernahme nicht über einen früheren Link angehoben werden kann
+- **Immer nur eine hinterlegte Übernahme.** Der Link ist an die für ihn hinterlegte
+  Übernahme gebunden, sodass eine spätere Übernahme nicht über einen früheren Link angewendet werden kann
   (`claim_superseded`).
 - **Ein echter Berechtigungsnachweis wird nie überschrieben.** Übernehmbar ist nur ein Konto ohne `PasswordHash`;
   eine Übernahme eines Kontos mit Berechtigungsnachweis ergibt die übliche Duplikat-Antwort, die keine Rückschlüsse auf
   existierende Konten zulässt.
-- **Nichts ist vor der Bestätigung wirksam.** Das hinterlegte Passwort kann sich nicht authentifizieren, und das
-  hinterlegte Profil sowie die Attribute werden erst mit der Bestätigung übernommen. Ein abgelehntes Upgrade macht
-  alles rückgängig.
+- **Wer sich registriert hat, legt nicht das Passwort fest.** Das bei der Registrierung eingegebene meldet nie an; die
+  Person, die die E-Mail erhält, wählt ihr eigenes.
+- **Nichts ist vor der Bestätigung wirksam.** Die hinterlegten Attribute werden erst mit der Bestätigung übernommen. Ein
+  abgelehntes Upgrade macht alles rückgängig.
 - **Das Einschleusen von Attributen ist begrenzt** durch `ClaimAllowedAttributeKeys`.
 
 ## Siehe auch {#related}

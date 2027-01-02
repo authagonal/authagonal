@@ -220,9 +220,15 @@ Authagonal はメールアドレス（大文字と小文字を区別せずに比
 | `organizationId` | string | → `AuthUser.OrganizationId` |
 | `attributes` | object (string→string) | `AuthUser.CustomAttributes` にマージされます |
 | `phoneNumber` | string | → `AuthUser.Phone` |
-| `disabled` | bool | → `AuthUser.IsActive = !disabled`。存在しない場合の既定は有効です。 |
+| `disabled` | bool | → `AuthUser.IsActive = !disabled`。存在しない場合の既定は有効です。既存のアカウントを無効にすると、そのアカウントにメールで送られたリンクも無効になります。後述を参照してください。 |
 | `createdAt` | string (ISO 8601) | → `AuthUser.CreatedAt`。存在しない場合の既定はインポート時刻です。 |
 | `externalId` | string | → `AuthUser.ExternalId`。Duende インポーターがソースデータベースのユーザー ID を入れるのと同じフィールドです。 |
+
+`--OnDuplicate update` が有効なアカウントを無効にすると (`"disabled": true`)、そのアカウントにメールで送られた
+パスワードリセット、招待、メール確認のリンクは使えなくなり、アカウントを再び有効にしても使えないままです。
+インポートはアカウントに新しいセキュリティスタンプを設定し、リセットと招待のグラントを削除します。同じレコードを
+もう一度インポートしても、どちらも変わりません。終了するのはリンクだけです。管理者による無効化とは異なり、
+インポートはリフレッシュトークンなど、アカウントの他のグラントを失効させません。
 
 ファイルの例 (5 行):
 

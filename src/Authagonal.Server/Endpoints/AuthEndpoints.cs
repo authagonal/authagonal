@@ -589,8 +589,9 @@ public static class AuthEndpoints
     /// returnUrl, either or both absent.
     /// </summary>
     /// <remarks>
-    /// Every page the link leads to carries both on, a failed one included, so a person coming back from
-    /// their mail is still signing in to the app they came from. Neither is trusted for having come in a token,
+    /// Every login page the link leads to carries both on, a failed one included, so a person coming back from
+    /// their mail is still signing in to the app they came from; the set-password page a claim leads to carries
+    /// only what <see cref="SetPasswordPath"/> keeps. Neither is trusted for having come in a token,
     /// which carries no MAC: the login page checks the returnUrl where it uses it, as it does one in its own
     /// address.
     /// </remarks>
@@ -624,6 +625,17 @@ public static class AuthEndpoints
             ];
             var present = string.Join('&', query.Where(q => q is not null));
             return present.Length == 0 ? $"{pathBase}/login" : $"{pathBase}/login?{present}";
+        }
+
+        /// <summary>
+        /// The set-password page for <paramref name="resetToken"/>, carrying the sign-in on as a mailed reset link does.
+        /// </summary>
+        public string SetPasswordPath(string resetToken, string issuer)
+        {
+            var onward = SignInForResetLink(ReturnUrl, issuer);
+            if (onward.Length == 0 && ClientId is not null)
+                onward = $"&continue_client={Uri.EscapeDataString(ClientId)}";
+            return $"/login/reset-password?p={Uri.EscapeDataString(resetToken)}{onward}";
         }
     }
 
@@ -739,11 +751,8 @@ public static class AuthEndpoints
         // guest → standard-user conversion). An account that ALREADY has a password is untouched — a
         // re-register can never overwrite a real credential. A fresh account and a claim share the
         // provisioning + verification tail.
-        // Not an account a directory moved to this address, where no password can sign in at it: completing the claim
-        // would take the account's company login off it and leave a password that opens nothing.
-        var isUpgrade = ao.AllowPasswordlessAccountClaim && existing is { PasswordHash: null or "" }
-            && !(MovedAddress.IsMarked(existing)
-                && !await MovedAddress.PasswordCanSignInAsync(existing.Email, ssoDomainStore, signInRules, ct));
+        var isUpgrade = existing is not null
+            && await PasswordlessClaim.IsOpenAsync(existing, ao, ssoDomainStore, signInRules, ct);
         if (existing is not null && !isUpgrade)
         {
             // Don't reveal that the email is already taken (account enumeration). Notify the real
@@ -775,9 +784,10 @@ public static class AuthEndpoints
         {
             // Re-prove inbox ownership at CLAIM time: the account was born from an emailed link,
             // and the claim must not inherit that proof — anyone who merely KNOWS the email could
-            // otherwise take the account over instantly. The credential is STAGED
-            // (PendingPasswordHash) and provisioning DEFERRED; both activate only when the fresh
-            // verification email below is clicked (ConfirmEmailAsync promotes + converts).
+            // otherwise take the account over instantly. The claim is STAGED and provisioning DEFERRED
+            // until the fresh verification email below is clicked (ConfirmEmailAsync converts). The
+            // password typed here is never installed, as whoever typed it need not be whoever gets the
+            // mail: its hash marks the claim as waiting and binds the link to it, and the click discards it.
             user = existing!;
             user.PendingPasswordHash = passwordHasher.HashPassword(request.Password);
             // Rotate the stamp as the credential is staged, so any verification link already in an inbox
@@ -785,9 +795,9 @@ public static class AuthEndpoints
             // resend, or by the account's own earlier signup — still validates and promotes whatever is
             // staged when it is eventually clicked, which is the same fail-open by a slower route.
             user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-            // STAGE the claim's profile/attributes rather than applying them to the victim account now —
+            // STAGE the claim's attributes rather than applying them to the victim account now —
             // they activate only when the fresh verification email is clicked (ConfirmEmailAsync). This
-            // stops anyone who merely KNOWS the email from mutating the account's name/custom-attributes
+            // stops anyone who merely KNOWS the email from mutating the account's custom-attributes
             // (which ride the real owner's tokens) pre-verification. Custom-attribute keys are whitelisted
             // (ClaimAllowedAttributeKeys; empty = allow all) so a claim can't inject arbitrary attributes.
             user.PendingClaimJson = BuildPendingClaimJson(request, ao.ClaimAllowedAttributeKeys);
@@ -873,13 +883,15 @@ public static class AuthEndpoints
         // Send verification email. The optional 4th payload segment carries the OAuth client the
         // registration flow originated from (parsed from the login page's authorize returnUrl), so
         // the confirmation landing can offer "continue to {app}". The optional 5th segment carries
-        // the flow's returnUrl VERBATIM (escaped), so a registration/claim that began mid-journey
+        // the flow's returnUrl VERBATIM (escaped), so a registration that began mid-journey
         // (e.g. an invite-accept continuation) resumes THAT journey after the click instead of
         // stranding on the account page — the drop that ate org-bound invite acceptances: the
         // email hop lost the returnUrl, so the post-confirm sign-in (and its MFA "Not now" skip)
         // had nothing to honor. Integrity rides the security-stamp check like every other segment;
         // the login page still sanitizes at USE via resolveRedirect (same-origin or registered-app
-        // origins only). Older 3/4-segment tokens stay valid.
+        // origins only). A claim's click leads to choosing a password instead, which carries only what
+        // a mailed reset link does (SignInForResetLink): a returnUrl on a registered app's own origin
+        // does not survive it. Older 3/4-segment tokens stay valid.
         var flowReturnUrl = httpContext.Request.Query["returnUrl"].FirstOrDefault();
         var flowClientId = ExtractClientIdFromReturnUrl(flowReturnUrl);
         var expiresAt = DateTimeOffset.UtcNow.AddHours(ao.EmailVerificationExpiryHours).ToUnixTimeSeconds();
@@ -988,7 +1000,8 @@ public static class AuthEndpoints
         if (stampMatches && user!.EmailConfirmed && string.IsNullOrWhiteSpace(user.PendingPasswordHash)
             // Following the link accepts an invitation still open, which takes the button: a GET writes nothing.
             && !(httpContext.RequestServices.GetService<IOrganizationMembershipStore>() is { } memberships
-                 && await OpenInvitations.AnyAsync(memberships, user, null, ct)))
+                 && await OpenInvitations.AnyAsync(
+                     memberships, httpContext.RequestServices.GetService<IOrganizationStore>(), userStore, user, null, ct)))
             return ConfirmPage(httpContext.Request.PathBase, localizer, "ConfirmEmail_AlreadyHeading", "ConfirmEmail_AlreadyBody", null, signIn);
 
         // The address is not echoed back: it came from the caller, so repeating it confirms nothing
@@ -1098,6 +1111,8 @@ public static class AuthEndpoints
         IRateLimiter rateLimiter,
         SignInRuleService signInRules,
         ISsoDomainStore ssoDomainStore,
+        IOptions<AuthOptions> authOptions,
+        ITenantContext tenantContext,
         ILogger<Program> logger,
         CancellationToken ct)
     {
@@ -1187,7 +1202,7 @@ public static class AuthEndpoints
             // Already confirmed by an earlier click (or by a scanner that beat the user to it). The
             // link's assertion — this address is verified — is TRUE, so saying "invalid" is both wrong
             // and unactionable. Only report failure when there is genuinely nothing confirmed.
-            // A pending claim is excluded: promoting a staged credential needs the live stamp, so that
+            // A pending claim is excluded: completing it needs the live stamp, so that
             // case really has failed and must not be reported as success.
             // Already confirmed by an earlier click (or by a scanner that beat the user to it). The link's
             // assertion — this address is verified — is TRUE, so saying "invalid" is both wrong and
@@ -1216,19 +1231,19 @@ public static class AuthEndpoints
 
         // Passwordless-account claim completion: this click IS the fresh ownership proof the claim
         // was waiting for. Run the downstream conversion FIRST (it may reject — e.g. seat policy),
-        // then promote the staged credential. Side effects run to completion regardless of the
-        // caller's abort token (same shielding as registration).
-        var promotedStagedCredential = false;
+        // then discard the staged credential; the answer leads the clicker to choose a password. Side
+        // effects run to completion regardless of the caller's abort token (same shielding as registration).
+        var claimed = false;
         // The claim removed what a moved account had before (see MovedAddress).
         var startedAfresh = false;
         // The staged claim JSON, kept across the provisioning round-trip so the rebase below can re-apply
-        // the claimed profile onto the row it re-reads.
+        // the claimed attributes onto the row it re-reads.
         string? stagedClaimJson = null;
         if (!string.IsNullOrWhiteSpace(user.PendingPasswordHash))
         {
-            // The link must be the one issued FOR this staged credential. If someone else staged a claim
-            // after this link was sent, the digests differ and we refuse rather than promoting their
-            // credential on this click.
+            // The link must be the one issued FOR this staged claim. If someone else staged one
+            // after this link was sent, the digests differ and we refuse rather than applying what
+            // they staged on this click.
             //
             // This used to accept a link carrying no "pc=" field at all, to avoid breaking claims that
             // were in flight across the deploy that introduced the binding. That grace period is the
@@ -1266,7 +1281,7 @@ public static class AuthEndpoints
                     : JsonResults.Error(MovedAddress.ContactAdminErrorCode, MovedAddress.ContactAdminMessage, 403);
             }
 
-            // This click IS the fresh ownership proof. Apply the staged profile/attributes (in memory)
+            // This click IS the fresh ownership proof. Apply the staged attributes (in memory)
             // so the downstream conversion sees the claim's signup context (org name, etc.), then run it.
             ApplyPendingClaim(user);
             try
@@ -1275,7 +1290,7 @@ public static class AuthEndpoints
             }
             catch (ProvisioningException ex)
             {
-                // Claim fails cleanly: reload a CLEAN copy so none of the staged profile/attributes
+                // Claim fails cleanly: reload a CLEAN copy so none of the staged attributes
                 // applied above persist, then drop the staged credential + claim. The account stays
                 // passwordless (federation login intact) and remains claimable — victim data untouched.
                 //
@@ -1309,8 +1324,8 @@ public static class AuthEndpoints
                     : JsonResults.Error("provisioning_rejected", ex.Message);
             }
 
-            // A directory moved the account to this address, and this click is somebody new proving it, with a password
-            // of their own: what the account had before goes, as at a reset. The mark stands until the write below.
+            // A directory moved the account to this address, and this click is somebody new proving it: what the
+            // account had before goes, as at a reset. The mark stands until the write below.
             if (MovedAddress.IsMarked(user))
             {
                 var unproven = true;
@@ -1329,15 +1344,14 @@ public static class AuthEndpoints
                 startedAfresh = true;
             }
 
-            user.PasswordHash = user.PendingPasswordHash;
             user.PendingPasswordHash = null;
-            // Kept for the rebase below, which re-applies the staged profile onto the re-read row. Nulling
-            // this here and nowhere retaining it is how the claimed name and attributes came to be
-            // destroyed rather than deferred.
+            // Kept for the rebase below, which re-applies the staged attributes onto the re-read row. Nulling
+            // this here and nowhere retaining it is how the claimed attributes came to be destroyed rather
+            // than deferred.
             stagedClaimJson = user.PendingClaimJson;
             user.PendingClaimJson = null;
-            promotedStagedCredential = true;
-            logger.LogInformation("Passwordless account claimed by {UserId} — credential promoted after fresh verification", user.Id);
+            claimed = true;
+            logger.LogInformation("Passwordless account claimed by {UserId} after fresh verification", user.Id);
         }
 
         // The answer when the account is deleted under this request, whether the re-read or the write finds out.
@@ -1383,25 +1397,21 @@ public static class AuthEndpoints
             return DeletedMidConfirmation();
         }
 
-        if (promotedStagedCredential && !ReferenceEquals(confirmed, user))
+        if (claimed && !ReferenceEquals(confirmed, user))
         {
-            // Only on the claim path, and only what this handler decides. Copying PasswordHash
-            // unconditionally would revert a password change that landed during the round-trip — the very
-            // thing this rebase exists to prevent.
-            confirmed.PasswordHash = user.PasswordHash;
+            // Only on the claim path, and only what this handler decides.
             confirmed.PendingPasswordHash = null;
-            confirmed.PendingClaimJson = null;
 
-            // The staged profile has to come across too. ApplyPendingClaim put it on `user` before the
+            // The staged attributes have to come across too. ApplyPendingClaim put them on `user` before the
             // round-trip so the downstream conversion could see the claim's signup context, and the rebase
-            // then dropped it while nulling PendingClaimJson in the same breath — so the claimed name and
+            // then dropped them while nulling PendingClaimJson in the same breath — so the claimed
             // attributes were not deferred, they were destroyed, unrecoverably. The failure path above
-            // reloads a clean copy specifically "so none of the staged profile/attributes applied above
+            // reloads a clean copy specifically "so none of the staged attributes applied above
             // persist", which is only a meaningful precaution if the success path persists them.
             //
-            // Re-applied from the staged JSON rather than copied off `user`, so only the fields the claim
-            // actually staged move — a first/last name the row already had, or one a concurrent write
-            // changed, is not overwritten by whatever `user` happened to be holding.
+            // Re-applied from the staged JSON rather than copied off `user`, so only what the claim
+            // actually staged moves, and nothing a concurrent write changed is overwritten by whatever
+            // `user` happened to be holding.
             confirmed.PendingClaimJson = stagedClaimJson;
             ApplyPendingClaim(confirmed);
             confirmed.PendingClaimJson = null;
@@ -1421,8 +1431,8 @@ public static class AuthEndpoints
             return ChangedMidConfirmation();
         }
 
-        // A claim's password goes only on an account whose earlier sign-in methods went first, where it was moved here.
-        if (promotedStagedCredential && !startedAfresh && MovedAddress.IsMarked(confirmed))
+        // A claim completes only on an account whose earlier sign-in methods went first, where it was moved here.
+        if (claimed && !startedAfresh && MovedAddress.IsMarked(confirmed))
             return ChangedMidConfirmation();
         // With a claim, somebody new has proven the address. Without one the click does not say who clicked: the address
         // is confirmed, and what the account had before still does not open it.
@@ -1431,10 +1441,14 @@ public static class AuthEndpoints
 
         // The stamp moves, ending every session, when the click changes what signs in or what is vouched for. On a
         // confirmed account with nothing staged it only accepts an invitation.
-        var rotates = !confirmed.EmailConfirmed || promotedStagedCredential;
+        var rotates = !confirmed.EmailConfirmed || claimed;
         confirmed.EmailConfirmed = true;
         // Left off an account with no room for it, so that the link still does what it was mailed for.
         UserInviteOperations.NoteAccepted(confirmed, confirmed.Email, logger);
+        // The click leaves a claimed account with no password. Should the page where one is chosen be closed, this is
+        // how forgot-password knows the address was proven.
+        if (claimed)
+            PasswordlessClaim.NoteConfirmed(confirmed, logger);
         if (rotates)
             confirmed.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         confirmed.UpdatedAt = DateTimeOffset.UtcNow;
@@ -1458,12 +1472,28 @@ public static class AuthEndpoints
         // programmatic POST path keeps the JSON contract (with the resolved continue-to-app link).
         // On the login page the returnUrl takes precedence over the client's own app, so a person who was
         // mid-journey (an invite accept, say) resumes THAT journey.
+        // A claim leaves the account with no password: whoever clicked chooses one now, on the page a reset link
+        // opens, with a token of the same kind. That page carries the sign-in on as a mailed reset link does, so a
+        // returnUrl that does not lead back to this server ends here, and only the client it names goes on.
+        var setPassword = claimed
+            ? signIn.SetPasswordPath(
+                await PasswordResetTokens.MintAsync(grantStore, user, signIn.ClientId, authOptions.Value, ct),
+                tenantContext.Issuer)
+            : null;
+
         if (wantsHtml)
-            return Results.Redirect(signIn.LoginUrl(httpContext.Request.PathBase, "email_confirmed=1"));
+            return Results.Redirect(setPassword is null
+                ? signIn.LoginUrl(httpContext.Request.PathBase, "email_confirmed=1")
+                : $"{httpContext.Request.PathBase}{setPassword}");
 
         var appLink = await ResolveAppLinkAsync(clientStore, signIn.ClientId, ct);
         return TypedResults.Json(
-            new ConfirmEmailResponse { Message = "Email confirmed successfully.", AppLink = appLink },
+            new ConfirmEmailResponse
+            {
+                Message = "Email confirmed successfully.",
+                AppLink = appLink,
+                SetPasswordUrl = setPassword is null ? null : $"{tenantContext.Issuer}{setPassword}",
+            },
             AuthagonalJsonContext.Default.ConfirmEmailResponse);
     }
 
@@ -1599,9 +1629,11 @@ public static class AuthEndpoints
         // company login may never assert the new address, and the reset leaves none of the account's earlier sign-in
         // methods beside the password it sets. Not where that password could not sign in, as at a domain routed to a
         // connection: the reset would only take the company login away. An administrator opens the account there.
+        // An account with no password is sent one only to finish a claim of it that the address's reader confirmed.
         if (MovedAddress.IsMarked(user)
             ? !await MovedAddress.PasswordCanSignInAsync(user.Email, ssoDomainStore, signInRules, ct)
-            : string.IsNullOrEmpty(user.PasswordHash) && string.IsNullOrEmpty(user.PendingPasswordHash))
+            : string.IsNullOrEmpty(user.PasswordHash)
+                && !await PasswordlessClaim.AwaitsPasswordAsync(user, resetOpts, ssoDomainStore, signInRules, ct))
         {
             logger.LogInformation(
                 "Password reset requested for user {UserId}, who has no password to reset or could not sign in with a new one",
@@ -1794,6 +1826,7 @@ public static class AuthEndpoints
         var securityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var resetLocale = NormalizeLocale(request.Locale);
         var newlyConfirmed = false;
+        var provenMeanwhile = false;
         async Task<bool> Reset(AuthUser account)
         {
             // Changed by somebody else since: their change stands. That covers a move to another address too: the
@@ -1802,12 +1835,14 @@ public static class AuthEndpoints
                 return false;
 
             // The mark of a moved address goes in the write that sets the password, after everything the account had
-            // before. It goes ahead of the record below, for which it makes room.
+            // before. It goes ahead of the record below, for which it makes room. Where it has gone already, somebody
+            // proved the address while this ran.
             if (movedHere)
-                MovedAddress.Clear(account);
+                provenMeanwhile = !MovedAddress.Clear(account);
 
             // Reset password and rotate security stamp (invalidates all existing sessions)
             account.PasswordHash = passwordHash;
+            PasswordlessClaim.Forget(account);
             account.SecurityStamp = securityStamp;
             account.AccessFailedCount = 0;
             account.LockoutEnd = null;
@@ -1868,6 +1903,12 @@ public static class AuthEndpoints
         if (written is null)
             return JsonResults.Error("invalid_token", localizer["Auth_InvalidToken"].Value);
         user = written;
+
+        // That proof may have opened a session, which could enrol after the earlier factors had gone. The write above
+        // has replaced the stamp, so no earlier session begins an enrolment from here. The link is spent, so not on the
+        // request's token.
+        if (provenMeanwhile && mfaStore is not null)
+            await FederatedAdoptionReset.RemoveSecondFactorsAsync(userId, userStore, mfaStore);
 
         // Invalidate all refresh tokens for this user — and the access tokens they minted. Removing only
         // the rows left tokens issued under the OLD password valid for up to AccessTokenLifetimeSeconds,
@@ -2499,7 +2540,8 @@ public static class AuthEndpoints
     }
 
     // Build the staged claim payload (JSON) from a register request, whitelisting custom-attribute keys
-    // (empty allowlist = allow all). Returns null when there is nothing to stage.
+    // (empty allowlist = allow all). Returns null when there is nothing to stage. The names a claim was
+    // typed with are not staged: the page its link opens does not show them to whoever clicks.
     /// <summary>Bounds on attributes accepted from an anonymous self-service caller.</summary>
     /// <remarks>
     /// The allow-list is opt-in (an empty <c>ClaimAllowedAttributeKeys</c> means "allow any key"), so
@@ -2510,6 +2552,10 @@ public static class AuthEndpoints
     private const int MaxSelfServiceAttributes = 32;
     internal const int MaxSelfServiceAttributeKeyLength = 64;
     private const int MaxSelfServiceAttributeValueLength = 1024;
+
+    // For all of them together, as the JSON a store holds, escapes and all: half of what the shipped store with the
+    // least room takes (OwnMarks.RoomBeforeItIsRead), so that as much again is left for the server's own records.
+    private const int MaxSelfServiceAttributesLength = OwnMarks.RoomBeforeItIsRead / 2;
 
     /// <summary>
     /// Attribute keys an anonymous self-service caller may never write, whatever the allow-list says.
@@ -2549,8 +2595,8 @@ public static class AuthEndpoints
             : CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(left), Encoding.UTF8.GetBytes(right));
 
     /// <summary>
-    /// The custom attributes a self-service caller may set: allow-listed by key, bounded in count and
-    /// length, and never a claim name the protocol layer treats as its own.
+    /// The custom attributes a self-service caller may set: allow-listed by key, bounded in count, in
+    /// length and in total, and never a claim name the protocol layer treats as its own.
     /// </summary>
     private static Dictionary<string, string> FilterSelfServiceAttributes(
         Dictionary<string, string>? supplied, List<string> allowedAttributeKeys)
@@ -2558,6 +2604,8 @@ public static class AuthEndpoints
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         if (supplied is not { Count: > 0 }) return result;
 
+        // The braces, less the comma the first attribute goes without.
+        var length = 1;
         foreach (var kv in supplied)
         {
             if (result.Count >= MaxSelfServiceAttributes) break;
@@ -2570,7 +2618,15 @@ public static class AuthEndpoints
             if (SelfServiceReservedAttributeKeys.Contains(kv.Key) || OwnMarks.Is(kv.Key)) continue;
             if (allowedAttributeKeys.Count > 0 && !allowedAttributeKeys.Contains(kv.Key)) continue;
 
-            result[kv.Key] = kv.Value ?? string.Empty;
+            // One attribute written alone, its braces off and the comma before it on.
+            var value = kv.Value ?? string.Empty;
+            var adds = JsonSerializer.Serialize(
+                new Dictionary<string, string> { [kv.Key] = value },
+                AuthagonalJsonContext.Default.DictionaryStringString).Length - 1;
+            if (length + adds > MaxSelfServiceAttributesLength) continue;
+
+            length += adds;
+            result[kv.Key] = value;
         }
 
         return result;
@@ -2580,16 +2636,14 @@ public static class AuthEndpoints
     {
         var data = new PendingClaimData
         {
-            FirstName = string.IsNullOrWhiteSpace(request.FirstName) ? null : request.FirstName.Trim(),
-            LastName = string.IsNullOrWhiteSpace(request.LastName) ? null : request.LastName.Trim(),
             CustomAttributes = FilterSelfServiceAttributes(request.CustomAttributes, allowedAttributeKeys),
         };
-        if (data.FirstName is null && data.LastName is null && data.CustomAttributes.Count == 0)
+        if (data.CustomAttributes.Count == 0)
             return null;
         return JsonSerializer.Serialize(data, AuthagonalJsonContext.Default.PendingClaimData);
     }
 
-    // Apply a claim's staged profile/attributes to the user in memory. No-op if nothing is staged or the
+    // Apply a claim's staged attributes to the user in memory. No-op if nothing is staged or the
     // blob is malformed — a corrupt stage must never block the claim's confirmation.
     private static void ApplyPendingClaim(AuthUser user)
     {
@@ -2606,8 +2660,6 @@ public static class AuthEndpoints
         }
         if (data is null)
             return;
-        if (!string.IsNullOrWhiteSpace(data.FirstName)) user.FirstName = data.FirstName;
-        if (!string.IsNullOrWhiteSpace(data.LastName)) user.LastName = data.LastName;
         // Staged by an earlier release, which did not set the server's own names aside.
         foreach (var kv in data.CustomAttributes.Where(a => !OwnMarks.Is(a.Key)))
             user.CustomAttributes[kv.Key] = kv.Value;
@@ -2615,13 +2667,11 @@ public static class AuthEndpoints
 
 }
 
-/// <summary>Profile/attributes STAGED by a passwordless-account claim, serialized into
+/// <summary>Attributes STAGED by a passwordless-account claim, serialized into
 /// <see cref="AuthUser.PendingClaimJson"/> and applied only when the claim's verification email is
 /// clicked. Custom-attribute keys are whitelisted at stage time (see AuthOptions.ClaimAllowedAttributeKeys).</summary>
 internal sealed class PendingClaimData
 {
-    public string? FirstName { get; set; }
-    public string? LastName { get; set; }
     public Dictionary<string, string> CustomAttributes { get; set; } = [];
 }
 

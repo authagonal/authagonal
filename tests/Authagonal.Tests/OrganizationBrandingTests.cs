@@ -880,8 +880,8 @@ public class OrganizationBrandingTests
     /// <summary>
     /// Never consumes or mutates the record. <see cref="StubGrantStore"/>'s every write member throws
     /// <see cref="NotSupportedException"/>, so if resolution called <c>StoreAsync</c> (the expiry
-    /// extension the library's own <c>ProtocolPushedAuthorizationService.LoadAsync</c> performs on a
-    /// first load) or <c>RemoveAsync</c>/<c>ConsumeAsync</c>, the call itself would throw. The resolver
+    /// extension the library's own <c>ProtocolPushedAuthorizationService.ExtendForInteractiveLegAsync</c> makes on a
+    /// first resume) or <c>RemoveAsync</c>/<c>ConsumeAsync</c>, the call itself would throw. The resolver
     /// resolves any exception to none, so the organisation being found is what shows no write happened.
     /// </summary>
     [Fact]

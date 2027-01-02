@@ -44,7 +44,7 @@ HTTP/1.1 201 Created
 }
 ```
 
-O `request_uri` é de utilização única. É removido do armazenamento quando o código de autorização é emitido para ele. Se nunca for resgatado, expira ao fim de 90 segundos.
+O `request_uri` é de utilização única. É removido do armazenamento quando o código de autorização é emitido para ele. Se nunca for resgatado, expira 90 segundos depois do envio, ou 15 minutos depois do envio assim que `/connect/authorize` o tiver aceitado, o que deixa tempo para iniciar sessão. Um pedido que `/connect/authorize` recusa pelo seu emissor ou pela organização à qual o anfitrião está fixado mantém os 90 segundos.
 
 ### Passo de autorização {#authorization-step}
 
@@ -73,7 +73,7 @@ new OAuthClient
 
 ## Tempo de vida e armazenamento {#lifetime-and-storage}
 
-O `expires_in` devolvido pelo envio é de 90 segundos, e essa janela abrange o salto entre o envio e o primeiro pedido a `/connect/authorize`. Quando o registo é obtido pela primeira vez, é prolongado (uma única vez) até um prazo absoluto de 15 minutos a contar do envio, para que o utilizador possa concluir o início de sessão, a MFA e o consentimento. Os valores de 90 segundos e 15 minutos são constantes, não configuração. Os conteúdos enviados são guardados através do mesmo `IGrantStore` que os códigos de autorização e os tokens de atualização, pelo que herdam automaticamente a estratégia de persistência e replicação do anfitrião.
+O `expires_in` devolvido pelo envio é de 90 segundos, e essa janela abrange o salto entre o envio e o primeiro pedido a `/connect/authorize`. Assim que `/connect/authorize` tiver aceitado o pedido, o registo é prolongado (uma única vez) até um prazo absoluto de 15 minutos a contar do envio, para que o utilizador possa concluir o início de sessão, a MFA e o consentimento. Os valores de 90 segundos e 15 minutos são constantes, não configuração. Os conteúdos enviados são guardados através do mesmo `IGrantStore` que os códigos de autorização e os tokens de atualização, pelo que herdam automaticamente a estratégia de persistência e replicação do anfitrião.
 
 ## Descoberta {#discovery}
 

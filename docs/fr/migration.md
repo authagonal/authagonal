@@ -244,9 +244,16 @@ niveau inconnu fait échouer la ligne** (strict par défaut), sauf si `--AllowUn
 | `organizationId` | string | → `AuthUser.OrganizationId` |
 | `attributes` | object (string→string) | Fusionné dans `AuthUser.CustomAttributes` |
 | `phoneNumber` | string | → `AuthUser.Phone` |
-| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Actif par défaut en cas d'absence. |
+| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Actif par défaut en cas d'absence. Désactiver un compte existant met aussi fin aux liens qui lui ont été envoyés, voir ci-dessous. |
 | `createdAt` | string (ISO 8601) | → `AuthUser.CreatedAt`. Vaut par défaut l'heure de l'import en cas d'absence. |
 | `externalId` | string | → `AuthUser.ExternalId`, le même champ que celui où l'importateur Duende place l'identifiant utilisateur de la base de données source. |
+
+Quand `--OnDuplicate update` désactive un compte actif (`"disabled": true`), les liens de réinitialisation de mot de passe,
+d'invitation et de vérification d'e-mail qui lui ont été envoyés cessent de fonctionner, et restent morts si le compte est
+réactivé : l'import donne au compte un nouveau tampon de sécurité et supprime ses grants de réinitialisation et
+d'invitation. Réimporter le même enregistrement ne change ni l'un ni l'autre. Seuls les liens prennent fin ; contrairement
+à une désactivation par un administrateur, l'import ne révoque pas les autres grants du compte, tels que les jetons
+d'actualisation.
 
 Exemple de fichier (5 lignes) :
 

@@ -1,8 +1,13 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using Authagonal.Bff;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Authagonal.Tests;
 
@@ -51,6 +56,87 @@ public sealed class BffLogoutRevocationTests
         Assert.Equal("https://idp.example/token", Assert.Single(sent.Posts));
     }
 
+    [Theory]
+    [InlineData(400)]
+    [InlineData(401)]
+    public async Task ARefusedRevocation_IsLoggedOnceWithItsStatus_AndNotSentAgain(int status)
+    {
+        var (posts, warnings, _) = await SignOutAsync((status, null), (200, null));
+
+        Assert.Equal(1, posts);
+        var warning = Assert.Single(warnings);
+        Assert.Contains(status.ToString(), warning);
+        Assert.DoesNotContain("refresh-token-7Hq2", warning);
+        Assert.DoesNotContain("client-secret-9Xv4", warning);
+        Assert.DoesNotContain("error_description", warning);
+    }
+
+    [Fact]
+    public async Task ARateLimitedRevocation_IsSentAgain()
+    {
+        var (posts, warnings, _) = await SignOutAsync((429, null), (200, null));
+
+        Assert.Equal(2, posts);
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public async Task TheSecondAttempt_WaitsAsLongAsRetryAfterAsks()
+    {
+        var (posts, warnings, took) = await SignOutAsync((429, "1"), (200, null));
+
+        Assert.Equal(2, posts);
+        Assert.Empty(warnings);
+        Assert.True(took >= TimeSpan.FromMilliseconds(950), $"sign-out took {took}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARetryAfterBeyondTheSignOutsWait_IsNotWaitedFor(bool asADate)
+    {
+        var after = asADate ? DateTimeOffset.UtcNow.AddHours(1).ToString("R") : "3600";
+
+        var (posts, warnings, took) = await SignOutAsync((429, after), (200, null));
+
+        Assert.Equal(1, posts);
+        Assert.Contains("429", Assert.Single(warnings));
+        Assert.True(took < TimeSpan.FromMilliseconds(1900), $"sign-out took {took}");
+    }
+
+    /// <summary>Signs a session out against a revocation endpoint that gives <paramref name="answers"/> in turn.</summary>
+    private static async Task<(int Posts, string[] Warnings, TimeSpan Took)> SignOutAsync(
+        params (int Status, string? RetryAfter)[] answers)
+    {
+        await using var idp = Idp.Start(answers);
+        var tenant = new BffTenantConfig { Authority = idp.Authority, ClientId = "bff", ClientSecret = "client-secret-9Xv4", Scope = ["openid"] };
+        var warnings = new ConcurrentQueue<string>();
+        var services = new ServiceCollection()
+            .AddSingleton<IHttpClientFactory>(new PlainFactory())
+            .AddSingleton(new BffOidcConfig())
+            .AddSingleton<ILogger<AuthagonalTokenClient>>(new Lines<AuthagonalTokenClient>(warnings))
+            .BuildServiceProvider();
+        var options = Options.Create(new AuthagonalBffOptions { Authority = idp.Authority, ClientId = "bff", ClientSecret = "client-secret-9Xv4" });
+        var store = new DistributedCacheBffSessionStore(new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())));
+        var coordinator = new BffRefreshCoordinator(
+            ActivatorUtilities.CreateInstance<AuthagonalTokenClient>(services), store, new StaticBffTenantResolver(options),
+            options, new Lines<BffRefreshCoordinator>(warnings));
+        var session = new BffSession
+        {
+            SessionId = "session-1", Subject = "user-1", IdToken = "id-1", AccessToken = "access-1",
+            RefreshToken = "refresh-token-7Hq2", AccessTokenExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+            ExpiresAt = DateTimeOffset.UtcNow.AddHours(8), CreatedAt = DateTimeOffset.UtcNow,
+        };
+        await store.SetAsync(session);
+
+        var watch = Stopwatch.StartNew();
+        await coordinator.EndSessionAsync(session, tenant);
+        var took = watch.Elapsed;
+
+        Assert.Null(await store.GetAsync(session.SessionId));
+        return (idp.Revocations.Count, warnings.ToArray(), took);
+    }
+
     /// <summary>An https identity provider whose document names one plaintext endpoint.</summary>
     private sealed class Https : HttpMessageHandler
     {
@@ -76,15 +162,17 @@ public sealed class BffLogoutRevocationTests
         public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
-    private sealed class Lines : ILogger<BffOidcConfig>
+    private sealed class Lines : Lines<BffOidcConfig>;
+
+    private class Lines<T>(ConcurrentQueue<string>? into = null) : ILogger<T>
     {
-        public ConcurrentQueue<string> Warnings { get; } = new();
+        public ConcurrentQueue<string> Warnings { get; } = into ?? new();
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             if (logLevel == LogLevel.Warning)
-                Warnings.Enqueue(formatter(state, exception));
+                Warnings.Enqueue($"{formatter(state, exception)} {exception}");
         }
     }
 
@@ -100,7 +188,7 @@ public sealed class BffLogoutRevocationTests
         public string Authority { get; }
         public ConcurrentQueue<string> Revocations { get; } = new();
 
-        private Idp()
+        private Idp((int Status, string? RetryAfter)[] answers)
         {
             var port = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
             port.Start();
@@ -119,7 +207,20 @@ public sealed class BffLogoutRevocationTests
                     if (c.Request.Url!.AbsolutePath.EndsWith("/.well-known/openid-configuration"))
                         body = $"{{\"issuer\":\"{Authority}\",\"revocation_endpoint\":\"{Authority}/revoke\"}}";
                     else if (c.Request.Url.AbsolutePath == "/revoke")
-                        Revocations.Enqueue(await new StreamReader(c.Request.InputStream).ReadToEndAsync());
+                    {
+                        var form = await new StreamReader(c.Request.InputStream).ReadToEndAsync();
+                        Revocations.Enqueue(form);
+                        if (Revocations.Count <= answers.Length)
+                        {
+                            var (status, retryAfter) = answers[Revocations.Count - 1];
+                            c.Response.StatusCode = status;
+                            if (retryAfter is not null)
+                                c.Response.AddHeader("Retry-After", retryAfter);
+                            // An error body that repeats the request, so that a logged body would show the token.
+                            if (status != 200)
+                                body = $"{{\"error\":\"invalid_client\",\"error_description\":\"{form}\"}}";
+                        }
+                    }
                     var bytes = Encoding.UTF8.GetBytes(body);
                     c.Response.ContentType = "application/json";
                     await c.Response.OutputStream.WriteAsync(bytes);
@@ -128,7 +229,7 @@ public sealed class BffLogoutRevocationTests
             });
         }
 
-        public static Idp Start() => new();
+        public static Idp Start(params (int Status, string? RetryAfter)[] answers) => new(answers);
 
         public async ValueTask DisposeAsync()
         {

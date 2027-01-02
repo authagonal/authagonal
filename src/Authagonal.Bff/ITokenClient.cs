@@ -16,7 +16,7 @@ public interface ITokenClient
     Task<TokenResult> RefreshAsync(BffTenantConfig tenant, string refreshToken, CancellationToken ct = default);
 
     /// <summary>Revoke a refresh token at the given tenant's revocation endpoint. Throw when the provider answers
-    /// 5xx or not at all: the BFF then tries once more, and logs a warning if that fails too. Signing out does not
+    /// 5xx or 429, or not at all: the BFF then tries once more, and logs a warning if that fails too. Signing out does not
     /// depend on it.</summary>
     Task RevokeAsync(BffTenantConfig tenant, string refreshToken, CancellationToken ct = default);
 

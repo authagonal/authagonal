@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
 using Authagonal.Core.Stores;
@@ -6,6 +9,7 @@ using Authagonal.Server.Services;
 using Authagonal.SqlProvider.Sql;
 using Authagonal.SqlProvider.Stores;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Authagonal.Tests;
 
@@ -326,7 +330,7 @@ public sealed class NdjsonUserImportEngineTests : IAsyncLifetime
         var userStore = new SqlUserStore(
             T("Users"), T("UserEmails"), T("UserLogins"), T("UserExternalIds"),
             userFirstNames: null, userLastNames: null, EnvPartitioner.Live);
-        _stores = new NdjsonUserImportStores { Users = userStore };
+        _stores = new NdjsonUserImportStores { Users = userStore, Grants = new InMemoryGrantStore() };
         await Task.CompletedTask;
     }
 
@@ -404,7 +408,7 @@ public sealed class NdjsonUserImportEngineTests : IAsyncLifetime
             """{"email":"ada@example.com","displayName":"New Name"}""",
             """{"email":"grace@example.com","displayName":"New Name"}""");
         var engine = new NdjsonUserImportEngine(
-            new NdjsonUserImportStores { Users = DeletedBeforeUpdate.Wrap(_stores.Users, ada.Id) });
+            new NdjsonUserImportStores { Users = DeletedBeforeUpdate.Wrap(_stores.Users, ada.Id), Grants = _stores.Grants });
         var report = await engine.RunAsync(
             new NdjsonUserImportOptions { Input = secondPath, OnDuplicate = OnDuplicateAction.Update });
 
@@ -562,5 +566,121 @@ public sealed class NdjsonUserImportEngineTests : IAsyncLifetime
             new NdjsonUserRecord { Email = "a@example.com", PhoneNumber = "+61400000002" }, DateTimeOffset.UtcNow);
         Assert.Equal("+61400000002", existing.Phone);
         Assert.False(existing.PhoneNumberConfirmed);
+    }
+}
+
+/// <summary>
+/// An account an import switches off keeps none of the links it was mailed, so switching it on again does not make
+/// them work. The links are mailed and followed over HTTP, and the import writes to the server's own stores.
+/// </summary>
+public sealed class NdjsonUserImportMailedLinkTests : IAsyncLifetime
+{
+    private const string Email = "off@example.com";
+    private const string Password = "NewPass1234!";
+
+    private readonly AuthagonalTestFactory _factory = new();
+    private readonly List<string> _tempFiles = [];
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync()
+    {
+        _client = _factory.CreateClient();
+        await _factory.SeedTestDataAsync();
+    }
+
+    public async Task DisposeAsync()
+    {
+        foreach (var file in _tempFiles) File.Delete(file);
+        await _factory.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData("reset")]
+    [InlineData("invitation")]
+    [InlineData("verification")]
+    public async Task ALinkMailedBeforeAnImportSwitchedTheAccountOff_IsDeadOnceItIsOnAgain(string link)
+    {
+        var url = await MailAsync(link);
+        var before = (await _factory.UserStore.FindByEmailAsync(Email))!;
+
+        await ImportAsync(disabled: true);
+        await ImportAsync(disabled: false);
+        Assert.True((await _factory.UserStore.GetAsync(before.Id))!.IsActive);
+
+        var query = System.Web.HttpUtility.ParseQueryString(new Uri(url).Query);
+        var response = link == "verification"
+            ? await _client.PostAsync("/api/auth/confirm-email",
+                new FormUrlEncodedContent([new KeyValuePair<string, string>("token", query["token"]!)]))
+            : await _client.PostAsJsonAsync("/api/auth/reset-password",
+                new { token = query["p"], newPassword = "AnotherPass1234!" });
+
+        var after = (await _factory.UserStore.GetAsync(before.Id))!;
+        Assert.Equal(before.PasswordHash, after.PasswordHash);
+        Assert.Equal(before.EmailConfirmed, after.EmailConfirmed);
+        if (link != "verification") Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ImportingADisabledAccountAgain_ChangesNothingMoreAboutIt()
+    {
+        await MailAsync("reset");
+        await ImportAsync(disabled: true);
+        var off = (await _factory.UserStore.FindByEmailAsync(Email))!;
+
+        await ImportAsync(disabled: true);
+
+        Assert.Equal(off.SecurityStamp, (await _factory.UserStore.GetAsync(off.Id))!.SecurityStamp);
+    }
+
+    [Fact]
+    public async Task AnImportThatLeavesTheAccountOn_LeavesItsLinkAlone()
+    {
+        var url = await MailAsync("reset");
+
+        await ImportAsync(disabled: false);
+
+        var token = System.Web.HttpUtility.ParseQueryString(new Uri(url).Query)["p"];
+        var response = await _client.PostAsJsonAsync("/api/auth/reset-password",
+            new { token, newPassword = "AnotherPass1234!" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private async Task<string> MailAsync(string link)
+    {
+        if (link == "invitation")
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/profile/invite")
+            {
+                Content = JsonContent.Create(new { email = Email }),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await _factory.GetAdminTokenAsync(_client));
+            (await _client.SendAsync(request)).EnsureSuccessStatusCode();
+        }
+        else
+        {
+            // Registering mails the verification link; the reset link is asked for separately.
+            (await _client.PostAsJsonAsync("/api/auth/register", new { email = Email, password = Password }))
+                .EnsureSuccessStatusCode();
+            if (link == "reset")
+                (await _client.PostAsJsonAsync("/api/auth/forgot-password", new { email = Email })).EnsureSuccessStatusCode();
+        }
+
+        return _factory.EmailService.SentEmails.Last(e => e.Email == Email).CallbackUrl;
+    }
+
+    private async Task ImportAsync(bool disabled)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"ndjson-import-test-{Guid.NewGuid():N}.ndjson");
+        await File.WriteAllTextAsync(path, $$"""{"email":"{{Email}}","disabled":{{(disabled ? "true" : "false")}}}""");
+        _tempFiles.Add(path);
+
+        var engine = new NdjsonUserImportEngine(new NdjsonUserImportStores
+        {
+            Users = _factory.Services.GetRequiredService<IUserStore>(),
+            Grants = _factory.Services.GetRequiredService<IGrantStore>(),
+        });
+        var report = await engine.RunAsync(
+            new NdjsonUserImportOptions { Input = path, OnDuplicate = OnDuplicateAction.Update });
+        Assert.Equal(1, report.Updated);
     }
 }

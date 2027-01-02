@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using Authagonal.Core.Models;
 using Authagonal.Core.Services;
@@ -54,8 +55,7 @@ public sealed class SqlOrganizationMembershipStore(
         var memberRow = new SqlRow(OrgPk(partitioner, membership.OrganizationId), membership.UserId) { Data = json };
         var userRow = new SqlRow(UserPk(partitioner, membership.UserId), membership.OrganizationId) { Data = json };
 
-        await members.PutAsync(memberRow, ct).ConfigureAwait(false);
-        await userMemberships.PutAsync(userRow, ct).ConfigureAwait(false);
+        await members.WriteBothAsync(cmd => members.Put(cmd, memberRow), userMemberships, userRow, ct).ConfigureAwait(false);
 
         if (tombstones is not null)
         {
@@ -70,21 +70,24 @@ public sealed class SqlOrganizationMembershipStore(
         var json = JsonSerializer.Serialize(membership, SqlJsonContext.Default.OrganizationMembership);
         var memberRow = new SqlRow(OrgPk(partitioner, membership.OrganizationId), membership.UserId) { Data = json };
 
-        // The forward row is the membership, so it carries the condition; the other follows it.
+        var userRow = new SqlRow(UserPk(partitioner, membership.UserId), membership.OrganizationId) { Data = json };
+
+        // The forward row is the membership, so it carries the condition; the other is written with it.
+        Action<DbCommand> write;
         if (expected is null)
         {
-            if (!await members.PutIfAbsentAsync(memberRow, ct).ConfigureAwait(false))
-                return false;
+            write = cmd => members.PutIfAbsent(cmd, memberRow, 0);
         }
-        else if (await members.GetAsync(memberRow.Pk, memberRow.Sk, ct: ct).ConfigureAwait(false) is not { } stored
-            || !Read(stored).IsSameRowAs(expected)
-            || !await members.UpdateIfVersionAsync(memberRow, stored.Version, ct).ConfigureAwait(false))
+        else
         {
-            return false;
+            if (await members.GetAsync(memberRow.Pk, memberRow.Sk, ct: ct).ConfigureAwait(false) is not { } stored
+                || !Read(stored).IsSameRowAs(expected))
+                return false;
+            write = cmd => members.UpdateIfVersion(cmd, memberRow, stored.Version);
         }
 
-        var userRow = new SqlRow(UserPk(partitioner, membership.UserId), membership.OrganizationId) { Data = json };
-        await userMemberships.PutAsync(userRow, ct).ConfigureAwait(false);
+        if (!await members.WriteBothAsync(write, userMemberships, userRow, ct).ConfigureAwait(false))
+            return false;
 
         if (tombstones is not null)
         {

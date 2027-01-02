@@ -115,19 +115,19 @@ On update, `""` resets to the emailAddress default. The SP metadata advertises t
 
 | Endpoint | Description |
 |---|---|
-| `GET /saml/{connectionId}/login?returnUrl=...&loginHint=...` | Initiates SP-initiated SSO. Builds an AuthnRequest (signed when applicable) and redirects to the IdP. `loginHint` is passed as `login_hint` for IdPs that honor it (Entra, Google). |
+| `GET /saml/{connectionId}/login?returnUrl=...&loginHint=...` | Initiates SP-initiated SSO. Builds an AuthnRequest (signed when applicable) and redirects to the IdP. `loginHint` is passed as `login_hint` for IdPs that honor it (Entra, Google). Limited to 60 a minute per connection and source address; past that it answers 429. |
 | `POST /saml/{connectionId}/acs` | Assertion Consumer Service. Receives the SAML Response, validates it, creates/signs in the user. |
 | `GET /saml/{connectionId}/metadata` | SP metadata XML for configuring the IdP. |
 | `GET /saml/{connectionId}/logout?returnUrl=...` | SP-initiated Single Logout. Ends the local session, then sends a LogoutRequest to the IdP when it supports SLO. Asks the user to confirm first unless the request carries proof (below). |
-| `GET/POST /saml/{connectionId}/slo` | Single Logout endpoint. Receives IdP-initiated LogoutRequests (Redirect or POST binding) and the LogoutResponse leg of SP-initiated SLO. |
+| `GET/POST /saml/{connectionId}/slo` | Single Logout endpoint. Receives IdP-initiated LogoutRequests (Redirect or POST binding) and the LogoutResponse leg of SP-initiated SLO. Limited to 60 a minute per connection and source address, both methods together; past that it answers 429. |
 
 The post-login return URL is carried server-side on the stored AuthnRequest (keyed by request ID), not in RelayState: the SAML spec caps RelayState at 80 bytes and some IdPs truncate it. RelayState is only consulted for IdP-initiated flows.
 
 ## Message Limits
 
-Every SAML document that arrives from outside (responses, decrypted assertions, logout messages, and IdP metadata whether fetched or pasted) is checked before it is loaded: no DTD, elements nested at most 64 deep (the root counts as one), and at most 1,048,576 characters. A response is further limited to 512 KiB and a logout message to 256 KiB. Real SAML stays far inside these. A response or logout message over a limit is answered as any other unreadable one; pasted metadata is rejected with a 400.
+Every SAML document that arrives from outside (responses, decrypted assertions, logout messages, and IdP metadata whether fetched or pasted) is checked before it is loaded: no DTD, elements nested at most 32 deep (the root counts as one), and at most 1,048,576 characters. A response is further limited to 512 KiB and a logout message to 256 KiB. Real SAML stays far inside these. A response or logout message over a limit is answered as any other unreadable one; pasted metadata is rejected with a 400.
 
-The same check refuses a document with more than 256 comments, CDATA sections and processing instructions together, more than 64 distinct namespace declarations (the same prefix and name declared again counts once), or an attribute value longer than 8,192 characters. A signature on a response, an assertion or a logout message is read only when its element carries no other, it has exactly one reference, and that reference declares at most two transforms, each the enveloped-signature transform or a canonicalization; any other is treated as a signature that does not verify.
+The same check refuses a document with more than 256 comments, CDATA sections and processing instructions together, more than 64 distinct namespace declarations (the same prefix and name declared again counts once), an element with more than 256 attributes (namespace declarations among them), or an attribute value longer than 8,192 characters. A signature on a response, an assertion or a logout message is read only when its element carries no other, it has exactly one reference, that reference declares at most two transforms, each the enveloped-signature transform or a canonicalization, and its `SignedInfo` holds only the elements and attributes the [XML Signature](https://www.w3.org/TR/xmldsig-core1/) schema gives it, in the schema's order, together with namespace declarations and the `InclusiveNamespaces` of exclusive canonicalization; any other is treated as a signature that does not verify. Inside `SignedInfo`, `CanonicalizationMethod` and `Transform` may contain no element but `InclusiveNamespaces`, `SignatureMethod` and `DigestMethod` may contain no element at all, and no `xml:` attribute is accepted. Metadata that carries a signature outside these rules is refused.
 
 ## SP Keypair & Encrypted Assertions
 

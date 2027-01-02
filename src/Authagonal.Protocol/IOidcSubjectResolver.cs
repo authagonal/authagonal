@@ -54,12 +54,16 @@ public interface IOidcSubjectResolver
     /// groups and role-gated scopes that the answer still gives. It never gains any.
     /// </summary>
     /// <remarks>
-    /// Null, the default, leaves the subject token's claims as they are. A resolver that wraps another should pass
-    /// the call on, or the wrapped one's answer is lost. It should only read: an exchange is not a sign-in.
+    /// Null, the default, leaves the subject token's claims as they are, so a host's own resolver that does not
+    /// implement this leaves nothing out. One that does is also called by this server's userinfo and introspection,
+    /// with an empty list of audiences, before they report the organization a token names; they read only
+    /// <see cref="OidcExchangeStanding.OrganizationStands"/>. A resolver that wraps another should pass the call on,
+    /// or the wrapped one's answer is lost. It should only read: neither an exchange nor either of those is a sign-in.
     /// </remarks>
     /// <param name="subjectId">The subject token's <c>sub</c>.</param>
     /// <param name="organizationId">The subject token's <c>org_id</c>.</param>
-    /// <param name="context">The client the subject token was issued to, with the scopes and audiences of the exchange.</param>
+    /// <param name="context">The client the subject token was issued to, with the scopes and audiences of the exchange;
+    /// from userinfo and introspection, the token's scopes and no audiences.</param>
     /// <param name="ct">Cancellation.</param>
     Task<OidcExchangeStanding?> ResolveExchangeStandingAsync(
         string subjectId,
@@ -282,7 +286,8 @@ public sealed record OidcSubject
     /// <remarks>
     /// Null on a subject resolved, or a grant written, before this property existed, and on a subject a host
     /// builds without one. A host decides what null counts as. Authagonal's own resolver counts it as
-    /// <see cref="UpstreamConnectionId"/> when that is set, and otherwise as <c>password</c>.
+    /// <see cref="UpstreamConnectionId"/> when that is set, and otherwise as <c>password</c>. Where
+    /// <see cref="IOidcSubjectResolver.ResolveRefreshAsync"/> leaves it null, the refresh grant keeps the value it had.
     /// </remarks>
     public string? SignInMethod { get; init; }
 
@@ -300,4 +305,19 @@ public sealed record OidcSubject
     /// subjects and the same use as <see cref="SignInTenantId"/>. NEVER emitted into any issued token.
     /// </summary>
     public string? SignInHostedDomain { get; init; }
+
+    /// <summary>
+    /// A resolver's own note of when the account's address had last been proven as this subject was built, in Unix
+    /// milliseconds, so that a refresh can tell a sign-in from before a later proof. NEVER emitted into any issued token.
+    /// </summary>
+    /// <remarks>
+    /// Authagonal.Server's own resolver sets it, and the server's authorize endpoint and device code grant build their
+    /// subjects with that one. A resolver of a host's own need not know it: where
+    /// <see cref="IOidcSubjectResolver.ResolveRefreshAsync"/> leaves it null, the refresh grant keeps the value it had.
+    /// A host that serves authorize from Authagonal.Protocol with a resolver of its own, beside the server's token
+    /// endpoint, carries over the value the server's resolver gave (build on its subject with a <c>with</c>
+    /// expression). Left null there, the authorization code of an account that a directory moved and that has been
+    /// proven since is refused, as one from before the proof.
+    /// </remarks>
+    public long? AddressProvenAt { get; init; }
 }

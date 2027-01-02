@@ -388,16 +388,17 @@ public sealed class TableUserStore(
     // result encodes the "table off / tokenization off / no local part" gates — callers skip on null).
     private async Task WriteEmailLocalPrefixIndexAsync(IReadOnlyList<string> tokens, string userId, CancellationToken ct)
     {
+        var rk = TableKey.ForUserId(userId);
         await Task.WhenAll(tokens.Select(token =>
             userEmailLocalPrefixesTable!.UpsertEntityAsync(
-                new TableEntity(_partitioner.PK(token), userId) { ["UserId"] = userId }, TableUpdateMode.Replace, ct)));
-        await LogUpsertBatchAsync("UserEmailLocalPrefixes", tokens.Select(t => (_partitioner.PK(t), userId)), ct);
+                new TableEntity(_partitioner.PK(token), rk) { ["UserId"] = userId }, TableUpdateMode.Replace, ct)));
+        await LogUpsertBatchAsync("UserEmailLocalPrefixes", tokens.Select(t => (_partitioner.PK(t), rk)), ct);
     }
 
     private async Task DeleteEmailLocalPrefixIndexAsync(IReadOnlyList<string> tokens, string userId, CancellationToken ct)
     {
         foreach (var token in tokens)
-            await TryDeleteRowAsync(userEmailLocalPrefixesTable!, _partitioner.PK(token), userId, "UserEmailLocalPrefixes", ct);
+            await TryDeleteRowAsync(userEmailLocalPrefixesTable!, _partitioner.PK(token), TableKey.ForUserId(userId), "UserEmailLocalPrefixes", ct);
     }
 
     // pk is the env-wrapped token PartitionKey precomputed by SearchAsync's batch; null encodes every
@@ -421,9 +422,9 @@ public sealed class TableUserStore(
     private async Task WriteDomainIndexAsync(string domainToken, string userId, CancellationToken ct)
     {
         var pk = Bucketed(_partitioner.PK(TableKey.Encode(domainToken)), userId);
-        var entity = new UserEmailDomainEntity { PartitionKey = pk, RowKey = userId, UserId = userId };
+        var entity = new UserEmailDomainEntity { PartitionKey = pk, RowKey = TableKey.ForUserId(userId), UserId = userId };
         await userEmailDomainsTable!.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct);
-        await LogUpsertAsync("UserEmailDomains", pk, userId, ct);
+        await LogUpsertAsync("UserEmailDomains", pk, entity.RowKey, ct);
     }
 
     private async Task DeleteDomainIndexAsync(string domain, string domainToken, string userId, CancellationToken ct)
@@ -444,11 +445,12 @@ public sealed class TableUserStore(
 
     private async Task TryDeleteDomainAsync(string pk, string userId, CancellationToken ct)
     {
+        var rk = TableKey.ForUserId(userId);
         if (tombstoneWriter is not null)
-            await tombstoneWriter.WriteAsync("UserEmailDomains", pk, userId, ct);
+            await tombstoneWriter.WriteAsync("UserEmailDomains", pk, rk, ct);
         try
         {
-            await userEmailDomainsTable!.DeleteEntityAsync(pk, userId, cancellationToken: ct);
+            await userEmailDomainsTable!.DeleteEntityAsync(pk, rk, cancellationToken: ct);
         }
         catch (RequestFailedException ex) when (ex.Status == 404) { }
     }
@@ -505,9 +507,10 @@ public sealed class TableUserStore(
             // Up to ~15 prefix rows per name. The upserts are independent (distinct PartitionKeys, no
             // shared state), so fire them concurrently instead of one blocking round-trip each — this is
             // on every create/update and every backfilled user's reindex.
+            var tokenRk = TableKey.ForUserId(userId);
             await Task.WhenAll(tokens.Select(token =>
-                table.UpsertEntityAsync(new TableEntity(_partitioner.PK(token), userId) { ["UserId"] = userId }, TableUpdateMode.Replace, ct)));
-            await LogUpsertBatchAsync(changeTable, tokens.Select(t => (_partitioner.PK(t), userId)), ct);
+                table.UpsertEntityAsync(new TableEntity(_partitioner.PK(token), tokenRk) { ["UserId"] = userId }, TableUpdateMode.Replace, ct)));
+            await LogUpsertBatchAsync(changeTable, tokens.Select(t => (_partitioner.PK(t), tokenRk)), ct);
             return;
         }
         var pk = _partitioner.PK(UserFirstNameEntity.GetPartitionKey(normalizedName));
@@ -516,16 +519,21 @@ public sealed class TableUserStore(
         await LogUpsertAsync(changeTable, pk, rk, ct);
     }
 
-    private async Task DeleteNameIndexAsync(TableClient table, IReadOnlyList<string>? tokens, string normalizedName, string userId, string tombstoneTable, CancellationToken ct)
+    // keptName is the name the account holds now: two long names can be cut to one row key, and that row is
+    // then the kept name's.
+    private async Task DeleteNameIndexAsync(TableClient table, IReadOnlyList<string>? tokens, string normalizedName, string userId, string tombstoneTable, CancellationToken ct, string? keptName = null)
     {
         if (tokens is not null)
         {
             foreach (var token in tokens)
-                await TryDeleteRowAsync(table, _partitioner.PK(token), userId, tombstoneTable, ct);
+                await TryDeleteRowAsync(table, _partitioner.PK(token), TableKey.ForUserId(userId), tombstoneTable, ct);
             // Migration window: also remove any legacy row for this name (single, old-scheme row).
         }
         var legacyPk = _partitioner.PK(UserFirstNameEntity.GetPartitionKey(normalizedName));
-        await TryDeleteRowAsync(table, legacyPk, UserFirstNameEntity.MakeRowKey(normalizedName, userId), tombstoneTable, ct);
+        var rk = UserFirstNameEntity.MakeRowKey(normalizedName, userId);
+        if (keptName is not null && string.Equals(rk, UserFirstNameEntity.MakeRowKey(keptName, userId), StringComparison.Ordinal))
+            return;
+        await TryDeleteRowAsync(table, legacyPk, rk, tombstoneTable, ct);
     }
 
     /// <summary>
@@ -573,7 +581,7 @@ public sealed class TableUserStore(
         if (userRolesTable is null || string.IsNullOrWhiteSpace(role)) return Task.CompletedTask;
 
         return TryDeleteRowAsync(
-            userRolesTable, _partitioner.PK(UserRoleEntity.Normalize(role)), userId, "UserRoles", ct);
+            userRolesTable, _partitioner.PK(UserRoleEntity.Normalize(role)), TableKey.ForUserId(userId), "UserRoles", ct);
     }
 
     /// <summary>
@@ -614,7 +622,7 @@ public sealed class TableUserStore(
 
         return TryDeleteRowAsync(
             userOrganizationsTable, _partitioner.PK(UserOrganizationEntity.KeyFor(organizationId)),
-            userId, "UserOrganizations", ct);
+            TableKey.ForUserId(userId), "UserOrganizations", ct);
     }
 
     private async Task TryDeleteRowAsync(TableClient table, string pk, string rk, string tombstoneTable, CancellationToken ct)
@@ -656,12 +664,44 @@ public sealed class TableUserStore(
         }
 
         var legacyPk = _partitioner.PK(UserFirstNameEntity.GetPartitionKey(prefix));
-        var rowLo = TableKey.Encode(prefix);
-        var rowHi = TableKey.Encode(prefixEnd);
-        await CollectAsync(table.QueryAsync<UserFirstNameEntity>(
+        var wholeKey = TableKey.Encode(prefix);
+        var rowLo = TableKey.EncodeWithin(prefix, LongNameQuery);
+        // A query longer than this can also be longer than what a cut row key kept of a name, so the scan
+        // takes its start only and each row is then held to the whole of it.
+        var longQuery = rowLo.Length < wholeKey.Length;
+        var rowHi = longQuery ? rowLo + "\uffff" : TableKey.Encode(prefixEnd);
+        var rows = table.QueryAsync<UserFirstNameEntity>(
             e => e.PartitionKey == legacyPk && e.RowKey.CompareTo(rowLo) >= 0 && e.RowKey.CompareTo(rowHi) < 0,
-            cancellationToken: ct));
+            cancellationToken: ct);
+        if (!longQuery)
+        {
+            await CollectAsync(rows);
+            return ids;
+        }
+
+        await foreach (var row in rows.WithCancellation(ct))
+        {
+            if (ids.Count >= maxResults) break;
+            if (await NameRowMatchesAsync(row, prefix, wholeKey, ct) && seen.Add(row.UserId)) ids.Add(row.UserId);
+        }
         return ids;
+    }
+
+    private const int LongNameQuery = 64;
+
+    private async Task<bool> NameRowMatchesAsync(UserFirstNameEntity row, string prefix, string wholeKey, CancellationToken ct)
+    {
+        var name = row.RowKey.AsSpan(0, Math.Max(0, row.RowKey.Length - TableKey.ForUserId(row.UserId).Length - 1));
+        if (name.StartsWith(wholeKey, StringComparison.Ordinal)) return true;
+
+        // Only a row cut to fit ends this close to the limit (a cut gives up less than one escaped character),
+        // and what it left out is on the profile.
+        if (row.RowKey.Length < TableKey.MaxLength - 4 || !wholeKey.AsSpan().StartsWith(name, StringComparison.Ordinal))
+            return false;
+        var user = await GetAsync(row.UserId, ct);
+        return user is not null
+            && (Normalize(user.FirstName)?.StartsWith(prefix, StringComparison.Ordinal) == true
+                || Normalize(user.LastName)?.StartsWith(prefix, StringComparison.Ordinal) == true);
     }
 
     // "{}" is an empty attribute map and reveals nothing, so it stays plaintext — this also
@@ -789,7 +829,7 @@ public sealed class TableUserStore(
     /// </remarks>
     public async Task RecordSuccessfulLoginAsync(string userId, string? rehashedPassword = null, CancellationToken ct = default)
     {
-        var pk = _partitioner.PK(userId);
+        var pk = _partitioner.PK(TableKey.ForUserId(userId));
         for (var attempt = 0; attempt < 5; attempt++)
         {
             UserEntity e;
@@ -839,7 +879,7 @@ public sealed class TableUserStore(
     public async Task RecordPasswordRehashAsync(
         string userId, string verifiedPasswordHash, string rehashedPassword, CancellationToken ct = default)
     {
-        var pk = _partitioner.PK(userId);
+        var pk = _partitioner.PK(TableKey.ForUserId(userId));
         for (var attempt = 0; attempt < 5; attempt++)
         {
             UserEntity e;
@@ -881,7 +921,7 @@ public sealed class TableUserStore(
         try
         {
             var entity = (await usersTable.GetEntityAsync<UserEntity>(
-                _partitioner.PK(userId), UserEntity.ProfileRowKey, cancellationToken: ct)).Value;
+                _partitioner.PK(TableKey.ForUserId(userId)), UserEntity.ProfileRowKey, cancellationToken: ct)).Value;
             await DecryptEntityAsync(entity, ct);
             var user = entity.ToModel(_partitioner);
             return user;
@@ -898,7 +938,7 @@ public sealed class TableUserStore(
 
     public async Task<bool> RecordFailedLoginAsync(string userId, int maxAttempts, TimeSpan lockoutDuration, CancellationToken ct = default)
     {
-        var pk = _partitioner.PK(userId);
+        var pk = _partitioner.PK(TableKey.ForUserId(userId));
         for (var attempt = 0; attempt < FailedLoginWriteAttempts; attempt++)
         {
             if (attempt > 0)
@@ -1156,7 +1196,7 @@ public sealed class TableUserStore(
             var owner = existing.UserId;
             var anotherUser = !string.IsNullOrEmpty(owner) && !string.Equals(owner, userId, StringComparison.Ordinal);
             if (anotherUser && (await usersTable.GetEntityIfExistsAsync<TableEntity>(
-                    _partitioner.PK(owner), UserEntity.ProfileRowKey, select: ["PartitionKey"], cancellationToken: ct)).HasValue)
+                    _partitioner.PK(TableKey.ForUserId(owner)), UserEntity.ProfileRowKey, select: ["PartitionKey"], cancellationToken: ct)).HasValue)
                 break;
 
             try
@@ -1271,7 +1311,7 @@ public sealed class TableUserStore(
                 if (attempt > 0) await Task.Delay(Random.Shared.Next(2, 12), ct);
 
                 var existing = await usersTable.GetEntityAsync<UserEntity>(
-                    _partitioner.PK(user.Id), UserEntity.ProfileRowKey, cancellationToken: ct);
+                    _partitioner.PK(TableKey.ForUserId(user.Id)), UserEntity.ProfileRowKey, cancellationToken: ct);
                 // Decrypt first: the old email/names drive old-index-key removal, and must be plaintext
                 // (never the stored ciphertext) to recompute the right tokens.
                 await DecryptEntityAsync(existing.Value, ct);
@@ -1431,7 +1471,7 @@ public sealed class TableUserStore(
                     // old ones' rows, and the old address would stay taken.
                     try
                     {
-                        if (await ReadProfileOrNullAsync(_partitioner.PK(user.Id), CancellationToken.None) is null)
+                        if (await ReadProfileOrNullAsync(_partitioner.PK(TableKey.ForUserId(user.Id)), CancellationToken.None) is null)
                         {
                             var old = new ProfileIndexValues(
                                 oldNormalizedEmail, oldFirst, oldLast, oldRoles ?? [],
@@ -1476,12 +1516,12 @@ public sealed class TableUserStore(
             if (firstChanged)
             {
                 if (newFirst is not null) await WriteNameIndexAsync(userFirstNamesTable!, newFirstTokens?.Invoke(), "UserFirstNames", newFirst, user.Id, ct);
-                if (oldFirst is not null) await DeleteNameIndexAsync(userFirstNamesTable!, Without(oldFirstTokens?.Invoke(), newFirstTokens?.Invoke()), oldFirst, user.Id, "UserFirstNames", ct);
+                if (oldFirst is not null) await DeleteNameIndexAsync(userFirstNamesTable!, Without(oldFirstTokens?.Invoke(), newFirstTokens?.Invoke()), oldFirst, user.Id, "UserFirstNames", ct, keptName: newFirst);
             }
             if (lastChanged)
             {
                 if (newLast is not null) await WriteNameIndexAsync(userLastNamesTable!, newLastTokens?.Invoke(), "UserLastNames", newLast, user.Id, ct);
-                if (oldLast is not null) await DeleteNameIndexAsync(userLastNamesTable!, Without(oldLastTokens?.Invoke(), newLastTokens?.Invoke()), oldLast, user.Id, "UserLastNames", ct);
+                if (oldLast is not null) await DeleteNameIndexAsync(userLastNamesTable!, Without(oldLastTokens?.Invoke(), newLastTokens?.Invoke()), oldLast, user.Id, "UserLastNames", ct, keptName: newLast);
             }
 
             await SyncRoleIndexAsync(oldRoles, user.Roles, user.Id, ct);
@@ -1494,7 +1534,7 @@ public sealed class TableUserStore(
             var reindexed = emailChanged || firstChanged || lastChanged
                 || !(oldRoles ?? []).SequenceEqual(user.Roles ?? [])
                 || !string.Equals(storedModel.OrganizationId, user.OrganizationId, StringComparison.Ordinal);
-            if (reindexed && await ReadProfileOrNullAsync(_partitioner.PK(user.Id), ct) is null)
+            if (reindexed && await ReadProfileOrNullAsync(_partitioner.PK(TableKey.ForUserId(user.Id)), ct) is null)
             {
                 var written = new ProfileIndexValues(
                     newNormalizedEmail, newFirst, newLast, user.Roles ?? [],
@@ -1513,7 +1553,7 @@ public sealed class TableUserStore(
 
     public async Task DeleteAsync(string userId, CancellationToken ct = default)
     {
-        var pk = _partitioner.PK(userId);
+        var pk = _partitioner.PK(TableKey.ForUserId(userId));
         // Every attempt's removals are kept: a change of address between two attempts leaves rows under either.
         var removals = new List<Func<Task>>();
 
@@ -1645,9 +1685,9 @@ public sealed class TableUserStore(
 
             // Name indexes (all prefix-token rows + any legacy row)
             if (dropFirst)
-                await DeleteNameIndexAsync(userFirstNamesTable!, firstTokens?.Invoke(), indexed.First!, userId, "UserFirstNames", ct);
+                await DeleteNameIndexAsync(userFirstNamesTable!, firstTokens?.Invoke(), indexed.First!, userId, "UserFirstNames", ct, keptName: keep?.First);
             if (dropLast)
-                await DeleteNameIndexAsync(userLastNamesTable!, lastTokens?.Invoke(), indexed.Last!, userId, "UserLastNames", ct);
+                await DeleteNameIndexAsync(userLastNamesTable!, lastTokens?.Invoke(), indexed.Last!, userId, "UserLastNames", ct, keptName: keep?.Last);
 
             await SyncRoleIndexAsync([.. indexed.Roles], keep is null ? null : [.. keep.Roles], userId, ct);
             await SyncOrganizationIndexAsync(indexed.OrganizationId, keep?.OrganizationId, userId, ct);
@@ -1656,7 +1696,7 @@ public sealed class TableUserStore(
 
     public async Task ReindexUserAsync(string userId, CancellationToken ct = default)
     {
-        var pk = _partitioner.PK(userId);
+        var pk = _partitioner.PK(TableKey.ForUserId(userId));
         // What this call last wrote index rows for, so rows for a value that has since gone can be removed.
         ProfileIndexValues? written = null;
 
@@ -1878,7 +1918,7 @@ public sealed class TableUserStore(
         try
         {
             await usersTable.GetEntityAsync<UserEntity>(
-                _partitioner.PK(userId), UserEntity.ProfileRowKey, cancellationToken: ct);
+                _partitioner.PK(TableKey.ForUserId(userId)), UserEntity.ProfileRowKey, cancellationToken: ct);
             return true;
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
@@ -2218,7 +2258,7 @@ public sealed class TableUserStore(
             var organizationId = entity.GetString("OrganizationId");
             if (string.IsNullOrWhiteSpace(organizationId)) continue;
 
-            var userId = _partitioner.Strip(entity.PartitionKey);
+            var userId = TableKey.UserIdOf(_partitioner.Strip(entity.PartitionKey));
             if (!dryRun) await WriteOrganizationIndexAsync(organizationId, userId, ct);
             written++;
         }
@@ -2314,7 +2354,7 @@ public sealed class TableUserStore(
                 select: ["PartitionKey", "RowKey"], cancellationToken: ct);
 
         await foreach (var entity in query)
-            yield return _partitioner.Strip(entity.PartitionKey);
+            yield return TableKey.UserIdOf(_partitioner.Strip(entity.PartitionKey));
     }
 
     public async IAsyncEnumerable<UserLoginState> EnumerateLoginStatesAsync([EnumeratorCancellation] CancellationToken ct = default)
@@ -2336,7 +2376,7 @@ public sealed class TableUserStore(
         await foreach (var entity in query)
         {
             yield return new UserLoginState(
-                _partitioner.Strip(entity.PartitionKey),
+                TableKey.UserIdOf(_partitioner.Strip(entity.PartitionKey)),
                 entity.GetDateTimeOffset("CreatedAt") ?? default,
                 entity.GetDateTimeOffset("LastLoginAt"),
                 entity.GetBoolean("IsActive") ?? true);
@@ -2353,13 +2393,17 @@ public sealed class TableUserStore(
         var results = new List<AuthUser>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
+        // Longer than a key can be, so it is no id and no address: a name is all it can still match.
+        var canBeExact = query.Length <= TableKey.MaxLength;
+        var idCanBeKey = TableKey.ForUserId(query).Length <= TableKey.MaxLength;
+
         // 1. Try exact userId match (point read)
-        var byId = TableKey.CanBeKey(query) ? await GetAsync(query, ct) : null;
+        var byId = idCanBeKey ? await GetAsync(query, ct) : null;
         if (byId is not null && seen.Add(byId.Id))
             results.Add(byId);
 
         // 2. Try exact email match
-        var byEmail = await FindByEmailAsync(query, ct);
+        var byEmail = canBeExact ? await FindByEmailAsync(query, ct) : null;
         if (byEmail is not null && seen.Add(byEmail.Id))
             results.Add(byEmail);
 
@@ -2702,7 +2746,7 @@ public sealed class TableUserStore(
         forward.PartitionKey = _partitioner.PK(token);           // tokenized lookup key
 
         var reverse = UserLoginEntity.FromModelReverse(login);
-        reverse.PartitionKey = _partitioner.PK(login.UserId);
+        reverse.PartitionKey = _partitioner.PK(TableKey.ForUserId(login.UserId));
         reverse.RowKey = LoginReverseRk(token);                  // "login|{token}"
 
         // Encrypt ProviderKey (+ DisplayName) ONCE and share the ciphertext across the forward and
@@ -2723,7 +2767,7 @@ public sealed class TableUserStore(
     public async Task RemoveLoginAsync(string userId, string provider, string providerKey, CancellationToken ct = default)
     {
         var token = await LoginTokenAsync(provider, providerKey, ct);
-        var reversePk = _partitioner.PK(userId);
+        var reversePk = _partitioner.PK(TableKey.ForUserId(userId));
 
         await DeleteOwnedLoginAsync(_partitioner.PK(token), userId, ct);                        // forward
         await TryDeleteLoginAsync(reversePk, LoginReverseRk(token), ct);                        // reverse
@@ -2750,7 +2794,7 @@ public sealed class TableUserStore(
 
     public async Task<IReadOnlyList<ExternalLoginInfo>> GetLoginsAsync(string userId, CancellationToken ct = default)
     {
-        var pk = _partitioner.PK(userId);
+        var pk = _partitioner.PK(TableKey.ForUserId(userId));
         var results = new List<ExternalLoginInfo>();
         var query = userLoginsTable.QueryAsync<UserLoginEntity>(
             e => e.PartitionKey == pk && e.RowKey.CompareTo(UserLoginEntity.LoginRowKeyPrefix) >= 0

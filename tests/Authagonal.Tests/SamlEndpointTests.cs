@@ -6,6 +6,8 @@ using System.Text;
 using System.Text.Json;
 using System.Xml;
 using Authagonal.Tests.Infrastructure;
+using Azure.Data.Tables;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Authagonal.Tests;
 
@@ -52,6 +54,39 @@ public sealed class SamlEndpointTests : IAsyncLifetime
         if (body is not null)
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
         return request;
+    }
+
+    /// <summary>Each anonymous hit on the login route stores a request row, so the route has a budget.</summary>
+    [Fact]
+    public async Task SamlLogin_PastItsBudget_IsRefused_AndStoresNoMore()
+    {
+        async Task<string> ConnectionAsync(string name)
+        {
+            var created = await _client.SendAsync(AdminRequest(HttpMethod.Post, "/api/v1/saml/connections", new
+            {
+                connectionName = name,
+                entityId = $"https://sp.test/{name}",
+                metadataXml = SamlTestHelper.BuildIdpMetadata(),
+                allowedDomains = new[] { $"{name}.test" },
+            }));
+            created.EnsureSuccessStatusCode();
+            return (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("connectionId").GetString()!;
+        }
+
+        var limited = await ConnectionAsync("budget");
+        var other = await ConnectionAsync("beside");
+        var rows = _factory.Services.GetRequiredKeyedService<TableClient>("SamlReplayCache");
+        async Task<int> StoredAsync() =>
+            await rows.QueryAsync<TableEntity>($"ConnectionId eq '{limited}'").CountAsync();
+
+        // As many as the ACS route takes of one connection from one peer in a minute.
+        for (var i = 0; i < 60; i++)
+            Assert.Equal(HttpStatusCode.Redirect, (await _client.GetAsync($"/saml/{limited}/login")).StatusCode);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await _client.GetAsync($"/saml/{limited}/login")).StatusCode);
+        Assert.Equal(60, await StoredAsync());
+
+        Assert.Equal(HttpStatusCode.Redirect, (await _client.GetAsync($"/saml/{other}/login")).StatusCode);
     }
 
     [Fact]

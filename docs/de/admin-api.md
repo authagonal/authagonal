@@ -122,8 +122,11 @@ Content-Type: application/json
 `isActive` deaktiviert oder reaktiviert das Konto. `emailConfirmed` (auch als `emailVerified`
 akzeptiert) markiert die Adresse als bestätigt, ohne eine Bestätigungsmail zu senden, für den Fall, dass der Besitz
 auf anderem Weg nachgewiesen wurde. Es öffnet auch ein Konto, dessen [Adresse ein Verzeichnis geändert hat](scim#a-change-of-address),
-und behält seine Anmeldemethoden, auch wo das Konto schon als bestätigt gilt. Ein Formular, das
-`emailConfirmed: true` bei jedem Speichern zurücksendet, bestätigt eine solche Adresse deshalb.
+und behält seine Anmeldemethoden, auch wo das Konto schon als bestätigt gilt.
+Ein solches Konto wird nur durch eine
+Anfrage bestätigt, die die zu bestätigende Adresse in `email` nennt: Ohne dieses Feld oder mit einer anderen Adresse als der des Kontos lautet die
+Antwort `409 confirmed_email_required`, und nichts in der Anfrage wird angewendet. `email` wird für nichts anderes gelesen und
+ändert die Adresse nie.
 
 Eine Änderung von `organizationId` oder eine Deaktivierung löst Folgendes aus:
 - Rotation des SecurityStamp (macht alle Cookie-Sitzungen innerhalb von 30 Minuten ungültig)
@@ -206,7 +209,7 @@ POST /api/v1/profile/{userId}/unlock
 Hebt die Sperre auf und setzt den Zähler fehlgeschlagener Versuche zurück, sodass die Person jetzt wieder hineinkommt und nicht erst,
 wenn die Sperre irgendwann abläuft.
 
-Passwort setzen, Entsperren und Aktualisieren: Eine Änderung, die auf einen anderen Schreibvorgang am Konto trifft, wird auf dem dann vorliegenden Konto erneut vorgenommen und antwortet mit `409` `concurrent_update`, wenn sich das Konto fortlaufend ändert. Ein Organisationswechsel oder eine Deaktivierung, die so beantwortet wird, hat die Refresh-Tokens bereits widerrufen. Ebenso hat ein so beantwortetes Passwortsetzen die Links zum Zurücksetzen des Passworts bereits beendet: Es beendet sie vor dem Schreiben, damit ein währenddessen aufgerufener Link das Passwort nicht ersetzen kann. Ein Feld, das mit dem Wert gesendet wird, den das Konto beim Lesen durch die Anfrage hatte, bleibt so, wie der andere Schreibvorgang es gesetzt hat, und ein `emailConfirmed: true` für eine Adresse, von der das Konto inzwischen wegverlegt wurde, wird nicht angewendet.
+Passwort setzen, Entsperren und Aktualisieren: Eine Änderung, die auf einen anderen Schreibvorgang am Konto trifft, wird auf dem dann vorliegenden Konto erneut vorgenommen und antwortet mit `409` `concurrent_update`, wenn sich das Konto fortlaufend ändert. Ein Organisationswechsel oder eine Deaktivierung, die so beantwortet wird, hat die Refresh-Tokens bereits widerrufen. Ebenso hat ein so beantwortetes Passwortsetzen die Links zum Zurücksetzen des Passworts bereits beendet: Es beendet sie vor dem Schreiben, damit ein währenddessen aufgerufener Link das Passwort nicht ersetzen kann. Ein Feld, das mit dem Wert gesendet wird, den das Konto beim Lesen durch die Anfrage hatte, bleibt so, wie der andere Schreibvorgang es gesetzt hat, und ein `emailConfirmed: true` für eine Adresse, von der das Konto inzwischen wegverlegt wurde, wird nicht angewendet (hat ein Verzeichnis sie verlegt, lautet die Antwort `409 confirmed_email_required`).
 
 ### Benutzer löschen {#delete-user}
 
@@ -295,7 +298,7 @@ Liefert `200` mit `{ "userId": "...", "email": "ada@acme.com" }` (die Adresse in
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Erzeugt einen neuen Link und sendet ihn. Liefert `200` mit `{ "sent": true }`. `404 user_not_found` bei einem unbekannten Benutzer, `400 already_accepted`, sobald die Adresse bestätigt ist (verwenden Sie eine Passwortzurücksetzung; deren E-Mail geht nur an ein Konto, das ein Passwort hat), und `502 invite_email_failed`, wenn die E-Mail nicht gesendet werden kann. Solange ein [Wechsel der Adresse](scim#a-change-of-address) durch ein Verzeichnis nicht nachgewiesen ist, gibt es kein `already_accepted`, ob bestätigt oder nicht: Was das Konto hatte, wird entfernt, und der Link wird an die neue Adresse geschickt. Wurde die Adresse nie bestätigt und auf dem Konto für seine jetzige Adresse keine Annahme vermerkt, werden zuerst das Passwort, externe Anmeldungen, zweite Faktoren, Sitzungen sowie Grants des Kontos entfernt, mit Ausnahme der bereits verschickten Passwort- und Einladungslinks. Ein noch unbestätigtes Konto aus einem früheren Release hat keinen solchen Vermerk, sofern nicht seit dem Upgrade eine Anmeldung über eine vertrauenswürdige Verbindung einen angelegt hat; bis dahin gilt das auch für eines, das unter v0.32.0 eine Einladung nur durch Anmeldung über eine Verbindung angenommen hat: Erneutes Senden beginnt es von vorn, und die Person nimmt erneut aus der E-Mail an. Siehe [Organisationen](organizations).
+Erzeugt einen neuen Link und sendet ihn. Liefert `200` mit `{ "sent": true }`. `404 user_not_found` bei einem unbekannten Benutzer, `400 already_accepted`, sobald die Adresse bestätigt ist (verwenden Sie eine Passwortzurücksetzung; deren E-Mail geht nur an ein Konto, das ein Passwort hat), und `502 invite_email_failed`, wenn die E-Mail nicht gesendet werden kann. Solange ein [Wechsel der Adresse](scim#a-change-of-address) durch ein Verzeichnis nicht nachgewiesen ist, gibt es kein `already_accepted`, ob bestätigt oder nicht: Was das Konto hatte, wird entfernt, und der Link wird an die neue Adresse geschickt. Wo sich unter dieser Adresse kein Passwort anmelden kann, weil ihre Domain an eine Unternehmensverbindung geleitet wird oder eine [Anmelderegel](organizations#sign-in-rules) das Passwort ausschließt, lautet die Antwort stattdessen `409 address_confirmation_required`, und nichts wird entfernt: [Bestätigen Sie die Adresse](scim#what-an-administrator-can-do) (`PUT /api/v1/profile` mit `emailConfirmed: true` und dieser Adresse als `email`). Dieselbe Antwort bekommt jedes noch nicht bestätigte Konto, wo eine Anmelderegel für die Domain seiner Adresse das Passwort ausschließt: Nichts wird entfernt, und nichts wird verschickt. Wo eine Unternehmensanmeldung für dieselbe Person bereits ein zweites Konto angelegt hat, führen Sie die beiden zusammen. Nehmen Sie den `provider` und den `providerKey`, die das zweite Konto in `externalLogins` aufführt, fügen Sie sie dem ersten Konto mit [Externe Identität verknüpfen](#link-external-identity) hinzu und bestätigen Sie die Adresse des ersten Kontos, falls sie noch nicht nachgewiesen ist. Die Unternehmensanmeldung öffnet dann das erste Konto, und das zweite Konto kann gelöscht werden. Wurde die Adresse nie bestätigt und auf dem Konto für seine jetzige Adresse keine Annahme vermerkt, werden zuerst das Passwort, externe Anmeldungen, zweite Faktoren, Sitzungen sowie Grants des Kontos entfernt, mit Ausnahme der bereits verschickten Passwort- und Einladungslinks. Ein noch unbestätigtes Konto aus einem früheren Release hat keinen solchen Vermerk, sofern nicht seit dem Upgrade eine Anmeldung über eine vertrauenswürdige Verbindung einen angelegt hat; bis dahin gilt das auch für eines, das unter v0.32.0 eine Einladung nur durch Anmeldung über eine Verbindung angenommen hat: Erneutes Senden beginnt es von vorn, und die Person nimmt erneut aus der E-Mail an. Siehe [Organisationen](organizations).
 
 ## MFA-Verwaltung {#mfa-management}
 
@@ -698,6 +701,7 @@ Bezeichnet einen vorhandenen Benutzer über `userId` (wird zuerst geprüft) oder
 | 404 | `organization_not_found` | keine solche Organisation |
 | 404 | `user_not_found` | weder `userId` noch `email` bezeichnet einen Benutzer |
 | 409 | `membership_exists` | der Benutzer ist bereits Mitglied |
+| 409 | `membership_changed` | die Mitgliedschaft wurde während des Schreibens geändert oder entfernt, und es gibt keine; senden Sie die Anfrage erneut |
 | 400 | `invalid_role` | eine Rolle beginnt mit `tenant:` oder `platform:` |
 | 400 | `invalid_status` | `status` ist keiner der drei Werte |
 

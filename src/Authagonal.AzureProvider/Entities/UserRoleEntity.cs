@@ -47,7 +47,7 @@ public sealed class UserRoleEntity : ITableEntity
     public static UserRoleEntity Create(string roleName, string userId) => new()
     {
         PartitionKey = Normalize(roleName),
-        RowKey = userId,
+        RowKey = TableKey.ForUserId(userId),
         UserId = userId,
         RoleName = roleName,
     };

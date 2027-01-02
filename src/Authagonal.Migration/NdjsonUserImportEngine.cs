@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 using Microsoft.Extensions.Logging;
@@ -99,11 +100,23 @@ public sealed class NdjsonUserImportEngine(NdjsonUserImportStores stores, ILogge
                 if (!options.DryRun)
                 {
                     var (wasConfirmed, confirmedAt) = (existing.EmailConfirmed, existing.Email);
+                    var wasActive = existing.IsActive;
                     NdjsonUserMapper.ApplyToExisting(existing, record, now);
                     // A file that says unverified takes the confirmation away. Which address had it is kept, so that
                     // an invitation sent after this takes nothing from whoever confirmed it.
                     if (wasConfirmed && !existing.EmailConfirmed)
                         UserInviteOperations.NoteAccepted(existing, confirmedAt, logger);
+                    // An account switched off keeps no mailed link, as after an administrator's deactivation. The new
+                    // stamp ends a verification link; a reset or invitation link is a grant, and is removed. Removed
+                    // before the write, so that a run stopped between the two does it again, and once more after it,
+                    // for a link asked for while the account was still on.
+                    var turnedOff = wasActive && !existing.IsActive;
+                    if (turnedOff)
+                    {
+                        existing.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+                        await EndResetLinksAsync(stores.Grants, existing.Id, ct).ConfigureAwait(false);
+                    }
+
                     try
                     {
                         await stores.Users.UpdateAsync(existing, ct).ConfigureAwait(false);
@@ -114,6 +127,9 @@ public sealed class NdjsonUserImportEngine(NdjsonUserImportStores stores, ILogge
                         report.Skipped++;
                         break;
                     }
+
+                    if (turnedOff)
+                        await EndResetLinksAsync(stores.Grants, existing.Id, ct).ConfigureAwait(false);
                 }
 
                 report.Updated++;
@@ -126,6 +142,9 @@ public sealed class NdjsonUserImportEngine(NdjsonUserImportStores stores, ILogge
                 throw new InvalidOperationException($"Unhandled {nameof(OnDuplicateAction)}: {options.OnDuplicate}");
         }
     }
+
+    private static Task EndResetLinksAsync(IGrantStore grants, string userId, CancellationToken ct) =>
+        grants.RemoveBySubjectAsync(userId, [PasswordResetTokens.GrantType], null, ct);
 
     private static void RecordFailure(NdjsonUserImportReport report, int lineNumber, string reason)
     {

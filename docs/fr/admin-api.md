@@ -122,8 +122,11 @@ Content-Type: application/json
 `isActive` désactive ou réactive le compte. `emailConfirmed` (également accepté sous la forme `emailVerified`)
 marque l'adresse comme confirmée sans envoyer d'e-mail de vérification, lorsque la possession de l'adresse a été
 établie d'une autre manière. Cela ouvre aussi un compte dont [un annuaire a changé l'adresse](scim#a-change-of-address),
-en conservant ses moyens de connexion, y compris lorsque le compte apparaît déjà comme confirmé. Un formulaire qui renvoie
-`emailConfirmed: true` à chaque enregistrement confirme donc une telle adresse.
+en conservant ses moyens de connexion, y compris lorsque le compte apparaît déjà comme confirmé.
+Un tel compte n'est confirmé que par une
+requête qui nomme l'adresse à confirmer, dans `email` : sans ce champ, ou avec une autre adresse que celle du compte, la
+réponse est `409 confirmed_email_required` et rien dans la requête n'est appliqué. `email` n'est lu pour rien d'autre et
+ne change jamais l'adresse.
 
 Modifier `organizationId`, ou désactiver le compte, déclenche :
 - la rotation du SecurityStamp (invalide toutes les sessions par cookie dans un délai de 30 minutes)
@@ -206,7 +209,7 @@ POST /api/v1/profile/{userId}/unlock
 Lève le verrouillage et remet à zéro son compteur de tentatives échouées, pour laisser la personne revenir tout de suite plutôt qu'au moment où
 le verrouillage finit par expirer.
 
-Définir un mot de passe, déverrouiller et modifier : un changement qui croise une autre écriture sur le compte est réappliqué au compte tel qu'il est alors, et répond `409` `concurrent_update` si le compte ne cesse de changer. Un changement d'organisation ou une désactivation qui reçoit cette réponse a déjà révoqué les jetons d'actualisation. De même, une définition de mot de passe qui reçoit cette réponse a déjà mis fin aux liens de réinitialisation du compte : elle y met fin avant d'écrire, pour qu'un lien suivi entre-temps ne puisse pas remplacer le mot de passe. Un champ envoyé avec la valeur que le compte avait lorsque la requête l'a lu reste tel que l'autre écriture l'a laissé, et un `emailConfirmed: true` envoyé pour une adresse que le compte a quittée depuis n'est pas appliqué.
+Définir un mot de passe, déverrouiller et modifier : un changement qui croise une autre écriture sur le compte est réappliqué au compte tel qu'il est alors, et répond `409` `concurrent_update` si le compte ne cesse de changer. Un changement d'organisation ou une désactivation qui reçoit cette réponse a déjà révoqué les jetons d'actualisation. De même, une définition de mot de passe qui reçoit cette réponse a déjà mis fin aux liens de réinitialisation du compte : elle y met fin avant d'écrire, pour qu'un lien suivi entre-temps ne puisse pas remplacer le mot de passe. Un champ envoyé avec la valeur que le compte avait lorsque la requête l'a lu reste tel que l'autre écriture l'a laissé, et un `emailConfirmed: true` envoyé pour une adresse que le compte a quittée depuis n'est pas appliqué (lorsqu'un annuaire l'a déplacée, la réponse est `409 confirmed_email_required`).
 
 ### Supprimer un utilisateur {#delete-user}
 
@@ -295,7 +298,7 @@ Renvoie `200` avec `{ "userId": "...", "email": "ada@acme.com" }` (adresse en mi
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Génère un nouveau lien et l'envoie. Renvoie `200` avec `{ "sent": true }`. `404 user_not_found` pour un utilisateur inconnu, `400 already_accepted` une fois l'adresse confirmée (utilisez une réinitialisation de mot de passe, dont l'e-mail n'est envoyé qu'à un compte qui a un mot de passe) et `502 invite_email_failed` lorsque l'e-mail ne peut pas être envoyé. Tant qu'un [changement d'adresse](scim#a-change-of-address) fait par un annuaire n'est pas prouvé, il n'y a pas d'`already_accepted`, que l'adresse soit confirmée ou non : ce que le compte avait est retiré et le lien est envoyé à la nouvelle adresse. Lorsque l'adresse n'a jamais été confirmée et qu'aucune acceptation n'est enregistrée sur le compte pour son adresse actuelle, son mot de passe, ses connexions externes, ses seconds facteurs, ses sessions et ses grants, hormis les liens de mot de passe et d'invitation déjà envoyés, sont d'abord retirés. Un compte d'une version antérieure encore non confirmé n'a pas cet enregistrement, sauf si une authentification par une connexion de confiance l'a créé depuis la mise à niveau ; jusque-là, cela vaut aussi pour celui qui a accepté une invitation sous v0.32.0 uniquement en se connectant par une connexion : un nouvel envoi le fait repartir de zéro et la personne accepte de nouveau depuis l'e-mail. Voir [Organisations](organizations).
+Génère un nouveau lien et l'envoie. Renvoie `200` avec `{ "sent": true }`. `404 user_not_found` pour un utilisateur inconnu, `400 already_accepted` une fois l'adresse confirmée (utilisez une réinitialisation de mot de passe, dont l'e-mail n'est envoyé qu'à un compte qui a un mot de passe) et `502 invite_email_failed` lorsque l'e-mail ne peut pas être envoyé. Tant qu'un [changement d'adresse](scim#a-change-of-address) fait par un annuaire n'est pas prouvé, il n'y a pas d'`already_accepted`, que l'adresse soit confirmée ou non : ce que le compte avait est retiré et le lien est envoyé à la nouvelle adresse. Lorsqu'aucun mot de passe ne permet de se connecter à cette adresse, parce que son domaine est routé vers une connexion d'entreprise ou qu'une [règle de connexion](organizations#sign-in-rules) exclut le mot de passe, la réponse est à la place `409 address_confirmation_required` et rien n'est retiré : [confirmez l'adresse](scim#what-an-administrator-can-do) (`PUT /api/v1/profile` avec `emailConfirmed: true` et cette adresse dans `email`). Tout compte qui n'est pas encore confirmé reçoit la même réponse lorsqu'une règle de connexion sur le domaine de son adresse exclut le mot de passe : rien n'est retiré et rien n'est envoyé. Lorsqu'une authentification d'entreprise a déjà créé un second compte pour la même personne, réunissez les deux. Prenez le `provider` et le `providerKey` que le second compte liste dans `externalLogins`, ajoutez-les au premier compte avec [Lier une identité externe](#link-external-identity), et confirmez l'adresse du premier compte si elle n'est pas encore prouvée. L'authentification d'entreprise ouvre alors le premier compte, et le second compte peut être supprimé. Lorsque l'adresse n'a jamais été confirmée et qu'aucune acceptation n'est enregistrée sur le compte pour son adresse actuelle, son mot de passe, ses connexions externes, ses seconds facteurs, ses sessions et ses grants, hormis les liens de mot de passe et d'invitation déjà envoyés, sont d'abord retirés. Un compte d'une version antérieure encore non confirmé n'a pas cet enregistrement, sauf si une authentification par une connexion de confiance l'a créé depuis la mise à niveau ; jusque-là, cela vaut aussi pour celui qui a accepté une invitation sous v0.32.0 uniquement en se connectant par une connexion : un nouvel envoi le fait repartir de zéro et la personne accepte de nouveau depuis l'e-mail. Voir [Organisations](organizations).
 
 ## Gestion de la MFA {#mfa-management}
 
@@ -698,6 +701,7 @@ Désigne un utilisateur existant par `userId` (vérifié en premier) ou par `ema
 | 404 | `organization_not_found` | cette organisation n'existe pas |
 | 404 | `user_not_found` | ni `userId` ni `email` ne désignent un utilisateur |
 | 409 | `membership_exists` | l'utilisateur est déjà membre |
+| 409 | `membership_changed` | l'appartenance a changé ou a été supprimée pendant son écriture, et il n'y en a aucune ; envoyez-la de nouveau |
 | 400 | `invalid_role` | un rôle commence par `tenant:` ou `platform:` |
 | 400 | `invalid_status` | `status` n'est aucune des trois valeurs |
 

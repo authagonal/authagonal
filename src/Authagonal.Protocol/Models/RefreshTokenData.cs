@@ -33,6 +33,18 @@ internal sealed class RefreshTokenData
     public string? SuccessorKey { get; set; }
 
     /// <summary>
+    /// SHA-256 of the spent token whose reuse grace window was run on, written on its successor when a retry of it
+    /// could be asked back only for want of a signing key and no wait fitted the window. Written at most once. It
+    /// names that one token: the grant made when this one is redeemed does not carry it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RetryExtendedFor { get; set; }
+
+    /// <summary>Where the window of <see cref="RetryExtendedFor"/> ends.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? RetryExtendedUntil { get; set; }
+
+    /// <summary>
     /// Set by revocation when it claims the live end of a chain. A row carrying it was not rotated, so
     /// presenting it for a refresh is refused without being treated as replay. Absent from the stored JSON
     /// until then.

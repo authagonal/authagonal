@@ -292,7 +292,11 @@ public sealed class OrganizationSelector(
         // (the gate, the roles union) sees the row exactly as if an administrator had written it.
         if (explicitlySelected && !activeMember && QualifiesForAutoMembership(organization, user, membership))
         {
-            membership = await AutoJoinAsync(organization, user, membership, signingIn, ct);
+            (var gone, membership) = await AutoJoinAsync(organization, user, membership, signingIn, ct);
+            // Deleted as they joined: resolved afresh, which answers as for any organisation that is not there.
+            if (gone)
+                return await SelectAsync(
+                    signingIn, user, client, requestedOrganization, carriedOrganizationId, connectionOrganizationId, ct);
             activeMember = membership is not null &&
                 string.Equals(membership.Status, MembershipStatus.Active, StringComparison.Ordinal);
         }
@@ -325,6 +329,17 @@ public sealed class OrganizationSelector(
     /// Whether a refresh would still issue <paramref name="client"/> a token naming
     /// <paramref name="organizationId"/>, and the roles the membership would add to it. Reads only: nobody is joined.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Two cases differ from <c>SelectAsync</c> for an explicitly selected organisation, at authorize and on refresh.
+    /// A suspended or removed row answers no even where <see cref="Organization.RequireMembershipForTokens"/> is off,
+    /// while a token naming the organisation is still issued then.
+    /// </para>
+    /// <para>
+    /// Where it is on, an account tagged with the organisation answers yes with no active membership (its row deleted
+    /// and the account tagged again, say), while the token is refused unless automatic membership admits the account.
+    /// </para>
+    /// </remarks>
     internal async Task<(bool Stands, IReadOnlyList<string> MembershipRoles)> PeekStandingAsync(
         AuthUser user, OAuthClient? client, string organizationId, CancellationToken ct = default)
     {
@@ -657,8 +672,9 @@ public sealed class OrganizationSelector(
         }
     }
 
-    // The membership as it now stands: the one joined, or what was written since the caller read, which stands.
-    private async Task<OrganizationMembership?> AutoJoinAsync(
+    // The membership as it now stands: the one joined, or what was written since the caller read, which stands. Gone
+    // where the organisation was deleted as they joined, and the join has been taken back.
+    private async Task<(bool Gone, OrganizationMembership? Membership)> AutoJoinAsync(
         Organization organization, AuthUser user, OrganizationMembership? existing, bool signingIn,
         CancellationToken ct)
     {
@@ -684,14 +700,18 @@ public sealed class OrganizationSelector(
         for (var attempt = 1; !await memberships.ReplaceIfUnchangedAsync(existing, joined, ct); attempt++)
         {
             var current = await memberships.GetAsync(organization.Id, user.Id, ct);
-            var removed = current is null && existing is not null;
-            if (removed || attempt >= 5 || !QualifiesForAutoMembership(organization, user, current)
-                || string.Equals(current?.Status, MembershipStatus.Active, StringComparison.Ordinal))
-                return current;
+            // No row is one removed under the write, which a second write would make again.
+            if (current is null || attempt >= 5 || !QualifiesForAutoMembership(organization, user, current)
+                || string.Equals(current.Status, MembershipStatus.Active, StringComparison.Ordinal))
+                return (false, current);
 
             existing = current;
             joined = await JoinAsync();
         }
+
+        if (users is not null && await OrganizationOperations.TakeBackIfDeletedAsync(
+                organizations, users, memberships, joined, logger))
+            return (true, null);
 
         logger.LogInformation(
             "Auto-joined {SubjectId} to organization {OrganizationId} through a verified email domain ({PriorStatus})",
@@ -705,7 +725,7 @@ public sealed class OrganizationSelector(
 
         // A new row carries no group roles. An invitation was read before it was saved back.
         if (existing is null || groupRoles is null)
-            return joined;
+            return (false, joined);
 
         IReadOnlyList<string>? given;
         try
@@ -720,11 +740,11 @@ public sealed class OrganizationSelector(
         }
 
         if (given is null)
-            return joined;
+            return (false, joined);
         // A copy: a store may still hold the instance it was handed.
         var checkedRow = OrganizationEventDiff.Clone(joined)!;
         checkedRow.GroupRoles = [.. given];
-        return checkedRow;
+        return (false, checkedRow);
     }
 
     private static void RequireClientPermits(

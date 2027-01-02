@@ -13,7 +13,7 @@ namespace Authagonal.Tests;
 
 /// <summary>
 /// XML from outside is held to a maximum element depth and size, and to a maximum number of comments and the like,
-/// of namespaces and of characters in an attribute, before it is loaded.
+/// of namespaces, of attributes on an element and of characters in an attribute, before it is loaded.
 /// </summary>
 /// <remarks>
 /// Each surface is exercised with a document at the limit, which is accepted, and one a little past it,
@@ -21,10 +21,11 @@ namespace Authagonal.Tests;
 /// </remarks>
 public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifetime, IClassFixture<AzuriteFixture>
 {
-    private const int MaxDepth = 64;
+    private const int MaxDepth = 32;
     private const int MaxCommentsAndSections = 256;
     private const int MaxNamespaces = 64;
     private const int MaxAttributeLength = 8192;
+    private const int MaxAttributes = 256;
     private const string SpEntityId = "https://sp.test/limits";
 
     private readonly AuthagonalTestFactory _factory = new();
@@ -146,6 +147,29 @@ public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifet
     }
 
     [Fact]
+    public async Task AResponseWithMoreAttributesOnOneElementThanTheLimitIsRefusedAtTheAcs()
+    {
+        var connectionId = await CreateConnectionAsync();
+
+        var atLimit = await SignInWithAsync(connectionId, Attributes(MaxAttributes));
+        Assert.DoesNotContain("error=", atLimit, StringComparison.Ordinal);
+
+        var past = await SignInWithAsync(connectionId, Attributes(MaxAttributes + 1));
+        Assert.Contains("error=saml_error", past, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PastedMetadataWithMoreAttributesOnOneElementThanTheLimitIsRefused()
+    {
+        var (atStatus, atBody) = await CreateWithMetadataAsync(Metadata(Attributes(MaxAttributes)));
+        Assert.True(atStatus is HttpStatusCode.OK or HttpStatusCode.Created, atBody);
+
+        var (status, body) = await CreateWithMetadataAsync(Metadata(Attributes(MaxAttributes + 1)));
+        Assert.True(status == HttpStatusCode.BadRequest, $"{status} {body}");
+        Assert.Contains("invalid_metadata", body);
+    }
+
+    [Fact]
     public async Task ALogoutRequestOutsideTheLimitsIsNotRead()
     {
         var connectionId = await CreateConnectionAsync();
@@ -155,6 +179,7 @@ public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifet
             (Repeat("<!--c-->", MaxCommentsAndSections), Repeat("<!--c-->", MaxCommentsAndSections + 1)),
             // Two of its own: the protocol and the assertion namespace.
             (Namespaces(MaxNamespaces - 2), Namespaces(MaxNamespaces - 1)),
+            (Attributes(MaxAttributes), Attributes(MaxAttributes + 1)),
         })
         {
             Assert.Contains("not signed", await PostLogoutAsync(connectionId, LogoutRequest(within)));
@@ -208,6 +233,33 @@ public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifet
         Assert.IsAssignableFrom<XmlException>(log.LastException);
     }
 
+    [Fact]
+    public void ADecryptedAssertionIsHeldToTheAttributeLimit()
+    {
+        const string acs = "https://sp.test/saml/c1/acs";
+
+        using var spCert = SamlSpKey.Load(SamlSpKey.CreateCertificate(SpEntityId));
+        using var spKey = spCert.GetRSAPrivateKey()!;
+        var parser = new SamlResponseParser(new CapturingLogger());
+
+        SamlParseResult Parse(int attributes)
+        {
+            var signed = SamlTestHelper.BuildSignedResponse(acs, SpEntityId, "user@example.com",
+                email: "user@example.com", signAssertion: true,
+                extraAttributesXml:
+                    $"<saml:Attribute Name=\"wide\"><saml:AttributeValue>{Attributes(attributes)}</saml:AttributeValue></saml:Attribute>");
+            return parser.Parse(SamlTestHelper.EncryptAssertionInResponse(signed, spCert), new SamlResponseValidationContext(
+                acs, SpEntityId, null, [SamlTestHelper.TestCertificate], DecryptionKey: spKey));
+        }
+
+        var atLimit = Parse(MaxAttributes);
+        Assert.True(atLimit.Success, atLimit.Error);
+
+        var past = Parse(MaxAttributes + 1);
+        Assert.False(past.Success);
+        Assert.Equal(SamlResponseParser.DecryptionFailure, past.Error);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private static string Nested(int levels)
@@ -219,6 +271,9 @@ public sealed class SamlDocumentLimitTests(AzuriteFixture azurite) : IAsyncLifet
 
     private static string Namespaces(int count) =>
         string.Concat(Enumerable.Range(0, count).Select(i => $"<p{i}:n xmlns:p{i}=\"urn:example:{i}\"/>"));
+
+    private static string Attributes(int count) =>
+        "<n " + string.Join(' ', Enumerable.Range(0, count).Select(i => $"a{i}=\"\"")) + "/>";
 
     private async Task<string> CreateConnectionAsync()
     {

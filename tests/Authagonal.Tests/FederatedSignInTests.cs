@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
@@ -14,6 +15,7 @@ using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit.Abstractions;
 
 namespace Authagonal.Tests;
@@ -27,16 +29,26 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
 {
     private const string Subject = "DOMAIN\\jsmith";
     private const string Email = "jsmith@example.com";
+    // The test host allows insecure cookies, so the session cookie keeps the framework's name.
+    private const string SessionCookie = ".AspNetCore.Cookies=";
 
     /// <summary>Fails the change-log write that follows the two login rows, leaving both behind.</summary>
     private sealed class FailingLoginChangeLog : IChangeWriter
     {
         public bool Fail { get; set; }
+        /// <summary>Run once, after an account's row is written and before its address is.</summary>
+        public Func<Task>? AfterUserRow { get; set; }
 
         public Task WriteUpsertAsync(string tableName, string partitionKey, string rowKey, CancellationToken ct = default)
-            => Fail && tableName == "UserLogins"
-                ? throw new InvalidOperationException("change log unavailable")
-                : Task.CompletedTask;
+        {
+            if (Fail && tableName == "UserLogins")
+                throw new InvalidOperationException("change log unavailable");
+            if (tableName != "Users" || AfterUserRow is not { } then)
+                return Task.CompletedTask;
+
+            AfterUserRow = null;
+            return then();
+        }
 
         public Task WriteAsync(string tableName, string partitionKey, string rowKey, CancellationToken ct = default)
             => Task.CompletedTask;
@@ -49,6 +61,10 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
     /// <summary>Stands in for the store's link calls, to fail or park a sign-in's link at a chosen point.</summary>
     private sealed class LinkFaults
     {
+        /// <summary>Replaces <see cref="IUserStore.CreateAsync"/>; it is handed the real write.</summary>
+        public Func<Func<Task>, Task>? Create { get; set; }
+        /// <summary>Replaces <see cref="IUserStore.FindByEmailAsync"/>; it is handed the real read.</summary>
+        public Func<Func<Task<AuthUser?>>, Task<AuthUser?>>? FindByEmail { get; set; }
         /// <summary>Replaces <see cref="IUserStore.AddLoginAsync"/>; it is handed the real write.</summary>
         public Func<Func<Task>, Task>? Add { get; set; }
         public Exception? Find { get; set; }
@@ -75,6 +91,8 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
                 RunFirstAsync(() => before((AuthUser)args[0]!), () => (Task)call()!),
             nameof(IUserStore.UpdateAsync) when AfterUpdate is { } after =>
                 RunAfterAsync((Task)call()!, () => after((AuthUser)args[0]!)),
+            nameof(IUserStore.CreateAsync) when Create is { } create => create(() => (Task)call()!),
+            nameof(IUserStore.FindByEmailAsync) when FindByEmail is { } find => find(() => (Task<AuthUser?>)call()!),
             nameof(IUserStore.AddLoginAsync) when Add is { } add => add(() => (Task)call()!),
             nameof(IUserStore.FindLoginAsync) when Find is { } error => Task.FromException<ExternalLoginInfo?>(error),
             _ => call(),
@@ -89,6 +107,10 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         public required FailingLoginChangeLog ChangeLog { get; init; }
         public required string Subject { get; init; }
         public required LinkFaults Links { get; init; }
+        /// <summary>
+        /// Stands in for each read and write of one membership; it is handed the method's name and the real call.
+        /// </summary>
+        public Func<string, Func<Task>, Task>? Memberships { get; set; }
         /// <summary>Run by a second created hook, with the new user's id.</summary>
         public Func<string, Task>? Created { get; set; }
         public HttpClient Admin { get; set; } = null!;
@@ -415,6 +437,161 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         Assert.Equal(user!.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
     }
 
+    /// <summary>Runs <paramref name="other"/> once, just before the sign-in creates its account.</summary>
+    private static Func<bool> AsItCreates(Host host, Func<Task> other)
+    {
+        var done = false;
+        host.Links.Create = async write =>
+        {
+            if (!done)
+            {
+                done = true;
+                await other();
+            }
+            await write();
+        };
+        return () => done;
+    }
+
+    // Two first sign-ins of one new person: the other one runs, whole, just as this one is about to create the account.
+    [Theory]
+    [InlineData("oidc", true)]
+    [InlineData("saml", true)]
+    [InlineData("oidc", false)]
+    [InlineData("saml", false)]
+    public async Task TheSecondOfTwoFirstSignInsAtOnce_SignsInToTheAccountTheFirstMade(string protocol, bool vouchesForTheDomain)
+    {
+        await using var host = await StartAsync(protocol, Subject, vouchesForTheDomain);
+        HttpResponseMessage? first = null;
+        var ran = AsItCreates(host, async () => first = await host.SignInFromANewBrowserAsync());
+
+        var second = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(ran());
+        AssertSessionOpened(first!);
+        AssertSessionOpened(second);
+        var account = (await host.Users.FindByEmailAsync(Email))!;
+        Assert.Equal(account.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+        Assert.Single(await host.Users.GetLoginsAsync(account.Id));
+    }
+
+    // The same where the upstream subject is the local id, so it is the id that the second finds taken.
+    [Fact]
+    public async Task TheSecondOfTwoFirstSignInsUnderTheUpstreamSubject_SignsInToo()
+    {
+        await using var host = await StartAsync("oidc", "subject-1");
+        await UseTheUpstreamSubjectAsync(host);
+        HttpResponseMessage? first = null;
+        var ran = AsItCreates(host, async () => first = await host.SignInFromANewBrowserAsync());
+
+        var second = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(ran());
+        AssertSessionOpened(first!);
+        AssertSessionOpened(second);
+        Assert.Equal("subject-1", (await host.Users.FindByEmailAsync(Email))!.Id);
+    }
+
+    // The other is between its two writes: the account's row is there, and its address does not find it yet.
+    [Fact]
+    public async Task AFirstSignInThatFindsItsIdTakenAndNotItsAddress_IsSentBack()
+    {
+        await using var host = await StartAsync("oidc", "subject-1");
+        await UseTheUpstreamSubjectAsync(host);
+        HttpResponseMessage? second = null;
+        ExternalLoginInfo? linked = null;
+        host.ChangeLog.AfterUserRow = async () =>
+        {
+            second = await host.SignInFromANewBrowserAsync();
+            linked = await host.Users.FindLoginAsync(host.Provider, host.Subject);
+        };
+
+        var first = await host.SignInFromANewBrowserAsync();
+
+        AssertStopped(second!, "oidc");
+        Assert.Null(linked);
+        AssertSessionOpened(first);
+        Assert.Equal("subject-1", (await host.Users.FindByEmailAsync(Email))!.Id);
+        Assert.Single(await host.Users.GetLoginsAsync("subject-1"));
+    }
+
+    private static async Task UseTheUpstreamSubjectAsync(Host host)
+    {
+        var connections = host.Factory.Services.GetRequiredService<IOidcProviderStore>();
+        var connection = (await connections.GetAsync(host.Provider["oidc:".Length..]))!;
+        connection.UseUpstreamSubjectAsUserId = true;
+        await connections.UpsertAsync(connection);
+    }
+
+    // The other has made the account and not yet linked it.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AFirstSignInWhoseAccountWasJustMade_SignsInToIt(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        AuthUser? made = null;
+        var ran = AsItCreates(host, async () => made = await SeedAccountAsync(host, confirmed: true));
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(ran());
+        AssertSessionOpened(response);
+        Assert.Equal(made!.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+    }
+
+    // The address was taken by an account this connection may not adopt: finding it taken links nothing.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnAddressTakenByAnotherAccountMidwayThroughAFirstSignIn_IsNotLinked(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject, vouchesForTheDomain: false);
+        AuthUser? other = null;
+        var ran = AsItCreates(host, async () => other = await SeedAccountAsync(host, confirmed: true));
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(ran());
+        AssertStopped(response, protocol);
+        Assert.Equal(other!.Id, (await host.Users.FindByEmailAsync(Email))!.Id);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+
+        // Signing in again finds the account in the ordinary way, and is told why not.
+        var again = await host.SignInFromANewBrowserAsync();
+        AssertNotSignedIn(again);
+        Assert.Contains("error=access_denied", again.Headers.Location!.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task AnAddressFoundTakenTwice_SendsTheSignInBack(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var creates = 0;
+        var lookups = 0;
+        host.Links.Create = async write =>
+        {
+            if (++creates == 1) await SeedAccountAsync(host, confirmed: true);
+            await write();
+        };
+        // The second lookup, before the second create, does not see the account.
+        host.Links.FindByEmail = read => ++lookups == 3 ? Task.FromResult<AuthUser?>(null) : read();
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.Equal(2, creates);
+        AssertStopped(response, protocol);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+    }
+
+    private static void AssertSessionOpened(HttpResponseMessage response)
+    {
+        AssertSignedIn(response);
+        Assert.Contains(response.Headers.GetValues("Set-Cookie"), c => c.StartsWith(SessionCookie, StringComparison.Ordinal));
+    }
+
     private const string AcceptedNote = Authagonal.Server.Services.UserInviteOperations.ConfirmedByLinkAttribute;
 
     private static async Task<AuthUser> SeedAccountAsync(Host host, bool confirmed)
@@ -512,7 +689,7 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         Assert.Contains("error=", response.Headers.Location!.ToString(), StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("Set-Cookie")
-            && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".Authagonal.Auth=", StringComparison.Ordinal)));
+            && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(SessionCookie, StringComparison.Ordinal)));
         Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
         if (change == "address")
             Assert.DoesNotContain(AcceptedNote, (await host.Users.GetAsync(account.Id))!.CustomAttributes.Keys);
@@ -641,30 +818,167 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         AssertNotSignedIn(response);
     }
 
-    // The same, where the deactivation lands as the tag is being given back.
+    // The same, where the account is switched off, or its sessions are ended, as the tag is being given back. The
+    // membership the sign-in made goes, an invitation it accepted is open again, and the tag comes off again, with its
+    // note back.
     [Theory]
-    [InlineData("oidc")]
-    [InlineData("saml")]
-    public async Task AnAccountDeactivatedAsItsOrganisationTagIsGivenBack_IsNotSignedIn(string protocol)
+    [InlineData("oidc", "deactivated", false)]
+    [InlineData("oidc", "deactivated", true)]
+    [InlineData("saml", "deactivated", false)]
+    [InlineData("saml", "deactivated", true)]
+    [InlineData("oidc", "sessions ended", false)]
+    [InlineData("oidc", "sessions ended", true)]
+    [InlineData("saml", "sessions ended", false)]
+    [InlineData("saml", "sessions ended", true)]
+    public async Task AnAccountChangedAsItsOrganisationTagIsGivenBack_IsNotSignedIn(
+        string protocol, string change, bool invited)
     {
         await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
         var account = await SeedAccountAsync(host, confirmed: true);
         var cleared = OrganizationOperations.ClearedTagAttribute + "org-acme";
+        var note = OpenInvitations.NoteAttribute + "org-acme";
         var seeded = (await host.Users.GetAsync(account.Id))!;
-        seeded.CustomAttributes[cleared] = "1";
+        seeded.CustomAttributes[cleared] = "1|org-acme";
+        if (invited)
+            seeded.CustomAttributes[note] = "1";
         await host.Users.UpdateAsync(seeded);
+        var memberships = host.Factory.OrganizationMembershipStore;
+        if (invited)
+        {
+            memberships.With("org-acme", account.Id, MembershipStatus.Invited);
+            var invitation = (await memberships.GetAsync("org-acme", account.Id))!;
+            invitation.InvitedAt = invitation.CreatedAt;
+        }
+
         var done = false;
         host.Links.AfterUpdate = async written =>
         {
             if (done || written.CustomAttributes.ContainsKey(cleared)) return;
             done = true;
-            await DeactivateAsync(host, account.Id);
+            if (change == "deactivated")
+            {
+                await DeactivateAsync(host, account.Id);
+            }
+            else
+            {
+                var stored = (await host.Users.GetAsync(account.Id))!;
+                stored.SecurityStamp = Guid.NewGuid().ToString("N");
+                await host.Users.UpdateAsync(stored);
+            }
         };
 
         var response = await host.SignInFromANewBrowserAsync();
 
         Assert.True(done);
-        AssertNotSignedIn(response);
+        if (change == "deactivated")
+            AssertNotSignedIn(response);
+        else
+            AssertStopped(response, protocol);
+        var after = await memberships.GetAsync("org-acme", account.Id);
+        if (invited)
+        {
+            Assert.Equal((MembershipStatus.Invited, false), (after!.Status, after.JoinedAt is not null));
+            Assert.Equal("1", (await host.Users.GetAsync(account.Id))!.CustomAttributes[note]);
+        }
+        else
+        {
+            Assert.Null(after);
+        }
+        var untagged = (await host.Users.GetAsync(account.Id))!;
+        Assert.Null(untagged.OrganizationId);
+        Assert.Equal("1|org-acme", untagged.CustomAttributes.GetValueOrDefault(cleared));
+    }
+
+    // Only what the sign-in did is undone: a tag the account had before it, or one set since the tag was given back,
+    // stays.
+    [Theory]
+    [InlineData("oidc", "deactivated", true)]
+    [InlineData("oidc", "deactivated", false)]
+    [InlineData("saml", "deactivated", true)]
+    [InlineData("saml", "deactivated", false)]
+    [InlineData("oidc", "sessions ended", true)]
+    [InlineData("oidc", "sessions ended", false)]
+    [InlineData("saml", "sessions ended", true)]
+    [InlineData("saml", "sessions ended", false)]
+    public async Task ATagThisSignInDidNotPutOn_StaysAsItIsRefused(string protocol, string change, bool hadOne)
+    {
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var cleared = OrganizationOperations.ClearedTagAttribute + "org-acme";
+        var seeded = (await host.Users.GetAsync(account.Id))!;
+        seeded.CustomAttributes[cleared] = "1|org-acme";
+        if (hadOne)
+            seeded.OrganizationId = "org-acme";
+        await host.Users.UpdateAsync(seeded);
+
+        var done = false;
+        host.Links.AfterUpdate = async written =>
+        {
+            if (done || written.CustomAttributes.ContainsKey(cleared)) return;
+            done = true;
+            var stored = (await host.Users.GetAsync(account.Id))!;
+            if (!hadOne)
+                stored.OrganizationId = "org-other";
+            if (change == "deactivated")
+                stored.IsActive = false;
+            else
+                stored.SecurityStamp = Guid.NewGuid().ToString("N");
+            await host.Users.UpdateAsync(stored);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        if (change == "deactivated")
+            AssertNotSignedIn(response);
+        else
+            AssertStopped(response, protocol);
+        var after = (await host.Users.GetAsync(account.Id))!;
+        Assert.Equal(hadOne ? "org-acme" : "org-other", after.OrganizationId);
+        Assert.Equal("1|org-acme", after.CustomAttributes.GetValueOrDefault(cleared));
+    }
+
+    // The account's id is held and the address is nobody's, so nothing is there to sign in to. What stopped the
+    // create may be something else that leaves the id held, so it is logged.
+    [Fact]
+    public async Task ASignInWhoseIdIsTaken_LogsWhatStoppedTheCreate()
+    {
+        await using var host = await StartAsync("oidc", "subject-1");
+        await UseTheUpstreamSubjectAsync(host);
+        await host.Users.CreateAsync(new AuthUser
+        {
+            Id = "subject-1",
+            Email = "other@example.com",
+            NormalizedEmail = "OTHER@EXAMPLE.COM",
+        });
+        var log = new CapturedLog();
+        host.Factory.Services.GetRequiredService<ILoggerFactory>().AddProvider(log);
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        AssertStopped(response, "oidc");
+        var warning = Assert.Single(log.Entries,
+            e => e.Level == LogLevel.Warning && e.Message.Contains("found the id taken"));
+        Assert.NotNull(warning.Exception);
+        Assert.Contains(host.Provider["oidc:".Length..], warning.Message);
+        Assert.DoesNotContain("subject-1", warning.Message);
+    }
+
+    private sealed class CapturedLog : ILoggerProvider, ILogger
+    {
+        public ConcurrentQueue<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => Entries.Enqueue((logLevel, formatter(state, exception), exception));
+
+        public void Dispose()
+        {
+        }
     }
 
     // A sign-in through the organisation's own connection accepts its invitation; one refused because the account
@@ -712,6 +1026,363 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         }
     }
 
+    // Nothing writes the account again before the link, so a change landing there is only seen by reading it after.
+    [Theory]
+    [InlineData("oidc", "address")]
+    [InlineData("saml", "address")]
+    [InlineData("oidc", "deactivated")]
+    [InlineData("saml", "deactivated")]
+    [InlineData("oidc", "deleted")]
+    [InlineData("saml", "deleted")]
+    public async Task AnAccountChangedAsItIsLinked_IsNotSignedIn(string protocol, string change)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var done = false;
+        host.Links.Add = async write =>
+        {
+            done = true;
+            await ChangeFromElsewhereAsync(host, account.Id, change);
+            await write();
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        if (change == "deactivated")
+        {
+            // Only switched off: the login is there for when the account is on again.
+            AssertNotSignedIn(response);
+            Assert.Contains("error=account_disabled&", response.Headers.Location!.ToString(), StringComparison.Ordinal);
+            Assert.Equal(account.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))?.UserId);
+            return;
+        }
+        AssertStopped(response, protocol, change == "deleted"
+            ? "This account no longer exists."
+            : "This account was changed while signing in. Please sign in again.");
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+        Assert.Empty(await host.Users.GetLoginsAsync(account.Id));
+    }
+
+    // A host may switch new accounts off until somebody approves them. The login stays, so the person gets in once the
+    // account is on, through a connection that could not adopt it by its address.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ANewAccountSwitchedOffByItsHost_GetsInOnceActivated(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject, vouchesForTheDomain: false);
+        host.Created = id => DeactivateAsync(host, id);
+
+        var refused = await host.SignInFromANewBrowserAsync();
+
+        var account = (await host.Users.FindByEmailAsync(Email))!;
+        var approved = await host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId = account.Id, isActive = true });
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        host.Created = null;
+        AssertSignedIn(await host.SignInFromANewBrowserAsync());
+        AssertNotSignedIn(refused);
+    }
+
+    // Another sign-in linked the same login since this one looked for it: that link is not this one's to take off.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ALoginThatWasThereBeforeTheLink_IsKept(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var linked = Overtake(host, writing => !string.IsNullOrEmpty(writing.LastName), _ => { });
+        var overtake = host.Links.BeforeUpdate!;
+        host.Links.BeforeUpdate = async writing =>
+        {
+            if (!linked())
+            {
+                await host.Users.AddLoginAsync(new ExternalLoginInfo
+                {
+                    UserId = account.Id, Provider = host.Provider, ProviderKey = host.Subject, DisplayName = "Acme",
+                });
+            }
+            await overtake(writing);
+        };
+        host.Links.Add = async write =>
+        {
+            await ChangeFromElsewhereAsync(host, account.Id, "address");
+            await write();
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(linked());
+        AssertStopped(response, protocol);
+        Assert.Equal(account.Id, (await host.Users.FindLoginAsync(host.Provider, host.Subject))!.UserId);
+        Assert.Single(await host.Users.GetLoginsAsync(account.Id));
+    }
+
+    private static async Task ChangeFromElsewhereAsync(Host host, string userId, string change)
+    {
+        if (change == "deleted")
+        {
+            await host.Users.DeleteAsync(userId);
+        }
+        else if (change == "deactivated")
+        {
+            await DeactivateAsync(host, userId);
+        }
+        else
+        {
+            var stored = (await host.Users.GetAsync(userId))!;
+            stored.Email = "moved@example.com";
+            stored.NormalizedEmail = "MOVED@EXAMPLE.COM";
+            await host.Users.UpdateAsync(stored);
+        }
+    }
+
+    // An administrator writing the member after the sign-in has, and before it is refused: what they wrote stays, but
+    // for the acceptance, which comes off with no session to show for it, also where they set the member active
+    // themselves. A row removed and added again is not this sign-in's: it and its ended invitation are left as they
+    // are.
+    [Theory]
+    [InlineData("oidc", "active")]
+    [InlineData("saml", "active")]
+    [InlineData("oidc", "roles")]
+    [InlineData("saml", "roles")]
+    [InlineData("oidc", "suspended")]
+    [InlineData("saml", "suspended")]
+    [InlineData("oidc", "added again")]
+    [InlineData("saml", "added again")]
+    public async Task AnAdministratorsWriteBeforeARefusedSignInIsTakenBack_KeepsAllButTheAcceptance(
+        string protocol, string wrote)
+    {
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var note = OpenInvitations.NoteAttribute + "org-acme";
+        var seeded = (await host.Users.GetAsync(account.Id))!;
+        seeded.CustomAttributes[note] = "1";
+        await host.Users.UpdateAsync(seeded);
+        var memberships = await InvitedAsync(host, account.Id);
+
+        var done = false;
+        OrganizationMembership? left = null;
+        host.Memberships = async (method, write) =>
+        {
+            await write();
+            if (done || method != nameof(IOrganizationMembershipStore.ReplaceIfUnchangedAsync))
+                return;
+            done = true;
+            var members = "/api/v1/organizations/org-acme/members";
+            if (wrote == "added again")
+            {
+                (await host.Admin.DeleteAsync($"{members}/{account.Id}")).EnsureSuccessStatusCode();
+                (await host.Admin.PostAsJsonAsync(members, new { userId = account.Id, status = "active" }))
+                    .EnsureSuccessStatusCode();
+            }
+            else
+            {
+                var put = await host.Admin.PutAsJsonAsync($"{members}/{account.Id}",
+                    wrote == "roles" ? (object)new { roles = new[] { "Billing" } } : new { status = wrote });
+                Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+            }
+            left = Copy(await memberships.GetAsync("org-acme", account.Id));
+            await DeactivateAsync(host, account.Id);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        AssertNotSignedIn(response);
+        var after = (await memberships.GetAsync("org-acme", account.Id))!;
+        var noted = (await host.Users.GetAsync(account.Id))!.CustomAttributes.ContainsKey(note);
+        if (wrote == "added again")
+        {
+            Assert.True(after.IsSameRowAs(left!), $"{after.Status}, joined {after.JoinedAt}");
+            Assert.False(noted);
+            return;
+        }
+
+        var status = wrote == "suspended" ? MembershipStatus.Suspended : MembershipStatus.Invited;
+        Assert.Equal((status, false, true), (after.Status, after.JoinedAt is not null, noted));
+        if (wrote == "roles")
+            Assert.Equal(["Billing"], after.Roles);
+    }
+
+    // A directory writing the member between the binding and the last read of the account, here in the change that
+    // refuses the sign-in: a new userName, which moves the address, or a new externalId beside a deactivation.
+    [Theory]
+    [InlineData("oidc", "userName")]
+    [InlineData("saml", "userName")]
+    [InlineData("oidc", "externalId")]
+    [InlineData("saml", "externalId")]
+    public async Task ADirectorysWriteBeforeARefusedSignInIsTakenBack_LeavesTheInvitationOpen(
+        string protocol, string wrote)
+    {
+        const string moved = "jsmith@example-two.com";
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        await host.Factory.Services.GetRequiredService<IOrganizationStore>().UpsertAsync(new Organization
+        {
+            Id = "org-acme", Slug = "org-acme", DisplayName = "org-acme",
+            Domains =
+            [
+                new OrganizationDomain { Domain = "example.com", VerifiedAt = DateTimeOffset.UtcNow },
+                new OrganizationDomain { Domain = "example-two.com", VerifiedAt = DateTimeOffset.UtcNow },
+            ],
+        });
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var memberships = await InvitedAsync(host, account.Id, "org-admin");
+        var (_, token) = await host.Factory.SeedScimClientAsync("directory-acme", "org-acme", organizationScoped: true);
+        using var directory = host.Factory.CreateClient();
+        directory.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var done = false;
+        host.Memberships = async (method, write) =>
+        {
+            await write();
+            if (done || method != nameof(IOrganizationMembershipStore.ReplaceIfUnchangedAsync))
+                return;
+            done = true;
+            var patched = await directory.PatchAsJsonAsync($"/scim/v2/Users/{account.Id}", new
+            {
+                Operations = new[]
+                {
+                    new { op = "Replace", path = wrote, value = wrote == "userName" ? moved : "entra-7" },
+                },
+            });
+            Assert.Equal(HttpStatusCode.OK, patched.StatusCode);
+            if (wrote == "externalId")
+                await DeactivateAsync(host, account.Id);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        AssertNotSignedIn(response);
+        var after = (await memberships.GetAsync("org-acme", account.Id))!;
+        Assert.Equal((MembershipStatus.Invited, false), (after.Status, after.JoinedAt is not null));
+        Assert.Equal(["org-admin"], after.Roles);
+        if (wrote == "userName")
+        {
+            Assert.Equal(moved, after.Scim!.UserName);
+            Assert.Equal(moved, (await host.Users.GetAsync(account.Id))!.Email);
+        }
+        else
+        {
+            Assert.Equal("entra-7", after.Scim!.ExternalId);
+        }
+    }
+
+    // An invitation of the account to org-acme, as an administrator's add makes it.
+    private static async Task<WritableOrganizationMembershipStore> InvitedAsync(
+        Host host, string userId, params string[] roles)
+    {
+        var memberships = host.Factory.OrganizationMembershipStore.With("org-acme", userId, MembershipStatus.Invited);
+        var invited = (await memberships.GetAsync("org-acme", userId))!;
+        invited.InvitedAt = invited.CreatedAt;
+        invited.Roles = [.. roles];
+        return memberships;
+    }
+
+    // The binding writes the membership after the account has been read for it, so a change landing between the two is
+    // only seen by reading once more. What the binding wrote is then taken back.
+    [Theory]
+    [InlineData("oidc", "invited", "deactivated")]
+    [InlineData("saml", "invited", "deactivated")]
+    [InlineData("oidc", "invited", "address")]
+    [InlineData("saml", "invited", "address")]
+    [InlineData("oidc", "invited", "deleted")]
+    [InlineData("saml", "invited", "deleted")]
+    [InlineData("oidc", "suspended invitation", "deactivated")]
+    [InlineData("saml", "suspended invitation", "deactivated")]
+    [InlineData("oidc", "none", "deactivated")]
+    [InlineData("saml", "none", "deactivated")]
+    [InlineData("oidc", "active", "deactivated")]
+    [InlineData("saml", "active", "deactivated")]
+    public async Task AnAccountChangedAsItsMembershipIsBound_LeavesTheMembershipAsItWas(
+        string protocol, string held, string change)
+    {
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var note = OpenInvitations.NoteAttribute + "org-acme";
+        var memberships = host.Factory.OrganizationMembershipStore;
+        if (held is "invited" or "suspended invitation")
+        {
+            var seeded = (await host.Users.GetAsync(account.Id))!;
+            seeded.CustomAttributes[note] = "1";
+            await host.Users.UpdateAsync(seeded);
+            memberships.With("org-acme", account.Id, MembershipStatus.Invited);
+            if (held == "suspended invitation")
+            {
+                var row = (await memberships.GetAsync("org-acme", account.Id))!;
+                row.Status = MembershipStatus.Suspended;
+                row.InvitedAt = row.CreatedAt;
+            }
+        }
+        else if (held == "active")
+        {
+            memberships.With("org-acme", account.Id);
+        }
+
+        var before = Copy(await memberships.GetAsync("org-acme", account.Id));
+        // An active member is written nothing, so the change lands as the binding reads the row.
+        var at = held == "active"
+            ? nameof(IOrganizationMembershipStore.GetAsync)
+            : nameof(IOrganizationMembershipStore.ReplaceIfUnchangedAsync);
+        var done = false;
+        host.Memberships = async (method, write) =>
+        {
+            if (!done && method == at)
+            {
+                done = true;
+                await ChangeFromElsewhereAsync(host, account.Id, change);
+            }
+            await write();
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        AssertNotSignedIn(response);
+        var after = await memberships.GetAsync("org-acme", account.Id);
+        if (before is null)
+            Assert.Null(after);
+        else
+            Assert.True(after!.IsSameRowAs(before), $"{after.Status}, joined {after.JoinedAt}");
+        if (change != "deleted" && held is "invited" or "suspended invitation")
+            Assert.Equal("1", (await host.Users.GetAsync(account.Id))!.CustomAttributes[note]);
+    }
+
+    // What somebody else has written to the row since stands: only the acceptance comes off.
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task ASuspensionMadeAfterTheInvitationWasAccepted_Stands(string protocol)
+    {
+        await using var host = await StartAsync(protocol, Subject, organizationId: "org-acme");
+        var account = await SeedAccountAsync(host, confirmed: true);
+        var memberships = host.Factory.OrganizationMembershipStore.With("org-acme", account.Id, MembershipStatus.Invited);
+        var done = false;
+        host.Memberships = async (method, write) =>
+        {
+            await write();
+            if (done || method != nameof(IOrganizationMembershipStore.ReplaceIfUnchangedAsync)) return;
+            done = true;
+            var row = Copy(await memberships.GetAsync("org-acme", account.Id))!;
+            row.Status = MembershipStatus.Suspended;
+            await memberships.UpsertAsync(row);
+            await DeactivateAsync(host, account.Id);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(done);
+        AssertNotSignedIn(response);
+        var after = (await memberships.GetAsync("org-acme", account.Id))!;
+        Assert.Equal(MembershipStatus.Suspended, after.Status);
+        Assert.Null(after.JoinedAt);
+    }
+
+    private static OrganizationMembership? Copy(OrganizationMembership? row) =>
+        row is null ? null : JsonSerializer.Deserialize<OrganizationMembership>(JsonSerializer.Serialize(row));
+
     private static async Task DeactivateAsync(Host host, string userId)
     {
         var stored = (await host.Users.GetAsync(userId))!;
@@ -725,7 +1396,7 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         Assert.Contains("error=", response.Headers.Location!.ToString(), StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("Set-Cookie")
-            && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".Authagonal.Auth=", StringComparison.Ordinal)));
+            && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(SessionCookie, StringComparison.Ordinal)));
     }
 
     private async Task<Host> StartAsync(
@@ -755,6 +1426,15 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
                     : call()));
             services.AddSingleton(links.Over(
                 deletedBeforeUpdate is null ? users : DeletedBeforeUpdate.Wrap(users, deletedBeforeUpdate)));
+            services.AddSingleton(Intercept<IOrganizationMembershipStore>.Around(
+                factory.OrganizationMembershipStore, (method, _, call) => method.Name switch
+                {
+                    nameof(IOrganizationMembershipStore.GetAsync) when host.Memberships is { } hook =>
+                        Hooked<OrganizationMembership?>(hook, method.Name, call),
+                    nameof(IOrganizationMembershipStore.ReplaceIfUnchangedAsync) when host.Memberships is { } hook =>
+                        Hooked<bool>(hook, method.Name, call),
+                    _ => call(),
+                }));
         };
 
         var client = factory.CreateClient(new() { AllowAutoRedirect = false });
@@ -817,6 +1497,13 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         return host;
     }
 
+    private static async Task<T> Hooked<T>(Func<string, Func<Task>, Task> hook, string method, Func<object?> call)
+    {
+        Task<T>? made = null;
+        await hook(method, async () => await (made = (Task<T>)call()!));
+        return await made!;
+    }
+
     private async Task RecordAsync(Host host, int attempt, HttpResponseMessage response)
     {
         var user = await host.Users.FindByEmailAsync(Email);
@@ -849,11 +1536,16 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         return stored;
     }
 
-    private static void AssertRefusedWithServerError(HttpResponseMessage response)
+    // A sign-in stopped by a write to the account goes back to the browser with an error, and no session.
+    private static void AssertStopped(
+        HttpResponseMessage response, string protocol,
+        string description = "This account was changed while signing in. Please sign in again.")
     {
-        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
-        Assert.False(response.Headers.Contains("Set-Cookie")
-            && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".Authagonal.Auth=", StringComparison.Ordinal)));
+        AssertNotSignedIn(response);
+        var location = response.Headers.Location!.ToString();
+        var query = HttpUtility.ParseQueryString(location[location.IndexOf('?')..]);
+        Assert.Equal($"{protocol}_error", query["error"]);
+        Assert.Equal(description, query["error_description"]);
     }
 
     // The name write reads the account again, so it can come back confirmed although the take-over of its sign-in
@@ -936,7 +1628,7 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         if (write == "password")
         {
             // Nothing has been removed yet, and nothing is.
-            AssertRefusedWithServerError(response);
+            AssertStopped(response, protocol);
             Assert.Equal(account.PasswordHash, after.PasswordHash);
         }
         else
@@ -977,10 +1669,38 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         var response = await host.SignInFromANewBrowserAsync();
 
         Assert.True(overtaken());
-        AssertRefusedWithServerError(response);
+        AssertStopped(response, protocol);
         var after = (await host.Users.GetAsync(account.Id))!;
         Assert.Equal(account.PasswordHash, after.PasswordHash);
         Assert.True(after.MfaEnabled);
+        Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
+    }
+
+    [Theory]
+    [InlineData("oidc", "password")]
+    [InlineData("saml", "password")]
+    [InlineData("oidc", "factors")]
+    [InlineData("saml", "factors")]
+    [InlineData("oidc", "record")]
+    [InlineData("saml", "record")]
+    public async Task AnAccountDeletedAsAnAdoptionWritesIt_IsSentBackWithAnError(string protocol, string write)
+    {
+        await using var host = await StartAsync(protocol, Subject);
+        var account = await SeedPreparedAccountAsync(host);
+        var matches = AdoptionWrite(write);
+        var deleted = false;
+        host.Links.BeforeUpdate = async writing =>
+        {
+            if (deleted || !matches(writing)) return;
+            deleted = true;
+            await host.Users.DeleteAsync(writing.Id);
+        };
+
+        var response = await host.SignInFromANewBrowserAsync();
+
+        Assert.True(deleted);
+        AssertStopped(response, protocol, "This account no longer exists.");
+        Assert.Null(await host.Users.GetAsync(account.Id));
         Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
     }
 
@@ -1001,7 +1721,7 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
         var response = await host.SignInFromANewBrowserAsync();
 
         Assert.True(overtaken());
-        AssertRefusedWithServerError(response);
+        AssertStopped(response, protocol);
         Assert.DoesNotContain(
             FederatedAdoptionReset.Attribute, (await host.Users.GetAsync(account.Id))!.CustomAttributes.Keys);
         Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
@@ -1030,7 +1750,7 @@ public sealed class FederatedSignInTests(AzuriteFixture azurite, ITestOutputHelp
 
         var response = await host.SignInFromANewBrowserAsync();
 
-        AssertRefusedWithServerError(response);
+        AssertStopped(response, protocol);
         Assert.Equal(5, overtakings);
         Assert.Null(await host.Users.FindLoginAsync(host.Provider, host.Subject));
         var after = (await host.Users.GetAsync(account.Id))!;

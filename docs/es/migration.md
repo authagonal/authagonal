@@ -248,9 +248,16 @@ superior desconocidos hacen fallar esa línea** (estricto por defecto) salvo que
 | `organizationId` | string | → `AuthUser.OrganizationId` |
 | `attributes` | object (string→string) | Se combina en `AuthUser.CustomAttributes` |
 | `phoneNumber` | string | → `AuthUser.Phone` |
-| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Si falta, el usuario queda activo. |
+| `disabled` | bool | → `AuthUser.IsActive = !disabled`. Si falta, el usuario queda activo. Desactivar una cuenta existente también anula los enlaces que se le enviaron, véase más abajo. |
 | `createdAt` | string (ISO 8601) | → `AuthUser.CreatedAt`. Si falta, toma la hora de la importación. |
 | `externalId` | string | → `AuthUser.ExternalId`, el mismo campo que el importador de Duende ocupa con el id de usuario de la base de datos de origen. |
+
+Cuando `--OnDuplicate update` desactiva una cuenta activa (`"disabled": true`), los enlaces de restablecimiento de contraseña,
+de invitación y de verificación de correo que se le enviaron dejan de funcionar, y siguen muertos si la cuenta se
+vuelve a activar: la importación da a la cuenta un nuevo sello de seguridad y elimina sus grants de restablecimiento y de
+invitación. Volver a importar el mismo registro no cambia ninguna de las dos cosas. Solo se anulan los enlaces; a diferencia de
+la desactivación por un administrador, la importación no revoca los demás grants de la cuenta, como los tokens de
+actualización.
 
 Archivo de ejemplo (5 líneas):
 

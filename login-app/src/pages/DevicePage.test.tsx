@@ -96,6 +96,15 @@ describe('DevicePage returned to by a refused sign-in', () => {
     expect(shown).not.toContain('555');
   });
 
+  it.each([
+    ['address_changed', 'addressChangedExternal'],
+    ['address_changed_contact_admin', 'addressChangedContactAdmin'],
+  ])('says why for %s, in its own words', async (code, key) => {
+    const shown = await open(`?user_code=ABCD-EFGH&error=${code}&error_description=Call%20555`);
+    expect(shown).toContain(i18n.t(key));
+    expect(shown).not.toContain('555');
+  });
+
   it('shows nothing for a code it does not know', async () => {
     const shown = await open('?user_code=ABCD-EFGH&error=made_up&error_description=Call%20555');
     expect(shown).toBe('Sign in to continueSign in to approve access for your device.Sign in');

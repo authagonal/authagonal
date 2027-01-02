@@ -65,6 +65,13 @@ public sealed class TableOrganizationStore(
     }
 
     /// <summary>
+    /// The longest a <c>PartitionKey</c> or <c>RowKey</c> can be: "a string up to 1024 characters in size"
+    /// (https://learn.microsoft.com/en-us/azure/storage/tables/scalability-targets), counted in the UTF-16 code units
+    /// a string is stored as.
+    /// </summary>
+    internal const int MaxKeyLength = 1024;
+
+    /// <summary>
     /// Server-side keyset page: <c>PartitionKey eq pk and RowKey gt after</c>, reading at most one row
     /// past the page (which only proves a next page exists). Rows come back in RowKey order within the
     /// single partition, so no client-side sort is needed and a large tenant is never loaded whole. A row that
@@ -73,8 +80,9 @@ public sealed class TableOrganizationStore(
     public async Task<OrganizationPage> ListPageAsync(string? cursor, int limit, CancellationToken ct = default)
     {
         var after = KeysetCursor.Decode(cursor);
-        // A row key cannot hold these, so this listing never issued such a cursor.
-        if (after is not null && after.Any(c => c is '/' or '\\' or '#' or '?' || char.IsControl(c)))
+        // A row key cannot hold these or be this long, so this listing never issued such a cursor.
+        if (after is not null
+            && (after.Length > MaxKeyLength || after.Any(c => c is '/' or '\\' or '#' or '?' || char.IsControl(c))))
             throw new ArgumentException(KeysetCursor.MalformedMessage, nameof(cursor));
         var take = KeysetCursor.ClampLimit(limit);
         var pk = partitioner.PK(OrganizationEntity.OrganizationsPartition);

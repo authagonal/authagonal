@@ -50,6 +50,15 @@ internal sealed class TableTicketStore(
     /// not write it, so that <see cref="SessionCookieManager"/> sends no cookie for it.</summary>
     internal const string SessionGoneItem = "Authagonal.Sessions.Gone";
 
+    /// <summary><c>HttpContext.Items</c> key set when the session this request's cookie names was signed over by a
+    /// sign-in, so that <see cref="SessionCookieManager"/> does not delete the cookie that took its place.</summary>
+    internal const string SignedOverItem = "Authagonal.Sessions.SignedOver";
+
+    // A sign-in leaves this mark for the session it signs over. It is wanted only while a request sent with the old
+    // cookie can still be under way; the expiry sweep takes the rows.
+    private const string SignedOverPartition = "signed-over";
+    private static readonly TimeSpan SignedOverMarkLifetime = TimeSpan.FromMinutes(10);
+
     /// <summary>
     /// At-rest protection for the serialized ticket. Passthrough when no <see cref="IFieldCipher"/> is
     /// registered, which is the historical layout and keeps an existing deployment reading its own rows.
@@ -76,7 +85,7 @@ internal sealed class TableTicketStore(
         services?.GetService<ILogger<TableTicketStore>>() ?? (ILogger)NullLogger.Instance;
 
     private string SessionPk => partitioner.PK(Partition);
-    private string UserPk(string userId) => partitioner.PK(userId);
+    private string UserPk(string userId) => partitioner.PK(Authagonal.AzureProvider.TableKey.ForUserId(userId));
 
     public async Task<string> StoreAsync(AuthenticationTicket ticket)
     {
@@ -100,6 +109,8 @@ internal sealed class TableTicketStore(
         AuthenticationTicket ticket, HttpContext httpContext, CancellationToken cancellationToken)
     {
         var key = await StoreAsync(ticket);
+        // This sign-in sends a cookie of its own, which a sign-out later on the request clears.
+        httpContext.Items.Remove(SignedOverItem);
         if (httpContext.Items[UnopenedKeyItem] is string unopened)
         {
             await RemoveUnopenedAsync(unopened, UserIdOf(ticket.Principal), cancellationToken);
@@ -129,6 +140,7 @@ internal sealed class TableTicketStore(
 
         async Task DeleteRowsAsync(CancellationToken ct)
         {
+            await MarkSignedOverAsync(key, ct);
             // The session first: where it stays, so does its index row, and it can still be listed and revoked.
             await DeleteIfExistsAsync(sessions, SessionPk, key, ct);
             if (userId.Length > 0) await DeleteIfExistsAsync(sessionsByUser, UserPk(userId), key, ct);
@@ -152,6 +164,7 @@ internal sealed class TableTicketStore(
     {
         var current = CurrentKey(httpContext, key);
         httpContext.Items.Remove(SessionGoneItem);
+        httpContext.Items.Remove(SignedOverItem);
         if (httpContext.Items[SignedOutItem] as string != key && !CookieSignInHelper.IsCompletedLogin(ticket.Properties))
         {
             var written = false;
@@ -171,8 +184,9 @@ internal sealed class TableTicketStore(
             {
                 // No cookie: a newer sign-in may have replaced this session, and the old cookie would replace that
                 // one's. The browser keeps what it has. Where the session itself was written and only its entry in
-                // the user's list was not, the renewal happened and no later request would send it, so this one does.
-                if (!written)
+                // the user's list was not, the renewal happened, so this one sends it, but only once the session is
+                // seen to stand still: a sign-in may have removed it since the write.
+                if (!written || !await IsSeenToStandAsync(current, cancellationToken))
                     httpContext.Items[SessionGoneItem] = true;
                 LogFailure(ex, current, written
                     ? "was renewed, but its entry in the user's session list could not be written"
@@ -196,12 +210,28 @@ internal sealed class TableTicketStore(
             httpContext.Items[IUserSessionRegistry.CurrentSessionItem] = replacement;
     }
 
+    // A read that fails does not show the session standing, so no cookie goes. The browser keeps the one it has, which
+    // opens the session at least as long as it did before: the renewal has only moved the row's expiry later.
+    private async Task<bool> IsSeenToStandAsync(string key, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await sessions.GetEntityIfExistsAsync<SessionEntity>(
+                SessionPk, key, cancellationToken: cancellationToken)).HasValue;
+        }
+        catch (Exception ex)
+        {
+            LogFailure(ex, key, "could not be read back after its renewal, so no cookie is sent for it");
+            return false;
+        }
+    }
+
     // A removal still running at the limit is left to finish and the login goes ahead, as over a session that cannot
     // be read. Where it then fails, the old cookie opens the old session until it expires or is revoked from the list.
     private async Task RemoveReplacedAsync(string key)
     {
         // Its upstream refresh token stays: relying parties' refresh grants from it still read and rotate that token.
-        var removal = RemoveSessionAsync(key, dropUpstreamToken: false);
+        var removal = SignOverAsync();
         try
         {
             await removal.WaitAsync(SignedOverRemovalLimit);
@@ -214,14 +244,58 @@ internal sealed class TableTicketStore(
                     "was signed in over and could not be removed; its cookie opens it until it expires or is revoked"),
                 CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
+
+        // Marked before it goes, so that a request that no longer finds it finds the mark.
+        async Task SignOverAsync()
+        {
+            await MarkSignedOverAsync(key);
+            await RemoveSessionAsync(key, dropUpstreamToken: false);
+        }
+    }
+
+    // A mark that cannot be written does not fail the sign-in: without it, a request still using the old cookie can
+    // sign the browser out.
+    private async Task MarkSignedOverAsync(string key, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var mark = new TableEntity(partitioner.PK(SignedOverPartition), key)
+            {
+                ["ExpiresUtc"] = DateTimeOffset.UtcNow + SignedOverMarkLifetime,
+            };
+            await sessions.UpsertEntityAsync(mark, TableUpdateMode.Replace, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogFailure(ex, key, "was signed in over, and that could not be recorded");
+        }
+    }
+
+    // Where this cannot tell, the request is treated as any other, and its sign-out clears the cookie.
+    private async Task NoteSignedOverAsync(string key, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var mark = await sessions.GetEntityIfExistsAsync<TableEntity>(
+                partitioner.PK(SignedOverPartition), key, cancellationToken: cancellationToken);
+            if (mark.HasValue && mark.Value!.GetDateTimeOffset("ExpiresUtc") > DateTimeOffset.UtcNow)
+                httpContext.Items[SignedOverItem] = true;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogFailure(ex, key, "could not be looked up as signed in over");
+        }
     }
 
     // Only the cookie handler calls this overload. A revocation from the session list calls RemoveAsync(key),
     // which leaves no mark, so a renewal pending on that request writes nothing.
-    public Task RemoveAsync(string key, HttpContext httpContext, CancellationToken cancellationToken)
+    public async Task RemoveAsync(string key, HttpContext httpContext, CancellationToken cancellationToken)
     {
         httpContext.Items[SignedOutItem] = key;
-        return RemoveAsync(CurrentKey(httpContext, key));
+        var current = CurrentKey(httpContext, key);
+        // A sign-in in the same browser may have signed the session over since this request was authenticated.
+        await NoteSignedOverAsync(current, httpContext, cancellationToken);
+        await RemoveAsync(current);
     }
 
     private static string NewKey() => Guid.NewGuid().ToString("N");
@@ -268,6 +342,8 @@ internal sealed class TableTicketStore(
             catch (RequestFailedException ex) when (ex.Status == 404)
             {
                 // No row. A 404 from anything later, the cipher's key lookup for one, is a failure to read it.
+                // The handler removes no session it was not given, so a sign-out over this cookie is noted here.
+                if (httpContext is not null) await NoteSignedOverAsync(key, httpContext, cancellationToken);
                 return null;
             }
 

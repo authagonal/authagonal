@@ -43,8 +43,8 @@ function open(methods: typeof totp[], search = '') {
   );
 }
 
-async function expectSignIn(href = '/login') {
-  expect(await screen.findByText('mfaSetupSignInRequired')).toBeTruthy();
+async function expectSignIn(href = '/login', sentence = 'mfaSetupSignInRequired') {
+  expect(await screen.findByText(sentence)).toBeTruthy();
   expect(screen.getByRole('link', { name: 'signIn' }).getAttribute('href')).toBe(href);
   expect(screen.queryByText('errorUnexpected')).toBeNull();
 }
@@ -89,13 +89,64 @@ describe('MFA setup: the account already has a sign-in method', () => {
     await expectSignIn('/login?returnUrl=%2Fhome');
   });
 
-  it('does the same when a forced page has its set-up token refused outright', async () => {
+  it.each([
+    ['kept over a reload', () => sessionStorage.setItem('mfa-setup-token', 'dead'), undefined],
+    ['carried from sign-in', () => {}, { setupToken: 'dead' }],
+  ])('says the set-up is no longer valid when the page is opened on a dead set-up token, %s', async (_, keep, state) => {
+    sessionStorage.clear();
+    keep();
+    vi.mocked(api.mfaStatus).mockRejectedValue(new api.ApiRequestError({ error: 'not_authenticated', message: 'x' }));
+    render(
+      <MemoryRouter basename="/login" initialEntries={[{ pathname: '/login/mfa-setup', search: '?returnUrl=%2Fhome', state }]}>
+        <Routes>
+          <Route path="/mfa-setup" element={<MfaSetupPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await expectSignIn('/login?returnUrl=%2Fhome', 'mfaSetupNoLongerValid');
+    expect(screen.queryByText('mfaSetupSignInRequired')).toBeNull();
+    sessionStorage.clear();
+  });
+
+  // The token may be in an HttpOnly cookie, which the page cannot see.
+  it('says so too when the page holds no set-up token', async () => {
+    sessionStorage.clear();
+    vi.mocked(api.mfaStatus).mockRejectedValue(new api.ApiRequestError({ error: 'not_authenticated', message: 'x' }));
+    render(
+      <MemoryRouter basename="/login" initialEntries={['/login/mfa-setup?returnUrl=%2Fhome']}>
+        <Routes>
+          <Route path="/mfa-setup" element={<MfaSetupPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await expectSignIn('/login?returnUrl=%2Fhome', 'mfaSetupNoLongerValid');
+  });
+
+  it('does not tell anybody to sign in for another kind of error', async () => {
+    sessionStorage.clear();
+    vi.mocked(api.mfaStatus).mockRejectedValue(new api.ApiRequestError({ error: 'unknown_error', message: 'x' }));
+    render(
+      <MemoryRouter basename="/login" initialEntries={['/login/mfa-setup']}>
+        <Routes>
+          <Route path="/mfa-setup" element={<MfaSetupPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('errorUnexpected')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'signIn' })).toBeNull();
+  });
+
+  it('says the set-up is no longer valid when a forced page has its set-up token refused outright', async () => {
     vi.mocked(api.mfaTotpSetup).mockRejectedValue(new api.ApiRequestError({ error: 'not_authenticated', message: 'x' }));
     open([]);
 
     fireEvent.click(await screen.findByText('mfaSetupTotp'));
 
-    await expectSignIn();
+    await expectSignIn('/login', 'mfaSetupNoLongerValid');
+    expect(screen.queryByText('mfaSetupSignInRequired')).toBeNull();
   });
 
   it('does the same when confirming the code', async () => {
@@ -201,6 +252,50 @@ describe('MFA setup: the account is locked', () => {
     fireEvent.click(await screen.findByText('mfaSetupPasskey'));
 
     await expectLockedInWords();
+  });
+});
+
+// The factor could not be turned on because the account kept changing, and the server undid it.
+
+describe('MFA setup: the enrolment was undone', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    Object.defineProperty(window, 'PublicKeyCredential', { value: class {}, configurable: true });
+  });
+
+  const undone = () => new api.ApiRequestError({ error: 'concurrent_update' });
+
+  it('asks to try again and offers a new authenticator set-up, the old code being dead', async () => {
+    vi.mocked(api.mfaTotpSetup).mockResolvedValue({ setupToken: 's', qrCodeDataUri: 'data:,', manualKey: 'K' });
+    vi.mocked(api.mfaTotpConfirm).mockRejectedValue(undone());
+    open([]);
+
+    fireEvent.click(await screen.findByText('mfaSetupTotp'));
+    fireEvent.change(await screen.findByLabelText('mfaEnterCode'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByText('mfaConfirm'));
+
+    expect(await screen.findByText('errorUnexpected')).toBeTruthy();
+    expect(screen.queryByLabelText('mfaEnterCode')).toBeNull();
+    expect(screen.getByText('mfaSetupTotp')).toBeTruthy();
+  });
+
+  it('asks to try again in words when the passkey is confirmed', async () => {
+    vi.mocked(api.mfaWebAuthnSetup).mockResolvedValue({
+      setupToken: 's',
+      options: { challenge: 'AA', rp: { name: 'r' }, user: { id: 'AA', name: 'n', displayName: 'n' }, pubKeyCredParams: [] },
+    } as never);
+    vi.mocked(api.mfaWebAuthnConfirm).mockRejectedValue(undone());
+    const buffer = new Uint8Array([1]).buffer;
+    Object.defineProperty(navigator, 'credentials', {
+      value: { create: vi.fn().mockResolvedValue({ id: 'c', rawId: buffer, type: 'public-key', response: { attestationObject: buffer, clientDataJSON: buffer } }) },
+      configurable: true,
+    });
+    open([totp]);
+
+    fireEvent.click(await screen.findByText('mfaSetupPasskey'));
+
+    expect(await screen.findByText('errorUnexpected')).toBeTruthy();
+    expect(screen.queryByText('concurrent_update')).toBeNull();
   });
 });
 

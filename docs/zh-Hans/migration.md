@@ -220,9 +220,13 @@ Authagonal 每个邮箱地址（不区分大小写）只保存一个用户，而
 | `organizationId` | string | → `AuthUser.OrganizationId` |
 | `attributes` | object (string→string) | 合并到 `AuthUser.CustomAttributes` 中 |
 | `phoneNumber` | string | → `AuthUser.Phone` |
-| `disabled` | bool | → `AuthUser.IsActive = !disabled`。缺省时默认为启用状态。 |
+| `disabled` | bool | → `AuthUser.IsActive = !disabled`。缺省时默认为启用状态。停用现有账户还会使邮件发给它的链接失效，见下文。 |
 | `createdAt` | string (ISO 8601) | → `AuthUser.CreatedAt`。缺省时默认为导入时间。 |
 | `externalId` | string | → `AuthUser.ExternalId`，Duende 导入器用来存放来源数据库用户 ID 的同一个字段。 |
+
+当 `--OnDuplicate update` 停用一个启用中的账户时（`"disabled": true`），邮件发给它的密码重置、邀请和邮箱验证链接
+会失效，即使账户再次启用也保持失效：导入会给账户一个新的安全戳，并移除其重置和邀请授权。
+再次导入同一条记录两者都不会改变。结束的只有链接；与管理员停用不同，导入不会撤销账户的其他授权，例如刷新令牌。
 
 示例文件（5 行）：
 

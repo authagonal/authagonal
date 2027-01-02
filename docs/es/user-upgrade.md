@@ -69,8 +69,6 @@ curl -X POST https://auth.example.com/api/auth/register \
   -d '{
     "email": "grace@acme.com",
     "password": "a-strong-passphrase",
-    "firstName": "Grace",
-    "lastName": "Hopper",
     "customAttributes": { "org_name": "Acme Inc" }
   }'
 # → 201 Created (enumeration-neutral: the same response a brand-new signup returns)
@@ -80,7 +78,7 @@ La respuesta es `201` con `{ "success": true, "userId": "..." }`. En la vía de 
 valor desechable, no el id real de la cuenta, así que la respuesta no sirve para distinguir una reclamación de un
 alta completamente nueva.
 
-Todavía no hay nada activo. El servidor **deja preparados** la contraseña y el perfil y los atributos, y envía por correo un
+Todavía no hay nada activo. El servidor **deja preparados** la reclamación y sus atributos, y envía por correo un
 enlace de verificación nuevo. El usuario lo abre:
 
 ```
@@ -89,33 +87,56 @@ GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 
 Ese `GET` solo muestra una página de confirmación de un clic (para que los escáneres de correo y los precargadores de enlaces que obtienen
 la URL no consuman el token). **Pulsar el botón** de esa página envía
-`POST /api/auth/confirm-email`, y eso es lo que promueve la credencial preparada y ejecuta la actualización. El mismo
+`POST /api/auth/confirm-email`, y eso es lo que demuestra la dirección y ejecuta la actualización.
+
+La contraseña enviada con el registro **no** se instala, y tampoco el nombre y los apellidos: quien pulsa el botón
+no tiene por qué ser quien se registró, y la página no le muestra ni lo uno ni lo otro. En su lugar, el clic lleva a
+elegir una contraseña, en la página que abre un enlace de restablecimiento de contraseña (`/login/reset-password?p={token}`, válida durante
+[`Auth:PasswordResetExpiryMinutes`](configuration), 60 por defecto). El envío del formulario desde la página de confirmación
+redirige allí, no a `/login?email_confirmed=1`, llevando adelante el inicio de sesión del registro como lo hace un enlace de
+restablecimiento enviado por correo: su `returnUrl` cuando este lleva de vuelta a este servidor y no nombra ninguna solicitud enviada, y si no, su
+`continue_client`. Un `returnUrl` de más de 2048 caracteres se omite. El mismo
 `POST` acepta también el token como parámetro de consulta o en un cuerpo JSON (`{ "token": "..." }`); quien llama con JSON
-recibe `{ "message": "Email confirmed successfully.", "appLink": ... }`, mientras que el envío del formulario desde la página
-redirige a `/login?email_confirmed=1`, con el `continue_client` y el `returnUrl` del registro cuando los tenía. Un `returnUrl` de más de 2048 caracteres se omite.
-Después, el usuario inicia sesión con normalidad con su nueva contraseña.
+recibe `{ "message": "Email confirmed successfully.", "appLink": ..., "setPasswordUrl": ... }`, donde
+`setPasswordUrl` es la dirección completa de esa página, a la que quien llama debe enviar a la persona.
+
+Los atributos personalizados que permite `Auth:ClaimAllowedAttributeKeys` **sí** se toman del registro, y el clic los
+aplica. La página tampoco los muestra, así que su aplicación debe tratar sus valores como escritos por quienquiera que
+rellenara el formulario, no por el propietario de la dirección: compruebe lo que importe antes de que su manejador `Try` conceda algo
+basándose en uno de ellos.
+
+Después de elegirla, el usuario inicia sesión con ella. Pulsar de nuevo el botón de confirmación no da un segundo enlace. Si la
+página se cierra antes de elegir una contraseña, la cuenta sigue sin tenerla, y
+[contraseña olvidada](auth-api#forgot-password) envía un enlace a la misma página: el servidor anota en la cuenta que se
+confirmó una reclamación de su dirección, hasta que se establezca una contraseña o cambie la dirección. Ese correo solo se envía mientras
+`Auth:AllowPasswordlessAccountClaim` esté activado, la cuenta esté activa, un registro no se enviara a una conexión ni se
+rechazara, y en la dirección se pueda iniciar sesión con contraseña (su dominio no está encaminado a ninguna conexión, y ninguna regla de inicio de sesión excluye
+la contraseña). «Contraseña olvidada» responde `200` envíe o no un correo. Un rechazo depende de la dirección: cuando una regla de inicio de sesión excluye la contraseña, a todas las direcciones de ese dominio, con cuenta o sin ella, se les responde `403`. A una cuenta sin contraseña cuya reclamación
+nunca se confirmó no se le envía nada. Registrarse de nuevo también envía un enlace nuevo, y es el camino a seguir cuando los
+atributos personalizados de la cuenta no dejaron sitio para la nota.
 
 ### Qué hace el servidor {#what-the-server-does}
 
 1. **Registro**: como la cuenta existe y no tiene contraseña, la solicitud se trata como una reclamación. La
-   contraseña elegida se convierte en hash en `PendingPasswordHash` (inerte: ninguna vía de autenticación la lee), y el nombre y
-   los apellidos, junto con los `customAttributes` de la lista blanca, quedan preparados en `PendingClaimJson`. El sello de seguridad
+   contraseña enviada se convierte en hash en `PendingPasswordHash`, que solo marca que la reclamación está pendiente (ninguna vía de autenticación
+   la lee, y nunca pasa a ser la contraseña de la cuenta), y los `customAttributes` de la lista blanca quedan preparados en
+   `PendingClaimJson`. El sello de seguridad
    de la cuenta se rota en ese mismo momento, lo que invalida cualquier enlace de verificación que ya esté en un
    buzón. Por lo demás, la cuenta **no** se modifica. Se envía un correo de verificación aunque el
    correo de la cuenta ya se hubiera confirmado en su flujo original: esa prueba anterior correspondía a *otro*
-   actor, y la toma de posesión necesita la suya. El enlace lleva un resumen `pc=` de la credencial preparada para él.
-2. **Confirmación**: la confirmación es la prueba de titularidad. El servidor comprueba que el enlace está ligado a la credencial preparada
-   *actualmente*, aplica el perfil y los atributos preparados, ejecuta **`ReprovisionAsync`** (consulte la
-   sección siguiente) y, a continuación, promueve `PendingPasswordHash` a `PasswordHash` y vuelve a rotar el sello de seguridad.
-   Si el aprovisionamiento rechaza la actualización, la credencial y el perfil preparados se descartan y la
-   cuenta sigue sin contraseña y se puede volver a intentar la toma de posesión, de modo que no persiste nada a medias. En una cuenta cuya
-    [dirección cambió un directorio](scim#a-change-of-address) y nadie ha demostrado, la confirmación elimina primero los
-    segundos factores, las passkeys, los inicios de sesión de empresa y las sesiones anteriores: a quien la reclama se le toma por alguien nuevo. Cuando en la dirección no se puede iniciar sesión con contraseña (su dominio está encaminado a una conexión, o una regla de inicio de sesión excluye la contraseña), una cuenta así no se puede reclamar, y una reclamación hecha antes se rechaza al hacer clic con `address_changed_contact_admin`.
+   actor, y la toma de posesión necesita la suya. El enlace lleva un resumen `pc=` de lo que se preparó para él.
+2. **Confirmación**: la confirmación es la prueba de titularidad. El servidor comprueba que el enlace está ligado a la reclamación preparada
+   *actualmente*, aplica los atributos preparados, ejecuta **`ReprovisionAsync`** (consulte la
+   sección siguiente) y, a continuación, descarta `PendingPasswordHash`, vuelve a rotar el sello de seguridad y envía a la persona
+   a elegir una contraseña. Si el aprovisionamiento rechaza la actualización, la reclamación y los atributos preparados se descartan
+   y la cuenta sigue sin contraseña y se puede volver a reclamar, de modo que no persiste nada a medias. En una cuenta cuya
+   [dirección cambió un directorio](scim#a-change-of-address) y nadie ha demostrado, la confirmación elimina primero los
+   segundos factores, las passkeys, los inicios de sesión de empresa y las sesiones anteriores: a quien la reclama se le toma por alguien nuevo. Cuando en la dirección no se puede iniciar sesión con contraseña (su dominio está encaminado a una conexión, o una regla de inicio de sesión excluye la contraseña), una cuenta así no se puede reclamar, y una reclamación hecha antes se rechaza al hacer clic con `address_changed_contact_admin`.
 
-Si se envía una segunda toma de posesión antes de confirmar la primera, sustituye a la credencial preparada y el
+Si se envía una segunda reclamación antes de confirmar la primera, sustituye a la preparada y el
 primer enlace deja de funcionar: confirmarlo responde `claim_superseded` (`400` en JSON, o una redirección a
 `/login?error=claim_superseded` desde la página de confirmación, con los mismos dos parámetros). Un enlace sin resumen `pc=`, como el de
-una acción de administración «enviar correo de verificación», también falla de este modo mientras haya una credencial preparada. En ambos casos,
+una acción de administración «enviar correo de verificación», también falla de este modo mientras haya una reclamación preparada. En ambos casos,
 el usuario pide un enlace nuevo volviendo a registrarse.
 
 El id de usuario nunca cambia, así que el acceso a proyectos como invitado, la vinculación SCIM, la pertenencia a grupos y todo lo demás se conservan
@@ -196,6 +217,9 @@ Diga lo que diga la lista blanca, el filtro aplica siempre estos límites y desc
 incumpla (el registro sigue teniendo éxito):
 
 - como máximo 32 atributos, con claves de hasta 64 caracteres y valores de hasta 1024 caracteres;
+- como máximo 12 000 caracteres entre todos, como el JSON en el que se guardan, donde un carácter que no es ASCII,
+  y la puntuación como `<` o `&`, ocupa seis. Un atributo que se pasaría se descarta, y los posteriores que aún
+  quepan se conservan;
 - estas claves reservadas nunca se aceptan, aunque figuren en `ClaimAllowedAttributeKeys`: `federated_connection`,
   `org_id`, `roles`, `groups`, `sub`, `iss`, `aud`, `scope`, `client_id`, `sid`, `acr`, `amr`, `email`,
   `email_verified`.
@@ -206,12 +230,14 @@ El mismo filtro se aplica al registro de autoservicio ordinario (sin reclamació
 
 - **Conocer el correo no basta.** La toma de posesión solo se completa cuando el propio buzón de la cuenta recibe y
   confirma el enlace de verificación. Un atacante que conoce la dirección nunca recibe el correo.
-- **Una sola credencial preparada a la vez.** El enlace está ligado a la credencial preparada para él, así que una reclamación posterior
-  no puede promoverse con un enlace anterior (`claim_superseded`).
+- **Una sola reclamación preparada a la vez.** El enlace está ligado a la reclamación preparada para él, así que una reclamación posterior
+  no puede aplicarse con un enlace anterior (`claim_superseded`).
 - **Nunca se sobrescribe una credencial real.** Solo se puede tomar posesión de una cuenta sin `PasswordHash`; una toma de posesión
   sobre una cuenta con credencial recibe la respuesta normal de duplicado, neutra frente a la enumeración.
-- **Nada está activo hasta la confirmación.** La contraseña preparada no puede autenticar, y el perfil y los
-  atributos preparados no se aplican, hasta la confirmación. Una actualización rechazada lo revierte todo.
+- **Quien se registró no establece la contraseña.** La escrita al registrarse nunca sirve para iniciar sesión; la
+  persona que recibe el correo elige la suya.
+- **Nada está activo hasta la confirmación.** Los atributos preparados no se aplican hasta la confirmación. Una
+  actualización rechazada lo revierte todo.
 - **La inyección de atributos está acotada** por `ClaimAllowedAttributeKeys`.
 
 ## Relacionado {#related}

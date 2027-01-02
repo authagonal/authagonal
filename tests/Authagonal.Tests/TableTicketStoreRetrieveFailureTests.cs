@@ -113,8 +113,9 @@ public class TableTicketStoreRetrieveFailureTests(AzuriteFixture azurite)
         return new Fixture(store, sessions, byUser, warnings);
     }
 
+    // The sessions only: a sign-in over one also leaves a mark in this table, in a partition of its own.
     private static async Task<List<SessionEntity>> RowsAsync(TableClient sessions) =>
-        await sessions.QueryAsync<SessionEntity>().ToListAsync();
+        await sessions.QueryAsync<SessionEntity>(row => row.PartitionKey == TableTicketStore.Partition).ToListAsync();
 
     private static async Task SetDataAsync(TableClient sessions, string data)
     {

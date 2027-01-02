@@ -19,6 +19,10 @@ namespace Authagonal.Server.Services;
 /// when an administrator confirms the address, or, with everything the account had before, when somebody new proves the
 /// address: by a password link mailed to it, or a first sign-in through a connection that may adopt the account. No
 /// link is mailed where a password cannot sign in (<see cref="PasswordCanSignInAsync"/>).
+/// <para>
+/// The write that takes the mark off records when, in <see cref="ProvenAttribute"/>: the mark is gone, and what was
+/// issued or signed in before the proof stays refused by that record.
+/// </para>
 /// </remarks>
 internal static class MovedAddress
 {
@@ -28,6 +32,11 @@ internal static class MovedAddress
     /// <c>|</c> comes when the account was moved from there, in Unix seconds.
     /// </summary>
     internal const string Attribute = OwnMarks.Record + "address_moved_not_proven";
+
+    /// <summary>
+    /// The custom attribute that holds when the mark was last taken off, in Unix milliseconds. It stays on the account.
+    /// </summary>
+    internal const string ProvenAttribute = OwnMarks.Record + "address_proven_at";
 
     /// <summary>The error a sign-in with a right credential is answered with while the mark stands.</summary>
     public const string ErrorCode = "address_changed";
@@ -39,7 +48,8 @@ internal static class MovedAddress
     /// <summary>What goes with <see cref="ErrorCode"/> after a company login that did not prove the address.</summary>
     public const string CompanyLoginMessage =
         "The email address of this account has changed, and this sign-in did not confirm the new one. "
-        + "Reset your password with a link sent to the new address, or contact your administrator.";
+        + "Contact your administrator, or reset your password with a link sent to the new address. "
+        + "Resetting the password ends this company sign-in.";
 
     /// <summary>
     /// The error in place of <see cref="ErrorCode"/> where a reset is no way in, as no password can sign in at the
@@ -80,29 +90,80 @@ internal static class MovedAddress
             ? (ErrorCode, resetMessage)
             : (ContactAdminErrorCode, ContactAdminMessage);
 
+    /// <summary>When the address was last proven after a move, in Unix milliseconds; null where that never happened.</summary>
+    public static long? ProvenAt(AuthUser account) =>
+        account.CustomAttributes.TryGetValue(ProvenAttribute, out var held)
+        && long.TryParse(held, CultureInfo.InvariantCulture, out var provenAt)
+            ? provenAt
+            : null;
+
     /// <summary>
-    /// Whether the mark closes the account to an access token issued at <paramref name="issuedAt"/>, in Unix seconds. One
-    /// issued after the move is an administrator's own, as nobody can sign in to the account to be given another.
+    /// Whether the address has been proven since a sign-in that saw <paramref name="seen"/> as <see cref="ProvenAt"/>:
+    /// whatever that sign-in is given is from before the proof, however late it is written.
     /// </summary>
-    public static bool Ends(AuthUser account, long issuedAt) =>
-        account.CustomAttributes.TryGetValue(Attribute, out var held)
-        && !(long.TryParse(held[(held.IndexOf('|') + 1)..], CultureInfo.InvariantCulture, out var movedAt) && issuedAt > movedAt);
+    public static bool ProvenSince(AuthUser account, long? seen) => ProvenAt(account) is { } provenAt && provenAt > (seen ?? 0);
+
+    /// <summary>
+    /// Whether the account is closed to an access token with these claims: one issued before the address was last
+    /// proven, and, while the mark stands, one issued before the move. One issued after the move is then an
+    /// administrator's own, as nobody can sign in to the account to be given another.
+    /// </summary>
+    public static bool Ends(AuthUser account, IDictionary<string, object> claims)
+    {
+        var issuedAt = claims.TryGetValue("iat", out var iat) ? Convert.ToInt64(iat, CultureInfo.InvariantCulture) : 0;
+        if (account.CustomAttributes.TryGetValue(Attribute, out var held)
+            && !(long.TryParse(held[(held.IndexOf('|') + 1)..], CultureInfo.InvariantCulture, out var movedAt) && issuedAt > movedAt))
+            return true;
+
+        return ProvenAt(account) is { } provenAt
+            && IssuedAtMilliseconds(claims.TryGetValue("jti", out var jti) ? jti as string : null, issuedAt) <= provenAt;
+    }
+
+    /// <summary>
+    /// When an access token was issued, in Unix milliseconds. iat counts whole seconds, too coarse to tell a token
+    /// issued just before a proof from one given to whoever proved it, so this reads the token's id: a version 7 UUID,
+    /// which begins with the milliseconds. A token with another id is from before ids were made that way, and counts
+    /// as issued at the start of its second.
+    /// </summary>
+    private static long IssuedAtMilliseconds(string? jti, long issuedAt) =>
+        jti is { Length: 32 } && jti[12] == '7'
+        && long.TryParse(jti.AsSpan(0, 12), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var milliseconds)
+            ? milliseconds
+            : issuedAt * 1000;
 
     /// <summary>
     /// Puts the mark <paramref name="stored"/> has on <paramref name="replacement"/>, which is about to be written over
-    /// it, unless that gives the account back the address it was last proven for.
+    /// it, unless that gives the account back the address it was last proven for. The record of the last proof goes
+    /// with it either way.
     /// </summary>
     public static void Carry(AuthUser stored, AuthUser replacement)
     {
-        if (stored.CustomAttributes.TryGetValue(Attribute, out var held) && !IsProven(held, replacement.Email))
-            replacement.CustomAttributes[Attribute] = held;
+        if (stored.CustomAttributes.TryGetValue(ProvenAttribute, out var provenAt))
+            replacement.CustomAttributes[ProvenAttribute] = provenAt;
+        if (!stored.CustomAttributes.TryGetValue(Attribute, out var held))
+            return;
+
+        replacement.CustomAttributes[Attribute] = held;
+        if (IsProven(held, replacement.Email))
+            Clear(replacement);
     }
 
     private static bool IsProven(string held, string address) =>
         held.StartsWith(PasswordResetTokens.AddressHash(address) + "|", StringComparison.Ordinal);
 
-    /// <summary>Takes the mark off, for the write that proves the address. Returns whether it was there.</summary>
-    public static bool Clear(AuthUser account) => account.CustomAttributes.Remove(Attribute);
+    /// <summary>
+    /// Takes the mark off, for the write that proves the address, and records when. Returns whether it was there.
+    /// </summary>
+    public static bool Clear(AuthUser account)
+    {
+        if (!account.CustomAttributes.Remove(Attribute))
+            return false;
+
+        // The mark takes more room than this, so there is room for it.
+        account.CustomAttributes[ProvenAttribute] =
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+        return true;
+    }
 
     /// <summary>
     /// Notes on an account that has just been given its new address, and is not yet stored, that it was moved from
@@ -119,6 +180,8 @@ internal static class MovedAddress
         if (string.Equals(PasswordResetTokens.AddressHash(left), PasswordResetTokens.AddressHash(account.Email), StringComparison.Ordinal))
             return true;
 
+        // A claim that was confirmed was of the address left. Taken off before the room for the mark is judged.
+        var claimNoted = account.CustomAttributes.Remove(PasswordlessClaim.ConfirmedAttribute, out var claim);
         if (account.CustomAttributes.TryGetValue(Attribute, out var held))
         {
             if (IsProven(held, account.Email))
@@ -138,6 +201,8 @@ internal static class MovedAddress
             {
                 if (recorded)
                     account.CustomAttributes[UserInviteOperations.ConfirmedByLinkAttribute] = accepted!;
+                if (claimNoted)
+                    account.CustomAttributes[PasswordlessClaim.ConfirmedAttribute] = claim!;
                 logger.LogWarning(
                     "The custom attributes of {UserId} leave no room to note that its address was changed; the address stays",
                     account.Id);

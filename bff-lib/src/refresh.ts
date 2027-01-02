@@ -283,14 +283,20 @@ export class RefreshCoordinator {
   }
 
   /** Revokes, trying once more if the first attempt fails. The caller waits at most REVOKE_TIMEOUT_MS; what is still
-   * outstanding then carries on without it. Never rejects. */
+   * outstanding then carries on without it. A `Retry-After` longer than what is left of that ends it after the first
+   * attempt. Never rejects. */
   private async revokeQuietly(tenant: BffTenantConfig, refreshToken: string, failed: string): Promise<void> {
     const attempt = () => within(
       RefreshCoordinator.REVOKE_TIMEOUT_MS,
       this.oidcFor(tenant.authority).revoke(tenant.clientId, tenant.clientSecret, refreshToken),
     );
+    const started = Date.now();
     const revocation = attempt()
-      .catch(() => sleep(RefreshCoordinator.REVOKE_RETRY_DELAY_MS).then(attempt))
+      .catch((e) => {
+        const asked = ((e instanceof BffTokenError ? e.retryAfterSeconds : undefined) ?? 0) * 1000;
+        if (asked > 0 && asked > RefreshCoordinator.REVOKE_TIMEOUT_MS - (Date.now() - started)) throw e;
+        return sleep(Math.max(asked, RefreshCoordinator.REVOKE_RETRY_DELAY_MS)).then(attempt);
+      })
       .catch((e) => this.log(failed, e));
     await within(RefreshCoordinator.REVOKE_TIMEOUT_MS, revocation).catch(() => {});
   }

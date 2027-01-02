@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Bff;
 
@@ -7,7 +8,8 @@ namespace Authagonal.Bff;
 /// authority, and the tenant's confidential client credentials authenticate the call.</summary>
 internal sealed class AuthagonalTokenClient(
     IHttpClientFactory httpClientFactory,
-    BffOidcConfig oidc) : ITokenClient
+    BffOidcConfig oidc,
+    ILogger<AuthagonalTokenClient>? logger = null) : ITokenClient
 {
     public async Task<TokenResult> ExchangeCodeAsync(BffTenantConfig tenant, string code, string redirectUri, string codeVerifier, CancellationToken ct = default)
     {
@@ -53,9 +55,17 @@ internal sealed class AuthagonalTokenClient(
         };
         var client = httpClientFactory.CreateClient("AuthagonalBff");
         using var response = await client.PostAsync(revocationEndpoint, new FormUrlEncodedContent(form), ct);
-        // A 5xx revoked nothing; the caller tries again. Any other answer is final.
-        if ((int)response.StatusCode >= 500)
-            throw new HttpRequestException($"Revocation endpoint returned {(int)response.StatusCode}.", null, response.StatusCode);
+        var status = (int)response.StatusCode;
+        // A 5xx or a 429 revoked nothing; the caller tries again. Any other answer is final.
+        if (status is >= 500 or 429)
+            throw new BffTokenException($"Revocation endpoint returned {status}.", status, null)
+            {
+                RetryAfter = RetryAfterOf(response),
+            };
+        if (!response.IsSuccessStatusCode)
+            logger?.LogWarning(
+                "BFF refresh-token revocation failed on logout: the revocation endpoint returned {StatusCode}. The token was not revoked.",
+                status);
     }
 
     public async Task<TokenResult> ExchangeTokenAsync(

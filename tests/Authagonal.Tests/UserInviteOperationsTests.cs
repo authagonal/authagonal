@@ -8,6 +8,7 @@ using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace Authagonal.Tests;
 
@@ -28,6 +29,7 @@ public sealed class UserInviteOperationsTests
     private readonly RecordingAuditLogger _audit = new();
     private readonly RecordingInviteEmail _email = new();
     private readonly RecordingCreatedHook _hook = new();
+    private readonly InMemoryOidcProviderStore _oidc = new();
     private readonly UserInviteOperations _ops;
 
     public UserInviteOperationsTests() => _ops = Build(new DefaultInviteLinkBuilder(new TestTenantContext(Issuer)));
@@ -38,7 +40,9 @@ public sealed class UserInviteOperationsTests
         IInviteLinkBuilder links, IDictionary<string, string?>? config = null, IUserStore? users = null) =>
         new(users ?? _users, _orgs, _members, _grants, new PasswordHasher(), _email, links, [_hook], _audit,
             new ConfigurationBuilder().AddInMemoryCollection(config ?? new Dictionary<string, string?>()).Build(),
-            NullLogger<UserInviteOperations>.Instance, new InMemoryMfaStore());
+            NullLogger<UserInviteOperations>.Instance, new InMemoryMfaStore(), new InMemorySsoDomainStore(),
+            new SignInRuleService(_orgs, _oidc, new InMemorySamlProviderStore(),
+                new TestTenantContext(Issuer), new SignInRuleSnapshots(Options.Create(new CacheOptions()))));
 
     private async Task<Organization> SeedOrgAsync(string slug = "acme", string name = "Acme Inc", string? branding = null)
     {
@@ -305,6 +309,58 @@ public sealed class UserInviteOperationsTests
 
         AssertFailure(result, OperationOutcome.NotFound, "user_not_found");
         Assert.Empty(_audit.Entries);
+    }
+
+    private Task SeedRuleAsync(params string[] methods) =>
+        _orgs.UpsertAsync(new Organization
+        {
+            Id = "org_rule",
+            Slug = "rule",
+            DisplayName = "Rule",
+            Domains = [new OrganizationDomain { Domain = "rule.test", VerifiedAt = DateTimeOffset.UtcNow }],
+            SignInRules = new OrganizationSignInRules { Methods = [.. methods] },
+        });
+
+    // The link sets a password, which is refused at an address whose organisation's sign-in rule leaves password out:
+    // it would open nothing, and resending first removes what the account signs in with.
+    [Fact]
+    public async Task Resend_WhereTheSignInRuleLeavesOutPassword_IsRefused_AndRemovesNothing()
+    {
+        await SeedRuleAsync(OrganizationSignInRules.Passkey);
+        var userId = await InviteOkAsync("ruled@rule.test");
+        var before = (await _users.GetAsync(userId))!;
+        await _users.AddLoginAsync(new ExternalLoginInfo { UserId = userId, Provider = "oidc:x", ProviderKey = "k" });
+
+        var result = await _ops.ResendInviteAsync(userId, null, Actor, Ct);
+
+        AssertFailure(result, OperationOutcome.Conflict, "address_confirmation_required");
+        // The rule names no connection, so there is no organization sign-in to send anybody to, and confirming the
+        // address only settles the invitation.
+        Assert.DoesNotContain("through the organization", result.Message);
+        Assert.Contains("a resend answers already_accepted", result.Message);
+        var after = (await _users.GetAsync(userId))!;
+        Assert.Equal(before.PasswordHash, after.PasswordHash);
+        Assert.Equal(before.SecurityStamp, after.SecurityStamp);
+        Assert.Single(await _users.GetLoginsAsync(userId));
+        Assert.Empty(_email.Invites);
+        Assert.Empty(_audit.Entries);
+    }
+
+    [Fact]
+    public async Task Resend_WhereTheSignInRuleAllowsACompanyConnection_SaysToSignInThroughTheOrganization()
+    {
+        await _oidc.UpsertAsync(new OidcProviderConfig { ConnectionId = "company", ConnectionName = "Company" });
+        await SeedRuleAsync("company");
+        var userId = await InviteOkAsync("ruled@rule.test");
+
+        var result = await _ops.ResendInviteAsync(userId, null, Actor, Ct);
+
+        AssertFailure(result, OperationOutcome.Conflict, "address_confirmation_required");
+        // A connection opens an account that exists already only where it lists the address's domain or links by
+        // address, and this answer has not looked.
+        Assert.Contains(
+            "can sign in through the organization instead, where its connection may open this account: "
+            + "it lists the address's domain, or links accounts by address.", result.Message);
     }
 
     [Fact]

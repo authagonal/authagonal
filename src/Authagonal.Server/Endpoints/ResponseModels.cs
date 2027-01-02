@@ -132,6 +132,9 @@ public sealed class ConfirmEmailResponse
 {
     [JsonPropertyName("message")] public string Message { get; set; } = "";
     [JsonPropertyName("appLink")] public AppLinkResponse? AppLink { get; set; }
+    /// <summary>Set when the confirmation completes a passwordless-account claim: the set-password page, with
+    /// the token that sets the account's password.</summary>
+    [JsonPropertyName("setPasswordUrl")] public string? SetPasswordUrl { get; set; }
 }
 
 /// <summary>Password-reset completion result. <c>appLink</c> as on <see cref="ConfirmEmailResponse"/>.</summary>

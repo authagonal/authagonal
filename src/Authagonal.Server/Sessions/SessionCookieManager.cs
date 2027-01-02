@@ -7,7 +7,8 @@ namespace Authagonal.Server;
 /// Sends no session cookie for a renewal that found its session gone or could not write it
 /// (<see cref="TableTicketStore"/> marks the request). The browser may hold a newer cookie by then, from a sign-in
 /// made while the request was running, and the old one would replace it. Nothing is deleted either: that would take
-/// the newer cookie just the same.
+/// the newer cookie just the same. Nor is the cookie deleted for a sign-out of a session that a sign-in signed over,
+/// where the newer cookie is the one a deletion would take.
 /// </summary>
 internal sealed class SessionCookieManager(ICookieManager inner) : ICookieManager
 {
@@ -20,6 +21,9 @@ internal sealed class SessionCookieManager(ICookieManager inner) : ICookieManage
         inner.AppendResponseCookie(context, key, value, options);
     }
 
-    public void DeleteCookie(HttpContext context, string key, CookieOptions options) =>
+    public void DeleteCookie(HttpContext context, string key, CookieOptions options)
+    {
+        if (context.Items.ContainsKey(TableTicketStore.SignedOverItem)) return;
         inner.DeleteCookie(context, key, options);
+    }
 }

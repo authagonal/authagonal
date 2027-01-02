@@ -122,7 +122,7 @@ internal static class NdjsonImportCommand
 
         // A dry run must leave the target as it found it, so no table is created for one.
         var duendeStores = StoreFactory.Create(targetConnectionString, createTables: !options.DryRun);
-        var stores = new NdjsonUserImportStores { Users = duendeStores.Users };
+        var stores = new NdjsonUserImportStores { Users = duendeStores.Users, Grants = duendeStores.Grants };
         var engine = new NdjsonUserImportEngine(stores);
 
         NdjsonUserImportReport report;

@@ -14,8 +14,10 @@ using Authagonal.Protocol;
 using Authagonal.Protocol.Services;
 using Authagonal.Tests.Infrastructure;
 using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
@@ -34,7 +36,12 @@ public sealed class TokenEndpointServerFailureTests
 
         public Task ReadKeysAsync() => _manager.ForceRefreshAsync();
         public void Restart() => _manager = ActivatorUtilities.CreateInstance<ProtocolKeyManager>(services);
-        public SigningCredentials GetSigningCredentials() => _manager.GetSigningCredentials();
+        /// <summary>How many more tokens can be signed before the cached key is found to have expired.</summary>
+        public int SignaturesLeft = int.MaxValue;
+
+        public SigningCredentials GetSigningCredentials() => SignaturesLeft-- > 0
+            ? _manager.GetSigningCredentials()
+            : throw new InvalidOperationException("The cached signing key expired");
         public IReadOnlyList<JsonWebKey> GetSecurityKeys() => _manager.GetSecurityKeys();
     }
 
@@ -199,26 +206,273 @@ public sealed class TokenEndpointServerFailureTests
     }
 
     [Fact]
-    public async Task GraceRetry_WithNoSigningKey_AndNoTimeToComeBack_IsRefused_AndEndsNothing()
+    public async Task GraceRetry_WithNoSigningKey_AndNoTimeToComeBack_IsAskedBack_AndIsNotAskedBackTwice()
     {
         var (host, client, keys, store, retried, successor) = await RotatedThenKeylessAsync(window: 2);
         await using var _ = host;
 
-        var response = await client.PostAsync("/connect/token", RefreshForm(retried));
+        var first = await client.PostAsync("/connect/token", RefreshForm(retried));
 
-        var body = await response.Content.ReadAsStringAsync();
-        Assert.True(response.StatusCode == HttpStatusCode.BadRequest, $"{(int)response.StatusCode} {body}");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, first.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(2), first.Headers.RetryAfter?.Delta);
+
+        await Task.Delay(TimeSpan.FromSeconds(2.1));
+        var second = await client.PostAsync("/connect/token", RefreshForm(retried));
+
+        var body = await second.Content.ReadAsStringAsync();
+        Assert.True(second.StatusCode == HttpStatusCode.BadRequest, $"{(int)second.StatusCode} {body}");
         Assert.Equal("invalid_grant", JsonSerializer.Deserialize<JsonElement>(body).GetProperty("error").GetString());
-        Assert.Null(response.Headers.RetryAfter);
+        Assert.Null(second.Headers.RetryAfter);
         await RecoverAsync(keys, store);
         await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(successor)));
     }
 
-    /// <summary>A rotated refresh token and its successor, on a host that has since stopped being able to sign.</summary>
-    private static async Task<(ProtocolTestHost Host, HttpClient Client, Node Keys, KeyStore Store, string Retried,
-        string Successor)> RotatedThenKeylessAsync(int window)
+    [Theory]
+    // window, seconds after the rotation at which the retry comes
+    [InlineData(2, 0)]
+    [InlineData(5, 3)]
+    [InlineData(30, 29)]
+    public async Task GraceRetry_AskedBackPastTheWindowForWantOfAKey_IsServedWhenItReturns(int window, int at)
+    {
+        var (host, client, keys, store, retried, successor) = await RotatedThenKeylessAsync(window);
+        await using var _ = host;
+        var clock = await ClockAfterRotationAsync(host, retried, at);
+
+        var asked = await Assert.ThrowsAsync<SigningKeyUnavailableException>(() => RefreshAtAsync(host, clock, retried));
+
+        Assert.Equal(TimeSpan.FromSeconds(2), asked.RetryAfter);
+        await RecoverAsync(keys, store);
+        clock.Advance(asked.RetryAfter + TimeSpan.FromSeconds(1.9));
+        Assert.Equal(successor, (await RefreshAtAsync(host, clock, retried)).RefreshToken);
+        await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(successor)));
+    }
+
+    /// <summary>The window is run on once: what arrives after that end is replay, as after any window.</summary>
+    [Fact]
+    public async Task GraceRetry_AfterTheRunOnWindow_IsReplay_AndRevokes()
+    {
+        var (host, client, keys, store, retried, successor) = await RotatedThenKeylessAsync(window: 2);
+        await using var _ = host;
+        var clock = await ClockAfterRotationAsync(host, retried, 0);
+        await Assert.ThrowsAsync<SigningKeyUnavailableException>(() => RefreshAtAsync(host, clock, retried));
+        var recorded = await RunOnAsync(host, successor);
+        clock.Advance(TimeSpan.FromSeconds(2.5));
+        await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAtAsync(host, clock, retried));
+        Assert.Equal(recorded, await RunOnAsync(host, successor));
+
+        await RecoverAsync(keys, store);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        var replay = await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAtAsync(host, clock, retried));
+
+        Assert.Contains("replay detected", replay.Message);
+        Assert.Null(await host.GrantStore.GetAsync(successor));
+    }
+
+    /// <summary>A request that arrived after the window is not one a key would have served, and runs nothing on.</summary>
+    [Fact]
+    public async Task GraceRetry_ThatArrivedAfterTheWindow_WithNoSigningKey_IsReplay()
+    {
+        var (host, _, _, _, retried, successor) = await RotatedThenKeylessAsync(window: 2);
+        await using var _h = host;
+        var clock = await ClockAfterRotationAsync(host, retried, 3);
+
+        var replay = await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAtAsync(host, clock, retried));
+
+        Assert.Contains("replay detected", replay.Message);
+        Assert.Null(await host.GrantStore.GetAsync(successor));
+    }
+
+    /// <summary>Neither is one the host's issuance gate refuses.</summary>
+    [Fact]
+    public async Task GraceRetry_ThatTheIssuanceGateRefuses_RunsNoWindowOn()
+    {
+        var hook = RefusingHook.RefusingAt("nothing");
+        var (host, _, _, _, retried, successor) =
+            await RotatedThenKeylessAsync(window: 2, services => services.AddSingleton(hook));
+        await using var _h = host;
+        ((RefusingHook)(object)hook).Member = nameof(IAuthHook.OnTokenIssuingAsync);
+        var clock = await ClockAfterRotationAsync(host, retried, 0);
+
+        await Assert.ThrowsAsync<ProtocolTokenException>(() => RefreshAtAsync(host, clock, retried));
+
+        Assert.Null(await RunOnAsync(host, successor));
+    }
+
+    /// <summary>The run-on window names the token it is for, and stays with that token's successor.</summary>
+    [Fact]
+    public async Task ARunOnWindow_IsNotInheritedByTheNextToken()
+    {
+        var (host, client, keys, store, retried, successor) = await RotatedThenKeylessAsync(window: 2);
+        await using var _ = host;
+        var clock = await ClockAfterRotationAsync(host, retried, 0);
+        Assert.Null(await RunOnAsync(host, successor));
+        await Assert.ThrowsAsync<SigningKeyUnavailableException>(() => RefreshAtAsync(host, clock, retried));
+        Assert.NotNull(await RunOnAsync(host, successor));
+        Assert.Contains(
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(retried))),
+            (await host.GrantStore.GetAsync(successor))!.Data);
+
+        await RecoverAsync(keys, store);
+        var next = (await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(successor))))
+            .GetProperty("refresh_token").GetString()!;
+
+        Assert.Null(await RunOnAsync(host, next));
+        var later = await ClockAfterRotationAsync(host, successor, 3);
+        var replay = await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAtAsync(host, later, successor));
+        Assert.Contains("replay detected", replay.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASuccessorUsedOrRemovedWhileTheWindowIsBeingRunOn_RecordsNothing(bool removed)
+    {
+        InterleavingGrantStore grants = null!;
+        var (host, _, _, _, retried, successor) = await RotatedThenKeylessAsync(
+            window: 2, services => grants = InterleaveGrants(services));
+        await using var _h = host;
+        var clock = await ClockAfterRotationAsync(host, retried, 0);
+        grants.BeforeNextConditionalUpdate = async () =>
+        {
+            if (removed)
+            {
+                await host.GrantStore.RemoveAsync(successor);
+                return;
+            }
+
+            var used = (await host.GrantStore.GetAsync(successor))!;
+            used.Key = successor;
+            used.ConsumedAt = clock.GetUtcNow();
+            Assert.True(await host.GrantStore.TryMarkConsumedAsync(used));
+        };
+
+        await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAtAsync(host, clock, retried));
+
+        Assert.Null(grants.BeforeNextConditionalUpdate);
+        var left = await host.GrantStore.GetAsync(successor);
+        if (removed)
+            Assert.Null(left);
+        else
+            Assert.DoesNotContain("RetryExtended", left!.Data);
+    }
+
+    [Fact]
+    public async Task TwoRetriesWithNoSigningKeyAtOnce_RunTheWindowOnOnce()
+    {
+        InterleavingGrantStore grants = null!;
+        var (host, _, _, _, retried, successor) = await RotatedThenKeylessAsync(
+            window: 2, services => grants = InterleaveGrants(services));
+        await using var _h = host;
+        var clock = await ClockAfterRotationAsync(host, retried, 0);
+        var other = await ClockAfterRotationAsync(host, retried, 0);
+        other.Advance(TimeSpan.FromSeconds(0.5));
+        Exception? between = null;
+        string? recorded = null;
+        grants.BeforeNextConditionalUpdate = async () =>
+        {
+            between = await Record.ExceptionAsync(() => RefreshAtAsync(host, other, retried));
+            recorded = await RunOnAsync(host, successor);
+        };
+
+        var asked = await Assert.ThrowsAsync<SigningKeyUnavailableException>(() => RefreshAtAsync(host, clock, retried));
+
+        Assert.Equal(TimeSpan.FromSeconds(2), asked.RetryAfter);
+        Assert.Equal(TimeSpan.FromSeconds(2), Assert.IsType<SigningKeyUnavailableException>(between).RetryAfter);
+        Assert.NotNull(recorded);
+        Assert.Equal(recorded, await RunOnAsync(host, successor));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // a store's own timeout
+    public async Task GraceRetry_WithNoSigningKey_WhoseWindowCannotBeRecorded_IsRefused_AndEndsNothing(bool timedOut)
+    {
+        InterleavingGrantStore grants = null!;
+        var (host, client, keys, store, retried, successor) = await RotatedThenKeylessAsync(
+            window: 2, services => grants = InterleaveGrants(services));
+        await using var _ = host;
+        var clock = await ClockAfterRotationAsync(host, retried, 0);
+        grants.BeforeNextConditionalUpdate = () => throw (timedOut
+            ? new TaskCanceledException("grant store timed out")
+            : new IOException("grant store unreachable"));
+
+        await Assert.ThrowsAsync<TokenRefusedException>(() => RefreshAtAsync(host, clock, retried));
+
+        Assert.Null(await RunOnAsync(host, successor));
+        await RecoverAsync(keys, store);
+        await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(successor)));
+    }
+
+    /// <summary>
+    /// The id_token is signed after the access token, so a cached key can expire between the two. The retry that
+    /// follows that answer is honoured too.
+    /// </summary>
+    [Fact]
+    public async Task GraceRetry_WhoseKeyExpiresBeforeTheIdToken_IsAskedBack_AndServedWhenItReturns()
+    {
+        var (host, _, keys, store, retried, successor) = await RotatedThenKeylessAsync(window: 2);
+        await using var _h = host;
+        var clock = await ClockAfterRotationAsync(host, retried, 0);
+        await RecoverAsync(keys, store);
+        keys.SignaturesLeft = 1;
+
+        var asked = await Assert.ThrowsAsync<SigningKeyUnavailableException>(() => RefreshAtAsync(host, clock, retried));
+
+        Assert.Equal(TimeSpan.FromSeconds(2), asked.RetryAfter);
+        keys.SignaturesLeft = int.MaxValue;
+        clock.Advance(asked.RetryAfter);
+        Assert.Equal(successor, (await RefreshAtAsync(host, clock, retried)).RefreshToken);
+    }
+
+    [Fact]
+    public async Task Refresh_WhoseKeyExpiresBeforeTheIdToken_LeavesTheTokenUnused()
     {
         var (host, client, keys, store) = await KeylessHostAsync();
+        await using var _ = host;
+        await RecoverAsync(keys, store);
+        var token = await RefreshTokenAsync(host);
+        keys.SignaturesLeft = 1;
+
+        await AssertUnavailableAsync(await client.PostAsync("/connect/token", RefreshForm(token)));
+
+        Assert.Null((await host.GrantStore.GetAsync(token))!.ConsumedAt);
+        keys.SignaturesLeft = int.MaxValue;
+        await AssertIssuedAsync(await client.PostAsync("/connect/token", RefreshForm(token)));
+    }
+
+    private static InterleavingGrantStore InterleaveGrants(IServiceCollection services)
+    {
+        var inner = (IGrantStore)services.Last(d => d.ServiceType == typeof(IGrantStore)).ImplementationInstance!;
+        var grants = new InterleavingGrantStore(inner);
+        services.Replace(ServiceDescriptor.Singleton<IGrantStore>(grants));
+        return grants;
+    }
+
+    private static async Task<GraceRetryBusyGrantTests.SteppingClock> ClockAfterRotationAsync(
+        ProtocolTestHost host, string spent, int seconds) =>
+        new((await host.GrantStore.GetAsync(spent))!.ConsumedAt!.Value
+            + TimeSpan.FromSeconds(seconds) + TimeSpan.FromMilliseconds(100));
+
+    private static async Task<TokenResponse> RefreshAtAsync(ProtocolTestHost host, TimeProvider clock, string token)
+    {
+        await using var scope = host.Services.CreateAsyncScope();
+        var service = (ProtocolTokenService)scope.ServiceProvider.GetRequiredService<IProtocolTokenService>();
+        service.Clock = clock;
+        return await service.HandleRefreshTokenAsync(token, ProtocolTestHost.SpaClientId);
+    }
+
+    /// <summary>The end a grant records for a window run on, or null.</summary>
+    private static async Task<string?> RunOnAsync(ProtocolTestHost host, string token) =>
+        JsonDocument.Parse((await host.GrantStore.GetAsync(token))!.Data).RootElement
+            .TryGetProperty("RetryExtendedUntil", out var until)
+            ? until.GetString()
+            : null;
+
+    /// <summary>A rotated refresh token and its successor, on a host that has since stopped being able to sign.</summary>
+    private static async Task<(ProtocolTestHost Host, HttpClient Client, Node Keys, KeyStore Store, string Retried,
+        string Successor)> RotatedThenKeylessAsync(int window, Action<IServiceCollection>? also = null)
+    {
+        var (host, client, keys, store) = await KeylessHostAsync(also);
         host.Services.GetRequiredService<IOptions<AuthagonalProtocolOptions>>().Value.RefreshTokenReuseGraceSeconds = window;
         await RecoverAsync(keys, store);
         var retried = await RefreshTokenAsync(host);
@@ -531,6 +785,38 @@ public sealed class TokenEndpointServerFailureTests
         }
 
         Assert.Single(factory.LogSink.Messages, m => m.StartsWith("No usable signing key", StringComparison.Ordinal));
+    }
+
+    /// <summary>One tenant's line does not stand in for another's, and only so many tenants are remembered.</summary>
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(1010, 1001)] // a thousand of their own, and one line for the rest
+    public async Task TenantsOfOneHostWithNoKey_AreEachLogged(int tenants, int lines)
+    {
+        var log = new RecordingLoggerProvider();
+        var (host, client, _, _) = await KeylessHostAsync(services =>
+        {
+            services.AddHttpContextAccessor();
+            services.Replace(ServiceDescriptor.Singleton<ITenantContext, TenantPerHostName>());
+            services.AddSingleton<ILoggerProvider>(log);
+        });
+        await using var _h = host;
+
+        for (var i = 0; i < tenants * 2; i++)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, "/.well-known/openid-configuration/jwks");
+            request.Headers.Host = $"tenant{i % tenants}.test";
+            await AssertUnavailableAsync(await client.SendAsync(request));
+        }
+
+        Assert.Equal(lines, log.Messages.Count(m => m.StartsWith("No usable signing key", StringComparison.Ordinal)));
+    }
+
+    private sealed class TenantPerHostName(IHttpContextAccessor accessor) : ITenantContext
+    {
+        private string Name => accessor.HttpContext?.Request.Host.Host ?? "startup";
+        public string TenantId => Name;
+        public string Issuer => $"https://{Name}";
     }
 
     [Fact]

@@ -93,7 +93,7 @@ public sealed class UserOrganizationEntity : ITableEntity
     public static UserOrganizationEntity Create(string organizationId, string userId) => new()
     {
         PartitionKey = KeyFor(organizationId),
-        RowKey = userId,
+        RowKey = TableKey.ForUserId(userId),
         UserId = userId,
         OrganizationId = organizationId,
     };

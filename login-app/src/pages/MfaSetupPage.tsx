@@ -54,8 +54,9 @@ export default function MfaSetupPage() {
   const [forced, setForced] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  // The account has a factor and this page is held on a set-up token, which may no longer change anything.
-  const [signInRequired, setSignInRequired] = useState(false);
+  // Why the page can do nothing but send the user to sign in: the account has a factor, or neither a session nor a
+  // set-up token is good any more.
+  const [signInRequired, setSignInRequired] = useState<'has-factor' | 'dead-token' | null>(null);
 
   // TOTP setup state
   const [totpSetup, setTotpSetup] = useState<{ setupToken: string; qrCodeDataUri: string; manualKey: string } | null>(null);
@@ -83,9 +84,11 @@ export default function MfaSetupPage() {
       // the page used to infer it from.
       setForced(status.forced ?? mfaSetupToken !== undefined);
     } catch (err) {
-      // Only a page held on a set-up token that another enrolment has overtaken is told to prove a factor here.
-      if (err instanceof ApiRequestError && err.error === 'mfa_required') setSignInRequired(true);
-      else setError(t('errorUnexpected'));
+      // The page is told to sign in by what the API answers, not by whether it holds a set-up token, which may be in
+      // an HttpOnly cookie: another enrolment has overtaken it, or neither a session nor a token works any more.
+      if (err instanceof ApiRequestError && (err.error === 'mfa_required' || err.error === 'not_authenticated')) {
+        setSignInRequired(err.error === 'mfa_required' ? 'has-factor' : 'dead-token');
+      } else setError(t('errorUnexpected'));
     } finally {
       setLoading(false);
     }
@@ -94,11 +97,11 @@ export default function MfaSetupPage() {
   // Once the account has a second factor, changing factors takes a session that has proved it. A signed-in
   // session is sent to sign in again, which asks for the factor, and back here. A page held on a set-up token
   // has no session and nothing left to set up, so it says so and links to sign-in with its own destination.
-  // Its token can also stop working altogether (after a password change), which is answered the same way.
+  // Its token can also stop working altogether (after a password change), which links there too, and says that.
   function signInAgainIfRequired(err: unknown): boolean {
     if (!(err instanceof ApiRequestError)) return false;
     if (err.error !== 'mfa_required' && !(forced && err.error === 'not_authenticated')) return false;
-    if (forced) setSignInRequired(true);
+    if (forced) setSignInRequired(err.error === 'mfa_required' ? 'has-factor' : 'dead-token');
     else navigate(signInPath('/', setupPath + location.search, continueClient));
     return true;
   }
@@ -157,6 +160,11 @@ export default function MfaSetupPage() {
     } catch (err) {
       if (goToPasswordReset(err)) return;
       const code = err instanceof ApiRequestError ? err.error : '';
+      // The server undid the enrolment, so the code on screen is dead: offer a new set-up.
+      if (code === 'concurrent_update') {
+        setTotpSetup(null);
+        setTotpCode('');
+      }
       showError(err, t(code === 'invalid_code' ? 'mfaInvalidCode'
         : code === 'totp_already_enrolled' ? 'mfaTotpAlreadyEnrolled' : 'errorUnexpected'));
     } finally {
@@ -214,7 +222,8 @@ export default function MfaSetupPage() {
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
         setError(t('mfaWebAuthnCancelled'));
       } else if (err instanceof ApiRequestError) {
-        showError(err, err.message || t('errorUnexpected'));
+        // `concurrent_update` comes with no message: the server undid the enrolment, and trying again is the answer.
+        showError(err, err.error === 'concurrent_update' ? t('errorUnexpected') : err.message || t('errorUnexpected'));
       } else {
         setError(t('errorUnexpected'));
       }
@@ -255,7 +264,9 @@ export default function MfaSetupPage() {
     return (
       <div>
         <CardTitle>{t('mfaSetupTitle')}</CardTitle>
-        <CardDescription className="mb-6">{t('mfaSetupSignInRequired')}</CardDescription>
+        <CardDescription className="mb-6">
+          {signInRequired === 'has-factor' ? t('mfaSetupSignInRequired') : t('mfaSetupNoLongerValid')}
+        </CardDescription>
         <Link to={signInPath('/', returnUrl, continueClient)}>
           <Button className="w-full">{t('signIn')}</Button>
         </Link>

@@ -110,6 +110,7 @@ public static class AuthorizeEndpoint
                     return AuthorizeRequestSupport.BuildErrorRedirect(null, "invalid_request", "request_uri is unknown, expired, or already consumed", initialState, tenantContext.Issuer);
                 if (await OrganizationPin.ApplyToPushedParametersAsync(httpContext, record.Parameters, logger))
                     return Results.Empty;
+                await parService.ExtendForInteractiveLegAsync(requestUri, record, ct);
                 source = new ParRequestParameters(record.Parameters);
                 parCreatedAt = record.CreatedAt;
             }

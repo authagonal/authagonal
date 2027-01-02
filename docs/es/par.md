@@ -44,7 +44,7 @@ HTTP/1.1 201 Created
 }
 ```
 
-El `request_uri` es de un solo uso. Se elimina del almacén cuando se emite el código de autorización correspondiente. Si nunca se canjea, caduca a los 90 segundos.
+El `request_uri` es de un solo uso. Se elimina del almacén cuando se emite el código de autorización correspondiente. Si nunca se canjea, caduca 90 segundos después del envío, o 15 minutos después del envío una vez que `/connect/authorize` la ha aceptado, lo que deja tiempo para iniciar sesión. Una solicitud que `/connect/authorize` rechaza por su emisor o por la organización a la que está fijado el host conserva los 90 segundos.
 
 ### Paso de autorización {#authorization-step}
 
@@ -73,7 +73,7 @@ Es la postura recomendada para los clientes que manejan ámbitos sensibles: comb
 
 ## Vida útil y almacenamiento {#lifetime-and-storage}
 
-El `expires_in` que devuelve el envío es de 90 segundos, y esa ventana cubre el salto desde el envío hasta la primera solicitud `/connect/authorize`. En cuanto se recoge el registro por primera vez, se amplía (una sola vez) hasta un plazo absoluto de 15 minutos desde el envío, para que el usuario pueda completar el inicio de sesión, la MFA y el consentimiento. Los valores de 90 segundos y 15 minutos son constantes, no configuración. Las cargas enviadas se guardan mediante el mismo `IGrantStore` que los códigos de autorización y los tokens de actualización, así que heredan automáticamente la estrategia de persistencia y replicación del host.
+El `expires_in` que devuelve el envío es de 90 segundos, y esa ventana cubre el salto desde el envío hasta la primera solicitud `/connect/authorize`. Una vez que `/connect/authorize` ha aceptado la solicitud, el registro se amplía (una sola vez) hasta un plazo absoluto de 15 minutos desde el envío, para que el usuario pueda completar el inicio de sesión, la MFA y el consentimiento. Los valores de 90 segundos y 15 minutos son constantes, no configuración. Las cargas enviadas se guardan mediante el mismo `IGrantStore` que los códigos de autorización y los tokens de actualización, así que heredan automáticamente la estrategia de persistencia y replicación del host.
 
 ## Descubrimiento {#discovery}
 

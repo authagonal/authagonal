@@ -282,6 +282,49 @@ public sealed class GraceWindowConcurrencyTests
             () => tokens.HandleRefreshTokenAsync(first.RefreshToken!, AuthagonalTestFactory.TestClientId));
     }
 
+    /// <summary>
+    /// A retry whose grant is left no scope the subject's roles allow is refused as an ordinary refresh of it would
+    /// be, and ends nothing.
+    /// </summary>
+    [Fact]
+    public async Task AGraceRetryLeftNoScopeByTheRoleGate_IsRefused_AndEndsNothing()
+    {
+        await using var factory = new AuthagonalTestFactory
+        {
+            ConfigureAuthOptions = o => o.RefreshTokenReuseGraceSeconds = 30,
+        };
+        await factory.SeedTestDataAsync();
+        var user = await factory.SeedTestUserAsync();
+        user.Roles = ["staff"];
+        await factory.UserStore.UpdateAsync(user);
+        await factory.ScopeStore.CreateAsync(new Scope { Name = "staff-admin", AllowedRoles = ["staff"] });
+        var client = (await factory.ClientStore.GetAsync(AuthagonalTestFactory.TestClientId))!;
+        client.AllowedScopes.Add("staff-admin");
+        await factory.ClientStore.UpsertAsync(client);
+
+        using var scope = factory.Services.CreateScope();
+        var tokens = scope.ServiceProvider.GetRequiredService<IProtocolTokenService>();
+        var resolver = scope.ServiceProvider.GetRequiredService<UserStoreOidcSubjectResolver>();
+        var subject = await resolver.BuildSubjectAsync(user, client);
+
+        var handle = await tokens.CreateRefreshTokenAsync(subject, client, ["staff-admin"]);
+        var otherSignIn = await tokens.CreateRefreshTokenAsync(subject, client, ["staff-admin"]);
+        var first = await tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId);
+
+        user.Roles = [];
+        await factory.UserStore.UpdateAsync(user);
+        var refused = await Assert.ThrowsAsync<TokenRefusedException>(
+            () => tokens.HandleRefreshTokenAsync(handle, AuthagonalTestFactory.TestClientId));
+
+        Assert.Equal("The subject is no longer entitled to any of this grant's scopes", refused.Message);
+
+        // Nothing was revoked: with the role back, both the retried chain and the other sign-in refresh.
+        user.Roles = ["staff"];
+        await factory.UserStore.UpdateAsync(user);
+        await tokens.HandleRefreshTokenAsync(first.RefreshToken!, AuthagonalTestFactory.TestClientId);
+        await tokens.HandleRefreshTokenAsync(otherSignIn, AuthagonalTestFactory.TestClientId);
+    }
+
     [Fact]
     public async Task ARetryWhoseSuccessorNoLongerDeserialisesWhenReadAgain_IsRefused()
     {

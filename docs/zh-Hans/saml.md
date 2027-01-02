@@ -119,19 +119,19 @@ API 会生成 `connectionId`（一个 GUID），并在 `Location` 响应头和�
 
 | 端点 | 说明 |
 |---|---|
-| `GET /saml/{connectionId}/login?returnUrl=...&loginHint=...` | 发起 SP 发起的 SSO。构建 AuthnRequest（适用时进行签名）并重定向到 IdP。对于支持的 IdP（Entra、Google），`loginHint` 会作为 `login_hint` 传递。 |
+| `GET /saml/{connectionId}/login?returnUrl=...&loginHint=...` | 发起 SP 发起的 SSO。构建 AuthnRequest（适用时进行签名）并重定向到 IdP。对于支持的 IdP（Entra、Google），`loginHint` 会作为 `login_hint` 传递。每个连接和来源地址限制为每分钟 60 次；超过后返回 429。 |
 | `POST /saml/{connectionId}/acs` | 断言消费服务。接收 SAML Response，对其进行校验，然后创建用户或让用户登录。 |
 | `GET /saml/{connectionId}/metadata` | 用于配置 IdP 的 SP 元数据 XML。 |
 | `GET /saml/{connectionId}/logout?returnUrl=...` | SP 发起的单点注销。先结束本地会话，若 IdP 支持 SLO，再向其发送 LogoutRequest。除非请求带有证明（见下文），否则会先要求用户确认。 |
-| `GET/POST /saml/{connectionId}/slo` | 单点注销端点。接收 IdP 发起的 LogoutRequest（Redirect 或 POST 绑定），以及 SP 发起的 SLO 中的 LogoutResponse 一环。 |
+| `GET/POST /saml/{connectionId}/slo` | 单点注销端点。接收 IdP 发起的 LogoutRequest（Redirect 或 POST 绑定），以及 SP 发起的 SLO 中的 LogoutResponse 一环。按连接和来源地址限制为每分钟 60 次，两种方法合计；超过后返回 429。 |
 
 登录后的返回 URL 保存在服务器端已存储的 AuthnRequest 上（以请求 ID 为键），而不是放在 RelayState 中：SAML 规范将 RelayState 限制为 80 字节，而且有些 IdP 会截断它。只有 IdP 发起的流程才会参考 RelayState。
 
 ## 消息限制 {#message-limits}
 
-来自外部的每个 SAML 文档（响应、解密后的断言、注销消息，以及获取或粘贴的 IdP 元数据）在加载前都会接受检查：不含 DTD，元素嵌套最多 64 层（根元素算一层），且最多 1,048,576 个字符。响应进一步限制为 512 KiB，注销消息限制为 256 KiB。实际的 SAML 远低于这些限制。超过限制的响应或注销消息，会按其他任何无法读取的消息一样应答；粘贴的元数据会以 400 拒绝。
+来自外部的每个 SAML 文档（响应、解密后的断言、注销消息，以及获取或粘贴的 IdP 元数据）在加载前都会接受检查：不含 DTD，元素嵌套最多 32 层（根元素算一层），且最多 1,048,576 个字符。响应进一步限制为 512 KiB，注销消息限制为 256 KiB。实际的 SAML 远低于这些限制。超过限制的响应或注销消息，会按其他任何无法读取的消息一样应答；粘贴的元数据会以 400 拒绝。
 
-同一检查还会拒绝以下文档：注释、CDATA 节和处理指令合计超过 256 个；不同的命名空间声明超过 64 个（重复声明同一前缀和名称只算一次）；或某个属性值超过 8,192 个字符。响应、断言或注销消息上的签名，只有当其所在元素没有其他签名、恰好包含一个引用，并且该引用声明的转换不超过两个（每个都是 enveloped-signature 或规范化转换）时才会被读取；其他情况一律视为无法通过验证的签名。
+同一检查还会拒绝以下文档：注释、CDATA 节和处理指令合计超过 256 个；不同的命名空间声明超过 64 个（重复声明同一前缀和名称只算一次）；某个元素带有超过 256 个属性（含命名空间声明）；或某个属性值超过 8,192 个字符。响应、断言或注销消息上的签名，只有当其所在元素没有其他签名、恰好包含一个引用，该引用声明的转换不超过两个（每个都是 enveloped-signature 或规范化转换），并且其 `SignedInfo` 只包含 [XML Signature](https://www.w3.org/TR/xmldsig-core1/) 模式赋予它的元素和属性（按模式规定的顺序），外加命名空间声明和排他规范化的 `InclusiveNamespaces` 时才会被读取；其他情况一律视为无法通过验证的签名。在 `SignedInfo` 内部，`CanonicalizationMethod` 和 `Transform` 除 `InclusiveNamespaces` 外不得包含任何元素，`SignatureMethod` 和 `DigestMethod` 不得包含任何元素，并且不接受任何 `xml:` 属性。携带不符合这些规则的签名的元数据会被拒绝。
 
 ## SP 密钥对与加密断言 {#sp-keypair--encrypted-assertions}
 

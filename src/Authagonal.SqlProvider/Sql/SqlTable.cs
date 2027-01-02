@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Authagonal.Core.Services;
+using Microsoft.Data.Sqlite;
 
 namespace Authagonal.SqlProvider.Sql;
 
@@ -111,6 +112,13 @@ public sealed class SqlTable(SqlDataSource source, string name)
     {
         await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
+        Put(cmd, row);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The command of <see cref="PutAsync"/>.</summary>
+    internal void Put(DbCommand cmd, SqlRow row)
+    {
         cmd.CommandText = $"""
             INSERT INTO {_ref} AS t (pk, sk, data, attrs, version, expires_at)
             VALUES (@pk, @sk, @data, {source.Dialect.AttrsParameter}, 0, @expires)
@@ -121,7 +129,6 @@ public sealed class SqlTable(SqlDataSource source, string name)
                    version = t.version + 1
             """;
         BindRow(cmd, row);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -135,6 +142,13 @@ public sealed class SqlTable(SqlDataSource source, string name)
     {
         await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
+        PutIfAbsent(cmd, row, initialVersion);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
+    /// <summary>The command of <see cref="PutIfAbsentAsync(SqlRow, long, CancellationToken)"/>.</summary>
+    internal void PutIfAbsent(DbCommand cmd, SqlRow row, long initialVersion)
+    {
         cmd.CommandText = $"""
             INSERT INTO {_ref} (pk, sk, data, attrs, version, expires_at)
             VALUES (@pk, @sk, @data, {source.Dialect.AttrsParameter}, @version, @expires)
@@ -142,7 +156,6 @@ public sealed class SqlTable(SqlDataSource source, string name)
             """;
         BindRow(cmd, row);
         Add(cmd, "@version", initialVersion);
-        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
     }
 
     /// <summary>
@@ -259,6 +272,13 @@ public sealed class SqlTable(SqlDataSource source, string name)
     {
         await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
+        UpdateIfVersion(cmd, row, expectedVersion);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
+    /// <summary>The command of <see cref="UpdateIfVersionAsync"/>.</summary>
+    internal void UpdateIfVersion(DbCommand cmd, SqlRow row, long expectedVersion)
+    {
         cmd.CommandText = $"""
             UPDATE {_ref}
                SET data = @data,
@@ -269,7 +289,31 @@ public sealed class SqlTable(SqlDataSource source, string name)
             """;
         BindRow(cmd, row);
         Add(cmd, "@version", expectedVersion);
-        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="first"/>, one of the commands above, and, where it writes its row, upserts
+    /// <paramref name="second"/> into <paramref name="other"/>, in one transaction: a write beside this one finds both
+    /// or neither. False, with neither written, where <paramref name="first"/> writes none. Both tables are of this
+    /// table's database.
+    /// </summary>
+    internal async Task<bool> WriteBothAsync(
+        Action<DbCommand> first, SqlTable other, SqlRow second, CancellationToken ct = default)
+    {
+        await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        first(cmd);
+        if (await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) != 1)
+            return false;
+
+        await using var next = connection.CreateCommand();
+        next.Transaction = transaction;
+        other.Put(next, second);
+        await next.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>
@@ -419,46 +463,67 @@ public sealed class SqlTable(SqlDataSource source, string name)
     /// never this caller's, either of which turns the budget into an approximation.
     /// </para>
     /// </remarks>
-    public Task<long> IncrementAsync(
+    public async Task<long> IncrementAsync(
         string pk, string sk, DateTimeOffset expiresAt, CancellationToken ct = default)
-        => IncrementAsync(pk, sk, expiresAt, briefly: false, ct);
-
-    /// <summary>
-    /// <see cref="IncrementAsync(string, string, DateTimeOffset, CancellationToken)"/> on SQLite, failing with
-    /// "database is locked" after about 1.5 seconds of a locked database rather than at the command timeout.
-    /// </summary>
-    internal Task<long> IncrementBrieflyAsync(
-        string pk, string sk, DateTimeOffset expiresAt, CancellationToken ct)
-        => IncrementAsync(pk, sk, expiresAt, briefly: true, ct);
-
-    internal bool IsSqlite => source.Dialect.Name == "sqlite";
-
-    private async Task<long> IncrementAsync(
-        string pk, string sk, DateTimeOffset expiresAt, bool briefly, CancellationToken ct)
     {
         await using var connection = await source.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = $"""
-            INSERT INTO {_ref} AS c (pk, sk, data, attrs, version, expires_at)
-            VALUES (@pk, @sk, NULL, {source.Dialect.AttrsParameter}, 1, @expires)
-            ON CONFLICT (pk, sk) DO UPDATE
-               SET version = c.version + 1,
-                   expires_at = excluded.expires_at
-            RETURNING version
-            """;
-        if (briefly)
-        {
-            // Both bounds are needed: SQLite's own wait inside one attempt, then the driver's retrying of it,
-            // whose timeout counts whole seconds. The next open of this pooled connection sets its wait again.
-            await using var wait = connection.CreateCommand();
-            wait.CommandText = "PRAGMA busy_timeout=1500";
-            await wait.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            cmd.CommandTimeout = 1;
-        }
+        cmd.CommandText = IncrementSql(by: "1");
         BindRow(cmd, new SqlRow(pk, sk) { ExpiresAt = expiresAt });
         var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return result is null or DBNull ? 1 : Convert.ToInt64(result);
     }
+
+    /// <summary>
+    /// <see cref="IncrementAsync"/> for several rows on SQLite, in one transaction. <paramref name="take"/> is asked
+    /// what to add only once the write lock is held, and the totals come back in its order. Fails with
+    /// "database is locked" after about 1.5 seconds of a locked database rather than at the command timeout.
+    /// </summary>
+    internal async Task<long[]> IncrementAllBrieflyAsync(
+        Func<IReadOnlyList<(string Pk, string Sk, DateTimeOffset ExpiresAt, long By)>> take)
+    {
+        await using var connection = await source.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+
+        // Both bounds are needed: SQLite's own wait inside one attempt, then the driver's retrying of it,
+        // whose timeout counts whole seconds. The next open of this pooled connection sets its wait again.
+        await using (var wait = connection.CreateCommand())
+        {
+            wait.CommandText = "PRAGMA busy_timeout=1500";
+            await wait.ExecuteNonQueryAsync().ConfigureAwait(false);
+        }
+
+        if (connection is SqliteConnection sqlite)
+            sqlite.DefaultTimeout = 1;
+
+        // Microsoft.Data.Sqlite begins this as IMMEDIATE, so the write lock is held from here.
+        await using var transaction = await connection.BeginTransactionAsync().ConfigureAwait(false);
+        var rows = take();
+        var totals = new long[rows.Count];
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var (pk, sk, expiresAt, by) = rows[i];
+            await using var cmd = connection.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText = IncrementSql(by: "@by");
+            BindRow(cmd, new SqlRow(pk, sk) { ExpiresAt = expiresAt });
+            Add(cmd, "@by", by);
+            totals[i] = Convert.ToInt64(await cmd.ExecuteScalarAsync().ConfigureAwait(false));
+        }
+
+        await transaction.CommitAsync().ConfigureAwait(false);
+        return totals;
+    }
+
+    private string IncrementSql(string by) => $"""
+        INSERT INTO {_ref} AS c (pk, sk, data, attrs, version, expires_at)
+        VALUES (@pk, @sk, NULL, {source.Dialect.AttrsParameter}, {by}, @expires)
+        ON CONFLICT (pk, sk) DO UPDATE
+           SET version = c.version + {by},
+               expires_at = excluded.expires_at
+        RETURNING version
+        """;
+
+    internal bool IsSqlite => source.Dialect.Name == "sqlite";
 
     // ── deletes ──────────────────────────────────────────────────────────────────
 

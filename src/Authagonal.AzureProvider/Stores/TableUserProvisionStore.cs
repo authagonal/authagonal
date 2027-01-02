@@ -11,7 +11,7 @@ public sealed class TableUserProvisionStore(TableClient tableClient, EnvPartitio
 {
     public async Task<IReadOnlyList<UserProvision>> GetByUserAsync(string userId, CancellationToken ct = default)
     {
-        var pk = partitioner.PK(userId);
+        var pk = partitioner.PK(TableKey.ForUserId(userId));
         var results = new List<UserProvision>();
         await foreach (var entity in tableClient.QueryAsync<UserProvisionEntity>(
             e => e.PartitionKey == pk, cancellationToken: ct))
@@ -29,7 +29,7 @@ public sealed class TableUserProvisionStore(TableClient tableClient, EnvPartitio
     }
 
     public Task RemoveAsync(string userId, string appId, CancellationToken ct = default) =>
-        DeleteRowAsync(partitioner.PK(userId), appId, ct);
+        DeleteRowAsync(partitioner.PK(TableKey.ForUserId(userId)), appId, ct);
 
     private async Task DeleteRowAsync(string pk, string appId, CancellationToken ct)
     {
@@ -49,7 +49,7 @@ public sealed class TableUserProvisionStore(TableClient tableClient, EnvPartitio
     {
         // Tombstone-first (F24e): record the batch before deleting anything.
         var keys = new List<(string, string)>();
-        foreach (var pk in new[] { partitioner.PK(userId), HoldPartition(userId) })
+        foreach (var pk in new[] { partitioner.PK(TableKey.ForUserId(userId)), HoldPartition(userId) })
         {
             await foreach (var entity in tableClient.QueryAsync<UserProvisionEntity>(
                 e => e.PartitionKey == pk, cancellationToken: ct))
@@ -109,7 +109,7 @@ public sealed class TableUserProvisionStore(TableClient tableClient, EnvPartitio
 
     // Holds have a partition of their own per user. A server that knows no holds reads every row of the user's
     // partition as a provision record, and would skip the app a hold names.
-    private string HoldPartition(string userId) => partitioner.PK("~hold|" + userId);
+    private string HoldPartition(string userId) => partitioner.PK("~hold|" + TableKey.ForUserId(userId));
 
     private static string HoldKey(string appId, string transactionId) => $"{appId}|{transactionId}";
 }

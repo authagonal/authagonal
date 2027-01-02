@@ -67,6 +67,13 @@ public static class MfaSetupEndpoints
         => c.Name is not PendingTotpName and not PendingWebAuthnName;
 
     /// <summary>
+    /// Whether the account has an authenticator app or a passkey on file. Recovery codes stand in for one of these
+    /// and are no factor without it.
+    /// </summary>
+    private static bool HasPrimaryFactor(IEnumerable<MfaCredential> credentials)
+        => credentials.Any(c => c.Type is MfaCredentialType.Totp or MfaCredentialType.WebAuthn && IsConfirmed(c));
+
+    /// <summary>
     /// How long an unconfirmed enrolment row stays usable. <see cref="MfaCredential"/> carries no expiry
     /// column — the provider reapers sweep challenges, not credentials — so the bound is applied here
     /// against <see cref="MfaCredential.CreatedAt"/>. Generous next to the 15-minute setup token, since an
@@ -270,44 +277,80 @@ public static class MfaSetupEndpoints
     /// Switches multi-factor on for an account that has just enrolled its first factor. The security stamp
     /// changes again, which ends a sign-in made while the factor was being activated. Returns the account as
     /// written, or null when there is none; whether the factor is still there: such a sign-in may have deleted it,
-    /// and then multi-factor is switched off again, as the delete would have done a moment later; and whether
+    /// and then multi-factor is switched off again, as the delete would have done a moment later, unless the delete
+    /// has put the factor back by then; whether another factor stands in that one's place, in which case multi-factor
+    /// stays on and what is stored is not this request's to remove; and whether
     /// somebody else ended the account's sessions since <paramref name="rotated"/> was written (a password set, a
-    /// reset of the factors) or deactivated it, in which case the enrolling session is not to be carried on. Another
+    /// reset of the factors) or deactivated it, in which case the factor is not to be kept. Another
     /// sign-in turning on a factor of its own meanwhile changes the stamp too and does not count, as long as the
     /// password and the address are as they were: the caller removes what that sign-in added.
+    /// <paramref name="finished"/> is told whether the enrolment is done: the factor on file, and multi-factor on by a
+    /// write that has returned and replaced a stamp of this request's own. A fault after that leaves both.
     /// </summary>
-    private static async Task<(AuthUser? User, bool Kept, bool Overtaken)> RequireSecondFactorFromNowOnAsync(
+    private static async Task<(AuthUser? User, bool Kept, bool Overtaken, bool AnotherStands)> RequireSecondFactorFromNowOnAsync(
         IUserStore userStore, IMfaStore mfaStore, string userId, string credentialId, AuthUser rotated,
-        HashSet<string> heldBefore, CancellationToken ct)
+        HashSet<string> heldBefore, HashSet<string> stampsWritten, Action<bool> finished, CancellationToken ct)
     {
-        var (user, replaced) = await SetMultiFactorAsync(userStore, userId, true, ct);
+        var (user, replaced) = await SetMultiFactorAsync(userStore, userId, true, stampsWritten, ct);
         if (user is null)
-            return (null, true, false);
+            return (null, true, false, false);
         var overtaken = !user.IsActive || !AuthEndpoints.SameStamp(replaced, rotated.SecurityStamp);
+        finished(!overtaken);
 
         // Read after the write. A delete later than this read finds multi-factor on and switches it off itself.
         if (await mfaStore.GetCredentialAsync(userId, credentialId, ct) is not null)
         {
-            if (overtaken && user.IsActive
-                && string.Equals(user.PasswordHash, rotated.PasswordHash, StringComparison.Ordinal)
-                && string.Equals(user.NormalizedEmail, rotated.NormalizedEmail, StringComparison.Ordinal))
+            if (overtaken && IsAsItWas(user, rotated))
             {
-                overtaken = !(await mfaStore.GetCredentialsAsync(userId, ct)).Any(c =>
-                    c.Id != credentialId && !heldBefore.Contains(c.Id)
-                    && c.Type != MfaCredentialType.RecoveryCode && IsConfirmed(c));
+                overtaken = !(await mfaStore.GetCredentialsAsync(userId, ct))
+                    .Any(c => IsFactorAddedSince(c, credentialId, heldBefore));
+                finished(!overtaken);
             }
 
-            return (user, true, overtaken);
+            return (user, true, overtaken, false);
         }
 
-        var (off, replacedThen) = await SetMultiFactorAsync(userStore, userId, false, ct);
+        // The factor is gone. Multi-factor goes off again only where that leaves no factor: one another sign-in has
+        // enrolled, since a reset of the factors or beside this one, keeps it on.
+        finished(false);
+        var anotherStands = false;
+        var (off, replacedThen) = await SetMultiFactorAsync(userStore, userId, false, stampsWritten, ct,
+            unless: async () => anotherStands = HasPrimaryFactor(
+                (await mfaStore.GetCredentialsAsync(userId, ct)).Where(c => c.Id != credentialId)));
         overtaken |= !AuthEndpoints.SameStamp(replacedThen, user.SecurityStamp);
-        return (off, false, overtaken);
+
+        // A delete under way may have put the factor back since the read above, on seeing multi-factor still on.
+        if (off is null || await mfaStore.GetCredentialAsync(userId, credentialId, ct) is null)
+            return (off, false, overtaken, anotherStands);
+
+        var (on, replacedLast) = await SetMultiFactorAsync(userStore, userId, true, stampsWritten, ct);
+        overtaken |= on is { IsActive: false } || !AuthEndpoints.SameStamp(replacedLast, off.SecurityStamp);
+        finished(!overtaken);
+        // A delete that removes it after this leaves multi-factor on with nothing stored: sign-in asks to enrol.
+        return (on, true, overtaken, false);
     }
 
-    /// <summary>The account as written, and the security stamp the write replaced.</summary>
+    // Whether the account is still open, with the password and the address the enrolment began on.
+    private static bool IsAsItWas(AuthUser user, AuthUser rotated)
+        => user.IsActive
+            && string.Equals(user.PasswordHash, rotated.PasswordHash, StringComparison.Ordinal)
+            && string.Equals(user.NormalizedEmail, rotated.NormalizedEmail, StringComparison.Ordinal);
+
+    // A confirmed authenticator app or passkey, other than the one being enrolled, that the enrolment did not begin with.
+    private static bool IsFactorAddedSince(MfaCredential credential, string enrolledId, HashSet<string> heldBefore)
+        => credential.Id != enrolledId && !heldBefore.Contains(credential.Id)
+            && credential.Type != MfaCredentialType.RecoveryCode && IsConfirmed(credential);
+
+    /// <summary>
+    /// The account as written, and the security stamp the write replaced. The stamp a write is tried with goes into
+    /// <paramref name="stampsWritten"/> where the one it replaces is already there and the account is active, before the
+    /// write: one that fails may have reached the store all the same. A stamp written over somebody else's stays out.
+    /// Where <paramref name="unless"/>, asked on each try once the account is read, says so, the account is returned
+    /// as read and nothing is written.
+    /// </summary>
     private static async Task<(AuthUser? User, string? Replaced)> SetMultiFactorAsync(
-        IUserStore userStore, string userId, bool enabled, CancellationToken ct)
+        IUserStore userStore, string userId, bool enabled, HashSet<string> stampsWritten, CancellationToken ct,
+        Func<Task<bool>>? unless = null)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -315,8 +358,10 @@ public static class MfaSetupEndpoints
             if (user is null) return (null, null);
 
             var replaced = user.SecurityStamp;
+            if (unless is not null && await unless()) return (user, replaced);
             user.MfaEnabled = enabled;
             RotateSecurityStamp(user);
+            if (replaced is not null && stampsWritten.Contains(replaced) && user.IsActive) stampsWritten.Add(user.SecurityStamp!);
             try
             {
                 await userStore.UpdateAsync(user, ct);
@@ -346,9 +391,210 @@ public static class MfaSetupEndpoints
     }
 
     /// <summary>
-    /// Removes the account's other unfinished authenticator set-ups once one has been confirmed: an account holds
-    /// one authenticator app, so none of them can be confirmed any more. The enrolment has happened by now, so a
-    /// removal that fails does not fail it, and the row expires as before.
+    /// Removes a first factor whose enrolment was overtaken, with its credential-id lookup, and switches multi-factor
+    /// off where it was off before and no factor is left. The stamp is left as it is, so whoever has signed in since
+    /// stays signed in. Not cancellable, as the factor is stored.
+    /// </summary>
+    private static async Task RemoveOvertakenFactorAsync(
+        IUserStore userStore, IMfaStore mfaStore, string userId, string credentialId, AuthUser rotated)
+    {
+        await mfaStore.DeleteCredentialAsync(userId, credentialId, CancellationToken.None);
+        await SwitchOffWhereNoFactorIsLeftAsync(userStore, mfaStore, userId, rotated);
+    }
+
+    // Where multi-factor was off before the enrolment. The stamp is left as it is.
+    private static async Task SwitchOffWhereNoFactorIsLeftAsync(
+        IUserStore userStore, IMfaStore mfaStore, string userId, AuthUser rotated)
+    {
+        if (rotated.MfaEnabled) return;
+        await AccountWrite.ApplyAsync(userStore, userId, async user =>
+        {
+            if (!user.MfaEnabled
+                || HasPrimaryFactor(await mfaStore.GetCredentialsAsync(userId, CancellationToken.None)))
+                return false;
+            user.MfaEnabled = false;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            return true;
+        }, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Undoes a first enrolment that a fault stopped before it was finished: the write that turns multi-factor on was
+    /// refused to the last try or did not return, or it replaced a stamp somebody else had written since. The factor
+    /// is active and multi-factor may not be on, which no later request would finish, so the factor goes, with what
+    /// was added while it was being turned on, multi-factor goes off again where no factor is left, and the answer
+    /// says to try again. Where another sign-in has enrolled a factor of its own meanwhile, only this one goes.
+    /// </summary>
+    private static async Task<IResult> UndoFirstEnrolmentAsync(
+        HttpContext httpContext, IUserStore userStore, IMfaStore mfaStore, string userId, string credentialId,
+        HashSet<string> heldBefore, AuthUser rotated, HashSet<string> stampsWritten, MfaChallenge? setupChallenge,
+        ILoggerFactory loggerFactory)
+    {
+        var logger = loggerFactory.CreateLogger(typeof(MfaSetupEndpoints).FullName!);
+        await mfaStore.DeleteCredentialAsync(userId, credentialId, CancellationToken.None);
+        await TryRemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, credentialId, logger,
+            // Somebody else has written the account and turned multi-factor on, the password and address being as
+            // they were, and a factor added since is stored: that sign-in may have been told it is enrolled.
+            unless: async () =>
+                await userStore.GetAsync(userId, CancellationToken.None) is { MfaEnabled: true } now
+                && now.SecurityStamp is { } theirs && !stampsWritten.Contains(theirs) && IsAsItWas(now, rotated)
+                && (await mfaStore.GetCredentialsAsync(userId, CancellationToken.None))
+                    .Any(c => IsFactorAddedSince(c, credentialId, heldBefore)));
+
+        // A write that turned multi-factor on may have gone through and moved the stamp: work from the account as it
+        // is now.
+        var held = rotated;
+        try
+        {
+            await SwitchOffWhereNoFactorIsLeftAsync(userStore, mfaStore, userId, rotated);
+            // On a stamp written here only: one written elsewhere still refuses the session and the token.
+            if (await userStore.GetAsync(userId, CancellationToken.None) is { SecurityStamp: { } stamp } now
+                && stampsWritten.Contains(stamp))
+                held = now;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the account of user {UserId} after undoing their enrolment", userId);
+        }
+
+        await KeepEnrollingSessionAsync(httpContext, held, setupChallenge);
+        if (setupChallenge is not null)
+        {
+            try
+            {
+                await KeepSetupTokenAsync(mfaStore, setupChallenge, held);
+            }
+            catch (Exception ex)
+            {
+                // The enrolment is undone all the same; signing in again gives another token.
+                logger.LogError(ex,
+                    "Could not keep the set-up token of user {UserId} after undoing their enrolment", userId);
+            }
+        }
+        return JsonResults.Error("concurrent_update", 409);
+    }
+
+    // A fault leaves a finished first enrolment as it is. What was added while it was being turned on still goes, and
+    // multi-factor goes off where a delete took the factor before it could be looked for. What fails here is logged,
+    // so that the request fails with the first fault.
+    private static async Task TidyFinishedEnrolmentAsync(
+        IUserStore userStore, IMfaStore mfaStore, string userId, string credentialId, HashSet<string> heldBefore,
+        AuthUser rotated, ILoggerFactory loggerFactory)
+    {
+        var logger = loggerFactory.CreateLogger(typeof(MfaSetupEndpoints).FullName!);
+        await TryRemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, credentialId, logger);
+        try
+        {
+            await SwitchOffWhereNoFactorIsLeftAsync(userStore, mfaStore, userId, rotated);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not check the account of user {UserId} after their enrolment", userId);
+        }
+    }
+
+    // A finished enrolment that a later fault hits has happened all the same, so its hooks are told where the factor is
+    // still stored, and not on the request's token, which may be cancelled. What fails here is logged, so that the
+    // request fails with the first fault.
+    private static async Task TellHooksOfFaultedEnrolmentAsync(
+        IEnumerable<IAuthHook> authHooks, IMfaStore mfaStore, AuthUser rotated, string credentialId, string method,
+        ILoggerFactory loggerFactory)
+    {
+        var logger = loggerFactory.CreateLogger(typeof(MfaSetupEndpoints).FullName!);
+        try
+        {
+            if (await mfaStore.GetCredentialAsync(rotated.Id, credentialId, CancellationToken.None) is null) return;
+        }
+        catch (Exception ex)
+        {
+            // It was stored when the enrolment finished.
+            logger.LogError(ex, "Could not look for the factor of user {UserId} after their enrolment", rotated.Id);
+        }
+
+        try
+        {
+            await authHooks.RunOnMfaEnrolledAsync(rotated.Id, rotated.Email, method, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "The enrolled-factor hook failed for user {UserId}", rotated.Id);
+        }
+    }
+
+    // The write that activates a first factor may have gone through and still failed. Nothing would then turn
+    // multi-factor on for it, so it goes. A set-up still pending stays, as does a factor that multi-factor is on for.
+    // True where the factor was removed and then put back.
+    private static async Task<bool> RemoveFailedActivationAsync(
+        IUserStore userStore, IMfaStore mfaStore, string userId, string credentialId, AuthUser rotated,
+        ILoggerFactory loggerFactory)
+    {
+        try
+        {
+            var credential = await mfaStore.GetCredentialAsync(userId, credentialId, CancellationToken.None);
+            if (credential is not null && IsConfirmed(credential)
+                && await userStore.GetAsync(userId, CancellationToken.None) is not { MfaEnabled: true })
+            {
+                await mfaStore.DeleteCredentialAsync(userId, credentialId, CancellationToken.None);
+
+                // Another confirmation may have turned multi-factor on since the look above, and this is then the
+                // factor it has to be asked for, unless another is stored.
+                if (await userStore.GetAsync(userId, CancellationToken.None) is { MfaEnabled: true } now
+                    && !HasPrimaryFactor(await mfaStore.GetCredentialsAsync(userId, CancellationToken.None)))
+                {
+                    // It goes back only on the account as the enrolment began. After a password set or reset, or a
+                    // deactivation, it stays removed, and multi-factor goes off.
+                    if (IsAsItWas(now, rotated))
+                        return await RestoreWhileMultiFactorIsOnAsync(userStore, mfaStore, credential);
+                    await SwitchOffWhereNoFactorIsLeftAsync(userStore, mfaStore, userId, rotated);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            loggerFactory.CreateLogger(typeof(MfaSetupEndpoints).FullName!).LogError(ex,
+                "Could not remove, or put back, the factor of user {UserId} whose activation failed", userId);
+        }
+
+        return false;
+    }
+
+    // Where a fault is already being handled: a removal that fails does not stop what is left to do.
+    private static async Task TryRemoveCredentialsAddedSinceAsync(
+        IMfaStore mfaStore, string userId, HashSet<string> heldBefore, string enrolledId, ILogger logger,
+        Func<Task<bool>>? unless = null)
+    {
+        try
+        {
+            if (unless is not null && await unless()) return;
+            await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, enrolledId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex,
+                "Could not remove what was added to the account of user {UserId} during their enrolment", userId);
+        }
+    }
+
+    /// <summary>
+    /// Moves the set-up token of an undone enrolment to the security stamp the enrolment wrote, as its session would
+    /// be, so that the person can try again with it. A stamp somebody else has written since still refuses it. The
+    /// challenge is taken before it is stored again, so one used up meanwhile is not brought back, and it expires
+    /// when it did.
+    /// </summary>
+    private static async Task KeepSetupTokenAsync(IMfaStore mfaStore, MfaChallenge setupChallenge, AuthUser rotated)
+    {
+        if (await mfaStore.ConsumeChallengeAsync(setupChallenge.ChallengeId, CancellationToken.None) is not { } challenge)
+            return;
+        challenge.SecurityStamp = rotated.SecurityStamp ?? "";
+        // A store may hand the challenge back marked as taken.
+        challenge.IsConsumed = false;
+        await mfaStore.StoreChallengeAsync(challenge, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Removes the account's other unfinished authenticator set-ups once a factor has been confirmed. An account holds
+    /// one authenticator app, and a passkey is only added to one that has it, so none of them is still wanted. The
+    /// enrolment has happened by now, so a removal that fails does not fail it, and the row expires as before.
     /// </summary>
     private static async Task RemoveUnfinishedAuthenticatorsAsync(
         IMfaStore mfaStore, string userId, string enrolledId, ILoggerFactory loggerFactory)
@@ -455,8 +701,10 @@ public static class MfaSetupEndpoints
         var enrolled = credentials.Any(c => c.Type == MfaCredentialType.Totp && IsConfirmed(c));
 
         // An unfinished set-up stays until it expires, so this bounds how many an account can hold. Before anything
-        // is removed: a refused set-up leaves the last QR code as usable as it was.
-        if (!enrolled && await rateLimiter.IsRateLimitedAsync($"mfa-totp-setup|{userId}", 10, TimeSpan.FromMinutes(30), ct))
+        // is removed: a refused set-up leaves the last QR code as usable as it was. Sessions and set-up tokens are
+        // counted apart, so that a session from earlier cannot use up what the person now signing in has left.
+        var limit = setupChallenge is null ? "mfa-totp-setup" : "mfa-totp-setup-token";
+        if (!enrolled && await rateLimiter.IsRateLimitedAsync($"{limit}|{userId}", 10, TimeSpan.FromMinutes(30), ct))
             return JsonResults.Error("too_many_attempts", 429);
 
         // Clean up orphaned pending TOTP setup credentials, but only those too old to be confirmed, whether this
@@ -572,8 +820,10 @@ public static class MfaSetupEndpoints
 
         // Throttle. This endpoint accepts a 6-digit code and issues a cookie, so without a bound it is a
         // brute-force oracle against a 10^6 space. Keyed on the subject, matching the budget /verify
-        // applies per challenge.
-        if (await rateLimiter.IsRateLimitedAsync($"mfa-totp-confirm|{userId}", 10, TimeSpan.FromMinutes(1), ct))
+        // applies per challenge, and counted apart for sessions and set-up tokens as starting a set-up is:
+        // either is only guessing at the code of a set-up it was shown.
+        var limit = setupChallenge is null ? "mfa-totp-confirm" : "mfa-totp-confirm-token";
+        if (await rateLimiter.IsRateLimitedAsync($"{limit}|{userId}", 10, TimeSpan.FromMinutes(1), ct))
             return JsonResults.Error("too_many_attempts", 429);
 
         // Verify code against the stored secret
@@ -631,6 +881,11 @@ public static class MfaSetupEndpoints
         {
             activated = await mfaStore.TryActivateCredentialAsync(userId, cred.Id, "Authenticator app", ct);
         }
+        catch when (firstFactor)
+        {
+            await RemoveFailedActivationAsync(userStore, mfaStore, userId, cred.Id, rotated!, loggerFactory);
+            throw;
+        }
         finally
         {
             if (!activated)
@@ -645,44 +900,89 @@ public static class MfaSetupEndpoints
                 : JsonResults.Error("setup_expired");
         }
 
-        // Another confirmation may have passed the look above too, so look again now that this one is written.
-        if (!await IsTheOnlyAuthenticatorAsync(mfaStore, userId, cred.Id))
+        // A further factor changes nothing on the account first, so the session is checked again once it is stored, as
+        // recovery codes are. A first factor is checked by the write that turns multi-factor on.
+        if (!firstFactor && !await IsSessionCurrentAsync(httpContext, userStore, userId, CancellationToken.None))
         {
             await mfaStore.DeleteCredentialAsync(userId, cred.Id, CancellationToken.None);
-            await KeepEnrollingSessionAsync(httpContext, rotated, setupChallenge);
-            return JsonResults.Error("totp_already_enrolled", 409);
+            return Results.Unauthorized();
         }
 
-        var user = await userStore.GetAsync(userId, ct);
-        var overtaken = false;
-        if (user is not null && firstFactor)
+        // The factor is active from here. A first enrolment that a fault stops before it is finished is undone.
+        AuthUser? user;
+        bool turningOn, kept = true, overtaken = false, finished = false;
+        var stampsWritten = new HashSet<string>(StringComparer.Ordinal);
+        if (rotated?.SecurityStamp is { } first) stampsWritten.Add(first);
+        try
         {
-            // A sign-in made while the factor was being activated may have deleted it.
-            if (await mfaStore.GetCredentialAsync(userId, cred.Id, ct) is null)
+            // Another confirmation may have passed the look above too, so look again now that this one is written.
+            if (!await IsTheOnlyAuthenticatorAsync(mfaStore, userId, cred.Id))
             {
+                await mfaStore.DeleteCredentialAsync(userId, cred.Id, CancellationToken.None);
                 await KeepEnrollingSessionAsync(httpContext, rotated, setupChallenge);
-                return JsonResults.Error("setup_expired");
+                return JsonResults.Error("totp_already_enrolled", 409);
             }
 
-            (user, var kept, overtaken) =
-                await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, cred.Id, rotated!, heldBefore, ct);
-            await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, cred.Id, ct);
+            user = await userStore.GetAsync(userId, ct);
+            turningOn = user is not null && firstFactor;
+            if (turningOn)
+            {
+                // A sign-in made while the factor was being activated may have deleted it.
+                if (await mfaStore.GetCredentialAsync(userId, cred.Id, ct) is null)
+                {
+                    await KeepEnrollingSessionAsync(httpContext, rotated, setupChallenge);
+                    return JsonResults.Error("setup_expired");
+                }
+
+                (user, kept, overtaken, var anotherStands) = await RequireSecondFactorFromNowOnAsync(
+                    userStore, mfaStore, userId, cred.Id, rotated!, heldBefore, stampsWritten,
+                    done => finished = done, ct);
+                if (!anotherStands)
+                    await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, cred.Id, ct);
+
+                // Somebody else ended the account's sessions while the factor was being turned on, so it is not kept.
+                if (kept && overtaken)
+                    await RemoveOvertakenFactorAsync(userStore, mfaStore, userId, cred.Id, rotated!);
+            }
+        }
+        catch (Exception ex) when (firstFactor)
+        {
+            // Nothing writes the account once the enrolment is finished, so a refused write never comes this way.
+            if (finished)
+            {
+                await TidyFinishedEnrolmentAsync(
+                    userStore, mfaStore, userId, cred.Id, heldBefore, rotated!, loggerFactory);
+                await TellHooksOfFaultedEnrolmentAsync(
+                    authHooks, mfaStore, rotated!, cred.Id, "totp", loggerFactory);
+                throw;
+            }
+
+            var answer = await UndoFirstEnrolmentAsync(
+                httpContext, userStore, mfaStore, userId, cred.Id, heldBefore, rotated!, stampsWritten,
+                setupChallenge, loggerFactory);
+            // A write refused to the last try is answered. Anything else still fails the request.
+            if (ex is not InvalidOperationException)
+                throw;
+            return answer;
+        }
+
+        if (turningOn)
+        {
             if (!kept)
             {
                 await KeepEnrollingSessionAsync(httpContext, overtaken ? null : user, setupChallenge);
                 return JsonResults.Error("setup_expired");
             }
+
+            // An overtaken enrolment hands out no session and carries none over to the new security stamp.
+            if (overtaken)
+                return Results.Unauthorized();
         }
 
         await RemoveUnfinishedAuthenticatorsAsync(mfaStore, userId, cred.Id, loggerFactory);
 
         if (user is not null)
             await authHooks.RunOnMfaEnrolledAsync(user.Id, user.Email, "totp", ct);
-
-        // The factor is enrolled. But somebody else ended the account's sessions while it was being turned on, so
-        // no session is handed out or carried over to the new security stamp.
-        if (overtaken)
-            return Results.Unauthorized();
 
         // If authenticated via setup token, sign the cookie now (user proved password + TOTP).
         // Run the onUserAuthenticated hook BEFORE signing in, so an enforced hook that rejects the
@@ -829,6 +1129,7 @@ public static class MfaSetupEndpoints
         WebAuthnService webAuthnService,
         IEnumerable<IAuthHook> authHooks,
         Microsoft.Extensions.Options.IOptions<AuthOptions> authOptions,
+        ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
         var (userId, setupChallenge) = await ResolveUserIdAsync(httpContext, mfaStore, userStore, ct);
@@ -927,40 +1228,88 @@ public static class MfaSetupEndpoints
         }
         catch
         {
-            if (credentialIdBytes is not null)
+            var putBack = rotated is not null
+                && await RemoveFailedActivationAsync(
+                    userStore, mfaStore, userId, credential.Id, rotated, loggerFactory);
+            if (credentialIdBytes is not null && !putBack)
                 await mfaStore.DeleteWebAuthnCredentialIdMappingAsync(credentialIdBytes, ct);
             await KeepEnrollingSessionAsync(httpContext, rotated, setupChallenge);
             throw;
         }
 
-        var user = await userStore.GetAsync(userId, ct);
-        var overtaken = false;
-        if (user is not null && firstFactor)
+        // As in TotpConfirmAsync. The delete takes the credential-id lookup with it.
+        if (!firstFactor && !await IsSessionCurrentAsync(httpContext, userStore, userId, CancellationToken.None))
         {
-            // As in TotpConfirmAsync.
-            if (await mfaStore.GetCredentialAsync(userId, credential.Id, ct) is null)
+            await mfaStore.DeleteCredentialAsync(userId, credential.Id, CancellationToken.None);
+            return Results.Unauthorized();
+        }
+
+        // As in TotpConfirmAsync.
+        AuthUser? user;
+        bool turningOn, kept = true, overtaken = false, finished = false;
+        var stampsWritten = new HashSet<string>(StringComparer.Ordinal);
+        if (rotated?.SecurityStamp is { } first) stampsWritten.Add(first);
+        try
+        {
+            user = await userStore.GetAsync(userId, ct);
+            turningOn = user is not null && firstFactor;
+            if (turningOn)
             {
-                await KeepEnrollingSessionAsync(httpContext, rotated, setupChallenge);
-                return JsonResults.Error("setup_expired");
+                if (await mfaStore.GetCredentialAsync(userId, credential.Id, ct) is null)
+                {
+                    await KeepEnrollingSessionAsync(httpContext, rotated, setupChallenge);
+                    return JsonResults.Error("setup_expired");
+                }
+
+                (user, kept, overtaken, var anotherStands) = await RequireSecondFactorFromNowOnAsync(
+                    userStore, mfaStore, userId, credential.Id, rotated!, heldBefore, stampsWritten,
+                    done => finished = done, ct);
+                if (!anotherStands)
+                    await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, credential.Id, ct);
+
+                // Somebody else ended the account's sessions while the factor was being turned on, so it is not kept.
+                if (kept && overtaken)
+                    await RemoveOvertakenFactorAsync(userStore, mfaStore, userId, credential.Id, rotated!);
+            }
+        }
+        catch (Exception ex) when (firstFactor)
+        {
+            // Nothing writes the account once the enrolment is finished, so a refused write never comes this way.
+            if (finished)
+            {
+                await TidyFinishedEnrolmentAsync(
+                    userStore, mfaStore, userId, credential.Id, heldBefore, rotated!, loggerFactory);
+                await TellHooksOfFaultedEnrolmentAsync(
+                    authHooks, mfaStore, rotated!, credential.Id, "webauthn", loggerFactory);
+                throw;
             }
 
-            (user, var kept, overtaken) =
-                await RequireSecondFactorFromNowOnAsync(userStore, mfaStore, userId, credential.Id, rotated!, heldBefore, ct);
-            await RemoveCredentialsAddedSinceAsync(mfaStore, userId, heldBefore, credential.Id, ct);
+            var answer = await UndoFirstEnrolmentAsync(
+                httpContext, userStore, mfaStore, userId, credential.Id, heldBefore, rotated!, stampsWritten,
+                setupChallenge, loggerFactory);
+            // A write refused to the last try is answered. Anything else still fails the request.
+            if (ex is not InvalidOperationException)
+                throw;
+            return answer;
+        }
+
+        if (turningOn)
+        {
             if (!kept)
             {
                 await KeepEnrollingSessionAsync(httpContext, overtaken ? null : user, setupChallenge);
                 return JsonResults.Error("setup_expired");
             }
+
+            // An overtaken enrolment hands out no session and carries none over to the new security stamp.
+            if (overtaken)
+                return Results.Unauthorized();
         }
+
+        await RemoveUnfinishedAuthenticatorsAsync(mfaStore, userId, credential.Id, loggerFactory);
 
         if (user is not null)
             await authHooks.RunOnMfaEnrolledAsync(user.Id, user.Email, "webauthn", ct);
-
-        // The factor is enrolled. But somebody else ended the account's sessions while it was being turned on, so
-        // no session is handed out or carried over to the new security stamp.
-        if (overtaken)
-            return Results.Unauthorized();
 
         // If authenticated via setup token, sign the cookie now. Run the onUserAuthenticated hook
         // BEFORE signing in, so an enforced hook that rejects the login prevents the cookie issue.
@@ -1052,7 +1401,7 @@ public static class MfaSetupEndpoints
         // Must have a CONFIRMED TOTP or WebAuthn factor first. A pending (unconfirmed) enrolment row is
         // not a factor — treating it as one would let an abandoned setup attempt mint recovery codes.
         var existing = await mfaStore.GetCredentialsAsync(userId, ct);
-        if (!existing.Any(c => (c.Type is MfaCredentialType.Totp or MfaCredentialType.WebAuthn) && IsConfirmed(c)))
+        if (!HasPrimaryFactor(existing))
             return JsonResults.Error("primary_method_required");
 
         // Delete existing recovery codes. The session is checked against the account again after they are listed:
@@ -1121,17 +1470,37 @@ public static class MfaSetupEndpoints
             return JsonResults.Error("credential_not_found", 404);
 
         // As in RecoveryGenerateAsync: read first, then check that the session is still the account's.
-        if (!await IsSessionCurrentAsync(httpContext, userStore, userId, ct))
+        var checkedAs = await userStore.GetAsync(userId, ct);
+        if (!IsSessionCurrent(httpContext.User, checkedAs))
             return Results.Unauthorized();
 
         await mfaStore.DeleteCredentialAsync(userId, credentialId, ct);
 
-        var user = await userStore.GetAsync(userId, ct);
+        // And once more now that it is gone: an enrolment may have turned multi-factor on while the delete was on its
+        // way, after its last look for the factor. The session is then no longer the account's, and the row goes back.
+        // Not where multi-factor is off: an administrator's reset, or an enrolment that saw the factor gone, leaves it
+        // so, and a factor put back there would be one nobody is asked for.
+        var user = await userStore.GetAsync(userId, CancellationToken.None);
+        if (!IsSessionCurrent(httpContext.User, user))
+        {
+            if (user is { MfaEnabled: true })
+            {
+                // Where it was on at the check, the factor is put back whatever has ended the session since. Where it
+                // was off, the factor was still being enrolled: it goes back only on the account as it then was.
+                if (checkedAs is { MfaEnabled: false } && !IsAsItWas(user, checkedAs))
+                    await SwitchOffWhereNoFactorIsLeftAsync(userStore, mfaStore, userId, checkedAs);
+                else
+                    await RestoreWhileMultiFactorIsOnAsync(userStore, mfaStore, cred);
+            }
+
+            return Results.Unauthorized();
+        }
+
         var mfaDisabled = false;
 
         // Check if user still has MFA credentials (excluding recovery codes)
         var remaining = await mfaStore.GetCredentialsAsync(userId, ct);
-        if (!remaining.Any(c => c.Type is MfaCredentialType.Totp or MfaCredentialType.WebAuthn && IsConfirmed(c)))
+        if (!HasPrimaryFactor(remaining))
         {
             if (user is not null && user.MfaEnabled)
             {
@@ -1146,6 +1515,26 @@ public static class MfaSetupEndpoints
             userId, user?.Email ?? "", cred.Type.ToString().ToLowerInvariant(), mfaDisabled, ct);
 
         return TypedResults.Json(new SuccessResponse(), AuthagonalJsonContext.Default.SuccessResponse);
+    }
+
+    /// <summary>
+    /// Puts back a credential deleted from an account that turns out to have multi-factor on. False where it has gone
+    /// off again meanwhile, and the credential with it.
+    /// </summary>
+    private static async Task<bool> RestoreWhileMultiFactorIsOnAsync(
+        IUserStore userStore, IMfaStore mfaStore, MfaCredential credential)
+    {
+        // The delete took a passkey's credential-id index row with it.
+        if (credential.TryGetWebAuthnCredentialId(out var webAuthnId))
+            await mfaStore.TryStoreWebAuthnCredentialIdMappingAsync(
+                webAuthnId, credential.UserId, credential.Id, CancellationToken.None);
+        await mfaStore.CreateCredentialAsync(credential, CancellationToken.None);
+
+        // An enrolment that looked before the row was back may have switched multi-factor off since.
+        if (await userStore.GetAsync(credential.UserId, CancellationToken.None) is { MfaEnabled: true })
+            return true;
+        await mfaStore.DeleteCredentialAsync(credential.UserId, credential.Id, CancellationToken.None);
+        return false;
     }
 
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Fido2 external type")]

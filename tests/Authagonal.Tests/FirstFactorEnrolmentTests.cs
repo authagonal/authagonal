@@ -261,7 +261,7 @@ public sealed class FirstFactorEnrolmentTests : IAsyncDisposable
     [InlineData("webauthn", false)]
     [InlineData("totp", true)]
     [InlineData("webauthn", true)]
-    public async Task TheNewFactorDeletedInsideTheWindow_LeavesMultiFactorOff(string method, bool asItIsTurnedOn)
+    public async Task TheNewFactorDeletedInsideTheWindow_IsNotEnrolled(string method, bool asItIsTurnedOn)
     {
         var (other, client, confirm) = await BeginFirstFactorBesideAnotherSessionAsync(method);
         var held = (await CredentialsAsync()).Where(MfaSetupEndpoints.IsConfirmed).Select(c => c.Id).ToHashSet();
@@ -280,7 +280,9 @@ public sealed class FirstFactorEnrolmentTests : IAsyncDisposable
         var response = await confirm();
 
         var user = await StoredUserAsync();
-        Assert.False(user.MfaEnabled, "Multi-factor was switched on for a factor that is gone.");
+        // A passkey is enrolled beside an authenticator app. Deleted as multi-factor is being turned on, it leaves
+        // that on for the app; deleted before then, and with an authenticator app of its own, it never goes on.
+        Assert.Equal(method == "webauthn" && asItIsTurnedOn, user.MfaEnabled);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("setup_expired",
             (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
@@ -402,6 +404,36 @@ public sealed class FirstFactorEnrolmentTests : IAsyncDisposable
         var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("setupToken").GetString();
         client.DefaultRequestHeaders.Add("X-MFA-Setup-Token", token);
         return client;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfirmingAPasskey_RemovesTheUnfinishedAuthenticators(bool holdsAPasskeyAlready)
+    {
+        await SeedAsync();
+        await AddTotpWithMultiFactorOffAsync();
+        var client = await PasswordSessionAsync();
+        if (holdsAPasskeyAlready)
+            (await (await BeginAsync("webauthn", client, new VirtualAuthenticator(RpId, Origin)))())
+                .EnsureSuccessStatusCode();
+        // A set-up begun beside the confirmed one, and written after that confirmation had removed the others.
+        await _factory.MfaStore.CreateCredentialAsync(new MfaCredential
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            UserId = _user.Id,
+            Type = MfaCredentialType.Totp,
+            Name = MfaSetupEndpoints.PendingTotpName,
+            SecretProtected = Convert.ToBase64String(_factory.Services.GetRequiredService<TotpService>().GenerateSecret()),
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        (await (await BeginAsync("webauthn", client))()).EnsureSuccessStatusCode();
+
+        var left = await CredentialsAsync();
+        Assert.DoesNotContain(left, c => c.Name == MfaSetupEndpoints.PendingTotpName);
+        Assert.Single(left, c => c.Type == MfaCredentialType.Totp);
+        Assert.Equal(holdsAPasskeyAlready ? 2 : 1, left.Count(c => c.Type == MfaCredentialType.WebAuthn));
     }
 
     [Fact]

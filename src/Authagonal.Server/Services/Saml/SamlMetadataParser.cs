@@ -146,6 +146,9 @@ public sealed class SamlMetadataParser(
     /// </summary>
     public static string Condense(string metadataXml)
     {
+        // A paste taken from a file saved with a byte order mark can still start with it, and it is not XML.
+        metadataXml = metadataXml.TrimStart('\uFEFF');
+
         // Pasted metadata gets the same signature treatment as fetched metadata. It arrives over the
         // authenticated admin API rather than off the wire, so provenance is the operator's — but a
         // document whose signature is present and BROKEN is not a document the operator meant to paste,

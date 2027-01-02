@@ -53,7 +53,7 @@ public sealed class MovedAddressRoutedDomainTests : IAsyncLifetime
         Assert.Equal(password, (await _host.AccountAsync(userId)).PasswordHash is { Length: > 0 });
         Assert.Equal([userId], await AccountsAtAcmeAsync());
 
-        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, emailConfirmed = true }));
+        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = Grace, emailConfirmed = true }));
 
         foreach (var _ in new[] { "now", "at the next sign-in" })
         {
@@ -133,24 +133,28 @@ public sealed class MovedAddressRoutedDomainTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// An administrator who sends the invitation again has taken the earlier sign-in methods off already, so its link
-    /// opens the account to whoever has the address, as it does for any invited person on a routed domain.
+    /// Its link would set a password that signs in nowhere, after taking the company login and the second factor off.
+    /// The administrator is sent to confirming the address instead, with everything still on the account.
     /// </summary>
     [Theory]
     [InlineData("oidc")]
     [InlineData("saml")]
-    public async Task AnInvitationSentAgainOnARoutedDomain_StillOpensTheAccount(string kind)
+    public async Task AnInvitationSentAgainOnARoutedDomain_IsRefusedAndTakesNothing(string kind)
     {
         var (userId, connection) = await MovedAsync(kind, password: true);
-        await OkAsync(_host.Admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
-        Assert.Empty(await _host.LoginsAsync(userId));
+        await _host.EnrolTotpAsync(userId);
+        var before = await StateAsync(userId);
 
-        Assert.Equal("200", await _host.ResetAsync(_host.LinkToken("password_reset", Grace)));
+        await AssertInvitationIsRefusedAsync(userId);
 
+        Assert.Equal(before, await StateAsync(userId));
+        Assert.True(await _host.WaitsForProofAsync(userId));
+
+        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = Grace, emailConfirmed = true }));
         Assert.False(await _host.WaitsForProofAsync(userId));
-        var browser = _host.Browser();
-        Assert.Equal("/", await _host.FederateAsync(browser, kind, connection, GracesSubject, Grace));
-        Assert.Equal(userId, await SessionUserAsync(browser));
+        Assert.Equal([AdasSubject], await _host.LoginsAsync(userId));
+        Assert.Single(await _host.Mfa.GetCredentialsAsync(userId));
+        Assert.DoesNotContain("error=", await _host.FederateAsync(_host.Browser(), kind, connection, AdasSubject, Grace), StringComparison.Ordinal);
     }
 
     // ── a password claimed by registering ───────────────────────────────────────
@@ -198,8 +202,9 @@ public sealed class MovedAddressRoutedDomainTests : IAsyncLifetime
         Assert.True(await _host.WaitsForProofAsync(userId));
 
         await _host.LeaveThePasswordAsync();
-        Assert.Equal("200", await AnswerAsync(ConfirmAsync(link)));
-        Assert.Equal("200", await _host.LoginAsync(Grace, GracesPassword));
+        var confirmed = await OkAsync(ConfirmAsync(link));
+        Assert.Contains("/login/reset-password?p=", confirmed.GetProperty("setPasswordUrl").GetString(), StringComparison.Ordinal);
+        Assert.False(await _host.WaitsForProofAsync(userId));
     }
 
     // ── a sign-in rule that leaves the password out ─────────────────────────────
@@ -228,11 +233,7 @@ public sealed class MovedAddressRoutedDomainTests : IAsyncLifetime
         Assert.Equal("403 address_changed", await AnswerAsync(_host.PasskeyAsync(_host.Browser(), passkey, userId, 1)));
         Assert.Contains("error=address_changed&", await _host.FederateAsync(_host.Browser(), kind, connection, AdasSubject, Ada), StringComparison.Ordinal);
 
-        var organization = (await _host.Factory.OrganizationStore.GetAsync(Acme))!;
-        organization.SignInRules = new OrganizationSignInRules { Methods = [OrganizationSignInRules.Passkey, connection] };
-        await _host.Factory.OrganizationStore.UpsertAsync(organization);
-        using (var scope = _host.Factory.Services.CreateScope())
-            scope.ServiceProvider.GetRequiredService<SignInRuleService>().Invalidate();
+        await SetRuleAsync(OrganizationSignInRules.Passkey, connection);
 
         var refused = await _host.PasskeyAsync(_host.Browser(), passkey, userId, 2);
         Assert.Equal($"403 {Contact}", await AnswerAsync(Task.FromResult(refused)));
@@ -245,6 +246,29 @@ public sealed class MovedAddressRoutedDomainTests : IAsyncLifetime
         Assert.Equal("403 sign_in_method_not_allowed", await AnswerAsync(
             _host.Browser().PostAsJsonAsync("/api/auth/forgot-password", new { email = Grace })));
         Assert.Equal(0, _host.MailsTo(Grace));
+    }
+
+    /// <summary>The domain is routed nowhere: only the rule leaves the password out, as it does at send time.</summary>
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    public async Task WhereTheRuleLeavesOutThePassword_AnInvitationSentAgainIsRefusedAndTakesNothing(string kind)
+    {
+        await _host.OrganizationAsync(verified: true);
+        var userId = await _host.CreateAsync("org");
+        await _host.SetPasswordAsync(userId);
+        await _host.EnrolTotpAsync(userId);
+        var connection = await _host.ConnectionAsync(kind, Acme, "acme.test");
+        await _host.LeaveThePasswordAsync();
+        await _host.Users.AddLoginAsync(new ExternalLoginInfo { UserId = userId, Provider = $"{kind}:{connection}", ProviderKey = AdasSubject });
+        await _host.MoveAsync("put", userId, Grace);
+        await SetRuleAsync(connection);
+        var before = await StateAsync(userId);
+
+        await AssertInvitationIsRefusedAsync(userId);
+
+        Assert.Equal(before, await StateAsync(userId));
+        Assert.True(await _host.WaitsForProofAsync(userId));
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────
@@ -264,6 +288,23 @@ public sealed class MovedAddressRoutedDomainTests : IAsyncLifetime
         await _host.MoveAsync("put", userId, Grace);
         Assert.Equal("409 sso_required", await _host.LoginAsync(Grace, AdasPassword));
         return (userId, connection);
+    }
+
+    private async Task AssertInvitationIsRefusedAsync(string userId)
+    {
+        var response = await _host.Admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null);
+        Assert.Equal("409 address_confirmation_required", await AnswerAsync(Task.FromResult(response)));
+        Assert.Contains("emailConfirmed", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(0, _host.MailsTo(Grace));
+    }
+
+    private async Task SetRuleAsync(params string[] methods)
+    {
+        var organization = (await _host.Factory.OrganizationStore.GetAsync(Acme))!;
+        organization.SignInRules = new OrganizationSignInRules { Methods = [.. methods] };
+        await _host.Factory.OrganizationStore.UpsertAsync(organization);
+        using var scope = _host.Factory.Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<SignInRuleService>().Invalidate();
     }
 
     private Task RouteAsync(string connection) => _host.Factory.SsoDomainStore.UpsertAsync(new SsoDomain

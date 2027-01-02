@@ -36,7 +36,7 @@ public sealed class OrganizationMembershipEntity : ITableEntity
     public static OrganizationMembershipEntity FromModelForOrganization(OrganizationMembership membership) => new()
     {
         PartitionKey = OrgPartition(membership.OrganizationId),
-        RowKey = membership.UserId,
+        RowKey = TableKey.ForUserId(membership.UserId),
         OrganizationId = membership.OrganizationId,
         UserId = membership.UserId,
         RolesJson = Pack(membership.Roles),
@@ -102,5 +102,5 @@ public sealed class OrganizationMembershipEntity : ITableEntity
     public static string OrgPartition(string organizationId) => $"org|{organizationId}";
 
     /// <summary>The natural (un-prefixed) PartitionKey of the user-partitioned row.</summary>
-    public static string UserPartition(string userId) => $"user|{userId}";
+    public static string UserPartition(string userId) => $"user|{TableKey.ForUserId(userId)}";
 }

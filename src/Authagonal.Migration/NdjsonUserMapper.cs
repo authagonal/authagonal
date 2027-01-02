@@ -38,6 +38,10 @@ internal static class NdjsonUserMapper
     /// </summary>
     public static void ApplyToExisting(AuthUser user, NdjsonUserRecord record, DateTimeOffset now)
     {
+        // The note of a confirmed claim ends with a password set or a change of address.
+        if (record.PasswordHash is not null
+            || !string.Equals(user.Email, record.Email!.Trim(), StringComparison.OrdinalIgnoreCase))
+            PasswordlessClaim.Forget(user);
         ApplyFields(user, record);
         user.UpdatedAt = now;
     }

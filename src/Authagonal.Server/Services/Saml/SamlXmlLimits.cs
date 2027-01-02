@@ -11,10 +11,9 @@ internal static class SamlXmlLimits
 {
     /// <summary>
     /// Deepest element accepted, counting the root as 1. SAML messages and metadata stay around ten levels
-    /// deep, an encrypted or signed one included; 64 is also the default System.Security.Cryptography.Xml
-    /// applies to its own input in current servicing releases.
+    /// deep, an encrypted or signed one included.
     /// </summary>
-    public const int MaxDepth = 64;
+    public const int MaxDepth = 32;
 
     /// <summary>
     /// Largest document accepted, in characters. This is the cap already put on fetched metadata, the
@@ -34,6 +33,12 @@ internal static class SamlXmlLimits
     /// counting once: canonicalization takes time that grows with the namespaces in scope on each element.
     /// </summary>
     public const int MaxNamespaces = 64;
+
+    /// <summary>
+    /// Most attributes accepted on one element, namespace declarations included. SAML messages and metadata carry
+    /// a few dozen at the very most.
+    /// </summary>
+    public const int MaxAttributes = 256;
 
     /// <summary>
     /// Longest attribute value accepted, in characters. Canonicalization escapes a value in time that grows with
@@ -108,6 +113,9 @@ internal static class SamlXmlLimits
             // Depth is zero-based: an element with nothing above it is at reader.Depth 0, level 1.
             if (depthAbove + reader.Depth >= MaxDepth)
                 throw new SamlXmlLimitException($"XML elements are nested more than {MaxDepth} deep.");
+
+            if (reader.AttributeCount > MaxAttributes)
+                throw new SamlXmlLimitException($"An XML element has more than {MaxAttributes} attributes.");
 
             while (reader.MoveToNextAttribute())
             {

@@ -1,6 +1,7 @@
 // A sign-out always ends the session here, whatever the identity provider does.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { inspect } from 'node:util';
 
 import { OidcClient } from '../dist/oidc.js';
 import { MemorySessionStore } from '../dist/session.js';
@@ -134,3 +135,63 @@ test('the sign-out waits two seconds for a revocation, and not for its second at
   const out = await revoking([null, null]);
   assert.ok(out.took < 4_000, `sign-out took ${out.took} ms`);
 });
+
+/** Signs out with a revocation endpoint that answers `answers` in turn, each a status and an optional
+ * `Retry-After`, with an error body that repeats the form, so that a logged body would show the token. */
+async function refusing(answers) {
+  const real = console.warn;
+  const warnings = [];
+  let posts = 0;
+  console.warn = (...args) => warnings.push(inspect(args));
+  try {
+    const out = await signOut(async (url, init) => {
+      if (String(url).endsWith('/openid-configuration')) return json(DISCOVERY);
+      // An earlier test's unanswered second attempt may be sent while this one runs: it is not counted.
+      if (init.body.get('client_secret') !== 'client-secret-9Xv4') return json({});
+      const [status, retryAfter] = answers[posts++];
+      return new Response(JSON.stringify({ error: 'invalid_client', error_description: String(init.body) }), {
+        status, headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter },
+      });
+    }, { clientSecret: 'client-secret-9Xv4' });
+    await assertSignedOut(out);
+    // Only what an answer is logged as: such an attempt may also fail, and log, while this one runs.
+    return { posts, warnings: warnings.filter((w) => /evocation endpoint returned/.test(w)), took: out.took };
+  } finally { console.warn = real; }
+}
+
+for (const status of [400, 401]) {
+  test(`a revocation refused with ${status} is logged once with its status, and not sent again`, async () => {
+    const out = await refusing([[status], [200]]);
+    assert.equal(out.posts, 1);
+    assert.equal(out.warnings.length, 1);
+    assert.match(out.warnings[0], new RegExp(String(status)));
+    assert.doesNotMatch(out.warnings[0], /refresh-token-7Hq2|client-secret-9Xv4|error_description/);
+  });
+}
+
+test('a revocation answered 429 is sent again', async () => {
+  const out = await refusing([[429], [200]]);
+  assert.equal(out.posts, 2);
+  assert.deepEqual(out.warnings, []);
+});
+
+test('the second attempt waits as long as Retry-After asks', async () => {
+  const out = await refusing([[429, '1'], [200]]);
+  assert.equal(out.posts, 2);
+  assert.deepEqual(out.warnings, []);
+  assert.ok(out.took >= 950, `sign-out took ${out.took} ms`);
+});
+
+for (const [form, after] of [
+  ['seconds', () => '3600'],
+  ['a date', () => new Date(Date.now() + 3600_000).toUTCString()],
+]) {
+  test(`a Retry-After (${form}) beyond the sign-out's wait is not waited for`, async () => {
+    const out = await refusing([[429, after()], [200]]);
+    assert.equal(out.posts, 1);
+    assert.equal(out.warnings.length, 1);
+    assert.match(out.warnings[0], /429/);
+    assert.doesNotMatch(out.warnings[0], /refresh-token-7Hq2|client-secret-9Xv4|error_description/);
+    assert.ok(out.took < 1_900, `sign-out took ${out.took} ms`);
+  });
+}

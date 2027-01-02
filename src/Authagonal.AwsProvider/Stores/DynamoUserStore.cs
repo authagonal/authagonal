@@ -478,14 +478,14 @@ public sealed class DynamoUserStore(
             created?.Secondary.Add(c => DeleteNameIndexAsync(userFirstNames, firstTokens?.Invoke(), normalizedFirst, userId, "UserFirstNames", c));
             await WriteNameIndexAsync(userFirstNames, firstTokens?.Invoke(), "UserFirstNames", normalizedFirst, userId, ct).ConfigureAwait(false);
             if (dropLegacy && _indexTokenized)
-                await TryDeleteRowAsync(userFirstNames, LegacyNamePk(normalizedFirst), $"{normalizedFirst}|{userId}", "UserFirstNames", ct).ConfigureAwait(false);
+                await TryDeleteRowAsync(userFirstNames, LegacyNamePk(normalizedFirst), LegacyNameSk(normalizedFirst, userId), "UserFirstNames", ct).ConfigureAwait(false);
         }
         if (normalizedLast is not null && userLastNames is not null)
         {
             created?.Secondary.Add(c => DeleteNameIndexAsync(userLastNames, lastTokens?.Invoke(), normalizedLast, userId, "UserLastNames", c));
             await WriteNameIndexAsync(userLastNames, lastTokens?.Invoke(), "UserLastNames", normalizedLast, userId, ct).ConfigureAwait(false);
             if (dropLegacy && _indexTokenized)
-                await TryDeleteRowAsync(userLastNames, LegacyNamePk(normalizedLast), $"{normalizedLast}|{userId}", "UserLastNames", ct).ConfigureAwait(false);
+                await TryDeleteRowAsync(userLastNames, LegacyNamePk(normalizedLast), LegacyNameSk(normalizedLast, userId), "UserLastNames", ct).ConfigureAwait(false);
         }
     }
 
@@ -644,12 +644,12 @@ public sealed class DynamoUserStore(
         if (firstChanged)
         {
             if (newFirst is not null) await WriteNameIndexAsync(userFirstNames!, newFirstTokens?.Invoke(), "UserFirstNames", newFirst, user.Id, ct).ConfigureAwait(false);
-            if (oldFirst is not null) await DeleteNameIndexAsync(userFirstNames!, Without(oldFirstTokens?.Invoke(), newFirstTokens?.Invoke()), oldFirst, user.Id, "UserFirstNames", ct).ConfigureAwait(false);
+            if (oldFirst is not null) await DeleteNameIndexAsync(userFirstNames!, Without(oldFirstTokens?.Invoke(), newFirstTokens?.Invoke()), oldFirst, user.Id, "UserFirstNames", ct, keptName: newFirst).ConfigureAwait(false);
         }
         if (lastChanged)
         {
             if (newLast is not null) await WriteNameIndexAsync(userLastNames!, newLastTokens?.Invoke(), "UserLastNames", newLast, user.Id, ct).ConfigureAwait(false);
-            if (oldLast is not null) await DeleteNameIndexAsync(userLastNames!, Without(oldLastTokens?.Invoke(), newLastTokens?.Invoke()), oldLast, user.Id, "UserLastNames", ct).ConfigureAwait(false);
+            if (oldLast is not null) await DeleteNameIndexAsync(userLastNames!, Without(oldLastTokens?.Invoke(), newLastTokens?.Invoke()), oldLast, user.Id, "UserLastNames", ct, keptName: newLast).ConfigureAwait(false);
         }
 
         // A delete that landed while these rows were being written may have swept before some of them existed,
@@ -769,9 +769,9 @@ public sealed class DynamoUserStore(
                 await DeleteEmailLocalPrefixIndexAsync(localPrefixTokens(), userId, ct).ConfigureAwait(false);
 
             if (dropFirst)
-                await DeleteNameIndexAsync(userFirstNames!, firstTokens?.Invoke(), indexed.First!, userId, "UserFirstNames", ct).ConfigureAwait(false);
+                await DeleteNameIndexAsync(userFirstNames!, firstTokens?.Invoke(), indexed.First!, userId, "UserFirstNames", ct, keptName: keep?.First).ConfigureAwait(false);
             if (dropLast)
-                await DeleteNameIndexAsync(userLastNames!, lastTokens?.Invoke(), indexed.Last!, userId, "UserLastNames", ct).ConfigureAwait(false);
+                await DeleteNameIndexAsync(userLastNames!, lastTokens?.Invoke(), indexed.Last!, userId, "UserLastNames", ct, keptName: keep?.Last).ConfigureAwait(false);
         };
     }
 
@@ -1249,10 +1249,13 @@ public sealed class DynamoUserStore(
     }
 
     // Collect userIds whose name starts with `prefix`. Tokenized: exact-match on the prefix token,
-    // plus the legacy range scan for migration-window rows. Off: legacy scheme only.
+    // plus the legacy range scan for migration-window rows. Off: legacy scheme only. A text longer than a sort key
+    // holds begins no name key, and DynamoDB refuses it as a begins_with value.
     private async Task<List<string>> SearchNameIndexAsync(DynamoTable? table, string? tokenPk, string prefix, int maxResults, CancellationToken ct)
     {
-        if (table is null || TextPrefix.RuneCount(prefix) < NamePrefixMin) return [];
+        if (table is null || TextPrefix.RuneCount(prefix) < NamePrefixMin
+            || Encoding.UTF8.GetByteCount(prefix) > MaxSortKeyBytes)
+            return [];
 
         var ids = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1753,13 +1756,15 @@ public sealed class DynamoUserStore(
             await LogUpsertBatchAsync(changeTable, tokens.Select(t => (partitioner.PK(t), userId)), ct).ConfigureAwait(false);
             return;
         }
-        var item = Dyn.Item(LegacyNamePk(normalizedName), $"{normalizedName}|{userId}");
+        var item = Dyn.Item(LegacyNamePk(normalizedName), LegacyNameSk(normalizedName, userId));
         item.PutS("userId", userId);
         await table.PutAsync(item, ct).ConfigureAwait(false);
-        await LogUpsertAsync(changeTable, LegacyNamePk(normalizedName), $"{normalizedName}|{userId}", ct).ConfigureAwait(false);
+        await LogUpsertAsync(changeTable, LegacyNamePk(normalizedName), LegacyNameSk(normalizedName, userId), ct).ConfigureAwait(false);
     }
 
-    private async Task DeleteNameIndexAsync(DynamoTable table, IReadOnlyList<string>? tokens, string normalizedName, string userId, string tombstoneTable, CancellationToken ct)
+    // keptName is the name the account holds now: two long names can be cut to one row key, and that row is
+    // then the kept name's.
+    private async Task DeleteNameIndexAsync(DynamoTable table, IReadOnlyList<string>? tokens, string normalizedName, string userId, string tombstoneTable, CancellationToken ct, string? keptName = null)
     {
         if (tokens is not null)
         {
@@ -1767,13 +1772,43 @@ public sealed class DynamoUserStore(
                 await TryDeleteRowAsync(table, partitioner.PK(token), userId, tombstoneTable, ct).ConfigureAwait(false);
             // Migration window: also remove any legacy row for this name.
         }
-        await TryDeleteRowAsync(table, LegacyNamePk(normalizedName), $"{normalizedName}|{userId}", tombstoneTable, ct).ConfigureAwait(false);
+        var pk = LegacyNamePk(normalizedName);
+        var sk = LegacyNameSk(normalizedName, userId);
+        // Where the key is cut only for the change log's sake, a save from before names were cut could write the row
+        // under the whole name and then fail on the log. The log cannot hold that key, so the row goes unrecorded.
+        var whole = $"{normalizedName}|{userId}";
+        if (sk != whole && Encoding.UTF8.GetByteCount(whole) <= MaxSortKeyBytes)
+            await table.DeleteAsync(pk, whole, ct).ConfigureAwait(false);
+        if (keptName is not null && pk == LegacyNamePk(keptName) && sk == LegacyNameSk(keptName, userId))
+            return;
+        await TryDeleteRowAsync(table, pk, sk, tombstoneTable, ct).ConfigureAwait(false);
     }
 
     // Two runes, not two code units: a name whose second character is non-BMP ("A😀…") sliced at two
     // code units yields a bare high surrogate as the partition key.
     private string LegacyNamePk(string normalizedName)
         => partitioner.PK(TextPrefix.Take(normalizedName, NamePrefixMin));
+
+    // DynamoDB's limit on a sort key, in bytes of UTF-8.
+    private const int MaxSortKeyBytes = 1024;
+
+    // "{name}|{userId}", the name cut on a whole character where the key would not fit. The change log keys this row
+    // by its pk and sk joined with a separator, so where there is one the joined key has to fit too.
+    private string LegacyNameSk(string normalizedName, string userId)
+    {
+        var room = MaxSortKeyBytes - Encoding.UTF8.GetByteCount(userId) - 1;
+        if (tombstones is not null) room -= Encoding.UTF8.GetByteCount(LegacyNamePk(normalizedName)) + 1;
+
+        var end = 0;
+        foreach (var rune in normalizedName.EnumerateRunes())
+        {
+            room -= rune.Utf8SequenceLength;
+            if (room < 0) break;
+            end += rune.Utf16SequenceLength;
+        }
+
+        return $"{normalizedName[..end]}|{userId}";
+    }
 
     /// <summary>Removes a sign-in link only while it names <paramref name="userId"/>: the subject may since
     /// have been linked to someone else, whose link this is then. The delete is recorded before it is made

@@ -182,6 +182,13 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
         return doc;
     }
 
+    /// <summary>The text of a posted or inflated message: UTF-8, less the byte order mark a sender may put first.</summary>
+    internal static string DecodeMessage(ReadOnlySpan<byte> bytes)
+    {
+        var mark = System.Text.Encoding.UTF8.Preamble;
+        return System.Text.Encoding.UTF8.GetString(bytes.StartsWith(mark) ? bytes[mark.Length..] : bytes);
+    }
+
     /// <summary>XML Encryption 1.1 RSA-OAEP key transport, digest declared by a DigestMethod child.</summary>
     private const string Xmlenc11RsaOaepUrl = "http://www.w3.org/2009/xmlenc11#rsa-oaep";
 
@@ -237,7 +244,7 @@ public sealed class SamlResponseParser(ILogger<SamlResponseParser> logger)
         XmlDocument doc;
         try
         {
-            doc = LoadHardened(System.Text.Encoding.UTF8.GetString(responseBytes));
+            doc = LoadHardened(DecodeMessage(responseBytes));
         }
         catch (XmlException ex)
         {

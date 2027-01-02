@@ -114,7 +114,7 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Confirms the user's email address using the token from the verification email. `GET` is the clickable email link: it shows a one-click page and changes nothing. The page's button `POST`s the token, and the browser is redirected to `/login?email_confirmed=1`. A program that calls `POST` gets JSON (the token may also be supplied in a JSON body as `{ "token": "..." }`); the response includes an optional `appLink` ("continue to app" target). On an account already confirmed, pressing the button does not use the link up, unless that press completes a passwordless-account claim: until the link expires, the account's address changes, or something else changes the account's security stamp (a password reset, for one), pressing it again accepts whatever invitation is open then.
+Confirms the user's email address using the token from the verification email. `GET` is the clickable email link: it shows a one-click page and changes nothing. The page's button `POST`s the token, and the browser is redirected to `/login?email_confirmed=1`. A program that calls `POST` gets JSON (the token may also be supplied in a JSON body as `{ "token": "..." }`); the response includes an optional `appLink` ("continue to app" target). A confirmation that completes a [passwordless-account claim](user-upgrade) leads to choosing a password instead: the browser is redirected to `/login/reset-password?p={token}`, and the JSON response carries that page's full address as `setPasswordUrl` (`null` otherwise). On an account already confirmed, pressing the button does not use the link up, unless that press completes a passwordless-account claim: until the link expires, the account's address changes, or something else changes the account's security stamp (a password reset, for one), pressing it again accepts whatever invitation is open then.
 
 When the registration came from a sign-in, every `/login` address the browser is led to keeps it: `continue_client` names the client and `returnUrl` holds the request to return to, each when the registration had one. A `returnUrl` over 2048 characters is left out. That covers the success redirect, the `error=` redirects and the sign-in link on the one-click page's expired and already-confirmed answers.
 
@@ -167,7 +167,7 @@ Content-Type: application/json
 }
 ```
 
-Always returns `200` (anti-enumeration). If the user exists and has a password, or a directory [changed the account's address](scim#a-change-of-address) and nobody has proven it, sends a reset email. Such an account is mailed nothing where a password reset is [no way in](scim#how-the-person-gets-back-in).
+Returns `200` whether or not the account exists (anti-enumeration), unless the request is refused: too many requests from one address (`429`), a failed bot check where one is configured (`400`), or the sign-in rule below (`403`). None of these depends on the account. If the user exists and has a password, or a directory [changed the account's address](scim#a-change-of-address) and nobody has proven it, or a [claim of a passwordless account](user-upgrade) was confirmed and no password chosen, sends a reset email. Such an account is mailed nothing where a password reset is [no way in](scim#how-the-person-gets-back-in).
 
 The optional `returnUrl` query parameter (`POST /api/auth/forgot-password?returnUrl=...`) is the sign-in the person is leaving. The default login UI sends it. The reset link carries it on:
 
@@ -198,7 +198,7 @@ Content-Type: application/json
 | `token_expired` | Token has expired (default 60-minute validity, configurable via `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | The account kept changing while the password was being written (`409`). Nothing was changed and the link can still be used. |
 | `sign_in_method_not_allowed` | The stored user's organization does not allow a password (`403`, with `allowedMethods`). Asked when the token is redeemed, so a link sent before the rule existed is held too, and the token is not spent. |
-| `address_changed_contact_admin` | The domain of the address is [routed to a connection](scim#how-the-person-gets-back-in), and the account, whose [address a directory changed](scim#a-change-of-address) and nobody has proven, still has a company sign-in, a passkey or a second factor (`403`). Nothing is removed and the token is not spent. The link of a resent invitation works. |
+| `address_changed_contact_admin` | The domain of the address is [routed to a connection](scim#how-the-person-gets-back-in), and the account, whose [address a directory changed](scim#a-change-of-address) and nobody has proven, still has a company sign-in, a passkey or a second factor (`403`). Nothing is removed and the token is not spent. Only an account that still has one of these three is refused. So the link of an invitation that was sent again before the domain was routed still works, because sending the invitation again had already removed all of them. |
 
 On an account whose [address a directory changed](scim#a-change-of-address) and nobody has proven, only a link mailed to the new address works; any other token is `invalid_token`. Redeeming it first removes the earlier password, second factors, passkeys, company sign-ins and sessions, then sets the password and confirms the address.
 
@@ -422,7 +422,7 @@ With an active second factor on the account, `totp/setup`, `totp/confirm`, `weba
 { "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
 ```
 
-The first factor can be enrolled from a password-only session. The security stamp is rotated before the factor becomes active, so other sessions end, and the current one is re-issued. These endpoints answer `401` to a session or setup token issued under an earlier stamp, and `/api/auth/mfa/verify` answers `invalid_challenge` to such a challenge. An email verification link sent before the enrolment stops working as well. A user with a password confirms the address through a password reset; for an account without one, an administrator sends a new verification email (`POST /api/v1/profile/{userId}/send-verification-email`, see the [Admin API](admin-api#send-verification-email)).
+The first factor can be enrolled from a password-only session. The security stamp is rotated before the factor becomes active, so other sessions end, and the current one is re-issued. These endpoints answer `401` to a session issued under an earlier stamp. A setup token issued under an earlier stamp is answered `401` while the account has no active second factor, and `403` `mfa_required` once it has one. `/api/auth/mfa/verify` answers `invalid_challenge` to a challenge issued under an earlier stamp. An email verification link sent before the enrolment stops working as well. A user with a password confirms the address through a password reset; for an account without one, an administrator sends a new verification email (`POST /api/v1/profile/{userId}/send-verification-email`, see the [Admin API](admin-api#send-verification-email)).
 
 ### MFA Status
 
@@ -458,6 +458,8 @@ POST /api/auth/mfa/totp/confirm
 When the confirm is the last step of a password sign-in by a user flagged to change their password (it was made with a setup token), the enrolment stands, the setup token is spent, and the answer is `403 password_change_required` with a `resetToken` (see [Login](#login)). The WebAuthn confirm below does the same.
 
 With a setup token, confirming completes a sign-in, so a locked account is refused with `423 locked_out`, as `/api/auth/mfa/verify` refuses it. This holds for the WebAuthn confirm below too.
+
+Confirming a first factor also turns multi-factor on for the account. Where that cannot be written because the account keeps changing, the factor is removed again and the answer is `409 concurrent_update`: nothing was enrolled. Start the set-up again from the same session, or with the same setup token, which expires when it would have; where somebody else ended the account's sessions meanwhile, sign in again. This holds for the WebAuthn confirm below too.
 
 ### WebAuthn / Passkey Setup
 
@@ -625,7 +627,11 @@ Returns token metadata:
 
 Inactive or invalid tokens return `{ "active": false }`. Supports both JWT access tokens and opaque refresh tokens.
 
+Where a directory has given the token's account another email address, the answer is `{ "active": false }` until the new address is proven, and stays so afterwards for a token from before the proof (see [A change of address](scim#a-change-of-address)).
+
 A server that has read no signing key cannot judge a JWT and answers `503` `temporarily_unavailable` with `Retry-After: 30`, not `{ "active": false }`; a refresh token, which needs no key, is still introspected.
+
+A store that cannot be read while the token is judged fails the request with `500` `server_error`, so that `{ "active": false }` is never the answer for a token nobody could check. Ask again.
 
 ## Consent Endpoints
 

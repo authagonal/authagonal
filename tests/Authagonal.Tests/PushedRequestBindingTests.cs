@@ -214,10 +214,79 @@ public sealed class PushedRequestBindingTests : IAsyncDisposable
             sp => new IssuerPerHost(sp.GetRequiredService<IHttpContextAccessor>()));
         await _factory.SeedTestDataAsync();
         var requestUri = await PushAsync(ClientFor(pushHost), organization: null);
+        var pushedUntil = (await _factory.GrantStore.GetAsync(requestUri))!.ExpiresAt;
 
         var response = await ClientFor(resumeHost).GetAsync(Resume(requestUri));
 
         Assert.Equal(accepted ? HttpStatusCode.Redirect : HttpStatusCode.BadRequest, response.StatusCode);
+        AssertExtended(accepted, pushedUntil, (await _factory.GrantStore.GetAsync(requestUri))!.ExpiresAt);
+    }
+
+    /// <summary>A request is kept for the sign-in it is resumed for; one that is refused has only the life it was pushed with.</summary>
+    private static void AssertExtended(bool resumed, DateTimeOffset pushedUntil, DateTimeOffset keptUntil)
+    {
+        if (resumed)
+            Assert.True(keptUntil - pushedUntil > TimeSpan.FromMinutes(10), $"kept until {keptUntil:O}, pushed until {pushedUntil:O}");
+        else
+            Assert.Equal(pushedUntil, keptUntil);
+    }
+
+    [Fact]
+    public async Task ARequestRefusedByThePin_IsNotExtended()
+    {
+        var browser = await SignedInOnPinnedHostAsync();
+        var requestUri = await PushAsync(ClientFor(UnpinnedHost), "beta");
+        var pushedUntil = (await _factory.GrantStore.GetAsync(requestUri))!.ExpiresAt;
+
+        var response = await browser.GetAsync(Resume(requestUri));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        AssertExtended(false, pushedUntil, (await _factory.GrantStore.GetAsync(requestUri))!.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task ARequestResumedOnAPinnedHost_KeepsWhatWasPushed_NotWhatThePinAdded()
+    {
+        var browser = await SignedInOnPinnedHostAsync();
+        var requestUri = await PushAsync(ClientFor(UnpinnedHost), organization: null);
+
+        // Not signed in, so nothing consumes it: what is left is what an admitted resume stored.
+        var response = await ClientFor(PinnedHost).GetAsync(Resume(requestUri));
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var grant = (await _factory.GrantStore.GetAsync(requestUri))!;
+        Assert.True(grant.ExpiresAt - grant.CreatedAt > TimeSpan.FromMinutes(10), $"kept until {grant.ExpiresAt:O}");
+        Assert.DoesNotContain("org-a", grant.Data);
+    }
+
+    [Theory]
+    [InlineData("https://elsewhere.example", false)]
+    [InlineData(ProtocolTestHost.TestIssuer, true)]
+    public async Task OnTheProtocolEndpoints_ARequestIsExtendedOnlyWhenItsIssuerResumesIt(string pushedTo, bool accepted)
+    {
+        await using var host = new ProtocolTestHost();
+        var client = host.CreateClient();
+        using var scope = host.Services.CreateScope();
+        var stored = await scope.ServiceProvider.GetRequiredService<ProtocolPushedAuthorizationService>().StoreAsync(
+            ProtocolTestHost.SpaClientId,
+            new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["client_id"] = [ProtocolTestHost.SpaClientId],
+                ["response_type"] = ["code"],
+                ["redirect_uri"] = [ProtocolTestHost.SpaRedirectUri],
+                ["scope"] = ["openid"],
+                ["code_challenge"] = [Challenge],
+                ["code_challenge_method"] = ["S256"],
+            },
+            pushedTo,
+            CancellationToken.None);
+        var pushedUntil = (await host.GrantStore.GetAsync(stored.RequestUri))!.ExpiresAt;
+
+        var response = await client.GetAsync(
+            $"/connect/authorize?client_id={ProtocolTestHost.SpaClientId}&request_uri={Uri.EscapeDataString(stored.RequestUri)}");
+
+        Assert.Equal(accepted, response.StatusCode != HttpStatusCode.BadRequest);
+        AssertExtended(accepted, pushedUntil, (await host.GrantStore.GetAsync(stored.RequestUri))!.ExpiresAt);
     }
 
     public ValueTask DisposeAsync() => _factory.DisposeAsync();

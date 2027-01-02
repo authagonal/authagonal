@@ -548,6 +548,8 @@ public static class DeviceAuthorizationEndpoint
 
             data.IsApproved = true;
             data.SubjectId = subjectId;
+            // From the row the session was just checked against, so a proof after this is seen as one.
+            data.AddressProvenAt = approver is null ? null : Services.MovedAddress.ProvenAt(approver);
 
             // Off the approving browser's principal, which is the only place this state exists — the polling
             // device has no cookie. Same claims UserStoreOidcSubjectResolver.ResolveAsync reads for the
@@ -833,4 +835,10 @@ internal sealed class DeviceCodeData
     /// <see cref="SignInTenantId"/>, for a rule that pins a hosted domain.
     /// </summary>
     public string? SignInHostedDomain { get; set; }
+
+    /// <summary>
+    /// When the approver's address had last been proven as of the approval (see
+    /// <see cref="Services.MovedAddress.ProvenAt"/>), so that an approval from before a later proof buys nothing.
+    /// </summary>
+    public long? AddressProvenAt { get; set; }
 }

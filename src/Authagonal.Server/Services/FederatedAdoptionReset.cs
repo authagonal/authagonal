@@ -3,9 +3,20 @@ using Authagonal.Core.Constants;
 using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
 using Authagonal.Protocol.Services;
+using Authagonal.Server.Endpoints;
 using Microsoft.Extensions.Logging;
 
 namespace Authagonal.Server.Services;
+
+/// <summary>
+/// The account could not be written while it was being adopted, so nothing is to be linked to it. A sign-in sends
+/// the browser back on <see cref="Outcome"/>; other callers take it as any <see cref="InvalidOperationException"/>.
+/// </summary>
+internal sealed class AdoptionNotWrittenException(string message, AccountWriteOutcome outcome)
+    : InvalidOperationException(message)
+{
+    public AccountWriteOutcome Outcome { get; } = outcome;
+}
 
 /// <summary>
 /// What adopting an account by email does when that account never confirmed the address: whatever could sign in
@@ -138,7 +149,7 @@ public static class FederatedAdoptionReset
         if (outcome == AccountWriteOutcome.NotFound)
             throw new UserNotFoundException(userId);
         if (outcome != AccountWriteOutcome.Written)
-            throw new InvalidOperationException($"User {userId} could not be written while being adopted: {outcome}");
+            throw new AdoptionNotWrittenException($"User {userId} could not be written while being adopted: {outcome}", outcome);
     }
 
     // Made again on the account as stored where another write got there first. It throws unless written, so that
@@ -238,6 +249,26 @@ public static class FederatedAdoptionReset
     }
 
     /// <summary>
+    /// Removes the second factors once more, switches multi-factor off where none has been confirmed since, and
+    /// replaces the security stamp. Not cancellable, as the caller has made a change that cannot be asked for again.
+    /// </summary>
+    internal static async Task RemoveSecondFactorsAsync(string userId, IUserStore userStore, IMfaStore mfaStore)
+    {
+        await mfaStore.DeleteAllCredentialsAsync(userId, CancellationToken.None);
+        // Where this is not written, sign-in finds nothing to ask for and has the person enrol. The stamp is replaced
+        // in any case: one of those factors may have signed somebody in without a password.
+        await AccountWrite.ApplyAsync(userStore, userId, async user =>
+        {
+            if (user.MfaEnabled
+                && !(await mfaStore.GetCredentialsAsync(userId, CancellationToken.None)).Any(MfaSetupEndpoints.IsConfirmed))
+                user.MfaEnabled = false;
+            user.SecurityStamp = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            return true;
+        }, CancellationToken.None);
+    }
+
+    /// <summary>
     /// Ends the grants of <paramref name="userId"/>, and the access tokens they gave, but not the password links mailed
     /// to the address, an invitation's among them. Where the account also holds a password token that a sign-in handed
     /// out instead, those go too: the store removes grants by type.
@@ -261,5 +292,5 @@ public static class FederatedAdoptionReset
 
     private static async Task<AuthUser> ReadAsync(IUserStore userStore, string userId, CancellationToken ct) =>
         await userStore.GetAsync(userId, ct)
-        ?? throw new InvalidOperationException($"User {userId} disappeared while being adopted");
+        ?? throw new AdoptionNotWrittenException($"User {userId} disappeared while being adopted", AccountWriteOutcome.NotFound);
 }

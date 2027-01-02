@@ -119,19 +119,19 @@ Khi cập nhật, `""` đặt lại về mặc định emailAddress. Metadata c�
 
 | Endpoint | Mô tả |
 |---|---|
-| `GET /saml/{connectionId}/login?returnUrl=...&loginHint=...` | Bắt đầu SSO do SP khởi tạo. Dựng một AuthnRequest (được ký khi áp dụng) và chuyển hướng tới IdP. `loginHint` được truyền dưới dạng `login_hint` cho các IdP có hỗ trợ (Entra, Google). |
+| `GET /saml/{connectionId}/login?returnUrl=...&loginHint=...` | Bắt đầu SSO do SP khởi tạo. Dựng một AuthnRequest (được ký khi áp dụng) và chuyển hướng tới IdP. `loginHint` được truyền dưới dạng `login_hint` cho các IdP có hỗ trợ (Entra, Google). Giới hạn 60 lần mỗi phút cho mỗi kết nối và địa chỉ nguồn; vượt quá thì trả lời 429. |
 | `POST /saml/{connectionId}/acs` | Assertion Consumer Service. Nhận SAML Response, xác thực nó, tạo/đăng nhập người dùng. |
 | `GET /saml/{connectionId}/metadata` | Metadata XML của SP dùng để cấu hình IdP. |
 | `GET /saml/{connectionId}/logout?returnUrl=...` | Single Logout do SP khởi tạo. Kết thúc phiên cục bộ, rồi gửi một LogoutRequest tới IdP khi IdP hỗ trợ SLO. Yêu cầu người dùng xác nhận trước, trừ khi yêu cầu có kèm bằng chứng (xem bên dưới). |
-| `GET/POST /saml/{connectionId}/slo` | Endpoint Single Logout. Nhận các LogoutRequest do IdP khởi tạo (binding Redirect hoặc POST) và chặng LogoutResponse của SLO do SP khởi tạo. |
+| `GET/POST /saml/{connectionId}/slo` | Endpoint Single Logout. Nhận các LogoutRequest do IdP khởi tạo (binding Redirect hoặc POST) và chặng LogoutResponse của SLO do SP khởi tạo. Giới hạn 60 lần mỗi phút theo kết nối và địa chỉ nguồn, tính chung cả hai phương thức; vượt quá mức đó endpoint trả lời 429. |
 
 URL quay về sau đăng nhập được mang ở phía server trên AuthnRequest đã lưu (theo khóa request ID), không phải trong RelayState: đặc tả SAML giới hạn RelayState ở 80 byte và một số IdP cắt cụt nó. RelayState chỉ được xem xét với các flow do IdP khởi tạo.
 
 ## Giới hạn thông điệp {#message-limits}
 
-Mọi tài liệu SAML đến từ bên ngoài (response, assertion đã giải mã, thông điệp logout và metadata IdP dù được tải về hay dán vào) đều được kiểm tra trước khi nạp: không có DTD, các phần tử lồng nhau sâu tối đa 64 cấp (phần tử gốc tính là một), và tối đa 1.048.576 ký tự. Response còn bị giới hạn ở 512 KiB và thông điệp logout ở 256 KiB. SAML thực tế nằm rất xa dưới các mức này. Response hoặc thông điệp logout vượt giới hạn được trả lời như mọi thông điệp không đọc được khác; metadata dán vào bị từ chối với mã 400.
+Mọi tài liệu SAML đến từ bên ngoài (response, assertion đã giải mã, thông điệp logout và metadata IdP dù được tải về hay dán vào) đều được kiểm tra trước khi nạp: không có DTD, các phần tử lồng nhau sâu tối đa 32 cấp (phần tử gốc tính là một), và tối đa 1.048.576 ký tự. Response còn bị giới hạn ở 512 KiB và thông điệp logout ở 256 KiB. SAML thực tế nằm rất xa dưới các mức này. Response hoặc thông điệp logout vượt giới hạn được trả lời như mọi thông điệp không đọc được khác; metadata dán vào bị từ chối với mã 400.
 
-Cũng bước kiểm tra đó từ chối tài liệu có tổng cộng hơn 256 chú thích, phần CDATA và chỉ thị xử lý, hơn 64 khai báo namespace khác nhau (cùng tiền tố và tên được khai báo lại chỉ tính một lần), hoặc một giá trị thuộc tính dài hơn 8.192 ký tự. Chữ ký trên response, assertion hoặc thông điệp logout chỉ được đọc khi phần tử của nó không mang chữ ký nào khác, nó có đúng một reference và reference đó khai báo tối đa hai transform, mỗi cái là enveloped-signature hoặc một phép chuẩn hóa; mọi chữ ký khác được coi là chữ ký không xác minh được.
+Cũng bước kiểm tra đó từ chối tài liệu có tổng cộng hơn 256 chú thích, phần CDATA và chỉ thị xử lý, hơn 64 khai báo namespace khác nhau (cùng tiền tố và tên được khai báo lại chỉ tính một lần), một phần tử có hơn 256 thuộc tính (tính cả các khai báo namespace), hoặc một giá trị thuộc tính dài hơn 8.192 ký tự. Chữ ký trên response, assertion hoặc thông điệp logout chỉ được đọc khi phần tử của nó không mang chữ ký nào khác, nó có đúng một reference, reference đó khai báo tối đa hai transform, mỗi cái là enveloped-signature hoặc một phép chuẩn hóa, và `SignedInfo` của nó chỉ chứa các phần tử và thuộc tính mà schema [XML Signature](https://www.w3.org/TR/xmldsig-core1/) quy định cho nó, theo đúng thứ tự của schema, cùng với các khai báo namespace và `InclusiveNamespaces` của phép chuẩn hóa exclusive; mọi chữ ký khác được coi là chữ ký không xác minh được. Bên trong `SignedInfo`, `CanonicalizationMethod` và `Transform` không được chứa phần tử nào ngoài `InclusiveNamespaces`, `SignatureMethod` và `DigestMethod` không được chứa bất kỳ phần tử nào, và không thuộc tính `xml:` nào được chấp nhận. Metadata mang chữ ký nằm ngoài các quy tắc này bị từ chối.
 
 ## Cặp khóa SP và assertion được mã hóa {#sp-keypair--encrypted-assertions}
 

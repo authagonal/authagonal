@@ -270,4 +270,31 @@ public class GrantReconciliationTests(AzuriteFixture azurite)
 
         Assert.True(await ExistsAsync(t.Grants, hash, GrantEntity.GrantRowKey));
     }
+
+    /// <summary>The sweep finds a subject's partition under the key the store gave it.</summary>
+    [Theory]
+    [InlineData("a/b?c#d")]
+    [InlineData("user\tname")]
+    public async Task AGrantOfASubjectATableKeyRefuses_SurvivesTheSweep(string subject)
+    {
+        var t = CreateTables($"recon{Guid.NewGuid():N}");
+        var store = NewStore(t);
+        await store.StoreAsync(Grant("refused-subject-handle", subject));
+        var hash = TableGrantStore.HashKey("refused-subject-handle");
+
+        var sentinelHash = TableGrantStore.HashKey("sentinel-never-stored");
+        await t.ByExpiry.AddEntityAsync(new GrantByExpiryEntity
+        {
+            PartitionKey = ExpiryPk(sentinelHash),
+            RowKey = sentinelHash,
+            Type = "refresh_token",
+            ExpiresAt = Expiry,
+        });
+
+        await RunSweepUntilAsync(NewService(t), async () =>
+            !await ExistsAsync(t.ByExpiry, ExpiryPk(sentinelHash), sentinelHash));
+
+        Assert.True(await ExistsAsync(t.Grants, hash, GrantEntity.GrantRowKey));
+        Assert.Equal(subject, Assert.Single(await store.GetBySubjectAsync(subject)).SubjectId);
+    }
 }

@@ -69,8 +69,6 @@ curl -X POST https://auth.example.com/api/auth/register \
   -d '{
     "email": "grace@acme.com",
     "password": "a-strong-passphrase",
-    "firstName": "Grace",
-    "lastName": "Hopper",
     "customAttributes": { "org_name": "Acme Inc" }
   }'
 # → 201 Created (enumeration-neutral: the same response a brand-new signup returns)
@@ -80,7 +78,7 @@ A resposta é `201` com `{ "success": true, "userId": "..." }`. Na via de reivin
 valor descartável e não o ID real da conta, pelo que a resposta não pode ser usada para distinguir uma reivindicação de um
 registo totalmente novo.
 
-Ainda nada está ativo. O servidor **prepara** a palavra-passe e o perfil/atributos e envia por email uma nova
+Ainda nada está ativo. O servidor **prepara** a reivindicação e os seus atributos e envia por email uma nova
 hiperligação de verificação. O utilizador abre-a:
 
 ```
@@ -89,33 +87,56 @@ GET https://auth.example.com/api/auth/confirm-email?token=<from the email>
 
 Esse `GET` apenas apresenta uma página de confirmação com um clique (para que os analisadores de correio e os mecanismos de pré-carregamento de hiperligações que obtêm
 o URL não consumam o token). É **premir o botão** dessa página que submete
-`POST /api/auth/confirm-email` e que promove a credencial preparada e executa a promoção. O mesmo
+`POST /api/auth/confirm-email` e que comprova o endereço e executa a promoção.
+
+A palavra-passe enviada com o registo **não** é instalada, nem o nome próprio e o apelido: quem
+prime o botão não tem de ser quem se registou, e a página não lhe mostra nenhum deles. Em vez disso, o clique leva à
+escolha de uma palavra-passe, na página que uma ligação de reposição de palavra-passe abre (`/login/reset-password?p={token}`, válida durante
+[`Auth:PasswordResetExpiryMinutes`](configuration), 60 por predefinição). O envio do formulário a partir da página de confirmação
+redireciona para lá, e não para `/login?email_confirmed=1`, levando consigo o início de sessão do registo como faz uma ligação de
+reposição enviada por email: o seu `returnUrl` quando este leva de volta a este servidor e não indica nenhum pedido enviado, e, caso contrário, o seu
+`continue_client`. Um `returnUrl` com mais de 2048 caracteres é omitido. O mesmo
 `POST` aceita também o token como parâmetro de consulta ou num corpo JSON (`{ "token": "..." }`); um chamador JSON
-recebe `{ "message": "Email confirmed successfully.", "appLink": ... }`, enquanto o envio do formulário a partir da página
-redireciona para `/login?email_confirmed=1`, com o `continue_client` e o `returnUrl` do registo quando este os tinha. Um `returnUrl` com mais de 2048 caracteres é omitido.
-Depois disso, o utilizador inicia sessão normalmente com a sua nova palavra-passe.
+recebe `{ "message": "Email confirmed successfully.", "appLink": ..., "setPasswordUrl": ... }`, em que
+`setPasswordUrl` é o endereço completo dessa página, para onde o chamador deve enviar a pessoa.
+
+Os atributos personalizados que `Auth:ClaimAllowedAttributeKeys` permite **são** retirados do registo, e o clique
+aplica-os. A página também não os mostra, pelo que a sua aplicação deve tratar os seus valores como escritos por quem quer que
+tenha preenchido o formulário, e não pelo dono do endereço: verifique o que importa antes de o seu handler `Try` conceder o que quer que seja
+com base num deles.
+
+Depois de a escolher, o utilizador inicia sessão com ela. Premir de novo o botão de confirmação não dá uma segunda ligação. Se a
+página for fechada antes de ser escolhida uma palavra-passe, a conta continua sem ela, e
+[palavra-passe esquecida](auth-api#forgot-password) envia uma ligação para a mesma página: o servidor anota na conta que foi
+confirmada uma reivindicação do seu endereço, até que seja definida uma palavra-passe ou o endereço mude. Esse email só é enviado enquanto
+`Auth:AllowPasswordlessAccountClaim` estiver ligado, a conta estiver ativa, um registo não for enviado para uma ligação nem
+recusado, e for possível iniciar sessão no endereço com palavra-passe (o seu domínio não está encaminhado para nenhuma ligação, e nenhuma regra de login exclui
+a palavra-passe). «Palavra-passe esquecida» responde `200` quer envie um email quer não. Há uma recusa que depende do endereço: quando uma regra de login exclui a palavra-passe, todos os endereços desse domínio, com ou sem conta, recebem a resposta `403`. A uma conta sem palavra-passe cuja reivindicação
+nunca foi confirmada nada é enviado. Registar-se de novo também envia uma nova ligação, e é o caminho a seguir quando os
+atributos personalizados da conta não deixaram espaço para a nota.
 
 ### O que o servidor faz {#what-the-server-does}
 
 1. **Registo**: como a conta existe e não tem palavra-passe, o pedido é tratado como uma reivindicação. A
-   palavra-passe escolhida é transformada em hash em `PendingPasswordHash` (inerte, nenhuma via de autenticação a lê), e o nome próprio e o
-   apelido, mais os `customAttributes` permitidos, são preparados em `PendingClaimJson`. O security
+   palavra-passe enviada é transformada em hash em `PendingPasswordHash`, que apenas assinala que a reivindicação está pendente (nenhuma via de autenticação
+   a lê, e nunca se torna a palavra-passe da conta), e os `customAttributes` permitidos são preparados em
+   `PendingClaimJson`. O security
    stamp da conta é rodado no mesmo momento, o que invalida qualquer hiperligação de verificação que já esteja numa
    caixa de correio. A conta **não** é modificada de outra forma. É enviado um email de verificação mesmo que o
    email da conta já tenha sido confirmado pelo seu fluxo original: essa prova anterior pertencia a *outro*
-   interveniente, e a reivindicação precisa da sua própria. A hiperligação transporta um resumo `pc=` da credencial preparada para ela.
+   interveniente, e a reivindicação precisa da sua própria. A hiperligação transporta um resumo `pc=` do que foi preparado para ela.
 2. **Confirmação**: a confirmação é a prova de propriedade. O servidor verifica se a hiperligação está vinculada à
-   credencial *atualmente* preparada, aplica o perfil/atributos preparados, executa **`ReprovisionAsync`** (consulte a
-   secção seguinte) e depois promove `PendingPasswordHash` a `PasswordHash` e roda de novo o security stamp.
-   Se o aprovisionamento rejeitar a promoção, a credencial e o perfil preparados são descartados e a
-   conta continua sem palavra-passe e pode voltar a ser reivindicada, pelo que nada fica persistido pela metade. Numa conta cujo
-    [endereço um diretório mudou](scim#a-change-of-address) e que ninguém comprovou, a confirmação remove primeiro os segundos
-    fatores, as passkeys, os inícios de sessão da empresa e as sessões anteriores: quem a reivindica é tomado por alguém novo. Quando no endereço não é possível iniciar sessão com palavra-passe (o seu domínio está encaminhado para uma ligação, ou uma regra de login exclui a palavra-passe), uma conta assim não pode ser reivindicada, e uma reivindicação feita antes é recusada no clique com `address_changed_contact_admin`.
+   reivindicação *atualmente* preparada, aplica os atributos preparados, executa **`ReprovisionAsync`** (consulte a
+   secção seguinte) e depois descarta `PendingPasswordHash`, roda de novo o security stamp e envia a pessoa
+   para escolher uma palavra-passe. Se o aprovisionamento rejeitar a promoção, a reivindicação e os atributos preparados são descartados
+   e a conta continua sem palavra-passe e pode voltar a ser reivindicada, pelo que nada fica persistido pela metade. Numa conta cujo
+   [endereço um diretório mudou](scim#a-change-of-address) e que ninguém comprovou, a confirmação remove primeiro os segundos
+   fatores, as passkeys, os inícios de sessão da empresa e as sessões anteriores: quem a reivindica é tomado por alguém novo. Quando no endereço não é possível iniciar sessão com palavra-passe (o seu domínio está encaminhado para uma ligação, ou uma regra de login exclui a palavra-passe), uma conta assim não pode ser reivindicada, e uma reivindicação feita antes é recusada no clique com `address_changed_contact_admin`.
 
-Se for submetida uma segunda reivindicação antes de a primeira ser confirmada, esta substitui a credencial preparada e a
+Se for submetida uma segunda reivindicação antes de a primeira ser confirmada, esta substitui a que estava preparada e a
 primeira hiperligação deixa de funcionar: confirmá-la responde `claim_superseded` (JSON `400`, ou um redirecionamento para
 `/login?error=claim_superseded` a partir da página de confirmação, com os mesmos dois parâmetros). Uma hiperligação sem resumo `pc=`, como uma proveniente
-de uma ação de administração "enviar email de verificação", também falha desta forma enquanto houver uma credencial preparada. Em ambos os casos,
+de uma ação de administração "enviar email de verificação", também falha desta forma enquanto houver uma reivindicação preparada. Em ambos os casos,
 o utilizador pede uma nova hiperligação registando-se de novo.
 
 O ID de utilizador nunca muda, pelo que o acesso de convidado a projetos, a vinculação SCIM, as associações a grupos, tudo isso, sobrevive
@@ -196,6 +217,9 @@ Diga a lista de permissões o que disser, o filtro aplica sempre estes limites e
 os violar (o registo tem êxito na mesma):
 
 - no máximo 32 atributos, com chaves até 64 caracteres e valores até 1024 caracteres;
+- no máximo 12 000 caracteres no conjunto, como o JSON em que são guardados, em que um carácter fora de ASCII,
+  e pontuação como `<` ou `&`, ocupa seis. Um atributo que ultrapassasse o limite é descartado, e os posteriores que ainda
+  caibam são mantidos;
 - estas chaves reservadas nunca são aceites, mesmo que constem de `ClaimAllowedAttributeKeys`: `federated_connection`,
   `org_id`, `roles`, `groups`, `sub`, `iss`, `aud`, `scope`, `client_id`, `sid`, `acr`, `amr`, `email`,
   `email_verified`.
@@ -206,12 +230,14 @@ O mesmo filtro é aplicado ao registo self-service normal (que não é uma reivi
 
 - **Conhecer o email não basta.** A reivindicação só é concluída quando a caixa de correio da própria conta recebe e
   confirma a hiperligação de verificação. Um atacante que conheça o endereço nunca recebe o email.
-- **Uma credencial preparada de cada vez.** A hiperligação está vinculada à credencial preparada para ela, pelo que uma reivindicação posterior
-  não pode ser promovida por uma hiperligação anterior (`claim_superseded`).
+- **Uma reivindicação preparada de cada vez.** A hiperligação está vinculada à reivindicação preparada para ela, pelo que uma reivindicação posterior
+  não pode ser aplicada por uma hiperligação anterior (`claim_superseded`).
 - **Uma credencial real nunca é substituída.** Só uma conta sem `PasswordHash` pode ser reivindicada; uma reivindicação
   contra uma conta com credencial recebe a resposta normal de duplicado, neutra quanto à enumeração.
-- **Nada fica ativo antes da confirmação.** A palavra-passe preparada não permite autenticar, e o
-  perfil/atributos preparados não são aplicados, até à confirmação. Uma promoção rejeitada reverte tudo.
+- **Quem se registou não define a palavra-passe.** A que foi escrita no registo nunca inicia sessão; a
+  pessoa que recebe o email escolhe a sua.
+- **Nada fica ativo antes da confirmação.** Os atributos preparados não são aplicados até à confirmação. Uma
+  promoção rejeitada reverte tudo.
 - **A injeção de atributos é limitada** por `ClaimAllowedAttributeKeys`.
 
 ## Relacionado {#related}

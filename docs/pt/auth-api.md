@@ -115,7 +115,7 @@ GET  /api/auth/confirm-email?token={token}
 POST /api/auth/confirm-email?token={token}
 ```
 
-Confirma o endereço de email do utilizador com o token do email de verificação. `GET` é a hiperligação clicável do email: apresenta uma página de um só clique e não altera nada. O botão da página envia o token por `POST`, e o navegador é redirecionado para `/login?email_confirmed=1`. Um programa que chame `POST` recebe JSON (o token também pode ser enviado num corpo JSON como `{ "token": "..." }`); a resposta inclui um `appLink` opcional (destino "continuar para a aplicação"). Numa conta já confirmada, premir o botão não esgota a hiperligação, a menos que essa ação conclua a reivindicação de uma conta sem palavra-passe: até a hiperligação expirar, o endereço da conta mudar ou outra coisa alterar o carimbo de segurança da conta (uma reposição de palavra-passe, por exemplo), premi-lo de novo aceita o convite que estiver aberto nesse momento.
+Confirma o endereço de email do utilizador com o token do email de verificação. `GET` é a hiperligação clicável do email: apresenta uma página de um só clique e não altera nada. O botão da página envia o token por `POST`, e o navegador é redirecionado para `/login?email_confirmed=1`. Um programa que chame `POST` recebe JSON (o token também pode ser enviado num corpo JSON como `{ "token": "..." }`); a resposta inclui um `appLink` opcional (destino "continuar para a aplicação"). Uma confirmação que conclui a [reivindicação de uma conta sem palavra-passe](user-upgrade) leva, em vez disso, à escolha de uma palavra-passe: o navegador é redirecionado para `/login/reset-password?p={token}`, e a resposta JSON traz o endereço completo dessa página em `setPasswordUrl` (`null` nos outros casos). Numa conta já confirmada, premir o botão não esgota a hiperligação, a menos que essa ação conclua a reivindicação de uma conta sem palavra-passe: até a hiperligação expirar, o endereço da conta mudar ou outra coisa alterar o carimbo de segurança da conta (uma reposição de palavra-passe, por exemplo), premi-lo de novo aceita o convite que estiver aberto nesse momento.
 
 Quando o registo veio de um início de sessão, todos os endereços `/login` para onde o navegador é levado mantêm-no: `continue_client` indica o cliente e `returnUrl` contém o pedido ao qual regressar, cada um quando o registo o tinha. Um `returnUrl` com mais de 2048 caracteres é omitido. Isso abrange o redirecionamento de sucesso, os redirecionamentos com `error=` e a hiperligação de início de sessão nas respostas de expirado e de já confirmado da página de um só clique.
 
@@ -168,7 +168,7 @@ Content-Type: application/json
 }
 ```
 
-Devolve sempre `200` (proteção contra enumeração). Se o utilizador existir e tiver palavra-passe, ou se um diretório [mudou o endereço da conta](scim#a-change-of-address) e ninguém o comprovou, envia um email de reposição. A uma conta assim nada é enviado quando uma reposição de palavra-passe [não é uma via de entrada](scim#how-the-person-gets-back-in).
+Devolve `200` quer a conta exista quer não (proteção contra enumeração), a menos que o pedido seja recusado: demasiados pedidos do mesmo endereço (`429`), uma verificação antibot falhada onde esteja configurada uma (`400`), ou a regra de login abaixo (`403`). Nenhum destes casos depende da conta. Se o utilizador existir e tiver palavra-passe, ou se um diretório [mudou o endereço da conta](scim#a-change-of-address) e ninguém o comprovou, ou se a [reivindicação de uma conta sem palavra-passe](user-upgrade) foi confirmada e nenhuma palavra-passe foi escolhida, envia um email de reposição. A uma conta assim nada é enviado quando uma reposição de palavra-passe [não é uma via de entrada](scim#how-the-person-gets-back-in).
 
 O parâmetro de consulta opcional `returnUrl` (`POST /api/auth/forgot-password?returnUrl=...`) é o início de sessão que a pessoa está a deixar. A interface de início de sessão predefinida envia-o. A ligação de reposição leva-o consigo:
 
@@ -199,7 +199,7 @@ Content-Type: application/json
 | `token_expired` | O token expirou (validade predefinida de 60 minutos, configurável através de `Auth:PasswordResetExpiryMinutes`) |
 | `concurrent_update` | A conta continuou a mudar enquanto a palavra-passe era escrita (`409`). Nada foi alterado e a ligação continua a poder ser usada. |
 | `sign_in_method_not_allowed` | A organização do usuário armazenado não permite senha (`403`, com `allowedMethods`). É verificado no resgate do token, então também cobre um link enviado antes da regra, e o token não é gasto. |
-| `address_changed_contact_admin` | O domínio do endereço está [encaminhado para uma ligação](scim#how-the-person-gets-back-in), e a conta, cujo [endereço um diretório mudou](scim#a-change-of-address) e que ninguém comprovou, ainda tem um início de sessão da empresa, uma passkey ou um segundo fator (`403`). Nada é removido e o token não é gasto. A ligação de um convite reenviado funciona. |
+| `address_changed_contact_admin` | O domínio do endereço está [encaminhado para uma ligação](scim#how-the-person-gets-back-in), e a conta, cujo [endereço um diretório mudou](scim#a-change-of-address) e que ninguém comprovou, ainda tem um início de sessão da empresa, uma passkey ou um segundo fator (`403`). Nada é removido e o token não é gasto. Só é recusada uma conta que ainda tenha um destes três. Por isso, a ligação de um convite que foi enviado de novo antes de o domínio ser encaminhado continua a funcionar, porque voltar a enviar o convite já os tinha removido a todos. |
 
 Em uma conta cujo [endereço um diretório mudou](scim#a-change-of-address) e que ninguém comprovou, só funciona um link enviado ao novo endereço; qualquer outro token é `invalid_token`. Resgatá-lo remove primeiro a senha anterior, os segundos fatores, as passkeys, os logins da empresa e as sessões, e depois define a senha e confirma o endereço.
 
@@ -423,7 +423,7 @@ Com um segundo fator ativo na conta, `totp/setup`, `totp/confirm`, `webauthn/set
 { "error": "mfa_required", "message": "Sign in again with your second factor to change your sign-in methods." }
 ```
 
-O primeiro fator pode ser inscrito a partir de uma sessão iniciada apenas com palavra-passe. O carimbo de segurança é renovado antes de o fator ficar ativo, pelo que as outras sessões terminam, e a atual é emitida de novo. Estes endpoints respondem `401` a uma sessão ou a um token de configuração emitidos com um carimbo anterior, e `/api/auth/mfa/verify` responde `invalid_challenge` a um desafio nessas condições. Uma ligação de verificação de email enviada antes da inscrição também deixa de funcionar. Um utilizador com palavra-passe confirma o endereço através de uma reposição de palavra-passe; para uma conta sem palavra-passe, um administrador envia um novo email de verificação (`POST /api/v1/profile/{userId}/send-verification-email`, consulte a [API de administração](admin-api#send-verification-email)).
+O primeiro fator pode ser inscrito a partir de uma sessão iniciada apenas com palavra-passe. O carimbo de segurança é renovado antes de o fator ficar ativo, pelo que as outras sessões terminam, e a atual é emitida de novo. Estes endpoints respondem `401` a uma sessão emitida com um carimbo anterior. Um token de configuração emitido com um carimbo anterior recebe `401` enquanto a conta não tiver nenhum segundo fator ativo, e `403` `mfa_required` assim que tiver um. `/api/auth/mfa/verify` responde `invalid_challenge` a um desafio emitido com um carimbo anterior. Uma ligação de verificação de email enviada antes da inscrição também deixa de funcionar. Um utilizador com palavra-passe confirma o endereço através de uma reposição de palavra-passe; para uma conta sem palavra-passe, um administrador envia um novo email de verificação (`POST /api/v1/profile/{userId}/send-verification-email`, consulte a [API de administração](admin-api#send-verification-email)).
 
 ### Estado da MFA {#mfa-status}
 
@@ -459,6 +459,8 @@ POST /api/auth/mfa/totp/confirm
 Quando a confirmação é o último passo de um início de sessão com palavra-passe de um utilizador assinalado para alterar a palavra-passe (foi feita com um token de configuração), o registo mantém-se, o token de configuração é consumido e a resposta é `403 password_change_required` com um `resetToken` (ver [Início de sessão](#login)). A confirmação de WebAuthn que se segue faz o mesmo.
 
 Com um token de configuração, confirmar conclui um início de sessão, por isso uma conta bloqueada é recusada com `423 locked_out`, tal como `/api/auth/mfa/verify` a recusa. Isto aplica-se também à confirmação de WebAuthn que se segue.
+
+Confirmar um primeiro fator ativa também a autenticação multifator na conta. Quando isso não pode ser escrito porque a conta continua a mudar, o fator é novamente removido e a resposta é `409 concurrent_update`: nada foi inscrito. Comece de novo a configuração a partir da mesma sessão, ou com o mesmo token de configuração, que expira quando teria expirado; se entretanto outra pessoa tiver terminado as sessões da conta, inicie sessão de novo. Isto aplica-se também à confirmação WebAuthn abaixo.
 
 ### Configuração de WebAuthn / chave de acesso {#webauthn--passkey-setup}
 
@@ -626,7 +628,11 @@ Devolve os metadados do token:
 
 Os tokens inativos ou inválidos devolvem `{ "active": false }`. Suporta tanto tokens de acesso JWT como tokens de atualização opacos.
 
+Quando um diretório deu à conta do token outro endereço de email, a resposta é `{ "active": false }` até o novo endereço ser comprovado, e assim continua depois disso para um token anterior à comprovação (ver [Uma mudança de endereço](scim#a-change-of-address)).
+
 Um servidor que não leu nenhuma chave de assinatura não consegue avaliar um JWT e responde `503` `temporarily_unavailable` com `Retry-After: 30`, e não `{ "active": false }`; um token de atualização, que não precisa de chave, continua a ser inspecionado.
+
+Um armazenamento que não possa ser lido enquanto o token é avaliado faz o pedido falhar com `500` `server_error`, para que `{ "active": false }` nunca seja a resposta para um token que ninguém conseguiu verificar. Volte a perguntar.
 
 ## Endpoints de consentimento {#consent-endpoints}
 

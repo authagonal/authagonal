@@ -39,7 +39,7 @@ public sealed class UserLoginEntity : ITableEntity
     /// </summary>
     public static UserLoginEntity FromModelReverse(ExternalLoginInfo login) => new()
     {
-        PartitionKey = login.UserId,
+        PartitionKey = TableKey.ForUserId(login.UserId),
         RowKey = $"{LoginRowKeyPrefix}{login.Provider}|{login.ProviderKey}",
         UserId = login.UserId,
         Provider = login.Provider,

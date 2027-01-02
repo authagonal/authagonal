@@ -535,9 +535,11 @@ internal sealed class BffRefreshCoordinator(
     private async Task RevokeQuietlyAsync(BffTenantConfig tenant, string refreshToken) =>
         await Task.WhenAny(RevokeWithRetryAsync(tenant, refreshToken), Task.Delay(RevokeTimeout));
 
-    /// <summary>Never faults.</summary>
+    /// <summary>Never faults. A <c>Retry-After</c> longer than what is left of <see cref="RevokeTimeout"/> ends it
+    /// after the first attempt.</summary>
     private async Task RevokeWithRetryAsync(BffTenantConfig tenant, string refreshToken)
     {
+        var elapsed = Stopwatch.StartNew();
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -546,9 +548,11 @@ internal sealed class BffRefreshCoordinator(
                 await tokens.RevokeAsync(tenant, refreshToken, cts.Token).WaitAsync(cts.Token);
                 return;
             }
-            catch (Exception) when (attempt == 1)
+            catch (Exception ex) when (
+                attempt == 1 && !((ex as BffTokenException)?.RetryAfter > RevokeTimeout - elapsed.Elapsed))
             {
-                await Task.Delay(RevokeRetryDelay);
+                var asked = (ex as BffTokenException)?.RetryAfter;
+                await Task.Delay(asked > RevokeRetryDelay ? asked.Value : RevokeRetryDelay);
             }
             catch (Exception ex)
             {

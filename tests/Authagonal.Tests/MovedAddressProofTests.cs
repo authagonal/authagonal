@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -7,6 +8,7 @@ using Authagonal.Core.Models;
 using Authagonal.Core.Stores;
 using Authagonal.Server.Services;
 using Authagonal.Tests.Infrastructure;
+using Microsoft.IdentityModel.JsonWebTokens;
 using static Authagonal.Tests.Infrastructure.MovedAddressHost;
 
 namespace Authagonal.Tests;
@@ -275,7 +277,7 @@ public sealed class MovedAddressProofTests : IAsyncLifetime
             await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, lastName = "Hopper" }));
             await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, emailConfirmed = false }));
             Assert.True(await _host.WaitsForProofAsync(userId));
-            await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, emailConfirmed = true }));
+            await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = moved, emailConfirmed = true }));
         }
 
         Assert.False(await _host.WaitsForProofAsync(userId));
@@ -297,9 +299,60 @@ public sealed class MovedAddressProofTests : IAsyncLifetime
         await _host.MoveAsync("put", userId, Grace);
         Assert.True((await _host.AccountAsync(userId)).EmailConfirmed);
 
-        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, emailConfirmed = true }));
+        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = Grace, emailConfirmed = true }));
 
         Assert.Equal("200", await _host.LoginAsync(Grace, AdasPassword));
+    }
+
+    /// <summary>
+    /// A form that sends back the confirmation it was shown, or an administrator who looked before the directory moved
+    /// the account, has not vouched for the new address: the request has to name it.
+    /// </summary>
+    [Theory]
+    [InlineData("emailConfirmed", null)]
+    [InlineData("emailConfirmed", Ada)]
+    [InlineData("emailConfirmed", "somebody@acme.test")]
+    [InlineData("emailVerified", null)]
+    public async Task AConfirmationThatDoesNotNameTheNewAddress_ChangesNothing(string field, string? named)
+    {
+        var userId = await _host.CreateAsync("tenant");
+        await _host.SetPasswordAsync(userId);
+        await _host.MoveAsync("put", userId, Grace);
+        var before = await _host.AccountAsync(userId);
+
+        var response = await _host.Admin.PutAsJsonAsync("/api/v1/profile",
+            new Dictionary<string, object?> { ["userId"] = userId, ["lastName"] = "Hopper", ["email"] = named, [field] = true });
+
+        Assert.Equal("409 confirmed_email_required", await AnswerAsync(Task.FromResult(response)));
+        Assert.Contains("as \"email\"", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("error_description").GetString(), StringComparison.Ordinal);
+        var account = await _host.AccountAsync(userId);
+        Assert.Equal((before.Email, before.LastName, before.EmailConfirmed, before.SecurityStamp),
+            (account.Email, account.LastName, account.EmailConfirmed, account.SecurityStamp));
+        Assert.True(await _host.WaitsForProofAsync(userId));
+        Assert.Equal("403 address_changed", await _host.LoginAsync(Grace, AdasPassword));
+
+        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile",
+            new { userId, email = Grace.ToUpperInvariant(), emailConfirmed = true }));
+
+        Assert.Equal(Grace, (await _host.AccountAsync(userId)).Email);
+        Assert.Equal("200", await _host.LoginAsync(Grace, AdasPassword));
+    }
+
+    /// <summary>With no address waiting, the request means what it did, and <c>email</c> changes nothing.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("somebody@acme.test")]
+    public async Task AConfirmationOfAnUnmovedAccount_NeedsNoAddress(string? named)
+    {
+        var userId = await _host.CreateAsync("tenant");
+        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, emailConfirmed = false }));
+
+        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = named, emailConfirmed = true }));
+
+        var account = await _host.AccountAsync(userId);
+        Assert.True(account.EmailConfirmed);
+        Assert.Equal(Ada, account.Email);
     }
 
     /// <summary>A click on the mailed link does not say whose click it was.</summary>
@@ -353,7 +406,7 @@ public sealed class MovedAddressProofTests : IAsyncLifetime
         await _host.SetPasswordAsync(userId, GracesPassword);
 
         Assert.Equal("403 address_changed", await _host.LoginAsync(Grace, GracesPassword));
-        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, emailConfirmed = true }));
+        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = Grace, emailConfirmed = true }));
         Assert.Equal("200", await _host.LoginAsync(Grace, GracesPassword));
     }
 
@@ -412,7 +465,7 @@ public sealed class MovedAddressProofTests : IAsyncLifetime
         await _host.MoveAsync("put", userId, Grace);
         await OkAsync(_host.Admin.PostAsync($"/api/v1/profile/{userId}/resend-invite", null));
 
-        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, emailConfirmed = true }));
+        await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = Grace, emailConfirmed = true }));
 
         Assert.Equal("200", await _host.ResetAsync(_host.LinkToken("password_reset", Grace)));
         Assert.Equal("200", await _host.LoginAsync(Grace, GracesPassword));
@@ -445,7 +498,7 @@ public sealed class MovedAddressProofTests : IAsyncLifetime
 
         return (userId, tokens, proof switch
         {
-            "profile" => () => OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, emailConfirmed = true })),
+            "profile" => () => OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = Grace, emailConfirmed = true })),
             "token" => () => OkAsync(_host.Admin.PostAsJsonAsync(
                 "/api/v1/profile/confirm-email", new { token = _host.LinkToken("verification", Grace) })),
             _ => async () => Assert.Equal("/", await _host.FederateAsync(_host.Browser(), kind, connection, AdasSubject, Grace)),
@@ -469,13 +522,20 @@ public sealed class MovedAddressProofTests : IAsyncLifetime
         await _host.EnrolTotpAsync(userId);
         await _host.MoveAsync("put", userId, Grace);
 
-        await OkAsync(_host.Browser().PostAsJsonAsync("/api/auth/register", new { email = Grace, password = GracesPassword }));
+        const string typed = "SomebodyElses1!";
+        await OkAsync(_host.Browser().PostAsJsonAsync("/api/auth/register", new { email = Grace, password = typed }));
         Assert.True(await _host.WaitsForProofAsync(userId));
-        await OkAsync(_host.Browser().PostAsJsonAsync("/api/auth/confirm-email", new { token = _host.LinkToken("verification", Grace) }));
+        var confirmed = await OkAsync(
+            _host.Browser().PostAsJsonAsync("/api/auth/confirm-email", new { token = _host.LinkToken("verification", Grace) }));
 
         Assert.False(await _host.WaitsForProofAsync(userId));
         Assert.Empty(await _host.LoginsAsync(userId));
         Assert.Empty(await _host.Mfa.GetCredentialsAsync(userId));
+        // The password typed at registration does not become the account's.
+        Assert.NotEqual("200", await _host.LoginAsync(Grace, typed));
+        // The answer to the click leads to where the mailbox's reader chooses one.
+        var link = new Uri(confirmed.GetProperty("setPasswordUrl").GetString()!);
+        Assert.Equal("200", await _host.ResetAsync(HttpUtility.ParseQueryString(link.Query)["p"]!));
         var browser = _host.Browser();
         Assert.Equal("200", await AnswerAsync(_host.RequestLoginAsync(browser, Grace, GracesPassword)));
         Assert.True(await HasSessionAsync(browser));
@@ -766,7 +826,226 @@ public sealed class MovedAddressProofTests : IAsyncLifetime
         Assert.DoesNotContain(UserInviteOperations.ConfirmedByLinkAttribute, (await _host.AccountAsync(userId)).CustomAttributes.Keys);
     }
 
+    // ── issued or signed in before the proof ────────────────────────────────────
+
+    /// <summary>
+    /// A token no refresh token records, which a move cannot revoke: refused while the address waits, and still after
+    /// somebody has proven it.
+    /// </summary>
+    [Theory]
+    [InlineData("reset")]
+    [InlineData("profile")]
+    [InlineData("oidc")]
+    public async Task AnAccessTokenFromBeforeTheProof_StaysRefused(string proof)
+    {
+        await LetTheClientExchangeAsync();
+        var userId = await _host.CreateAsync("tenant");
+        await _host.SetPasswordAsync(userId);
+        var connection = await _host.ConnectionAsync("oidc", null, "acme.test");
+        await _host.LeaveThePasswordAsync();
+        Assert.Equal("/", await _host.FederateAsync(_host.Browser(), "oidc", connection, AdasSubject, Ada));
+        var browser = _host.Browser();
+        await OkAsync(_host.RequestLoginAsync(browser, Ada, AdasPassword));
+        var access = await UnrecordedTokenAsync(browser);
+        var exchanged = (await OkAsync(ExchangeAsync(access))).GetProperty("access_token").GetString()!;
+        Assert.Equal(200, await _host.UserinfoAsync(access));
+        Assert.True(await ActiveAsync(access));
+
+        await _host.MoveAsync("put", userId, Grace);
+        Assert.False(await ActiveAsync(access));
+        var theirs = await ProveAndSignInAsync(proof, userId, connection);
+
+        foreach (var earlier in new[] { access, exchanged })
+        {
+            Assert.Equal(401, await _host.UserinfoAsync(earlier));
+            Assert.False(await ActiveAsync(earlier));
+            Assert.Equal("400 invalid_grant", await AnswerAsync(ExchangeAsync(earlier)));
+        }
+
+        // Whoever proved the address is refused nothing, the moment they are in.
+        var next = await UnrecordedTokenAsync(theirs);
+        Assert.Equal(200, await _host.UserinfoAsync(next));
+        Assert.True(await ActiveAsync(next));
+        await OkAsync(ExchangeAsync(next));
+        var tokens = await _host.TokensAsync(theirs);
+        Assert.True(await ActiveAsync(tokens.Refresh));
+        Assert.Equal("200", await _host.RefreshAsync(tokens.Refresh));
+    }
+
+    /// <summary>
+    /// Within one second, which is as finely as iat counts: a token from before the proof is refused, and one given
+    /// to whoever proved the address is not.
+    /// </summary>
+    [Fact]
+    public async Task AnAccessToken_IsPlacedAgainstTheProofToTheMillisecond()
+    {
+        var userId = await _host.CreateAsync("tenant");
+        await _host.SetPasswordAsync(userId);
+        var browser = _host.Browser();
+        await OkAsync(_host.RequestLoginAsync(browser, Ada, AdasPassword));
+        var access = await UnrecordedTokenAsync(browser);
+        var token = new JsonWebToken(access);
+        // The id begins with the milliseconds of issue.
+        var issued = Convert.ToInt64(token.Id[..12], 16);
+        Assert.Equal(token.GetPayloadValue<long>("iat"), issued / 1000);
+
+        foreach (var (provenAt, expected) in new[] { (issued - 1, 200), (issued, 401), (issued + 1, 401) })
+        {
+            await _host.ChangeAsync(userId, a => a.CustomAttributes[MovedAddress.ProvenAttribute] = provenAt.ToString(CultureInfo.InvariantCulture));
+            Assert.Equal(expected, await _host.UserinfoAsync(access));
+        }
+    }
+
+    /// <summary>A resource server is told nothing is good while the address waits to be proven.</summary>
+    [Fact]
+    public async Task IntrospectionWhileTheAddressWaits_SaysInactive()
+    {
+        var userId = await _host.CreateAsync("tenant");
+        await _host.MoveAsync("put", userId, Grace);
+        // Later than the move by the whole seconds a token counts in.
+        await Task.Delay(TimeSpan.FromSeconds(1.1));
+        var minted = await OkAsync(_host.Admin.PostAsync(
+            $"/api/v1/token?clientId={AuthagonalTestFactory.TestClientId}&userId={userId}&scopes={Uri.EscapeDataString("openid email offline_access")}", null));
+
+        Assert.False(await ActiveAsync(minted.GetProperty("access_token").GetString()!));
+        Assert.False(await ActiveAsync(minted.GetProperty("refresh_token").GetString()!));
+    }
+
+    /// <summary>
+    /// A request under way when the address moved stores its refresh token only once the new address has been proven.
+    /// </summary>
+    [Theory]
+    [InlineData("code")]
+    [InlineData("device")]
+    public async Task ARefreshTokenStoredAfterTheProofForAnEarlierSignIn_IsRefused(string request)
+    {
+        var userId = await _host.CreateAsync("tenant");
+        await _host.SetPasswordAsync(userId);
+        var browser = _host.Browser();
+        await OkAsync(_host.RequestLoginAsync(browser, Ada, AdasPassword));
+        var send = request == "code" ? await AuthorizedAsync(browser) : await ApprovedDeviceAsync(browser, "openid offline_access");
+        MoveAndProveBeforeTheNext(PersistedGrantTypes.RefreshToken, userId);
+
+        var late = (await OkAsync(send())).GetProperty("refresh_token").GetString()!;
+
+        Assert.Null(_host.OnGrantCall);
+        Assert.False(await _host.WaitsForProofAsync(userId));
+        Assert.Equal("400 invalid_grant", await _host.RefreshAsync(late));
+        Assert.False(await ActiveAsync(late));
+        // Refused as any refresh is: nothing is revoked over it.
+        Assert.Contains(await _host.Grants.GetBySubjectAsync(userId), g => g.Type == PersistedGrantTypes.RefreshToken);
+        var theirs = _host.Browser();
+        await OkAsync(_host.RequestLoginAsync(theirs, Grace, GracesPassword));
+        Assert.Equal("200", await _host.RefreshAsync((await _host.TokensAsync(theirs)).Refresh));
+    }
+
+    /// <summary>
+    /// The authorization or the device approval was under way when the address moved, and is written once the new
+    /// address has been proven.
+    /// </summary>
+    [Theory]
+    [InlineData("code")]
+    [InlineData("device")]
+    public async Task ASignInWrittenAfterTheProof_GivesNoTokens(string request)
+    {
+        var userId = await _host.CreateAsync("tenant");
+        await _host.SetPasswordAsync(userId);
+        var browser = _host.Browser();
+        await OkAsync(_host.RequestLoginAsync(browser, Ada, AdasPassword));
+        MoveAndProveBeforeTheNext(
+            request == "code" ? PersistedGrantTypes.AuthorizationCode : PersistedGrantTypes.DeviceCode, userId,
+            // The device's request is stored once before anybody approves it.
+            approved: request == "device");
+
+        var redeem = request == "code" ? await AuthorizedAsync(browser) : await ApprovedDeviceAsync(browser);
+
+        Assert.Null(_host.OnGrantCall);
+        Assert.False(await _host.WaitsForProofAsync(userId));
+        Assert.Equal("400 invalid_grant", await AnswerAsync(redeem()));
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// A directory moves the account and Grace resets the password, between a request's last look at the account and
+    /// its write of the next grant of this type.
+    /// </summary>
+    private void MoveAndProveBeforeTheNext(string type, string userId, bool approved = false) =>
+        _host.OnGrantCall = async (method, args) =>
+        {
+            if (method != nameof(IGrantStore.StoreAsync) || ((PersistedGrant)args[0]!).Type != type
+                || (approved && ((PersistedGrant)args[0]!).SubjectId != userId)) return;
+            _host.OnGrantCall = null;
+            await _host.MoveAsync("put", userId, Grace);
+            Assert.Equal("200", await _host.ResetAsync(await _host.ResetLinkAsync(Grace)));
+        };
+
+    /// <summary>Proves Grace's address the given way, and signs in whoever proved it.</summary>
+    private async Task<HttpClient> ProveAndSignInAsync(string proof, string userId, string connection)
+    {
+        var browser = _host.Browser();
+        if (proof == "oidc")
+        {
+            Assert.Equal("/", await _host.FederateAsync(browser, "oidc", connection, AdasSubject, Grace));
+            return browser;
+        }
+
+        var password = AdasPassword;
+        if (proof == "reset")
+        {
+            Assert.Equal("200", await _host.ResetAsync(await _host.ResetLinkAsync(Grace)));
+            password = GracesPassword;
+        }
+        else
+        {
+            await OkAsync(_host.Admin.PutAsJsonAsync("/api/v1/profile", new { userId, email = Grace, emailConfirmed = true }));
+        }
+
+        await OkAsync(_host.RequestLoginAsync(browser, Grace, password));
+        return browser;
+    }
+
+    /// <summary>An access token with no refresh token to record it.</summary>
+    private async Task<string> UnrecordedTokenAsync(HttpClient browser)
+    {
+        var tokens = await OkAsync((await AuthorizedAsync(browser, "openid email"))());
+        Assert.False(tokens.TryGetProperty("refresh_token", out var refresh) && refresh.GetString() is not null);
+        return tokens.GetProperty("access_token").GetString()!;
+    }
+
+    /// <summary>
+    /// What introspection says: to the admin client, which the test client's access tokens are addressed to, or of a
+    /// refresh token to the test client itself, made confidential for the one question as the endpoint demands.
+    /// </summary>
+    private async Task<bool> ActiveAsync(string token)
+    {
+        var clients = _host.Factory.ClientStore;
+        var admin = (await clients.GetAsync(AuthagonalTestFactory.AdminClientId))!;
+        var client = (await clients.GetAsync(AuthagonalTestFactory.TestClientId))!;
+        var caller = token.Contains('.') ? admin : client;
+        if (ReferenceEquals(caller, admin))
+            admin.Audiences = [.. admin.Audiences.Union(client.Audiences)];
+        else
+            (client.RequireClientSecret, client.ClientSecretHashes) = (true, admin.ClientSecretHashes);
+        await clients.UpsertAsync(caller);
+
+        var answer = await OkAsync(_host.Browser().PostAsync("/connect/introspect", new FormUrlEncodedContent(
+            new Dictionary<string, string>
+            {
+                ["token"] = token,
+                ["client_id"] = caller.ClientId,
+                ["client_secret"] = AuthagonalTestFactory.AdminClientSecret,
+            })));
+
+        if (ReferenceEquals(caller, client))
+        {
+            (client.RequireClientSecret, client.ClientSecretHashes) = (false, []);
+            await clients.UpsertAsync(client);
+        }
+
+        return answer.GetProperty("active").GetBoolean();
+    }
+
 
     /// <summary>
     /// Ada, with a password, an authenticator app, a passkey and a company login. The current code of the app is used.
@@ -806,19 +1085,19 @@ public sealed class MovedAddressProofTests : IAsyncLifetime
             : null;
     }
 
-    private async Task<Func<Task<HttpResponseMessage>>> AuthorizedAsync(HttpClient browser)
+    private async Task<Func<Task<HttpResponseMessage>>> AuthorizedAsync(HttpClient browser, string scope = "openid email offline_access")
     {
         const string verifier = "a-verifier-of-at-least-forty-three-characters-0";
-        var code = await _host.CodeAsync(browser, verifier);
+        var code = await _host.CodeAsync(browser, verifier, scope);
         return () => _host.RedeemAsync(code, verifier);
     }
 
     /// <summary>A device's request that this browser approved, ready to be redeemed.</summary>
-    private async Task<Func<Task<HttpResponseMessage>>> ApprovedDeviceAsync(HttpClient browser)
+    private async Task<Func<Task<HttpResponseMessage>>> ApprovedDeviceAsync(HttpClient browser, string scope = "openid")
     {
         await AllowAsync(GrantTypes.DeviceCode);
         var codes = await OkAsync(_host.Browser().PostAsync("/connect/deviceauthorization", new FormUrlEncodedContent(
-            new Dictionary<string, string> { ["client_id"] = AuthagonalTestFactory.TestClientId, ["scope"] = "openid" })));
+            new Dictionary<string, string> { ["client_id"] = AuthagonalTestFactory.TestClientId, ["scope"] = scope })));
         await OkAsync(browser.PostAsync("/api/auth/device/approve", new FormUrlEncodedContent(
             new Dictionary<string, string> { ["user_code"] = codes.GetProperty("user_code").GetString()! })));
         return () => _host.TokenAsync(new()

@@ -70,6 +70,11 @@ internal sealed class OrganizationScimWrite
     internal bool Resumes { get; init; }
 
     /// <summary>
+    /// Whether the removed row this write replaces says that this organisation's directory made the account.
+    /// </summary>
+    internal bool MadeBefore { get; set; }
+
+    /// <summary>
     /// Whether this is an update of somebody who is no member yet and whom it may not take in: a POST's checks
     /// refuse their address or a name of theirs. One it turns off is kept as never admitted, so that no later
     /// request takes them for a member.
@@ -259,13 +264,23 @@ internal sealed class OrganizationScimWriter(
 
     /// <summary>
     /// Whether the organisation manages the person's account, and so closes and opens it: the account's address
-    /// is in its domain; or it is in nobody else's, and the account was made for this organisation.
+    /// is in its domain; or it is in nobody else's, and the account was made for this organisation. Where the claim
+    /// on the domain has lapsed, the domain alone does not reach an account with an invitation to the organisation
+    /// that nobody has accepted: it may be the domain's new holder's.
     /// </summary>
     private async Task<bool> ManagesAsync(
-        Organization organization, AuthUser account, bool madeByDirectory, CancellationToken ct) =>
-        await signInRules.DomainHolderAsync(account.Email, ct) is { } holder
-            ? holder == organization.Id
-            : madeByDirectory || account.OrganizationId == organization.Id;
+        OrganizationScimWrite write, AuthUser account, bool madeByDirectory, CancellationToken ct)
+    {
+        var organization = write.Organization;
+        var madeForIt = madeByDirectory || account.OrganizationId == organization.Id;
+        if (await signInRules.DomainHolderAsync(account.Email, ct) is not { } holder)
+            return madeForIt;
+
+        return holder == organization.Id
+            && (madeForIt
+                || OpenInvitations.Since(account, write.Membership, organization.Id) is null
+                || await AdmitsAddressAsync(organization, account.Email, ct));
+    }
 
     /// <summary>
     /// Whether the organisation may write the person's name, language and address: the address, and the new one
@@ -278,11 +293,11 @@ internal sealed class OrganizationScimWriter(
     private async Task<bool> MayWriteProfileAsync(
         OrganizationScimWrite write, AuthUser account, string? newEmail, CancellationToken ct)
     {
-        if (newEmail is not null && await OpenInvitations.AnyAsync(memberships, account, write.Membership, ct))
+        if (newEmail is not null && await OpenInvitations.AnyAsync(memberships, organizations, users, account, write.Membership, ct))
             return false;
 
         // Taking up an unfinished create, it is the directory's account before there is a link to say so.
-        var madeByDirectory = write.Resumes || write.Membership?.Scim is { CreatedAccount: true };
+        var madeByDirectory = write.Resumes || WasMadeHere(write, account);
         if (await HoldsDomainAsync(write.Organization, account.Email, ct)
             && (newEmail is null || await HoldsDomainAsync(write.Organization, newEmail, ct)))
             return newEmail is null || madeByDirectory
@@ -309,6 +324,10 @@ internal sealed class OrganizationScimWriter(
         write.Joins = write.Verb == OrganizationScimVerb.Create
             && (write.Membership is null or { NeverAdmitted: true }
                 || IsUnfinishedAdmission(write.Organization, write.Account, write.Membership));
+        // A removed row is no membership, and still says who made the account.
+        if (write is { Verb: OrganizationScimVerb.Create, Membership: null, Makes: false })
+            write.MadeBefore = (await memberships.GetAsync(write.Organization.Id, write.Account.Id, ct))?.Scim
+                is { CreatedAccount: true };
         var letsIn = await LetsInAsync(write, ct);
         if (letsIn && write.Verb != OrganizationScimVerb.Create)
             await RefuseBeforeAskingAsync(write, ct);
@@ -492,9 +511,15 @@ internal sealed class OrganizationScimWriter(
         if (groups is not null)
             await AccountArtefactPurge.RemoveFromGroupsAsync(
                 write.Account.Id, groups, ScimClaims.OwnerKeyOf(organizationId), ct);
-        // Before the row goes: it is what says an invitation was never accepted.
+        // Before the row goes: it is what says an invitation was never accepted, and that the directory made the
+        // account, which creating them again keeps.
         if ((await memberships.GetAsync(organizationId, write.Account.Id, ct) ?? write.Membership) is { } going)
+        {
             await OpenInvitations.RememberAsync(users, going, logger, ct);
+            if (going.Scim is { CreatedAccount: true })
+                await OrganizationOperations.RememberDirectoryMadeAsync(
+                    users, organizationId, write.Account.Id, logger, ct);
+        }
         // The account's tag goes with the row, or it would go on naming the organisation by itself. It stays on an
         // address outside the organisation's domains, where it is what says the account was made for it: there a
         // removed row outranks it. In the domains, the next sign-in that named an organisation with auto-membership
@@ -549,23 +574,37 @@ internal sealed class OrganizationScimWriter(
     private async Task MarkRemovedAsync(OrganizationScimWrite write, CancellationToken ct)
     {
         var (organizationId, userId) = (write.Organization.Id, write.Account.Id);
-        var row = await memberships.GetAsync(organizationId, userId, ct) ?? write.Membership!;
-        // A DELETE sent again can find the removed row the first one wrote: its record is carried on as it is.
-        var linked = row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false };
-        var removed = new OrganizationMembership
+        // Written only over the row as read: one changed meanwhile is read again, and one removed stays gone.
+        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            OrganizationId = organizationId,
-            UserId = userId,
-            Status = MembershipStatus.Removed,
-            Scim = linked ? new OrganizationMembershipScim { Unlinked = true, CreatedAccount = row.Scim!.CreatedAccount } : null,
-            InvitedByUserId = row.InvitedByUserId,
-            InvitedAt = row.InvitedAt,
-            JoinedAt = row.JoinedAt,
-            CreatedAt = row.CreatedAt,
-            UpdatedAt = DateTimeOffset.UtcNow,
-        };
-        OpenInvitations.KeepOpen(removed, row);
-        await memberships.UpsertAsync(removed, ct);
+            if (await memberships.GetAsync(organizationId, userId, ct) is not { } row)
+            {
+                // Whatever the other removal, or an earlier DELETE, left listed by user goes too.
+                await OrganizationOperations.DeleteMembershipAsync(
+                    organizations, users, memberships, organizationId, userId, logger, ct);
+                return;
+            }
+
+            // A DELETE sent again can find the removed row the first one wrote: its record is carried on as it is.
+            var linked = row.Status == MembershipStatus.Removed ? row.Scim is not null : row.Scim is { Unlinked: false };
+            var removed = new OrganizationMembership
+            {
+                OrganizationId = organizationId,
+                UserId = userId,
+                Status = MembershipStatus.Removed,
+                Scim = linked ? new OrganizationMembershipScim { Unlinked = true, CreatedAccount = row.Scim!.CreatedAccount } : null,
+                InvitedByUserId = row.InvitedByUserId,
+                InvitedAt = row.InvitedAt,
+                JoinedAt = row.JoinedAt,
+                CreatedAt = row.CreatedAt,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            };
+            OpenInvitations.KeepOpen(removed, row);
+            if (await memberships.ReplaceIfUnchangedAsync(row, removed, ct))
+                return;
+        }
+
+        throw ScimRefusal.Unavailable();
     }
 
     // A create that links an account whose address was never confirmed, where nothing says this organisation's
@@ -602,7 +641,13 @@ internal sealed class OrganizationScimWriter(
     private async Task<bool> TurnsAccountAsync(OrganizationScimWrite write, AuthUser account, CancellationToken ct) =>
         options.Value.DeactivateAccounts
         && write.Active is not null
-        && await ManagesAsync(write.Organization, account, write.Makes || write.Resumes || write.Membership?.Scim is { CreatedAccount: true }, ct);
+        && await ManagesAsync(write, account, write.Makes || write.Resumes || WasMadeHere(write, account), ct);
+
+    // Whether this organisation's directory made the account, by the member's link or by what a removal left of it.
+    private static bool WasMadeHere(OrganizationScimWrite write, AuthUser account) =>
+        write.Membership?.Scim is { CreatedAccount: true }
+        || write.MadeBefore
+        || account.CustomAttributes.ContainsKey(OrganizationOperations.DirectoryMadeAttribute + write.Organization.Id);
 
     private async Task MakeAccountAsync(OrganizationScimWrite write, CancellationToken ct)
     {
@@ -768,10 +813,25 @@ internal sealed class OrganizationScimWriter(
                     write.MadeMembership = row is null;
                     write.Written = next;
                     if (await memberships.ReplaceIfUnchangedAsync(stored, next, ct))
+                    {
+                        if (row is null && await OrganizationOperations.TakeBackIfDeletedAsync(
+                                organizations, users, memberships, next, logger))
+                        {
+                            (before, write.MadeMembership) = (null, false);
+                            throw ScimRefusal.NotFound(write.Account.Id);
+                        }
+
                         return;
+                    }
 
                     (before, write.MadeMembership) = (null, false);
                 }
+
+                // Removed under a create's write: going round would find no row, and make it again. Any other request
+                // answers for that itself.
+                if (write.Verb == OrganizationScimVerb.Create
+                    && await memberships.GetAsync(write.Organization.Id, write.Account.Id, ct) is null)
+                    throw ScimRefusal.Unavailable(RetryAfterSeconds);
 
                 if (attempt == MaxAttempts)
                     throw ScimRefusal.Unavailable();
@@ -1152,7 +1212,8 @@ internal sealed class OrganizationScimWriter(
             ExternalId = request.ExternalId.Given || write.Verb == OrganizationScimVerb.Replace
                 ? request.ExternalId.Value
                 : held?.ExternalId,
-            CreatedAccount = write.Makes || write.Resumes || held is { CreatedAccount: true },
+            CreatedAccount = write.Makes || write.Resumes || held is { CreatedAccount: true }
+                || WasMadeHere(write, write.Account),
             RoleNames = held?.RoleNames,
             TurnedOff = held is { TurnedOff: true },
         };

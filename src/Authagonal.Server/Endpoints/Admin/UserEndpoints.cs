@@ -197,6 +197,7 @@ public static class UserEndpoints
             await EndResetLinksAsync(grantStore, account.Id, ct);
             account.PasswordHash = passwordHash;
             account.PendingPasswordHash = null;
+            PasswordlessClaim.Forget(account);
             account.SecurityStamp = securityStamp;
             account.UpdatedAt = DateTimeOffset.UtcNow;
             return true;
@@ -499,6 +500,7 @@ public static class UserEndpoints
             return TypedResults.Json(new ErrorInfoResponse { Error = "invalid_request", ErrorDescription = localizer["Admin_UserIdRequired"].Value }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 400);
 
         var endsAccess = false;
+        var unnamed = false;
         // The account as the request first read it, which is what a field it sends is compared with.
         (string? FirstName, string? LastName, string? CompanyName, string? Phone, string? Locale, string? OrganizationId,
             string Email, bool EmailConfirmed, bool IsActive)? firstRead = null;
@@ -506,6 +508,14 @@ public static class UserEndpoints
         {
             var then = firstRead ??= (account.FirstName, account.LastName, account.CompanyName, account.Phone,
                 account.Locale, account.OrganizationId, account.Email, account.EmailConfirmed, account.IsActive);
+
+            var emailConfirmed = request.EmailConfirmed ?? request.EmailVerified;
+            // Only a request that names the address vouches for one a directory has changed to: a form sends back the
+            // confirmation it showed before the change.
+            unnamed = emailConfirmed is true && MovedAddress.IsMarked(account)
+                && !string.Equals(request.Email, account.Email, StringComparison.OrdinalIgnoreCase);
+            if (unnamed)
+                return false;
 
             var writesOrganization = request.OrganizationId is not null
                 && AccountWrite.Writes(request.OrganizationId, then.OrganizationId, account.OrganizationId);
@@ -528,7 +538,6 @@ public static class UserEndpoints
                 account.Locale = request.Locale;
             if (writesOrganization) account.OrganizationId = request.OrganizationId;
 
-            var emailConfirmed = request.EmailConfirmed ?? request.EmailVerified;
             if (emailConfirmed is { } confirmed
                 && AccountWrite.Writes(confirmed, then.EmailConfirmed, account.EmailConfirmed)
                 // A confirmation is of the address the request read, not of one the account was moved to since.
@@ -572,6 +581,8 @@ public static class UserEndpoints
 
             return true;
         }, ct);
+        if (unnamed)
+            return TypedResults.Json(new ErrorInfoResponse { Error = "confirmed_email_required", ErrorDescription = "A directory changed the address of this account and nobody has proven the new one. To confirm it, send that address as \"email\" together with \"emailConfirmed\": true. Nothing was changed." }, AuthagonalJsonContext.Default.ErrorInfoResponse, statusCode: 409);
         if (user is null)
             return NotWritten(outcome, request.UserId, localizer);
 
@@ -934,6 +945,12 @@ public static class UserEndpoints
         /// <summary>Accepted as an alias for <see cref="EmailConfirmed"/> — the field callers have
         /// been sending all along, which was silently dropped until it was named here.</summary>
         public bool? EmailVerified { get; set; }
+
+        /// <summary>
+        /// The address being confirmed, needed to confirm one a directory changed to: it has to be the account's.
+        /// It never changes the account's address.
+        /// </summary>
+        public string? Email { get; set; }
     }
 
     public sealed class SetPasswordRequest

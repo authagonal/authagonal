@@ -50,12 +50,16 @@ public interface IOrganizationMembershipStore
         return new OrganizationMembershipPage(items, next);
     }
 
-    /// <summary>Create or replace a membership, maintaining both indexes.</summary>
+    /// <summary>
+    /// Create or replace a membership, maintaining both indexes. A <see cref="DeleteAsync"/> running beside it must not
+    /// leave the row under the person without the membership: such a row can stand as an invitation nobody can close.
+    /// </summary>
     Task UpsertAsync(OrganizationMembership membership, CancellationToken ct = default);
 
     /// <summary>
     /// <see cref="UpsertAsync"/>, only where the stored membership is still <paramref name="expected"/>: the row as
-    /// this caller read it, or null where it found none. False, with nothing written, where it has changed.
+    /// this caller read it, or null where it found none. False, with nothing written, where it has changed, and,
+    /// leaving neither row, where a provider that writes the two in turn finds it removed once both are written.
     /// </summary>
     /// <remarks>
     /// For a write made from a row read earlier, which would otherwise undo a suspension or a removal made since.

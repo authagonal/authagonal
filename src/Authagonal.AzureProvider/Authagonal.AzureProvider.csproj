@@ -36,6 +36,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Authagonal.Tests" />
+    <InternalsVisibleTo Include="Authagonal.Server" />
   </ItemGroup>
 
 </Project>

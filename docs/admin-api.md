@@ -121,8 +121,10 @@ Content-Type: application/json
 `isActive` deactivates or reactivates the account. `emailConfirmed` (accepted as `emailVerified`
 too) marks the address confirmed without sending a verification mail, for when possession has been
 established some other way. It also opens an account whose [address a directory changed](scim#a-change-of-address),
-keeping its sign-in methods, also where the account already reads as confirmed. A form that sends
-`emailConfirmed: true` back with every save therefore confirms such an address.
+keeping its sign-in methods, also where the account already reads as confirmed. Such an account is confirmed only by a
+request that names the address being confirmed, in `email`: without it, or with another address than the account's, the
+answer is `409 confirmed_email_required` and nothing in the request is applied. `email` is read for nothing else and
+never changes the address.
 
 Changing `organizationId`, or deactivating, triggers:
 - SecurityStamp rotation (invalidates all cookie sessions within 30 minutes)
@@ -206,7 +208,7 @@ POST /api/v1/profile/{userId}/unlock
 Clears the lockout and its failed-attempt count, letting someone back in now rather than when the
 lockout happens to expire.
 
-Set password, unlock and update: a change that meets another write to the account is made again on the account as it then is, and answers `409` `concurrent_update` if the account keeps changing. An organization change or deactivation that answers it has already revoked the refresh tokens. A set password that answers it has likewise already ended the account's password-reset links: it ends them before it writes, so that a link followed meanwhile cannot replace the password. A field sent with the value the account had when the request read it is left as the other write made it, and an `emailConfirmed: true` sent for an address the account has since been moved from is not applied.
+Set password, unlock and update: a change that meets another write to the account is made again on the account as it then is, and answers `409` `concurrent_update` if the account keeps changing. An organization change or deactivation that answers it has already revoked the refresh tokens. A set password that answers it has likewise already ended the account's password-reset links: it ends them before it writes, so that a link followed meanwhile cannot replace the password. A field sent with the value the account had when the request read it is left as the other write made it, and an `emailConfirmed: true` sent for an address the account has since been moved from is not applied (where a directory moved it, the answer is `409 confirmed_email_required`).
 
 ### Delete User
 
@@ -295,7 +297,7 @@ Returns `200` with `{ "userId": "...", "email": "ada@acme.com" }` (the address l
 POST /api/v1/profile/{userId}/resend-invite
 ```
 
-Mints a fresh link and sends it. Returns `200` with `{ "sent": true }`. `404 user_not_found` for an unknown user, `400 already_accepted` once the address is confirmed (use a password reset, which is mailed only to an account that has a password), and `502 invite_email_failed` when the email cannot be sent. While a directory's [change of address](scim#a-change-of-address) is unproven there is no `already_accepted`, confirmed or not: what the account had is removed and the link is mailed to the new address. When the address was never confirmed and no acceptance is recorded on the account for the address it has now, the password, external sign-ins, second factors, sessions, and grants other than the password and invitation links already mailed, are removed first. An account from an earlier release that is still unconfirmed has no such record, unless a sign-in through a trusted connection since the upgrade recorded one; until then that includes one that accepted an invitation on v0.32.0 only by signing in through a connection: a resend starts it afresh, and the person accepts again from the mail. See [Organizations](organizations).
+Mints a fresh link and sends it. Returns `200` with `{ "sent": true }`. `404 user_not_found` for an unknown user, `400 already_accepted` once the address is confirmed (use a password reset, which is mailed only to an account that has a password), and `502 invite_email_failed` when the email cannot be sent. While a directory's [change of address](scim#a-change-of-address) is unproven there is no `already_accepted`, confirmed or not: what the account had is removed and the link is mailed to the new address. Where no password can sign in at that address, because its domain is routed to a company connection or a [sign-in rule](organizations#sign-in-rules) leaves out password, the answer is `409 address_confirmation_required` instead and nothing is removed: [confirm the address](scim#what-an-administrator-can-do) (`PUT /api/v1/profile` with `emailConfirmed: true` and that address as `email`). Every account that is not yet confirmed gets the same answer where a sign-in rule on its address's domain leaves out password: nothing is removed and nothing is mailed. Where a company sign-in has already made a second account for the same person, join the two. Take the `provider` and `providerKey` that the second account lists in `externalLogins`, add them to the first account with [Link External Identity](#link-external-identity), and confirm the first account's address if it is still unproven. The company sign-in then opens the first account, and the second account can be deleted. When the address was never confirmed and no acceptance is recorded on the account for the address it has now, the password, external sign-ins, second factors, sessions, and grants other than the password and invitation links already mailed, are removed first. An account from an earlier release that is still unconfirmed has no such record, unless a sign-in through a trusted connection since the upgrade recorded one; until then that includes one that accepted an invitation on v0.32.0 only by signing in through a connection: a resend starts it afresh, and the person accepts again from the mail. See [Organizations](organizations).
 
 ## MFA Management
 
@@ -698,6 +700,7 @@ Names an existing user by `userId` (checked first) or `email`. `status` is `invi
 | 404 | `organization_not_found` | no such organization |
 | 404 | `user_not_found` | neither `userId` nor `email` names a user |
 | 409 | `membership_exists` | the user is already a member |
+| 409 | `membership_changed` | the membership changed or was removed while it was being written, and there is none; send it again |
 | 400 | `invalid_role` | a role begins `tenant:` or `platform:` |
 | 400 | `invalid_status` | `status` is none of the three |
 

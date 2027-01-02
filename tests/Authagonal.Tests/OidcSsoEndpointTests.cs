@@ -6,6 +6,8 @@ using System.Text.Json;
 using System.Web;
 using Authagonal.Core.Models;
 using Authagonal.Tests.Infrastructure;
+using Azure.Data.Tables;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Authagonal.Tests;
 
@@ -66,6 +68,24 @@ public sealed class OidcSsoEndpointTests : IAsyncLifetime
         if (body is not null)
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
         return request;
+    }
+
+    /// <summary>Each anonymous hit on the login route stores a state row, so the route has a budget.</summary>
+    [Fact]
+    public async Task OidcLogin_PastItsBudget_IsRefused_AndStoresNoMore()
+    {
+        var other = await CreateConnectionAsync(["beside.test"]);
+        var rows = _factory.Services.GetRequiredKeyedService<TableClient>("OidcStateStore");
+        async Task<int> StoredAsync() =>
+            await rows.QueryAsync<TableEntity>($"ConnectionId eq '{_connectionId}'").CountAsync();
+
+        for (var i = 0; i < 60; i++)
+            Assert.Equal(HttpStatusCode.Redirect, (await _client.GetAsync($"/oidc/{_connectionId}/login")).StatusCode);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await _client.GetAsync($"/oidc/{_connectionId}/login")).StatusCode);
+        Assert.Equal(60, await StoredAsync());
+
+        Assert.Equal(HttpStatusCode.Redirect, (await _client.GetAsync($"/oidc/{other}/login")).StatusCode);
     }
 
     [Fact]
